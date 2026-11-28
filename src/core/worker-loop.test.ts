@@ -4968,8 +4968,29 @@ describe('WorkerLoop', () => {
     expect(msg?.title).toBe('Reminder');
     expect(msg?.body).toBe('Roland anrufen');
     expect(tm.recordTaskRun).toHaveBeenCalledWith(task.id, 'reminder fired', 'success');
+    // The owner's reminder goes to the owner's devices only.
+    expect([msg?.audience, msg?.mandateId]).toEqual(['owner', undefined]);
     // No agent invocation — session.run never called.
     expect(session.run).not.toHaveBeenCalled();
+  });
+
+  // A mandate's mark on the trigger does not say who wrote the title: no other reader's device gets it.
+  it('sends a reminder to the owner\'s devices only, also when a mandate set it up or changed it', async () => {
+    const fire = async (marks: Partial<TriggerRecord>): Promise<NotificationMessage | undefined> => {
+      const task = makeTask({ effect: 'notify', title: 'Anna wegen der Offerte antworten', ...marks });
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession() });
+      const router = makeNotificationRouter();
+      await (new WorkerLoop(engine, router, 60_000) as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+      expect(router.notify).toHaveBeenCalledTimes(1);
+      return (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls[0]?.[0];
+    };
+    const setUp = await fire({ created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+    expect([setUp?.body, setUp?.audience, setUp?.mandateId]).toEqual(['Anna wegen der Offerte antworten', 'owner', undefined]);
+    const changed = await fire({
+      created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA',
+      mandate_editor: 'mandate:otto@kanzlei.example', mandate_editor_id: 'TEST-GRANT-OTTO',
+    });
+    expect([changed?.body, changed?.audience, changed?.mandateId]).toEqual(['Anna wegen der Offerte antworten', 'owner', undefined]);
   });
 
   // ---- fail-closed dispatch (RU2): an unknown effect must NOT reach a money run ----

@@ -2541,13 +2541,8 @@ export class Engine {
           // the runtime-bound hooks. checkDueFollowups marks-reminded BEFORE the
           // hook, so a slow/failed notify can't double-remind on the next tick.
           this._mailContext.hooks.onFollowupDue = async (followup) => {
-            await this._notificationRouter.notify({
-              title: 'Follow-up fällig',
-              body: followup.reason
-                ? `${followup.reason} (an ${followup.recipient})`
-                : `Antwort ausstehend von ${followup.recipient}`,
-              priority: 'normal',
-            });
+            const { followupDuePush } = await import('../integrations/mail/context.js');
+            await this._notificationRouter.notify(followupDuePush(followup));
           };
         }
         this._inboxRuntime = runtime;

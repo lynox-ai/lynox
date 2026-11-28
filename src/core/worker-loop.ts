@@ -2940,11 +2940,15 @@ export class WorkerLoop {
    * a reminder = "tell the user something at time X".
    */
   private async executeReminder(task: TriggerRecord): Promise<void> {
+    // The title can name a correspondent and a subject: the owner's devices only, as the inbox's
+    // pushes. A push skips the access trail and lands on a lock screen. A mandate's mark on the
+    // trigger does not say who wrote the title, so it chooses no other reader.
     await this.notificationRouter.notify({
       title: this.#notices().reminderTitle,
       body: task.title,
       taskId: task.id,
       priority: 'normal',
+      audience: 'owner',
     });
     const taskManager = this.engine.getTaskManager();
     if (taskManager) {
