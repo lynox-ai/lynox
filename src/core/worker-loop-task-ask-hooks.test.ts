@@ -90,7 +90,7 @@ const TASK: TriggerRecord = {
 };
 
 /** Starts the task, whose agent turn asks its owner and parks; resolves once the question is pushed. */
-async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutcome: 'delivered' | 'failed' | 'no_recipient' | 'reached_others'; task?: TriggerRecord; outcomeFor?: (msg: NotificationMessage) => 'delivered' | 'no_recipient' }): Promise<{
+async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutcome: 'delivered' | 'failed' | 'no_recipient'; task?: TriggerRecord; outcomeFor?: (msg: NotificationMessage) => 'delivered' | 'no_recipient' }): Promise<{
   outcomes: Array<[string, DeliverySummary]>;
   starts: string[];
   notified: NotificationMessage[];
@@ -202,6 +202,9 @@ describe('a scheduled task question on an instance the control plane runs', { ti
     expect(await settles(() => h.outcomes.length > 0)).toBe(true);
     expect(h.outcomes).toEqual([[TASK.id, 'not_delivered']]);
     expect(h.details).toEqual([{ case: 'no_subscription' }]);
+    // The run is the mandate's: its own copy went out, and was not the one recorded.
+    expect(await settles(() => h.notified.length > 1)).toBe(true);
+    expect(h.notified.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
     expect(await settles(() => escalationPosts(fetchSpy).length > 0)).toBe(true);
     expect(escalationPosts(fetchSpy)).toHaveLength(1);
   });

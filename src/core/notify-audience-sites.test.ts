@@ -16,7 +16,8 @@
  * A place is told by file, function and how it names its reader, not by line: two places in one
  * function that trade how they name it, or a broadcast that takes another's place, read the same.
  *
- * What it does not see: a message whose `audience` is removed after the place read its type
+ * What it does not see: a generic parameter inferred from a fresh object literal (its `audience` is
+ * the literal's own); a message whose `audience` is removed after the place read its type
  * (`delete`, a looser alias), a cast on what a place hands over (believed by the type checker), a
  * call that does not resolve to such a signature (`any`, `Reflect`), and code outside the program.
  */
@@ -29,7 +30,7 @@ const ROOT = join(import.meta.dirname, '..', '..');
 type Names = 'audience' | 'passes through' | 'broadcast';
 interface Site { file: string; fn: string; names: Names | 'nothing'; why?: string }
 
-/** Every place in src that hands a notification on, and whom it is for. */
+/** Every place in src that hands a notification on, and whom it is for; a helper that takes one (`copy`, `Object.freeze`) counts too. */
 const SITES: readonly Site[] = [
   { file: 'core/approval-notice.ts', fn: 'notify', names: 'passes through' },
   { file: 'core/approval-notice.ts', fn: '<top>', names: 'audience' },
@@ -99,8 +100,8 @@ export function censusOf(program: ts.Program, srcRoot: string, routerFile: strin
    */
   const isMessage = (t: ts.Type): boolean => {
     const prop = checker.getNonNullableType(t).getProperty('audience');
-    const decl = prop?.valueDeclaration ?? prop?.declarations?.[0];
-    return decl !== undefined && ts.isInterfaceDeclaration(decl.parent) && checker.getSymbolAtLocation(decl.parent.name) === messageSymbol;
+    // Any of its declarations: an intersection's property lists each side's, in the order written.
+    return (prop?.declarations ?? []).some((d) => ts.isInterfaceDeclaration(d.parent) && checker.getSymbolAtLocation(d.parent.name) === messageSymbol);
   };
 
   /** Whether every member of `t` carries an `audience` that is required and never undefined. */
