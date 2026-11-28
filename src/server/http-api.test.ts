@@ -9,6 +9,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { loginSession as webUiLoginSession } from '../../packages/web-ui/src/lib/server/auth.js';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, symlinkSync, realpathSync, readdirSync, statSync, chmodSync, linkSync, readlinkSync, truncateSync, appendFileSync } from 'node:fs';
 import { closeWorkspaceBase } from '../core/workspace-rel.js';
+import { setPlanPauseForTests } from '../core/plan-pause.js';
 import { workflowAwaitsStampResult } from '../core/workflow-stamp.js';
 import { setTenantWorkspace, clearTenantWorkspace } from '../core/workspace.js';
 import { tmpdir } from 'node:os';
@@ -297,6 +298,7 @@ const mockSessionInstance = {
   getChangesetManager: vi.fn().mockReturnValue(null),
   getLastRunUsage: vi.fn().mockReturnValue(null),
   getLastRunNotice: vi.fn().mockReturnValue(undefined),
+  getLastRunBudget: vi.fn().mockReturnValue(undefined),
   getAgent: vi.fn().mockReturnValue(null),
   sessionId: 'mock-session-id',
 };
@@ -717,15 +719,6 @@ async function confirmBody(id: string): Promise<string> {
 }
 
 /**
- * Give the rate-limit window back when the calling test ends: every count goes back to
- * what it was at the call, never a `clear()`. The tests here share one loopback window
- * of 600. Call it first in a test added after this helper, when its describe does not
- * repay its own spend; some describes do, with a snapshot in `beforeAll` restored in
- * `afterAll` or `afterEach`. Tests that predate the helper do not call it, on purpose:
- * the comment in the `tasks` describe explains how handing back their spend weakens the
- * `rate limiting` describe.
- */
-/**
  * {@link repayRateWindow}, and the window opened for the calling test: for a test that reads many
  * previews in a row, which would otherwise depend on how much the tests before it spent.
  */
@@ -734,6 +727,15 @@ function freshRateWindow(): void {
   for (const e of (api as unknown as { rateCounts: Map<string, { count: number }> }).rateCounts.values()) e.count = 0;
 }
 
+/**
+ * Give the rate-limit window back when the calling test ends: every count goes back to
+ * what it was at the call, never a `clear()`. The tests here share one loopback window
+ * of 600. Call it first in a test added after this helper, when its describe does not
+ * repay its own spend; some describes do, with a snapshot in `beforeAll` restored in
+ * `afterAll` or `afterEach`. Tests that predate the helper do not call it, on purpose:
+ * the comment in the `tasks` describe explains how handing back their spend weakens the
+ * `rate limiting` describe.
+ */
 function repayRateWindow(): void {
   const window = (api as unknown as { rateCounts: Map<string, { count: number }> }).rateCounts;
   const before = new Map([...window].map(([k, v]) => [k, v.count]));
@@ -3451,12 +3453,21 @@ describe('LynoxHTTPApi', () => {
       expect(doneFrame(await res.text())).toMatchObject({ notice: 'content_refused' });
     });
 
+    it('done names the cap a blocked run reached, as the session reports it', async () => {
+      mockSessionRun.mockResolvedValueOnce('Daily spending cap ($5) reached. Today: $5.12.');
+      mockSessionInstance.getLastRunNotice.mockReturnValueOnce('run_blocked');
+      mockSessionInstance.getLastRunBudget.mockReturnValueOnce({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 });
+      const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'x' }) });
+      expect(doneFrame(await res.text())).toMatchObject({ notice: 'run_blocked', budget: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } });
+    });
+
     it('control: a model reply\'s done carries no notice', async () => {
       mockSessionRun.mockResolvedValueOnce('Paris.');
       const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'capital of France' }) });
       const done = doneFrame(await res.text());
       expect(done['result']).toBe('Paris.');
       expect('notice' in done).toBe(false);
+      expect('budget' in done).toBe(false);
     });
 
     it('a run that ended needing input carries no notice: its question may be the model\'s own words', async () => {
@@ -11820,23 +11831,30 @@ describe('LynoxHTTPApi', () => {
         });
       });
 
-      it('a live run of another person\'s contained chat does not stream to a helper; one that names no chat says so', async () => {
-        const { CONTAINED_THREAD_CODE, RUN_CHAT_UNKNOWN_REFUSAL, RUN_CHAT_UNKNOWN_CODE } = await import('./http-api.js');
+      it('a helper gets one answer for a live run it may not follow: an unknown id, a run that names no chat, a run of another person\'s contained chat', async () => {
+        const { RUN_CHAT_UNKNOWN_REFUSAL, RUN_CHAT_UNKNOWN_CODE } = await import('./http-api.js');
         const { RunBufferManager } = await import('../core/run-buffer.js');
         const mgr = new RunBufferManager();
-        for (const id of ['run-shop', 'run-notes', 'run-nowhere']) mgr.create(id).append({ type: 'text', text: 'hello', agent: 'main' });
-        const rows: Record<string, { thread_id: string }> = { 'run-shop': { thread_id: 'shop' }, 'run-notes': { thread_id: 'notes' } };
+        for (const id of ['run-shop', 'run-evas', 'run-notes', 'run-nowhere']) mgr.create(id).append({ type: 'text', text: 'hello', agent: 'main' });
+        const rows: Record<string, { thread_id: string }> = { 'run-shop': { thread_id: 'shop' }, 'run-evas': { thread_id: 'evas-shop' }, 'run-notes': { thread_id: 'notes' } };
         await swapEngine({
           getRunBufferManager: () => mgr,
           getRunRegistry: () => ({ getByRunId: (id: string) => rows[id] }),
           getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
           getToolContext: () => ({ tools: [], containment }),
         }, async () => {
-          expect((await as(EVA, '/api/runs/run-shop/stream')).body['code']).toBe(CONTAINED_THREAD_CODE);
-          const nowhere = await as(EVA, '/api/runs/run-nowhere/stream');
-          expect({ status: nowhere.status, error: nowhere.body['error'], code: nowhere.body['code'] }).toEqual({ status: 403, error: RUN_CHAT_UNKNOWN_REFUSAL, code: RUN_CHAT_UNKNOWN_CODE });
-          // Twins: a chat that is not contained, the owner on the contained one, and the owner on a
-          // run that names no chat. Each opens a stream.
+          // The whole answer, status and body as sent, so any difference between the cases shows.
+          const answer = async (runId: string): Promise<string> => {
+            api.setPrincipalResolverForTesting(() => EVA);
+            const res = await fetch(`${baseUrl}/api/runs/${runId}/stream`, { headers: authHeaders() });
+            return `${res.status} ${await res.text()}`;
+          };
+          const refused = `403 ${JSON.stringify({ error: RUN_CHAT_UNKNOWN_REFUSAL, code: RUN_CHAT_UNKNOWN_CODE })}`;
+          expect(await answer('run-unknown'), 'an id no live run has').toBe(refused);
+          expect(await answer('run-shop'), 'a live run of another person\'s contained chat').toBe(refused);
+          expect(await answer('run-nowhere'), 'a live run that names no chat').toBe(refused);
+          // Twins: a chat that is not contained, the helper's own contained chat, the owner on the
+          // contained one, and the owner on a run that names no chat. Each opens a stream.
           const open = async (who: RequestPrincipal, runId: string): Promise<number> => {
             api.setPrincipalResolverForTesting(() => who);
             const res = await fetch(`${baseUrl}/api/runs/${runId}/stream`, { headers: authHeaders() });
@@ -11844,8 +11862,40 @@ describe('LynoxHTTPApi', () => {
             return res.status;
           };
           expect(await open(EVA, 'run-notes')).toBe(200);
+          expect(await open(EVA, 'run-evas')).toBe(200);
           expect(await open(OWNER_PRINCIPAL, 'run-shop')).toBe(200);
           expect(await open(OWNER_PRINCIPAL, 'run-nowhere')).toBe(200);
+        });
+      });
+
+      it('the list of live runs leaves out, for a helper, the runs and questions of another person\'s contained chat and a run that names no chat; the owner sees all', async () => {
+        const at = '2026-03-02 09:00:00';
+        const row = (run_id: string, thread_id: string, status: string) => ({ run_id, thread_id, status, started_at: at, last_activity: at, last_persisted_seq: 0 });
+        const ask = (id: string, session_id: string) => ({ id, session_id, created_at: at });
+        let active: Array<ReturnType<typeof row>> = [];
+        let pending: Array<ReturnType<typeof ask>> = [];
+        await swapEngine({
+          getRunRegistry: () => ({ getActive: () => active }),
+          getPromptStore: () => ({ getPending: () => undefined, listPendingSessions: () => pending }),
+          getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
+          getRunHistory: () => ({
+            getPipelineRunOrigins: (ids: readonly string[]) => new Map(ids.flatMap((id): Array<[string, string]> => { const o = PIPELINES[id]; return typeof o === 'string' ? [[id, o]] : []; })),
+          }),
+          getToolContext: () => ({ tools: [], containment }),
+        }, async () => {
+          const listed = async (who: RequestPrincipal): Promise<string[]> => ((await as(who, '/api/runs/active')).body['runs'] as Array<{ runId: string }>).map((r) => r.runId);
+          // Runs at work: another person's contained chat, the helper's own, one not contained, one
+          // that names no chat.
+          active = [row('run-shop', 'shop', 'running'), row('run-evas', 'evas-shop', 'running'), row('run-notes', 'notes', 'running'), row('run-nowhere', '', 'running')];
+          pending = [];
+          expect(await listed(EVA), 'runs at work').toEqual(['run-evas', 'run-notes']);
+          expect(await listed(OWNER_PRINCIPAL), 'runs at work').toEqual(['run-shop', 'run-evas', 'run-notes', 'run-nowhere']);
+          // Questions, each in a chat no live run holds: in another person's contained chat, in the
+          // helper's own, in one not contained, and in a workflow that `shop` started.
+          active = [row('run-shop', 'shop', 'interrupted'), row('run-evas', 'evas-shop', 'interrupted')];
+          pending = [ask('q-shop', 'shop'), ask('q-evas', 'evas-shop'), ask('q-notes', 'notes'), ask('q-wf', 'wf-shop')];
+          expect(await listed(EVA), 'questions').toEqual(['run-evas', 'q-evas', 'q-notes']);
+          expect(await listed(OWNER_PRINCIPAL), 'questions').toEqual(['run-shop', 'run-evas', 'q-shop', 'q-evas', 'q-notes', 'q-wf']);
         });
       });
     });
@@ -12924,7 +12974,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('POST /api/tasks/:id/stop answers 409 — not 404 — when the task exists but is not running', async () => {
-      await withEngine({ getWorkerLoop: () => ({ stopTask: () => ({ kind: 'not_running' }) }) }, async () => {
+      await withEngine({ getWorkerLoop: () => ({ stopTask: () => ({ kind: 'not_running' }), requestBulkStop: () => false }) }, async () => {
         const res = await jsonFetch('/api/tasks/task-1/stop', { method: 'POST' });
         expect(res.status).toBe(409);
         const body = (await res.json()) as { error: string; code?: string };
@@ -25289,7 +25339,88 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       }
     });
 
-    it('refuses a confirm when the person its questions reach changed since the preview, with nothing else changed', async () => {
+    it('fails a preview instead of saying only the owner answers, when the workflow or its authorship cannot be read', async () => {
+      freshRateWindow();
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = { h: ref['getRunHistory'], a: ref['getApiStore'], e: ref['getMandateEnds'] };
+      const asking = { id: 'wf-arno', name: 'W', goal: 'g', reasoning: 'r', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false, template: true, confirmedAt: '2026-10-07T00:00:00.000Z', mode: 'interactive', steps: [{ id: 's1', task: 'ask', tools: ['ask_user'] }] };
+      const arnoWf = { createdBy: 'mandate:arno@kanzlei.example', createdMandateId: 'M-ARNO', createdAt: '2026-10-01 00:00:00', mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
+      let authorship = (): unknown => arnoWf;
+      const trigger = { id: 'p-own', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'owner', created_at: '2026-10-02T00:00:00.000Z' };
+      ref['getRunHistory'] = () => ({
+        getTrigger: (id: string) => (id === 'p-own' ? trigger : undefined),
+        getPlannedPipeline: () => undefined,
+        getWorkflowAuthorship: () => authorship(),
+        getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
+        workflowStampDigest: () => 'd'.repeat(64),
+        workflowStampState: () => 'holds',
+        workflowMandateShaped: () => true,
+        getPlansOfWorkflow: () => [],
+      });
+      ref['getApiStore'] = () => ({ knownProfiles: () => [] });
+      ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
+      try {
+        // Read: both stamps name Arno.
+        mockGetPipeline.mockImplementation((id: string) => (id === 'wf-arno' ? asking : undefined));
+        expect(((await (await jsonFetch('/api/tasks/p-own/stamp-preview')).json()) as { asks: unknown }).asks).toBe('arno@kanzlei.example');
+        expect(((await (await jsonFetch('/api/workflows/wf-arno/stamp-preview')).json()) as { asks: unknown }).asks).toEqual({ count: 1, name: 'arno@kanzlei.example' });
+        // The workflow the plan names cannot be read: the plan's preview fails, it answers no `asks: null`.
+        mockGetPipeline.mockImplementation(() => { throw new Error('disk I/O error'); });
+        expect((await jsonFetch('/api/tasks/p-own/stamp-preview')).status).toBe(500);
+        // The workflow's authorship cannot be read: its preview fails, it does not say only the owner answers.
+        mockGetPipeline.mockImplementation((id: string) => (id === 'wf-arno' ? asking : undefined));
+        authorship = () => { throw new Error('disk I/O error'); };
+        expect((await jsonFetch('/api/workflows/wf-arno/stamp-preview')).status).toBe(500);
+      } finally {
+        ref['getRunHistory'] = saved.h; ref['getApiStore'] = saved.a; ref['getMandateEnds'] = saved.e;
+        mockGetPipeline.mockReset();
+      }
+    });
+
+    it('names no one for a paused plan whose person\'s access was extended, in neither stamp: it never runs as that person again', async () => {
+      freshRateWindow();
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = { h: ref['getRunHistory'], a: ref['getApiStore'], e: ref['getMandateEnds'] };
+      const asking = { id: 'wf-own', name: 'W', goal: 'g', reasoning: 'r', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false, template: true, confirmedAt: '2026-10-07T00:00:00.000Z', mode: 'interactive', steps: [{ id: 's1', task: 'ask', tools: ['ask_user'] }] };
+      mockGetPipeline.mockImplementation((id: string) => (id === 'wf-own' ? asking : undefined));
+      // The owner's workflow: alone, it asks only the owner.
+      const ownerWf = { createdBy: 'owner', createdMandateId: null, createdAt: '2026-10-01 00:00:00', mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
+      const eva = { id: 'p-eva', effect: 'run_workflow', pipeline_id: 'wf-own', title: 'Report', description: 'Weekly', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', created_at: '2026-10-05T00:00:00.000Z' };
+      const agent = { ...eva, id: 'p-agent', effect: 'run_agent', pipeline_id: undefined };
+      let plans: Array<Record<string, unknown>> = [eva, agent];
+      ref['getRunHistory'] = () => ({
+        getTrigger: (id: string) => plans.find((t) => t['id'] === id),
+        getPlannedPipeline: () => undefined,
+        getWorkflowAuthorship: () => ownerWf,
+        getWorkflowExact: (id: string) => (id === 'wf-own' ? asking : undefined),
+        workflowStampDigest: () => 'd'.repeat(64),
+        workflowStampState: () => 'holds',
+        workflowMandateShaped: () => false,
+        getPlansOfWorkflow: (id: string) => plans.filter((t) => t['pipeline_id'] === id),
+      });
+      ref['getApiStore'] = () => ({ knownProfiles: () => [] });
+      // Eva's grant was extended after her plans were paused: her access is live again.
+      ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
+      const planAsks = async (id: string): Promise<unknown> => ((await (await jsonFetch(`/api/tasks/${id}/stamp-preview`)).json()) as { asks: unknown }).asks;
+      const workflowAsks = async (): Promise<unknown> => ((await (await jsonFetch('/api/workflows/wf-own/stamp-preview')).json()) as { asks: unknown }).asks;
+      try {
+        // Not paused: both plans ask Eva, and the workflow's stamp names her.
+        expect([await planAsks('p-eva'), await planAsks('p-agent'), await workflowAsks()]).toEqual(['eva@kanzlei.example', 'eva@kanzlei.example', { count: 1, name: 'eva@kanzlei.example' }]);
+        // Paused: the plans wait for the owner's takeover, and run as the owner after it.
+        plans = [{ ...eva, paused_at: 1_760_000_000 }, { ...agent, paused_at: 1_760_000_000 }];
+        expect([await planAsks('p-eva'), await planAsks('p-agent'), await workflowAsks()]).toEqual([null, null, null]);
+        // With the pause switched off nothing reads `paused_at`, and the plans run as Eva again.
+        const restore = setPlanPauseForTests(false);
+        try {
+          expect([await planAsks('p-eva'), await workflowAsks()]).toEqual(['eva@kanzlei.example', { count: 1, name: 'eva@kanzlei.example' }]);
+        } finally { restore(); }
+      } finally {
+        ref['getRunHistory'] = saved.h; ref['getApiStore'] = saved.a; ref['getMandateEnds'] = saved.e;
+        mockGetPipeline.mockReset();
+      }
+    });
+
+    it('refuses a confirm when the person its questions reach changed since the preview with nothing it shows changed, and when the plan changes during the confirm', async () => {
       freshRateWindow();
       const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
       const saved = { h: ref['getRunHistory'], a: ref['getApiStore'], e: ref['getMandateEnds'] };
@@ -25310,8 +25441,8 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
         expect(((await (await jsonFetch('/api/tasks/p-eva/stamp-preview')).json()) as { asks: unknown }).asks).toBe('eva@kanzlei.example');
         expect((await ownerSessionFetch('/api/tasks/p-eva/confirm', { method: 'POST', body: JSON.stringify({ expect: shown.expect }) })).status).toBe(409);
         expect(mockConfirmTrigger).not.toHaveBeenCalled();
-        // Eva changes the plan once more while the confirm reads it: it reads the person from the
-        // first read, so the change time it read last decides, and it refuses.
+        // Eva changes the plan once more while the confirm reads it: her change time moved between
+        // the confirm's two readings, and it refuses.
         const during = await (await jsonFetch('/api/tasks/p-eva/stamp-preview')).json() as { expect: string };
         let flipped = false;
         mockGetPipeline.mockImplementation((id: string) => {
@@ -25326,6 +25457,104 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
         const again = await (await jsonFetch('/api/tasks/p-eva/stamp-preview')).json() as { expect: string };
         mockConfirmTrigger.mockReturnValueOnce({ ...trigger, confirmed_at: '2026-10-09T00:00:00.000Z' });
         expect((await ownerSessionFetch('/api/tasks/p-eva/confirm', { method: 'POST', body: JSON.stringify({ expect: again.expect }) })).status).toBe(200);
+      } finally {
+        ref['getRunHistory'] = saved.h; ref['getApiStore'] = saved.a; ref['getMandateEnds'] = saved.e;
+        mockGetPipeline.mockReset();
+      }
+    });
+
+    it('refuses a plan\'s confirm when a takeover covers a mark between its two readings, with no change time moved', async () => {
+      freshRateWindow();
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = { h: ref['getRunHistory'], a: ref['getApiStore'], e: ref['getMandateEnds'] };
+      const asking = { id: 'wf-arno', name: 'W', goal: 'g', reasoning: 'r', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false, template: true, confirmedAt: '2026-10-07T00:00:00.000Z', mode: 'interactive', steps: [{ id: 's1', task: 'ask', tools: ['ask_user'] }] };
+      mockGetPipeline.mockImplementation((id: string) => (id === 'wf-arno' ? asking : undefined));
+      // The owner's plan on Arno's workflow asks Arno; once the owner took the workflow over, only the owner.
+      const arnoWf = { createdBy: 'mandate:arno@kanzlei.example', createdMandateId: 'M-ARNO', createdAt: '2026-10-01 00:00:00', mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
+      let authorship: Record<string, unknown> = arnoWf;
+      const trigger = { id: 'p-own', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'owner', created_at: '2026-10-02T00:00:00.000Z' };
+      // `armed`: the confirm's second reading of the plan is where the takeover lands.
+      let armed = false;
+      let reads = 0;
+      ref['getRunHistory'] = () => ({
+        getTrigger: (id: string) => {
+          if (armed && ++reads === 2) authorship = { ...arnoWf, coveredCreatedBy: arnoWf.createdBy, coveredCreatedId: 'M-ARNO', coveredCreatedAt: arnoWf.createdAt };
+          return id === 'p-own' ? trigger : undefined;
+        },
+        getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship, getWorkflowExact: () => asking,
+      });
+      ref['getApiStore'] = () => ({ knownProfiles: () => [] });
+      ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
+      try {
+        mockConfirmTrigger.mockClear();
+        const shown = await (await jsonFetch('/api/tasks/p-own/stamp-preview')).json() as { expect: string; asks: unknown };
+        expect(shown.asks).toBe('arno@kanzlei.example');
+        armed = true;
+        expect((await ownerSessionFetch('/api/tasks/p-own/confirm', { method: 'POST', body: JSON.stringify({ expect: shown.expect }) })).status).toBe(409);
+        expect(reads).toBeGreaterThanOrEqual(2);
+        expect(mockConfirmTrigger).not.toHaveBeenCalled();
+        // The preview after the takeover names no one besides the owner, and that one is stamped.
+        armed = false;
+        const again = await (await jsonFetch('/api/tasks/p-own/stamp-preview')).json() as { expect: string; asks: unknown };
+        expect(again.asks).toBeNull();
+        mockConfirmTrigger.mockReturnValueOnce({ ...trigger, confirmed_at: '2026-10-09T00:00:00.000Z' });
+        expect((await ownerSessionFetch('/api/tasks/p-own/confirm', { method: 'POST', body: JSON.stringify({ expect: again.expect }) })).status).toBe(200);
+      } finally {
+        ref['getRunHistory'] = saved.h; ref['getApiStore'] = saved.a; ref['getMandateEnds'] = saved.e;
+        mockGetPipeline.mockReset();
+      }
+    });
+
+    it('refuses a workflow\'s stamp when who besides the owner answers its questions changed since the preview, and says which part moved', async () => {
+      freshRateWindow();
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = { h: ref['getRunHistory'], a: ref['getApiStore'], e: ref['getMandateEnds'] };
+      const asking = { id: 'wf-arno', name: 'W', goal: 'g', reasoning: 'r', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false, template: true, confirmedAt: '2026-10-07T00:00:00.000Z', mode: 'interactive', steps: [{ id: 's1', task: 'ask', tools: ['ask_user'] }] };
+      mockGetPipeline.mockImplementation((id: string) => (id === 'wf-arno' ? asking : undefined));
+      const arnoWf = { createdBy: 'mandate:arno@kanzlei.example', createdMandateId: 'M-ARNO', createdAt: '2026-10-01 00:00:00', mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
+      let plans: Array<Record<string, unknown>> = [];
+      let digest = 'd'.repeat(64);
+      const stamp = vi.fn((_id: string, _at: string, d?: string) => d === digest);
+      ref['getRunHistory'] = () => ({
+        getTrigger: (id: string) => plans.find((t) => t['id'] === id),
+        getPlannedPipeline: () => undefined,
+        getWorkflowAuthorship: () => arnoWf,
+        getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
+        workflowStampDigest: () => digest,
+        workflowStampState: () => 'awaits_owner_stamp',
+        workflowMandateShaped: () => true,
+        getPlansOfWorkflow: (id: string) => plans.filter((t) => t['pipeline_id'] === id),
+        setWorkflowConfirmedAt: stamp,
+      });
+      ref['getApiStore'] = () => ({ knownProfiles: () => [] });
+      ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
+      const preview = async (): Promise<{ expect: string; asks: unknown }> => (await (await jsonFetch('/api/workflows/wf-arno/stamp-preview')).json()) as { expect: string; asks: unknown };
+      const confirm = async (expectSent: string): Promise<{ status: number; code: unknown }> => {
+        const res = await ownerSessionFetch('/api/workflows/wf-arno/confirm', { method: 'POST', body: JSON.stringify({ expect: expectSent }) });
+        return { status: res.status, code: ((await res.json()) as { code?: unknown }).code };
+      };
+      try {
+        const shown = await preview();
+        expect(shown.asks).toEqual({ count: 1, name: 'arno@kanzlei.example' });
+        // Eva sets up a plan on it after the preview: two people may answer now, not the one shown.
+        plans = [{ id: 'p-eva', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', created_at: '2026-10-05T00:00:00.000Z' }];
+        expect(await confirm(shown.expect)).toEqual({ status: 409, code: 'asks_changed' });
+        expect(stamp).not.toHaveBeenCalled();
+        // The steps moved too: that is said first.
+        digest = 'e'.repeat(64);
+        expect(await confirm(shown.expect)).toEqual({ status: 409, code: 'steps_changed' });
+        expect(stamp).not.toHaveBeenCalled();
+        // From the preview that counts both: stamped, held to the steps' digest alone.
+        const again = await preview();
+        expect(again.asks).toEqual({ count: 2, name: null });
+        expect((await confirm(again.expect)).status).toBe(200);
+        expect(stamp).toHaveBeenCalledWith('wf-arno', expect.any(String), digest);
+        // No one besides the owner answers: `expect` is the steps' digest, as before the line existed.
+        plans = [];
+        const lone = { ...arnoWf, createdBy: 'owner', createdMandateId: null };
+        const history = (ref['getRunHistory'] as () => Record<string, unknown>)();
+        ref['getRunHistory'] = () => ({ ...history, getWorkflowAuthorship: () => lone });
+        expect(await preview()).toMatchObject({ expect: digest, asks: null });
       } finally {
         ref['getRunHistory'] = saved.h; ref['getApiStore'] = saved.a; ref['getMandateEnds'] = saved.e;
         mockGetPipeline.mockReset();
@@ -26546,6 +26775,87 @@ describe('a mandate and the conversations it started (H2c, §3.13 E1, E2, E7, E9
       starter = M;
       expect((await jsonFetch('/api/tasks/trg-1/stop', { method: 'POST' })).status).toBe(202);
       expect(stopTask).toHaveBeenCalledWith('trg-1');
+    });
+
+    // The stop of a bulk write run whose loop runs in no run of this process: recorded in the
+    // run's ledger, where a loop of any process reads it. A real worker loop (never ticked) and a
+    // real ledger, so the answer and the mark are the route's and the ledger's own.
+    describe('POST /api/tasks/:id/stop on a bulk write run with no loop in this process', () => {
+      let bulkDir: string;
+      let bulkDb: EngineDb;
+      let bulkLedger: BulkLedger;
+      let bulkTriggers: TriggerStore;
+      let workerLoop: import('../core/worker-loop.js').WorkerLoop;
+      beforeEach(async () => {
+        bulkDir = mkdtempSync(join(tmpdir(), 'lynox-route-bulk-stop-'));
+        bulkDb = new EngineDb(join(bulkDir, 'engine.db'), 'test-vault-key');
+        bulkLedger = new BulkLedger(bulkDb, null);
+        bulkTriggers = new TriggerStore(bulkDb);
+        const { WorkerLoop } = await import('../core/worker-loop.js');
+        const loopEngine = { getBulkLedger: () => bulkLedger, getBulkLedgerSwitchedOff: () => null } as unknown as ConstructorParameters<typeof WorkerLoop>[0];
+        workerLoop = new WorkerLoop(loopEngine, { hasChannels: () => false, notify: vi.fn() } as unknown as ConstructorParameters<typeof WorkerLoop>[1], 60_000);
+        swap('getWorkerLoop', () => workerLoop);
+        swap('getRunHistory', () => ({ isAmbiguousTriggerId: () => false, getTrigger: (id: string) => bulkTriggers.getById(id) }));
+      });
+      afterEach(() => {
+        bulkDb.close();
+        rmSync(bulkDir, { recursive: true, force: true });
+      });
+      const writingRun = (): { runId: string; tid: string } => {
+        const s = bulkLedger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem', targets: [{ key: 'k', before: { absent: false, value: 'v' }, after: 'w' }] });
+        const out = bulkLedger.approve(s.id, { checksum: bulkLedger.computeChecksum(s.id)! });
+        if (!out.ok) throw new Error(out.reason);
+        bulkLedger.setPhase(s.id, ['approved'], 'writing');
+        // Waiting for its retry: no loop runs it now.
+        bulkDb.getDb().prepare(`UPDATE triggers SET next_run_at = ? WHERE id = ?`).run(new Date(Date.now() + 30_000).toISOString(), out.triggerId);
+        return { runId: s.id, tid: out.triggerId };
+      };
+
+      it('the owner\'s stop is accepted with 202, recorded in the ledger, and the trigger made due', async () => {
+        const { runId, tid } = writingRun();
+        expect(bulkTriggers.getDue().map((t) => t.id)).not.toContain(tid);
+        const res = await jsonFetch(`/api/tasks/${tid}/stop`, { method: 'POST' });
+        expect(res.status).toBe(202);
+        expect((await res.json() as { requested: boolean }).requested).toBe(true);
+        expect(bulkLedger.isStopRequested(runId)).toBe(true);
+        expect(bulkTriggers.getDue().map((t) => t.id)).toContain(tid);
+      });
+
+      it('a halted run is not running: 409, and nothing is recorded', async () => {
+        const { runId, tid } = writingRun();
+        bulkLedger.halt(runId, BULK_HALT_REASONS.timeBudget);
+        const res = await jsonFetch(`/api/tasks/${tid}/stop`, { method: 'POST' });
+        expect(res.status).toBe(409);
+        expect((await res.json() as { code?: string }).code).toBe('not_running');
+        expect(bulkLedger.isStopRequested(runId)).toBe(false);
+      });
+
+      it('a mandate is refused with 403 before anything is recorded', async () => {
+        const { runId, tid } = writingRun();
+        asMandate();
+        await refusal(await jsonFetch(`/api/tasks/${tid}/stop`, { method: 'POST' }));
+        expect(bulkLedger.isStopRequested(runId)).toBe(false);
+      });
+
+      it('the read phase\'s trigger records no stop on the write run', async () => {
+        const { runId } = writingRun();
+        const previewTid = bulkTriggers.armBulkEffect({ runId, effect: 'bulk_preview', title: 'x', nextRunAt: new Date().toISOString() });
+        expect(previewTid).toBe(bulkPreviewTriggerId(runId));
+        const res = await jsonFetch(`/api/tasks/${previewTid}/stop`, { method: 'POST' });
+        expect(res.status).toBe(409);
+        expect(bulkLedger.isStopRequested(runId)).toBe(false);
+      });
+
+      it('a run whose phase reads no stop (unstoppable): 409 as before, and no stop recorded', async () => {
+        const { runId, tid } = writingRun();
+        const requestBulkStop = vi.fn(() => true);
+        swap('getWorkerLoop', () => ({ runningStarterTag: () => undefined, runningPlanTag: () => undefined, stopTask: () => ({ kind: 'unstoppable', effect: 'bulk_apply' }), requestBulkStop }));
+        const res = await jsonFetch(`/api/tasks/${tid}/stop`, { method: 'POST' });
+        expect(res.status).toBe(409);
+        expect((await res.json() as { code?: string }).code).toBe('unstoppable');
+        expect(requestBulkStop).not.toHaveBeenCalled();
+        expect(bulkLedger.isStopRequested(runId)).toBe(false);
+      });
     });
   });
 
