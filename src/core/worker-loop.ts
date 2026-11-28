@@ -1054,10 +1054,10 @@ export class WorkerLoop {
    * when it is told, so its time stays the first refusal's; a refusal inside a run is recorded
    * each time, since the run was started and its schedule moves on (`recordTaskRun`).
    *
-   * A one-shot stopped inside its run is not due again at the next tick, where the same cause
-   * would stop it again: it is due again when the cap opens, or after {@link NOT_RUN_RETRY_MS}
-   * for a check before the run, the content check or a cap whose spend cannot be checked. A run started by hand
-   * keeps its schedule as it was.
+   * A one-shot stopped inside its run does not come here: `executeStandard` records it as a
+   * success that ends it ({@link #isOneShot}). The retry time below is kept for such a record
+   * should one arrive: due again when the cap opens, or after {@link NOT_RUN_RETRY_MS}. A run
+   * started by hand keeps its schedule as it was.
    *
    * The notice names no thread (the run wrote none) and offers no follow-up: there is nothing to
    * show in detail and nothing to run again by hand while the cause holds.
@@ -1122,16 +1122,16 @@ export class WorkerLoop {
     });
   }
 
-  /**
-   * Whether `Session.run` ended before the model was called, with lynox's own sentence as its
-   * answer: the spending cap or a check before the run blocked it (`run_blocked`), or the content
-   * check refused its task (`content_refused`). Either way nothing of the run happened.
-   */
   /** A trigger that runs once: no schedule, no watch, not started by events. */
   static #isOneShot(task: TriggerRecord): boolean {
     return !task.schedule_cron && !task.watch_config && task.source !== 'webhook';
   }
 
+  /**
+   * Whether `Session.run` ended before the model was called, with lynox's own sentence as its
+   * answer: the spending cap or a check before the run blocked it (`run_blocked`), or the content
+   * check refused its task (`content_refused`). Either way nothing of the run happened.
+   */
   static #didNotRun(session: Pick<Session, 'getLastRunNotice'>): boolean {
     const notice = session.getLastRunNotice?.();
     return notice === 'run_blocked' || notice === CONTENT_REFUSED_NOTE;

@@ -263,7 +263,6 @@ otherRun?: string | undefined): string {
 export const FIXED_NOTICE_SENTENCES: { readonly [K in keyof WorkerNotices]?: (notices: WorkerNotices) => readonly string[] } = {
   memberEndForMandates: (notices) => MEMBER_ENDS.map((end) => notices.memberEndForMandates(end)),
   resumedRunNotContained: (notices) => [true, false].map((provisioned) => notices.resumedRunNotContained(provisioned)),
-  hookBlocked: (notices) => [true, false].map((managed) => notices.hookBlocked(managed)),
 };
 export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
   'consentManyTitle', 'consentOneBody', 'failed', 'workflowRefUnresolved',
@@ -276,7 +275,8 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   'watchChanged', 'watchFetchFailed', 'watchFetchReason',
   'watchPolicyRefused',
   // A run that never started: the task's title, the budget's amounts, the times it names.
-  'notRunTitle', 'capReached', 'periodStarts', 'notRunRetryAt', 'capTooSmall',
+  // `hookBlocked` puts in nothing, but is only ever stored with its next step after it.
+  'notRunTitle', 'capReached', 'periodStarts', 'notRunRetryAt', 'capTooSmall', 'hookBlocked',
   'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn',
 ]);
 

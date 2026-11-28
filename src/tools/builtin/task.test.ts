@@ -1674,6 +1674,16 @@ describe('Task Tools', () => {
           expect(out).not.toContain('other_run_text');
         });
 
+        it.each([true, false])(`a ${lang} check-before-the-start sentence (managed %s), stored alone by another run, is fenced`, async (managed) => {
+          const id = await mkSchedule(`Hook ${lang} ${managed}`);
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          const part = WORKER_NOTICES[lang].hookBlocked(managed);
+          failWith(id, part);
+          const rest = after(await taskListTool.handler({}, asReadOn(lang)), `Hook ${lang} ${managed}`);
+          expect(rest[0]).toBe(POINTER);
+          expect(rest[3]).toBe(part);
+        });
+
         it(`a ${lang} sentence that is only ever part of a result, stored alone, is fenced`, async () => {
           const id = await mkSchedule(`Fragment ${lang} sentence`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
