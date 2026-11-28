@@ -639,6 +639,43 @@ describe('the dialog', () => {
 		expect(under(now, boxes[0]!)).toBe(false);
 	});
 
+	it('after a change, a gone line whose new line is in doubt (one of a kind gone, two new) stands where it stood, not under either', async () => {
+		// Daily runs again; then Weekly runs again under the owner's name and Nightly runs again, Daily not.
+		await open([ENDED]);
+		let d = await openDialog();
+		const daily = d.querySelector('[data-takeover-part="released"]')!.textContent!.trim();
+		expect(daily).toContain('Daily');
+		reset();
+		const moved = FULL();
+		moved['alsoReleased'] = [{ id: 'p-c', title: 'Weekly' }, { id: 'p-n', title: 'Nightly' }];
+		d = await confirmChanged(moved);
+		const released = [...d.querySelectorAll<HTMLElement>('[data-takeover-part="released"]')];
+		expect(released).toHaveLength(2);
+		expect(released.every((r) => r.hasAttribute('data-stamp-changed'))).toBe(true);
+		const box = [...d.querySelectorAll<HTMLElement>('[data-testid="takeover-removed-lines"]')].find((b) => b.textContent?.includes('Daily'))!;
+		expect([...box.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim())).toContain(daily);
+		// Where it stood: under the lapsing line of Hourly, the last line before it that still stands.
+		expect(under(d.querySelector('[data-takeover-part="lapsing"]')!, box)).toBe(true);
+		expect(released.some((r) => under(r, box))).toBe(false);
+	});
+
+	it('after a change, each old line stands under the new line of its own kind, not under the first changed line', async () => {
+		const moved = FULL();
+		(moved['connections'] as Array<Record<string, unknown>>)[0]!['account'] = 'Second store';
+		moved['alsoReleased'] = [{ id: 'p-r', title: 'Daily' }, { id: 'p-n', title: 'Nightly' }];
+		const d = await confirmChanged(moved);
+		const connection = d.querySelector<HTMLElement>('[data-takeover-part="connection"]')!;
+		const released = [...d.querySelectorAll<HTMLElement>('[data-takeover-part="released"]')].find((r) => r.textContent?.includes('Nightly'))!;
+		expect(connection.hasAttribute('data-stamp-changed')).toBe(true);
+		expect(released.hasAttribute('data-stamp-changed')).toBe(true);
+		const boxes = [...d.querySelectorAll<HTMLElement>('[data-testid="takeover-removed-lines"]')];
+		const connBox = boxes.find((b) => b.textContent?.includes('Main store'))!;
+		const relBox = boxes.find((b) => b.textContent?.includes('Dann läuft auch der Plan'))!;
+		expect(under(connection, connBox)).toBe(true);
+		expect(under(released, relBox)).toBe(true);
+		expect(connBox).not.toBe(relBox);
+	});
+
 	it('after a change, a lapsing line that names its plan is not marked when only the line before it changed, and is not in the box', async () => {
 		await open([ENDED]);
 		let d = await openDialog();
