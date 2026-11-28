@@ -595,6 +595,68 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(maxActive).toBe(1);
   });
 
+  // Seven independent steps, at most two at a time. s0 fails while s1 still runs, so the pool
+  // hands out s2 to the worker s0 freed; s1 is held until after that, so its worker comes back
+  // to the pool after the failure too.
+  const failingWidePhase = async (onFailure: Manifest['on_failure']): Promise<{ state: RunState; started: string[] }> => {
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-fail', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        ...Array.from({ length: 5 }, (_, i) => ({ id: `s${i + 2}`, agent: `agent-${i + 2}`, runtime: 'mock' as const })),
+      ],
+      gate_points: [], on_failure: onFailure,
+    };
+    mockSpawnInline
+      .mockImplementationOnce(async () => { throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 };
+      });
+    const started: string[] = [];
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], limits: { maxParallelSteps: 2 },
+      hooks: { onStepStart: (id) => { started.push(id); } },
+    });
+    return { state, started };
+  };
+
+  it('under on_failure: stop, a capped phase starts none of its held steps after a step failed', async () => {
+    const { state, started } = await failingWidePhase('stop');
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('s0 broke');
+    expect(started).toEqual(['s0', 's1']);
+    // s1 was already running and finishes; nothing the pool still held started.
+    expect(state.outputs.get('s1')?.result).toBe('s1-r');
+    expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+  });
+
+  it('under on_failure: stop, the first steps of a capped phase start together even when one fails before it awaits', async () => {
+    // s0 fails at once (an orphan input), before the pool's second worker takes s1. s1 is in
+    // the first batch and runs as in an uncapped phase; only the steps the pool held do not.
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-fail-sync', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 'agent-0', runtime: 'mock', input_from: ['nonexistent'] },
+        ...Array.from({ length: 4 }, (_, i) => ({ id: `s${i + 1}`, agent: `agent-${i + 1}`, runtime: 'mock' as const })),
+      ],
+      gate_points: [], on_failure: 'stop',
+    };
+    const mockResponses = new Map(manifest.agents.map((a) => [a.agent, 'r']));
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, mockResponses, limits: { maxParallelSteps: 2 } });
+    expect(state.status).toBe('failed');
+    expect(state.outputs.has('s1')).toBe(true);
+    expect(['s2', 's3', 's4'].some((id) => state.outputs.has(id))).toBe(false);
+  });
+
+  it('under on_failure: continue, the same capped phase still starts every held step', async () => {
+    // The control for the test above: same phase, same failure, only the policy differs.
+    const { state, started } = await failingWidePhase('continue');
+    expect(started).toEqual(['s0', 's1', 's2', 's3', 's4', 's5', 's6']);
+    expect(state.outputs.get('s0')?.error).toBe('s0 broke');
+  });
+
   it('an ABSENT maxParallelSteps still means unbounded (the v1.1 contract)', async () => {
     // The counter-direction of the test above: the clamp must not turn "no
     // limits declared" into a bound. Without this, tightening the malformed case

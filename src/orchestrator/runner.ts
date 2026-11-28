@@ -1012,8 +1012,19 @@ async function runParallel(
     // one outcome a limiter must never produce. `parallelStepCapFor` maps a
     // present-but-malformed value to the tightest bound (1) instead.
     const cap = parallelStepCapFor(options.limits?.maxParallelSteps, 1);
+    // Under `on_failure: 'stop'` a failed step ends the run, so the pool starts none of the steps
+    // it still HOLDS — the ones past the first `cap`, which wait for a free worker. Each of them
+    // could write or send after the owner said to stop on failure. The first `cap` start
+    // together, as every step of an uncapped phase does, and finish: whether one of them starts
+    // must not depend on whether a sibling happened to fail before its first await. Read before
+    // executeStep, so a held step does nothing at all.
+    const held = new Set(cap !== undefined ? phase.stepIds.slice(cap) : []);
+    const runPooled = (stepId: string): Promise<StepResult> =>
+      held.has(stepId) && manifest.on_failure === 'stop' && state.status === 'failed'
+        ? Promise.resolve('halt')
+        : runStep(stepId);
     const settled = cap !== undefined
-      ? await mapAllSettledWithConcurrency(phase.stepIds, cap, runStep)
+      ? await mapAllSettledWithConcurrency(phase.stepIds, cap, runPooled)
       : await Promise.allSettled(phase.stepIds.map(runStep));
 
     options.hooks?.onPhaseComplete?.(phase.phaseIndex);
@@ -1142,7 +1153,8 @@ async function executeStep(
   // A run already ended for its makers' access — by a sibling's sub-run, or by a check that threw
   // once — starts no further step, even when reading the access again would now let it: the
   // pool of a capped phase hands out every step it holds. Only that cause: a sibling's gate
-  // rejection or failure leaves the steps of its phase to finish, as the parallel contract says.
+  // rejection or failure leaves the steps of its phase to finish, as the parallel contract says
+  // (under `on_failure: 'stop'`, the pool of a capped phase starts none it still holds: runParallel).
   if (state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
   if (stopForEndedAuthor(options, state)) return 'halt';
 

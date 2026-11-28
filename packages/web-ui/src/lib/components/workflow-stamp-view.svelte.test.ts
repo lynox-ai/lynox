@@ -611,10 +611,10 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		expect(q('stamp-on-failure')?.textContent?.trim()).toBe('halt');
 	});
 
-	it('the stop strategy has its own name, and a line under it that the steps due along with the failed one still start', async () => {
+	it('the stop strategy has its own name, and a line under it that steps already running finish and no others start', async () => {
 		await openStamp(twoSteps('d1', undefined, { onFailure: 'stop' }));
 		expect(q('stamp-on-failure')?.textContent?.trim()).toBe('Keine Folgeschritte starten');
-		expect(q('stamp-on-failure-note')?.textContent?.trim()).toBe('Schritte, die mit dem fehlgeschlagenen an der Reihe waren, starten noch und laufen zu Ende.');
+		expect(q('stamp-on-failure-note')?.textContent?.trim()).toBe('Schritte, die beim Fehlschlag schon liefen, laufen noch zu Ende. Weitere starten nicht.');
 		// Under the name: the next element after the strategy's own value.
 		expect(q('stamp-on-failure')!.nextElementSibling).toBe(q('stamp-on-failure-note'));
 	});
