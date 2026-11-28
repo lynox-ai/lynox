@@ -2528,7 +2528,9 @@ export class WorkerLoop {
         // devices, and to the mandate the run is for, whose run it is. A push skips the access
         // trail and lands on a lock screen.
         await this.notificationRouter.notify({ ...failure, audience: 'owner' });
-        const failedFor = questionMandate(this.#runAs(task.id, starter));
+        // The captured ENTRY, not a lookup (above): a shutdown may have cleared the map, and a
+        // mandate's answer may have made the run its own since it started (`starter`).
+        const failedFor = questionMandate(entry.planOf ?? entry.starter ?? OWNER_PRINCIPAL);
         if (failedFor !== null) await this.notificationRouter.notify({ ...failure, ...failedFor });
       }
     } finally {
