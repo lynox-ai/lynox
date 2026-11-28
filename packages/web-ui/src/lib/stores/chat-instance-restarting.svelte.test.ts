@@ -21,11 +21,13 @@ const SENTENCE = {
 } as const;
 
 let store: Store;
+let runCalls: number;
 
-function serve(run: () => Response): void {
+function serve(run: (n: number) => Response): void {
+	runCalls = 0;
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
 		const url = String(input);
-		if (url.endsWith('/run')) return run();
+		if (url.endsWith('/run')) return run(++runCalls);
 		if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		return json({ messages: [], activeRun: null });
@@ -64,6 +66,19 @@ describe('a send the server refuses while it restarts', () => {
 			expect(mine.map((m) => m.failed), 'the message stays, marked for a tap to send again').toEqual([true]);
 		});
 	}
+
+	it('is not sent a second time to the restarting instance: the first answer\'s reason stands', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		setLocale('en');
+		// A second send would meet a proxy's 502 without the code, as an instance going away answers.
+		serve((n) => (n === 1 ? json({ error: SERVER_TEXT, code: 'instance_restarting' }, 503) : new Response('Bad Gateway', { status: 502 })));
+
+		await store.sendMessage('hallo');
+		await settle();
+
+		expect(runCalls, 'sent once').toBe(1);
+		expect(store.getChatError()).toBe(SENTENCE.en);
+	});
 
 	it('control: a 503 without that code keeps the generic text', async () => {
 		const { setLocale, t } = await import('../i18n.svelte.js');

@@ -1279,8 +1279,8 @@ function mapApiError(status: number, detail: string, code?: string): string {
 	// A stable code from the engine decides before any text does.
 	if (code === STREAM_INCOMPLETE_CODE) return t('chat.error_incomplete');
 	// A send the server refused because it is restarting: the message was not run, and sending it
-	// again in a moment is all there is to do. The code rides in the refusal's body.
-	if ((code ?? bodyCode(detail)) === INSTANCE_RESTARTING_CODE) return t('chat.error_instance_restarting');
+	// again in a moment is all there is to do.
+	if (code === INSTANCE_RESTARTING_CODE) return t('chat.error_instance_restarting');
 	const lower = detail.toLowerCase();
 	if (status === 409) return t('chat.error_busy');
 	if (status === 401 || lower.includes('authentication') || lower.includes('invalid_api_key') || lower.includes('invalid x-api-key')) {
@@ -1979,8 +1979,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		});
 	}
 
-	// Provider error (502/503) — retry once after 2s (Vertex AI cold start)
-	if ((res.status === 502 || res.status === 503) && !retried) {
+	// Provider error (502/503) — retry once after 2s (Vertex AI cold start). Not the server's own
+	// 503 for a restart: the message was not run, the instance is going away, and a second send
+	// would meet a refused connection or a proxy's 502 instead of the reason.
+	const restarting = res.status === 503 && bodyCode(await res.clone().text().catch(() => '')) === INSTANCE_RESTARTING_CODE;
+	if ((res.status === 502 || res.status === 503) && !retried && !restarting) {
 		retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
 		await new Promise(r => setTimeout(r, 2000));
 		retryStatus = null;
@@ -2226,7 +2229,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			chatErrorDetail = null;
 			return;
 		}
-		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '');
+		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', bodyCode(chatErrorDetail ?? ''));
 		// Remove empty assistant message and mark user message as failed
 		if (messages[assistantIdx] && !messages[assistantIdx]!.content) messages.splice(assistantIdx, 1);
 		if (messages[userMsgIdx]) messages[userMsgIdx]!.failed = true;
