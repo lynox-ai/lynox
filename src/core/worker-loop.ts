@@ -58,7 +58,7 @@ import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptT
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
 import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
-import { maskSecretPatterns } from './secret-store.js';
+import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
 import { WORKER_PROMPT_SUFFIX } from './prompts.js';
 import { persistentBudgetHeadroom, reservePersistentBudget, releaseReservation, getSessionCostCeiling, checkPersistentBudget } from './session-budget.js';
 // Pure budget arithmetic, no I/O. It lives under src/server/ because the HTTP
@@ -2804,7 +2804,7 @@ export class WorkerLoop {
         settleSpend: (row, entry) => history?.settleBulkJudgeCost(row, entry),
         budgetAllows: () => checkPersistentBudget().allowed,
         scanSecret: detectSecretInContent,
-        maskVault: (text) => secretStore ? secretStore.maskSecrets(text) : text,
+        maskVault: (text) => secretStore ? secretStore.maskSecrets(text) : maskEngineEnvSecrets(text),
         columns: (collection) => {
           if (!dataStore) return null;
           try {
@@ -3246,7 +3246,7 @@ export class WorkerLoop {
       // `onBoxBlock`): the stored row keeps them for the owner's own UI, the copy that leaves
       // the box carries the field names the question lists, never the values.
       const offBoxText = flattenPrompt(offBoxPrompt(rawQuestion));
-      const offBoxQuestion = secretStore ? secretStore.maskAll(offBoxText) : offBoxText;
+      const offBoxQuestion = secretStore ? secretStore.maskAll(offBoxText) : maskEngineEnvSecrets(offBoxText);
       // A contained run's question leaves as a fixed sentence and without its options: it may
       // quote what a connected store returned, which no vault mask knows (`error-egress.ts`).
       const questionReduced = errorTextReduced(this.engine.getToolContext().containment, {
@@ -3269,7 +3269,7 @@ export class WorkerLoop {
         // The options leave the box too (the mail channel lists them), so they are masked like the body.
         inquiry: questionReduced
           ? { question: notices.containedQuestionInquiry }
-          : { question: offBoxQuestion, options: meta?.consent !== undefined ? consentInquiryOptions(meta.consent, noticeLanguage(this.engine.config?.language), meta.consentAction) : inquiryOptions(options)?.map((o) => (secretStore ? secretStore.maskAll(o) : o)) },
+          : { question: offBoxQuestion, options: meta?.consent !== undefined ? consentInquiryOptions(meta.consent, noticeLanguage(this.engine.config?.language), meta.consentAction) : inquiryOptions(options)?.map((o) => (secretStore ? secretStore.maskAll(o) : maskEngineEnvSecrets(o))) },
       };
       // To whoever can answer it (`questionMandate`); whether it reached the owner is what is recorded.
       void this.notificationRouter.notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
@@ -4077,7 +4077,7 @@ export class WorkerLoop {
       threadStore: () => this.engine.getThreadStore(),
       // The vault's mask only, as on the task path: the generic pattern fallback mangles text a
       // human has to read and answer.
-      maskOffBox: (text) => this.engine.getSecretStore()?.maskAll(text) ?? text,
+      maskOffBox: (text) => this.engine.getSecretStore()?.maskAll(text) ?? maskEngineEnvSecrets(text),
       notify: (msg) => this.notificationRouter.notify(msg),
       // Through the engine, as an escalation's is, so the hooks hear of a question that reached nobody.
       recordDelivery: () => this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: runId, kind: 'question' }), 'question'),

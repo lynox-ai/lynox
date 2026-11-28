@@ -88,6 +88,7 @@ import { shopifyExchangeSwitchOn } from '../tools/builtin/http.js';
 import type { RunHistory } from './run-history.js';
 import type { LynoxContext, MemoryScopeRef } from '../types/index.js';
 import type { SecretStore } from './secret-store.js';
+import { maskEngineEnvSecrets } from './secret-store.js';
 import type { EmbeddingProvider } from './embedding.js';
 import type { KnowledgeLayer } from './knowledge-layer.js';
 import type { DataStore } from './data-store.js';
@@ -1956,7 +1957,7 @@ export class Session {
             status: isAbort ? 'aborted' : 'failed',
             // A loop guard's stop is an abort too; the reason tells it from a stop by the user.
             ...(guardStop !== null ? { stopReason: guardStop } : {}),
-            errorText: secretStore ? secretStore.maskSecrets(errorDetail) : errorDetail,
+            errorText: secretStore ? secretStore.maskSecrets(errorDetail) : maskEngineEnvSecrets(errorDetail),
           });
         } catch {
           // Fire-and-forget
@@ -2289,7 +2290,7 @@ export class Session {
     // source content, so masking the in-context copy costs nothing and keeps every
     // downstream copy consistent.
     const summarySecretStore = this.engine.getSecretStore();
-    if (summarySecretStore) summary = summarySecretStore.maskSecrets(summary);
+    summary = summarySecretStore ? summarySecretStore.maskSecrets(summary) : maskEngineEnvSecrets(summary);
 
     // Evict large tool results into the blob store BEFORE the reset, so the
     // verbatim payloads survive the history wipe and stay recallable via
