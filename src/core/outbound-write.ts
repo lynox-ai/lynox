@@ -1193,8 +1193,8 @@ function escapedLiteralHides(text: string, mask: (text: string) => string, seen:
  * wrongly in a pass from the left, and the quotes before it in a pass from the right; so the
  * literals are read in several passes and all of them count: for each quote, double and single
  * (JSON5 and some .NET parsers take single-quoted strings), from the left and from the right, and
- * once more by a pass that knows both quotes and skips `//` and `/* *\/` comments the way such a
- * parser does. Reading more literals only ever finds more secrets, never fewer. Each pass is
+ * once more by a pass that knows both quotes and skips `/* *\/` comments the way such a parser does
+ * (a quote in a `//` comment opens nothing past its line, where a literal ends anyway). Reading more literals only ever finds more secrets, never fewer. Each pass is
  * linear in the length of `text`.
  */
 function escapedLiterals(text: string): string[] {
@@ -1204,7 +1204,7 @@ function escapedLiterals(text: string): string[] {
     for (const literal of literalsFromLeft(text, quote)) out.add(literal);
     for (const literal of literalsFromRight(text, quote)) out.add(literal);
   }
-  if (text.includes("'") || text.includes('/')) {
+  if (text.includes("'") || text.includes('/*')) {
     for (const literal of literalsAsTokens(text)) out.add(literal);
   }
   return [...out];
@@ -1287,7 +1287,7 @@ function literalsFromRight(text: string, quote: string): string[] {
 /**
  * The literals of `text` that hold an escape, read the way a JSON5-style tokenizer reads them: a
  * double or a single quote opens a literal that only the same quote closes, and outside a literal
- * `//` to the line's end and `/* … *\/` are comments, whose quotes open nothing.
+ * `/* … *\/` is a comment, whose quotes open nothing.
  */
 function literalsAsTokens(text: string): string[] {
   const out: string[] = [];
@@ -1295,11 +1295,7 @@ function literalsAsTokens(text: string): string[] {
   // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
   while (at < text.length) {
     const c = text[at];
-    if (c === '/' && text[at + 1] === '/') {
-      const next = text.indexOf('\n', at + 2);
-      if (next < 0) return out;
-      at = next + 1;
-    } else if (c === '/' && text[at + 1] === '*') {
+    if (c === '/' && text[at + 1] === '*') {
       const next = text.indexOf('*/', at + 2);
       if (next < 0) return out;
       at = next + 2;

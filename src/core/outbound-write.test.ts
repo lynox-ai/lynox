@@ -1509,8 +1509,12 @@ describe('a secret inside JSON text inside a value', () => {
       refusedEverywhere(`/* say " */ {"token":${esc}}`);
       refusedEverywhere(`{"a":1 /* it"s */, "token":${esc}}`);
       refusedEverywhere(`{'a':'say "hi','token':${esc}}`);
+      // Stray quotes on both sides, so the passes from the left and from the right both pair them wrongly.
+      refusedEverywhere(`/* a"b */ {"token":${esc}} /* c"d */`);
+      refusedEverywhere(`{'a':'say "hi','token':${esc},'b':'it"s'}`);
       shownEverywhere(`/* say " */ {"token":"\\u0061"}`);
       shownEverywhere(`{'a':'say "hi','token':"\\u0061"}`);
+      shownEverywhere(`/* a"b */ {"token":"\\u0061"} /* c"d */`);
     });
 
     it('a stored value that holds `&` or `=`, behind a stray quote', () => {
