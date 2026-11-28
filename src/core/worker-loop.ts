@@ -72,7 +72,7 @@ import { WORKFLOW_ENDED_MID_RUN_ERROR } from '../orchestrator/run-source.js';
 import { runStepIds, stepRunNames, storedStepOrder } from '../orchestrator/step-id.js';
 import { failedRunBody } from './escalation-failure.js';
 import { asksOnlyViaAskUser } from '../orchestrator/human-in-the-loop.js';
-import { WorkflowQuestions } from './workflow-questions.js';
+import { WorkflowQuestions, questionMandate } from './workflow-questions.js';
 import { WEBHOOK_AWAITS_STAMP_REASON, workflowAwaitsStampResult, workflowStampStateOf } from './workflow-stamp.js';
 import { compose, engineText, renderFence } from './data-boundary.js';
 import { openRunGroup } from './run-group.js';
@@ -3196,11 +3196,11 @@ export class WorkerLoop {
       // then mails the owner a fixed text that names neither the question nor the task.
       const recordDelivery = this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: session.sessionId, kind: 'question' }), 'question');
       const notices = this.#notices();
-      void this.notificationRouter.notify({
+      const asked = {
         title: `\u2753 ${task.title}`,
         body: questionReduced ? notices.containedQuestion : offBoxQuestion,
         taskId: task.id,
-        priority: 'high',
+        priority: 'high' as const,
         // Deep-link to the asking thread so a tap opens the conversation where
         // the answer is expected (sw.js routes `data.threadId` \u2192 `/app?thread=\u2026`).
         // `promptId` rides along so a client can settle this exact row.
@@ -3209,9 +3209,13 @@ export class WorkerLoop {
         inquiry: questionReduced
           ? { question: notices.containedQuestionInquiry }
           : { question: offBoxQuestion, options: meta?.consent !== undefined ? consentInquiryOptions(meta.consent, noticeLanguage(this.engine.config?.language), meta.consentAction) : inquiryOptions(options)?.map((o) => (secretStore ? secretStore.maskAll(o) : o)) },
-      }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
+      };
+      // To whoever can answer it (`questionMandate`); whether it reached the owner is what is recorded.
+      void this.notificationRouter.notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
         process.stderr.write(`[lynox:worker] recording a task question's delivery failed: ${processErrorText(err)}\n`);
       });
+      const askedOf = questionMandate(this.#runAs(task.id, starter));
+      if (askedOf !== null) void this.notificationRouter.notify({ ...asked, ...askedOf }).catch(() => { /* best effort, as every push */ });
       try {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
@@ -4177,7 +4181,7 @@ export class WorkerLoop {
    * mandate gets the notices the owner gets, in the sentence that is true for it. A push without an
    * audience would reach every live grant's devices with the lines.
    */
-  async #notifyMemberEnd(message: NotificationMessage, forMandates: string): Promise<void> {
+  async #notifyMemberEnd(message: Omit<NotificationMessage, 'audience' | 'mandateId'>, forMandates: string): Promise<void> {
     const owner = this.notificationRouter.notify({ ...message, audience: 'owner' });
     // Only what names the end: no deep link into the run's thread and no follow-ups, which would
     // lead a mandate back to the reply this sentence stands in for.

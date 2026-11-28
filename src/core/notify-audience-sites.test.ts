@@ -1,0 +1,148 @@
+/**
+ * Census of the places in `src/` that hand a notification on: every call whose RESOLVED signature
+ * takes a `NotificationMessage` (the router's `notify` and `sendTo`, a channel's `send`, and every
+ * function a caller passes a message through). The router has no default reader: a message that
+ * names no `audience` reaches every device of the instance, the owner's and every live grant's.
+ * So every place says whom its message is for:
+ *  - `audience`: the TYPE of what it hands over has an `audience` that is neither optional nor
+ *    possibly undefined, in every member of a union;
+ *  - `passes through`: it hands on a parameter of the function it sits in, whose own callers are
+ *    places in turn;
+ *  - `broadcast`: it names none on purpose, because every reader of the instance is to read the
+ *    same sentence. Such a place stands here with its reason.
+ * The census fails both ways: a place not in the list, a listed place that is gone, and a listed
+ * place that no longer names what the list says.
+ *
+ * What it does not see: a message whose `audience` is removed after the place read its type
+ * (`delete`, a looser alias), a cast on what a place hands over (believed by the type checker), a
+ * call that does not resolve to such a signature (`any`, `Reflect`), and code outside the program.
+ */
+import { describe, it, expect } from 'vitest';
+import ts from 'typescript';
+import { join, relative } from 'node:path';
+
+const ROOT = join(import.meta.dirname, '..', '..');
+
+type Names = 'audience' | 'passes through' | 'broadcast';
+interface Site { file: string; fn: string; names: Names | 'nothing'; why?: string }
+
+/** Every place in src that hands a notification on, and whom it is for. */
+const SITES: readonly Site[] = [
+  { file: 'core/approval-notice.ts', fn: 'notify', names: 'passes through' },
+  { file: 'core/approval-notice.ts', fn: 'sendRound', names: 'audience' },
+  { file: 'core/approval-notice.ts', fn: 'sendRound', names: 'audience' },
+  { file: 'core/engine.ts', fn: '_initIntegrations', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/escalation.ts', fn: 'sendWakeup', names: 'passes through' },
+  { file: 'core/notification-router.ts', fn: 'notify', names: 'passes through' },
+  { file: 'core/notification-router.ts', fn: 'sendTo', names: 'passes through' },
+  { file: 'core/worker-loop.ts', fn: 'executeReminder', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'broadcast', why: 'a run\'s end without member-connection lines: every reader of the instance reads the same end' },
+  { file: 'core/worker-loop.ts', fn: '#notifyMemberEnd', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: '#notifyMemberEnd', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: 'notify', names: 'passes through' },
+  { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'broadcast', why: 'a run\'s end not told apart by reader and without member-connection lines: every reader reads the same end' },
+  { file: 'core/worker-loop.ts', fn: '#runFramed', names: 'broadcast', why: 'a run that failed or was stopped: every reader of the instance reads the same end' },
+  { file: 'core/worker-loop.ts', fn: '#sayEvent', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/worker-loop.ts', fn: '#tellAwaitsStampOnce', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/workflow-questions.ts', fn: '#notify', names: 'audience' },
+  { file: 'core/workflow-questions.ts', fn: '#notify', names: 'audience' },
+  { file: 'integrations/inbox/inbox-reminder-poller.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'integrations/inbox/notifier.ts', fn: 'notifyNewItem', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'integrations/mail/escalation-mail-channel.ts', fn: 'send', names: 'passes through' },
+  { file: 'integrations/push/web-push-channel.ts', fn: 'sendDetailed', names: 'passes through' },
+  { file: 'integrations/push/web-push-channel.ts', fn: 'send', names: 'passes through' },
+  { file: 'server/http-api.ts', fn: '_registerRoutes', names: 'broadcast', why: 'the test push, sent only to the asking reader\'s own devices (sendDetailed\'s onlyFor)' },
+];
+
+/** The name of the function, method or arrow binding a node sits in. */
+function enclosingFn(node: ts.Node): string {
+  for (let n: ts.Node | undefined = node.parent; n; n = n.parent) {
+    if ((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isGetAccessor(n)) && n.name) return n.name.getText();
+    if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && ts.isVariableDeclaration(n.parent)) return n.parent.name.getText();
+    if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && ts.isPropertyAssignment(n.parent)) return n.parent.name.getText();
+  }
+  return '<top>';
+}
+
+/** The places in `srcRoot` that hand a `NotificationMessage` (declared in `routerFile`) on. */
+export function censusOf(program: ts.Program, srcRoot: string, routerFile: string): Site[] {
+  const checker = program.getTypeChecker();
+  const router = program.getSourceFile(routerFile);
+  if (router === undefined) throw new Error(`no ${routerFile} in the program`);
+  let messageSymbol: ts.Symbol | undefined;
+  ts.forEachChild(router, (n) => {
+    if (ts.isInterfaceDeclaration(n) && n.name.text === 'NotificationMessage') messageSymbol = checker.getSymbolAtLocation(n.name);
+  });
+  if (messageSymbol === undefined) throw new Error('no NotificationMessage interface');
+  const isMessage = (t: ts.Type): boolean => (t.getSymbol() ?? t.aliasSymbol) === messageSymbol;
+
+  /** Whether every member of `t` carries an `audience` that is required and never undefined. */
+  const namesAudience = (t: ts.Type, at: ts.Node): boolean => {
+    const members = t.isUnion() ? t.types : [t];
+    return members.every((m) => {
+      if (m.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return false;
+      const prop = m.getProperty('audience');
+      if (prop === undefined || (prop.flags & ts.SymbolFlags.Optional) !== 0) return false;
+      const pt = checker.getTypeOfSymbolAtLocation(prop, at);
+      const parts = pt.isUnion() ? pt.types : [pt];
+      return parts.every((p) => (p.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Any | ts.TypeFlags.Unknown)) === 0);
+    });
+  };
+
+  /** Whether `arg` is a parameter of a function it sits in, handed on unchanged. */
+  const isOwnParameter = (arg: ts.Expression): boolean => {
+    if (!ts.isIdentifier(arg)) return false;
+    const decl = checker.getSymbolAtLocation(arg)?.valueDeclaration;
+    return decl !== undefined && ts.isParameter(decl);
+  };
+
+  const sites: Site[] = [];
+  for (const sf of program.getSourceFiles()) {
+    if (!sf.fileName.startsWith(srcRoot) || sf.isDeclarationFile || /\.test\.ts$/.test(sf.fileName)) continue;
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const sig = checker.getResolvedSignature(node);
+        const params = sig?.getParameters() ?? [];
+        params.forEach((p, i) => {
+          const decl = p.valueDeclaration;
+          if (decl === undefined || !isMessage(checker.getTypeOfSymbolAtLocation(p, decl))) return;
+          const arg = node.arguments[i];
+          if (arg === undefined) return;
+          const names: Site['names'] = namesAudience(checker.getTypeAtLocation(arg), arg) ? 'audience' : isOwnParameter(arg) ? 'passes through' : 'nothing';
+          sites.push({ file: relative(srcRoot, sf.fileName), fn: enclosingFn(node), names });
+        });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return sites;
+}
+
+/** How a found place compares to its listed one: a broadcast is listed where the census finds nothing named. */
+const key = (s: Site): string => `${s.file} · ${s.fn} · ${s.names === 'broadcast' ? 'nothing' : s.names}`;
+
+function programFor(root: string): ts.Program {
+  const cfg = ts.readConfigFile(join(root, 'tsconfig.json'), (p) => ts.sys.readFile(p));
+  const parsed = ts.parseJsonConfigFileContent(cfg.config, ts.sys, root);
+  return ts.createProgram(parsed.fileNames, { ...parsed.options, noEmit: true, incremental: false });
+}
+
+describe('notification census', () => {
+  it('every place in src that hands a notification on says whom it is for, or why every reader is', () => {
+    const found = censusOf(programFor(ROOT), join(ROOT, 'src'), join(ROOT, 'src', 'core', 'notification-router.ts'));
+    expect(found.map(key).sort()).toEqual(SITES.map(key).sort());
+    // A broadcast carries its reason; a place that names nothing without one is the finding itself.
+    expect(SITES.filter((s) => s.names === 'nothing' || (s.names === 'broadcast' && (s.why ?? '').length < 20))).toEqual([]);
+  }, 120_000);
+});
