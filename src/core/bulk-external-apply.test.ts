@@ -373,6 +373,56 @@ describe('applying an external run', () => {
     }
   });
 
+  it('counts a target as unchanged when the hung loop\'s send is refused after another loop found it as planned, and its undo leaves it alone', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }]);
+      const run = ledger.getRunForApply(runId)!;
+      const t0 = Date.now();
+      // Loop A claims the target and sends; its send hangs, without an answer yet.
+      expect(ledger.claimTarget(runId, 0, t0)).toBe(true);
+      expect(ledger.markSent(runId, 0)).toBe(true);
+      // Past the bound loop B takes the target and finds it already as planned: someone else set it.
+      const tB = t0 + BULK_CLAIM_STALE_MS + 1_000;
+      expect(ledger.claimTarget(runId, 0, tB)).toBe(true);
+      expect(ledger.recordApplied(run, 0, 'already', tB, null, null, false, false, tB)).toBe(true);
+      // A's send was open at the find, so the target still counts as written.
+      expect(ledger.getStatus(runId, tB)!.heads).toMatchObject({ written: 1, unchanged: 0 });
+      // Then the host refuses A's send: none of the run's sends landed there.
+      expect(ledger.markRefused(runId, 0)).toBe(true);
+      expect(ledger.getStatus(runId, tB)!.heads).toMatchObject({ written: 0, unchanged: 1 });
+      expect(ledger.getStatus(runId, tB)!.foundAsPlanned).toBe(1);
+      expect(ledger.countUndoable(runId)).toBe(0);
+      // Once the run is done, its undo finds nothing to take back.
+      expect(ledger.setPhase(runId, ['approved'], 'writing')).toBe(true);
+      expect(ledger.finish(run)).toBe(true);
+      expect(ledger.planUndo(runId)).toMatchObject({ ok: false, reason: 'nothing_to_undo' });
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps a target written when a refused send leaves another send of the run counted', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }]);
+      const run = ledger.getRunForApply(runId)!;
+      const t0 = Date.now();
+      // Two sends, the second written: one refusal leaves the written one counted.
+      expect(ledger.claimTarget(runId, 0, t0)).toBe(true);
+      expect(ledger.markSent(runId, 0)).toBe(true);
+      expect(ledger.markSent(runId, 0)).toBe(true);
+      expect(ledger.recordApplied(run, 0, 'ok', t0, null, null, false, false, t0)).toBe(true);
+      expect(ledger.markRefused(runId, 0)).toBe(true);
+      expect(ledger.getStatus(runId, t0)!.heads).toMatchObject({ written: 1, unchanged: 0 });
+      expect(ledger.countUndoable(runId)).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
   it('counts a target the host refused and someone else then set as planned as unchanged, and its undo leaves it alone', async () => {
     const s = shop();
     // The host refuses the second write: the run changed nothing there.

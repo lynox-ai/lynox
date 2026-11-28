@@ -281,16 +281,20 @@ async function applyRunEffect(
   const now = deps.now ?? Date.now;
   const heartbeatMs = deps.claimHeartbeatMs ?? BULK_CLAIM_HEARTBEAT_MS;
   const lease = deps.lease ?? null;
+  // A refusal read off the run before any record: a loop that lost the lease meanwhile reads
+  // what the loop holding it did, so it ends displaced like every record of it would.
+  const refusedUnlessDisplaced = (out: BulkEffectOutcome): BulkEffectOutcome =>
+    lease !== null && !ledger.holdsLease(lease) ? displaced() : out;
   const run = ledger.getRunForApply(runId);
-  if (!run) return { status: 'refused', summary: say.noRun };
+  if (!run) return refusedUnlessDisplaced({ status: 'refused', summary: say.noRun });
   if ((effect === 'bulk_undo') !== (run.kind === 'undo')) {
-    return { status: 'refused', summary: say.effectMismatch };
+    return refusedUnlessDisplaced({ status: 'refused', summary: say.effectMismatch });
   }
   if (run.phase !== 'approved' && run.phase !== 'writing') {
-    return { status: 'refused', summary: summarize(ledger, runId, say.notApproved(run.phase), say) };
+    return refusedUnlessDisplaced({ status: 'refused', summary: summarize(ledger, runId, say.notApproved(run.phase), say) });
   }
   if (run.haltReason !== null) {
-    return { status: 'refused', summary: summarize(ledger, runId, say.haltedResume, say) };
+    return refusedUnlessDisplaced({ status: 'refused', summary: summarize(ledger, runId, say.haltedResume, say) });
   }
   if (run.expiresAt === null || now() > Date.parse(run.expiresAt)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.expired, lease) === 'lease') return displaced();
