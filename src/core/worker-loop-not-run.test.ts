@@ -162,6 +162,14 @@ describe('a run the admission refused', () => {
     expect(lines.join(''), 'the log line stays').toContain('Not started');
   });
 
+  it('refused at admission, a mandate\'s trigger tells the owner alone: there is no run it was for yet', async () => {
+    configurePersistentBudget({ costProvider: spendToday(100), dailyCapUSD: 100 });
+    const tm = makeTaskManager([makeTask({ created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA', confirmed_by: 'owner' })]);
+    const router = makeRouter();
+    await ticks(tm, router, 1);
+    expect(router.sent.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined]]);
+  });
+
   it('less left under a cap not reached than a run is started with: told so, with the least it needs', async () => {
     configurePersistentBudget({ costProvider: spendToday(99.98), dailyCapUSD: 100 });
     const tm = makeTaskManager([makeTask()]);
@@ -466,6 +474,19 @@ describe('a run the cap or a hook stopped inside the session', () => {
       expect(body, `tier '${tier}'`).not.toContain('support@');
       expect(body).toContain('The daily budget of $5.00 is reached (today $5.00). A new day starts tomorrow at');
     }
+  });
+
+  it('stopped in its run, the owner\'s trigger tells the owner\'s devices only', async () => {
+    const { router } = await runBlocked(blockedSession('Run blocked: x', undefined));
+    expect(router.sent.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined]]);
+  });
+
+  it('stopped in its run, a mandate\'s trigger tells the owner and that mandate, no other, the same notice', async () => {
+    const task = makeTask({ created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA', confirmed_by: 'owner' });
+    const { router } = await runBlocked(blockedSession('Run blocked: x', undefined), task);
+    expect(router.sent.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    expect(router.sent[1]!.body).toBe(router.sent[0]!.body);
+    expect(router.sent[1]!.title).toBe(router.sent[0]!.title);
   });
 
   it('a hook block: lynox\'s own sentence, the hook\'s text only in the log', async () => {

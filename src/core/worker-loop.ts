@@ -1034,13 +1034,13 @@ export class WorkerLoop {
       }
       wait.last = now;
       if (now - wait.since < WAITING_FOR_OTHERS_MS) return;
-      this.#recordNotRun(task, { kind: 'waiting', since: new Date(wait.since) }, 'admission');
+      this.#recordNotRun(task, { kind: 'waiting', since: new Date(wait.since) }, 'admission', null);
       return;
     }
     this.#waitingSince.delete(task.id);
     this.#recordNotRun(task, why.kind === 'reached'
       ? { kind: 'cap', ref: budgetNoteRef(why.check) }
-      : { kind: 'too_small', cap: why.cap, limitUSD: why.limitUSD, spentUSD: why.spentUSD, needUSD: estimateUSD, atLeast }, 'admission');
+      : { kind: 'too_small', cap: why.cap, limitUSD: why.limitUSD, spentUSD: why.spentUSD, needUSD: estimateUSD, atLeast }, 'admission', null);
   }
 
   /**
@@ -1062,9 +1062,10 @@ export class WorkerLoop {
    * The notice names no thread (the run wrote none) and offers no follow-up: there is nothing to
    * show in detail and nothing to run again by hand while the cause holds.
    *
+   * @param runAs Whom the run was for, inside a run; `null` at admission, where there is no run yet.
    * @param firstCheck A watch without a baseline yet: there is no last check to compare against.
    */
-  #recordNotRun(task: TriggerRecord, cause: NotRunCause, at: 'admission' | 'run', firstCheck = false): void {
+  #recordNotRun(task: TriggerRecord, cause: NotRunCause, at: 'admission' | 'run', runAs: RequestPrincipal | null, firstCheck = false): void {
     const now = new Date();
     const cap = cause.kind === 'cap' ? cause.ref.cap : cause.kind === 'too_small' ? cause.cap : undefined;
     const period = now.toISOString().slice(0, cap === 'monthly' ? 7 : 10);
@@ -1114,12 +1115,17 @@ export class WorkerLoop {
     if (!this.#notRunTold.has(task.id) && this.#notRunTold.size >= NOT_RUN_KEYS_MAX) this.#notRunTold.clear();
     this.#notRunTold.set(task.id, key);
     if (!this.notificationRouter.hasChannels()) return;
-    void this.notificationRouter.notify({
+    const notice = {
       title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(task.title)}`,
       body: result,
       taskId: task.id,
       priority: RUN_END_LOOK.not_run.priority,
-    });
+    };
+    // To the owner, and inside a run to the mandate it ran for (`questionMandate`). Refused at
+    // admission there is no run yet, so no mandate it was for: the owner alone.
+    void this.notificationRouter.notify({ ...notice, audience: 'owner' });
+    const forMandate = runAs === null ? null : questionMandate(runAs);
+    if (forMandate !== null) void this.notificationRouter.notify({ ...notice, ...forMandate });
   }
 
   /** A trigger that runs once: no schedule, no watch, not started by events. */
@@ -1143,7 +1149,7 @@ export class WorkerLoop {
    * the log only: a hook's or the content check's may carry a third party's text, and the notice
    * says it in the owner's language.
    */
-  #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, firstCheck = false): void {
+  #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, runAs: RequestPrincipal, firstCheck = false): void {
     const budget = session.getLastRunBudget?.();
     // The session sets at most one of these per run: the budget check returns before the run's
     // admission, where nothing of the AI budget being free is found; the content check comes after.
@@ -1159,7 +1165,7 @@ export class WorkerLoop {
       this.#blockedSaidAt.set(task.id, now);
       process.stderr.write(`[lynox:worker] Did not run: "${task.title}" (${task.id}) — ${said}\n`);
     }
-    this.#recordNotRun(task, cause, 'run', firstCheck);
+    this.#recordNotRun(task, cause, 'run', runAs, firstCheck);
   }
 
   /**
@@ -3739,7 +3745,7 @@ export class WorkerLoop {
     // released by now, and a retry would run it again from the start without that answer,
     // repeating what it did before its question.
     if (WorkerLoop.#didNotRun(session) && !WorkerLoop.#isOneShot(task)) {
-      this.#runBlocked(task, session, result);
+      this.#runBlocked(task, session, result, runAs);
       return;
     }
 
@@ -4744,7 +4750,7 @@ export class WorkerLoop {
     // A blocked analysis compared nothing: the baseline stays where it was, so the next check
     // that does run still sees the change and reports it. Moved forward here, the change was lost.
     if (WorkerLoop.#didNotRun(analysisSession)) {
-      this.#runBlocked(task, analysisSession, analysis, isFirstRun);
+      this.#runBlocked(task, analysisSession, analysis, runAs, isFirstRun);
       return;
     }
     const truncatedAnalysis = analysis.length > MAX_TASK_RESULT_CHARS
