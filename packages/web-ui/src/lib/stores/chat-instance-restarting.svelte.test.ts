@@ -90,4 +90,15 @@ describe('a send the server refuses while it restarts', () => {
 
 		expect(store.getChatError()).toBe(t('chat.error_start'));
 	});
+
+	it('reads the code only on a 503: another status carrying it keeps the generic text', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('de');
+		serve(() => json({ error: SERVER_TEXT, code: 'instance_restarting' }, 500));
+
+		await store.sendMessage('hallo');
+		await settle();
+
+		expect(store.getChatError()).toBe(t('chat.error_start'));
+	});
 });

@@ -2229,7 +2229,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			chatErrorDetail = null;
 			return;
 		}
-		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', bodyCode(chatErrorDetail ?? ''));
+		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', res.status === 503 ? bodyCode(chatErrorDetail ?? '') : undefined);
 		// Remove empty assistant message and mark user message as failed
 		if (messages[assistantIdx] && !messages[assistantIdx]!.content) messages.splice(assistantIdx, 1);
 		if (messages[userMsgIdx]) messages[userMsgIdx]!.failed = true;
