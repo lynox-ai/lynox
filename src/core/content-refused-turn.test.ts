@@ -332,9 +332,24 @@ describe('a message the budget or a run hook blocked is kept for the person, not
     expect(engine.getThreadStore()!.getMessages(session.sessionId)).toEqual([]);
   });
 
+  it('nothing of the AI budget free is said of that run only: a cap block in the next run names the cap', async () => {
+    // Kills: the mark kept past the run. The cap returns before the run's admission and sets no
+    // mark of its own, so only the reset at the run's start clears it.
+    const engine = await boot();
+    const session = engine.createSession();
+    session.registerHooks({ onBeforeRun: async () => ({ maxCostCents: 0 }) });
+    await session.run('draft the offer', { triggerOrigin: 'cron' });
+    expect(session.getLastRunHoldExhausted()).toBe(true);
+    budget.refuse = 'Daily spending cap ($5) reached. Today: $5.12.';
+    await session.run('draft the offer', { triggerOrigin: 'cron' });
+    expect(session.getLastRunNotice()).toBe('run_blocked');
+    expect(session.getLastRunBudget()).toBeDefined();
+    expect(session.getLastRunHoldExhausted()).toBe(false);
+  });
+
   it('nothing of the AI budget free is said of that run only: a hook block in the next run is a check again', async () => {
-    // Kills: the mark never set (a background run names a check), and the mark kept past the run
-    // (a later hook block would name the AI budget).
+    // Kills: the mark never set (a background run names a check), and the hook path naming the
+    // AI budget for its own refusal.
     const engine = await boot();
     const session = engine.createSession();
     let refuse: 'hold' | 'hook' = 'hold';
