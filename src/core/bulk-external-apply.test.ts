@@ -23,10 +23,11 @@ vi.mock('./bulk-write-forms.js', async (importOriginal) => {
 
 import dns from 'node:dns/promises';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
-import { BulkLedger, BULK_HALT_REASONS, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
+import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import type { AttachedConnection } from './bulk-connection.js';
 import {
@@ -3504,6 +3505,92 @@ describe('the head counts of an external run', () => {
       const resumed = ledger.getStatus(runId)!;
       expect(resumed.heads).toEqual({ ...none, unclear: 1, written: 2 });
       expect(Object.values(resumed.heads).reduce((a, b) => a + b, 0)).toBe(resumed.total);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('a live loop past the claim bound, on its heartbeat', () => {
+  /** A client over `c` that counts the writes it lets through. */
+  const counting = (c: ExternalClient): ExternalClient & { writes: number } => {
+    const out = {
+      writes: 0,
+      get sent() { return c.sent; },
+      track: () => c.track(),
+      get: (u: string, sig?: AbortSignal) => c.get(u, sig),
+      async write(...args: Parameters<ExternalClient['write']>) { out.writes++; return c.write(...args); },
+    };
+    return out;
+  };
+
+  it('counts a send still waiting for its answer past the bound as open, not unclear, and no second loop sends it', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([{ target: url(0), after: { price: '15' } }], c);
+      let at = Date.now();
+      const late = at + 2 * BULK_CLAIM_STALE_MS;
+      const b = counting(c);
+      let heads: unknown = null;
+      let bStatus = '';
+      const a: ExternalClient = {
+        get sent() { return c.sent; },
+        track: () => c.track(),
+        get: (u, sig) => c.get(u, sig),
+        async write(u, m, body, sig, onSend, onRefused) {
+          // The request has left; its answer takes past twice the bound, and the heartbeat beats meanwhile.
+          onSend?.();
+          at = late;
+          await sleep(40);
+          heads = ledger.getStatus(runId, late + 1_000)!.heads;
+          bStatus = (await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(b), now: () => late + 1_000 })).status;
+          return c.write(u, m, body, sig, undefined, onRefused);
+        },
+      };
+      const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(a), now: () => at, claimHeartbeatMs: 5 });
+      expect(out.status).toBe('done');
+      expect(heads).toMatchObject({ unclear: 0, open: 1 });
+      expect(bStatus).toBe('pending');
+      expect(b.writes).toBe(0);
+      expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+      expect(s.items.get('/products/0')!['price']).toBe('15.00');
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps the target through a 429 whose Retry-After wait runs past the bound: no second loop takes it, and the write lands once', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([{ target: url(0), after: { price: '15' } }], c);
+      s.special.set('PATCH /products/0', { status: 429, headers: { 'retry-after': '60' } });
+      let at = Date.now();
+      const late = at + 2 * BULK_CLAIM_STALE_MS;
+      const b = counting(c);
+      const slept: number[] = [];
+      let bStatus = '';
+      const waitOut = async (ms: number): Promise<void> => {
+        slept.push(ms);
+        s.special.delete('PATCH /products/0');
+        // The wait, with what came before it, runs past twice the bound; the heartbeat beats meanwhile.
+        at = late;
+        await sleep(40);
+        bStatus = (await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(b), now: () => late + 1_000 })).status;
+      };
+      const out = await runBulkEffect(runId, 'bulk_apply', {
+        ledger, trailFor: () => null, now: () => at, claimHeartbeatMs: 5,
+        writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(c, { sleep: waitOut })),
+      });
+      expect(out.status).toBe('done');
+      expect(slept).toEqual([60_000]);
+      expect(bStatus).toBe('pending');
+      expect(b.writes).toBe(0);
+      expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(2);
+      expect(s.items.get('/products/0')!['price']).toBe('15.00');
     } finally {
       restore();
     }

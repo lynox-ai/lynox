@@ -1664,7 +1664,8 @@ describe('halt thresholds', () => {
     approve(runId);
     const { writer } = memory(initial, new Set());
     expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('done');
-    // A second loop past a stale claim can record a failure on a target the first one wrote.
+    // A loop records no failure on a written target now (its records are fenced on the claim and
+    // on `applied_at IS NULL`), but a row from before that fence can still carry one.
     engineDb.getDb().prepare("UPDATE bulk_targets SET error = 'write_failed' WHERE run_id = ? AND seq = 0").run(runId);
     expect(ledger.getStatus(runId)).toMatchObject({ applied: 10, failed: 0 });
   });
