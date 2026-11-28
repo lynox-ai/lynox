@@ -491,6 +491,8 @@ describe('the dialog', () => {
 	// After a change, the lines above the stamp part (the people's marks) and below it (connections
 	// and plans) are compared one by one, as the steps are.
 	const changedAt = (d: HTMLElement, sel: string): boolean[] => [...d.querySelectorAll<HTMLElement>(sel)].map((e) => e.hasAttribute('data-stamp-changed'));
+	// Whether `box` stands directly under `line` (a box among the people's lines sits in a list item of its own).
+	const under = (line: Element, box: Element): boolean => line.nextElementSibling === (box.parentElement?.tagName === 'LI' ? box.parentElement : box);
 	const confirmChanged = async (moved: Record<string, unknown>): Promise<HTMLElement> => {
 		moved['expect'] = 'digest-2';
 		await open([ENDED], [FULL(), moved], { status: 409, body: { code: 'changed' } });
@@ -508,6 +510,10 @@ describe('the dialog', () => {
 		const marks = [...d.querySelectorAll<HTMLElement>('[data-testid="takeover-mark"]')];
 		expect(marks.map((m) => m.hasAttribute('data-stamp-changed'))).toEqual([true, false]);
 		expect(marks[0]!.querySelector('[data-testid="stamp-changed-mark"]')?.textContent?.trim()).toBe('Geändert');
+		// The person's line as it read before stands directly under the line that follows it up.
+		const markBox = d.querySelector<HTMLElement>('[data-testid="takeover-removed-marks"]')!;
+		expect(markBox.textContent).toContain(JAN);
+		expect(under(marks[0]!, markBox)).toBe(true);
 		const released = [...d.querySelectorAll<HTMLElement>('[data-takeover-part="released"]')];
 		expect(released.map((r) => [r.textContent?.includes('Nightly'), r.hasAttribute('data-stamp-changed')])).toContainEqual([true, true]);
 		expect(changedAt(d, '[data-takeover-part="paused"]')).toEqual([false]);
@@ -517,7 +523,7 @@ describe('the dialog', () => {
 		expect(document.activeElement).toBe(marks[0]);
 	});
 
-	it('after a change, a sentence that reads differently is marked where it stands, and its old wording stands in a box below the stamp part', async () => {
+	it('after a change, a sentence that reads differently is marked where it stands, and its old wording stands in a box directly under it', async () => {
 		const moved = FULL();
 		moved['alsoReleased'] = [{ id: 'p-r', title: 'Daily' }, { id: 'p-n', title: 'Nightly' }];
 		const d = await confirmChanged(moved);
@@ -528,10 +534,10 @@ describe('the dialog', () => {
 		expect(box.textContent).toContain('Vorher stand hier:');
 		expect(box.textContent).not.toContain('Nicht mehr dabei:');
 		expect([...box.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim())).toEqual(['Dann läuft auch der Plan „Daily“ wieder.']);
-		expect(d.querySelector('[data-takeover-part="stamp"]')!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(under(now, box)).toBe(true);
 	});
 
-	it('after a change, a lapsing line that names no plan is marked when the plan it follows is another one, and the old one stands in the box with the line it read on from', async () => {
+	it('after a change, a lapsing line that names no plan is marked when the plan it follows is another one, and the old one stands in a box directly under it with the line it read on from', async () => {
 		// Weekly runs again under the owner's name and Daily runs again; first Weekly lapses, then Daily.
 		const shown = FULL();
 		shown['alsoReleased'] = [{ id: 'p-c', title: 'Weekly' }, { id: 'p-r', title: 'Daily' }];
@@ -555,10 +561,12 @@ describe('the dialog', () => {
 		expect(lapsing.hasAttribute('data-stamp-changed')).toBe(true);
 		const box = d.querySelector<HTMLElement>('[data-testid="takeover-removed-lines"]')!;
 		expect([...box.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim())).toEqual([weekly, same]);
+		expect(under(lapsing, box)).toBe(true);
+		expect(d.querySelectorAll('[data-testid="takeover-removed-lines"]')).toHaveLength(1);
 		expect(d.querySelector('[data-testid="takeover-unseen"]')).toBeNull();
 	});
 
-	it('after a change, a lapsing line that names no plan and the line it reads on from, both gone, stand in the box once each, in their order', async () => {
+	it('after a change, a lapsing line that names no plan and the line it reads on from, both gone, each stand under its new line, the plan line once', async () => {
 		// Weekly runs again under the owner's name and lapses; then it is someone else's plan that it was.
 		const shown = FULL();
 		shown['alsoReleased'] = [{ id: 'p-c', title: 'Weekly' }];
@@ -575,12 +583,15 @@ describe('the dialog', () => {
 		d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
 		await settle();
 		const same = t('workflow_library.takeover.lapsing_after_same');
-		const box = d.querySelector<HTMLElement>('[data-testid="takeover-removed-lines"]')!;
-		expect([...box.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim())).toEqual([old, same]);
+		const boxes = [...d.querySelectorAll<HTMLElement>('[data-testid="takeover-removed-lines"]')];
+		expect(boxes.map((b) => [...b.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim()))).toEqual([[old], [same]]);
 		const now = d.querySelector<HTMLElement>('[data-takeover-part="released"]')!;
 		expect(now.textContent).toContain(JAN);
 		expect(now.hasAttribute('data-stamp-changed')).toBe(true);
-		expect(d.querySelector<HTMLElement>('[data-takeover-part="lapsing"]')!.hasAttribute('data-stamp-changed')).toBe(true);
+		const lapsing = d.querySelector<HTMLElement>('[data-takeover-part="lapsing"]')!;
+		expect(lapsing.hasAttribute('data-stamp-changed')).toBe(true);
+		expect(under(now, boxes[0]!)).toBe(true);
+		expect(under(lapsing, boxes[1]!)).toBe(true);
 	});
 
 	it('after a change, a lapsing line that names its plan is not marked when only the line before it changed, and is not in the box', async () => {
@@ -599,7 +610,7 @@ describe('the dialog', () => {
 		expect(d.querySelector('[data-testid="takeover-removed-lines"]')?.textContent ?? '').not.toContain('Hourly');
 	});
 
-	it('after a rename, the old name stands in a marked box under the heading, which takes the focus, and the heading still names the dialog alone, in German and English', async () => {
+	it('after a rename, the old name stands in a marked box under the line that says why, which takes the focus, and the heading still names the dialog alone, in German and English', async () => {
 		const moved = FULL();
 		moved['workflow'] = { id: 'wf-e', name: 'Renamed one' };
 		let d = await confirmChanged(moved);
@@ -613,6 +624,7 @@ describe('the dialog', () => {
 		// The old name in the heading's font, as the new one is: a title, not a value inside a sentence.
 		expect(box.querySelector('[data-foreign-value]')?.classList.contains('font-mono')).toBe(false);
 		expect(heading.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(d.querySelector('[data-testid="takeover-changed"]')!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(box.compareDocumentPosition(d.querySelector('[data-takeover-part="stamp"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(d.querySelector('[data-testid="takeover-unseen"]')).toBeNull();
 		expect(document.activeElement).toBe(box);
@@ -639,7 +651,7 @@ describe('the dialog', () => {
 		expect(d.querySelector('[data-testid="takeover-unseen"]')).not.toBeNull();
 	});
 
-	it('after a change, a plan line that is gone stands word for word in a marked box below the stamp part, and takes the focus', async () => {
+	it('after a change, a plan line that is gone and has no line that follows it up stands word for word in a marked box where it stood, and takes the focus', async () => {
 		await open([ENDED]);
 		let d = await openDialog();
 		const said = d.querySelector('[data-takeover-part="paused"]')!.textContent!.trim();
@@ -652,13 +664,13 @@ describe('the dialog', () => {
 		expect(box.hasAttribute('data-stamp-changed')).toBe(true);
 		expect(box.textContent).toContain('Vorher stand hier:');
 		expect([...box.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim())).toEqual([said]);
-		// Below the stamp part, in the part where the line stood; none above it.
-		expect(d.querySelector('[data-takeover-part="stamp"]')!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		// Where the line stood: under the line that stood before it and still does (the plan that runs again).
+		expect(under(d.querySelector('[data-takeover-part="released"]')!, box)).toBe(true);
 		expect(d.querySelector('[data-testid="takeover-removed-marks"]')).toBeNull();
 		expect(document.activeElement).toBe(box);
 	});
 
-	it("after a change, a person's mark that is gone stands in a marked box above the stamp part, in English too", async () => {
+	it("after a change, a person's mark that is gone stands in a marked box where it stood, above the stamp part, in English too", async () => {
 		setLocale('en');
 		const moved = FULL();
 		moved['marks'] = [(FULL()['marks'] as unknown[])[0]];
@@ -666,6 +678,7 @@ describe('the dialog', () => {
 		const box = d.querySelector<HTMLElement>('[data-testid="takeover-removed-marks"]')!;
 		expect(box.textContent).toContain('Shown here before:');
 		expect(box.textContent).toContain(EVA);
+		expect(under(d.querySelectorAll('[data-testid="takeover-mark"]')[0]!, box)).toBe(true);
 		expect(box.compareDocumentPosition(d.querySelector('[data-takeover-part="stamp"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(d.querySelector('[data-testid="takeover-removed-lines"]')).toBeNull();
 		expect(document.activeElement).toBe(box);

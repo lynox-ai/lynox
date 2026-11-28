@@ -12,7 +12,7 @@
 	import { stampChanges, type StampChanges } from '../utils/workflow-stamp.js';
 	import {
 		markLine, marksNothing, parseWorkflowTakeoverPreview, refusalNamesSupport, stepConnectionNote, takeoverLineChanges, takeoverOutcome, takeoverRefusalText, workflowTakeoverLines,
-		type TakeoverLineChanges, type WorkflowTakeoverPreview,
+		type TakeoverLineChanges, type TakeoverRemovedBox, type WorkflowTakeoverPreview,
 	} from '../utils/workflow-takeover.js';
 
 	// The owner's takeover of a workflow whose person's access ended: what it covers and stamps, read
@@ -196,6 +196,9 @@
 		}
 	}
 
+	// The boxes of lines that are gone that stand directly under the line at `at` (-1: above the first).
+	const boxesAt = (boxes: readonly TakeoverRemovedBox[] | undefined, at: number): readonly TakeoverRemovedBox[] => boxes?.filter((b) => b.at === at) ?? [];
+
 	// A changed line is framed as a changed part of the stamp is (StampPreviewBody).
 	const CHANGED_LINE = 'block rounded-[var(--radius-sm)] border-2 border-warning/60 px-3 py-2 outline-none';
 </script>
@@ -228,14 +231,15 @@
 >
 	<div bind:this={frame} class="w-full max-w-2xl rounded-[var(--radius-md)] border border-border bg-bg p-5 shadow-lg max-h-[85vh] overflow-y-auto">
 		<h2 id="workflow-takeover-title" bind:this={heading} tabindex="-1" class="text-sm font-medium mb-1 break-words"><MarkedLine text={tf('workflow_library.takeover.title', { name: shownValue(preview?.workflow.name ?? workflow.name) })} mono={false} /></h2>
-		{#if nameBefore !== null}
-			{@render removedBox([shownValue(nameBefore)], 'takeover-removed-name', 'mb-3', false)}
-		{/if}
 		{#if changedLine}
 			<DialogStatusLine text={changedLine} testid="takeover-changed" bind:el={changedEl} />
 			{#if unseen}
 				<p data-testid="takeover-unseen" data-takeover-unseen tabindex="-1" class="mb-3 text-xs outline-none break-words">{t('workflow_library.takeover.changed_unseen')}</p>
 			{/if}
+		{/if}
+		<!-- Below the line that says why, as every other mark. -->
+		{#if nameBefore !== null}
+			{@render removedBox([shownValue(nameBefore)], 'takeover-removed-name', 'mb-3', false)}
 		{/if}
 		{#if error}
 			<p bind:this={errorLine} role="alert" data-testid="takeover-error" class="rounded-[var(--radius-sm)] bg-danger/10 border border-danger/20 px-3 py-2 text-xs text-danger mb-3">{error}</p>
@@ -246,25 +250,31 @@
 		{:else if preview}
 			{@const p = preview}
 			<ul class="mb-2 space-y-0.5 text-xs" data-takeover-part="marks">
+				{#each boxesAt(lineChanges?.removedMarks, -1) as box, b (b)}
+					<li class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '')}</li>
+				{/each}
 				{#each p.marks as m, i (i)}
 					{@const changed = lineChanges?.marks.has(i) === true}
 					<li data-testid="takeover-mark" data-stamp-changed={changed ? '' : undefined} tabindex="-1" class="break-words outline-none {changed ? CHANGED_LINE : ''}">{#if changed}{@render changedMark()} {/if}<MarkedLine text={markLine(m)} /></li>
+					{#each boxesAt(lineChanges?.removedMarks, i) as box, b (b)}
+						<li class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '')}</li>
+					{/each}
 				{/each}
 			</ul>
-			{#if lineChanges && lineChanges.removedMarks.length > 0}
-				{@render removedBox(lineChanges.removedMarks, 'takeover-removed-marks', 'mb-2')}
-			{/if}
 			<p class="text-xs text-text-subtle mb-3" data-takeover-part="intro">{t('workflow_library.takeover.intro')}</p>
 			<div data-takeover-part="stamp">
 				<StampPreviewBody preview={p} stepNote={(i) => stepConnectionNote(p, p.steps[i]!)} {changes} />
 			</div>
 			<div class="mt-3 space-y-2 text-xs">
-				{#if lineChanges && lineChanges.removedLines.length > 0}
-					{@render removedBox(lineChanges.removedLines, 'takeover-removed-lines', '')}
-				{/if}
+				{#each boxesAt(lineChanges?.removedLines, -1) as box, b (b)}
+					{@render removedBox(box.texts, 'takeover-removed-lines', '')}
+				{/each}
 				{#each workflowTakeoverLines(p) as line, i (i)}
 					{@const changed = lineChanges?.lines.has(i) === true}
 					<p data-takeover-part={line.kind} data-stamp-changed={changed ? '' : undefined} tabindex="-1" class="break-words outline-none {changed ? CHANGED_LINE : ''}">{#if changed}{@render changedMark()} {/if}<MarkedLine text={line.text} group={folds} /></p>
+					{#each boxesAt(lineChanges?.removedLines, i) as box, b (b)}
+						{@render removedBox(box.texts, 'takeover-removed-lines', '')}
+					{/each}
 				{/each}
 			</div>
 		{/if}

@@ -232,26 +232,34 @@ export function workflowTakeoverLines(p: WorkflowTakeoverPreview): WorkflowTakeo
 	return lines;
 }
 
+/**
+ * A box of lines that were shown before and do not stand word for word any more, as they read then.
+ * `at`: the position of the line in the new version it stands directly under (-1: above the first).
+ */
+export interface TakeoverRemovedBox {
+	at: number;
+	texts: readonly string[];
+}
+
 /** Which lines outside the stamp part differ from the version shown before. */
 export interface TakeoverLineChanges {
 	/** The workflow's name as the heading showed it before, when it reads differently now; else null. */
 	nameBefore: string | null;
 	/** Positions in `marks` (the lines above the stamp part) that are new or read differently. */
 	marks: ReadonlySet<number>;
-	/** Lines above the stamp part that were shown before and are gone now, as they read then. */
-	removedMarks: readonly string[];
+	/** The boxes of lines above the stamp part that are gone, by where they stand. */
+	removedMarks: readonly TakeoverRemovedBox[];
 	/** Positions in `workflowTakeoverLines` (the lines below it) that are new or read differently. */
 	lines: ReadonlySet<number>;
-	/** Lines below it that were shown before and are gone now, as they read then. */
-	removedLines: readonly string[];
+	/** The boxes of lines below it that are gone, by where they stand. */
+	removedLines: readonly TakeoverRemovedBox[];
 }
 
 /**
- * A line as it is compared (`key`) and as it is shown (`text`); `after` is the line it reads on
- * from, shown with it in the box when it is gone and that line is not, so the box does not hold a
- * sentence that says "its" without what it means.
+ * A line as it is compared (`key`), as it is shown (`text`) and what kind of line it is (`kind`).
+ * `readsOn`: set on the one line that names no plan; it means the plan of the line before it.
  */
-interface Compared { key: string; text: string; after?: string }
+interface Compared { key: string; text: string; kind: string; readsOn?: boolean }
 
 /**
  * The lines above and below the stamp part that are new, read differently or are gone, compared
@@ -260,35 +268,54 @@ interface Compared { key: string; text: string; after?: string }
  * plan of the line before it, so it is compared together with that line, and it is marked where
  * the line before it changed. Every other line says whom it means. The closing line says the same
  * in every version, so it is never marked.
+ *
+ * A line that is gone stands in a box directly under the line that follows it up: the first new or
+ * changed line of its kind not yet taken by an earlier one. A line without one stands where it
+ * stood: under the last line before it that is still there. The line that names no plan is boxed
+ * with the line it read on from when that line still stands, so the box does not say "its" alone;
+ * when that line is gone too, it stands in a box of its own above.
  */
 export function takeoverLineChanges(before: WorkflowTakeoverPreview, after: WorkflowTakeoverPreview): TakeoverLineChanges {
-	const compare = (was: readonly Compared[], now: readonly Compared[]): { changed: Set<number>; removed: string[] } => {
-		const left = new Map<string, number>();
-		for (const s of was) left.set(s.key, (left.get(s.key) ?? 0) + 1);
+	const compare = (was: readonly Compared[], now: readonly Compared[]): { changed: Set<number>; removed: TakeoverRemovedBox[] } => {
+		const free = new Map<string, number[]>();
+		was.forEach((s, j) => free.set(s.key, [...(free.get(s.key) ?? []), j]));
 		const changed = new Set<number>();
+		// Each line of the version shown that still stands, by its position now.
+		const stands = new Map<number, number>();
 		now.forEach((s, i) => {
-			const n = left.get(s.key) ?? 0;
-			if (n > 0) left.set(s.key, n - 1);
-			else changed.add(i);
+			const j = free.get(s.key)?.shift();
+			if (j === undefined) changed.add(i);
+			else stands.set(j, i);
 		});
-		// What was shown and is not matched by a line now, in the order it was shown.
-		const removed: string[] = [];
-		for (const s of was) {
-			const n = left.get(s.key) ?? 0;
-			if (n === 0) continue;
-			left.set(s.key, n - 1);
-			if (s.after !== undefined && removed[removed.length - 1] !== s.after) removed.push(s.after);
-			removed.push(s.text);
-		}
-		return { changed, removed };
+		const taken = new Set<number>();
+		const boxes = new Map<number, string[]>();
+		was.forEach((s, j) => {
+			if (stands.has(j)) return;
+			let at = [...changed].find((i) => !taken.has(i) && now[i]!.kind === s.kind);
+			if (at !== undefined) taken.add(at);
+			else {
+				at = -1;
+				for (let k = j - 1; k >= 0; k--) {
+					const n = stands.get(k);
+					if (n !== undefined) { at = n; break; }
+				}
+			}
+			const box = boxes.get(at) ?? [];
+			if (s.readsOn === true && stands.has(j - 1)) box.push(was[j - 1]!.text);
+			box.push(s.text);
+			boxes.set(at, box);
+		});
+		return { changed, removed: [...boxes].sort((a, b) => a[0] - b[0]).map(([at, texts]) => ({ at, texts })) };
 	};
-	const asIs = (texts: readonly string[]): Compared[] => texts.map((text) => ({ key: text, text }));
+	const marksOf = (p: WorkflowTakeoverPreview): Compared[] => p.marks.map((m) => { const text = markLine(m); return { key: text, text, kind: m.role }; });
 	const same = t('workflow_library.takeover.lapsing_after_same');
 	const below = (p: WorkflowTakeoverPreview): Compared[] => workflowTakeoverLines(p).map((l, i, all) => {
 		const prev = i === 0 ? undefined : all[i - 1]!.text;
-		return l.kind === 'lapsing' && l.text === same && prev !== undefined ? { key: `${prev}\n${l.text}`, text: l.text, after: prev } : { key: l.text, text: l.text };
+		return l.kind === 'lapsing' && l.text === same && prev !== undefined
+			? { key: `${prev}\n${l.text}`, text: l.text, kind: l.kind, readsOn: true }
+			: { key: l.text, text: l.text, kind: l.kind };
 	});
-	const marks = compare(asIs(before.marks.map(markLine)), asIs(after.marks.map(markLine)));
+	const marks = compare(marksOf(before), marksOf(after));
 	const lines = compare(below(before), below(after));
 	return { nameBefore: shownValue(before.workflow.name) !== shownValue(after.workflow.name) ? before.workflow.name : null, marks: marks.changed, removedMarks: marks.removed, lines: lines.changed, removedLines: lines.removed };
 }
