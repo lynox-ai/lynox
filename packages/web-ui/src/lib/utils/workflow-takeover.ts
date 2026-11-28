@@ -234,6 +234,8 @@ export function workflowTakeoverLines(p: WorkflowTakeoverPreview): WorkflowTakeo
 
 /** Which lines outside the stamp part differ from the version shown before. */
 export interface TakeoverLineChanges {
+	/** The workflow's name as the heading showed it before, when it reads differently now; else null. */
+	nameBefore: string | null;
 	/** Positions in `marks` (the lines above the stamp part) that are new or read differently. */
 	marks: ReadonlySet<number>;
 	/** Lines above the stamp part that were shown before and are gone now, as they read then. */
@@ -244,39 +246,48 @@ export interface TakeoverLineChanges {
 	removedLines: readonly string[];
 }
 
+/** A line as it is compared (`key`) and as it is shown (`text`). */
+interface Compared { key: string; text: string }
+
 /**
  * The lines above and below the stamp part that are new, read differently or are gone, compared
  * by what they say: a line that only moved is not marked, and two lines that say the same thing
- * count twice. The closing line says the same in every version and is never marked.
+ * count twice. A line on plans whose allowed connections lapse may name no plan ("its
+ * connections"): which plans it means is the line before it, so it is compared together with that
+ * line, and it is marked where the line before it changed. The closing line says the same in every
+ * version, so it is never marked.
  */
 export function takeoverLineChanges(before: WorkflowTakeoverPreview, after: WorkflowTakeoverPreview): TakeoverLineChanges {
-	const compare = (was: readonly string[], now: readonly string[], skip: (i: number) => boolean): { changed: Set<number>; removed: string[] } => {
+	const compare = (was: readonly Compared[], now: readonly Compared[]): { changed: Set<number>; removed: string[] } => {
 		const left = new Map<string, number>();
-		for (const s of was) left.set(s, (left.get(s) ?? 0) + 1);
+		for (const s of was) left.set(s.key, (left.get(s.key) ?? 0) + 1);
 		const changed = new Set<number>();
 		now.forEach((s, i) => {
-			const n = left.get(s) ?? 0;
-			if (n > 0) left.set(s, n - 1);
-			else if (!skip(i)) changed.add(i);
+			const n = left.get(s.key) ?? 0;
+			if (n > 0) left.set(s.key, n - 1);
+			else changed.add(i);
 		});
 		// What was shown and is not matched by a line now, in the order it was shown.
 		const removed: string[] = [];
 		for (const s of was) {
-			const n = left.get(s) ?? 0;
-			if (n > 0) { removed.push(s); left.set(s, n - 1); }
+			const n = left.get(s.key) ?? 0;
+			if (n > 0) { removed.push(s.text); left.set(s.key, n - 1); }
 		}
 		return { changed, removed };
 	};
-	const linesBefore = workflowTakeoverLines(before).filter((l) => l.kind !== 'afterwards');
-	const linesAfter = workflowTakeoverLines(after);
-	const marks = compare(before.marks.map(markLine), after.marks.map(markLine), () => false);
-	const lines = compare(linesBefore.map((l) => l.text), linesAfter.map((l) => l.text), (i) => linesAfter[i]!.kind === 'afterwards');
-	return { marks: marks.changed, removedMarks: marks.removed, lines: lines.changed, removedLines: lines.removed };
+	const asIs = (texts: readonly string[]): Compared[] => texts.map((text) => ({ key: text, text }));
+	const below = (p: WorkflowTakeoverPreview): Compared[] => workflowTakeoverLines(p).map((l, i, all) => ({
+		key: l.kind === 'lapsing' ? `${i === 0 ? '' : all[i - 1]!.text}\n${l.text}` : l.text,
+		text: l.text,
+	}));
+	const marks = compare(asIs(before.marks.map(markLine)), asIs(after.marks.map(markLine)));
+	const lines = compare(below(before), below(after));
+	return { nameBefore: before.workflow.name !== after.workflow.name ? before.workflow.name : null, marks: marks.changed, removedMarks: marks.removed, lines: lines.changed, removedLines: lines.removed };
 }
 
 /** Whether a reload after a change marks nothing anywhere: then the dialog says so in a line of its own. */
 export function marksNothing(changes: StampChanges, lines: TakeoverLineChanges): boolean {
-	return !changes.settings && changes.steps.size === 0 && changes.removed.length === 0
+	return !changes.settings && changes.steps.size === 0 && changes.removed.length === 0 && lines.nameBefore === null
 		&& lines.marks.size === 0 && lines.removedMarks.length === 0 && lines.lines.size === 0 && lines.removedLines.length === 0;
 }
 

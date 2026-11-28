@@ -41,6 +41,8 @@
 	// Set when the line above says the workflow changed and nothing below is marked: a value moved that
 	// the view names the same either way, so a line says that instead of leaving the reader to search.
 	let unseen = $state(false);
+	// The workflow's name as the heading showed it before a change renamed it.
+	const nameBefore = $derived(lineChanges?.nameBefore ?? null);
 	let generation = 0;
 	let dialog = $state<HTMLElement | null>(null);
 	// The scrolling frame: what scrolls into view in it stays clear of the parts that stay in sight.
@@ -202,11 +204,11 @@
 	<span data-testid="stamp-changed-mark" class="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-warning/40 bg-warning/10 px-1.5 text-warning font-medium"><Icon name="warning" size="xs" />{t('workflow_library.stamp.changed_mark')}</span>
 {/snippet}
 
-<!-- Lines that were shown before and are gone, as they read then, in the part they stood in: the box
-     the stamp part shows for removed steps. -->
+<!-- Lines that were shown before and do not stand there word for word any more, as they read then,
+     in the part they stood in (the heading, the lines above the stamp part, or those below it). -->
 {#snippet removedBox(texts: readonly string[], testid: string, extra: string)}
 	<div data-testid={testid} data-stamp-changed tabindex="-1" class="{CHANGED_LINE} text-xs {extra}">
-		<p class="mb-1">{@render changedMark()} {t('workflow_library.stamp.removed_steps')}</p>
+		<p class="mb-1">{@render changedMark()} {t('workflow_library.takeover.shown_before')}</p>
 		{#each texts as text, i (i)}
 			<p class="break-words"><MarkedLine {text} /></p>
 		{/each}
@@ -225,7 +227,10 @@
 	data-testid="takeover-dialog"
 >
 	<div bind:this={frame} class="w-full max-w-2xl rounded-[var(--radius-md)] border border-border bg-bg p-5 shadow-lg max-h-[85vh] overflow-y-auto">
-		<h2 id="workflow-takeover-title" bind:this={heading} tabindex="-1" class="text-sm font-medium mb-1 break-words"><MarkedLine text={tf('workflow_library.takeover.title', { name: shownValue(preview?.workflow.name ?? workflow.name) })} mono={false} /></h2>
+		<h2 id="workflow-takeover-title" bind:this={heading} tabindex="-1" class="text-sm font-medium mb-1 break-words">{#if nameBefore !== null}{@render changedMark()} {/if}<MarkedLine text={tf('workflow_library.takeover.title', { name: shownValue(preview?.workflow.name ?? workflow.name) })} mono={false} /></h2>
+		{#if nameBefore !== null}
+			{@render removedBox([shownValue(nameBefore)], 'takeover-removed-name', 'mb-3')}
+		{/if}
 		{#if changedLine}
 			<DialogStatusLine text={changedLine} testid="takeover-changed" bind:el={changedEl} />
 			{#if unseen}

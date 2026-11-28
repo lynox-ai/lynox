@@ -3164,6 +3164,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.stamp.step': { de: 'Schritt', en: 'Step' },
 	'workflow_library.stamp.changed_mark': { de: 'Geändert', en: 'Changed' },
 	'workflow_library.stamp.removed_steps': { de: 'Nicht mehr dabei:', en: 'No longer included:' },
+	'workflow_library.takeover.shown_before': { de: 'Vorher stand hier:', en: 'Shown here before:' },
 	'workflow_library.takeover.changed_unseen': { de: 'Geändert hat sich etwas, das diese Ansicht nicht einzeln zeigt. Prüf die Angaben und bestätige erneut.', en: 'Something changed that this view does not show on its own. Check the details and confirm again.' },
 	'workflow_library.stamp.limits': { de: 'Grenzen', en: 'Limits' },
 	'workflow_library.grant_toggle': { de: 'Schreibzugriffe ohne Rückfrage erlauben', en: 'Allow writes without asking' },
