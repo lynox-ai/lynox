@@ -567,7 +567,7 @@ describe("a sibling's later failure keeps the access stop (1184)", () => {
 
 // A capped phase's pool hands out every step it holds. Once a sub-run ended the run
 // for its makers' access, a sibling the pool hands out later does not start, even when a second
-// read of the access would let it. Any other cause leaves the phase's steps to finish, except under
+// read of the access would let it. Any other failure or rejection leaves the phase's steps to finish, except under
 // `on_failure: 'stop'`, where the pool starts none it still holds once a step failed.
 describe("a capped phase starts no sibling after the run ended for its makers' access", () => {
   const cappedManifest = (onFailure: 'stop' | 'continue') => ({
@@ -601,10 +601,10 @@ describe("a capped phase starts no sibling after the run ended for its makers' a
       : Promise.resolve(endTurnResponse('done')));
     const state = await runManifest(cappedManifest('continue'), config, { source, parentTools: [], limits: { maxParallelSteps: 1 } });
     expect(called()).toEqual(['inner-write', 'sibling']);
-    expect(state.error).not.toBe(WORKFLOW_END_CHECK_FAILED_ERROR);
+    expect(state.status).toBe('completed');
   });
 
-  it('a step that fails on its own under stop: the pool starts no sibling it still holds, and the cause is not the access check', async () => {
+  it("a step that fails on its own under stop: the pool starts no sibling it still holds, and the cause stays the sub-run's own failure", async () => {
     const source: RunSource = { kind: 'saved', workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: () => true } };
     mockProcess.mockImplementation((_s: unknown, name: string) => name === 'inner-write'
       ? Promise.reject(new Error('the API answered 500'))
@@ -612,7 +612,7 @@ describe("a capped phase starts no sibling after the run ended for its makers' a
     const state = await runManifest(cappedManifest('stop'), config, { source, parentTools: [], limits: { maxParallelSteps: 1 } });
     expect(called()).toEqual(['inner-write']);
     expect(state.status).toBe('failed');
-    expect(state.error).not.toBe(WORKFLOW_END_CHECK_FAILED_ERROR);
+    expect(state.error).toContain('Nested pipeline "outer"');
   });
 });
 
