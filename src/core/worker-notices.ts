@@ -366,6 +366,8 @@ export interface WorkerNotices {
   readonly capSupportIfStays: string;
   /** A check before the run (a run hook) refused it; its own reason goes to the log, not here. */
   hookBlocked(managed: boolean): string;
+  /** Nothing of the AI budget was free for the run: the chat's note for it, without its lead. */
+  readonly holdExhausted: string;
   /**
    * What becomes of the trigger: it stays due (until the budget allows, or a start is possible
    * after a check before the run or the content check), its next time runs, or a watch's next check.
@@ -531,6 +533,7 @@ const EN: WorkerNotices = Object.freeze({
   periodStarts: (cap: 'daily' | 'monthly', at: ResetAt) => `A new ${cap === 'daily' ? 'day' : 'month'} starts ${
     at.day === 'today' ? `today at ${at.time}` : at.day === 'tomorrow' ? `tomorrow at ${at.time}` : `on ${at.date} at ${at.time}`}.`,
   capUnverifiable: 'lynox can\'t check spending right now, so it starts no run.',
+  holdExhausted: 'Nothing is left of the AI budget for this run right now. If another task is running, you can continue once it has finished; otherwise buy a credit pack or wait for your next billing period.',
   capNextSelf: 'You can change the limit under Settings → Limits.',
   capRestart: 'Restart lynox.',
   capSupportIfStays: 'If it stays, write to support@lynox.ai.',
@@ -719,6 +722,7 @@ const DE: WorkerNotices = Object.freeze({
   periodStarts: (cap: 'daily' | 'monthly', at: ResetAt) => `${
     at.day === 'today' ? `Heute um ${at.time}` : at.day === 'tomorrow' ? `Morgen um ${at.time}` : `Am ${at.date} um ${at.time}`} beginnt ein neuer ${cap === 'daily' ? 'Tag' : 'Monat'}.`,
   capUnverifiable: 'lynox kann die Ausgaben gerade nicht prüfen und startet deshalb keinen Lauf.',
+  holdExhausted: 'Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft eine andere Aufgabe, kannst du weitermachen, sobald sie fertig ist; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
   capNextSelf: 'Du kannst das Limit unter Einstellungen → Limits ändern.',
   capRestart: 'Starte lynox neu.',
   capSupportIfStays: 'Bleibt das, schreib an support@lynox.ai.',
@@ -898,6 +902,7 @@ export type NotRunCause =
   | { readonly kind: 'too_small'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly needUSD: number; readonly atLeast: boolean }
   | { readonly kind: 'waiting'; readonly since: Date }
   | { readonly kind: 'hook' }
+  | { readonly kind: 'hold' }
   | { readonly kind: 'content' };
 
 /**
@@ -912,6 +917,7 @@ export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotR
   const ifStays = ctx.selfHosted ? n.capRestart : n.capSupportIfStays;
   switch (cause.kind) {
     case 'hook': return n.hookBlocked(ctx.managed);
+    case 'hold': return n.holdExhausted;
     // The check's reason is in the instance's log, which only a self-hosted owner reads.
     case 'content': return `${n.contentRefused} ${ctx.watch === true ? n.contentNextWatch : n.contentNextTask}${ctx.selfHosted ? ` ${n.logNamesReason}` : ''}`;
     case 'waiting': return `${n.waitingForOthers(resetWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;

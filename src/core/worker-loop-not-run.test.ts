@@ -476,6 +476,41 @@ describe('a run the cap or a hook stopped inside the session', () => {
     expect(lines.join(''), 'the reason is in the instance log').toContain('tenant credit exhausted');
   });
 
+  it('nothing of the AI budget free: not_run with that reason, not a check before the run', async () => {
+    const session = { ...blockedSession('Run blocked: Nothing is left of the AI budget for this run right now.', undefined), getLastRunHoldExhausted: () => true } as unknown as Session;
+    const { tm, router } = await runBlocked(session);
+    expect(vi.mocked(tm.recordTaskRun).mock.calls.some((c) => c[2] === 'success'), 'never as a success').toBe(false);
+    expect(notRunCalls(tm)[0]![1]).toBe(`${EN.holdExhausted} ${EN.notRunSkipped}`);
+    expect(router.sent[0]!.body).not.toContain(EN.hookBlocked(false));
+    expect(router.sent[0]!.title).toBe('⚠ Daily Report did not run');
+  });
+
+  it('a hook block after a run with nothing of the AI budget free names the check again', async () => {
+    const tm = makeTaskManager([makeTask({ schedule_cron: '* * * * *' })]);
+    let hold = true;
+    const session = { ...blockedSession('Run blocked: x', undefined), getLastRunHoldExhausted: () => hold } as unknown as Session;
+    const loop = new WorkerLoop(makeEngine(tm, session), makeRouter(), 60_000);
+    const { restore } = quietStderr();
+    try {
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      hold = false;
+      vi.setSystemTime(new Date(Date.now() + 60_000));
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      restore();
+    }
+    expect(notRunCalls(tm).map((c) => c[1])).toEqual([`${EN.holdExhausted} ${EN.notRunSkipped}`, `${EN.hookBlocked(false)} ${EN.notRunSkipped}`]);
+  });
+
+  it('a one-shot with nothing of the AI budget free stays due for the budget, in an hour', async () => {
+    const session = { ...blockedSession('Run blocked: x', undefined), getLastRunHoldExhausted: () => true } as unknown as Session;
+    const { tm } = await runBlocked(session, makeTask({ schedule_cron: undefined, source: 'task' }));
+    expect(notRunCalls(tm)[0]![3]).toEqual({ retryAt: '2026-06-15T13:00:00.000Z' });
+    expect(notRunCalls(tm)[0]![1]).toContain(EN.holdExhausted);
+  });
+
   it('a cron a hook stops at two runs within the relog interval says so once in the log', async () => {
     const tm = makeTaskManager([makeTask({ schedule_cron: '* * * * *' })]);
     const session = blockedSession('Run blocked: tenant credit exhausted', undefined);
@@ -803,6 +838,11 @@ describe('the sentences', () => {
     expect(notRunReason('en', small, hosted)).toBe('Only $0.02 of the daily budget of $100.00 is left today, too little for a run of this kind (at least $0.05). A new day starts tomorrow at 01:00 AM GMT+1.');
     expect(notRunReason('de', waiting, self)).toBe('Wartet seit heute um 11:30 MEZ auf andere Läufe, die den Rest des Budgets belegen. Läuft, sobald die anderen Läufe enden.');
     expect(notRunReason('en', waiting, managed)).toBe('Waiting since today at 11:30 AM GMT+1 for other runs, which hold the rest of the budget. Runs once the other runs end.');
+    // Nothing of the AI budget free: the chat's note without its lead, the same on every instance.
+    for (const ctx of [self, hosted, managed]) {
+      expect(notRunReason('en', { kind: 'hold' }, ctx)).toBe('Nothing is left of the AI budget for this run right now. If another task is running, you can continue once it has finished; otherwise buy a credit pack or wait for your next billing period.');
+      expect(notRunReason('de', { kind: 'hold' }, ctx)).toBe('Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft eine andere Aufgabe, kannst du weitermachen, sobald sie fertig ist; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.');
+    }
     // The check's reason is in the instance's log: named only to a self-hosted owner, who reads it.
     expect(notRunReason('de', { kind: 'content' }, self)).toBe('Die Inhaltsprüfung hat den Auftrag nicht ans Modell weitergegeben. Prüf den Text des Auftrags unter Automation → Trigger. Den Grund nennt das lynox-Server-Log.');
     expect(notRunReason('en', { kind: 'content' }, self)).toBe('The content check did not pass the task on to the model. Check the task\'s text under Automation → Triggers. The lynox server log names the reason.');

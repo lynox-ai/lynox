@@ -332,6 +332,22 @@ describe('a message the budget or a run hook blocked is kept for the person, not
     expect(engine.getThreadStore()!.getMessages(session.sessionId)).toEqual([]);
   });
 
+  it('nothing of the AI budget free is said of that run only: a hook block in the next run is a check again', async () => {
+    // Kills: the mark never set (a background run names a check), and the mark kept past the run
+    // (a later hook block would name the AI budget).
+    const engine = await boot();
+    const session = engine.createSession();
+    let refuse: 'hold' | 'hook' = 'hold';
+    session.registerHooks({ onBeforeRun: async () => { if (refuse === 'hook') throw new Error('not now'); return { maxCostCents: 0 }; } });
+    await session.run('draft the offer', { triggerOrigin: 'cron' });
+    expect(session.getLastRunNotice()).toBe('run_blocked');
+    expect(session.getLastRunHoldExhausted()).toBe(true);
+    refuse = 'hook';
+    await session.run('draft the offer', { triggerOrigin: 'cron' });
+    expect(session.getLastRunNotice()).toBe('run_blocked');
+    expect(session.getLastRunHoldExhausted()).toBe(false);
+  });
+
   it('a hook\'s text is kept as the note\'s detail only, cut and without control characters', async () => {
     const engine = await boot();
     const session = engine.createSession();

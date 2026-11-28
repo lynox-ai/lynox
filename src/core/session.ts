@@ -666,6 +666,8 @@ export class Session {
   private _lastRunNotice: EngineNoticeCode | undefined;
   /** For a run the spending cap blocked: which cap, with its limit and spend, for the chat to word. */
   private _lastRunBudget: BudgetNoteRef | undefined;
+  /** Set when the last run was refused because nothing of the AI budget was free for it. */
+  private _lastRunHoldExhausted = false;
   private _systemPrompt: string | undefined;
 
   readonly usage: AccumulatedUsage = {
@@ -1015,7 +1017,7 @@ export class Session {
     if (runOptions?.internal !== true) this._stopBeforeSend = false;
     // Cleared for every run the person started, before any of its returns: only the returns
     // below that end the run with lynox's own sentence set it again.
-    if (runOptions?.internal !== true) { this._lastRunNotice = undefined; this._lastRunBudget = undefined; }
+    if (runOptions?.internal !== true) { this._lastRunNotice = undefined; this._lastRunBudget = undefined; this._lastRunHoldExhausted = false; }
     // Before anything that could rebuild the agent below, like the principal: every rebuild
     // of this run marks its agent by what this run's client said, never by an earlier run.
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
@@ -1176,6 +1178,7 @@ export class Session {
         this._titleBlockedThread(threadStore, taskText);
       }
       this._lastRunNotice = 'run_blocked';
+      this._lastRunHoldExhausted = holdExhausted;
       return `Run blocked: ${reason}`;
     }
 
@@ -2714,6 +2717,13 @@ export class Session {
    *  reload words it. */
   getLastRunBudget(): BudgetNoteRef | undefined {
     return this._lastRunBudget;
+  }
+
+  /** Whether the last run the person or a trigger started was refused because nothing of the AI
+   *  budget was free for it (the `hold_exhausted` refusal): a background run says so to its owner
+   *  rather than naming a check before the run. Set only there, cleared at every such run's start. */
+  getLastRunHoldExhausted(): boolean {
+    return this._lastRunHoldExhausted;
   }
 
   /**

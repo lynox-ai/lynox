@@ -1038,7 +1038,7 @@ export class WorkerLoop {
     // A wait for other runs says in its reason what becomes of it; one that stays due waits for
     // the budget, or — after a check before the run, the content check, or spend that cannot be
     // checked — for a start at all.
-    const waits = cap === 'daily' || cap === 'monthly' ? n.notRunWaits : n.notRunWaitsCheck;
+    const waits = cap === 'daily' || cap === 'monthly' || cause.kind === 'hold' ? n.notRunWaits : n.notRunWaitsCheck;
     const then = byHand ? n.notRunByHand
       : cause.kind === 'waiting' ? undefined
       : at === 'admission' ? waits
@@ -1086,9 +1086,12 @@ export class WorkerLoop {
    * the log only: a hook's or the content check's may carry a third party's text, and the notice
    * says it in the owner's language.
    */
-  #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice'>, said: string, firstCheck = false): void {
+  #runBlocked(task: TriggerRecord, session: Pick<Session, 'getLastRunBudget' | 'getLastRunNotice' | 'getLastRunHoldExhausted'>, said: string, firstCheck = false): void {
     const budget = session.getLastRunBudget?.();
+    // The session sets at most one of these per run: the budget check returns before the run's
+    // admission, where nothing of the AI budget being free is found; the content check comes after.
     const cause: NotRunCause = session.getLastRunNotice?.() === CONTENT_REFUSED_NOTE ? { kind: 'content' }
+      : session.getLastRunHoldExhausted?.() === true ? { kind: 'hold' }
       : budget !== undefined ? { kind: 'cap', ref: budget } : { kind: 'hook' };
     // Throttled like `sayBudgetDeferred`: a watch or a cron the same cause stops at every run
     // would otherwise write the same line each time.
