@@ -206,11 +206,11 @@
 
 <!-- Lines that were shown before and do not stand there word for word any more, as they read then,
      in the part they stood in (the heading, the lines above the stamp part, or those below it). -->
-{#snippet removedBox(texts: readonly string[], testid: string, extra: string)}
+{#snippet removedBox(texts: readonly string[], testid: string, extra: string, mono = true)}
 	<div data-testid={testid} data-stamp-changed tabindex="-1" class="{CHANGED_LINE} text-xs {extra}">
 		<p class="mb-1">{@render changedMark()} {t('workflow_library.takeover.shown_before')}</p>
 		{#each texts as text, i (i)}
-			<p class="break-words"><MarkedLine {text} /></p>
+			<p class="break-words"><MarkedLine {text} {mono} /></p>
 		{/each}
 	</div>
 {/snippet}
@@ -227,9 +227,9 @@
 	data-testid="takeover-dialog"
 >
 	<div bind:this={frame} class="w-full max-w-2xl rounded-[var(--radius-md)] border border-border bg-bg p-5 shadow-lg max-h-[85vh] overflow-y-auto">
-		<h2 id="workflow-takeover-title" bind:this={heading} tabindex="-1" class="text-sm font-medium mb-1 break-words">{#if nameBefore !== null}{@render changedMark()} {/if}<MarkedLine text={tf('workflow_library.takeover.title', { name: shownValue(preview?.workflow.name ?? workflow.name) })} mono={false} /></h2>
+		<h2 id="workflow-takeover-title" bind:this={heading} tabindex="-1" class="text-sm font-medium mb-1 break-words"><MarkedLine text={tf('workflow_library.takeover.title', { name: shownValue(preview?.workflow.name ?? workflow.name) })} mono={false} /></h2>
 		{#if nameBefore !== null}
-			{@render removedBox([shownValue(nameBefore)], 'takeover-removed-name', 'mb-3')}
+			{@render removedBox([shownValue(nameBefore)], 'takeover-removed-name', 'mb-3', false)}
 		{/if}
 		{#if changedLine}
 			<DialogStatusLine text={changedLine} testid="takeover-changed" bind:el={changedEl} />

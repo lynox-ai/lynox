@@ -246,16 +246,20 @@ export interface TakeoverLineChanges {
 	removedLines: readonly string[];
 }
 
-/** A line as it is compared (`key`) and as it is shown (`text`). */
-interface Compared { key: string; text: string }
+/**
+ * A line as it is compared (`key`) and as it is shown (`text`); `after` is the line it reads on
+ * from, shown with it in the box when it is gone and that line is not, so the box does not hold a
+ * sentence that says "its" without what it means.
+ */
+interface Compared { key: string; text: string; after?: string }
 
 /**
  * The lines above and below the stamp part that are new, read differently or are gone, compared
  * by what they say: a line that only moved is not marked, and two lines that say the same thing
- * count twice. A line on plans whose allowed connections lapse may name no plan ("its
- * connections"): which plans it means is the line before it, so it is compared together with that
- * line, and it is marked where the line before it changed. The closing line says the same in every
- * version, so it is never marked.
+ * count twice. The one line that names no plan ("its connections allowed so far lapse") means the
+ * plan of the line before it, so it is compared together with that line, and it is marked where
+ * the line before it changed. Every other line says whom it means. The closing line says the same
+ * in every version, so it is never marked.
  */
 export function takeoverLineChanges(before: WorkflowTakeoverPreview, after: WorkflowTakeoverPreview): TakeoverLineChanges {
 	const compare = (was: readonly Compared[], now: readonly Compared[]): { changed: Set<number>; removed: string[] } => {
@@ -271,18 +275,22 @@ export function takeoverLineChanges(before: WorkflowTakeoverPreview, after: Work
 		const removed: string[] = [];
 		for (const s of was) {
 			const n = left.get(s.key) ?? 0;
-			if (n > 0) { removed.push(s.text); left.set(s.key, n - 1); }
+			if (n === 0) continue;
+			left.set(s.key, n - 1);
+			if (s.after !== undefined && removed[removed.length - 1] !== s.after) removed.push(s.after);
+			removed.push(s.text);
 		}
 		return { changed, removed };
 	};
 	const asIs = (texts: readonly string[]): Compared[] => texts.map((text) => ({ key: text, text }));
-	const below = (p: WorkflowTakeoverPreview): Compared[] => workflowTakeoverLines(p).map((l, i, all) => ({
-		key: l.kind === 'lapsing' ? `${i === 0 ? '' : all[i - 1]!.text}\n${l.text}` : l.text,
-		text: l.text,
-	}));
+	const same = t('workflow_library.takeover.lapsing_after_same');
+	const below = (p: WorkflowTakeoverPreview): Compared[] => workflowTakeoverLines(p).map((l, i, all) => {
+		const prev = i === 0 ? undefined : all[i - 1]!.text;
+		return l.kind === 'lapsing' && l.text === same && prev !== undefined ? { key: `${prev}\n${l.text}`, text: l.text, after: prev } : { key: l.text, text: l.text };
+	});
 	const marks = compare(asIs(before.marks.map(markLine)), asIs(after.marks.map(markLine)));
 	const lines = compare(below(before), below(after));
-	return { nameBefore: before.workflow.name !== after.workflow.name ? before.workflow.name : null, marks: marks.changed, removedMarks: marks.removed, lines: lines.changed, removedLines: lines.removed };
+	return { nameBefore: shownValue(before.workflow.name) !== shownValue(after.workflow.name) ? before.workflow.name : null, marks: marks.changed, removedMarks: marks.removed, lines: lines.changed, removedLines: lines.removed };
 }
 
 /** Whether a reload after a change marks nothing anywhere: then the dialog says so in a line of its own. */
