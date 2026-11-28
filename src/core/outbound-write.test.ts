@@ -1564,6 +1564,25 @@ describe('a secret inside JSON text inside a value', () => {
       }
     });
 
+    it('a literal read deep inside another is read again where it stands less deep, written alike or differently', () => {
+      const held = (inner: string) => {
+        const literal = JSON.stringify(`"${inner}"`);
+        // The same value written with another escape: a different literal, the same value.
+        const otherWay = literal.replace('\\"', '\\u0022');
+        const deep = `x ${JSON.stringify(JSON.stringify(literal))}`;
+        return [`${deep}\nkey: ${literal}`, `${deep}\nkey: ${otherWay}`, `${deep} y ${literal}`];
+      };
+      for (const text of held(`\\u0068${STORED.slice(1)}`)) {
+        expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      }
+      // Control: the same shapes around no secret are shown.
+      for (const text of held('\\u0061bc')) {
+        expect('text' in bodyForQuestion(text, mask, 'text/plain')).toBe(true);
+        expect('lines' in headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toBe(true);
+      }
+    });
+
     it('a stored value that holds `&` or `=`, behind a stray quote', () => {
       for (const stored of ['hunt&er2secret', 'hunt=er2secret']) {
         const masked = (t: string) => t.replaceAll(stored, '***cret');

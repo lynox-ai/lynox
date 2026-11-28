@@ -1122,7 +1122,7 @@ function jsonTextHides(text: string, readings: Iterable<string>, mask: (text: st
 
 function jsonTextHidesRead(text: string, readings: Iterable<string>, mask: (text: string) => string, unread: boolean, budget: { left: number }): boolean {
   const ofText = [...readings];
-  const literalSeen: LiteralsRead = { values: new Set(), literals: new Set() };
+  const literalSeen: LiteralsRead = { values: new Map(), literals: new Map() };
   for (const read of [...ofText, ...formSides(text).flatMap((side) => [...serverReadings(side)])]) {
     if (escapedLiteralHides(read, mask, literalSeen, 0)) return true;
   }
@@ -1162,14 +1162,24 @@ function jsonTextHidesRead(text: string, readings: Iterable<string>, mask: (text
 const LITERAL_READ_DEPTH = 3;
 
 /**
- * What one {@link jsonTextHidesRead} call has read so far: the unescaped values, and the literals
- * as written, quotes included. A literal is read the same way wherever it stands (its reading
- * depends on its text alone, the quotes included, see {@link unescapedLiteral}), so once it was
- * read its value is in `values` and reading it again would end at that check: skipping it before
- * the unescape skips nothing that check would not. Both are made anew for each call, since the
- * mask is the call's own.
+ * What one {@link jsonTextHidesRead} call has read so far, each with the least depth it was read
+ * at: the unescaped values, and the literals as written, quotes included. A value read at some
+ * depth was read only as far as {@link LITERAL_READ_DEPTH} allows from there, so it is read again
+ * when it comes up at a lesser depth, and skipped only at the same depth or deeper. A literal is
+ * read the same way wherever it stands (its reading depends on its text alone, the quotes
+ * included, see {@link unescapedLiteral}), so once it was read at a depth its value is in `values`
+ * at that depth or a lesser one: skipping it before the unescape skips nothing that check would
+ * not. Both are made anew for each call, since the mask is the call's own.
  */
-interface LiteralsRead { readonly values: Set<string>; readonly literals: Set<string> }
+interface LiteralsRead { readonly values: Map<string, number>; readonly literals: Map<string, number> }
+
+/** Whether `key` was read at `depth` or a lesser one; if not, it is noted as read at `depth`. */
+function readBefore(read: Map<string, number>, key: string, depth: number): boolean {
+  const at = read.get(key);
+  if (at !== undefined && at <= depth) return true;
+  read.set(key, depth);
+  return false;
+}
 
 /**
  * Whether a JSON string literal written anywhere in `text` holds a secret `mask` knows once it is
@@ -1186,11 +1196,9 @@ function escapedLiteralHides(text: string, mask: (text: string) => string, seen:
   for (const piece of literalPieces(text)) {
     for (const literal of escapedLiterals(piece)) {
       // The same literal stands in several pieces (the text, its line, a part after `&`).
-      if (seen.literals.has(literal)) continue;
-      seen.literals.add(literal);
+      if (readBefore(seen.literals, literal, depth)) continue;
       const value = unescapedLiteral(literal);
-      if (seen.values.has(value)) continue;
-      seen.values.add(value);
+      if (readBefore(seen.values, value, depth)) continue;
       for (const read of serverReadings(value)) {
         if (mask(read) !== read) return true;
         if (escapedLiteralHides(read, mask, seen, depth + 1)) return true;
