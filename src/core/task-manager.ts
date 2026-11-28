@@ -1189,7 +1189,22 @@ export class TaskManager {
    *   conditions drifted from it (a cron or watch with retries set was never retried here,
    *   and its failures were reported nowhere).
    */
-  recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined }): boolean {
+  recordTaskRun(
+    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted',
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; leaseHolder?: string | undefined },
+  ): boolean {
+    // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
+    //   in one transaction with the check: for a bulk run, whose loop another engine process may
+    //   have taken over. Nothing is booked, and no retry scheduled, when it does not.
+    const holder = opts?.leaseHolder;
+    if (holder !== undefined) {
+      const booked = this.history.underTriggerLease(id, holder, () => this.#recordTaskRun(id, result, status, opts));
+      return booked.held && booked.value;
+    }
+    return this.#recordTaskRun(id, result, status, opts);
+  }
+
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined }): boolean {
     // Written with the status on every run end, cleared when this run has none: a cause is never
     // older than the status it explains.
     const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
