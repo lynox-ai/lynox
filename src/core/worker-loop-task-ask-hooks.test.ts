@@ -90,7 +90,7 @@ const TASK: TriggerRecord = {
 };
 
 /** Starts the task, whose agent turn asks its owner and parks; resolves once the question is pushed. */
-async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutcome: 'delivered' | 'failed' | 'no_recipient' | 'reached_others'; task?: TriggerRecord }): Promise<{
+async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutcome: 'delivered' | 'failed' | 'no_recipient' | 'reached_others'; task?: TriggerRecord; outcomeFor?: (msg: NotificationMessage) => 'delivered' | 'no_recipient' }): Promise<{
   outcomes: Array<[string, DeliverySummary]>;
   starts: string[];
   notified: NotificationMessage[];
@@ -152,7 +152,7 @@ async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutco
   const notified: NotificationMessage[] = [];
   const router = {
     hasChannels: () => true,
-    notify: vi.fn(async (msg: NotificationMessage) => { notified.push(msg); return [{ channel: 'push', outcome: o.pushOutcome }]; }),
+    notify: vi.fn(async (msg: NotificationMessage) => { notified.push(msg); return [{ channel: 'push', outcome: o.outcomeFor?.(msg) ?? o.pushOutcome }]; }),
   } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000);
   closers.unshift(() => { loop.stop(); });
@@ -191,14 +191,17 @@ describe('a scheduled task question on an instance the control plane runs', { ti
   });
 
   // The trigger view tells the owner that none of their devices received it: true here as well.
-  it('one whose push reached only a mandate\'s device is written as reaching nobody and reported to the control plane', async () => {
+  // The owner's push is the one written and reported: a mandate's device that took its own copy
+  // does not stand in for the owner's.
+  it('one whose push reached only the run\'s mandate\'s device is written as the owner having none and reported to the control plane', async () => {
     const { engine, fetchSpy } = await bootManaged();
-    const h = await askingTask({ reporter: engine.escalationReporter.bind(engine), pushOutcome: 'reached_others' });
+    const h = await askingTask({
+      reporter: engine.escalationReporter.bind(engine), pushOutcome: 'no_recipient', task: { ...TASK, created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA', confirmed_by: 'owner' },
+      outcomeFor: (msg) => (msg.audience === 'mandates' ? 'delivered' : 'no_recipient'),
+    });
     expect(await settles(() => h.outcomes.length > 0)).toBe(true);
     expect(h.outcomes).toEqual([[TASK.id, 'not_delivered']]);
-    // No case: the channel answers reached_others and does not say whether the owner had a device
-    // of their own, so the trigger keeps the general sentence instead of naming a cause.
-    expect(h.details).toEqual([{ case: undefined }]);
+    expect(h.details).toEqual([{ case: 'no_subscription' }]);
     expect(await settles(() => escalationPosts(fetchSpy).length > 0)).toBe(true);
     expect(escalationPosts(fetchSpy)).toHaveLength(1);
   });

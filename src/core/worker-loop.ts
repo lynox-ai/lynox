@@ -3214,7 +3214,8 @@ export class WorkerLoop {
       void this.notificationRouter.notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
         process.stderr.write(`[lynox:worker] recording a task question's delivery failed: ${processErrorText(err)}\n`);
       });
-      const askedOf = questionMandate(this.#runAs(task.id, starter));
+      // The principal the question's row was stored for: who can answer it is who it goes to.
+      const askedOf = questionMandate(runAs);
       if (askedOf !== null) void this.notificationRouter.notify({ ...asked, ...askedOf }).catch(() => { /* best effort, as every push */ });
       try {
         const taskSignal = active?.controller.signal;

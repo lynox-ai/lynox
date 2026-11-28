@@ -13,6 +13,9 @@
  * The census fails both ways: a place not in the list, a listed place that is gone, and a listed
  * place that no longer names what the list says.
  *
+ * A place is told by file, function and how it names its reader, not by line: two places in one
+ * function that trade how they name it, or a broadcast that takes another's place, read the same.
+ *
  * What it does not see: a message whose `audience` is removed after the place read its type
  * (`delete`, a looser alias), a cast on what a place hands over (believed by the type checker), a
  * call that does not resolve to such a signature (`any`, `Reflect`), and code outside the program.
@@ -29,6 +32,10 @@ interface Site { file: string; fn: string; names: Names | 'nothing'; why?: strin
 /** Every place in src that hands a notification on, and whom it is for. */
 const SITES: readonly Site[] = [
   { file: 'core/approval-notice.ts', fn: 'notify', names: 'passes through' },
+  { file: 'core/approval-notice.ts', fn: '<top>', names: 'audience' },
+  { file: 'core/approval-notice.ts', fn: '<top>', names: 'audience' },
+  { file: 'core/approval-notice.ts', fn: 'sendRound', names: 'audience' },
+  { file: 'core/approval-notice.ts', fn: 'sendRound', names: 'audience' },
   { file: 'core/approval-notice.ts', fn: 'sendRound', names: 'audience' },
   { file: 'core/approval-notice.ts', fn: 'sendRound', names: 'audience' },
   { file: 'core/engine.ts', fn: '_initIntegrations', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
@@ -61,7 +68,7 @@ const SITES: readonly Site[] = [
   { file: 'integrations/mail/escalation-mail-channel.ts', fn: 'send', names: 'passes through' },
   { file: 'integrations/push/web-push-channel.ts', fn: 'sendDetailed', names: 'passes through' },
   { file: 'integrations/push/web-push-channel.ts', fn: 'send', names: 'passes through' },
-  { file: 'server/http-api.ts', fn: '_registerRoutes', names: 'broadcast', why: 'the test push, sent only to the asking reader\'s own devices (sendDetailed\'s onlyFor)' },
+  { file: 'server/http-api.ts', fn: '_registerRoutes', names: 'broadcast', why: 'the test push: a mandate\'s to its own devices (sendDetailed\'s onlyFor), the owner\'s to every live device as it always was; which other reader it has is open' },
 ];
 
 /** The name of the function, method or arrow binding a node sits in. */
@@ -69,7 +76,7 @@ function enclosingFn(node: ts.Node): string {
   for (let n: ts.Node | undefined = node.parent; n; n = n.parent) {
     if ((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isGetAccessor(n)) && n.name) return n.name.getText();
     if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && ts.isVariableDeclaration(n.parent)) return n.parent.name.getText();
-    if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && ts.isPropertyAssignment(n.parent)) return n.parent.name.getText();
+    if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && (ts.isPropertyAssignment(n.parent) || ts.isPropertyDeclaration(n.parent))) return n.parent.name.getText();
   }
   return '<top>';
 }
@@ -84,7 +91,17 @@ export function censusOf(program: ts.Program, srcRoot: string, routerFile: strin
     if (ts.isInterfaceDeclaration(n) && n.name.text === 'NotificationMessage') messageSymbol = checker.getSymbolAtLocation(n.name);
   });
   if (messageSymbol === undefined) throw new Error('no NotificationMessage interface');
-  const isMessage = (t: ts.Type): boolean => (t.getSymbol() ?? t.aliasSymbol) === messageSymbol;
+  /**
+   * Whether a parameter of type `t` takes a message whose `audience` is the router's own: the
+   * message type itself, or any form of it that keeps that field (`Readonly`, `Partial`, an
+   * intersection, `| undefined`). A form without it (`Omit<…, 'audience'>`) is a callee that
+   * addresses the message itself, and its own calls are places.
+   */
+  const isMessage = (t: ts.Type): boolean => {
+    const prop = checker.getNonNullableType(t).getProperty('audience');
+    const decl = prop?.valueDeclaration ?? prop?.declarations?.[0];
+    return decl !== undefined && ts.isInterfaceDeclaration(decl.parent) && checker.getSymbolAtLocation(decl.parent.name) === messageSymbol;
+  };
 
   /** Whether every member of `t` carries an `audience` that is required and never undefined. */
   const namesAudience = (t: ts.Type, at: ts.Node): boolean => {
