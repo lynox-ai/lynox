@@ -974,10 +974,11 @@ async function mapAllSettledWithConcurrency<T, R>(
  * The runs a step ended under `on_failure: 'stop'` — read by runParallel's pool, which then starts
  * none of the steps it still holds. A latch, not `state.status`: a sibling's gate rejection that
  * settles later overwrites the status with 'rejected', and the held steps would start after all.
- * Only the stop branch of executeStep's catch adds to it. The other ways a run ends (the owner's
- * stop, the caller's end, an unanswered question, the makers' access, a sub-run that ended for
- * it) need no entry: executeStep's halt block reads each of them again for every step, from a
- * signal or a check no later write can undo.
+ * Only the stop branch of executeStep's catch adds to it. The other ways a run ends need no
+ * entry, because executeStep's halt block reads them again for every step: the owner's stop and
+ * the caller's end from their signals, an unanswered question from its wait, and the makers'
+ * access by checking it anew. A sub-run that ended for that access is held by the cause it wrote,
+ * or, when a sibling's rejection was written first, only by that fresh check.
  */
 const stoppedOnFailure = new WeakSet<RunState>();
 

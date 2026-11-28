@@ -695,10 +695,10 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
   });
 
-  it('under on_failure: stop, a retry still records a held step it already has an output for', async () => {
+  it('under on_failure: stop, a retry does not hold back a step it already has an output for', async () => {
     // The held step s2 is cached from the earlier run. The pool hands it out after s0 failed:
-    // it runs nothing either way, but it is not held back, so its row and the retry's count
-    // stay the same whatever the timing.
+    // it runs nothing either way, but it is not held back, so it takes the cache path (the
+    // retry hook fires and its output stays) and its row does not depend on the timing.
     const manifest: Manifest = {
       manifest_version: '1.1', name: 'wide-fail-retry', triggered_by: 'test', context: {},
       agents: [
