@@ -9,6 +9,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { loginSession as webUiLoginSession } from '../../packages/web-ui/src/lib/server/auth.js';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, symlinkSync, realpathSync, readdirSync, statSync, chmodSync, linkSync, readlinkSync, truncateSync, appendFileSync } from 'node:fs';
 import { closeWorkspaceBase } from '../core/workspace-rel.js';
+import { setPlanPauseForTests } from '../core/plan-pause.js';
 import { workflowAwaitsStampResult } from '../core/workflow-stamp.js';
 import { setTenantWorkspace, clearTenantWorkspace } from '../core/workspace.js';
 import { tmpdir } from 'node:os';
@@ -297,6 +298,7 @@ const mockSessionInstance = {
   getChangesetManager: vi.fn().mockReturnValue(null),
   getLastRunUsage: vi.fn().mockReturnValue(null),
   getLastRunNotice: vi.fn().mockReturnValue(undefined),
+  getLastRunBudget: vi.fn().mockReturnValue(undefined),
   getAgent: vi.fn().mockReturnValue(null),
   sessionId: 'mock-session-id',
 };
@@ -717,15 +719,6 @@ async function confirmBody(id: string): Promise<string> {
 }
 
 /**
- * Give the rate-limit window back when the calling test ends: every count goes back to
- * what it was at the call, never a `clear()`. The tests here share one loopback window
- * of 600. Call it first in a test added after this helper, when its describe does not
- * repay its own spend; some describes do, with a snapshot in `beforeAll` restored in
- * `afterAll` or `afterEach`. Tests that predate the helper do not call it, on purpose:
- * the comment in the `tasks` describe explains how handing back their spend weakens the
- * `rate limiting` describe.
- */
-/**
  * {@link repayRateWindow}, and the window opened for the calling test: for a test that reads many
  * previews in a row, which would otherwise depend on how much the tests before it spent.
  */
@@ -734,10 +727,39 @@ function freshRateWindow(): void {
   for (const e of (api as unknown as { rateCounts: Map<string, { count: number }> }).rateCounts.values()) e.count = 0;
 }
 
+type RateWindow = Map<string, { count: number }>;
+type RateSnapshot = Map<string, { entry: { count: number }; count: number }>;
+
+function snapshotRateWindow(window: RateWindow): RateSnapshot {
+  return new Map([...window].map(([k, v]) => [k, { entry: v, count: v.count }]));
+}
+
+/**
+ * Gives back what was spent since `before`. A window still open since then gets its count back.
+ * A window opened after it (a client new since then, or a window that ran out and was opened again)
+ * holds only what was spent since, so it goes back to 0: writing the earlier count into it would
+ * carry a spent window into a fresh one.
+ */
+function restoreRateWindow(window: RateWindow, before: RateSnapshot): void {
+  for (const [k, e] of window) {
+    const was = before.get(k);
+    e.count = was !== undefined && was.entry === e ? was.count : 0;
+  }
+}
+
+/**
+ * Give the rate-limit window back when the calling test ends: every count goes back to
+ * what it was at the call, never a `clear()`. The tests here share one loopback window
+ * of 600. Call it first in a test added after this helper, when its describe does not
+ * repay its own spend; some describes do, with a snapshot in `beforeAll` restored in
+ * `afterAll` or `afterEach`. Tests that predate the helper do not call it, on purpose:
+ * the comment in the `tasks` describe explains how handing back their spend weakens the
+ * `rate limiting` describe.
+ */
 function repayRateWindow(): void {
-  const window = (api as unknown as { rateCounts: Map<string, { count: number }> }).rateCounts;
-  const before = new Map([...window].map(([k, v]) => [k, v.count]));
-  onTestFinished(() => { for (const [k, e] of window) e.count = before.get(k) ?? 0; });
+  const window = (api as unknown as { rateCounts: RateWindow }).rateCounts;
+  const before = snapshotRateWindow(window);
+  onTestFinished(() => { restoreRateWindow(window, before); });
 }
 
 /**
@@ -820,6 +842,13 @@ beforeAll(async () => {
   vi.stubEnv('LYNOX_TRUST_PROXY', 'true');
   vi.stubEnv('LYNOX_ALLOW_PLAIN_HTTP', 'true');
   api = new LynoxHTTPApi();
+  // The whole file shares this instance's rate windows, and its tests pay back what they spend.
+  // Its clock stands still, so a window never runs out during the file: not halfway through a
+  // test, which a file that runs past a minute otherwise does at a point that moves with the
+  // machine's load, and not between tests either. On this instance each loopback client's window
+  // is 600 requests for the whole run (a request with X-Forwarded-For counts for the address it
+  // names), and what the tests do not pay back adds up over all of them.
+  (api as unknown as { rateNow: () => number }).rateNow = () => 0;
   await api.init();
   await api.start(0);
   baseUrl = `http://127.0.0.1:${portOf(api)}`;
@@ -879,9 +908,9 @@ describe('LynoxHTTPApi', () => {
     // This file shares ONE per-IP rate window; a request this test adds is paid back, so a test
     // thousands of lines away does not tip into a 429 (same snapshot/restore as elsewhere).
     const payBack = async <T>(body: () => Promise<T>): Promise<T> => {
-      const counts = (api as unknown as { rateCounts: Map<string, { count: number }> }).rateCounts;
-      const before = new Map([...counts].map(([k, v]) => [k, v.count]));
-      try { return await body(); } finally { for (const [k, e] of counts) e.count = before.get(k) ?? 0; }
+      const counts = (api as unknown as { rateCounts: RateWindow }).rateCounts;
+      const before = snapshotRateWindow(counts);
+      try { return await body(); } finally { restoreRateWindow(counts, before); }
     };
   describe('health', () => {
     // The stub engine answers `getEngineDb()` with null (see its constructor), which the health body
@@ -3451,12 +3480,21 @@ describe('LynoxHTTPApi', () => {
       expect(doneFrame(await res.text())).toMatchObject({ notice: 'content_refused' });
     });
 
+    it('done names the cap a blocked run reached, as the session reports it', async () => {
+      mockSessionRun.mockResolvedValueOnce('Daily spending cap ($5) reached. Today: $5.12.');
+      mockSessionInstance.getLastRunNotice.mockReturnValueOnce('run_blocked');
+      mockSessionInstance.getLastRunBudget.mockReturnValueOnce({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 });
+      const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'x' }) });
+      expect(doneFrame(await res.text())).toMatchObject({ notice: 'run_blocked', budget: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } });
+    });
+
     it('control: a model reply\'s done carries no notice', async () => {
       mockSessionRun.mockResolvedValueOnce('Paris.');
       const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'capital of France' }) });
       const done = doneFrame(await res.text());
       expect(done['result']).toBe('Paris.');
       expect('notice' in done).toBe(false);
+      expect('budget' in done).toBe(false);
     });
 
     it('a run that ended needing input carries no notice: its question may be the model\'s own words', async () => {
@@ -12846,8 +12884,9 @@ describe('LynoxHTTPApi', () => {
     }
 
     // ⚠ AND IT PAYS ITS OWN WAY. The per-IP window is 600 requests / 60 s
-    // (`RATE_MAX_LOOPBACK`), every request in this file comes from 127.0.0.1, so the
-    // whole file shares ONE bucket — and at ~590 requests it already sat just under the
+    // (`RATE_MAX_LOOPBACK`; on this file's shared instance, whose clock stands still, 600 for
+    // the whole run, see the file's beforeAll). Every request here without X-Forwarded-For counts
+    // for 127.0.0.1, so they all share ONE bucket — and at ~590 requests it already sat just under the
     // ceiling. Measured, not feared: with these cases added and no reset, seven
     // `GET /api/oauth/callback` tests several thousand lines below failed with 429,
     // while the same file at the base commit passed all 565. A comment further down
@@ -12963,7 +13002,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('POST /api/tasks/:id/stop answers 409 — not 404 — when the task exists but is not running', async () => {
-      await withEngine({ getWorkerLoop: () => ({ stopTask: () => ({ kind: 'not_running' }) }) }, async () => {
+      await withEngine({ getWorkerLoop: () => ({ stopTask: () => ({ kind: 'not_running' }), requestBulkStop: () => false }) }, async () => {
         const res = await jsonFetch('/api/tasks/task-1/stop', { method: 'POST' });
         expect(res.status).toBe(409);
         const body = (await res.json()) as { error: string; code?: string };
@@ -19347,9 +19386,8 @@ describe('LynoxHTTPApi', () => {
   describe('rate limiting', () => {
     it('loopback gets higher rate limit (spoofed X-Forwarded-For ignored for limit tier)', async () => {
       // Security: rate limiter uses socket IP (not X-Forwarded-For) for loopback detection.
-      // Loopback gets RATE_MAX_LOOPBACK (600), so 127 requests should all succeed. The whole
-      // file shares one per-IP window; this count pays back the three requests the
-      // prompt-withdraw tests above add (it was 130).
+      // Loopback gets RATE_MAX_LOOPBACK (600), so 127 requests should all succeed. With the
+      // proxy trusted they count in the window of the address they name, not in 127.0.0.1's.
       const fakeIp = '203.0.113.42';
       const promises = Array.from({ length: 127 }, () =>
         fetch(`${baseUrl}/api/secrets`, {
@@ -19360,6 +19398,120 @@ describe('LynoxHTTPApi', () => {
       // All should pass — loopback socket gets the higher 600-request limit
       expect(statuses).not.toContain(429);
       expect(statuses.every(s => s === 200)).toBe(true);
+    });
+
+    describe('the window clock', () => {
+      // Own instances: the shared one runs on a stopped clock (see the file's beforeAll).
+      type Windows = Map<string, { count: number; resetAt: number }>;
+      const windowsOf = (instance: LynoxHTTPApi): Windows => (instance as unknown as { rateCounts: Windows }).rateCounts;
+      const ask = (instance: LynoxHTTPApi): Promise<number> =>
+        fetch(`http://127.0.0.1:${portOf(instance)}/api/secrets`, { headers: authHeaders() }).then(async (r) => { await r.text(); return r.status; });
+      async function withOwn(body: (own: LynoxHTTPApi) => Promise<void>): Promise<void> {
+        const own = new LynoxHTTPApi();
+        try { await own.init(); await own.start(0); await body(own); } finally { await own.shutdown(); }
+      }
+
+      it('a step of the wall clock ahead opens no window early', async () => {
+        await withOwn(async (own) => {
+          expect(await ask(own)).toBe(200);
+          const [key, opened] = [...windowsOf(own)][0]!;
+          const resetAt = opened.resetAt;
+          const realNow = Date.now.bind(Date);
+          // 170 s ahead, past the window's minute on the wall clock.
+          const spy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 170_000);
+          try {
+            expect(await ask(own)).toBe(200);
+          } finally {
+            spy.mockRestore();
+          }
+          const after = windowsOf(own).get(key)!;
+          expect(after, 'the same window is still open').toBe(opened);
+          expect(after.count).toBe(2);
+          expect(after.resetAt, 'and it ends when it did').toBe(resetAt);
+        });
+      });
+
+      it('a window opened while the wall clock stands ahead lasts one minute of elapsed time', async () => {
+        await withOwn(async (own) => {
+          const realNow = Date.now.bind(Date);
+          // On the wall clock this window would end 170 s + 60 s from now.
+          const spy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 170_000);
+          let before: number;
+          let after: number;
+          try {
+            before = performance.now();
+            expect(await ask(own)).toBe(200);
+            after = performance.now();
+          } finally {
+            spy.mockRestore();
+          }
+          const [, opened] = [...windowsOf(own)][0]!;
+          // The window opened somewhere between `before` and `after` on the elapsed clock.
+          expect(opened.resetAt, 'it ends a minute after it opened').toBeGreaterThanOrEqual(before + 60_000);
+          expect(opened.resetAt, 'and not later: the step of the wall clock stretches nothing').toBeLessThanOrEqual(after + 60_000);
+        });
+      });
+
+      it('opens a new window once a minute has passed on its own clock', async () => {
+        await withOwn(async (own) => {
+          let now = 1_000;
+          (own as unknown as { rateNow: () => number }).rateNow = () => now;
+          expect(await ask(own)).toBe(200);
+          expect(await ask(own)).toBe(200);
+          const [key, first] = [...windowsOf(own)][0]!;
+          expect(first.count).toBe(2);
+          now += 60_000;
+          expect(await ask(own), 'the minute is not over yet').toBe(200);
+          expect(windowsOf(own).get(key)).toBe(first);
+          now += 1;
+          expect(await ask(own)).toBe(200);
+          const second = windowsOf(own).get(key)!;
+          expect(second).not.toBe(first);
+          expect(second.count).toBe(1);
+        });
+      });
+
+      it('a test that gives back its spend does not carry it into a window that opened meanwhile', async () => {
+        await withOwn(async (own) => {
+          let now = 1_000;
+          (own as unknown as { rateNow: () => number }).rateNow = () => now;
+          for (let i = 0; i < 5; i++) expect(await ask(own)).toBe(200);
+          const windows = windowsOf(own);
+          const [key, first] = [...windows][0]!;
+          const before = snapshotRateWindow(windows);
+          expect(before.get(key)!.count, 'positive control: there is a spend to carry').toBe(5);
+          expect(await ask(own)).toBe(200);
+          // The window runs out between the snapshot and the give-back, and the test spends on.
+          now += 60_001;
+          expect(await ask(own)).toBe(200);
+          expect(await ask(own)).toBe(200);
+          const second = windows.get(key)!;
+          expect(second, 'the case: a new window opened after the snapshot').not.toBe(first);
+          // And a client the snapshot did not know yet. Its own window needs the proxy trusted,
+          // which the file keeps stubbed (beforeAll, and again after each test that clears it).
+          const other = await fetch(`http://127.0.0.1:${portOf(own)}/api/secrets`, { headers: { ...authHeaders(), 'X-Forwarded-For': '203.0.113.77' } });
+          await other.text();
+          const newcomer = windows.get('203.0.113.77');
+          expect(newcomer?.count, 'positive control: the newcomer spent in its own window').toBe(1);
+          restoreRateWindow(windows, before);
+          expect(second.count, 'what the test spent in it is given back, and nothing is carried in').toBe(0);
+          expect(newcomer!.count, 'a window new since the snapshot is given back in full').toBe(0);
+        });
+      });
+
+      it('a test that gives back its spend in a window still open restores that window\'s count', async () => {
+        await withOwn(async (own) => {
+          (own as unknown as { rateNow: () => number }).rateNow = () => 1_000;
+          for (let i = 0; i < 3; i++) expect(await ask(own)).toBe(200);
+          const windows = windowsOf(own);
+          const before = snapshotRateWindow(windows);
+          for (let i = 0; i < 4; i++) expect(await ask(own)).toBe(200);
+          const [, open] = [...windows][0]!;
+          expect(open.count).toBe(7);
+          restoreRateWindow(windows, before);
+          expect(open.count).toBe(3);
+        });
+      });
     });
   });
 
@@ -25328,7 +25480,88 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       }
     });
 
-    it('refuses a confirm when the person its questions reach changed since the preview, with nothing else changed', async () => {
+    it('fails a preview instead of saying only the owner answers, when the workflow or its authorship cannot be read', async () => {
+      freshRateWindow();
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = { h: ref['getRunHistory'], a: ref['getApiStore'], e: ref['getMandateEnds'] };
+      const asking = { id: 'wf-arno', name: 'W', goal: 'g', reasoning: 'r', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false, template: true, confirmedAt: '2026-10-07T00:00:00.000Z', mode: 'interactive', steps: [{ id: 's1', task: 'ask', tools: ['ask_user'] }] };
+      const arnoWf = { createdBy: 'mandate:arno@kanzlei.example', createdMandateId: 'M-ARNO', createdAt: '2026-10-01 00:00:00', mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
+      let authorship = (): unknown => arnoWf;
+      const trigger = { id: 'p-own', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'owner', created_at: '2026-10-02T00:00:00.000Z' };
+      ref['getRunHistory'] = () => ({
+        getTrigger: (id: string) => (id === 'p-own' ? trigger : undefined),
+        getPlannedPipeline: () => undefined,
+        getWorkflowAuthorship: () => authorship(),
+        getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
+        workflowStampDigest: () => 'd'.repeat(64),
+        workflowStampState: () => 'holds',
+        workflowMandateShaped: () => true,
+        getPlansOfWorkflow: () => [],
+      });
+      ref['getApiStore'] = () => ({ knownProfiles: () => [] });
+      ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
+      try {
+        // Read: both stamps name Arno.
+        mockGetPipeline.mockImplementation((id: string) => (id === 'wf-arno' ? asking : undefined));
+        expect(((await (await jsonFetch('/api/tasks/p-own/stamp-preview')).json()) as { asks: unknown }).asks).toBe('arno@kanzlei.example');
+        expect(((await (await jsonFetch('/api/workflows/wf-arno/stamp-preview')).json()) as { asks: unknown }).asks).toEqual({ count: 1, name: 'arno@kanzlei.example' });
+        // The workflow the plan names cannot be read: the plan's preview fails, it answers no `asks: null`.
+        mockGetPipeline.mockImplementation(() => { throw new Error('disk I/O error'); });
+        expect((await jsonFetch('/api/tasks/p-own/stamp-preview')).status).toBe(500);
+        // The workflow's authorship cannot be read: its preview fails, it does not say only the owner answers.
+        mockGetPipeline.mockImplementation((id: string) => (id === 'wf-arno' ? asking : undefined));
+        authorship = () => { throw new Error('disk I/O error'); };
+        expect((await jsonFetch('/api/workflows/wf-arno/stamp-preview')).status).toBe(500);
+      } finally {
+        ref['getRunHistory'] = saved.h; ref['getApiStore'] = saved.a; ref['getMandateEnds'] = saved.e;
+        mockGetPipeline.mockReset();
+      }
+    });
+
+    it('names no one for a paused plan whose person\'s access was extended, in neither stamp: it never runs as that person again', async () => {
+      freshRateWindow();
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = { h: ref['getRunHistory'], a: ref['getApiStore'], e: ref['getMandateEnds'] };
+      const asking = { id: 'wf-own', name: 'W', goal: 'g', reasoning: 'r', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false, template: true, confirmedAt: '2026-10-07T00:00:00.000Z', mode: 'interactive', steps: [{ id: 's1', task: 'ask', tools: ['ask_user'] }] };
+      mockGetPipeline.mockImplementation((id: string) => (id === 'wf-own' ? asking : undefined));
+      // The owner's workflow: alone, it asks only the owner.
+      const ownerWf = { createdBy: 'owner', createdMandateId: null, createdAt: '2026-10-01 00:00:00', mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
+      const eva = { id: 'p-eva', effect: 'run_workflow', pipeline_id: 'wf-own', title: 'Report', description: 'Weekly', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', created_at: '2026-10-05T00:00:00.000Z' };
+      const agent = { ...eva, id: 'p-agent', effect: 'run_agent', pipeline_id: undefined };
+      let plans: Array<Record<string, unknown>> = [eva, agent];
+      ref['getRunHistory'] = () => ({
+        getTrigger: (id: string) => plans.find((t) => t['id'] === id),
+        getPlannedPipeline: () => undefined,
+        getWorkflowAuthorship: () => ownerWf,
+        getWorkflowExact: (id: string) => (id === 'wf-own' ? asking : undefined),
+        workflowStampDigest: () => 'd'.repeat(64),
+        workflowStampState: () => 'holds',
+        workflowMandateShaped: () => false,
+        getPlansOfWorkflow: (id: string) => plans.filter((t) => t['pipeline_id'] === id),
+      });
+      ref['getApiStore'] = () => ({ knownProfiles: () => [] });
+      // Eva's grant was extended after her plans were paused: her access is live again.
+      ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
+      const planAsks = async (id: string): Promise<unknown> => ((await (await jsonFetch(`/api/tasks/${id}/stamp-preview`)).json()) as { asks: unknown }).asks;
+      const workflowAsks = async (): Promise<unknown> => ((await (await jsonFetch('/api/workflows/wf-own/stamp-preview')).json()) as { asks: unknown }).asks;
+      try {
+        // Not paused: both plans ask Eva, and the workflow's stamp names her.
+        expect([await planAsks('p-eva'), await planAsks('p-agent'), await workflowAsks()]).toEqual(['eva@kanzlei.example', 'eva@kanzlei.example', { count: 1, name: 'eva@kanzlei.example' }]);
+        // Paused: the plans wait for the owner's takeover, and run as the owner after it.
+        plans = [{ ...eva, paused_at: 1_760_000_000 }, { ...agent, paused_at: 1_760_000_000 }];
+        expect([await planAsks('p-eva'), await planAsks('p-agent'), await workflowAsks()]).toEqual([null, null, null]);
+        // With the pause switched off nothing reads `paused_at`, and the plans run as Eva again.
+        const restore = setPlanPauseForTests(false);
+        try {
+          expect([await planAsks('p-eva'), await workflowAsks()]).toEqual(['eva@kanzlei.example', { count: 1, name: 'eva@kanzlei.example' }]);
+        } finally { restore(); }
+      } finally {
+        ref['getRunHistory'] = saved.h; ref['getApiStore'] = saved.a; ref['getMandateEnds'] = saved.e;
+        mockGetPipeline.mockReset();
+      }
+    });
+
+    it('refuses a confirm when the person its questions reach changed since the preview with nothing it shows changed, and when the plan changes during the confirm', async () => {
       freshRateWindow();
       const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
       const saved = { h: ref['getRunHistory'], a: ref['getApiStore'], e: ref['getMandateEnds'] };
@@ -25349,8 +25582,8 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
         expect(((await (await jsonFetch('/api/tasks/p-eva/stamp-preview')).json()) as { asks: unknown }).asks).toBe('eva@kanzlei.example');
         expect((await ownerSessionFetch('/api/tasks/p-eva/confirm', { method: 'POST', body: JSON.stringify({ expect: shown.expect }) })).status).toBe(409);
         expect(mockConfirmTrigger).not.toHaveBeenCalled();
-        // Eva changes the plan once more while the confirm reads it: it reads the person from the
-        // first read, so the change time it read last decides, and it refuses.
+        // Eva changes the plan once more while the confirm reads it: her change time moved between
+        // the confirm's two readings, and it refuses.
         const during = await (await jsonFetch('/api/tasks/p-eva/stamp-preview')).json() as { expect: string };
         let flipped = false;
         mockGetPipeline.mockImplementation((id: string) => {
@@ -25365,6 +25598,104 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
         const again = await (await jsonFetch('/api/tasks/p-eva/stamp-preview')).json() as { expect: string };
         mockConfirmTrigger.mockReturnValueOnce({ ...trigger, confirmed_at: '2026-10-09T00:00:00.000Z' });
         expect((await ownerSessionFetch('/api/tasks/p-eva/confirm', { method: 'POST', body: JSON.stringify({ expect: again.expect }) })).status).toBe(200);
+      } finally {
+        ref['getRunHistory'] = saved.h; ref['getApiStore'] = saved.a; ref['getMandateEnds'] = saved.e;
+        mockGetPipeline.mockReset();
+      }
+    });
+
+    it('refuses a plan\'s confirm when a takeover covers a mark between its two readings, with no change time moved', async () => {
+      freshRateWindow();
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = { h: ref['getRunHistory'], a: ref['getApiStore'], e: ref['getMandateEnds'] };
+      const asking = { id: 'wf-arno', name: 'W', goal: 'g', reasoning: 'r', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false, template: true, confirmedAt: '2026-10-07T00:00:00.000Z', mode: 'interactive', steps: [{ id: 's1', task: 'ask', tools: ['ask_user'] }] };
+      mockGetPipeline.mockImplementation((id: string) => (id === 'wf-arno' ? asking : undefined));
+      // The owner's plan on Arno's workflow asks Arno; once the owner took the workflow over, only the owner.
+      const arnoWf = { createdBy: 'mandate:arno@kanzlei.example', createdMandateId: 'M-ARNO', createdAt: '2026-10-01 00:00:00', mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
+      let authorship: Record<string, unknown> = arnoWf;
+      const trigger = { id: 'p-own', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'owner', created_at: '2026-10-02T00:00:00.000Z' };
+      // `armed`: the confirm's second reading of the plan is where the takeover lands.
+      let armed = false;
+      let reads = 0;
+      ref['getRunHistory'] = () => ({
+        getTrigger: (id: string) => {
+          if (armed && ++reads === 2) authorship = { ...arnoWf, coveredCreatedBy: arnoWf.createdBy, coveredCreatedId: 'M-ARNO', coveredCreatedAt: arnoWf.createdAt };
+          return id === 'p-own' ? trigger : undefined;
+        },
+        getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship, getWorkflowExact: () => asking,
+      });
+      ref['getApiStore'] = () => ({ knownProfiles: () => [] });
+      ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
+      try {
+        mockConfirmTrigger.mockClear();
+        const shown = await (await jsonFetch('/api/tasks/p-own/stamp-preview')).json() as { expect: string; asks: unknown };
+        expect(shown.asks).toBe('arno@kanzlei.example');
+        armed = true;
+        expect((await ownerSessionFetch('/api/tasks/p-own/confirm', { method: 'POST', body: JSON.stringify({ expect: shown.expect }) })).status).toBe(409);
+        expect(reads).toBeGreaterThanOrEqual(2);
+        expect(mockConfirmTrigger).not.toHaveBeenCalled();
+        // The preview after the takeover names no one besides the owner, and that one is stamped.
+        armed = false;
+        const again = await (await jsonFetch('/api/tasks/p-own/stamp-preview')).json() as { expect: string; asks: unknown };
+        expect(again.asks).toBeNull();
+        mockConfirmTrigger.mockReturnValueOnce({ ...trigger, confirmed_at: '2026-10-09T00:00:00.000Z' });
+        expect((await ownerSessionFetch('/api/tasks/p-own/confirm', { method: 'POST', body: JSON.stringify({ expect: again.expect }) })).status).toBe(200);
+      } finally {
+        ref['getRunHistory'] = saved.h; ref['getApiStore'] = saved.a; ref['getMandateEnds'] = saved.e;
+        mockGetPipeline.mockReset();
+      }
+    });
+
+    it('refuses a workflow\'s stamp when who besides the owner answers its questions changed since the preview, and says which part moved', async () => {
+      freshRateWindow();
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = { h: ref['getRunHistory'], a: ref['getApiStore'], e: ref['getMandateEnds'] };
+      const asking = { id: 'wf-arno', name: 'W', goal: 'g', reasoning: 'r', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false, template: true, confirmedAt: '2026-10-07T00:00:00.000Z', mode: 'interactive', steps: [{ id: 's1', task: 'ask', tools: ['ask_user'] }] };
+      mockGetPipeline.mockImplementation((id: string) => (id === 'wf-arno' ? asking : undefined));
+      const arnoWf = { createdBy: 'mandate:arno@kanzlei.example', createdMandateId: 'M-ARNO', createdAt: '2026-10-01 00:00:00', mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
+      let plans: Array<Record<string, unknown>> = [];
+      let digest = 'd'.repeat(64);
+      const stamp = vi.fn((_id: string, _at: string, d?: string) => d === digest);
+      ref['getRunHistory'] = () => ({
+        getTrigger: (id: string) => plans.find((t) => t['id'] === id),
+        getPlannedPipeline: () => undefined,
+        getWorkflowAuthorship: () => arnoWf,
+        getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
+        workflowStampDigest: () => digest,
+        workflowStampState: () => 'awaits_owner_stamp',
+        workflowMandateShaped: () => true,
+        getPlansOfWorkflow: (id: string) => plans.filter((t) => t['pipeline_id'] === id),
+        setWorkflowConfirmedAt: stamp,
+      });
+      ref['getApiStore'] = () => ({ knownProfiles: () => [] });
+      ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
+      const preview = async (): Promise<{ expect: string; asks: unknown }> => (await (await jsonFetch('/api/workflows/wf-arno/stamp-preview')).json()) as { expect: string; asks: unknown };
+      const confirm = async (expectSent: string): Promise<{ status: number; code: unknown }> => {
+        const res = await ownerSessionFetch('/api/workflows/wf-arno/confirm', { method: 'POST', body: JSON.stringify({ expect: expectSent }) });
+        return { status: res.status, code: ((await res.json()) as { code?: unknown }).code };
+      };
+      try {
+        const shown = await preview();
+        expect(shown.asks).toEqual({ count: 1, name: 'arno@kanzlei.example' });
+        // Eva sets up a plan on it after the preview: two people may answer now, not the one shown.
+        plans = [{ id: 'p-eva', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', created_at: '2026-10-05T00:00:00.000Z' }];
+        expect(await confirm(shown.expect)).toEqual({ status: 409, code: 'asks_changed' });
+        expect(stamp).not.toHaveBeenCalled();
+        // The steps moved too: that is said first.
+        digest = 'e'.repeat(64);
+        expect(await confirm(shown.expect)).toEqual({ status: 409, code: 'steps_changed' });
+        expect(stamp).not.toHaveBeenCalled();
+        // From the preview that counts both: stamped, held to the steps' digest alone.
+        const again = await preview();
+        expect(again.asks).toEqual({ count: 2, name: null });
+        expect((await confirm(again.expect)).status).toBe(200);
+        expect(stamp).toHaveBeenCalledWith('wf-arno', expect.any(String), digest);
+        // No one besides the owner answers: `expect` is the steps' digest, as before the line existed.
+        plans = [];
+        const lone = { ...arnoWf, createdBy: 'owner', createdMandateId: null };
+        const history = (ref['getRunHistory'] as () => Record<string, unknown>)();
+        ref['getRunHistory'] = () => ({ ...history, getWorkflowAuthorship: () => lone });
+        expect(await preview()).toMatchObject({ expect: digest, asks: null });
       } finally {
         ref['getRunHistory'] = saved.h; ref['getApiStore'] = saved.a; ref['getMandateEnds'] = saved.e;
         mockGetPipeline.mockReset();
@@ -26585,6 +26916,87 @@ describe('a mandate and the conversations it started (H2c, §3.13 E1, E2, E7, E9
       starter = M;
       expect((await jsonFetch('/api/tasks/trg-1/stop', { method: 'POST' })).status).toBe(202);
       expect(stopTask).toHaveBeenCalledWith('trg-1');
+    });
+
+    // The stop of a bulk write run whose loop runs in no run of this process: recorded in the
+    // run's ledger, where a loop of any process reads it. A real worker loop (never ticked) and a
+    // real ledger, so the answer and the mark are the route's and the ledger's own.
+    describe('POST /api/tasks/:id/stop on a bulk write run with no loop in this process', () => {
+      let bulkDir: string;
+      let bulkDb: EngineDb;
+      let bulkLedger: BulkLedger;
+      let bulkTriggers: TriggerStore;
+      let workerLoop: import('../core/worker-loop.js').WorkerLoop;
+      beforeEach(async () => {
+        bulkDir = mkdtempSync(join(tmpdir(), 'lynox-route-bulk-stop-'));
+        bulkDb = new EngineDb(join(bulkDir, 'engine.db'), 'test-vault-key');
+        bulkLedger = new BulkLedger(bulkDb, null);
+        bulkTriggers = new TriggerStore(bulkDb);
+        const { WorkerLoop } = await import('../core/worker-loop.js');
+        const loopEngine = { getBulkLedger: () => bulkLedger, getBulkLedgerSwitchedOff: () => null } as unknown as ConstructorParameters<typeof WorkerLoop>[0];
+        workerLoop = new WorkerLoop(loopEngine, { hasChannels: () => false, notify: vi.fn() } as unknown as ConstructorParameters<typeof WorkerLoop>[1], 60_000);
+        swap('getWorkerLoop', () => workerLoop);
+        swap('getRunHistory', () => ({ isAmbiguousTriggerId: () => false, getTrigger: (id: string) => bulkTriggers.getById(id) }));
+      });
+      afterEach(() => {
+        bulkDb.close();
+        rmSync(bulkDir, { recursive: true, force: true });
+      });
+      const writingRun = (): { runId: string; tid: string } => {
+        const s = bulkLedger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem', targets: [{ key: 'k', before: { absent: false, value: 'v' }, after: 'w' }] });
+        const out = bulkLedger.approve(s.id, { checksum: bulkLedger.computeChecksum(s.id)! });
+        if (!out.ok) throw new Error(out.reason);
+        bulkLedger.setPhase(s.id, ['approved'], 'writing');
+        // Waiting for its retry: no loop runs it now.
+        bulkDb.getDb().prepare(`UPDATE triggers SET next_run_at = ? WHERE id = ?`).run(new Date(Date.now() + 30_000).toISOString(), out.triggerId);
+        return { runId: s.id, tid: out.triggerId };
+      };
+
+      it('the owner\'s stop is accepted with 202, recorded in the ledger, and the trigger made due', async () => {
+        const { runId, tid } = writingRun();
+        expect(bulkTriggers.getDue().map((t) => t.id)).not.toContain(tid);
+        const res = await jsonFetch(`/api/tasks/${tid}/stop`, { method: 'POST' });
+        expect(res.status).toBe(202);
+        expect((await res.json() as { requested: boolean }).requested).toBe(true);
+        expect(bulkLedger.isStopRequested(runId)).toBe(true);
+        expect(bulkTriggers.getDue().map((t) => t.id)).toContain(tid);
+      });
+
+      it('a halted run is not running: 409, and nothing is recorded', async () => {
+        const { runId, tid } = writingRun();
+        bulkLedger.halt(runId, BULK_HALT_REASONS.timeBudget);
+        const res = await jsonFetch(`/api/tasks/${tid}/stop`, { method: 'POST' });
+        expect(res.status).toBe(409);
+        expect((await res.json() as { code?: string }).code).toBe('not_running');
+        expect(bulkLedger.isStopRequested(runId)).toBe(false);
+      });
+
+      it('a mandate is refused with 403 before anything is recorded', async () => {
+        const { runId, tid } = writingRun();
+        asMandate();
+        await refusal(await jsonFetch(`/api/tasks/${tid}/stop`, { method: 'POST' }));
+        expect(bulkLedger.isStopRequested(runId)).toBe(false);
+      });
+
+      it('the read phase\'s trigger records no stop on the write run', async () => {
+        const { runId } = writingRun();
+        const previewTid = bulkTriggers.armBulkEffect({ runId, effect: 'bulk_preview', title: 'x', nextRunAt: new Date().toISOString() });
+        expect(previewTid).toBe(bulkPreviewTriggerId(runId));
+        const res = await jsonFetch(`/api/tasks/${previewTid}/stop`, { method: 'POST' });
+        expect(res.status).toBe(409);
+        expect(bulkLedger.isStopRequested(runId)).toBe(false);
+      });
+
+      it('a run whose phase reads no stop (unstoppable): 409 as before, and no stop recorded', async () => {
+        const { runId, tid } = writingRun();
+        const requestBulkStop = vi.fn(() => true);
+        swap('getWorkerLoop', () => ({ runningStarterTag: () => undefined, runningPlanTag: () => undefined, stopTask: () => ({ kind: 'unstoppable', effect: 'bulk_apply' }), requestBulkStop }));
+        const res = await jsonFetch(`/api/tasks/${tid}/stop`, { method: 'POST' });
+        expect(res.status).toBe(409);
+        expect((await res.json() as { code?: string }).code).toBe('unstoppable');
+        expect(requestBulkStop).not.toHaveBeenCalled();
+        expect(bulkLedger.isStopRequested(runId)).toBe(false);
+      });
     });
   });
 

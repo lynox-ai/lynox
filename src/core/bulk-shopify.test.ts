@@ -38,6 +38,7 @@ import { SHOPIFY_READ_DOCUMENTS, shopifyProductReadBody, shopifyProductWriteBody
 import { createToolContext } from './tool-context.js';
 import { MARKUP_MAX_TAGS, canonicalHtml, htmlEqual, normalizeHtml } from './html-tree.js';
 import { ApiStore } from './api-store.js';
+import { TriggerStore } from './trigger-store.js';
 import { SecretStore } from './secret-store.js';
 import { REMINDER_BODY_MAX, WorkerLoop } from './worker-loop.js';
 import { mintStorePass } from './store-pass.js';
@@ -1776,6 +1777,69 @@ describe('applying a Shopify run', () => {
         expect(ledger.getStatus(redo)!.haltReason).toBe(BULK_HALT_REASONS.productWriteNotAsked);
         expect(s.requests).toEqual([]);
         expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
+      });
+    });
+
+    // A loop whose lease another loop took over writes no halt on that loop's run when it finds
+    // the run held back: the halt holds the lease in the same statement, as every other one does.
+    describe('a loop that lost its lease before a Shopify run is held back', () => {
+      /** The run approved; its lease taken by loop B, then over by loop A once B's lapsed. */
+      const takenOver = (id: string, approvedTrigger: string): { triggerId: string; holder: string } => {
+        const triggers = new TriggerStore(engineDb);
+        const later = new Date(Date.now() + 15 * 60_000).toISOString();
+        expect(triggers.claimLease(approvedTrigger, 'B', later, new Date().toISOString())).toBe('claimed');
+        engineDb.getDb().prepare('UPDATE triggers SET lease_until = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), approvedTrigger);
+        expect(triggers.claimLease(approvedTrigger, 'A', later, new Date().toISOString())).not.toBe('held');
+        expect(triggers.leaseOf(approvedTrigger)!.holder).toBe('A');
+        return { triggerId: approvedTrigger, holder: 'B' };
+      };
+      const approved = (id: string): string => {
+        const out = ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 });
+        if (!out.ok) throw new Error(out.reason);
+        s.requests.length = 0;
+        return out.triggerId;
+      };
+      const cases: [string, () => Promise<{ id: string; grant: unknown }>][] = [
+        ['a store-host run that is not a Shopify run by its rows (contract)', async () => {
+          fill(1);
+          vi.stubEnv(FLAG, '1');
+          const id = startedList(source({ seo_title: 'New title', descriptionHtml: '<p>Neu</p>' }));
+          expect((await runBulkPreview(id, deps())).status).toBe('done');
+          expect(ledger.resumePreview(id).ok).toBe(true);
+          expect((await runBulkPreview(id, deps())).status).toBe('done');
+          engineDb.getDb().prepare(`UPDATE bulk_targets SET target_key = ? WHERE run_id = ?`)
+            .run(engineDb.enc(`https://${HOST}/admin/api/2025-01/products/10.json`), id);
+          expect(ledger.shopifyApplyOf(id)).toBeNull();
+          return { id, grant: CURRENT };
+        }],
+        ['a product run through a connection that did not ask for write_products', async () => {
+          fill(1);
+          return { id: await previewed(), grant: undefined };
+        }],
+        ['a run that writes a description under an earlier consent text', async () => {
+          fill(1);
+          vi.stubEnv(FLAG, '1');
+          const id = startedList(source({ seo_title: 'New title', descriptionHtml: '<p>Neu</p>' }));
+          expect((await runBulkPreview(id, deps())).status).toBe('done');
+          expect(ledger.resumePreview(id).ok).toBe(true);
+          expect((await runBulkPreview(id, deps())).status).toBe('done');
+          return { id, grant: { ...WRITES_PRODUCTS, consent_version: '0123456789abcdef' } };
+        }],
+      ];
+      it.each(cases)('records no halt on the other loop\'s run and pushes nothing: %s', async (_what, setup) => {
+        const { id, grant } = await setup();
+        const lease = takenOver(id, approved(id));
+        const product = JSON.stringify(s.products.get(10));
+        const out = await runBulkEffect(id, 'bulk_apply', {
+          ledger, trailFor: () => null, lease, shopifyGrantOf: (host) => (host === HOST ? grant : undefined),
+          writerFor: () => { throw new Error('a displaced loop builds no writer'); },
+        });
+        expect(out.status).toBe('displaced');
+        expect(out.pushSummary).toBeUndefined();
+        expect(ledger.getStatus(id)!.haltReason).toBeNull();
+        expect(ledger.getStatus(id)).toMatchObject({ applied: 0, failed: 0, sentUnknown: 0 });
+        expect(s.requests).toEqual([]);
+        expect(JSON.stringify(s.products.get(10))).toBe(product);
       });
     });
   });

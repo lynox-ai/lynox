@@ -21,8 +21,8 @@ import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watc
 import {
   EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
   MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED,
-  MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT,
-  WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, memberEndOfStatus, type MemberEnd, type WorkerNotices,
+  FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT,
+  WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, type MemberEnd, type WorkerNotices,
 } from './worker-notices.js';
 import { BULK_NOTICES, bulkHaltForReaders, bulkPushTitle, isDiscardReason, type BulkNotices, type BulkPushEnd } from './bulk-notices.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -72,7 +72,7 @@ import { WORKFLOW_ENDED_MID_RUN_ERROR } from '../orchestrator/run-source.js';
 import { runStepIds, stepRunNames, storedStepOrder } from '../orchestrator/step-id.js';
 import { failedRunBody } from './escalation-failure.js';
 import { asksOnlyViaAskUser } from '../orchestrator/human-in-the-loop.js';
-import { WorkflowQuestions } from './workflow-questions.js';
+import { WorkflowQuestions, questionMandate } from './workflow-questions.js';
 import { WEBHOOK_AWAITS_STAMP_REASON, workflowAwaitsStampResult, workflowStampStateOf } from './workflow-stamp.js';
 import { compose, engineText, renderFence } from './data-boundary.js';
 import { openRunGroup } from './run-group.js';
@@ -164,6 +164,23 @@ export function reminderTitle(title: string): string {
 
 /** What a scheduled workflow run records when its question was withdrawn with the deleted chat it was asked in. */
 export const THREAD_DELETED_RESULT = 'Workflow ended without an answer: the conversation its question was asked in was deleted, and that was the only place to answer it';
+/**
+ * Whether a parked trigger is due on its own schedule at `now`: a cron or a watch whose next run
+ * has come. A one-shot is not: its one run is the one that asked. A next run that cannot be read
+ * counts as due, so such a row runs as it did before. A shutdown that keeps a waiting run's
+ * question for the next process normally records the run's end, and with it the schedule's next
+ * time (`recordTaskRun` withholds only the status of a parked row; a run started by hand keeps
+ * the time it had), but only when the run unwinds before the stores close: `Engine.shutdown`
+ * does not wait for it. A run that does not get there, or a crash, leaves the time that started
+ * the run: a cron or a watch then reads as due here and runs as before, without the answer.
+ */
+export function dueOnItsOwn(trigger: Pick<TriggerRecord, 'schedule_cron' | 'watch_config' | 'next_run_at'>, now: number): boolean {
+  if (!trigger.schedule_cron && !trigger.watch_config) return false;
+  if (trigger.next_run_at === null || trigger.next_run_at === undefined) return true;
+  const at = Date.parse(trigger.next_run_at);
+  return Number.isNaN(at) || at <= now;
+}
+
 
 const DEFAULT_INTERVAL_MS = 60_000; // 1 minute
 
@@ -185,7 +202,10 @@ const BULK_EFFECTS: ReadonlySet<string> = new Set(Object.keys(BULK_EFFECT_KEYS))
  * a run stalled long enough to lose its lease has stale target claims too, and the other
  * process may take its targets over. Once the stalled run runs again it sends no further write
  * to a target taken from it and records nothing on it (`BulkLedger.renewClaim`); a send it had
- * already started when it stalled can still land, and between targets it goes on as before.
+ * already started when it stalled can still land. A bulk write run records nothing at all once
+ * another process holds its lease: every record holds the lease in the same statement
+ * (`BulkLease`), and the loop ends without booking its trigger. A run whose lease lapsed with
+ * nobody taking it over still holds it, and writes on.
  */
 const LEASE_HEARTBEAT_MS = 30_000;
 const LEASE_TTL_MS = 15 * 60_000;
@@ -397,6 +417,8 @@ export interface RunStarterSlot {
   accessEnded?: boolean | undefined;
   /** Recorded as a paused plan's run: the schedule kept, and the tick tells the owner. */
   endedPaused?: boolean | undefined;
+  /** The run's effect. A bulk run's end is booked only under its run lease (`#recordRun`). */
+  effect?: string | undefined;
 }
 
 /** What a run's end is recorded as (`TaskManager.recordTaskRun`). */
@@ -444,6 +466,8 @@ function endEvent(slot: RunStarterSlot | undefined, outcome: EventOutcome): void
  *  store id of the prompt this task is currently parked on. */
 export interface ActiveTask {
   controller: AbortController;
+  /** The bulk run a bulk effect works on: where `stopTask` records the owner's stop of a write run. */
+  bulkRunId?: string | undefined;
   /** The event this run is for, when the webhook drain started it ({@link SlotEvent}). */
   event?: SlotEvent | undefined;
   /** The member-connection lines the run noted, set at its dispatch (`RunStarterSlot.memberNotes`). */
@@ -487,6 +511,12 @@ export interface ActiveTask {
    * other direction.
    */
   stopRequested?: boolean | undefined;
+  /**
+   * A stop of a bulk write run whose mark the ledger refused (`stopTask`): the loop of this run in
+   * this process stops on it as on the mark. Per run start, so a later run start never meets it; a
+   * resume given while this run start still writes is stopped by it, as the in-process stop always did.
+   */
+  stopMarkFailed?: boolean | undefined;
   /** See {@link RunStarterSlot.accessEnded}. */
   accessEnded?: boolean | undefined;
   /** See {@link RunStarterSlot.endedPaused}. */
@@ -537,6 +567,13 @@ export interface ActiveTask {
    * run history.
    */
   questionKept?: boolean | undefined;
+  /**
+   * Only an answered question made this run due: the tick's re-arm set its next run to now, the
+   * row was not due on its own schedule, and nobody started it by hand ({@link isStartedByHand}).
+   * Read by `executeStandard` when it does not take that answer: the run then has nothing to do
+   * and is recorded stopped with its schedule's own next run, instead of starting from scratch.
+   */
+  dueOnlyByAnswer?: true | undefined;
   /**
    * This run's handler polls `controller.signal` itself, so for it the controller IS a
    * stop handle.
@@ -718,6 +755,13 @@ export class WorkerLoop {
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false; // prevent overlapping ticks
   private readonly activeTasks = new Map<string, ActiveTask>();
+  /**
+   * Triggers the tick's re-arm made due only because their question was answered: not due on a
+   * schedule of their own (a one-shot, or a cron or watch whose next run is still ahead). The next
+   * run of each takes its entry (`ActiveTask.dueOnlyByAnswer`). In this process only: after a
+   * restart between the re-arm and the run, the run reads as due on its schedule, as before.
+   */
+  readonly #dueOnlyByAnswer = new Set<string>();
   /** Per schedule, the steps' digest it last told the owner it waits on (`#tellAwaitsStampOnce`). */
   readonly #awaitsStampTold = new Map<string, string>();
   /** The one-time door for a mandate's hand run. Private: its minter goes out once. */
@@ -902,12 +946,16 @@ export class WorkerLoop {
     // A webhook run's event takes the end where nothing more specific was set: lynox's own
     // sentence, or the masked error of a run that threw.
     endEvent(slot ?? live, status === 'success' ? { state: 'done' } : { state: 'failed', reason: result });
+    // A bulk run's end is booked only while this loop holds the run's lease: a loop another engine
+    // process took the run over from neither ends nor re-arms the trigger that loop runs under.
+    const bulk = BULK_EFFECTS.has(slot?.effect ?? live?.effect ?? '');
     const record = {
       ...(startedByOther(slot) || opts?.noRetry === true ? { noRetry: true } : {}),
       ...(opts?.keepSchedule === true ? { keepSchedule: true } : {}),
       // Why this run failed, as a cause lynox knows; the run's end stores it, or clears it.
       ...(opts?.cause !== undefined ? { cause: opts.cause } : {}),
       ...(memberNotes.length > 0 ? { memberNotes } : {}),
+      ...(bulk ? { leaseHolder: this.leaseHolder } : {}),
     };
     return tm?.recordTaskRun(id, result, status, ...(Object.keys(record).length > 0 ? [record] : [])) ?? false;
   }
@@ -985,6 +1033,17 @@ export class WorkerLoop {
     // failure with a cause of its own — as the owner's stop, in the ledger the owner
     // reads to decide whether to retry. An honest refusal is cheaper than a wrong word.
     if (via === undefined) return { kind: 'unstoppable', effect: active.effect };
+    // A bulk write run reads the owner's stop from its ledger, where a loop in another process
+    // reads it too: recorded before anything is aborted. A store that refuses the write must not
+    // cost the aborts below, nor the stops of the other tasks a sweep goes on to: it is reported,
+    // and the run's loop in this process stops on `stopMarkFailed` as it would on the mark.
+    try {
+      this.requestBulkStop(active.effect, active.bulkRunId);
+    } catch (err: unknown) {
+      active.stopMarkFailed = true;
+      const reduce = errorTextReduced(this.engine.getToolContext().containment, { bulkRunId: active.bulkRunId });
+      process.stderr.write(`[lynox:worker] recording the stop of "${taskId}" in its ledger threw: ${errorText(err, reduce)}\n`);
+    }
     active.stopRequested = true;
     active.ownerStop.abort();
     try {
@@ -1426,7 +1485,14 @@ export class WorkerLoop {
             // The question records whether a run by hand asked it: after a restart the row may
             // have been stamped since the test, and only the question still knows.
             if (!mandateNeedsOwnerStamp(parked) && answered.hand_run !== 1) {
+              // Read before the write below moves it: whether the row was due on its own schedule.
+              // A one-shot has none left (its run is the one that asked); a cron or a watch is due
+              // on its own once its next run has come. A webhook's runs come from its events, never
+              // from this, so it is not marked. Marked only once the write went through.
+              const onlyByAnswer = parked.source !== 'webhook' && !dueOnItsOwn(parked, Date.now());
               this.engine.getRunHistory()?.updateTrigger(parked.id, { nextRunAt: new Date().toISOString() });
+              if (onlyByAnswer) this.#dueOnlyByAnswer.add(parked.id);
+              else this.#dueOnlyByAnswer.delete(parked.id);
             }
             process.stderr.write(
               `[lynox:worker] "${parked.title}" (${parked.id}) got its answer — due again\n`,
@@ -2093,10 +2159,15 @@ export class WorkerLoop {
     // Registered before anything awaits, so a second tick sees the run. The schedule's mandate
     // is known from the row; the workflow's is read inside the run, before the access gate.
     const entry: ActiveTask = {
-      controller, ownerStop: new AbortController(), effect: task.effect, pauseDeadline, resumeDeadline, handRun, starter,
+      controller, ownerStop: new AbortController(), effect: task.effect, bulkRunId: task.bulk_run_id, pauseDeadline, resumeDeadline, handRun, starter,
       planMembers: planMembers(planMandate(planAuthorshipOf(task)), undefined).members, event,
     };
     this.activeTasks.set(task.id, entry);
+    // Taken by whichever run comes next, so it never outlives that run. A run started by hand is
+    // the starter's, not the answer's, and runs. A webhook's runs are never marked (the re-arm
+    // skips them), and a run of an event never reads the mark: events run only workflows
+    // (`findAcceptingWebhook`), and the mark is read in `executeStandard` alone.
+    if (this.#dueOnlyByAnswer.delete(task.id) && !isStartedByHand(task.id)) entry.dueOnlyByAnswer = true;
     // A renewal fails for two reasons, and only one is another process: the row can also
     // be gone, because the schedule was deleted while the run went on. That is said once,
     // since every later interval would only repeat it.
@@ -2265,10 +2336,11 @@ export class WorkerLoop {
               // consent is the approval route that armed this trigger (PRD
               // bulk-changes-reversible §3.4); the handler refuses any run that is not
               // approved, inside its window and matching the approved checksum.
-              // `runBulkEffect` reads the signal between targets, so for this effect too the
-              // controller is the stop handle — set at the hand-over, as for `bulk_preview`.
+              // A stop reaches it between targets: `stopTask` records the owner's stop in the run's
+              // ledger (`BulkLedger.requestStop`), which `runBulkEffect` reads there. The flag is
+              // set at the hand-over, as for `bulk_preview`, so the route answers a stop here.
               entry.readsSignal = true;
-              await this.executeBulk(task, effect, controller.signal, () => entry.stopRequested === true);
+              await this.executeBulk(task, effect, () => entry.stopMarkFailed === true);
               break;
             case 'bulk_preview':
               // Deterministic: reads a planned external run's targets into its ledger and
@@ -2495,10 +2567,24 @@ export class WorkerLoop {
    * instead would leave a run that was waiting between ticks unhalted with its trigger spent,
    * and an atomic one half written. Null ledger only without engine.db.
    */
-  private bulkTick(signal: AbortSignal, ownerStopped: () => boolean): { ledger: ReturnType<Engine['getBulkLedger']>; signal: AbortSignal; ownerStopped: () => boolean } {
+  private bulkTick(signal: AbortSignal, ownerStopped: () => boolean): { ledger: ReturnType<Engine['getBulkLedger']>; signal: AbortSignal; ownerStopped: () => boolean; switchedOff: boolean } {
     const live = this.engine.getBulkLedger();
-    if (live) return { ledger: live, signal, ownerStopped };
-    return { ledger: this.engine.getBulkLedgerSwitchedOff?.() ?? null, signal: AbortSignal.abort(), ownerStopped: () => true };
+    if (live) return { ledger: live, signal, ownerStopped, switchedOff: false };
+    return { ledger: this.engine.getBulkLedgerSwitchedOff?.() ?? null, signal: AbortSignal.abort(), ownerStopped: () => true, switchedOff: true };
+  }
+
+  /**
+   * Record the owner's stop of a bulk WRITE run in its ledger (`BulkLedger.requestStop`), where its
+   * loop reads it, in this process or another. Only for `bulk_apply` and `bulk_undo` (the trigger
+   * `bulk-<id>`): the read phase under `bulk-preview-<id>` keeps its own stop. `arm`: the stop
+   * found no loop of the run in this process, so the run's trigger is made due now and a loop
+   * takes the stop up. False when nothing was recorded — not a write run, no ledger, or the run
+   * no longer stoppable (not approved or writing, halted, or stopped already).
+   */
+  requestBulkStop(effect: string, runId: string | undefined, arm = false): boolean {
+    if ((effect !== 'bulk_apply' && effect !== 'bulk_undo') || runId === undefined) return false;
+    const ledger = this.engine.getBulkLedger() ?? this.engine.getBulkLedgerSwitchedOff?.() ?? null;
+    return ledger?.requestStop(runId, { arm }) ?? false;
   }
 
   /**
@@ -2507,12 +2593,15 @@ export class WorkerLoop {
    * trigger — a halt waits for a human to resume it through the approval route, and so
    * does the owner's stop, which ends the run between two targets.
    */
-  private async executeBulk(task: TriggerRecord, effect: BulkWriteEffect, liveSignal: AbortSignal, liveStopped: () => boolean): Promise<void> {
-    const { ledger, signal, ownerStopped } = this.bulkTick(liveSignal, liveStopped);
+  private async executeBulk(task: TriggerRecord, effect: BulkWriteEffect, stopMarkFailed: () => boolean = () => false): Promise<void> {
+    // The live signal is not read here: the run reads the owner's stop from its ledger.
+    const { ledger, switchedOff } = this.bulkTick(AbortSignal.abort(), () => false);
     if (!ledger || task.bulk_run_id === undefined) {
       this.recordAndNotify(task, this.#bulkNotices().bulkOff, false);
       return;
     }
+    // Bulk runs are off: the tick ends the run as the owner's stop ends it, through the same mark.
+    if (switchedOff) ledger.requestStop(task.bulk_run_id);
     const { runBulkEffect, bulkWriterFor, BULK_RETRY_DELAY_MS } = await import('./bulk-apply.js');
     const { externalRunWriter } = await import('./bulk-external-writer.js');
     const dataStore = this.engine.getDataStore();
@@ -2531,8 +2620,9 @@ export class WorkerLoop {
       outcome = await runBulkEffect(task.bulk_run_id, effect, {
         ledger,
         writerFor: (run) => bulkWriterFor(run, dataStore, (r) => externalRunWriter(r, ledger, clientFor)),
-        signal,
-        ownerStopped,
+        // Every record of the run holds this trigger's lease, the one this loop runs under.
+        lease: { triggerId: task.id, holder: this.leaseHolder },
+        stopMarkFailed,
         trailFor: (run) => bulkRunTrail(run, auditLog, trailTools),
         notices: this.#bulkNotices(),
         // Read at the call, so a connection confirmed again since the run halted counts.
@@ -2550,6 +2640,12 @@ export class WorkerLoop {
       if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) fixed.name = err.name;
       throw fixed;
     }
+    if (outcome.status === 'displaced') {
+      // A loop of another engine process holds the run's lease now and carries the run on: this
+      // one neither books the trigger nor tells the owner, since the run's end is that loop's.
+      process.stderr.write(`[lynox:worker] "${task.title}" (${task.id}) lost its run lease to another engine process; this loop stopped writing the run\n`);
+      return;
+    }
     if (outcome.status === 'stopped') {
       // Recorded as the owner's stop, not a failure: no retry, and no notification — the
       // owner is the one who asked. The summary names how many targets were written.
@@ -2561,7 +2657,7 @@ export class WorkerLoop {
       this.engine.getRunHistory()?.updateTrigger(task.id, {
         status: 'open',
         nextRunAt: new Date(Date.now() + BULK_RETRY_DELAY_MS).toISOString(),
-      });
+      }, { leaseHolder: this.leaseHolder });
       return;
     }
     // A halt at the approved maximum is the run doing what it was told: recorded as such,
@@ -2887,6 +2983,7 @@ export class WorkerLoop {
     // without it, and a run that only the answer started is not made in the mandate's name;
     // it is recorded as failed, with no retry, like any run a mandate started.
     const asker = answered !== undefined && isMandateTag(answered.created_by) ? principalOfPrompt(answered) : undefined;
+    let askerStarts = true;
     if (answered !== undefined && asker?.kind === 'mandate'
       && !(asker.mandateId !== undefined && (this.engine.getMandateEnds()?.isLive(asker.mandateId) ?? false))) {
       this.engine.getPromptStore()?.releaseTrigger(answered.id);
@@ -2896,19 +2993,25 @@ export class WorkerLoop {
         this.#recordRun(this.engine.getTaskManager(), task.id, PLAN_ENDED_RESULT, 'stopped', { starter: asker }, { keepSchedule: true });
         return;
       }
-      if (handStarter === undefined) {
+      // Started by hand is read from the run's scope, not from `handStarter`: the owner's "Run now"
+      // carries no starter, and it runs, without the answer, as a mandate's run by hand does. (An
+      // asker who is a member of the plan paused it above, for the owner's "Run now" too.)
+      if (!isStartedByHand(task.id)) {
         this.#recordRun(this.engine.getTaskManager(), task.id, MANDATE_ENDED_RESULT, 'failed', { starter: asker });
         process.stderr.write(`[lynox:worker] "${task.title}" (${task.id}) was answered under an access that has since ended — not run\n`);
         return;
       }
+      // Without the answer, the run is not the asker's either: the owner's "Run now" would
+      // otherwise be built for the ended access and stop at once.
       answered = undefined;
+      askerStarts = false;
     }
     // And the run is that mandate's from here on: it may stop it, and it is not retried.
     // Except in a mandate's plan (`planOf`): its questions carry the plan's mandate because the
     // plan asked, not because anyone started the run by hand, so the asker is no starter there.
     // The run is built for the plan either way, and the schedule may retry it.
     const running = this.#runSlotOf(task.id);
-    const starter = handStarter ?? (running?.planOf !== undefined ? undefined : asker);
+    const starter = handStarter ?? (running?.planOf !== undefined || !askerStarts ? undefined : asker);
     if (running !== undefined && running.starter === undefined && starter !== undefined) running.starter = starter;
     const runAs = this.#runAs(task.id, starter);
     const triggerTier = admittedTriggerTier(task.model_tier);
@@ -2921,6 +3024,17 @@ export class WorkerLoop {
     const threads = answered !== undefined ? this.engine.getThreadStore() : null;
     if (answered !== undefined && !isOwnerPrincipal(runAs) && !ownedBy(threads?.getThread(answered.session_id), runAs)) {
       this.engine.getPromptStore()?.releaseTrigger(answered.id);
+      // A run that only this answer made due has nothing left to do without it: started over, it
+      // would repeat what it did before its question, with its effects, and ask again. It is
+      // recorded stopped, without keeping the schedule, so a cron or a watch goes to its own next
+      // run and a one-shot ends (`recordTaskRun`). A run due on its own schedule, or started by
+      // hand, runs as before, without the answer.
+      if (this.activeTasks.get(task.id)?.dueOnlyByAnswer === true) {
+        const ownSchedule = Boolean(task.schedule_cron) || Boolean(task.watch_config);
+        this.#recordRun(this.engine.getTaskManager(), task.id, ownSchedule ? FOREIGN_ANSWER_STOPPED_SCHEDULED : FOREIGN_ANSWER_STOPPED_ONE_SHOT, 'stopped');
+        process.stderr.write(`[lynox:worker] "${task.title}" (${task.id}) was made due only by an answer from another chat, which it does not take — not run\n`);
+        return;
+      }
       answered = undefined;
     }
     // Same thread, so the run's own history shows the exchange it continues — unless the owner
@@ -3143,11 +3257,11 @@ export class WorkerLoop {
       // then mails the owner a fixed text that names neither the question nor the task.
       const recordDelivery = this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: session.sessionId, kind: 'question' }), 'question');
       const notices = this.#notices();
-      void this.notificationRouter.notify({
+      const asked = {
         title: `\u2753 ${task.title}`,
         body: questionReduced ? notices.containedQuestion : offBoxQuestion,
         taskId: task.id,
-        priority: 'high',
+        priority: 'high' as const,
         // Deep-link to the asking thread so a tap opens the conversation where
         // the answer is expected (sw.js routes `data.threadId` \u2192 `/app?thread=\u2026`).
         // `promptId` rides along so a client can settle this exact row.
@@ -3156,9 +3270,14 @@ export class WorkerLoop {
         inquiry: questionReduced
           ? { question: notices.containedQuestionInquiry }
           : { question: offBoxQuestion, options: meta?.consent !== undefined ? consentInquiryOptions(meta.consent, noticeLanguage(this.engine.config?.language), meta.consentAction) : inquiryOptions(options)?.map((o) => (secretStore ? secretStore.maskAll(o) : o)) },
-      }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
+      };
+      // To whoever can answer it (`questionMandate`); whether it reached the owner is what is recorded.
+      void this.notificationRouter.notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
         process.stderr.write(`[lynox:worker] recording a task question's delivery failed: ${processErrorText(err)}\n`);
       });
+      // The principal the question's row was stored for: who can answer it is who it goes to.
+      const askedOf = questionMandate(runAs);
+      if (askedOf !== null) void this.notificationRouter.notify({ ...asked, ...askedOf }).catch(() => { /* best effort, as every push */ });
       try {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
@@ -4124,7 +4243,7 @@ export class WorkerLoop {
    * mandate gets the notices the owner gets, in the sentence that is true for it. A push without an
    * audience would reach every live grant's devices with the lines.
    */
-  async #notifyMemberEnd(message: NotificationMessage, forMandates: string): Promise<void> {
+  async #notifyMemberEnd(message: Omit<NotificationMessage, 'audience' | 'mandateId'>, forMandates: string): Promise<void> {
     const owner = this.notificationRouter.notify({ ...message, audience: 'owner' });
     // Only what names the end: no deep link into the run's thread and no follow-ups, which would
     // lead a mandate back to the reply this sentence stands in for.
@@ -4440,8 +4559,11 @@ export class WorkerLoop {
         title: othersWatch ? notices.helperWatchTitle(shownMandate(task)) : `\uD83D\uDD0D ${task.title}`,
         opener: notices.reportOpener,
         // The helper's case is lynox's own bubble to the owner, so in the owner's language.
-        body: othersWatch ? notices.helperWatchChanged : `${config.url} changed.\n\n${truncatedAnalysis}`,
+        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(config.url, truncatedAnalysis),
         pushBody: othersWatch ? notices.helperWatchChangedPush : notices.watchChanged(config.url, truncatedAnalysis),
+        // The analysis is a model's summary of a page someone else controls: the owner's reply in
+        // this thread has read outside content. The helper's body is lynox's fixed sentence.
+        readOutside: !othersWatch,
         data: { taskId: task.id },
         onReported: this.#recordEscalation(task.id),
       });
