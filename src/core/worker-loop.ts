@@ -2641,9 +2641,10 @@ export class WorkerLoop {
       throw fixed;
     }
     if (outcome.status === 'displaced') {
-      // A loop of another engine process holds the run's lease now and carries the run on: this
-      // one neither books the trigger nor tells the owner, since the run's end is that loop's.
-      process.stderr.write(`[lynox:worker] "${task.title}" (${task.id}) lost its run lease to another engine process; this loop stopped writing the run\n`);
+      // The run's lease is no longer this loop's: a loop of another engine process holds it and
+      // carries the run on, or the schedule was deleted. This one neither books the trigger nor
+      // tells the owner, since the run's end is not this loop's.
+      process.stderr.write(`[lynox:worker] "${task.title}" (${task.id}) no longer holds its run lease; this loop stopped writing the run\n`);
       return;
     }
     if (outcome.status === 'stopped') {

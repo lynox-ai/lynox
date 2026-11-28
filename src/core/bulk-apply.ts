@@ -623,6 +623,7 @@ async function applyRunEffect(
       // target is recorded still left a row saying whose credential reached the host.
       // Each send first renews this loop's claim, a retry after a 429 included: a loop that lost
       // it to another sends nothing, whatever it read before.
+      let openSends = 0;
       const sent = (): void => {
         const at = now();
         const marked = held.lost ? 'claim' : asFenced(ledger.markSent(runId, t.seq, carried?.() ?? null, { since: held.since, now: at }, lease), 'claim');
@@ -632,8 +633,16 @@ async function applyRunEffect(
           throw new BulkClaimLost();
         }
         held.since = at;
+        openSends++;
       };
-      const refused = (): void => { ledger.markRefused(runId, t.seq, lease); };
+      // Only a send this pass marked: a request refused before it left (a blocked address, a
+      // mail target) was never counted, and booking it would take back another loop's send —
+      // one that may have landed, which the count of open sends must keep.
+      const refused = (): void => {
+        if (openSends === 0) return;
+        openSends--;
+        ledger.markRefused(runId, t.seq, lease);
+      };
       if (w.reportsSend !== true) { sent(); localSent = true; }
       // The run's stamp, or the one an undo target writes back (`ApplyTarget.writeGrants`).
       const out = await w.write(t.key, t.after, sent, refused, t.writeGrants !== undefined ? t.writeGrants : run!.plannerGrants);

@@ -403,6 +403,31 @@ describe('applying an external run', () => {
     }
   });
 
+  it.each([
+    ['a local run', (runId: string) => { engineDb.getDb().prepare(`UPDATE bulk_runs SET target_system = 'workspace' WHERE id = ?`).run(runId); }, 0],
+    ['a run from before sends were tracked', (runId: string) => { engineDb.getDb().prepare('UPDATE bulk_runs SET unsent_tracked = 0 WHERE id = ?').run(runId); }, 0],
+    ['a target already taken back', (runId: string) => { engineDb.getDb().prepare(`UPDATE bulk_targets SET undone_at = '2026-11-28T12:00:00.000Z' WHERE run_id = ?`).run(runId); }, 0],
+    ['a target found before it was sent to', (runId: string) => { engineDb.getDb().prepare('UPDATE bulk_targets SET found_unsent = 1 WHERE run_id = ?').run(runId); }, 1],
+  ] as const)('sets no found mark on a refusal after the find for %s', async (_what, prepare, found) => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }]);
+      const run = ledger.getRunForApply(runId)!;
+      const t0 = Date.now();
+      expect(ledger.claimTarget(runId, 0, t0)).toBe(true);
+      expect(ledger.markSent(runId, 0)).toBe(true);
+      const tB = t0 + BULK_CLAIM_STALE_MS + 1_000;
+      expect(ledger.claimTarget(runId, 0, tB)).toBe(true);
+      expect(ledger.recordApplied(run, 0, 'already', tB, null, null, false, false, tB)).toBe(true);
+      prepare(runId);
+      expect(ledger.markRefused(runId, 0)).toBe(true);
+      expect(engineDb.getDb().prepare('SELECT found_unsent AS f FROM bulk_targets WHERE run_id = ? AND seq = 0').get(runId)).toEqual({ f: found });
+    } finally {
+      restore();
+    }
+  });
+
   it('keeps a target written when a refused send leaves another send of the run counted', async () => {
     const s = shop();
     const restore = serve(s);
@@ -3644,6 +3669,92 @@ describe('a live loop past the claim bound, on its heartbeat', () => {
       expect(b.writes).toBe(0);
       expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(2);
       expect(s.items.get('/products/0')!['price']).toBe('15.00');
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('a refusal of a request that never left takes back no send', () => {
+  /** Loop A's client: the first write goes to the store and gets a 429; the retry, after the
+   *  wait, is refused before it leaves (as a blocked address is), so no send of A's is marked. */
+  const blockedRetry = (c: ExternalClient): ExternalClient => {
+    let calls = 0;
+    return {
+      get sent() { return c.sent; },
+      track: () => c.track(),
+      get: (u, sig) => c.get(u, sig),
+      async write(u, m, body, sig, onSend, onRefused) {
+        calls++;
+        if (calls === 1) return c.write(u, m, body, sig, onSend, onRefused);
+        onRefused?.();
+        return { kind: 'blocked' };
+      },
+    };
+  };
+  const row = (runId: string) => engineDb.getDb().prepare('SELECT unknown_sends AS unknown, found_unsent AS found, applied_at AS applied FROM bulk_targets WHERE run_id = ? AND seq = 0')
+    .get(runId) as { unknown: number; found: number; applied: string | null };
+
+  it('keeps another loop\'s written send counted, and the target written', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([{ target: url(0), after: { price: '15' } }], c);
+      s.special.set('PATCH /products/0', { status: 429, headers: { 'retry-after': '1' } });
+      let at = Date.now();
+      const late = at + 2 * BULK_CLAIM_STALE_MS;
+      const waitOut = async (): Promise<void> => {
+        s.special.delete('PATCH /products/0');
+        // A stands still past the bound; loop B takes the target and writes it.
+        at = late;
+        expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c), now: () => late + 1_000 })).status).toBe('done');
+      };
+      await runBulkEffect(runId, 'bulk_apply', {
+        ledger, trailFor: () => null, now: () => at,
+        writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(blockedRetry(c), { sleep: waitOut })),
+      });
+      expect(s.items.get('/products/0')!['price']).toBe('15.00');
+      // B's send landed and stays counted; A's refused retry never left and books nothing.
+      expect(row(runId)).toMatchObject({ unknown: 1, found: 0 });
+      expect(ledger.getStatus(runId, late + 1_000)!.heads).toMatchObject({ written: 1, unchanged: 0 });
+      expect(ledger.countUndoable(runId)).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps another loop\'s unclear send counted, so a find on the resume still counts the target written', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }], c);
+      s.special.set('PATCH /products/0', { status: 429, headers: { 'retry-after': '1' } });
+      let at = Date.now();
+      const late = at + 2 * BULK_CLAIM_STALE_MS;
+      const waitOut = async (): Promise<void> => {
+        s.special.delete('PATCH /products/0');
+        // B's write lands, and the store answers it with a 502: B cannot tell it landed.
+        s.landThenFail = new Set(['/products/0']);
+        at = late;
+        await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c), now: () => late + 1_000 });
+        s.landThenFail = undefined;
+      };
+      await runBulkEffect(runId, 'bulk_apply', {
+        ledger, trailFor: () => null, now: () => at,
+        writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(blockedRetry(c), { sleep: waitOut })),
+      });
+      expect(s.items.get('/products/0')!['price']).toBe('15.00');
+      expect(row(runId)).toMatchObject({ unknown: 1, applied: null });
+      // A resume finds the target as planned. B's send may be what set it, so the find is not
+      // one the run changed nothing at: the target stays written, and its undo takes it back.
+      expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)!, now: late + 2_000 }).ok).toBe(true);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c), now: () => late + 2_000 });
+      expect(row(runId)).toMatchObject({ unknown: 1, found: 0 });
+      expect(row(runId).applied).not.toBeNull();
+      expect(ledger.getStatus(runId, late + 2_000)!.heads).toMatchObject({ written: 1, unchanged: 0 });
+      expect(ledger.countUndoable(runId)).toBe(1);
     } finally {
       restore();
     }
