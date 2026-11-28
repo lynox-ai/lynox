@@ -1486,6 +1486,65 @@ describe('a secret inside JSON text inside a value', () => {
       expect(large).toBeLessThan(3_000);
     });
 
+    // Each form is refused as text, in a header and in a form; the same shape around no secret is shown.
+    const refusedEverywhere = (text: string) => {
+      expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      expect(headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      expect(bodyForQuestion(`v=${encodeURIComponent(text)}`, mask, FORM)).toEqual({ text: 'v = ***', escapedSecret: true });
+    };
+    const shownEverywhere = (text: string) => {
+      expect('text' in bodyForQuestion(text, mask, 'text/plain')).toBe(true);
+      expect('lines' in headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toBe(true);
+      expect(bodyForQuestion(`v=${encodeURIComponent(text)}`, mask, FORM)).toMatchObject({ escapedSecret: false });
+    };
+
+    it('a single-quoted literal, the way JSON5-style parsers take strings', () => {
+      refusedEverywhere(`{'token':'\\u0068${STORED.slice(1)}'}`);
+      refusedEverywhere(`{a:1,token:'\\x68${STORED.slice(1)}'}`);
+      shownEverywhere(`{'token':'\\u0061'}`);
+      shownEverywhere(`{a:1,token:'\\x61'}`);
+    });
+
+    it('a stray quote in a comment, or a double quote inside a single-quoted literal, on the same line', () => {
+      refusedEverywhere(`/* say " */ {"token":${esc}}`);
+      refusedEverywhere(`{"a":1 /* it"s */, "token":${esc}}`);
+      refusedEverywhere(`{'a':'say "hi','token':${esc}}`);
+      shownEverywhere(`/* say " */ {"token":"\\u0061"}`);
+      shownEverywhere(`{'a':'say "hi','token':"\\u0061"}`);
+    });
+
+    it('a stored value that holds `&` or `=`, behind a stray quote', () => {
+      for (const stored of ['hunt&er2secret', 'hunt=er2secret']) {
+        const masked = (t: string) => t.replaceAll(stored, '***cret');
+        const text = `x "y {"t":"\\u0068${stored.slice(1)}"}`;
+        expect(bodyForQuestion(text, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(headersForQuestion({ 'X-Meta': text }, masked, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+        // Control: the same shape around no secret is shown.
+        expect('text' in bodyForQuestion(`x "y {"t":"\\u0061&b"}`, masked, 'text/plain')).toBe(true);
+      }
+    });
+
+    it('a literal after a later `=` of a value, behind a stray quote', () => {
+      refusedEverywhere(`a=b=c "d=e ${esc}`);
+      shownEverywhere(`a=b=c "d=e "\\u0061"`);
+    });
+
+    it('reads stray and escaped quotes in time linear in their length, in every pass', () => {
+      const time = (text: string) => { const t0 = performance.now(); bodyForQuestion(text, mask, 'text/plain'); return performance.now() - t0; };
+      // Escaped quotes, then one that is not: the pass from the right walks back over all of them.
+      const back = (n: number) => `${'\\"'.repeat(n)}"\\u0061`;
+      // Single quotes and comment openers the token pass reads, with escapes between them.
+      const tokens = (n: number) => `${"'\\a' /* ".repeat(n)}`;
+      for (const make of [back, tokens]) {
+        time(make(1000));
+        const small = time(make(4_000));
+        const large = time(make(32_000));
+        // Eight times the text: linear stays well under 64 times the time, quadratic does not.
+        expect(large).toBeLessThan(Math.max(small, 20) * 24);
+        expect(large).toBeLessThan(3_000);
+      }
+    });
+
     it('a form in a decoded value whose name has a space or starts with a bracket', () => {
       for (const name of ['my name', '[0]', 'a b[c]']) {
         expect(bodyForQuestion(`p=${encodeURIComponent(`${name}=${escaped}`)}`, mask, FORM)).toEqual({ text: 'p = ***', escapedSecret: true });
