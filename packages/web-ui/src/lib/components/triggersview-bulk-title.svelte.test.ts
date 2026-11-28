@@ -86,6 +86,9 @@ describe('the schedules list names a bulk run\'s trigger by stage and host', () 
 		const lines = titles.map((e) => e.closest('.group')?.querySelector('[data-trigger-host]') ?? null);
 		expect(lines.map((l) => (l === null ? null : [...l.querySelectorAll('code[data-testid="trigger-bulk-host"]')].map((c) => c.textContent)))).toEqual([['api.bexio.com'], null, null]);
 		expect(lines[0]!.classList.contains('line-clamp-2')).toBe(false);
+		// Its own line: not in the row of the title and its badges, and only once per card.
+		expect(titles[0]!.parentElement!.contains(lines[0]!)).toBe(false);
+		expect(titles[0]!.closest('.group')!.querySelectorAll('[data-trigger-host]')).toHaveLength(1);
 		expect(lines[0]!.textContent).toBe('api.bexio.com');
 	});
 

@@ -683,7 +683,7 @@
 							<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
 								<!-- A plan to take over, or, in the owner's view, one a person with access set up or changed:
 								     its title is someone else's value, as in the notice above (`pausedTitleLine`). A bulk run's trigger is named by its
-								     stage and host instead (`shownTitle`); it offers no takeover. -->
+								     stage instead (`shownTitle`), its host on a line of its own below; it offers no takeover. -->
 								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_')}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
 								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted">{typeLabel(trigger)}</span>
 								<!-- Not at a completed plan: its own mark says it does not run, and it has no switch
