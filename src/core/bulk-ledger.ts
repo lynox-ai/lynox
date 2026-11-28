@@ -517,9 +517,10 @@ const WRITE_FAILED_SQL = `(change != 'invalid' AND applied_at IS NULL AND error 
 // live loop holds: it is being sent to now, and its answer may still come. Every way a pass leaves
 // a target (written, failed, halted, released) gives the claim back; past
 // {@link BULK_CLAIM_STALE_MS} a second loop may take the target ({@link BulkLedger.claimTarget}),
-// and from there on it counts as unclear, as it stands. A live but slow loop can still hold such
-// a claim (one request alone may take as long as the bound, a Retry-After wait twice as long);
-// the count then errs to the careful side, "unclear" until its answer is booked. One bound
+// and from there on it counts as unclear, as it stands. A live loop renews its claim on a
+// heartbeat while it writes a target, also while it waits for an answer or out a Retry-After, so
+// its target stays open however long that takes; only a loop that stopped renewing (dead, or
+// stalled past the bound) leaves it to count as unclear. One bound
 // parameter: the time before which a claim is stale ({@link staleBefore}).
 const UNCLEAR_SQL = "(unknown_sends > 0 AND applied_at IS NULL AND undone_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?) AND (error IS NULL OR error != 'conflict'))";
 // {@link UNCLEAR_SQL} on a run: two bound parameters, 1 for an external run, then the stale time.
