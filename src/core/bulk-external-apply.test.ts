@@ -441,6 +441,9 @@ describe('applying an external run', () => {
       expect(ledger.markSent(runId, 0)).toBe(true);
       expect(ledger.recordApplied(run, 0, 'ok', t0, null, null, false, false, t0)).toBe(true);
       expect(ledger.markRefused(runId, 0)).toBe(true);
+      // No found mark either: the readers that take a written target off `found_unsent = 0` alone
+      // (the probe step among them) keep it.
+      expect(engineDb.getDb().prepare('SELECT found_unsent AS f, unknown_sends AS u FROM bulk_targets WHERE run_id = ? AND seq = 0').get(runId)).toEqual({ f: 0, u: 1 });
       expect(ledger.getStatus(runId, t0)!.heads).toMatchObject({ written: 1, unchanged: 0 });
       expect(ledger.countUndoable(runId)).toBe(1);
     } finally {
