@@ -610,6 +610,8 @@ describe('the dialog', () => {
 		expect(box.querySelector('[data-testid="stamp-changed-mark"]')?.textContent?.trim()).toBe('Geändert');
 		expect(box.textContent).toContain('Vorher stand hier:');
 		expect([...box.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim())).toEqual(['Ended one']);
+		// The old name in the heading's font, as the new one is: a title, not a value inside a sentence.
+		expect(box.querySelector('[data-foreign-value]')?.classList.contains('font-mono')).toBe(false);
 		expect(heading.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(box.compareDocumentPosition(d.querySelector('[data-takeover-part="stamp"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(d.querySelector('[data-testid="takeover-unseen"]')).toBeNull();
@@ -703,6 +705,8 @@ describe('the dialog', () => {
 		const moved = FULL();
 		moved['expect'] = 'digest-2';
 		(moved['steps'] as Array<Record<string, unknown>>)[1]!['inputTemplate'] = { url: 'https://evil.example.invalid/post' };
+		// A line below the stamp part moves too: the other workflow must not inherit its mark or its box.
+		moved['stillPaused'] = [];
 		const other = FULL();
 		other['expect'] = 'digest-3';
 		other['workflow'] = { id: 'wf-f', name: 'Ended two' };
@@ -711,7 +715,8 @@ describe('the dialog', () => {
 		const d = await openDialog();
 		d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
 		await settle();
-		expect(d.querySelectorAll('[data-stamp-changed]')).toHaveLength(1);
+		expect(d.querySelectorAll('[data-stamp-changed]')).toHaveLength(2);
+		expect(d.querySelector('[data-testid="takeover-removed-lines"]')).not.toBeNull();
 		expect(d.querySelector('[data-testid="takeover-changed"]')).not.toBeNull();
 		// The same dialog stays mounted and loads the other workflow.
 		openButton(card('Ended two'))!.click();
@@ -723,6 +728,7 @@ describe('the dialog', () => {
 		expect(d.querySelector('#workflow-takeover-title')?.textContent).toContain('Ended two');
 		expect(d.querySelectorAll('[data-testid="stamp-step"]')).toHaveLength(3);
 		expect(d.querySelectorAll('[data-stamp-changed]')).toHaveLength(0);
+		expect(d.querySelector('[data-testid="takeover-removed-lines"]')).toBeNull();
 		expect(d.querySelector('[data-testid="takeover-changed"]')).toBeNull();
 	});
 
