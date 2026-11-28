@@ -285,6 +285,28 @@ describe('a scheduled workflow that asks its owner', () => {
     expect(o.notified[0]!.title).toBe(`❓ ${title}`);
   });
 
+  // The model words its question after what the run met, which can be another member's connection
+  // refused: no device of a grant the run is not for may read it.
+  it('pushes the question to the owner\'s devices, and to the mandate a mandate\'s plan runs for, never to every device', async () => {
+    const o = makeHarness();
+    wf.step = askingStep([]);
+    void o.loop.tick();
+    await openQuestion(o);
+    await waitUntil('the push', () => o.notified.length > 0);
+    expect(o.notified.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined]]);
+
+    const h = makeHarness({ mandatePlan: true });
+    wf.calls.length = 0;
+    wf.step = askingStep([]);
+    void h.loop.tick();
+    await openQuestion(h);
+    await waitUntil('both pushes', () => h.notified.length > 1);
+    expect(h.notified.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    // The same question on both: the mandate reads what its own run asks.
+    expect(h.notified[1]!.body).toBe(h.notified[0]!.body);
+    expect(h.notified[1]!.title).toBe(h.notified[0]!.title);
+  });
+
   it('waits at the question in the run\'s thread, with no trigger, and an answer lets it go on', async () => {
     const h = makeHarness();
     const answers: string[] = [];
