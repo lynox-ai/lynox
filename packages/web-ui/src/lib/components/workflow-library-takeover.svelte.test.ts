@@ -566,7 +566,7 @@ describe('the dialog', () => {
 		expect(d.querySelector('[data-testid="takeover-unseen"]')).toBeNull();
 	});
 
-	it('after a change, a lapsing line that names no plan and the line it reads on from, both gone, each stand under its new line, the plan line once', async () => {
+	it('after a change, a lapsing line that names no plan and the line it reads on from, both gone, stand together in one box under the new plan line', async () => {
 		// Weekly runs again under the owner's name and lapses; then it is someone else's plan that it was.
 		const shown = FULL();
 		shown['alsoReleased'] = [{ id: 'p-c', title: 'Weekly' }];
@@ -584,14 +584,59 @@ describe('the dialog', () => {
 		await settle();
 		const same = t('workflow_library.takeover.lapsing_after_same');
 		const boxes = [...d.querySelectorAll<HTMLElement>('[data-testid="takeover-removed-lines"]')];
-		expect(boxes.map((b) => [...b.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim()))).toEqual([[old], [same]]);
+		expect(boxes.map((b) => [...b.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim()))).toEqual([[old, same]]);
 		const now = d.querySelector<HTMLElement>('[data-takeover-part="released"]')!;
 		expect(now.textContent).toContain(JAN);
 		expect(now.hasAttribute('data-stamp-changed')).toBe(true);
-		const lapsing = d.querySelector<HTMLElement>('[data-takeover-part="lapsing"]')!;
-		expect(lapsing.hasAttribute('data-stamp-changed')).toBe(true);
+		expect(d.querySelector<HTMLElement>('[data-takeover-part="lapsing"]')!.hasAttribute('data-stamp-changed')).toBe(true);
 		expect(under(now, boxes[0]!)).toBe(true);
-		expect(under(lapsing, boxes[1]!)).toBe(true);
+	});
+
+	it('after a change, a lapsing line that names no plan never stands alone in a box, also when no line of its kind follows it up', async () => {
+		// Daily runs again and lapses; then Nightly runs again instead, and nothing of it lapses.
+		const shown = FULL();
+		shown['lapsing'] = [{ id: 'p-l', title: 'Hourly' }, { id: 'p-r', title: 'Daily' }];
+		const moved = FULL();
+		moved['expect'] = 'digest-2';
+		moved['alsoReleased'] = [{ id: 'p-n', title: 'Nightly' }];
+		await open([ENDED], [shown, moved], { status: 409, body: { code: 'changed' } });
+		const d = await openDialog();
+		const same = t('workflow_library.takeover.lapsing_after_same');
+		const daily = d.querySelector('[data-takeover-part="released"]')!.textContent!.trim();
+		expect(daily).toContain('Daily');
+		d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
+		await settle();
+		const boxes = [...d.querySelectorAll<HTMLElement>('[data-testid="takeover-removed-lines"]')];
+		expect(boxes.map((b) => [...b.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim()))).toEqual([[daily, same]]);
+		// Under the one line that follows Daily's up; not under Hourly's, whose plan it never meant.
+		expect(under(d.querySelector('[data-takeover-part="released"]')!, boxes[0]!)).toBe(true);
+		expect(d.querySelector('[data-takeover-part="lapsing"]')!.textContent).toContain('Hourly');
+		expect(under(d.querySelector('[data-takeover-part="lapsing"]')!, boxes[0]!)).toBe(false);
+	});
+
+	it('after a change, gone lines whose new line is in doubt (two of a kind gone, one new) stand where they stood, not under that line', async () => {
+		// Weekly runs again under the owner's name and Daily runs again; then Weekly is not released, and Daily and Nightly are.
+		const shown = FULL();
+		shown['alsoReleased'] = [{ id: 'p-c', title: 'Weekly' }, { id: 'p-r', title: 'Daily' }];
+		shown['lapsing'] = [];
+		const moved = FULL();
+		moved['expect'] = 'digest-2';
+		moved['alsoReleased'] = [{ id: 'p-r', title: 'Daily' }, { id: 'p-n', title: 'Nightly' }];
+		moved['lapsing'] = [];
+		await open([ENDED], [shown, moved], { status: 409, body: { code: 'changed' } });
+		const d = await openDialog();
+		const said = [...d.querySelectorAll('[data-takeover-part="released"]')].map((e) => e.textContent!.trim());
+		expect(said).toHaveLength(2);
+		d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
+		await settle();
+		const now = d.querySelector<HTMLElement>('[data-takeover-part="released"]')!;
+		expect(now.textContent).toContain('Nightly');
+		expect(now.hasAttribute('data-stamp-changed')).toBe(true);
+		const boxes = [...d.querySelectorAll<HTMLElement>('[data-testid="takeover-removed-lines"]')];
+		expect(boxes.map((b) => [...b.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim()))).toEqual([said]);
+		// Where they stood: under the connection line, the last line before them that still stands.
+		expect(under(d.querySelector('[data-takeover-part="connection"]')!, boxes[0]!)).toBe(true);
+		expect(under(now, boxes[0]!)).toBe(false);
 	});
 
 	it('after a change, a lapsing line that names its plan is not marked when only the line before it changed, and is not in the box', async () => {

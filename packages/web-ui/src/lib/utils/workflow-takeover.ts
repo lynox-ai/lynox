@@ -269,11 +269,11 @@ interface Compared { key: string; text: string; kind: string; readsOn?: boolean 
  * the line before it changed. Every other line says whom it means. The closing line says the same
  * in every version, so it is never marked.
  *
- * A line that is gone stands in a box directly under the line that follows it up: the first new or
- * changed line of its kind not yet taken by an earlier one. A line without one stands where it
- * stood: under the last line before it that is still there. The line that names no plan is boxed
- * with the line it read on from when that line still stands, so the box does not say "its" alone;
- * when that line is gone too, it stands in a box of its own above.
+ * A line that is gone stands in a box directly under the line that follows it up, where that is
+ * beyond doubt: it is the one line of its kind that is gone, and one line of its kind is new or
+ * changed. Otherwise it stands where it stood: under the last line before it that is still there.
+ * The line that names no plan never stands alone: with the line it read on from when that line
+ * still stands, and in that line's box when that line is gone too, so "its" keeps what it means.
  */
 export function takeoverLineChanges(before: WorkflowTakeoverPreview, after: WorkflowTakeoverPreview): TakeoverLineChanges {
 	const compare = (was: readonly Compared[], now: readonly Compared[]): { changed: Set<number>; removed: TakeoverRemovedBox[] } => {
@@ -287,13 +287,29 @@ export function takeoverLineChanges(before: WorkflowTakeoverPreview, after: Work
 			if (j === undefined) changed.add(i);
 			else stands.set(j, i);
 		});
-		const taken = new Set<number>();
+		// The line that names no plan, gone with the line it read on from, stays in that line's box.
+		const ownBox = (j: number): boolean => !(was[j]!.readsOn === true && j > 0 && !stands.has(j - 1));
+		const count = (kinds: string[]): Map<string, number> => {
+			const n = new Map<string, number>();
+			for (const k of kinds) n.set(k, (n.get(k) ?? 0) + 1);
+			return n;
+		};
+		const goneOfKind = count(was.flatMap((s, j) => (stands.has(j) || !ownBox(j) ? [] : [s.kind])));
+		const newOfKind = count([...changed].map((i) => now[i]!.kind));
+		const placed = new Map<number, number>();
 		const boxes = new Map<number, string[]>();
 		was.forEach((s, j) => {
 			if (stands.has(j)) return;
-			let at = [...changed].find((i) => !taken.has(i) && now[i]!.kind === s.kind);
-			if (at !== undefined) taken.add(at);
-			else {
+			if (!ownBox(j)) {
+				const at = placed.get(j - 1)!;
+				boxes.get(at)!.push(s.text);
+				placed.set(j, at);
+				return;
+			}
+			// Under the line that follows it up only where that line is beyond doubt: one line of its
+			// kind gone, one of its kind new or changed. Otherwise where it stood.
+			let at = goneOfKind.get(s.kind) === 1 && newOfKind.get(s.kind) === 1 ? [...changed].find((i) => now[i]!.kind === s.kind) : undefined;
+			if (at === undefined) {
 				at = -1;
 				for (let k = j - 1; k >= 0; k--) {
 					const n = stands.get(k);
@@ -301,9 +317,11 @@ export function takeoverLineChanges(before: WorkflowTakeoverPreview, after: Work
 				}
 			}
 			const box = boxes.get(at) ?? [];
-			if (s.readsOn === true && stands.has(j - 1)) box.push(was[j - 1]!.text);
+			// Here the line it read on from still stands (else it went into that line's box above).
+			if (s.readsOn === true) box.push(was[j - 1]!.text);
 			box.push(s.text);
 			boxes.set(at, box);
+			placed.set(j, at);
 		});
 		return { changed, removed: [...boxes].sort((a, b) => a[0] - b[0]).map(([at, texts]) => ({ at, texts })) };
 	};
