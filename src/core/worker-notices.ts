@@ -366,7 +366,8 @@ export interface WorkerNotices {
   readonly capSupportIfStays: string;
   /** A check before the run (a run hook) refused it; its own reason goes to the log, not here. */
   hookBlocked(managed: boolean): string;
-  /** Nothing of the AI budget was free for the run: the chat's note for it, without its lead. */
+  /** Nothing of the AI budget was free for the run: the chat's note without its lead, its second
+   *  sentence for a run in the background, where the owner does not continue anything. */
   readonly holdExhausted: string;
   /**
    * What becomes of the trigger: it stays due (until the budget allows, or a start is possible
@@ -533,7 +534,7 @@ const EN: WorkerNotices = Object.freeze({
   periodStarts: (cap: 'daily' | 'monthly', at: ResetAt) => `A new ${cap === 'daily' ? 'day' : 'month'} starts ${
     at.day === 'today' ? `today at ${at.time}` : at.day === 'tomorrow' ? `tomorrow at ${at.time}` : `on ${at.date} at ${at.time}`}.`,
   capUnverifiable: 'lynox can\'t check spending right now, so it starts no run.',
-  holdExhausted: 'Nothing is left of the AI budget for this run right now. If another task is running, you can continue once it has finished; otherwise buy a credit pack or wait for your next billing period.',
+  holdExhausted: 'Nothing is left of the AI budget for this run right now. If another task is running, some may be free again once it has finished; otherwise buy a credit pack or wait for your next billing period.',
   capNextSelf: 'You can change the limit under Settings → Limits.',
   capRestart: 'Restart lynox.',
   capSupportIfStays: 'If it stays, write to support@lynox.ai.',
@@ -722,7 +723,7 @@ const DE: WorkerNotices = Object.freeze({
   periodStarts: (cap: 'daily' | 'monthly', at: ResetAt) => `${
     at.day === 'today' ? `Heute um ${at.time}` : at.day === 'tomorrow' ? `Morgen um ${at.time}` : `Am ${at.date} um ${at.time}`} beginnt ein neuer ${cap === 'daily' ? 'Tag' : 'Monat'}.`,
   capUnverifiable: 'lynox kann die Ausgaben gerade nicht prüfen und startet deshalb keinen Lauf.',
-  holdExhausted: 'Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft eine andere Aufgabe, kannst du weitermachen, sobald sie fertig ist; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
+  holdExhausted: 'Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft gerade eine andere Aufgabe, kann nach ihrem Ende wieder etwas frei sein; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
   capNextSelf: 'Du kannst das Limit unter Einstellungen → Limits ändern.',
   capRestart: 'Starte lynox neu.',
   capSupportIfStays: 'Bleibt das, schreib an support@lynox.ai.',

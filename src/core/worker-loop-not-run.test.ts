@@ -838,10 +838,11 @@ describe('the sentences', () => {
     expect(notRunReason('en', small, hosted)).toBe('Only $0.02 of the daily budget of $100.00 is left today, too little for a run of this kind (at least $0.05). A new day starts tomorrow at 01:00 AM GMT+1.');
     expect(notRunReason('de', waiting, self)).toBe('Wartet seit heute um 11:30 MEZ auf andere Läufe, die den Rest des Budgets belegen. Läuft, sobald die anderen Läufe enden.');
     expect(notRunReason('en', waiting, managed)).toBe('Waiting since today at 11:30 AM GMT+1 for other runs, which hold the rest of the budget. Runs once the other runs end.');
-    // Nothing of the AI budget free: the chat's note without its lead, the same on every instance.
+    // Nothing of the AI budget free: the chat's note without its lead, its second sentence for the
+    // background; the same on every instance.
     for (const ctx of [self, hosted, managed]) {
-      expect(notRunReason('en', { kind: 'hold' }, ctx)).toBe('Nothing is left of the AI budget for this run right now. If another task is running, you can continue once it has finished; otherwise buy a credit pack or wait for your next billing period.');
-      expect(notRunReason('de', { kind: 'hold' }, ctx)).toBe('Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft eine andere Aufgabe, kannst du weitermachen, sobald sie fertig ist; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.');
+      expect(notRunReason('en', { kind: 'hold' }, ctx)).toBe('Nothing is left of the AI budget for this run right now. If another task is running, some may be free again once it has finished; otherwise buy a credit pack or wait for your next billing period.');
+      expect(notRunReason('de', { kind: 'hold' }, ctx)).toBe('Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft gerade eine andere Aufgabe, kann nach ihrem Ende wieder etwas frei sein; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.');
     }
     // The check's reason is in the instance's log: named only to a self-hosted owner, who reads it.
     expect(notRunReason('de', { kind: 'content' }, self)).toBe('Die Inhaltsprüfung hat den Auftrag nicht ans Modell weitergegeben. Prüf den Text des Auftrags unter Automation → Trigger. Den Grund nennt das lynox-Server-Log.');
