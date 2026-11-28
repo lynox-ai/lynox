@@ -310,7 +310,7 @@ async function applyRunEffect(
   const host = externalHostOf(run.targetSystem);
   const apply = ledger.shopifyApplyOf(runId);
   if (apply === null && host !== null && isShopifyStoreHostName(host)) {
-    ledger.halt(runId, BULK_HALT_REASONS.contract);
+    if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
   }
   // A Shopify run that writes a field its connection was not confirmed for writes nothing: halted
@@ -327,7 +327,7 @@ async function applyRunEffect(
     if (apply !== null && apply.form === 'shopify_product') {
       const access = shopifyProductWriteAccess(grant);
       if (access !== 'writable') {
-        ledger.halt(runId, BULK_HALT_REASONS.productWriteNotAsked);
+        if (ledger.halt(runId, BULK_HALT_REASONS.productWriteNotAsked, lease) === 'lease') return displaced();
         const nothingYet = run.applied === 0 && ledger.sentCount(runId) === 0;
         return {
           status: 'refused',
@@ -338,7 +338,7 @@ async function applyRunEffect(
     }
     const blocked = apply === null ? [] : shopifyConsentBlock(apply, grant);
     if (blocked.length > 0) {
-      ledger.halt(runId, BULK_HALT_REASONS.consentOutdated);
+      if (ledger.halt(runId, BULK_HALT_REASONS.consentOutdated, lease) === 'lease') return displaced();
       const nothingYet = run.applied === 0 && ledger.sentCount(runId) === 0;
       return { status: 'refused', summary: summarize(ledger, runId, say.consentOutdated(blocked, nothingYet), say) };
     }
