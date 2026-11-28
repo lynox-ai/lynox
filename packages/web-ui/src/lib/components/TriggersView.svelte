@@ -106,12 +106,12 @@
 	const BULK_STAGE_KEYS: Readonly<Record<string, string>> = {
 		bulk_preview: 'triggers.bulk.preview', bulk_judge: 'triggers.bulk.judge', bulk_apply: 'triggers.bulk.apply', bulk_undo: 'triggers.bulk.undo',
 	};
-	// The host is the planner's, so it stands boxed as code beside the stage, never as part of the title.
+	// The host is the planner's, so it stands boxed as code on its own line under the stage, never as
+	// part of the title.
 	function shownTitle(trigger: Trigger): string {
 		const key = trigger.effect === undefined ? undefined : BULK_STAGE_KEYS[trigger.effect];
 		return key === undefined ? planTitle(trigger) : t(key);
 	}
-	const HOST_SEP = ' · ';
 	function shownHost(trigger: Trigger): string | null {
 		if (trigger.effect === undefined || BULK_STAGE_KEYS[trigger.effect] === undefined) return null;
 		const host = trigger.bulk_host ?? null;
@@ -684,7 +684,7 @@
 								<!-- A plan to take over, or, in the owner's view, one a person with access set up or changed:
 								     its title is someone else's value, as in the notice above (`pausedTitleLine`). A bulk run's trigger is named by its
 								     stage and host instead (`shownTitle`); it offers no takeover. -->
-								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_')}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{#if shownHost(trigger) !== null}{HOST_SEP}<BulkHost value={shownHost(trigger) ?? ''} testid="trigger-bulk-host" />{/if}{/if}</p>
+								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_')}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
 								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted">{typeLabel(trigger)}</span>
 								<!-- Not at a completed plan: its own mark says it does not run, and it has no switch
 								     that "Paused" would offer to resume (U-275 N6). -->
@@ -709,6 +709,11 @@
 									<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted" data-trigger-completed>{t('triggers.completed')}</span>
 								{/if}
 							</div>
+							<!-- A bulk run's host on a line of its own, under the clamped title (U-403 N1): as one box in
+							     the title's two lines it took them over or was cut away whole. -->
+							{#if shownHost(trigger) !== null}
+								<p class="mt-0.5 text-sm" data-trigger-host><BulkHost value={shownHost(trigger) ?? ''} testid="trigger-bulk-host" /></p>
+							{/if}
 							<!-- Who set it up or changed it last, when that was a helper, worded as on an
 							     approval card (U-202). The owner's own trigger has none. -->
 							{#each trigger.setup ?? [] as line, i (i)}
