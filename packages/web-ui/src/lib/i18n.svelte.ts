@@ -2305,7 +2305,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.read.kg_entity': { de: 'Ein Eintrag im Wissensgraphen', en: 'A knowledge graph entry' },
 	'access_trail.read.contact_interactions': { de: 'Verlauf eines Kontakts', en: 'History of a contact' },
 	'access_trail.read.contact_deals': { de: 'Geschäfte eines Kontakts', en: 'Deals of a contact' },
-	'access_trail.read.subject_footprint': { de: 'Alles zu einem Eintrag: Tabellenzeilen, Chats, Gedächtnis, Aufgaben', en: 'Everything about an entry: table rows, chats, memories, tasks' },
+	'access_trail.read.subject_footprint': { de: 'Zu einem Eintrag: Tabellenzeilen, Chats, Gedächtnis, Aufgaben', en: 'About an entry: table rows, chats, memories, tasks' },
 	'access_trail.read.datastore_collection': { de: 'Inhalt einer Tabelle', en: 'Content of a table' },
 	'access_trail.read.auth_token': { de: 'Ob ein Zugangstoken eingerichtet ist', en: 'Whether an access token is set' },
 	'access_trail.read.access_trail': { de: 'Instanz-Protokoll', en: 'Instance log' },
