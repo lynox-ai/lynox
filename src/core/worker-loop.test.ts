@@ -3139,7 +3139,7 @@ describe('WorkerLoop', () => {
       expect(pushedFor(router, task)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
     });
 
-    it('sends the failure of a mandate\'s plan run that a shutdown cut off to that mandate as well', async () => {
+    it('sends the failure of a mandate\'s plan run whose error unwinds after a shutdown to that mandate as well', async () => {
       const task = makeTask({ id: 'plan-eva', title: 'Inbox von Anna zusammenfassen', ...evaRun });
       let release!: () => void;
       const gate = new Promise<void>((r) => { release = r; });
@@ -3156,8 +3156,7 @@ describe('WorkerLoop', () => {
       loop.stop();
       release();
       await vi.advanceTimersByTimeAsync(0);
-      expect(pushedFor(router, task).at(-1)).toEqual(['mandates', 'TEST-GRANT-EVA']);
-      expect(pushedFor(router, task)).toContainEqual(['owner', undefined]);
+      expect(pushedFor(router, task)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
     });
   });
 
