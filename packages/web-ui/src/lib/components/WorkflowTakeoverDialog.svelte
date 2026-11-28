@@ -201,7 +201,7 @@
 </script>
 
 {#snippet changedMark()}
-	<span data-testid="stamp-changed-mark" class="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-warning/40 bg-warning/10 px-1.5 text-warning font-medium"><Icon name="warning" size="xs" />{t('workflow_library.stamp.changed_mark')}</span>
+	<span data-testid="stamp-changed-mark" class="mr-1 inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-warning/40 bg-warning/10 px-1.5 text-warning font-medium"><Icon name="warning" size="xs" />{t('workflow_library.stamp.changed_mark')}</span>
 {/snippet}
 
 <!-- Lines that were shown before and do not stand there word for word any more, as they read then,
