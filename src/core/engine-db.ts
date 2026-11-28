@@ -1738,11 +1738,17 @@ const MIGRATIONS: string[] = [
    ALTER TABLE bulk_runs ADD COLUMN planner_grants TEXT;
    ALTER TABLE bulk_targets ADD COLUMN before_grants TEXT;
    ALTER TABLE bulk_targets ADD COLUMN write_grants TEXT;`,
-  // v82: the owner's stop of a bulk run as a fact in the ledger (`BulkLedger.requestStop`), not
+  // v82: whether a bulk run's data-store writes carry content from outside (`_written_untrusted`,
+  // data-store.ts). The worker that writes holds no turn, so the run keeps it: 1 when the turn
+  // that planned it had read outside content or a source row carries the mark (a file source
+  // always counts), 0 when neither. NULL, a run planned before this column, counts as 1.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (82);
+   ALTER TABLE bulk_runs ADD COLUMN planner_untrusted INTEGER;`,
+  // v83: the owner's stop of a bulk run as a fact in the ledger (`BulkLedger.requestStop`), not
   // only a signal in the memory of the process that runs it: a stop reaches a run whose loop is
   // in another process, or in none. NULL on every existing run: none was stopped this way. The
   // phase stays as it is; a resume clears the mark.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (82);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (83);
    ALTER TABLE bulk_runs ADD COLUMN stop_requested_at TEXT;`,
 ];
 
