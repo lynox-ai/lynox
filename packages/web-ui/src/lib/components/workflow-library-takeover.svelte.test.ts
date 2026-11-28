@@ -558,6 +558,31 @@ describe('the dialog', () => {
 		expect(d.querySelector('[data-testid="takeover-unseen"]')).toBeNull();
 	});
 
+	it('after a change, a lapsing line that names no plan and the line it reads on from, both gone, stand in the box once each, in their order', async () => {
+		// Weekly runs again under the owner's name and lapses; then it is someone else's plan that it was.
+		const shown = FULL();
+		shown['alsoReleased'] = [{ id: 'p-c', title: 'Weekly' }];
+		shown['lapsing'] = [{ id: 'p-c', title: 'Weekly' }];
+		const moved = FULL();
+		moved['expect'] = 'digest-2';
+		moved['alsoReleased'] = [{ id: 'p-c', title: 'Weekly' }];
+		moved['lapsing'] = [{ id: 'p-c', title: 'Weekly' }];
+		moved['memberChanges'] = [{ id: 'p-c', title: 'Weekly', before: `mandate:${JAN}`, after: null, runsNoMore: false }];
+		await open([ENDED], [shown, moved], { status: 409, body: { code: 'changed' } });
+		const d = await openDialog();
+		const old = d.querySelector('[data-takeover-part="released"]')!.textContent!.trim();
+		expect(old).toContain(EVA);
+		d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
+		await settle();
+		const same = t('workflow_library.takeover.lapsing_after_same');
+		const box = d.querySelector<HTMLElement>('[data-testid="takeover-removed-lines"]')!;
+		expect([...box.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim())).toEqual([old, same]);
+		const now = d.querySelector<HTMLElement>('[data-takeover-part="released"]')!;
+		expect(now.textContent).toContain(JAN);
+		expect(now.hasAttribute('data-stamp-changed')).toBe(true);
+		expect(d.querySelector<HTMLElement>('[data-takeover-part="lapsing"]')!.hasAttribute('data-stamp-changed')).toBe(true);
+	});
+
 	it('after a change, a lapsing line that names its plan is not marked when only the line before it changed, and is not in the box', async () => {
 		await open([ENDED]);
 		let d = await openDialog();
@@ -578,9 +603,9 @@ describe('the dialog', () => {
 		const moved = FULL();
 		moved['workflow'] = { id: 'wf-e', name: 'Renamed one' };
 		let d = await confirmChanged(moved);
-		const heading = d.querySelector<HTMLElement>('#workflow-takeover-title')!;
+		let heading = d.querySelector<HTMLElement>('#workflow-takeover-title')!;
 		expect(heading.querySelector('[data-testid="stamp-changed-mark"]')).toBeNull();
-		expect(heading.textContent).toContain('Renamed one');
+		expect(heading.textContent?.trim()).toBe(t('workflow_library.takeover.title').replace('{name}', 'Renamed one'));
 		let box = d.querySelector<HTMLElement>('[data-testid="takeover-removed-name"]')!;
 		expect(box.querySelector('[data-testid="stamp-changed-mark"]')?.textContent?.trim()).toBe('Geändert');
 		expect(box.textContent).toContain('Vorher stand hier:');
@@ -594,6 +619,9 @@ describe('the dialog', () => {
 		const again = FULL();
 		again['workflow'] = { id: 'wf-e', name: 'Renamed one' };
 		d = await confirmChanged(again);
+		heading = d.querySelector<HTMLElement>('#workflow-takeover-title')!;
+		expect(heading.querySelector('[data-testid="stamp-changed-mark"]')).toBeNull();
+		expect(heading.textContent?.trim()).toBe(t('workflow_library.takeover.title').replace('{name}', 'Renamed one'));
 		box = d.querySelector<HTMLElement>('[data-testid="takeover-removed-name"]')!;
 		expect(box.querySelector('[data-testid="stamp-changed-mark"]')?.textContent?.trim()).toBe('Changed');
 		expect(box.textContent).toContain('Shown here before:');
