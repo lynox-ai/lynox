@@ -3564,7 +3564,7 @@ describe('a live loop past the claim bound, on its heartbeat', () => {
     }
   });
 
-  it('keeps the target through a 429 whose Retry-After wait runs past the bound: no second loop takes it, and the write lands once', async () => {
+  it('keeps the target through a 429 whose Retry-After wait, with the send before it, runs past the bound: no second loop takes it, and the write lands once', async () => {
     const s = shop();
     const restore = serve(s);
     try {
