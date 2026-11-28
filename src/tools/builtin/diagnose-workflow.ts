@@ -6,7 +6,8 @@ import { WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR } from '.
 import { WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR } from '../../orchestrator/workflow-stop.js';
 import { GateExpiredError, GateRejectedError } from '../../types/orchestration.js';
 import { shownRunStepId, storedSteps } from '../../orchestrator/step-id.js';
-import { setUpByOther, shownMandate, type ShownMandate } from '../../core/request-principal.js';
+import { OWNER_PRINCIPAL, setUpByOther, shownMandate, type ShownMandate } from '../../core/request-principal.js';
+import { workflowAuthorshipFor } from '../../core/foreign-marks.js';
 import { otherRunTextBlock, setUpByPhrase } from '../../core/other-run-text.js';
 
 interface DiagnoseInput {
@@ -188,9 +189,12 @@ export const diagnoseWorkflowTool: ToolEntry<DiagnoseInput> = {
 
     // The plan's maker: a name a mandate wrote is that person's words (U-204), and so is one whose
     // record read failed. A plan with no record, or a run of no saved plan, names its plan as
-    // before (see planMakerOf). The run's texts keep their labels either way.
+    // before (see planMakerOf). The run's texts keep their labels either way. A person with access
+    // reads the record as task_list does (`workflowAuthorshipFor`): a plan another mandate set up
+    // or changed says "someone you let in", never that mandate's address.
     const workflowId = run.workflow_id;
-    const maker: PlanMaker = workflowId ? planMakerOf(() => runHistory.getWorkflowAuthorship(workflowId)) : { kind: 'owner' };
+    const principal = agent.principal ?? OWNER_PRINCIPAL;
+    const maker: PlanMaker = workflowId ? planMakerOf(() => workflowAuthorshipFor(runHistory.getWorkflowAuthorship(workflowId), principal)) : { kind: 'owner' };
 
     // Someone else's plan, or one whose maker cannot be read: every recorded text goes into one
     // fenced block that names the plan's maker, and its line points there. lynox's own texts stay.

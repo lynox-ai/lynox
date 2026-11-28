@@ -116,6 +116,9 @@ import { CONTEXT_COST_LOG_FILE } from './context-cost-log.js';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, realpathSync } from 'node:fs';
 import { ChangesetManager } from './changeset.js';
 import { batchFilesTool } from '../tools/builtin/batch-files.js';
+import { diagnoseWorkflowTool } from '../tools/builtin/diagnose-workflow.js';
+import { RunHistory } from './run-history.js';
+import { EngineDb } from './engine-db.js';
 import { _resetCache as resetWorkspaceCache } from './workspace.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -5885,6 +5888,85 @@ describe('Agent lazy-tools assembly (Slice 1)', () => {
       const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [bash] });
       await agent.send('run a shell');
       expect(bash.handler).toHaveBeenCalled();
+    });
+
+    describe('diagnose_workflow_run names a plan\'s mandate only to the owner and that mandate', () => {
+      // Two mandates: OLE set up the plan, IDA reads its run. The agent dispatches the tool under
+      // its own principal, so the reader is the run's principal, not one the test passes in.
+      const IDA = { kind: 'mandate' as const, email: 'ida@example.invalid', mandateId: 'G-IDA' };
+      const OLE = { kind: 'mandate' as const, email: 'ole@example.invalid', mandateId: 'G-OLE' };
+      let dir: string;
+      let history: RunHistory;
+      let engine: EngineDb;
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'lynox-diagnose-reader-'));
+        history = new RunHistory(join(dir, 'h.db'));
+        engine = new EngineDb(join(dir, 'engine.db'));
+        history.setVerbGraph(engine);
+        history.insertPlannedPipeline({ id: 'wf-ole', name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, OLE);
+        history.insertPipelineRun({ id: 'run-ole', manifestName: 'Export', status: 'failed', manifestJson: '{}', error: 'HTTP 400', workflowId: 'wf-ole' });
+        history.insertPipelineStepResult({ pipelineRunId: 'run-ole', stepId: 'export', status: 'failed', error: 'HTTP 400', costUsd: 0 });
+      });
+      afterEach(() => {
+        try { engine.close(); } catch { /* already closed */ }
+        history.close();
+        rmSync(dir, { recursive: true, force: true });
+      });
+      const diagnosedAs = async (principal?: typeof IDA | { kind: 'cp-admin' }): Promise<string> => {
+        const toolContext = createToolContext({ lazy_tools_enabled: false });
+        toolContext.runHistory = history;
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_diag', name: 'diagnose_workflow_run', input: { run_id: 'run-ole' } }]))
+          .mockResolvedValueOnce(endTurnResponse('Done'));
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [diagnoseWorkflowTool], toolContext, ...(principal ? { principal } : {}) });
+        await agent.send('why did that run fail');
+        const result = toolResultFor(agent, 'tu_diag');
+        expect(result.is_error, 'the tool ran').not.toBe(true);
+        return result.content;
+      };
+
+      it('another mandate reads that someone with access set it up, and not by whom', async () => {
+        const out = await diagnosedAs(IDA);
+        expect(out).toContain('This plan was set up or changed by someone you let in.');
+        expect(out).toContain('Run run-ole · workflow wf-ole, set up or changed by someone you let in');
+        expect(out).not.toContain('ole@example.invalid');
+      });
+
+      const changedByEve = (): void => {
+        const done = engine.getDb().prepare('UPDATE workflows SET mandate_editor = ?, mandate_editor_id = ? WHERE id = ?').run('mandate:eve@example.invalid', 'G-EVE', 'wf-ole');
+        expect(done.changes, 'the plan was changed').toBe(1);
+      };
+
+      it('another mandate reads neither address after a third mandate changed the plan', async () => {
+        changedByEve();
+        const out = await diagnosedAs(IDA);
+        expect(out).toContain('Run run-ole · workflow wf-ole, set up or changed by someone you let in');
+        expect(out).not.toContain('eve@example.invalid');
+        expect(out).not.toContain('ole@example.invalid');
+      });
+
+      it('the plan\'s own mandate does not read the address of a mandate that changed it since', async () => {
+        changedByEve();
+        const out = await diagnosedAs(OLE);
+        expect(out).toContain('Run run-ole · workflow wf-ole, set up or changed by someone you let in');
+        expect(out).not.toContain('eve@example.invalid');
+      });
+
+      it('the control plane\'s bearer reads no mandate\'s address', async () => {
+        const out = await diagnosedAs({ kind: 'cp-admin' });
+        expect(out).toContain('Run run-ole · workflow wf-ole, set up or changed by someone you let in');
+        expect(out).not.toContain('ole@example.invalid');
+      });
+
+      it('control: the plan\'s own mandate reads its address', async () => {
+        expect(await diagnosedAs(OLE)).toContain('Run run-ole · workflow wf-ole, set up by ole@example.invalid');
+      });
+
+      it('control: the owner reads the address, and the address of a mandate that changed the plan', async () => {
+        expect(await diagnosedAs()).toContain('Run run-ole · workflow wf-ole, set up by ole@example.invalid');
+        changedByEve();
+        expect(await diagnosedAs()).toContain('Run run-ole · workflow wf-ole, changed by eve@example.invalid');
+      });
     });
   });
 });
