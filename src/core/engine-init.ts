@@ -959,6 +959,17 @@ function namespaceLabel(ns: unknown): string {
   return typeof ns === 'string' && (ALL_NAMESPACES as readonly string[]).includes(ns) ? ns : 'other';
 }
 
+/**
+ * The mask the flat file uses, for the graph: the store's when there is one, read per call (it can
+ * open after boot), the engine's env secrets otherwise.
+ */
+export function knowledgeMask(storeOf: () => Pick<SecretStore, 'maskSecrets'> | null | undefined): (text: string) => string {
+  return (text) => {
+    const store = storeOf();
+    return store ? store.maskSecrets(text) : maskEngineEnvSecrets(text);
+  };
+}
+
 export function setupMemoryStoreSubscription(
   knowledgeLayer: KnowledgeLayer | null,
   _embeddingProvider: EmbeddingProvider | null,
@@ -976,6 +987,11 @@ export function setupMemoryStoreSubscription(
    * runs as before.
    */
   auditLogOf?: (() => AuditLog | null | undefined) | undefined,
+  /**
+   * Masks a published text before the graph stores it, as the flat file is masked: a publisher
+   * hands its text as given (an agent's tool input among them). Absent, the engine's env secrets.
+   */
+  mask: (text: string) => string = maskEngineEnvSecrets,
 ): void {
   if (!knowledgeLayer) return;
 
@@ -1010,7 +1026,7 @@ export function setupMemoryStoreSubscription(
         ? { type: data.scopeType as MemoryScopeType, id: data.scopeId }
         : { type: 'context', id: contextId };
       const store = (): Promise<KnowledgeStoreResult> => knowledgeLayer.store(
-        data.content,
+        mask(data.content),
         data.namespace as MemoryNamespace,
         scope,
         {

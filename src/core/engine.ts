@@ -137,6 +137,7 @@ import {
   initEmbeddingProvider,
   initKnowledgeLayer,
   setupMemoryStoreSubscription,
+  knowledgeMask,
 } from './engine-init.js';
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
@@ -1880,6 +1881,8 @@ export class Engine {
       // The log a mandate's derived entry is recorded in (660a-3); read per write, like the
       // flag above.
       () => this._toolContext.auditLog,
+      // The flat file's mask, read per write: the store can be opened after boot.
+      knowledgeMask(() => this.secretStore),
     );
 
     // Durable Knowledge Substrate (DK.1): construct the KnowledgeStore + expose it to the
