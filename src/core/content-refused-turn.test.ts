@@ -16,7 +16,7 @@ const { mockProcess, streamParams, budget } = vi.hoisted(() => ({
   mockProcess: vi.fn(),
   streamParams: [] as Array<{ messages: BetaMessageParam[] }>,
   /** Set to a reason to have the persistent budget refuse the next run. */
-  budget: { refuse: undefined as string | undefined },
+  budget: { refuse: undefined as string | undefined, override: {} as Record<string, unknown> },
 }));
 
 vi.mock('./session-budget.js', async (importOriginal) => {
@@ -25,7 +25,7 @@ vi.mock('./session-budget.js', async (importOriginal) => {
     ...actual,
     checkPersistentBudget: () => budget.refuse === undefined
       ? actual.checkPersistentBudget()
-      : { allowed: false, todayCostUSD: 5, monthCostUSD: 5, dailyLimitUSD: 5, monthlyLimitUSD: null, reason: budget.refuse },
+      : { allowed: false, todayCostUSD: 5.12, monthCostUSD: 5.12, dailyLimitUSD: 5, monthlyLimitUSD: null, reason: budget.refuse, ...budget.override },
   };
 });
 
@@ -87,6 +87,7 @@ async function boot(config: Partial<LynoxConfig> = {}): Promise<Engine> {
 
 beforeEach(() => {
   budget.refuse = undefined;
+  budget.override = {};
   mockProcess.mockReset();
   streamParams.length = 0;
 });
@@ -257,6 +258,216 @@ describe('a message the content check refused is kept for the person, not for th
     const engine = await boot();
     const session = engine.createSession();
     await expect(session.run(BLOCKED, { internal: true })).rejects.toThrow('Request blocked by content policy');
+    expect(engine.getThreadStore()!.getMessages(session.sessionId)).toEqual([]);
+  });
+});
+
+describe('a message the budget or a run hook blocked is kept for the person, not for the model', { timeout: 60_000 }, () => {
+  const CAP = 'Daily spending cap ($5) reached. Today: $5.12.';
+  const HOOK = 'AI budget for this period reached.';
+
+  it('budget: after a reload the message and the note are shown; the next turn and a resume carry neither', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    budget.refuse = CAP;
+    expect(await session.run('summarise the quarter')).toBe(CAP);
+
+    const rows = shown(engine, session);
+    expect(rows.map((r) => r.role)).toEqual(['user', 'assistant']);
+    expect(rows[0]!.content).toBe('summarise the quarter');
+    expect(rows[1]!.note).toEqual({ code: 'run_blocked', detail: CAP, budget: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } });
+    expect(engine.getThreadStore()!.getMessages(session.sessionId, { apiOnly: true })).toEqual([]);
+    expect(engine.getThreadStore()!.getThread(session.sessionId)?.message_count).toBe(2);
+
+    budget.refuse = undefined;
+    mockProcess.mockResolvedValueOnce(endTurn('Paris.'));
+    await session.run('what is the capital of France');
+    expect(sentToModel()).toContain('what is the capital of France');
+    expect(sentToModel()).not.toContain('summarise the quarter');
+    expect(sentToModel()).not.toContain('spending cap');
+
+    const history = resumed(engine, session);
+    expect(history).toContain('what is the capital of France');
+    expect(history).not.toContain('summarise the quarter');
+    expect(history).not.toContain('spending cap');
+    expect(history).not.toContain('run_blocked');
+    expect(shown(engine, session).map((r) => r.note?.code ?? r.role)).toEqual(['user', 'run_blocked', 'user', 'assistant']);
+  });
+
+  it('hook: the note keeps the reason the live chat showed, without the "Run blocked:" prefix', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    session.registerHooks({ onBeforeRun: async () => { throw new Error(HOOK); } });
+    expect(await session.run('draft the offer')).toBe(`Run blocked: ${HOOK}`);
+    const rows = shown(engine, session);
+    expect(rows.map((r) => r.content === 'draft the offer' ? 'message' : r.note?.code)).toEqual(['message', 'run_blocked']);
+    expect(rows[1]!.note!.detail).toBe(HOOK);
+    expect(engine.getThreadStore()!.getMessages(session.sessionId, { apiOnly: true })).toEqual([]);
+    expect(mockProcess).not.toHaveBeenCalled();
+  });
+
+  it('nothing of the AI budget free: kept as the hold_exhausted note the live chat shows, not as a block note', async () => {
+    // Kills: the code fixed to run_blocked for this refusal (a reload would show another note
+    // than the live chat did).
+    const engine = await boot();
+    const session = engine.createSession();
+    session.registerHooks({ onBeforeRun: async () => ({ maxCostCents: 0 }) });
+    const result = await session.run('draft the offer');
+    expect(result.startsWith('Run blocked: ')).toBe(true);
+    const sentence = result.slice('Run blocked: '.length);
+    const rows = shown(engine, session);
+    expect(rows.map((r) => r.content === 'draft the offer' ? 'message' : r.note?.code)).toEqual(['message', 'hold_exhausted']);
+    expect(rows[1]!.note!.detail).toBe(sentence);
+    // The live notice stays what it was: the chat takes `run_blocked`, never the note code.
+    expect(session.getLastRunNotice()).toBe('run_blocked');
+    expect(engine.getThreadStore()!.getMessages(session.sessionId, { apiOnly: true })).toEqual([]);
+    expect(mockProcess).not.toHaveBeenCalled();
+  });
+
+  it('nothing of the AI budget free in a scheduled run: nothing is kept', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    session.registerHooks({ onBeforeRun: async () => ({ maxCostCents: 0 }) });
+    await session.run('draft the offer', { triggerOrigin: 'cron' });
+    expect(engine.getThreadStore()!.getMessages(session.sessionId)).toEqual([]);
+  });
+
+  it('a hook\'s text is kept as the note\'s detail only, cut and without control characters', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const long = `line one\nline two\u0007${'x'.repeat(400)}`;
+    session.registerHooks({ onBeforeRun: async () => { throw new Error(long); } });
+    await session.run('draft the offer');
+    const note = shown(engine, session)[1]!.note!;
+    expect(note.code).toBe('run_blocked');
+    expect(note.detail).not.toMatch(/[\u0000-\u001f\u007f]/);
+    expect(note.detail!.length).toBeLessThanOrEqual(300);
+    expect(note.detail!.startsWith('line one line two')).toBe(true);
+  });
+
+  it('a blocked message with an attachment is kept as its blocks, out of the model\'s rows', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    budget.refuse = CAP;
+    const blocks = [{ type: 'text', text: 'what is on this receipt' }];
+    await session.run(blocks);
+    const rows = shown(engine, session);
+    expect(JSON.stringify(rows[0]!.content)).toContain('what is on this receipt');
+    expect(rows[1]!.note!.code).toBe('run_blocked');
+    expect(engine.getThreadStore()!.getMessages(session.sessionId, { apiOnly: true })).toEqual([]);
+  });
+
+  it('a blocked first message names the thread from its words, and the next accepted one keeps that name', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    budget.refuse = CAP;
+    await session.run('summarise the quarter');
+    const store = engine.getThreadStore()!;
+    expect(store.getThread(session.sessionId)?.title).toBe('summarise the quarter');
+    budget.refuse = undefined;
+    mockProcess.mockResolvedValue(endTurn('Paris.'));
+    await session.run('what is the capital of France');
+    expect(store.getThread(session.sessionId)?.title).toBe('summarise the quarter');
+  });
+
+  it('a message a hook blocked names the thread too; a name already there stays', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    session.registerHooks({ onBeforeRun: async () => { throw new Error(HOOK); } });
+    await session.run('draft the offer');
+    const store = engine.getThreadStore()!;
+    expect(store.getThread(session.sessionId)?.title).toBe('draft the offer');
+    store.updateThread(session.sessionId, { title: 'My own name' });
+    await session.run('draft the second offer');
+    expect(store.getThread(session.sessionId)?.title).toBe('My own name');
+  });
+
+  it('nothing of the AI budget free names a nameless thread from the person\'s words; a scheduled run names none', async () => {
+    // Kills: the title left out where a run with nothing of the budget free is kept.
+    const engine = await boot();
+    const session = engine.createSession();
+    session.registerHooks({ onBeforeRun: async () => ({ maxCostCents: 0 }) });
+    await session.run('draft the offer');
+    const store = engine.getThreadStore()!;
+    expect(store.getThread(session.sessionId)?.title).toBe('draft the offer');
+
+    const scheduled = engine.createSession();
+    scheduled.registerHooks({ onBeforeRun: async () => ({ maxCostCents: 0 }) });
+    await scheduled.run('draft the offer', { triggerOrigin: 'cron' });
+    expect(store.getThread(scheduled.sessionId)?.title ?? '').toBe('');
+  });
+
+  it('the note names the cap the budget reached and its amounts; a hook\'s note names none', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    budget.refuse = 'Monthly spending cap ($150) reached. This month: $150.40.';
+    budget.override = { todayCostUSD: 3, monthCostUSD: 150.4, dailyLimitUSD: 20, monthlyLimitUSD: 150 };
+    await session.run('summarise the quarter');
+    expect(session.getLastRunBudget()).toEqual({ cap: 'monthly', limitUSD: 150, spentUSD: 150.4 });
+    expect(shown(engine, session)[1]!.note!.budget).toEqual({ cap: 'monthly', limitUSD: 150, spentUSD: 150.4 });
+
+    // A cap that cannot be checked refuses with neither cap over its spend: no amounts are named.
+    budget.refuse = 'Spending cap (daily $20) cannot be checked.';
+    budget.override = { todayCostUSD: 0, monthCostUSD: 0, dailyLimitUSD: 20, monthlyLimitUSD: null };
+    await session.run('summarise the year');
+    expect(session.getLastRunBudget()).toEqual({ cap: 'unknown' });
+    expect(shown(engine, session)[3]!.note!.budget).toEqual({ cap: 'unknown' });
+
+    budget.refuse = undefined;
+    session.registerHooks({ onBeforeRun: async () => { throw new Error(HOOK); } });
+    await session.run('draft the offer');
+    expect(session.getLastRunBudget()).toBeUndefined();
+    expect(shown(engine, session)[5]!.note).toEqual({ code: 'run_blocked', detail: HOOK });
+  });
+
+  it('the note names the cap the check refused on, not one it works out again', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    // Both caps over: the check refuses on the daily one, and so does the note.
+    budget.refuse = CAP;
+    budget.override = { todayCostUSD: 6, monthCostUSD: 200, dailyLimitUSD: 5, monthlyLimitUSD: 150, cap: 'daily' };
+    await session.run('summarise the quarter');
+    expect(session.getLastRunBudget()).toEqual({ cap: 'daily', limitUSD: 5, spentUSD: 6 });
+    // Spend unknown with a cap of $0: zero spend is "over" a zero cap, but the check refused
+    // because it could not count, and the note names no amounts.
+    budget.refuse = 'Spending cap (daily $0) cannot be checked.';
+    budget.override = { todayCostUSD: 0, monthCostUSD: 0, dailyLimitUSD: 0, monthlyLimitUSD: null, cap: 'unknown' };
+    await session.run('summarise the year');
+    expect(session.getLastRunBudget()).toEqual({ cap: 'unknown' });
+  });
+
+  it('a run after a blocked one carries no budget of the earlier run', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    budget.refuse = CAP;
+    await session.run('summarise the quarter');
+    expect(session.getLastRunBudget()).toEqual({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 });
+    budget.refuse = undefined;
+    mockProcess.mockResolvedValue(endTurn('Paris.'));
+    await session.run('what is the capital of France');
+    expect(session.getLastRunBudget()).toBeUndefined();
+  });
+
+  it('a scheduled or watch run the budget or a hook blocks keeps nothing: no thread fills up tick by tick', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    budget.refuse = CAP;
+    expect(await session.run('check the inbox', { triggerOrigin: 'cron' })).toBe(CAP);
+    budget.refuse = undefined;
+    session.registerHooks({ onBeforeRun: async () => { throw new Error(HOOK); } });
+    expect(await session.run('summarise the page', { triggerOrigin: 'watch' })).toBe(`Run blocked: ${HOOK}`);
+    expect(engine.getThreadStore()!.getMessages(session.sessionId)).toEqual([]);
+    expect(engine.getThreadStore()!.getThread(session.sessionId)?.message_count ?? 0).toBe(0);
+  });
+
+  it('an internal run the budget or a hook blocks keeps nothing in the thread', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    budget.refuse = CAP;
+    await expect(session.run('compact this', { internal: true })).rejects.toThrow(CAP);
+    budget.refuse = undefined;
+    session.registerHooks({ onBeforeRun: async () => { throw new Error(HOOK); } });
+    await expect(session.run('compact this', { internal: true })).rejects.toThrow(HOOK);
     expect(engine.getThreadStore()!.getMessages(session.sessionId)).toEqual([]);
   });
 });

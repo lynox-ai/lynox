@@ -457,15 +457,16 @@ describe('RunHistory', () => {
     h.updateRun(r, { tokensIn: 1, tokensOut: 1, costUsd: 0.03, durationMs: 1, status: 'completed' });
     h.close();
     // Pin created_at to a fixed UTC time 30 min BEFORE midnight, so a +2h local
-    // shift crosses into the next calendar day. A wide window keeps the row in
-    // scope regardless of the test clock — the assertion is purely the BUCKET.
+    // shift crosses into the next calendar day. The window reaches back past the row
+    // from whatever day the test runs — the assertion is purely the BUCKET.
     const raw = new BetterSqlite3(dbPath);
     raw.prepare("UPDATE runs SET created_at = '2026-06-04 23:30:00' WHERE id = ?").run(r);
     raw.close();
 
     const h2 = new RunHistory(dbPath);
-    const utc = h2.getCostByDay(3650, { tzOffsetMin: 0 });
-    const local = h2.getCostByDay(3650, { tzOffsetMin: -120 }); // Zurich summer = UTC+2
+    const days = Math.ceil((Date.now() - Date.parse('2026-06-04T23:30:00Z')) / 86_400_000) + 2;
+    const utc = h2.getCostByDay(days, { tzOffsetMin: 0 });
+    const local = h2.getCostByDay(days, { tzOffsetMin: -120 }); // Zurich summer = UTC+2
     expect(utc[0]!.day).toBe('2026-06-04');   // UTC bucket
     expect(local[0]!.day).toBe('2026-06-05'); // shifted into the next LOCAL day
     expect(local[0]!.cost_usd).toBeCloseTo(0.03, 6);
@@ -3135,7 +3136,7 @@ describe('history.db v58 — who created a to-do', () => {
     const after = new RunHistory(path);
     try {
       expect(after.getDb().prepare('SELECT id, title, created_by FROM tasks').get()).toEqual({ id: 'old1', title: 'kept', created_by: null });
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(74);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(75);
     } finally { after.close(); }
   });
 });
@@ -3157,7 +3158,7 @@ describe('history.db v59 — why a question was closed', () => {
     const after = new RunHistory(path);
     try {
       expect(after.getDb().prepare("SELECT id, status, closed_reason FROM pending_prompts WHERE id = 'p-old'").get()).toEqual({ id: 'p-old', status: 'pending', closed_reason: null });
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(74);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(75);
     } finally { after.close(); }
   });
 });
@@ -3180,7 +3181,7 @@ describe('history.db v60 — which mandate asked a question', () => {
     try {
       expect(after.getDb().prepare("SELECT id, status, created_by, mandate_id FROM pending_prompts WHERE id = 'p-old'").get())
         .toEqual({ id: 'p-old', status: 'pending', created_by: 'mandate:old@example.org', mandate_id: null });
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(74);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(75);
     } finally { after.close(); }
   });
 });
@@ -3210,7 +3211,7 @@ describe('history.db v65 — the grant a call went out under', () => {
         .toEqual({ connection_id: 'shop', grant_id: null });
       const cols = (after.getDb().prepare("SELECT name FROM pragma_index_info('idx_run_tool_calls_connection_grant') ORDER BY seqno").all() as { name: string }[]).map((r) => r.name);
       expect(cols).toEqual(['connection_id', 'grant_id']);
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(74);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(75);
     } finally { after.close(); }
   });
 
@@ -3262,7 +3263,7 @@ describe('history.db v66 — the tool_use block a call row records', () => {
     try {
       expect(after.getDb().prepare("SELECT connection_id, grant_id, tool_use_id FROM run_tool_calls WHERE id = 'c-old'").get())
         .toEqual({ connection_id: 'shop', grant_id: 'g-1', tool_use_id: null });
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(74);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(75);
     } finally { after.close(); }
   });
 
@@ -3325,7 +3326,7 @@ describe('history.db v68 — who answered a question', () => {
     try {
       expect(after.getDb().prepare("SELECT answer, status, answered_by, answered_mandate_id FROM pending_prompts WHERE id = 'p-old'").get())
         .toEqual({ answer: 'B', status: 'answered', answered_by: null, answered_mandate_id: null });
-      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(74);
+      expect((after.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(75);
     } finally { after.close(); }
   });
 

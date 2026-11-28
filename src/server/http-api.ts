@@ -40,7 +40,7 @@ import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
 import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom } from '../core/profile-secret-view.js';
-import { foreignWorkflowScheduleRefusalKind, planAsks, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, stampExpect, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
+import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
 import { workflowAwaitsStampResult } from '../core/workflow-stamp.js';
 import type { StampEntry } from '../core/plan-run-context.js';
 import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
@@ -346,6 +346,17 @@ export const TAKEOVER_REFUSALS: Record<TakeoverRefusal | 'changed' | 'prompts' |
   prompts: { status: 503, message: "lynox cannot close the plan's open questions right now, so it did not take the plan over. It stays paused. Try again in a few minutes." },
   unrecorded: { status: 503, message: 'The takeover cannot be recorded in the instance log right now, so lynox did not take the plan over; it stays paused. Try again in a few minutes.' },
 };
+
+/**
+ * Who may answer a workflow's questions besides the owner, as its stamp shows it: how many people,
+ * and the address only when it is one — with more, each plan's own stamp says who it is. Null when
+ * that is no one.
+ */
+function asksShown(asked: readonly RequestPrincipal[]): { count: number; name: string | null } | null {
+  const people = asked.filter((p) => p.kind === 'mandate');
+  if (people.length === 0) return null;
+  return { count: people.length, name: people.length === 1 && people[0]!.kind === 'mandate' ? people[0]!.email : null };
+}
 
 /**
  * What a workflow's stamp binds beside its steps (`workflowStampDigest`), as the stamp and the
@@ -2381,6 +2392,11 @@ export class LynoxHTTPApi {
     } catch { /* best-effort — the caller's teardown continues regardless */ }
   }
   private readonly rateCounts = new Map<string, { count: number; resetAt: number }>();
+  /**
+   * The clock the rate windows run on. Monotonic: a step of the wall clock neither opens a
+   * window early nor stretches one, so a window is always a minute of elapsed time.
+   */
+  private rateNow: () => number = () => performance.now();
   /** Built on the first webhook request, once the engine's database is open. */
   private webhookReceiver: WebhookReceiver | null = null;
   private readonly staticRoutes = new Map<string, RouteHandler>();
@@ -2957,6 +2973,14 @@ export class LynoxHTTPApi {
     return p !== undefined && p.kind === 'mandate' ? p.email : null;
   }
 
+  /** {@link #planAsksShown} with the reader in hand, without an await: for the confirm. */
+  #planAsksShownWith(read: PipelineReader, trigger: TriggerRecord): string | null {
+    const history = this.engine?.getRunHistory();
+    if (!history) return null;
+    const p = planAsksWith(read, trigger, history, (id) => this._mandateLive(id));
+    return p !== undefined && p.kind === 'mandate' ? p.email : null;
+  }
+
   /**
    * Who may be asked an interactive workflow's questions besides the owner when it runs on a
    * schedule (`workflowAsks`, over every plan of it that may still run): how many people, and the
@@ -2966,9 +2990,14 @@ export class LynoxHTTPApi {
   async #workflowAsksShown(planned: PlannedPipeline): Promise<{ count: number; name: string | null } | null> {
     const history = this.engine?.getRunHistory();
     if (!history || !workflowAsksOnSchedule(planned)) return null;
-    const asked = (await workflowAsks(planned.id, history.getPlansOfWorkflow(planned.id), history, (id) => this._mandateLive(id))).filter((p) => p.kind === 'mandate');
-    if (asked.length === 0) return null;
-    return { count: asked.length, name: asked.length === 1 && asked[0]!.kind === 'mandate' ? asked[0]!.email : null };
+    return asksShown(await workflowAsks(planned.id, history.getPlansOfWorkflow(planned.id), history, (id) => this._mandateLive(id)));
+  }
+
+  /** {@link #workflowAsksShown} with the reader in hand, without an await: for the confirm. */
+  #workflowAsksShownWith(read: PipelineReader, planned: PlannedPipeline): { count: number; name: string | null } | null {
+    const history = this.engine?.getRunHistory();
+    if (!history || !workflowAsksOnSchedule(planned)) return null;
+    return asksShown(workflowAsksWith(read, planned.id, history.getPlansOfWorkflow(planned.id), history, (id) => this._mandateLive(id)));
   }
 
   /**
@@ -3909,7 +3938,7 @@ export class LynoxHTTPApi {
     const socketIp = (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
     const isLoopback = socketIp === '127.0.0.1' || socketIp === '::1';
     const limit = isLoopback ? RATE_MAX_LOOPBACK : RATE_MAX;
-    const now = Date.now();
+    const now = this.rateNow();
     let rateEntry = this.rateCounts.get(clientIp);
     if (!rateEntry || rateEntry.resetAt < now) {
       rateEntry = { count: 0, resetAt: now + RATE_WINDOW_MS };
@@ -4312,7 +4341,7 @@ export class LynoxHTTPApi {
 
     // Rate limit GC
     this.rateGcTimer = setInterval(() => {
-      const now = Date.now();
+      const now = this.rateNow();
       for (const [ip, entry] of this.rateCounts) {
         if (entry.resetAt < now) this.rateCounts.delete(ip);
       }
@@ -6356,7 +6385,7 @@ export class LynoxHTTPApi {
             res.write(`event: changeset_ready\ndata: ${JSON.stringify({ fileCount: csm.size, runId: csm.runId })}\n\n`);
           }
           // `notice`: the result is lynox's own sentence, not the model's (set by the engine only).
-          res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice() })}\n\n`);
+          res.write(`event: done\ndata: ${JSON.stringify({ result, usage: session.getLastRunUsage() ?? undefined, notice: session.getLastRunNotice(), budget: session.getLastRunBudget() })}\n\n`);
           res.end();
         }
       } catch (err: unknown) {
@@ -9961,13 +9990,15 @@ export class LynoxHTTPApi {
       if (planned === undefined || expect === null) { errorResponse(res, 404, 'Workflow not found'); return; }
       const state = history.workflowStampState(planned);
       const shaped = history.workflowMandateShaped(planned.id);
+      // Who besides the owner may answer its questions on a schedule is held by `expect` too.
+      const asks = await this.#workflowAsksShown(planned);
       jsonResponse(res, 200, {
-        expect,
+        expect: workflowStampExpect(expect, asks),
         stampedAt: state === 'holds' ? planned.confirmedAt ?? null : null,
         changedBy: shaped ? 'mandate' : 'owner',
         awaitsStamp: state === 'awaits_owner_stamp',
         ...stampShown(planned),
-        asks: await this.#workflowAsksShown(planned),
+        asks,
         steps: await stepsShown(planned),
       });
     }, ownerOnly('see what stamping a workflow would confirm')));
@@ -9985,10 +10016,23 @@ export class LynoxHTTPApi {
         ? (body as { expect: string }).expect : undefined;
       if (expected === undefined) { errorResponse(res, 400, '"expect" is required: stamp the workflow from its preview.', 'expect_required'); return; }
       const id = params['id']!;
-      if (history.getWorkflowExact(id) === undefined) { errorResponse(res, 404, 'Workflow not found'); return; }
+      const read = await pipelineReader();
+      // No await from here to the stamp: who answers is compared on the reading the stamp writes over.
+      const planned = history.getWorkflowExact(id);
+      if (planned === undefined) { errorResponse(res, 404, 'Workflow not found'); return; }
+      const shown = workflowStampExpected(expected);
+      if (workflowAsksTag(this.#workflowAsksShownWith(read, planned)) !== shown.asks) {
+        // The steps moved as well: that is what the owner reads again first.
+        if (history.workflowStampDigest(planned) !== shown.steps) {
+          errorResponse(res, 409, 'The steps of this workflow changed since you looked. Look at them again, then stamp.', 'steps_changed');
+          return;
+        }
+        errorResponse(res, 409, 'Who besides you can answer this workflow\'s questions changed since you looked. Look at it again, then stamp.', 'asks_changed');
+        return;
+      }
       // Compared and written in one transaction (`WorkflowStore.stampCurrent`): what is stamped is
       // what was compared. A stamp over the same steps moves nothing.
-      if (!history.setWorkflowConfirmedAt(id, new Date().toISOString(), expected)) {
+      if (!history.setWorkflowConfirmedAt(id, new Date().toISOString(), shown.steps)) {
         errorResponse(res, 409, 'The steps of this workflow changed since you looked. Look at them again, then stamp.', 'steps_changed');
         return;
       }
@@ -10570,15 +10614,23 @@ export class LynoxHTTPApi {
         return [{ created_by: plan !== undefined && ownedBy({ created_by: plan }, this._principalOf(_req)) ? plan : starter }];
       })) return;
       const outcome = loop.stopTask(id);
+      let via: 'wait' | 'session' | 'signal';
       if (outcome.kind === 'not_running') {
         // Only here does the row matter — and a store that is DOWN cannot support "no
         // such task", which is the one answer a caller will not retry.
         if (!requireService(res, history, 'Run history')) return;
         if (!trigger) { errorResponse(res, 404, 'Task not found'); return; }
-        errorResponse(res, 409, 'That task is not running right now', 'not_running');
-        return;
-      }
-      if (outcome.kind === 'unstoppable') {
+        // A bulk write run whose loop is in no run of this process — waiting for targets another
+        // loop holds, or written by a loop of another engine process — still takes the stop: it is
+        // recorded in the run's ledger, where that loop reads it between two targets, and the
+        // trigger is made due so a loop takes it up. Nothing recorded (not a write run, or one no
+        // longer approved or writing, halted, or stopped already): not running, as before.
+        if (!loop.requestBulkStop(trigger.effect, trigger.bulk_run_id, true)) {
+          errorResponse(res, 409, 'That task is not running right now', 'not_running');
+          return;
+        }
+        via = 'signal';
+      } else if (outcome.kind === 'unstoppable') {
         // ⚠ "through this route", and the qualifier is load-bearing: the run can still end
         // other ways (its own end, the schedule paused), so the refusal says what THIS
         // route cannot do rather than promising the run will finish. The effect is named
@@ -10586,20 +10638,22 @@ export class LynoxHTTPApi {
         // re-capped here, because `errorResponse` already masks secrets and caps the body.
         errorResponse(res, 409, `That task is running, but nothing in its current phase can be interrupted through this route (effect '${outcome.effect}'). Pause the schedule with PATCH {enabled:false} so it does not start again.`, 'unstoppable');
         return;
+      } else {
+        via = outcome.via;
       }
       jsonResponse(res, 202, {
         id,
         requested: true,
-        via: outcome.via,
+        via,
         // One sentence per handle, because each reaches something different.
         //
         // ⚠ `session` says "requested", not "delivered": that handle reaches a model call
         // in flight, and between calls there is none, so the run can still finish on its
         // own. What does persist is the aborted controller, so if it asks a question
         // next, the question is dismissed and the run is recorded stopped.
-        note: outcome.via === 'wait'
+        note: via === 'wait'
           ? 'The run was parked on a question; the wait has been ended.'
-          : outcome.via === 'signal'
+          : via === 'signal'
             ? 'The stop was requested. A bulk write stops before its next target, after the one being written is recorded; a bulk preview stops its read. Either is halted for a resume, and an atomic write is rolled back instead. A scheduled workflow stops before its next step, and its step agents in flight are aborted. A run whose last target or step was already under way may still finish on its own.'
             : 'The stop was requested. A model call in flight is aborted, and so is a web request in flight; another tool handler already running may finish first, and a run between steps may still finish on its own unless it asks a question first.',
       });
@@ -10656,15 +10710,16 @@ export class LynoxHTTPApi {
         ? (body as { expect: string }).expect : undefined;
       if (expected === undefined) { errorResponse(res, 400, '"expect" is required: confirm a schedule from its stamp preview (GET /api/tasks/:id/stamp-preview).', 'expect_required'); return; }
       let connections: { wf: string | null; entries: readonly StampEntry[] } | undefined;
+      const read = await pipelineReader();
       const current = engine.getRunHistory()?.getTrigger(params['id']!);
       if (!current) { errorResponse(res, 404, 'Trigger not found'); return; }
       const listed = await this.#stampListFor(current);
-      const asks = await this.#planAsksShown(current);
       // Read again after the await, and stamp with no await in between: what is compared is
-      // what is stamped. Whom the questions reach is read from `current`; a mandate's change since
-      // moves its change time, which the subject does not hold, so that refuses as well.
+      // what is stamped. The list is read from `current`; a mandate's change since moves its change
+      // time, which the subject does not hold, so that refuses as well. Whom the questions reach is
+      // read from this reading: a takeover covers a mark without moving that change time.
       const now = engine.getRunHistory()?.getTrigger(params['id']!);
-      if (!now || (now.mandate_edited_at ?? null) !== (current.mandate_edited_at ?? null) || stampExpect(now, listed?.wf ?? null, listed?.entries ?? [], asks) !== expected) {
+      if (!now || (now.mandate_edited_at ?? null) !== (current.mandate_edited_at ?? null) || stampExpect(now, listed?.wf ?? null, listed?.entries ?? [], this.#planAsksShownWith(read, now)) !== expected) {
         errorResponse(res, 409, 'This schedule changed since you looked: what it runs, its connections, or who besides you answers its questions. Look at it again, then confirm.', 'changed');
         return;
       }

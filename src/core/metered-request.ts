@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
 import { currentRunGroup } from './run-group.js';
-import { checkPersistentBudget, recordSessionCost } from './session-budget.js';
+import { checkPersistentBudget, reachedCap, recordSessionCost } from './session-budget.js';
 import type { Engine, RunContext } from './engine.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, SINGLE_CALL_WORST_CASE_CENTS } from './run-admission.js';
-import type { ModelTier, PersistentBudgetCheck, SessionCounters } from '../types/index.js';
+import type { ModelTier, SessionCounters } from '../types/index.js';
 
 /**
  * Minimal engine surface these helpers need. Lets a non-`Session` caller that
@@ -65,12 +65,6 @@ export interface MeteredGateResult {
    * soon as a running run gives its reservation back.
    */
   refusedWithinBalance: boolean;
-}
-
-function reachedCap(check: PersistentBudgetCheck): 'daily' | 'monthly' | 'unknown' {
-  if (check.dailyLimitUSD !== null && check.todayCostUSD >= check.dailyLimitUSD) return 'daily';
-  if (check.monthlyLimitUSD !== null && check.monthCostUSD >= check.monthlyLimitUSD) return 'monthly';
-  return 'unknown';
 }
 
 function buildRunContext(host: HookHost, runId: string, modelTier: ModelTier): RunContext {
