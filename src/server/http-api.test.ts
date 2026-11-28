@@ -11624,6 +11624,10 @@ describe('LynoxHTTPApi', () => {
       // Made up and without a credential shape: only the env value set can mask it.
       const canary = 'zQ7bundlecanaryPq9Lm2Xv4';
       const saved = process.env['LYNOX_VAULT_KEY'];
+      // This file shares ONE per-IP rate window; the two requests here are paid back so a test
+      // thousands of lines away does not tip into a 429 (same snapshot/restore as elsewhere).
+      const rateCounts = (api as unknown as { rateCounts: Map<string, { count: number }> }).rateCounts;
+      const windowBefore = new Map([...rateCounts].map(([k, v]) => [k, v.count]));
       try {
         await swapEngine({
           getThreadStore: () => ({ getThread: () => ({ id: 't1', title: `debug ${canary}` }), getMessages: () => [], getMessageCount: () => 0 }),
@@ -11644,6 +11648,7 @@ describe('LynoxHTTPApi', () => {
         });
       } finally {
         if (saved === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = saved;
+        for (const [k, e] of rateCounts) e.count = windowBefore.get(k) ?? 0;
       }
     });
 
