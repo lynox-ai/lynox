@@ -3093,6 +3093,38 @@ describe('WorkerLoop', () => {
     );
   });
 
+  // The run's title, result and error can name what the owner's mail holds: its end goes to the
+  // owner's devices and to the mandate the run is for, never to every device.
+  describe('a run\'s end and failure push go to the owner and to the mandate the run is for', () => {
+    const ends = async (outcome: string | Error, over?: Partial<TriggerRecord>): Promise<Array<[string | undefined, string | undefined]>> => {
+      const task = makeTask({ title: 'Inbox von Anna zusammenfassen', ...over });
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession(outcome) });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const calls = (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls.map((c) => c[0]);
+      return calls.filter((m) => m.taskId === task.id && m.title.includes(task.title)).map((m) => [m.audience, m.mandateId]);
+    };
+    const evaRun = { confirmed_at: '2026-10-08T00:00:00.000Z', created_by: 'mandate:eva@kanzlei.example' } as const;
+
+    it('sends an owner\'s run\'s end to the owner\'s devices only', async () => {
+      expect(await ends('Anna fragt nach der Offerte.')).toEqual([['owner', undefined]]);
+    });
+
+    it('sends an owner\'s run\'s failure to the owner\'s devices only', async () => {
+      expect(await ends(new Error('Connection refused'))).toEqual([['owner', undefined]]);
+    });
+
+    it('sends the end of a run a mandate\'s plan runs for to the owner and to that mandate', async () => {
+      expect(await ends('Anna fragt nach der Offerte.', evaRun)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    });
+
+    it('sends the failure of a run a mandate\'s plan runs for to the owner and to that mandate', async () => {
+      expect(await ends(new Error('Connection refused'), evaRun)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    });
+  });
+
   // ---- 5a. a contained run's success push carries a fixed sentence, not its result ----
 
   it('a contained run pushes a fixed sentence for its result — what the store returned stays home', async () => {

@@ -1339,7 +1339,7 @@ describe('followupDuePush', () => {
     expect(followupDuePush({ reason: 'Offerte nachfassen', recipient: 'anna@kunde.example' })).toEqual({
       title: 'Follow-up fällig', body: 'Offerte nachfassen (an anna@kunde.example)', priority: 'normal', audience: 'owner',
     });
-    expect(followupDuePush({ reason: null, recipient: 'anna@kunde.example' })).toEqual({
+    expect(followupDuePush({ reason: '', recipient: 'anna@kunde.example' })).toEqual({
       title: 'Follow-up fällig', body: 'Antwort ausstehend von anna@kunde.example', priority: 'normal', audience: 'owner',
     });
   });
