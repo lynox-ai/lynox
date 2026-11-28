@@ -11,7 +11,7 @@ import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
 import { lastRunResultFor } from '../../core/member-connection-notes.js';
 import { noticeLanguage } from '../../core/notice-language.js';
 import { MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, memberEndOfStatus, type WorkerNotices } from '../../core/worker-notices.js';
-import { withoutForeignMarks } from '../../core/foreign-marks.js';
+import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
 import { otherRunTextBlock, setUpByPhrase } from '../../core/other-run-text.js';
 import { planMakerOf } from './diagnose-workflow.js';
 import { isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
@@ -376,19 +376,14 @@ function taskReaderOf(agent: IAgent): TaskReader {
 
 /**
  * The run history's workflow record reader, when the context has one that reads it. A person with
- * access reads a workflow's marks as they read a trigger's (`withoutForeignMarks`): another
+ * access reads a workflow's marks as they read a trigger's (`workflowAuthorshipFor`): another
  * mandate's tag says only that a mandate made it, never which one.
  */
 function workflowAuthorshipOf(agent: IAgent): TaskReader['workflowAuthorship'] {
   const history = agent.toolContext.runHistory;
   if (!history || typeof history.getWorkflowAuthorship !== 'function') return undefined;
   const principal = agent.principal ?? OWNER_PRINCIPAL;
-  return (id) => {
-    const a = history.getWorkflowAuthorship(id);
-    if (a === undefined) return undefined;
-    const shown = withoutForeignMarks({ created_by: a.createdBy, mandate_editor: a.mandateEditor }, principal);
-    return { createdBy: shown.created_by, mandateEditor: shown.mandate_editor };
-  };
+  return (id) => workflowAuthorshipFor(history.getWorkflowAuthorship(id), principal);
 }
 
 // Catches an LLM output failure mode where the model emits an escaped close-quote

@@ -36,3 +36,21 @@ export function withoutForeignMarks<T extends object>(stored: T, principal: Requ
   if (foreignSchedule && (own === null || (stored as Partial<TriggerRecord>).created_by !== own)) delete out['pipeline_params'];
   return out as T;
 }
+
+/** Who set up a saved workflow and who last changed it, as the run history records it. */
+export interface WorkflowAuthorship {
+  readonly createdBy?: string | null | undefined;
+  readonly mandateEditor?: string | null | undefined;
+}
+
+/**
+ * A workflow's record as `principal` may read it, by the rule a trigger's marks are read by
+ * ({@link withoutForeignMarks}): another mandate's tag says only that a mandate made it, never
+ * which one. The owner and the mandate the tag names read it as stored. A workflow with no
+ * record stays without one.
+ */
+export function workflowAuthorshipFor(a: WorkflowAuthorship | undefined, principal: RequestPrincipal): WorkflowAuthorship | undefined {
+  if (a === undefined) return undefined;
+  const shown = withoutForeignMarks({ created_by: a.createdBy, mandate_editor: a.mandateEditor }, principal);
+  return { createdBy: shown.created_by, mandateEditor: shown.mandate_editor };
+}
