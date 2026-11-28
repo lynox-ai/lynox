@@ -12,7 +12,7 @@ import { OWNER_PRINCIPAL, mandateNeedsOwnerStamp, ownerInstructionCounts } from 
 import { recipientsConfirmable } from '../../core/recipient-confirm.js';
 import type { RequestPrincipal } from '../../core/request-principal.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
-import { MANDATE_UNSTAMPED_RESULT, MEMBER_ENDS, WATCH_URL_MISSING_RESULT, WORKER_NOTICES, memberEndOfStatus } from '../../core/worker-notices.js';
+import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_UNSTAMPED_RESULT, MEMBER_ENDS, WATCH_URL_MISSING_RESULT, WORKER_NOTICES, memberEndOfStatus } from '../../core/worker-notices.js';
 
 let sharedTaskManager: TaskManager | null = null;
 let sharedHistory: RunHistory | null = null;
@@ -1692,6 +1692,48 @@ describe('Task Tools', () => {
         const out = await taskListTool.handler({}, makeAgent());
         expect(after(out, 'Watch without page')[0]).toBe(`    ↳ last run FAILED (2026-09-21T08:00): ${WATCH_URL_MISSING_RESULT}`);
         expect(out).not.toContain('other_run_text');
+      });
+
+      // A run that only an answer from another chat made due stops with lynox's own sentence, on
+      // exactly the triggers a mandate runs. Whole, it stays on the line; with any text before or
+      // after it, it is not lynox's sentence and is fenced like any other recorded text.
+      describe.each([
+        ['scheduled', FOREIGN_ANSWER_STOPPED_SCHEDULED],
+        ['one-shot', FOREIGN_ANSWER_STOPPED_ONE_SHOT],
+      ] as const)('the result of a %s run that would only take an answer from another chat', (kind, own) => {
+        const stopWith = (id: string, result: string): void => {
+          history.updateTriggerRunResult(id, { lastRunAt: '2026-09-21T08:00:00.000Z', lastRunResult: result, lastRunStatus: 'stopped' });
+        };
+
+        it('on a mandate\'s trigger stays on the line, outside the fence', async () => {
+          const id = await mkSchedule(`Foreign answer ${kind}`);
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          stopWith(id, own);
+          const out = await taskListTool.handler({}, makeAgent());
+          // The listing cuts a long result; what it shows is the start of lynox's sentence, unfenced.
+          expect(after(out, `Foreign answer ${kind}`)[0]).toContain(`    ↳ last run STOPPED BY ITS OWNER (2026-09-21T08:00): ${own.slice(0, 120)}`);
+          expect(out).not.toContain('other_run_text');
+        });
+
+        it('with text appended is fenced', async () => {
+          const id = await mkSchedule(`Foreign answer appended ${kind}`);
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          stopWith(id, `${own} ${NOTE}`);
+          const rest = after(await taskListTool.handler({}, makeAgent()), `Foreign answer appended ${kind}`);
+          expect(rest[0]).toBe('    ↳ last run STOPPED BY ITS OWNER (2026-09-21T08:00): its text is in the block below');
+          expect(rest[1]).toBe('<other_run_text>');
+          expect(rest[3]?.startsWith(own.slice(0, 120))).toBe(true);
+        });
+
+        it('with text put before it is fenced', async () => {
+          const id = await mkSchedule(`Foreign answer prefixed ${kind}`);
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          stopWith(id, `${NOTE} ${own}`);
+          const rest = after(await taskListTool.handler({}, makeAgent()), `Foreign answer prefixed ${kind}`);
+          expect(rest[0]).toBe('    ↳ last run STOPPED BY ITS OWNER (2026-09-21T08:00): its text is in the block below');
+          expect(rest[1]).toBe('<other_run_text>');
+          expect(rest[3]?.startsWith(NOTE)).toBe(true);
+        });
       });
     });
 

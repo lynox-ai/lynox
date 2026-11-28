@@ -295,6 +295,18 @@ describe('where a boxed value may wrap', () => {
 		expect([...(box?.childNodes ?? [])].filter((n) => n.nodeType !== Node.COMMENT_NODE && !(n.nodeType === Node.TEXT_NODE && n.textContent === '')).map((n) => n.nodeName)).toEqual(['SPAN', 'WBR', 'SPAN', 'WBR', 'SPAN']);
 	});
 
+	// The class contract only: jsdom lays nothing out. That the box then reads as one rectangle at
+	// 390 px (one client rect, nothing past the viewport) is measured on rendered shots.
+	it('frames the box and puts it in the line as one inline-block, capped at the line\'s width', async () => {
+		const { default: BulkHost } = await import('./BulkHost.svelte');
+		component = mount(BulkHost, { target, props: { value: 'summer-shoes-and-sandals-test-store.myshopify.com' } });
+		flushSync();
+		const box = target.querySelector('code[data-testid="bulk-host"]');
+		expect(box?.classList.contains('inline-block')).toBe(true);
+		expect(box?.classList.contains('max-w-full')).toBe(true);
+		expect(box?.classList.contains('border')).toBe(true);
+	});
+
 	it('keeps a space in a boxed value as text between its pieces, where it shows and a line may end', async () => {
 		const { default: BulkHost } = await import('./BulkHost.svelte');
 		component = mount(BulkHost, { target, props: { value: 'a-b c-d' } });
