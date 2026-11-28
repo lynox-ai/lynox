@@ -1543,11 +1543,11 @@ describe('a secret inside JSON text inside a value', () => {
       // The stored value holds a quote: written escaped inside the literal, it does not end it.
       const quoted = 'hun"ter2secret';
       const masked = (t: string) => t.replaceAll(quoted, '***cret').replaceAll(STORED, '***cret');
-      expect(bodyForQuestion(`{"t":"\\u0068un\\"ter2secret"}`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      expect(bodyForQuestion(`x "y {"t":"\\u0068un\\"ter2secret"} z"`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
       // An escaped backslash right before the closing quote: the quote still ends the literal.
       expect(bodyForQuestion(`x "y {"t":"\\u0068${STORED.slice(1)}\\\\"} z"`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
       // Controls: the same shapes around no secret are shown.
-      expect('text' in bodyForQuestion(`{"t":"\\u0061un\\"ter"}`, masked, 'text/plain')).toBe(true);
+      expect('text' in bodyForQuestion(`x "y {"t":"\\u0061un\\"ter"} z"`, masked, 'text/plain')).toBe(true);
       expect('text' in bodyForQuestion(`x "y {"t":"\\u0061\\\\"} z"`, masked, 'text/plain')).toBe(true);
     });
 
@@ -1578,7 +1578,10 @@ describe('a secret inside JSON text inside a value', () => {
       const escapedRun = (n: number) => `${'\\"'.repeat(n)}"\\u0061`;
       const everyKind = (n: number) => `${"\"\\a'\\b`\\c ".repeat(n)}`;
       const backslashes = (n: number) => `${'\\\\\\\\"'.repeat(n)}`;
-      for (const make of [escapedRun, everyKind, backslashes]) {
+      // Literals whose value has many readings, and literals inside literals of each other kind.
+      const readings = (n: number) => `${'"%25\\a%2525\\b" '.repeat(n)}`;
+      const nested = (n: number) => `${`\`'\\"%25\\\\\\\\u0061\\\\"'\` `.repeat(n)}`;
+      for (const make of [escapedRun, everyKind, backslashes, readings, nested]) {
         time(make(1000));
         const small = time(make(4_000));
         const large = time(make(64_000));
