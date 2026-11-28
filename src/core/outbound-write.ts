@@ -1187,132 +1187,49 @@ function escapedLiteralHides(text: string, mask: (text: string) => string, seen:
   return false;
 }
 
+/** The quotes a literal may be written in: double, single (JSON5, YAML and some .NET parsers take
+ *  single-quoted strings) and the backtick (template literals). */
+const LITERAL_QUOTES = ['"', "'", '`'] as const;
+
 /**
- * The quoted literals of `text` that hold an escape. A quote that belongs to no literal (a stray
- * one, one in a comment, a double quote inside a single-quoted literal) pairs the quotes after it
- * wrongly in a pass from the left, and the quotes before it in a pass from the right; so the
- * literals are read in several passes and all of them count: for each quote, double and single
- * (JSON5 and some .NET parsers take single-quoted strings), from the left and from the right, and
- * once more by a pass that knows both quotes and skips `/* *\/` comments the way such a parser does
- * (a quote in a `//` comment opens nothing past its line, where a literal ends anyway). Reading more literals only ever finds more secrets, never fewer. Each pass is
- * linear in the length of `text`.
+ * The quoted literals of `text` that hold an escape. A literal holds no quote of its own kind that
+ * no backslash escapes, so its opening and its closing quote are two such quotes in a row, however
+ * many stray quotes (in prose, in a comment, of another kind) stand around it. Every two such
+ * quotes in a row are read as a literal, for each kind of quote, over the whole text: no line break
+ * ends one, since a YAML double-quoted scalar or a template literal may run over several lines
+ * (each line is read on its own as well, see {@link literalPieces}). Reading a span that is no
+ * literal only ever finds more secrets, never fewer. The spans of one kind meet only at their
+ * quotes, so the cost stays linear in the length of `text`.
  */
 function escapedLiterals(text: string): string[] {
   const out = new Set<string>();
-  for (const quote of ['"', "'"] as const) {
-    if (!text.includes(quote)) continue;
-    for (const literal of literalsFromLeft(text, quote)) out.add(literal);
-    for (const literal of literalsFromRight(text, quote)) out.add(literal);
-  }
-  if (text.includes("'") || text.includes('/*')) {
-    for (const literal of literalsAsTokens(text)) out.add(literal);
+  for (const quote of LITERAL_QUOTES) {
+    let open = -1;
+    let from = 0;
+    // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
+    for (;;) {
+      const at = text.indexOf(quote, from);
+      if (at < 0) break;
+      from = at + 1;
+      if (escapedByBackslashes(text, at)) continue;
+      if (open >= 0 && text.slice(open, at).includes('\\')) out.add(text.slice(open, at + 1));
+      open = at;
+    }
   }
   return [...out];
 }
 
-/**
- * The `quote`-delimited literals of `text` that hold an escape, found in one pass from the left: a
- * literal ends at the next quote no backslash escapes. One that a raw line break ends unclosed
- * pairs nothing else on its line, so the search goes on after that line break; a pattern that
- * tried again from each quote would read a line of escaped quotes once per quote.
- */
-function literalsFromLeft(text: string, quote: string): string[] {
-  const out: string[] = [];
-  let from = 0;
+/** Whether the character at `at` stands behind an odd run of backslashes, so they escape it. The
+ *  run read is the one right before `at`, so runs read for different quotes never overlap. */
+function escapedByBackslashes(text: string, at: number): boolean {
+  let run = 0;
   // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
-  for (;;) {
-    const start = text.indexOf(quote, from);
-    if (start < 0) return out;
-    const end = literalEnd(text, start, quote);
-    if (end < 0) return out;
-    if (text[end] === quote && text.slice(start, end).includes('\\')) out.push(text.slice(start, end + 1));
-    from = end + 1;
-  }
-}
-
-/** Where the literal opened by the quote at `start` ends: at the next quote no backslash escapes,
- *  or at a raw line break that ends it unclosed; -1 when the text ends first. A backslash before
- *  LF or CRLF continues the line. */
-function literalEnd(text: string, start: number, quote: string): number {
-  let at = start + 1;
-  // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
-  while (at < text.length && text[at] !== quote && text[at] !== '\n') {
-    if (text[at] === '\\') at += text[at + 1] === '\r' && text[at + 2] === '\n' ? 2 : 1;
-    at++;
-  }
-  return at < text.length ? at : -1;
+  while (at - 1 - run >= 0 && text[at - 1 - run] === '\\') run++;
+  return run % 2 === 1;
 }
 
 /**
- * The `quote`-delimited literals of `text` that hold an escape, found in one pass from the right:
- * from each quote no backslash escapes, back to the one before it. A raw line break no backslash
- * continues ends the search for that quote's partner, and it goes on before the line break. So a
- * stray quote before a literal does not pair it wrongly, the case the pass from the left misses.
- */
-function literalsFromRight(text: string, quote: string): string[] {
-  const out: string[] = [];
-  /** Whether the character at `at` stands behind an odd run of backslashes, so they escape it. */
-  const escapedAt = (at: number): boolean => {
-    let run = 0;
-    // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
-    while (at - 1 - run >= 0 && text[at - 1 - run] === '\\') run++;
-    return run % 2 === 1;
-  };
-  let to = text.length - 1;
-  // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
-  for (;;) {
-    let end = text.lastIndexOf(quote, to);
-    // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
-    while (end >= 0 && escapedAt(end)) end = end > 0 ? text.lastIndexOf(quote, end - 1) : -1;
-    if (end < 0) return out;
-    let at = end - 1;
-    // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
-    while (at >= 0) {
-      const c = text[at];
-      if (c === '\n') {
-        const before = text[at - 1] === '\r' ? at - 2 : at - 1;
-        if (before >= 0 && text[before] === '\\' && !escapedAt(before)) { at = before - 1; continue; }
-        break;
-      }
-      if (c === quote && !escapedAt(at)) break;
-      at--;
-    }
-    if (at < 0) return out;
-    if (text[at] === quote && text.slice(at, end).includes('\\')) out.push(text.slice(at, end + 1));
-    to = at - 1;
-    if (to < 0) return out;
-  }
-}
-
-/**
- * The literals of `text` that hold an escape, read the way a JSON5-style tokenizer reads them: a
- * double or a single quote opens a literal that only the same quote closes, and outside a literal
- * `/* … *\/` is a comment, whose quotes open nothing.
- */
-function literalsAsTokens(text: string): string[] {
-  const out: string[] = [];
-  let at = 0;
-  // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
-  while (at < text.length) {
-    const c = text[at];
-    if (c === '/' && text[at + 1] === '*') {
-      const next = text.indexOf('*/', at + 2);
-      if (next < 0) return out;
-      at = next + 2;
-    } else if (c === '"' || c === "'") {
-      const end = literalEnd(text, at, c);
-      if (end < 0) return out;
-      if (text[end] === c && text.slice(at, end).includes('\\')) out.push(text.slice(at, end + 1));
-      at = end + 1;
-    } else {
-      at++;
-    }
-  }
-  return out;
-}
-
-/**
- * The text of a double-quoted literal as a parser reads it: as JSON when it is JSON, otherwise
+ * The text of a quoted literal as a parser reads it: as JSON when it is JSON, otherwise
  * the way lenient parsers unescape (`\xHH`, `\UHHHHHHHH`, octal, `\'`, a line continuation,
  * and an escape none of them knows read as the character after the backslash). A literal one
  * unknown escape makes invalid JSON is still read, so a `\\u…` elsewhere in it is not lost.
