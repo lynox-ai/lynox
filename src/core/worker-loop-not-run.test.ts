@@ -13,6 +13,7 @@ vi.mock('./network-guard.js', async (importActual) => {
 
 import { WorkerLoop, extractWatchSignal, NOT_RUN_KEYS_MAX } from './worker-loop.js';
 import { WORKER_NOTICES, notRunReason, resetWhen } from './worker-notices.js';
+import type { RequestPrincipal } from './request-principal.js';
 import { admissionShortfall, configurePersistentBudget, releasePersistentBudget, resetPersistentBudget, reservePersistentBudget } from './session-budget.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
@@ -682,6 +683,26 @@ describe('a watch whose analysis was blocked', () => {
     expect(vi.mocked(tm.recordTaskRun).mock.calls[1]![2]).toBe('success');
     expect(tm.updateWatchConfig).toHaveBeenCalledTimes(1);
     expect(engine.escalateToUser).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('The price went from 10 to 12.') as unknown }));
+  });
+
+  it('blocked for a mandate, tells the owner and that mandate, the same notice', async () => {
+    vi.useRealTimers();
+    const config = { url: URL, interval_minutes: 60, last_hash: hashOf('<p>old</p>'), last_summary: 'Old.' };
+    const task = makeTask({ id: 'w-m', title: 'Price', source: 'watch', schedule_cron: undefined, watch_config: JSON.stringify(config) });
+    const tm = makeTaskManager([task]);
+    const router = makeRouter();
+    const loop = new WorkerLoop(makeEngine(tm, watchSession(() => true, 'unused')), router, 60_000);
+    const fire = (loop as unknown as { executeWatch: (t: TriggerRecord, cap: number | null, starter: RequestPrincipal) => Promise<void> }).executeWatch.bind(loop);
+    const { restore } = quietStderr();
+    try {
+      mockFetchPinned.mockResolvedValueOnce(new Response('<p>new</p>', { status: 200 }));
+      await fire(task, null, { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' } as RequestPrincipal);
+    } finally {
+      restore();
+    }
+    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('not_run');
+    expect(router.sent.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    expect(router.sent[1]!.body).toBe(router.sent[0]!.body);
   });
 
   it('on its first check names no last one', async () => {
