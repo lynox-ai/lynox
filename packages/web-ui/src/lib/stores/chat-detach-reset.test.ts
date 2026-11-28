@@ -82,14 +82,14 @@ const NEW_CHAT_ONLY = ['sessionModel', 'sessionTier', 'pendingModel'] as const;
  *  - `unmatchedAnswerCount` — monotonic counter of answers that named no question;
  *    ChatView reads its value on mount as a baseline and acts only on an increase,
  *    so a count from another thread never moves focus.
- *  - `authError`, `isOffline`, `managedTier` — genuinely app-global.
+ *  - `authError`, `isOffline`, `managedTier`, `managedTierAnswered` — genuinely app-global.
  *  - `isCompacting` — in-flight latch for a single `compactNow()` call, cleared
  *    in its own `finally`.
  */
 const NOT_THREAD_SCOPED = [
 	'currentToolStartedAt', 'lastEventAt', 'chatErrorDetail', 'contextWindow',
 	'completedTextBlockGen', 'secretPromptGeneration', 'mailConnectGeneration',
-	'authError', 'isOffline', 'managedTier', 'isCompacting', 'unmatchedAnswerCount',
+	'authError', 'isOffline', 'managedTier', 'managedTierAnswered', 'isCompacting', 'unmatchedAnswerCount',
 ] as const;
 
 /** Every module-level `let x = $state(...)` in the store. */
