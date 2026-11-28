@@ -230,6 +230,60 @@ export function persistCompactionMarker(
   }
 }
 
+/**
+ * Keep a message that never reached the model, and the sentence saying why, in the thread as
+ * display-only rows: the content check refused it (`content_refused`), the daily/monthly budget
+ * or a run hook blocked the run (`run_blocked`), or nothing of the AI budget was free for it
+ * (`hold_exhausted`, the note the live chat shows for that). The run ends before the model is called and before
+ * the user's turn is stored, so without these rows a reload shows neither what the person wrote nor
+ * why nothing came. display_only keeps both out of the model's context: the next turn does not read
+ * the refused request, nor the refusal as something it said.
+ *
+ * The message is stored as written, as an ordinary turn would be (text, or the blocks of a message
+ * with attachments). The sentence goes in the note's `detail`, the words the chat showed when the
+ * run ended — for a blocked run the reason without its `Run blocked: ` prefix, as the live note
+ * shows it: under the note's fixed text, as its detail line, never as its body. Returns whether the
+ * rows were written; a write that fails leaves the thread as it was, and the run still ends with
+ * its sentence.
+ */
+export function persistRefusedTurn(
+  threadStore: ThreadStore | null,
+  sessionId: string,
+  task: string | unknown[],
+  sentence: string,
+  code: RefusedTurnNoteCode = CONTENT_REFUSED_NOTE,
+): boolean {
+  if (!threadStore) return false;
+  try {
+    const totalCount = threadStore.getMessageCount(sessionId);
+    threadStore.appendDisplayNotes(
+      sessionId,
+      [
+        { role: 'user', content: task },
+        { role: 'assistant', content: buildDisplayNoteContent(code, sanitizeNoteDetail(sentence)) },
+      ],
+      threadStore.getNextSeq(sessionId),
+    );
+    threadStore.updateThread(sessionId, { message_count: totalCount + 2 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The note code of a message the content check refused. */
+export const CONTENT_REFUSED_NOTE = 'content_refused';
+
+/** A run that ended with a sentence of lynox's own rather than a model reply, by why: the content
+ *  check refused the request, or the budget or a run hook blocked it before the model. Sent as
+ *  `done.notice`; the chat shows the sentence as a lynox note, not as the AI model's words. */
+export type EngineNoticeCode = typeof CONTENT_REFUSED_NOTE | 'run_blocked';
+
+/** The note a kept refused turn carries. Wider than `EngineNoticeCode`: a run refused because
+ *  nothing of the AI budget is free is a `run_blocked` notice, but the live chat shows it as a
+ *  `hold_exhausted` note, so that is the note a reload shows too. */
+export type RefusedTurnNoteCode = EngineNoticeCode | 'hold_exhausted';
+
 /** What `Agent.getLastStop()` reports, narrowed to what the note decision needs. */
 export interface CapStopLike {
   readonly cause: SendStopCause;

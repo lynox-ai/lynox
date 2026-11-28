@@ -21,7 +21,8 @@ import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watc
 import {
   EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
   MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED,
-  WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, type WorkerNotices,
+  MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT,
+  WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, memberEndOfStatus, type MemberEnd, type WorkerNotices,
 } from './worker-notices.js';
 import { BULK_NOTICES, bulkHaltForReaders, bulkPushTitle, isDiscardReason, type BulkNotices, type BulkPushEnd } from './bulk-notices.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -161,12 +162,8 @@ export function reminderTitle(title: string): string {
   return `${out}\u2026`;
 }
 
-/** What a swept run's result reads as. It is a RESULT, not a status: the status
- *  the sweep writes is `failed`, and this is the line a human sees next to it. */
-const WAIT_EXPIRED_RESULT = 'The run asked a question and the wait ran out before an answer arrived.';
 /** What a scheduled workflow run records when its question was withdrawn with the deleted chat it was asked in. */
 export const THREAD_DELETED_RESULT = 'Workflow ended without an answer: the conversation its question was asked in was deleted, and that was the only place to answer it';
-const MANDATE_ENDED_RESULT = 'The run asked a question under a delegated access, and that access ended before the run could continue.';
 
 const DEFAULT_INTERVAL_MS = 60_000; // 1 minute
 
@@ -184,10 +181,11 @@ const BULK_EFFECTS: ReadonlySet<string> = new Set(Object.keys(BULK_EFFECT_KEYS))
  * which is why the lease is long. A lease that lapses under a live run is reported as
  * interrupted by whichever process finds it, and the run is not started a second time —
  * except for an effect that resumes after loss ({@link RESUMES_AFTER_LOSS}), which another
- * process then runs beside the live one. A bulk run's per-target claim keeps the two apart
- * only while that claim is younger than `BULK_CLAIM_STALE_MS` (30 s): a run stalled long
- * enough to lose its lease has stale target claims too, so a target it is still writing can
- * be written a second time.
+ * process then runs beside the live one. A bulk run's per-target claim keeps the two apart:
+ * a run stalled long enough to lose its lease has stale target claims too, and the other
+ * process may take its targets over. Once the stalled run runs again it sends no further write
+ * to a target taken from it and records nothing on it (`BulkLedger.renewClaim`); a send it had
+ * already started when it stalled can still land, and between targets it goes on as before.
  */
 const LEASE_HEARTBEAT_MS = 30_000;
 const LEASE_TTL_MS = 15 * 60_000;
@@ -245,6 +243,10 @@ const RUN_END_LOOK = {
   success: { status: 'success', mark: '\u2713', priority: 'normal' },
   failed: { status: 'failed', mark: '\u2717', priority: 'high' },
   halted: { status: 'halted', mark: '\u23F8', priority: 'normal' },
+  /** A run that finished and noted member-connection lines: recorded as halted, so the same
+   *  refusal is not pushed again (`memberNotesRepeat`), but nothing waits, so no ⏸ (U-420). Its
+   *  title leads with `titleWithNote`, since ⚠ also marks an interrupted run. */
+  noted: { status: 'halted', mark: '\u26A0', priority: 'normal' },
   interrupted: { status: 'interrupted', mark: '\u26A0', priority: 'high' },
   /** A run kept from starting because someone it depends on has lost access: no retry, since
    *  a retry would meet the same end. Not the owner's stop, so it says its own reason. */
@@ -524,6 +526,17 @@ export interface ActiveTask {
    * deploy takes this path.
    */
   tearingDown?: boolean | undefined;
+  /**
+   * A teardown kept this run's question for the next process (`keepsQuestionForNextProcess`):
+   * the run is not over, its question stays answerable where the owner got it, and the run
+   * tells its real end once the answer re-arms it. However this process's part then ends,
+   * on the normal end path or in the catch, it pushes nothing (U-420). On the entry, not in the
+   * run's closure, because the catch in `#runFramed` reads it too.
+   * What this leaves: a question that is never answered ends in the expiry sweep, which records
+   * the run failed and pushes nothing, as for any expired question; the owner reads it in the
+   * run history.
+   */
+  questionKept?: boolean | undefined;
   /**
    * This run's handler polls `controller.signal` itself, so for it the controller IS a
    * stop handle.
@@ -2414,7 +2427,9 @@ export class WorkerLoop {
       // failed" is the wrong offer for a run that did what it was told.
       // A webhook run's failure is told once, by the drain from its event, not here too; a paused
       // plan's stop is told by the tick's notice, once (`plan-pause.ts`).
-      if (!willRetry && entry.event === undefined && entry.endedPaused !== true && this.notificationRouter.hasChannels()) {
+      // Nor a run whose question a teardown kept for the next process: it is not over, and it
+      // tells its real end when the answer re-arms it (`ActiveTask.questionKept`, U-420).
+      if (!willRetry && entry.event === undefined && entry.endedPaused !== true && entry.questionKept !== true && this.notificationRouter.hasChannels()) {
         const stopped = status === 'stopped';
         // The push leaves the instance: a contained run's error goes out as class and status
         // only (`error-egress.ts`). A timeout keeps its text, which lynox wrote itself (above).
@@ -3186,6 +3201,7 @@ export class WorkerLoop {
         // designed — the next process re-arms the run when the answer lands.
         if (keepsQuestionForNextProcess(active)) {
           questionWentUnanswered = true;
+          active!.questionKept = true;
           return DISMISSED_ANSWER;
         }
 
@@ -3469,16 +3485,23 @@ export class WorkerLoop {
     }
 
     // A refused member connection is told as `#recordRun` recorded it: its lines under the
-    // result and ⏸ instead of ✓, and not again for a run that halted on the same lines.
+    // result and, for a run that finished, the note's title instead of ✓, and not again for a run
+    // that finished on the same lines as the run before. A run whose question went unanswered,
+    // that hit its ceiling or that its owner stopped did not finish: it does not read as finished
+    // with a note, and it is told even where the run before noted the same lines.
     // Compared as recorded (English); pushed in the owner's language (`said`).
     const memberNotes = currentMemberNotes();
     const memberSaid = currentMemberNotesIn(noticeLanguage(this.engine.config?.language));
-    const memberTold = withMemberNotes(truncatedResult, endedByOwner || budgetCut !== null ? 'other' : 'success', memberSaid);
-    if (this.notificationRouter.hasChannels() && !memberNotesRepeat(task, memberNotes)) {
+    // An owner's stop of a parked run is one whose question went unanswered (`endedByOwner`).
+    const finishedWithNote = memberSaid.length > 0 && budgetCut === null && !questionWentUnanswered;
+    // A run whose question was kept for the next process is not over: no push, not ✗ (nothing
+    // went wrong, a deploy is internal) and not ⏸ (a second notice of a question already asked).
+    // The catch in `#runFramed` holds back its push on the same mark (`ActiveTask.questionKept`).
+    if (active?.questionKept !== true && this.notificationRouter.hasChannels() && !(finishedWithNote && memberNotesRepeat(task, memberNotes))) {
       // The push leaves the instance: a contained run's result goes out as a fixed sentence, as
       // its error does (above); the recorded run keeps the full text. Only the run's text is
       // replaced: the ceiling's reason and the member-connection lines are lynox's own and say
-      // why the title is ✗ or ⏸, so they go out as before.
+      // why the title is ✗ or ⚠, so they go out as before.
       const resultReduced = errorTextReduced(this.engine.getToolContext().containment, {
         threadId: session.sessionId, bulkRunId: task.bulk_run_id ?? undefined,
       });
@@ -3490,19 +3513,20 @@ export class WorkerLoop {
         // ⚠ The ceiling exit says so in the title too, because a ✓ beside a result the
         // engine itself cut off is the same false report as the `success` status was.
         //
-        // ⚠ And the LIMIT of that, stated rather than left to look deliberate: a question
-        // left unanswered by a shutdown or by its expiry records `failed` and still
-        // notifies as a ✓ at `normal`. That asymmetry is older than this change and no
-        // test pins it either way. (Left unanswered because the OWNER stopped the run, it
-        // takes the branch below.)
+        // ⚠ So does a question left unanswered by its expiry, an abort or a missing prompt store:
+        // the run records `failed`, so its push is a ✗ at `high`, with or without
+        // member-connection lines (U-420), not a ✓ over a run that did not finish. (Left
+        // unanswered because the OWNER stopped the run, it takes the branch below; kept for the
+        // next process by a shutdown, it pushes nothing, above.)
         //
         // ⛔ A run its owner ended says so, as the catch path does: neither ✓ (it did not
         // finish) nor ✗ at high priority (nothing went wrong). The budget word stays in
         // the body; the title answers who ended it.
-        title: `${endedByOwner ? '\u23f9' : (budgetCut !== null ? '\u2717' : memberTold.status === 'halted' ? RUN_END_LOOK.halted.mark : '\u2713')} ${task.title}`,
+        title: endedByOwner ? `\u23f9 ${task.title}` : budgetCut !== null || questionWentUnanswered ? `\u2717 ${task.title}`
+          : finishedWithNote ? `${RUN_END_LOOK.noted.mark} ${notices.titleWithNote(task.title)}` : `\u2713 ${task.title}`,
         body: endedByOwner ? `${notices.stopped}\n\n${pushed}` : pushed,
         taskId: task.id,
-        priority: endedByOwner || budgetCut === null ? 'normal' : 'high',
+        priority: endedByOwner || (budgetCut === null && !questionWentUnanswered) ? 'normal' : 'high',
         // Deep-link the notification to THIS run's chat thread so a tap opens the
         // result instead of a blank new chat (the service worker routes
         // `data.threadId` \u2192 `/app?thread=\u2026`). session.sessionId is the thread id.
@@ -3512,8 +3536,12 @@ export class WorkerLoop {
           { label: notices.chipRunAgain, task: stripHidden(task.description ?? task.title) },
         ],
       };
-      // With the owner's member-connection lines, told by reader (#notifyMemberEnd).
-      if (memberSaid.length > 0) await this.#notifyMemberEnd(message, notices.memberEndForMandates);
+      // With the owner's member-connection lines, told by reader (#notifyMemberEnd); a grant reads
+      // why the run ended as the title tells it, by its class only.
+      const memberEnd: MemberEnd = endedByOwner ? 'stopped'
+        : capStop !== null ? (stop?.cause === 'budget_cap' ? 'cost' : 'turns')
+          : questionWentUnanswered ? 'unanswered' : 'finished';
+      if (memberSaid.length > 0) await this.#notifyMemberEnd(message, notices.memberEndForMandates(memberEnd));
       else await this.notificationRouter.notify(message);
     }
   }
@@ -4036,13 +4064,20 @@ export class WorkerLoop {
     // `said`: a stored sentence's version in the owner's language, pushed in its place; the
     // member-connection lines likewise (UX-065).
     const told = withMemberNotes(said ?? resultSummary, look.status, currentMemberNotesIn(noticeLanguage(this.engine.config?.language)));
-    const toldLook = RUN_END_LOOK[told.status];
+    // A run that would have ended a success halts only for its lines: it finished, nothing waits.
+    const finishedWithNote = end === true && told.status === 'halted';
+    const toldLook = finishedWithNote ? RUN_END_LOOK.noted : RUN_END_LOOK[told.status];
     // A webhook run is told by the drain, once per event and only when it did not succeed: a
     // push per order would be noise, and its success is in the run history, where the
     // owner looks for it.
     if (this.#runSlotOf(task.id)?.event !== undefined) return;
-    if (this.notificationRouter.hasChannels() && !memberNotesRepeat(task, notes)) {
-      const shownEnd: BulkPushEnd = told.status === 'failed' && this.#bulkRunHalted(task) ? 'halted'
+    // Not again for a run that finished on the same lines as the run before: the refusal is all
+    // that run has to say, and the owner was told it once. Any other end is told even then: a
+    // real halt has a reason of its own, which the lines only come along with, so the same lines
+    // do not make it the same halt; a failed or interrupted end did not finish.
+    if (this.notificationRouter.hasChannels() && !(finishedWithNote && memberNotesRepeat(task, notes))) {
+      const shownEnd: BulkPushEnd = finishedWithNote ? 'noted'
+        : told.status === 'failed' && this.#bulkRunHalted(task) ? 'halted'
         : told.status === 'stopped' && this.#bulkRunDiscarded(task) ? 'discarded' : told.status;
       const title = `${toldLook.mark} ${this.#pushTitleOf(task, shownEnd)}`;
       const readers = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, told.result, lang);
@@ -4050,7 +4085,10 @@ export class WorkerLoop {
       const message = { title, body: told.result, taskId: task.id, priority: toldLook.priority };
       if (readers === null && withLines) {
         // Not split by reader, but with the owner's member-connection lines: see #notifyMemberEnd.
-        void this.#notifyMemberEnd(message, WORKER_NOTICES[lang].memberEndForMandates);
+        // A grant reads why the run ended as its status tells it, as the trigger's readers do; a
+        // real halt is no finish, so it reads neutrally here, where it is told apart.
+        const memberEnd: MemberEnd = finishedWithNote ? 'finished' : told.status === 'halted' ? 'ended' : memberEndOfStatus(told.status);
+        void this.#notifyMemberEnd(message, WORKER_NOTICES[lang].memberEndForMandates(memberEnd));
         return;
       }
       void this.notificationRouter.notify({
@@ -4166,7 +4204,9 @@ export class WorkerLoop {
    */
   #pushTitleOf(task: TriggerRecord, end: BulkPushEnd): string {
     const effect = task.effect;
-    if (effect !== 'bulk_preview' && effect !== 'bulk_judge' && effect !== 'bulk_apply' && effect !== 'bulk_undo') return task.title;
+    if (effect !== 'bulk_preview' && effect !== 'bulk_judge' && effect !== 'bulk_apply' && effect !== 'bulk_undo') {
+      return end === 'noted' ? WORKER_NOTICES[noticeLanguage(this.engine.config?.language)].titleWithNote(task.title) : task.title;
+    }
     // The host is a read of the ledger: a read that fails costs the title its host, never the push.
     let system: string | undefined;
     try {
@@ -4211,7 +4251,7 @@ export class WorkerLoop {
     if (!config.url) {
       const taskManager = this.engine.getTaskManager();
       if (taskManager) {
-        this.#recordRun(taskManager, task.id, 'Watch task missing URL in config', 'failed');
+        this.#recordRun(taskManager, task.id, WATCH_URL_MISSING_RESULT, 'failed');
       }
       return;
     }
@@ -4250,7 +4290,7 @@ export class WorkerLoop {
       } catch (err) {
         if (!(err instanceof OutwardReadUnrecorded)) throw err;
         const taskManager = this.engine.getTaskManager();
-        if (taskManager) this.#recordRun(taskManager, task.id, 'The watched page was not read: the read cannot be recorded in the instance\'s log right now.', 'failed');
+        if (taskManager) this.#recordRun(taskManager, task.id, WATCH_READ_UNRECORDED_RESULT, 'failed');
         return;
       }
     }

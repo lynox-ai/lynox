@@ -11,6 +11,7 @@ import { MEMORY_TEXTS_RELATIONSHIPS_NOTE } from '../core/graph-export.js';
 import { SecretStore } from '../core/secret-store.js';
 import { EngineDb } from '../core/engine-db.js';
 import { SubjectStore } from '../core/subject-store.js';
+import { RelationshipStore } from '../core/relationship-store.js';
 import { KnowledgeStore } from '../core/knowledge-store.js';
 import Database from 'better-sqlite3';
 import { AgentMemoryDb } from '../core/agent-memory-db.js';
@@ -44,7 +45,7 @@ type MemoryTexts = {
 
 /** The remembered-text half of a store that holds none. */
 const NO_MEMORY_TEXTS = {
-  'agent-memory.db': { memories: [], mentions: [], supersedes: [], cooccurrences: [], metrics: [], entities: [], relations: [] },
+  'agent-memory.db': { memories: [], mentions: [], supersedes: [], cooccurrences: [], metrics: [], entities: [], relations: [], untrusted_lines: [] },
   'engine.db': { memories: [], memory_subjects: [], relationships: [], relationships_note: MEMORY_TEXTS_RELATIONSHIPS_NOTE, supersedes: [], subject_cooccurrences: [], subject_mints: [] },
 };
 
@@ -404,6 +405,85 @@ describe('export with every store open, durable memory off, then the CRM gone (r
     }
   }, 60_000);
 
+  it('masks the graph block\'s entities and relations as it masks the remembered texts, a vault value written escaped in a JSON text included, with the layer, without it and from the subject graph', async () => {
+    const store = h.engine().getSecretStore() as SecretStore | null;
+    expect(store, 'fixture: the secret store opened').not.toBeNull();
+    const engineDb = h.engine().getEngineDb() as EngineDb | null;
+    expect(engineDb, 'fixture: engine.db opened').not.toBeNull();
+    // A quote and a backslash, so the value has a second form once written inside a JSON text.
+    const value = `q"${randomBytes(12).toString('hex')}\\z`;
+    const escaped = JSON.stringify(value).slice(1, -1);
+    expect(escaped, 'fixture: the escaped form differs').not.toBe(value);
+    store!.set('GRAPH_MASK_PROBE', value);
+    const legacy = new Database(join(h.dir(), 'agent-memory.db'));
+    const subjects = new SubjectStore(engineDb!);
+    const sa = subjects.createSubject({ kind: 'person', name: 'Trudy' });
+    const sb = subjects.createSubject({ kind: 'organization', name: 'Globex' });
+    const edge = new RelationshipStore(engineDb!).createRelationship({
+      fromSubjectId: sa, toSubjectId: sb, kind: `audits ${value}`, description: `edge ${value}`,
+      since: `from ${value}`, until: `to ${value}`, notes: `note ${value}`,
+    });
+    const getKnowledgeLayer = h.engine().getKnowledgeLayer;
+    const getUserConfig = h.engine().getUserConfig;
+    try {
+      legacy.prepare("INSERT INTO entities (id, canonical_name, entity_type, aliases, description, scope_type, scope_id, first_seen_at, last_seen_at) VALUES ('gm-a', ?, ?, ?, ?, 'global', 'global', '2026-01-01', '2026-01-01'), ('gm-b', 'Acme', 'organization', '[]', '', 'global', 'global', '2026-01-01', '2026-01-01'), ('gm-c', 'Eve', 'person', ?, '', 'global', 'global', '2026-01-01', '2026-01-01')")
+        .run(`Mallory ${value}`, `kind ${value}`, JSON.stringify([`alias ${value}`]), `pin ${value}`, JSON.stringify(`solo ${value}`));
+      legacy.prepare("INSERT INTO relations (id, from_entity_id, to_entity_id, relation_type, description, created_at) VALUES ('gm-r', 'gm-a', 'gm-b', ?, ?, '2026-01-01')")
+        .run(`owns ${value}`, `json {"pw":"${escaped}"}`);
+      legacy.prepare("INSERT INTO memories (id, text, namespace, scope_type, scope_id, is_active, embedding, created_at, updated_at) VALUES ('gm-m', ?, 'knowledge', 'global', 'global', 0, x'00', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')")
+        .run(JSON.stringify({ pw: value }));
+
+      for (const path of ['layer', 'no layer', 'subject graph'] as const) {
+        if (path === 'layer') expect(h.engine().getKnowledgeLayer(), 'fixture: the knowledge graph opened').not.toBeNull();
+        else h.engine().getKnowledgeLayer = () => null;
+        if (path === 'subject graph') h.engine().getUserConfig = () => ({ ...getUserConfig.call(h.engine()), subject_graph_enabled: true });
+        const body = await h.exportBody();
+        const graph = body.knowledge_graph as unknown as {
+          entities: Array<{ id: string; canonicalName: string; entityType: string; aliases: string[]; description: string }>;
+          relationships: Array<{ fromEntityId: string; relationType: string; description: string }>;
+        };
+        if (path === 'subject graph') {
+          const relation = graph.relationships.find(r => r.fromEntityId === sa);
+          expect(relation, `${path}: the subjects' relation is listed`).toBeDefined();
+          expect(relation!.relationType, `${path}: its type, masked`).toMatch(/^audits \*\*\*/);
+          expect(relation!.description, `${path}: its description, masked`).toMatch(/^edge \*\*\*/);
+        } else {
+          const entity = graph.entities.find(e => e.id === 'gm-a');
+          expect(entity, `${path}: the entity is listed`).toBeDefined();
+          expect(entity!.canonicalName, `${path}: its name, masked`).toMatch(/^Mallory \*\*\*/);
+          expect(entity!.entityType, `${path}: its type, masked`).toMatch(/^kind \*\*\*/);
+          expect(entity!.aliases.join(' '), `${path}: its aliases, masked`).toMatch(/^alias \*\*\*/);
+          expect(entity!.description, `${path}: its description, masked`).toMatch(/^pin \*\*\*/);
+          const single = graph.entities.find(e => e.id === 'gm-c') as unknown as { aliases: unknown } | undefined;
+          expect(String(single?.aliases), `${path}: aliases an older row holds as one text, masked`).toMatch(/^solo \*\*\*/);
+          const relation = graph.relationships.find(r => r.fromEntityId === 'gm-a');
+          expect(relation, `${path}: the relation is listed`).toBeDefined();
+          expect(relation!.relationType, `${path}: its type, masked`).toMatch(/^owns \*\*\*/);
+          expect(relation!.description, `${path}: its description, the escaped form masked`).toMatch(/^json \{"pw":"\*\*\*/);
+        }
+        const memory = body.knowledge_graph.memories!['agent-memory.db']!.memories.find(m => m['id'] === 'gm-m');
+        expect(String(memory?.['text']), `${path}: the remembered JSON text, the escaped form masked`).toMatch(/^\{"pw":"\*\*\*/);
+        const row = body.knowledge_graph.memories!['engine.db']!.relationships.find(r => r['id'] === edge);
+        expect([row?.['kind'], row?.['description'], row?.['since'], row?.['until'], row?.['notes']].map(v => String(v).split(' ')[1]?.slice(0, 3)),
+          `${path}: engine.db's relation among the remembered texts, each free text masked`).toEqual(['***', '***', '***', '***', '***']);
+        const all = JSON.stringify(body.knowledge_graph);
+        for (const form of [value, escaped]) {
+          expect(all.includes(JSON.stringify(form).slice(1, -1)), `${path}: no form of the value is in the block`).toBe(false);
+        }
+      }
+    } finally {
+      h.engine().getKnowledgeLayer = getKnowledgeLayer;
+      h.engine().getUserConfig = getUserConfig;
+      store!.deleteSecret('GRAPH_MASK_PROBE');
+      engineDb!.getDb().prepare('DELETE FROM relationships WHERE id = ?').run(edge);
+      engineDb!.getDb().prepare('DELETE FROM subjects WHERE id IN (?, ?)').run(sa, sb);
+      legacy.prepare("DELETE FROM relations WHERE id = 'gm-r'").run();
+      legacy.prepare("DELETE FROM entities WHERE id IN ('gm-a', 'gm-b', 'gm-c')").run();
+      legacy.prepare("DELETE FROM memories WHERE id = 'gm-m'").run();
+      legacy.close();
+    }
+  }, 60_000);
+
   it('lists a secret written to the vault after boot by name, not by value', async () => {
     const vault = h.engine().secretVault;
     expect(vault, 'fixture: the vault opened').not.toBeNull();
@@ -682,23 +762,37 @@ describe('export with durable memory on and its store gone, engine.db open (real
   }, 60_000);
 });
 
+// Built at runtime: a key-shaped literal is what the commit-time scan looks for, and this repo is public.
+const OLD_KEY = `sk-ant-api03-${randomBytes(24).toString('hex')}`;
+
 describe('export with durable memory on and a rejected or superseded entry stored (real engine)', () => {
   const h = harness((dir) => {
     const db = new EngineDb(join(dir, 'engine.db'));
     const store = new KnowledgeStore(db, new SubjectStore(db), null);
-    store.write({ text: 'Invoices go out monthly', subjectName: 'ACME', sourceChannel: 'agent', sourceUntrusted: false });
+    const kept = store.write({ text: 'Invoices go out monthly', subjectName: 'ACME', sourceChannel: 'agent', sourceUntrusted: false });
     const held = store.write({ text: 'The warehouse closes at noon on Saturdays', subjectName: 'Lager', sourceChannel: 'agent', sourceUntrusted: false });
-    if (held.deduped === true) throw new Error('fixture: the second entry was merged into the first');
-    const changed = db.getDb().prepare("UPDATE knowledge_entries SET status = 'rejected' WHERE id = ?").run(held.id).changes;
-    if (changed !== 1) throw new Error(`fixture: expected one entry to reject, got ${String(changed)}`);
+    const old = store.write({ text: `Invoices went out quarterly, key ${OLD_KEY}`, subjectName: 'ACME', sourceChannel: 'agent', sourceUntrusted: false });
+    if ([held, old].some(r => r.deduped === true)) throw new Error('fixture: an entry was merged into another');
+    const raw = db.getDb();
+    const changed = raw.prepare("UPDATE knowledge_entries SET status = 'rejected', updated_at = '2026-01-01 00:00:01' WHERE id = ?").run(held.id).changes
+      + raw.prepare("UPDATE knowledge_entries SET status = 'superseded', superseded_by = ?, updated_at = '2026-01-01 00:00:02' WHERE id = ?").run(kept.id, old.id).changes;
+    if (changed !== 2) throw new Error(`fixture: expected two entries to change, got ${String(changed)}`);
     db.close();
   }, true);
 
-  it('marks the block incomplete: the rejected entry is held but not in the copy', async () => {
+  it('carries the rejected and the superseded entry with status and successor, masked, and reads complete', async () => {
     expect(h.engine().getKnowledgeStore(), 'fixture: the store opened').not.toBeNull();
-    const body = await h.exportBody();
+    const res = await fetch(`${h.baseUrl()}/api/export`, { headers: { Authorization: `Bearer ${h.secret}` } });
+    const text = await res.text();
+    const body = JSON.parse(text) as ExportBody;
     expect(body.durable_knowledge.entries.map((e) => e.text)).toEqual(['Invoices go out monthly']);
-    expect(body.durable_knowledge.may_be_incomplete, 'a stored entry is left out').toBe(true);
+    const kept = (body.durable_knowledge.entries[0] as unknown as { id: string }).id;
+    const retired = (body.durable_knowledge as unknown as { rejected_or_superseded_entries: Array<{ id: string; status: string; supersededBy: string | null; text: string }> }).rejected_or_superseded_entries;
+    expect(retired.map(e => [e.status, e.supersededBy]), 'newest change first, each with its status').toEqual([['superseded', kept], ['rejected', null]]);
+    expect(retired[1]?.text, 'the rejected entry').toBe('The warehouse closes at noon on Saturdays');
+    expect(retired[0]?.text, 'the superseded entry, masked').toMatch(/^Invoices went out quarterly, key (?!sk-ant-)/);
+    expect(text.includes(OLD_KEY), 'the key is not in the export').toBe(false);
+    expect(body.durable_knowledge.may_be_incomplete, 'every stored entry is in the copy').toBe(false);
   }, 60_000);
 });
 

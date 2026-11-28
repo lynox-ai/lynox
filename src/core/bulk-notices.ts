@@ -246,11 +246,11 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   markupAddedByShop: 'A written product contains markup lynox did not send; it was added in the store. The product and what you can do next are under Bulk runs.',
   checksum: 'The run has changed since it was approved.',
   atomicRolledBack: 'A target could not be written; every target written before it is undone. Nothing has changed.',
-  atomicRollbackIncomplete: 'A target could not be written, and undoing did not fully succeed. Check the marked targets under Bulk runs yourself.',
+  atomicRollbackIncomplete: 'A target could not be written, and undoing did not fully succeed. Check the targets marked “not taken back” under Bulk runs yourself.',
   atomicStoppedRolledBack: 'Stopped manually; every target written before is undone. Nothing has changed.',
-  atomicStoppedRollbackIncomplete: 'Stopped manually, and undoing did not fully succeed. Check the marked targets under Bulk runs yourself.',
+  atomicStoppedRollbackIncomplete: 'Stopped manually, and undoing did not fully succeed. Check the targets marked “not taken back” under Bulk runs yourself.',
   atomicTimeRolledBack: 'Time budget used up; every target written before is undone. Nothing has changed.',
-  atomicTimeRollbackIncomplete: 'Time budget used up, and undoing did not fully succeed. Check the marked targets under Bulk runs yourself.',
+  atomicTimeRollbackIncomplete: 'Time budget used up, and undoing did not fully succeed. Check the targets marked “not taken back” under Bulk runs yourself.',
   unrecorded: 'A read could not be recorded in the instance\'s log and was therefore not sent.',
   runUnrecorded: 'The run could not be recorded in the instance\'s log; nothing read, nothing written.',
   listed: 'List read. Waiting for the targets to be reviewed and reading to be started.',
@@ -323,11 +323,11 @@ function deHaltReason(reason: string): string | undefined {
     // ux Rest-P (HR): the rest, so every reason has its sentence.
     [BULK_HALT_REASONS.checksum]: 'Der Lauf hat sich seit der Freigabe geändert.',
     [BULK_HALT_REASONS.atomicRolledBack]: 'Ein Ziel liess sich nicht schreiben; alle zuvor geschriebenen sind zurückgenommen. Geändert ist nichts.',
-    [BULK_HALT_REASONS.atomicRollbackIncomplete]: 'Ein Ziel liess sich nicht schreiben, und das Zurücknehmen gelang nicht ganz. Die markierten Ziele unter Massenläufe von Hand prüfen.',
+    [BULK_HALT_REASONS.atomicRollbackIncomplete]: 'Ein Ziel liess sich nicht schreiben, und das Zurücknehmen gelang nicht ganz. Ziele mit der Marke „nicht zurückgenommen“ unter Massenläufe von Hand prüfen.',
     [BULK_HALT_REASONS.atomicStoppedRolledBack]: 'Von Hand gestoppt; alle zuvor geschriebenen Ziele sind zurückgenommen. Geändert ist nichts.',
-    [BULK_HALT_REASONS.atomicStoppedRollbackIncomplete]: 'Von Hand gestoppt, und das Zurücknehmen gelang nicht ganz. Die markierten Ziele unter Massenläufe von Hand prüfen.',
+    [BULK_HALT_REASONS.atomicStoppedRollbackIncomplete]: 'Von Hand gestoppt, und das Zurücknehmen gelang nicht ganz. Ziele mit der Marke „nicht zurückgenommen“ unter Massenläufe von Hand prüfen.',
     [BULK_HALT_REASONS.atomicTimeRolledBack]: 'Zeitbudget aufgebraucht; alle zuvor geschriebenen Ziele sind zurückgenommen. Geändert ist nichts.',
-    [BULK_HALT_REASONS.atomicTimeRollbackIncomplete]: 'Zeitbudget aufgebraucht, und das Zurücknehmen gelang nicht ganz. Die markierten Ziele unter Massenläufe von Hand prüfen.',
+    [BULK_HALT_REASONS.atomicTimeRollbackIncomplete]: 'Zeitbudget aufgebraucht, und das Zurücknehmen gelang nicht ganz. Ziele mit der Marke „nicht zurückgenommen“ unter Massenläufe von Hand prüfen.',
     [BULK_HALT_REASONS.unrecorded]: 'Ein Lesezugriff liess sich nicht im Protokoll der Instanz festhalten und wurde deshalb nicht gesendet.',
     [BULK_HALT_REASONS.runUnrecorded]: 'Der Lauf liess sich nicht im Protokoll der Instanz festhalten; nichts gelesen, nichts geschrieben.',
     [BULK_HALT_REASONS.listed]: 'Liste gelesen. Wartet, bis die Ziele geprüft sind und das Lesen gestartet wird.',
@@ -451,15 +451,16 @@ const DE: BulkNotices = Object.freeze({
 export const BULK_NOTICES: Readonly<Record<NoticeLanguage, BulkNotices>> = Object.freeze({ en: EN, de: DE });
 
 /** How a run ended, as its push title says it (`RUN_END_LOOK` in the worker). */
-export type BulkPushEnd = 'success' | 'failed' | 'halted' | 'interrupted' | 'stopped' | 'discarded';
+/** `noted`: finished, with member-connection lines; the note leads, so a cut title keeps it (U-420). */
+export type BulkPushEnd = 'success' | 'noted' | 'failed' | 'halted' | 'interrupted' | 'stopped' | 'discarded';
 
 const PUSH_STAGE: Readonly<Record<NoticeLanguage, Readonly<Record<BulkTriggerEffect, string>>>> = Object.freeze({
   de: Object.freeze({ bulk_preview: 'Vorschau', bulk_judge: 'Beurteilung', bulk_apply: 'Massenlauf', bulk_undo: 'Rücknahme' }),
   en: Object.freeze({ bulk_preview: 'Preview', bulk_judge: 'Judging', bulk_apply: 'Bulk run', bulk_undo: 'Undo' }),
 });
 const PUSH_END: Readonly<Record<NoticeLanguage, Readonly<Record<BulkPushEnd, string>>>> = Object.freeze({
-  de: Object.freeze({ success: 'fertig', failed: 'fehlgeschlagen', halted: 'angehalten', interrupted: 'unterbrochen', stopped: 'gestoppt', discarded: 'verworfen' }),
-  en: Object.freeze({ success: 'done', failed: 'failed', halted: 'halted', interrupted: 'interrupted', stopped: 'stopped', discarded: 'discarded' }),
+  de: Object.freeze({ success: 'fertig', noted: 'fertig, mit Hinweis', failed: 'fehlgeschlagen', halted: 'angehalten', interrupted: 'unterbrochen', stopped: 'gestoppt', discarded: 'verworfen' }),
+  en: Object.freeze({ success: 'done', noted: 'done, with a note', failed: 'failed', halted: 'halted', interrupted: 'interrupted', stopped: 'stopped', discarded: 'discarded' }),
 });
 
 /** Whether a run's stored halt reason is the owner's discard: its push ends "discarded" under
