@@ -383,6 +383,8 @@ export interface WorkerNotices {
   notRunRetryAt(when: string): string;
   /** A run started by hand: its schedule stays as it was, and the owner starts it again. */
   readonly notRunByHand: string;
+  /** A webhook event's run stopped inside it: the event is not run again, and the way out. */
+  readonly notRunEventNotAgain: string;
   /**
    * Recorded spend leaves less under a cap than a run of this kind is given: `need` is what it
    * reserves (`atLeast` false: "up to") or the least a run is started with (`atLeast` true).
@@ -548,6 +550,7 @@ const EN: WorkerNotices = Object.freeze({
   notRunWatchFirst: 'The first check runs at the next time as scheduled.',
   notRunRetryAt: (when: string) => `Next try ${when}.`,
   notRunByHand: 'The schedule stays as it was. Start again by hand as soon as a start is possible.',
+  notRunEventNotAgain: 'lynox does not run this event again; later events run as usual. If it should have changed something, make that change by hand or ask lynox in a chat.',
   capTooSmall: (cap: 'daily' | 'monthly', limit: string, left: string, need: string, atLeast: boolean) => cap === 'daily'
     ? `Only ${left} of the daily budget of ${limit} is left today, too little for a run of this kind (${atLeast ? 'at least' : 'up to'} ${need}).`
     : `Only ${left} of the monthly budget of ${limit} is left this month, too little for a run of this kind (${atLeast ? 'at least' : 'up to'} ${need}).`,
@@ -739,6 +742,7 @@ const DE: WorkerNotices = Object.freeze({
   // "Neuer Versuch ab dem 1. Juli": the slot follows "ab", as in `capReached`.
   notRunRetryAt: (when: string) => `Neuer Versuch ab ${when}.`,
   notRunByHand: 'Der Zeitplan bleibt, wie er war. Von Hand neu starten, sobald ein Start möglich ist.',
+  notRunEventNotAgain: 'lynox führt dieses Ereignis nicht noch einmal aus; spätere Ereignisse laufen wie gewohnt. Sollte es etwas ändern, mach das von Hand oder bitte lynox in einem Chat darum.',
   capTooSmall: (cap: 'daily' | 'monthly', limit: string, left: string, need: string, atLeast: boolean) => cap === 'daily'
     ? `Vom Tagesbudget von ${limit} ist heute nur noch ${left} übrig, zu wenig für einen Lauf dieser Art (${atLeast ? 'mindestens' : 'bis zu'} ${need}).`
     : `Vom Monatsbudget von ${limit} ist diesen Monat nur noch ${left} übrig, zu wenig für einen Lauf dieser Art (${atLeast ? 'mindestens' : 'bis zu'} ${need}).`,

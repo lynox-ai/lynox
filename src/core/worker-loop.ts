@@ -1028,6 +1028,8 @@ export class WorkerLoop {
     const tier = readEnvAlias('LYNOX_BILLING_TIER');
     const reason = notRunReason(lang, cause, { managed: cpSuppliesLLMKey(tier), selfHosted: !isHostedInstance(tier), now, watch: task.watch_config !== undefined && task.watch_config !== null });
     const byHand = at === 'run' && (isHandRunOf(task.id) || isStartedByHand(task.id));
+    // A webhook trigger always runs a workflow, which never ends here: the store makes no other.
+    // Kept so that such a record, made by hand, is not given a one-shot's retry time.
     const oneShot = !task.schedule_cron && !task.watch_config && task.source !== 'webhook';
     const retryAt = at === 'run' && oneShot && !byHand
       ? (cap === 'daily' || cap === 'monthly' ? capResetAt(cap, now) : new Date(now.getTime() + NOT_RUN_RETRY_MS))
@@ -1042,6 +1044,8 @@ export class WorkerLoop {
     const then = byHand ? n.notRunByHand
       : cause.kind === 'waiting' ? undefined
       : at === 'admission' ? waits
+      // Stopped inside its run, a webhook event has ended: it does not stay due.
+      : task.source === 'webhook' ? n.notRunEventNotAgain
       : retryAt !== undefined ? n.notRunRetryAt(resetWhen(retryAt, now, lang))
       : task.watch_config ? (firstCheck ? n.notRunWatchFirst : n.notRunWatchNext)
       : task.schedule_cron ? n.notRunSkipped : waits;

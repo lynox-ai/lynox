@@ -740,9 +740,10 @@ describe('a task the content check refused', () => {
 });
 
 describe('the edges', () => {
-  it('a webhook trigger stopped in its run is not given a one-shot\'s retry time', async () => {
+  it('a webhook trigger stopped in its run is not given a one-shot\'s retry time, and is told its event is not run again', async () => {
     // The due loop leaves webhook triggers to the drain, so the run is handed in directly: its
-    // work comes from the events it receives, not from a time of its own.
+    // work comes from the events it receives, not from a time of its own. The store makes no
+    // webhook trigger that runs here (each runs a workflow); this record is made by hand.
     const task = makeTask({ schedule_cron: undefined, source: 'webhook' });
     const tm = makeTaskManager([task]);
     const loop = new WorkerLoop(makeEngine(tm, blockedSession('Run blocked: x', undefined)), makeRouter(), 60_000);
@@ -755,7 +756,7 @@ describe('the edges', () => {
     }
     const call = notRunCalls(tm)[0]!;
     expect(call[3]).toBeUndefined();
-    expect(call[1], 'a check, not the budget, held it back').toBe(`${EN.hookBlocked(false)} ${EN.notRunWaitsCheck}`);
+    expect(call[1], 'its event has ended: not run again, never "stays due"').toBe(`${EN.hookBlocked(false)} ${EN.notRunEventNotAgain}`);
   });
 
   it('an update of a trigger already told does not clear what the others were told', async () => {
