@@ -382,6 +382,21 @@ describe('a message the budget or a run hook blocked is kept for the person, not
     expect(store.getThread(session.sessionId)?.title).toBe('My own name');
   });
 
+  it('nothing of the AI budget free names a nameless thread from the person\'s words; a scheduled run names none', async () => {
+    // Kills: the title left out where a run with nothing of the budget free is kept.
+    const engine = await boot();
+    const session = engine.createSession();
+    session.registerHooks({ onBeforeRun: async () => ({ maxCostCents: 0 }) });
+    await session.run('draft the offer');
+    const store = engine.getThreadStore()!;
+    expect(store.getThread(session.sessionId)?.title).toBe('draft the offer');
+
+    const scheduled = engine.createSession();
+    scheduled.registerHooks({ onBeforeRun: async () => ({ maxCostCents: 0 }) });
+    await scheduled.run('draft the offer', { triggerOrigin: 'cron' });
+    expect(store.getThread(scheduled.sessionId)?.title ?? '').toBe('');
+  });
+
   it('the note names the cap the budget reached and its amounts; a hook\'s note names none', async () => {
     const engine = await boot();
     const session = engine.createSession();
