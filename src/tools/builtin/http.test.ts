@@ -9818,6 +9818,30 @@ describe('write approvals for the write the question showed (270)', () => {
       }
     });
 
+    // The host is read lower-cased on the wire, so an env value in other case is not found as it
+    // stands: without a store it is compared folded, as a store compares its own values.
+    it.each([
+      ['mixed', 'zQ7HostCanaryPq9Lm2Xv4'],
+      ['upper', 'ZQ7HOSTCANARYPQ9LM2XV4'],
+    ])('without a store, a host holding an env secret in %s case is refused in a mandate session', async (_case, canary) => {
+      const saved = process.env['LYNOX_VAULT_KEY'];
+      const host = `${canary.toLowerCase()}.h.example`;
+      try {
+        delete process.env['LYNOX_VAULT_KEY'];
+        const control = agent270({ principal: MANDATE });
+        await visible({ url: `https://${host}/a`, method: 'POST', body: '{}' }, control.agent);
+        expect(control.prompt, 'control: without the env value it is asked').toHaveBeenCalledTimes(1);
+        process.env['LYNOX_VAULT_KEY'] = canary;
+        const refused = agent270({ principal: MANDATE });
+        const out = await visible({ url: `https://${host}/a`, method: 'POST', body: '{}' }, refused.agent);
+        expect(out).toContain('Blocked: the host of this POST sends a stored secret.');
+        expect(out.toLowerCase()).not.toContain(canary.toLowerCase());
+        expect(refused.prompt).not.toHaveBeenCalled();
+      } finally {
+        if (saved === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = saved;
+      }
+    });
+
     it('without a store, the question does not show an env secret a header carries', async () => {
       const canary = 'zQ7headercanaryPq9Lm2Xv4';
       const saved = process.env['LYNOX_VAULT_KEY'];

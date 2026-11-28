@@ -88,7 +88,8 @@ vi.mock('./observability.js', () => ({
   measureTool: vi.fn().mockReturnValue({ end: () => 0 }),
 }));
 
-import { Agent, readForDiffPreview, safeToolNames, RunAbortedError, ToolLoopBreakError, LAZY_DEFERRED_TOOLS, raceRunAbort, TOOL_ABANDONED_MESSAGE, toolStoppedMessage, TOOL_STOPPED_RESULT_NOTE } from './agent.js';
+import { Agent, auditInputText, readForDiffPreview, safeToolNames, RunAbortedError, ToolLoopBreakError, LAZY_DEFERRED_TOOLS, raceRunAbort, TOOL_ABANDONED_MESSAGE, toolStoppedMessage, TOOL_STOPPED_RESULT_NOTE } from './agent.js';
+import { maskEngineEnvSecrets } from './secret-store.js';
 import { UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import { OwnerKnownTargets } from './owner-known-targets.js';
 import { createStepStreamHandler } from '../orchestrator/runtime-adapter.js';
@@ -3272,7 +3273,27 @@ describe('Agent', () => {
         await agent.send('go');
         const call = vi.mocked(channels.toolEnd.publish).mock.calls.find(c => (c[0] as { name: string }).name === 'cut_tool');
         const published = (call![0] as { input?: string }).input ?? '';
+        expect(published.startsWith('{"data":"xxxx'), 'the input was published').toBe(true);
         expect(published).not.toContain(envCanary.slice(0, 6));
+      } finally {
+        if (saved === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = saved;
+      }
+    });
+
+    it('leaves none of an env secret across the margin\'s end when masking shortened the text before it', () => {
+      const saved = process.env['LYNOX_VAULT_KEY'];
+      // Fifty masked copies shorten the text by far more than the gap between the cut (2000) and
+      // the margin's end (3024): a cut taken after masking would reach the copy that ends there.
+      const copies = Array.from({ length: 50 }, () => envCanary).join(' ');
+      // `{"data":"` is 9 characters: the last copy starts 6 before the margin's end at 3024.
+      const input = { data: `${copies} ${'x'.repeat(3024 - 9 - copies.length - 1 - 6)}${envCanary}${'y'.repeat(100)}` };
+      try {
+        delete process.env['LYNOX_VAULT_KEY'];
+        expect(auditInputText(input, maskEngineEnvSecrets), 'control: without the env value the copies show').toContain(envCanary);
+        process.env['LYNOX_VAULT_KEY'] = envCanary;
+        const recorded = auditInputText(input, maskEngineEnvSecrets);
+        expect(recorded.startsWith('{"data":"'), 'the input is recorded').toBe(true);
+        expect(recorded).not.toContain(envCanary.slice(0, 6));
       } finally {
         if (saved === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = saved;
       }

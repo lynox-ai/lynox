@@ -30,7 +30,7 @@ import type { EgressCall, HostPolicyContext } from '../../core/network-guard.js'
 import { contractGrants } from '../permission-guard.js';
 import { WRITE_POSSIBLY_LANDED_PREFIX, hostShowsStoredValue, refusedReviewedHeaders, ungrantedWriteNote, urlForNote, writeFollowedAsReadNote, writeForNote, writeForShortNote } from '../../core/write-notes.js';
 import { isEndpointAcked, isVettedEgressHost } from '../../core/llm/endpoint-allowlist.js';
-import { isProtectedSecretWrite, maskEngineEnvSecrets, SECRET_SHAPES } from '../../core/secret-store.js';
+import { engineEnvSecretHeldAsHost, isProtectedSecretWrite, maskEngineEnvSecrets, SECRET_SHAPES } from '../../core/secret-store.js';
 import type { SecretShape, SecretShapeKind } from '../../core/secret-store.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import {
@@ -3463,7 +3463,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       const rawHost = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(input.url)?.[1] ?? '';
       const decodedHost = ((): string => { try { return decodeURIComponent(rawHost); } catch { return rawHost; } })();
       return [parsed.hostname, rawHost, decodedHost].some((h) => maskOf(h) !== h)
-        || (agent.secretStore?.containsSecretAsHost(parsed.hostname) ?? false)
+        || (agent.secretStore ? agent.secretStore.containsSecretAsHost(parsed.hostname) : engineEnvSecretHeldAsHost(parsed.hostname))
         || hostShowsStoredValue(input.url, maskOf);
     };
     const service = (): string => (hostHoldsSecret() ? 'this service' : approvalOrigin(new URL(input.url)));

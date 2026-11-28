@@ -360,6 +360,20 @@ export const TOOL_AUDIT_INPUT_MAX_CHARS = 2000;
  *  any credential, so one that starts before the cut is found whole. */
 const TOOL_AUDIT_MASK_MARGIN = 1024;
 
+/**
+ * A tool input as the audit records it: masked over the margin past the cut, then cut. Masking
+ * shortens the text, so a cut taken after it can reach past the margin, to a credential the margin
+ * ended inside and the mask did not find. When the input ran past the margin, the record therefore
+ * ends at least one margin before the masked text does; that end lies before the margin's own end.
+ */
+export function auditInputText(input: unknown, mask: (text: string) => string): string {
+  const full = JSON.stringify(input) ?? '';
+  const raw = full.slice(0, TOOL_AUDIT_INPUT_MAX_CHARS + TOOL_AUDIT_MASK_MARGIN);
+  const masked = mask(raw);
+  const end = raw.length < full.length ? Math.min(TOOL_AUDIT_INPUT_MAX_CHARS, masked.length - TOOL_AUDIT_MASK_MARGIN) : TOOL_AUDIT_INPUT_MAX_CHARS;
+  return masked.slice(0, Math.max(0, end));
+}
+
 export type SendStopCause = 'end_turn' | 'max_tokens' | 'iteration_cap' | 'budget_cap' | 'absolute_cap';
 
 /** An open actor-trail entry: the attempt row is written, the outcome not yet. */
@@ -6093,8 +6107,7 @@ export class Agent implements IAgent {
       const auditInput = tool.redactInputForAudit ? tool.redactInputForAudit(tc.input as never) : tc.input;
       // Masked before the final cut, over a margin past it: a secret across the cut would otherwise
       // keep its first part. The margin bounds the work for a large input (a file's content).
-      const rawInput = JSON.stringify(auditInput).slice(0, TOOL_AUDIT_INPUT_MAX_CHARS + TOOL_AUDIT_MASK_MARGIN);
-      const safeInput = (this.secretStore ? this.secretStore.maskSecrets(rawInput) : maskEngineEnvSecrets(rawInput)).slice(0, TOOL_AUDIT_INPUT_MAX_CHARS);
+      const safeInput = auditInputText(auditInput, (t) => (this.secretStore ? this.secretStore.maskSecrets(t) : maskEngineEnvSecrets(t)));
       // Persist through the injected sink, which knows the run because WE tell
       // it: `currentRunId` is this agent's own run, so a spawned child books
       // onto its own row instead of its parent's. The channel below stays for
@@ -6187,8 +6200,7 @@ export class Agent implements IAgent {
       // A failed call can still have taken data in (an error's text, a partial read).
       this._noteConversationGrant(tc.name, callSlot, false);
       const errAuditInput = tool.redactInputForAudit ? tool.redactInputForAudit(tc.input as never) : tc.input;
-      const rawErrInput = JSON.stringify(errAuditInput).slice(0, TOOL_AUDIT_INPUT_MAX_CHARS + TOOL_AUDIT_MASK_MARGIN);
-      const safeErrInput = (this.secretStore ? this.secretStore.maskSecrets(rawErrInput) : maskEngineEnvSecrets(rawErrInput)).slice(0, TOOL_AUDIT_INPUT_MAX_CHARS);
+      const safeErrInput = auditInputText(errAuditInput, (t) => (this.secretStore ? this.secretStore.maskSecrets(t) : maskEngineEnvSecrets(t)));
       // A failed call is recorded like a successful one — it consumed the same
       // budget and counts against the same rate limits.
       this._recordToolCall(tc.name, safeErrInput, ledgerMessage, duration, true, callSlot.connection, tc.id, this._factsOfCall(tc, callSlot));

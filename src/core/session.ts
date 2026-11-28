@@ -2290,7 +2290,7 @@ export class Session {
     // source content, so masking the in-context copy costs nothing and keeps every
     // downstream copy consistent.
     const summarySecretStore = this.engine.getSecretStore();
-    if (summarySecretStore) summary = summarySecretStore.maskSecrets(summary);
+    summary = summarySecretStore ? summarySecretStore.maskSecrets(summary) : maskEngineEnvSecrets(summary);
 
     // Evict large tool results into the blob store BEFORE the reset, so the
     // verbatim payloads survive the history wipe and stay recallable via

@@ -923,6 +923,11 @@ export function maskEngineEnvSecrets(text: string): string {
   return maskValuesIn(text, engineEnvSecretValues());
 }
 
+/** {@link holdsValueAsHost} over the engine's own env secrets, for a caller that holds no store. */
+export function engineEnvSecretHeldAsHost(host: string): boolean {
+  return holdsValueAsHost(host, engineEnvSecretValues());
+}
+
 /** Below this length the mask shows no character of the value: four of five, or half of eight,
  *  would be most of it. From it on, the last four identify a key the way a provider dashboard does. */
 const MASK_SUFFIX_MIN_LENGTH = 16;
