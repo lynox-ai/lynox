@@ -61,7 +61,7 @@ import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptT
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
 import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
-import { maskSecretPatterns } from './secret-store.js';
+import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
 import { WORKER_PROMPT_SUFFIX } from './prompts.js';
 import { persistentBudgetHeadroom, reservePersistentBudget, releaseReservation, getSessionCostCeiling, checkPersistentBudget, budgetNoteRef, admissionShortfall } from './session-budget.js';
 // Pure budget arithmetic, no I/O. It lives under src/server/ because the HTTP
@@ -75,7 +75,7 @@ import { WORKFLOW_ENDED_MID_RUN_ERROR } from '../orchestrator/run-source.js';
 import { runStepIds, stepRunNames, storedStepOrder } from '../orchestrator/step-id.js';
 import { failedRunBody } from './escalation-failure.js';
 import { asksOnlyViaAskUser } from '../orchestrator/human-in-the-loop.js';
-import { WorkflowQuestions } from './workflow-questions.js';
+import { WorkflowQuestions, questionMandate } from './workflow-questions.js';
 import { WEBHOOK_AWAITS_STAMP_REASON, workflowAwaitsStampResult, workflowStampStateOf } from './workflow-stamp.js';
 import { compose, engineText, renderFence } from './data-boundary.js';
 import { openRunGroup } from './run-group.js';
@@ -3004,7 +3004,7 @@ export class WorkerLoop {
         settleSpend: (row, entry) => history?.settleBulkJudgeCost(row, entry),
         budgetAllows: () => checkPersistentBudget().allowed,
         scanSecret: detectSecretInContent,
-        maskVault: (text) => secretStore ? secretStore.maskSecrets(text) : text,
+        maskVault: (text) => secretStore ? secretStore.maskSecrets(text) : maskEngineEnvSecrets(text),
         columns: (collection) => {
           if (!dataStore) return null;
           try {
@@ -3446,7 +3446,7 @@ export class WorkerLoop {
       // `onBoxBlock`): the stored row keeps them for the owner's own UI, the copy that leaves
       // the box carries the field names the question lists, never the values.
       const offBoxText = flattenPrompt(offBoxPrompt(rawQuestion));
-      const offBoxQuestion = secretStore ? secretStore.maskAll(offBoxText) : offBoxText;
+      const offBoxQuestion = secretStore ? secretStore.maskAll(offBoxText) : maskEngineEnvSecrets(offBoxText);
       // A contained run's question leaves as a fixed sentence and without its options: it may
       // quote what a connected store returned, which no vault mask knows (`error-egress.ts`).
       const questionReduced = errorTextReduced(this.engine.getToolContext().containment, {
@@ -3457,11 +3457,11 @@ export class WorkerLoop {
       // then mails the owner a fixed text that names neither the question nor the task.
       const recordDelivery = this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: session.sessionId, kind: 'question' }), 'question');
       const notices = this.#notices();
-      void this.notificationRouter.notify({
+      const asked = {
         title: `\u2753 ${task.title}`,
         body: questionReduced ? notices.containedQuestion : offBoxQuestion,
         taskId: task.id,
-        priority: 'high',
+        priority: 'high' as const,
         // Deep-link to the asking thread so a tap opens the conversation where
         // the answer is expected (sw.js routes `data.threadId` \u2192 `/app?thread=\u2026`).
         // `promptId` rides along so a client can settle this exact row.
@@ -3469,10 +3469,15 @@ export class WorkerLoop {
         // The options leave the box too (the mail channel lists them), so they are masked like the body.
         inquiry: questionReduced
           ? { question: notices.containedQuestionInquiry }
-          : { question: offBoxQuestion, options: meta?.consent !== undefined ? consentInquiryOptions(meta.consent, noticeLanguage(this.engine.config?.language), meta.consentAction) : inquiryOptions(options)?.map((o) => (secretStore ? secretStore.maskAll(o) : o)) },
-      }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
+          : { question: offBoxQuestion, options: meta?.consent !== undefined ? consentInquiryOptions(meta.consent, noticeLanguage(this.engine.config?.language), meta.consentAction) : inquiryOptions(options)?.map((o) => (secretStore ? secretStore.maskAll(o) : maskEngineEnvSecrets(o))) },
+      };
+      // To whoever can answer it (`questionMandate`); whether it reached the owner is what is recorded.
+      void this.notificationRouter.notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
         process.stderr.write(`[lynox:worker] recording a task question's delivery failed: ${processErrorText(err)}\n`);
       });
+      // The principal the question's row was stored for: who can answer it is who it goes to.
+      const askedOf = questionMandate(runAs);
+      if (askedOf !== null) void this.notificationRouter.notify({ ...asked, ...askedOf }).catch(() => { /* best effort, as every push */ });
       try {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
@@ -4283,7 +4288,7 @@ export class WorkerLoop {
       threadStore: () => this.engine.getThreadStore(),
       // The vault's mask only, as on the task path: the generic pattern fallback mangles text a
       // human has to read and answer.
-      maskOffBox: (text) => this.engine.getSecretStore()?.maskAll(text) ?? text,
+      maskOffBox: (text) => this.engine.getSecretStore()?.maskAll(text) ?? maskEngineEnvSecrets(text),
       notify: (msg) => this.notificationRouter.notify(msg),
       // Through the engine, as an escalation's is, so the hooks hear of a question that reached nobody.
       recordDelivery: () => this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: runId, kind: 'question' }), 'question'),
@@ -4449,7 +4454,7 @@ export class WorkerLoop {
    * mandate gets the notices the owner gets, in the sentence that is true for it. A push without an
    * audience would reach every live grant's devices with the lines.
    */
-  async #notifyMemberEnd(message: NotificationMessage, forMandates: string): Promise<void> {
+  async #notifyMemberEnd(message: Omit<NotificationMessage, 'audience' | 'mandateId'>, forMandates: string): Promise<void> {
     const owner = this.notificationRouter.notify({ ...message, audience: 'owner' });
     // Only what names the end: no deep link into the run's thread and no follow-ups, which would
     // lead a mandate back to the reply this sentence stands in for.

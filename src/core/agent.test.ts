@@ -88,7 +88,8 @@ vi.mock('./observability.js', () => ({
   measureTool: vi.fn().mockReturnValue({ end: () => 0 }),
 }));
 
-import { Agent, readForDiffPreview, safeToolNames, RunAbortedError, ToolLoopBreakError, LAZY_DEFERRED_TOOLS, raceRunAbort, TOOL_ABANDONED_MESSAGE, toolStoppedMessage, TOOL_STOPPED_RESULT_NOTE } from './agent.js';
+import { Agent, auditInputText, readForDiffPreview, safeToolNames, RunAbortedError, ToolLoopBreakError, LAZY_DEFERRED_TOOLS, raceRunAbort, TOOL_ABANDONED_MESSAGE, toolStoppedMessage, TOOL_STOPPED_RESULT_NOTE } from './agent.js';
+import { maskEngineEnvSecrets } from './secret-store.js';
 import { UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import { OwnerKnownTargets } from './owner-known-targets.js';
 import { createStepStreamHandler } from '../orchestrator/runtime-adapter.js';
@@ -558,6 +559,29 @@ describe('Agent', () => {
   // -- _loop() behavior via send() --
 
   describe('_loop() behavior', () => {
+    it('end_turn without a store: memory extraction gets the text with env secrets masked', async () => {
+      const canary = 'zQ7memorycanaryPq9Lm2Xv4';
+      const saved = process.env['LYNOX_VAULT_KEY'];
+      process.env['LYNOX_VAULT_KEY'] = canary;
+      try {
+        const memory = {
+          load: vi.fn(), save: vi.fn(), append: vi.fn(), delete: vi.fn().mockResolvedValue(0),
+          update: vi.fn().mockResolvedValue(false), render: vi.fn().mockReturnValue(''),
+          hasContent: vi.fn().mockReturnValue(false), loadAll: vi.fn(), maybeUpdate: vi.fn(),
+          appendScoped: vi.fn(), loadScoped: vi.fn(), deleteScoped: vi.fn().mockResolvedValue(0),
+          updateScoped: vi.fn().mockResolvedValue(false),
+        };
+        mockProcess.mockResolvedValueOnce(endTurnResponse(`The key is ${canary}`));
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', memory });
+        await agent.send('Question');
+        const text = memory.maybeUpdate.mock.calls[0]?.[0] as string;
+        expect(text).toContain('The key is');
+        expect(text).not.toContain(canary);
+      } finally {
+        if (saved === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = saved;
+      }
+    });
+
     it('end_turn: extracts text and calls memory.maybeUpdate', async () => {
       const memory = {
         load: vi.fn(),
@@ -3182,6 +3206,102 @@ describe('Agent', () => {
   });
 
   describe('toolEnd publish includes input', () => {
+    // Made up and without a credential shape: only the env value set can mask it.
+    const envCanary = 'zQ7inputcanaryPq9Lm2Xv4';
+    for (const [label, impl, success] of [
+      ['success', () => vi.fn().mockResolvedValue('ok'), true],
+      ['failure', () => vi.fn().mockRejectedValue(new Error('oops')), false],
+    ] as const) {
+      it(`masks an env secret in the input without a store, on tool ${label}`, async () => {
+        const { channels } = await import('./observability.js');
+        vi.mocked(channels.toolEnd.publish).mockClear();
+        const saved = process.env['LYNOX_VAULT_KEY'];
+        process.env['LYNOX_VAULT_KEY'] = envCanary;
+        try {
+          const tool = makeTool('env_tool', impl());
+          mockProcess
+            .mockResolvedValueOnce(toolUseResponse([{ id: `tu-env-${label}`, name: 'env_tool', input: { cmd: `echo ${envCanary}` } }]))
+            .mockResolvedValueOnce(endTurnResponse('done'));
+          const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool] });
+          await agent.send('go');
+          const call = vi.mocked(channels.toolEnd.publish).mock.calls.find(c => (c[0] as { success: boolean }).success === success);
+          expect(call).toBeDefined();
+          const input = (call![0] as { input?: string }).input ?? '';
+          expect(input).toContain('echo');
+          expect(input).not.toContain(envCanary);
+        } finally {
+          if (saved === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = saved;
+        }
+      });
+    }
+
+    it('masks an env secret in a soft failure\'s reason without a store', async () => {
+      const { channels } = await import('./observability.js');
+      vi.mocked(channels.toolEnd.publish).mockClear();
+      const saved = process.env['LYNOX_VAULT_KEY'];
+      process.env['LYNOX_VAULT_KEY'] = envCanary;
+      try {
+        const tool = makeTool('soft_tool', vi.fn(async () => { throw new ToolSoftFailure('upstream refused', `upstream said ${envCanary}`); }));
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu-soft-env', name: 'soft_tool', input: {} }]))
+          .mockResolvedValueOnce(endTurnResponse('done'));
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool] });
+        await agent.send('go');
+        const call = vi.mocked(channels.toolEnd.publish).mock.calls.find(c => (c[0] as { name: string }).name === 'soft_tool');
+        expect(call).toBeDefined();
+        const error = (call![0] as { error?: string }).error ?? '';
+        expect(error).toContain('upstream said');
+        expect(error).not.toContain(envCanary);
+      } finally {
+        if (saved === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = saved;
+      }
+    });
+
+    it('masks an env secret that straddles the input\'s cut, leaving none of it', async () => {
+      const { channels } = await import('./observability.js');
+      vi.mocked(channels.toolEnd.publish).mockClear();
+      const saved = process.env['LYNOX_VAULT_KEY'];
+      process.env['LYNOX_VAULT_KEY'] = envCanary;
+      try {
+        const tool = makeTool('cut_tool', vi.fn().mockResolvedValue('ok'));
+        // `{"data":"` is 9 characters: the canary starts 6 before the cut at 2000.
+        const input = { data: `${'x'.repeat(2000 - 9 - 6)}${envCanary}` };
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu-cut-env', name: 'cut_tool', input }]))
+          .mockResolvedValueOnce(endTurnResponse('done'));
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool] });
+        await agent.send('go');
+        const call = vi.mocked(channels.toolEnd.publish).mock.calls.find(c => (c[0] as { name: string }).name === 'cut_tool');
+        const published = (call![0] as { input?: string }).input ?? '';
+        expect(published.startsWith('{"data":"xxxx'), 'the input was published').toBe(true);
+        expect(published).not.toContain(envCanary.slice(0, 6));
+      } finally {
+        if (saved === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = saved;
+      }
+    });
+
+    it('leaves none of an env secret across the margin\'s end when masking shortened the text before it', () => {
+      const saved = process.env['LYNOX_VAULT_KEY'];
+      // Seventy masked copies shorten the text by more than the gap between the cut (2000) and the
+      // margin's end (3024): a cut taken after masking reaches the copy that ends there.
+      const copies = Array.from({ length: 70 }, () => envCanary).join(' ');
+      // `{"data":"` is 9 characters: the last copy starts 6 before the margin's end at 3024.
+      const input = { data: `${copies} ${'x'.repeat(3024 - 9 - copies.length - 1 - 6)}${envCanary}${'y'.repeat(100)}` };
+      try {
+        delete process.env['LYNOX_VAULT_KEY'];
+        expect(auditInputText(input, maskEngineEnvSecrets), 'control: without the env value the copies show').toContain(envCanary);
+        process.env['LYNOX_VAULT_KEY'] = envCanary;
+        // Control: the earlier order, a cut after masking, leaves the copy's first part.
+        const earlier = maskEngineEnvSecrets(JSON.stringify(input).slice(0, 3024)).slice(0, 2000);
+        expect(earlier, 'control: a cut after masking reaches the copy across the margin').toContain(envCanary.slice(0, 6));
+        const recorded = auditInputText(input, maskEngineEnvSecrets);
+        expect(recorded.startsWith('{"data":"'), 'the input is recorded').toBe(true);
+        expect(recorded).not.toContain(envCanary.slice(0, 6));
+      } finally {
+        if (saved === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = saved;
+      }
+    });
+
     it('publishes truncated input on tool success', async () => {
       const { channels } = await import('./observability.js');
       const tool = makeTool('my_tool', vi.fn().mockResolvedValue('ok'));
@@ -6984,6 +7104,24 @@ describe('ask_user with no question path ends the run as "needs input"', () => {
     // The call beside it in the same batch finished rather than being cut off.
     expect(sibling.handler).toHaveBeenCalledTimes(1);
     expect(siblingFinished, 'the run ended only after its slow sibling settled').toBe(true);
+  });
+
+  it('without a store, the error masks the engine\'s env secrets in the question', async () => {
+    const canary = 'zQ7askcanaryPq9Lm2Xv4';
+    const saved = process.env['LYNOX_VAULT_KEY'];
+    process.env['LYNOX_VAULT_KEY'] = canary;
+    try {
+      mockProcess.mockResolvedValueOnce(toolUseResponse([
+        { id: 'tu_ask_env', name: 'ask_user', input: { question: `Use key ${canary} for the payout?` } },
+      ]));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [askUserTool] });
+      const err = await agent.send('Pay out').then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(InputRequiredError);
+      expect((err as Error).message).toContain('for the payout?');
+      expect((err as Error).message).not.toContain(canary);
+    } finally {
+      if (saved === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = saved;
+    }
   });
 
   it('the run still ends as "needs input" when delivering the call\'s result event throws', async () => {
