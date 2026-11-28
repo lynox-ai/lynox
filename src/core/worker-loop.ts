@@ -21,7 +21,7 @@ import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watc
 import {
   EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
   MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED,
-  MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT,
+  FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT,
   WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, memberEndOfStatus, type MemberEnd, type WorkerNotices,
 } from './worker-notices.js';
 import { BULK_NOTICES, bulkHaltForReaders, bulkPushTitle, isDiscardReason, type BulkNotices, type BulkPushEnd } from './bulk-notices.js';
@@ -181,12 +181,6 @@ export function dueOnItsOwn(trigger: Pick<TriggerRecord, 'schedule_cron' | 'watc
   return Number.isNaN(at) || at <= now;
 }
 
-/** What a run records that only an answer from another chat made due, and that does not take it (U-484). */
-export const FOREIGN_ANSWER_RESULT = 'The run did not continue: its question had been asked in another chat, and this task now runs under a delegated access, so it does not take an answer from there.';
-/** Said after {@link FOREIGN_ANSWER_RESULT} for a trigger with a schedule of its own (a cron or a watch). */
-export const FOREIGN_ANSWER_NEXT_RUN = 'The next scheduled run asks again if it needs to.';
-/** Said after {@link FOREIGN_ANSWER_RESULT} for a one-shot, which ends with this run (U-484 N2). */
-export const FOREIGN_ANSWER_ONE_SHOT = 'It does not run again on its own. Starting it again runs it from the beginning, including the steps before the question; check first what it already did.';
 
 const DEFAULT_INTERVAL_MS = 60_000; // 1 minute
 
@@ -2984,7 +2978,7 @@ export class WorkerLoop {
       // hand, runs as before, without the answer.
       if (this.activeTasks.get(task.id)?.dueOnlyByAnswer === true) {
         const ownSchedule = Boolean(task.schedule_cron) || Boolean(task.watch_config);
-        this.#recordRun(this.engine.getTaskManager(), task.id, `${FOREIGN_ANSWER_RESULT} ${ownSchedule ? FOREIGN_ANSWER_NEXT_RUN : FOREIGN_ANSWER_ONE_SHOT}`, 'stopped');
+        this.#recordRun(this.engine.getTaskManager(), task.id, ownSchedule ? FOREIGN_ANSWER_STOPPED_SCHEDULED : FOREIGN_ANSWER_STOPPED_ONE_SHOT, 'stopped');
         process.stderr.write(`[lynox:worker] "${task.title}" (${task.id}) was made due only by an answer from another chat, which it does not take — not run\n`);
         return;
       }
