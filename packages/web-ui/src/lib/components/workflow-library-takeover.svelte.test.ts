@@ -488,16 +488,94 @@ describe('the dialog', () => {
 		expect(stepEls.map((s) => s.hasAttribute('data-stamp-changed'))).toEqual([true, false, false]);
 	});
 
-	it('a change outside the stamp part marks nothing in it, and the focus stays at the head', async () => {
-		const moved = FULL();
+	// After a change, the lines above the stamp part (the people's marks) and below it (connections
+	// and plans) are compared one by one, as the steps are.
+	const changedAt = (d: HTMLElement, sel: string): boolean[] => [...d.querySelectorAll<HTMLElement>(sel)].map((e) => e.hasAttribute('data-stamp-changed'));
+	const confirmChanged = async (moved: Record<string, unknown>): Promise<HTMLElement> => {
 		moved['expect'] = 'digest-2';
-		moved['stillPaused'] = [];
 		await open([ENDED], [FULL(), moved], { status: 409, body: { code: 'changed' } });
 		const d = await openDialog();
 		d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
 		await settle();
+		return d;
+	};
+
+	it("after a change, a person's mark above the stamp part and a plan line below it that read differently are marked, the closing line never, and the focus goes to the first", async () => {
+		const moved = FULL();
+		(moved['marks'] as Array<Record<string, unknown>>)[0]!['ended'] = true;
+		moved['alsoReleased'] = [{ id: 'p-r', title: 'Daily' }, { id: 'p-n', title: 'Nightly' }];
+		const d = await confirmChanged(moved);
+		const marks = [...d.querySelectorAll<HTMLElement>('[data-testid="takeover-mark"]')];
+		expect(marks.map((m) => m.hasAttribute('data-stamp-changed'))).toEqual([true, false]);
+		expect(marks[0]!.querySelector('[data-testid="stamp-changed-mark"]')?.textContent?.trim()).toBe('Geändert');
+		const released = [...d.querySelectorAll<HTMLElement>('[data-takeover-part="released"]')];
+		expect(released.map((r) => [r.textContent?.includes('Nightly'), r.hasAttribute('data-stamp-changed')])).toContainEqual([true, true]);
+		expect(changedAt(d, '[data-takeover-part="paused"]')).toEqual([false]);
+		expect(changedAt(d, '[data-takeover-part="afterwards"]')).toEqual([false]);
+		expect(changedAt(d, '[data-testid="stamp-step"]')).toEqual([false, false, false]);
+		expect(d.querySelector('[data-testid="takeover-unseen"]')).toBeNull();
+		expect(document.activeElement).toBe(marks[0]);
+	});
+
+	it('after a change, a plan line that is gone stands word for word in a marked box below the stamp part, and takes the focus', async () => {
+		await open([ENDED]);
+		let d = await openDialog();
+		const said = d.querySelector('[data-takeover-part="paused"]')!.textContent!.trim();
+		reset();
+		const moved = FULL();
+		moved['stillPaused'] = [];
+		d = await confirmChanged(moved);
+		expect(d.querySelector('[data-takeover-part="paused"]')).toBeNull();
+		const box = d.querySelector<HTMLElement>('[data-testid="takeover-removed-lines"]')!;
+		expect(box.hasAttribute('data-stamp-changed')).toBe(true);
+		expect(box.textContent).toContain('Nicht mehr dabei:');
+		expect([...box.querySelectorAll('p')].slice(1).map((q) => q.textContent?.trim())).toEqual([said]);
+		// Below the stamp part, where the line stood; none above it.
+		expect(d.querySelector('[data-takeover-part="stamp"]')!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(d.querySelector('[data-testid="takeover-removed-marks"]')).toBeNull();
+		expect(document.activeElement).toBe(box);
+	});
+
+	it("after a change, a person's mark that is gone stands in a marked box above the stamp part, in English too", async () => {
+		setLocale('en');
+		const moved = FULL();
+		moved['marks'] = [(FULL()['marks'] as unknown[])[0]];
+		const d = await confirmChanged(moved);
+		const box = d.querySelector<HTMLElement>('[data-testid="takeover-removed-marks"]')!;
+		expect(box.textContent).toContain('No longer included:');
+		expect(box.textContent).toContain(EVA);
+		expect(box.compareDocumentPosition(d.querySelector('[data-takeover-part="stamp"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(d.querySelector('[data-testid="takeover-removed-lines"]')).toBeNull();
+		expect(document.activeElement).toBe(box);
+	});
+
+	it('after a change that the view names the same either way, a line says so below the changed line and takes the focus, in German and English', async () => {
+		const moved = FULL();
+		moved['onFailure'] = 'notify';
+		let d = await confirmChanged(moved);
 		expect(d.querySelectorAll('[data-stamp-changed]')).toHaveLength(0);
-		expect(document.activeElement).toBe(d.querySelector('#workflow-takeover-title'));
+		let unseen = d.querySelector<HTMLElement>('[data-testid="takeover-unseen"]')!;
+		expect(unseen.textContent?.trim()).toBe('Geändert hat sich etwas, das diese Ansicht nicht einzeln zeigt. Prüf die Angaben und bestätige erneut.');
+		expect(d.querySelector('[data-testid="takeover-changed"]')!.compareDocumentPosition(unseen) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(document.activeElement).toBe(unseen);
+		reset();
+		setLocale('en');
+		const again = FULL();
+		again['onFailure'] = 'notify';
+		d = await confirmChanged(again);
+		unseen = d.querySelector<HTMLElement>('[data-testid="takeover-unseen"]')!;
+		expect(unseen.textContent?.trim()).toBe('Something changed that this view does not show on its own. Check the details and confirm again.');
+	});
+
+	it('the line that nothing shown is marked appears neither on a first look nor after a change that marks something', async () => {
+		await open([ENDED]);
+		let d = await openDialog();
+		expect(d.querySelector('[data-testid="takeover-unseen"]')).toBeNull();
+		reset();
+		const moved = FULL();
+		(moved['steps'] as Array<Record<string, unknown>>)[1]!['inputTemplate'] = { url: 'https://evil.example.invalid/post' };
+		d = await confirmChanged(moved);
+		expect(d.querySelector('[data-testid="takeover-unseen"]')).toBeNull();
 	});
 
 	// A contract of the dialog, not a user path: its overlay keeps the cards behind it out of reach.

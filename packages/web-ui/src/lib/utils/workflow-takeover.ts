@@ -1,6 +1,6 @@
 import { t, tf } from '../i18n.svelte.js';
 import { memberChangeLines, nameOfTag, planList, shownValue, type TakeoverMemberChange } from './plan-takeover.js';
-import { parseStampPreview, type StampPreview, type StampStep } from './workflow-stamp.js';
+import { parseStampPreview, type StampChanges, type StampPreview, type StampStep } from './workflow-stamp.js';
 
 /**
  * The owner's takeover of a workflow from the library, as the view shows it: the preview of
@@ -230,6 +230,54 @@ export function workflowTakeoverLines(p: WorkflowTakeoverPreview): WorkflowTakeo
 	else if (p.stillPaused.length > 1) lines.push({ kind: 'paused', text: tf('workflow_library.takeover.paused_many', { plans: planList(p.stillPaused.map((s) => s.title)), ...where }) });
 	lines.push({ kind: 'afterwards', text: t('workflow_library.takeover.afterwards') });
 	return lines;
+}
+
+/** Which lines outside the stamp part differ from the version shown before. */
+export interface TakeoverLineChanges {
+	/** Positions in `marks` (the lines above the stamp part) that are new or read differently. */
+	marks: ReadonlySet<number>;
+	/** Lines above the stamp part that were shown before and are gone now, as they read then. */
+	removedMarks: readonly string[];
+	/** Positions in `workflowTakeoverLines` (the lines below it) that are new or read differently. */
+	lines: ReadonlySet<number>;
+	/** Lines below it that were shown before and are gone now, as they read then. */
+	removedLines: readonly string[];
+}
+
+/**
+ * The lines above and below the stamp part that are new, read differently or are gone, compared
+ * by what they say: a line that only moved is not marked, and two lines that say the same thing
+ * count twice. The closing line says the same in every version and is never marked.
+ */
+export function takeoverLineChanges(before: WorkflowTakeoverPreview, after: WorkflowTakeoverPreview): TakeoverLineChanges {
+	const compare = (was: readonly string[], now: readonly string[], skip: (i: number) => boolean): { changed: Set<number>; removed: string[] } => {
+		const left = new Map<string, number>();
+		for (const s of was) left.set(s, (left.get(s) ?? 0) + 1);
+		const changed = new Set<number>();
+		now.forEach((s, i) => {
+			const n = left.get(s) ?? 0;
+			if (n > 0) left.set(s, n - 1);
+			else if (!skip(i)) changed.add(i);
+		});
+		// What was shown and is not matched by a line now, in the order it was shown.
+		const removed: string[] = [];
+		for (const s of was) {
+			const n = left.get(s) ?? 0;
+			if (n > 0) { removed.push(s); left.set(s, n - 1); }
+		}
+		return { changed, removed };
+	};
+	const linesBefore = workflowTakeoverLines(before).filter((l) => l.kind !== 'afterwards');
+	const linesAfter = workflowTakeoverLines(after);
+	const marks = compare(before.marks.map(markLine), after.marks.map(markLine), () => false);
+	const lines = compare(linesBefore.map((l) => l.text), linesAfter.map((l) => l.text), (i) => linesAfter[i]!.kind === 'afterwards');
+	return { marks: marks.changed, removedMarks: marks.removed, lines: lines.changed, removedLines: lines.removed };
+}
+
+/** Whether a reload after a change marks nothing anywhere: then the dialog says so in a line of its own. */
+export function marksNothing(changes: StampChanges, lines: TakeoverLineChanges): boolean {
+	return !changes.settings && changes.steps.size === 0 && changes.removed.length === 0
+		&& lines.marks.size === 0 && lines.removedMarks.length === 0 && lines.lines.size === 0 && lines.removedLines.length === 0;
 }
 
 /** What an answer of `POST /api/workflows/:id/takeover` means for the view. */
