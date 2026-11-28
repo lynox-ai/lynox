@@ -595,9 +595,9 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(maxActive).toBe(1);
   });
 
-  // Seven independent steps, at most two at a time. s0 fails while s1 still runs, so the pool
-  // hands out s2 to the worker s0 freed; s1 is held until after that, so its worker comes back
-  // to the pool after the failure too.
+  // Seven independent steps, at most two at a time, and a next phase `p` after them. s0 fails
+  // while s1 still runs, so the worker s0 frees and later the one s1 frees both come back to the
+  // pool after the failure.
   const failingWidePhase = async (onFailure: Manifest['on_failure']): Promise<{ state: RunState; started: string[] }> => {
     const manifest: Manifest = {
       manifest_version: '1.1', name: 'wide-fail', triggered_by: 'test', context: {},
@@ -605,6 +605,7 @@ describe('runManifest — v1.1 parallel execution', () => {
         { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
         { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
         ...Array.from({ length: 5 }, (_, i) => ({ id: `s${i + 2}`, agent: `agent-${i + 2}`, runtime: 'mock' as const })),
+        { id: 'p', agent: 'agent-p', runtime: 'mock', input_from: ['s1'] },
       ],
       gate_points: [], on_failure: onFailure,
     };
@@ -630,6 +631,100 @@ describe('runManifest — v1.1 parallel execution', () => {
     // s1 was already running and finishes; nothing the pool still held started.
     expect(state.outputs.get('s1')?.result).toBe('s1-r');
     expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+    // And the next phase is skipped, as before.
+    expect(state.outputs.has('p')).toBe(false);
+  });
+
+  it('under on_failure: stop, a held step a worker takes before the failure still starts, and none after it', async () => {
+    // The check is read when a worker TAKES a held step, not when the phase is laid out: s1
+    // finishes first, its worker takes s2 while s0 still runs, and s2 starts. Then s0 fails,
+    // and the worker it frees starts none of s3 to s6.
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-fail-late', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        { id: 's2', agent: 's2', runtime: 'inline', task: 't' },
+        ...Array.from({ length: 4 }, (_, i) => ({ id: `s${i + 3}`, agent: `agent-${i + 3}`, runtime: 'mock' as const })),
+      ],
+      gate_points: [], on_failure: 'stop',
+    };
+    const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    mockSpawnInline
+      .mockImplementationOnce(async () => { await later(30); throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => ({ result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 }))
+      .mockImplementationOnce(async () => { await later(60); return { result: 's2-r', tokensIn: 1, tokensOut: 1, durationMs: 1 }; });
+    const started: string[] = [];
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], limits: { maxParallelSteps: 2 },
+      hooks: { onStepStart: (id) => { started.push(id); } },
+    });
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('s0 broke');
+    expect(started).toEqual(['s0', 's1', 's2']);
+    expect(state.outputs.get('s2')?.result).toBe('s2-r');
+    expect(['s3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+  });
+
+  it('under on_failure: stop, a sibling rejected after the failure does not lift the hold', async () => {
+    // s0 fails and s1 is rejected at its gate in the same tick, s0 first. The rejection writes
+    // the run's status after the failure ('rejected'); the steps the pool hands out after that
+    // must still not start, so the hold cannot rest on the status.
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-fail-then-reject', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        ...Array.from({ length: 5 }, (_, i) => ({ id: `s${i + 2}`, agent: `agent-${i + 2}`, runtime: 'mock' as const })),
+      ],
+      gate_points: [], on_failure: 'stop',
+    };
+    let release!: () => void;
+    const together = new Promise<void>((resolve) => { release = resolve; });
+    setTimeout(() => release(), 10);
+    mockSpawnInline
+      .mockImplementationOnce(async () => { await together; throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => { await together; throw new GateRejectedError('s1', 'no'); });
+    const started: string[] = [];
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], limits: { maxParallelSteps: 2 },
+      hooks: { onStepStart: (id) => { started.push(id); } },
+    });
+    expect(state.status).toBe('rejected');
+    expect(started).toEqual(['s0', 's1']);
+    expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+  });
+
+  it('under on_failure: stop, a retry still records a held step it already has an output for', async () => {
+    // The held step s2 is cached from the earlier run. The pool hands it out after s0 failed:
+    // it runs nothing either way, but it is not held back, so its row and the retry's count
+    // stay the same whatever the timing.
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-fail-retry', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        { id: 's2', agent: 'agent-2', runtime: 'mock' },
+        { id: 's3', agent: 'agent-3', runtime: 'mock' },
+      ],
+      gate_points: [], on_failure: 'stop',
+    };
+    const cached: AgentOutput = { stepId: 's2', result: 'cached-s2', startedAt: 'x', completedAt: 'x', durationMs: 1, tokensIn: 0, tokensOut: 0, costUsd: 0, skipped: false };
+    mockSpawnInline
+      .mockImplementationOnce(async () => { throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 };
+      });
+    const retried: string[] = [];
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], limits: { maxParallelSteps: 2 }, cachedOutputs: new Map([['s2', cached]]),
+      hooks: { onStepRetrySkipped: (id) => { retried.push(id); } },
+    });
+    expect(state.status).toBe('failed');
+    expect(retried).toEqual(['s2']);
+    expect(state.outputs.get('s2')?.result).toBe('cached-s2');
+    expect(state.outputs.has('s3')).toBe(false);
   });
 
   it('under on_failure: stop, the first steps of a capped phase start together even when one fails before it awaits', async () => {
@@ -651,9 +746,11 @@ describe('runManifest — v1.1 parallel execution', () => {
   });
 
   it('under on_failure: continue, the same capped phase still starts every held step', async () => {
-    // The control for the test above: same phase, same failure, only the policy differs.
+    // The counterpart of the tests above: same phase, same failure, only the policy differs. It
+    // guards that continue is unchanged; it does not tell the policy check apart, since under
+    // continue nothing enters the latch.
     const { state, started } = await failingWidePhase('continue');
-    expect(started).toEqual(['s0', 's1', 's2', 's3', 's4', 's5', 's6']);
+    expect(started).toEqual(['s0', 's1', 's2', 's3', 's4', 's5', 's6', 'p']);
     expect(state.outputs.get('s0')?.error).toBe('s0 broke');
   });
 
