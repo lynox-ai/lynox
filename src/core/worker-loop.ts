@@ -22,7 +22,7 @@ import {
   EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
   MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED,
   FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT,
-  WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, capResetAt, resetWhen, type MemberEnd, type NotRunCause, type WorkerNotices, type ShownMandate,
+  WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, capResetAt, resetWhen, type MemberEnd, type NotRunCause, type WorkerNotices,
 } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
@@ -1127,6 +1127,11 @@ export class WorkerLoop {
    * answer: the spending cap or a check before the run blocked it (`run_blocked`), or the content
    * check refused its task (`content_refused`). Either way nothing of the run happened.
    */
+  /** A trigger that runs once: no schedule, no watch, not started by events. */
+  static #isOneShot(task: TriggerRecord): boolean {
+    return !task.schedule_cron && !task.watch_config && task.source !== 'webhook';
+  }
+
   static #didNotRun(session: Pick<Session, 'getLastRunNotice'>): boolean {
     const notice = session.getLastRunNotice?.();
     return notice === 'run_blocked' || notice === CONTENT_REFUSED_NOTE;
@@ -3725,7 +3730,10 @@ export class WorkerLoop {
     // ⛔ A run the spending cap or a check before the run stopped never reached the model: its
     // "result" is lynox's sentence of why. Recorded `success` with a ✓ and a link to its empty
     // thread, it read as a run that worked. It did not run, and is recorded and told so.
-    if (WorkerLoop.#didNotRun(session)) {
+    // A one-shot keeps the record it had, a success that ends it: an answer it picked up is
+    // released by now, and a retry would run it again from the start without that answer,
+    // repeating what it did before its question.
+    if (WorkerLoop.#didNotRun(session) && !WorkerLoop.#isOneShot(task)) {
       this.#runBlocked(task, session, result);
       return;
     }

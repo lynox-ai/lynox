@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { PLAN_UPDATE_FIELDS, TaskManager } from '../../core/task-manager.js';
-import { FIXED_NOTICE_SENTENCES, VALUE_NOTICES, engineRunResults, taskCreateTool, taskUpdateTool, taskListTool, triggerDetailLine } from './task.js';
+import { FIXED_NOTICE_SENTENCES, FRAGMENT_NOTICES, VALUE_NOTICES, engineRunResults, taskCreateTool, taskUpdateTool, taskListTool, triggerDetailLine } from './task.js';
 import type { IAgent, MemoryScopeRef } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { OWNER_PRINCIPAL, mandateNeedsOwnerStamp, ownerInstructionCounts } from '../../core/request-principal.js';
@@ -1674,6 +1674,16 @@ describe('Task Tools', () => {
           expect(out).not.toContain('other_run_text');
         });
 
+        it(`a ${lang} sentence that is only ever part of a result, stored alone, is fenced`, async () => {
+          const id = await mkSchedule(`Fragment ${lang} sentence`);
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          const part = WORKER_NOTICES[lang].capRestart;
+          failWith(id, part);
+          const rest = after(await taskListTool.handler({}, asReadOn(lang)), `Fragment ${lang} sentence`);
+          expect(rest[0]).toBe(POINTER);
+          expect(rest[3]).toBe(part);
+        });
+
         it(`a ${lang} notice that puts in a value stays fenced`, async () => {
           const id = await mkSchedule(`Inserted ${lang} value`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
@@ -2361,6 +2371,16 @@ describe('the worker notices that are functions, for the results lynox shows as 
     expect(unplaced).toEqual([]);
     const both = functions.filter((k) => k in FIXED_NOTICE_SENTENCES && VALUE_NOTICES.has(k as never));
     expect(both).toEqual([]);
+  });
+
+  it('every sentence named as only part of a result is a sentence in every language, and none is shown freely', () => {
+    for (const notices of Object.values(WORKER_NOTICES)) {
+      for (const key of FRAGMENT_NOTICES) {
+        const sentence = notices[key];
+        expect(typeof sentence, key).toBe('string');
+        expect(engineRunResults().has(sentence as string), key).toBe(false);
+      }
+    }
   });
 
   it('every listed sentence, in every language, is one lynox shows freely', () => {

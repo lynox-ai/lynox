@@ -288,10 +288,24 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
  * here, so a result built from one stays in the block. Built on first use, after the modules it
  * reads have loaded.
  */
+/**
+ * The worker's sentences that are only ever part of a result, never one whole: the reason and the
+ * next step of a run that did not start are stored joined. Kept out of {@link engineRunResults}, so
+ * a run's own text that reads exactly like one of them is not shown as lynox's.
+ */
+export const FRAGMENT_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
+  'capUnverifiable', 'holdExhausted', 'capNextSelf', 'capRestart', 'capSupportIfStays',
+  'notRunWaits', 'notRunWaitsCheck', 'notRunSkipped', 'notRunWatchNext', 'notRunWatchFirst',
+  'notRunByHand', 'notRunEventNotAgain', 'waitingNext', 'contentRefused', 'contentNextTask',
+  'contentNextWatch', 'logNamesReason',
+]);
+
 let engineResults: ReadonlySet<string> | undefined;
 export function engineRunResults(): ReadonlySet<string> {
   engineResults ??= new Set([
-    ...Object.values(WORKER_NOTICES).flatMap((notices) => Object.values(notices).filter((v): v is string => typeof v === 'string')),
+    ...Object.values(WORKER_NOTICES).flatMap((notices) => Object.entries(notices)
+      .filter((e): e is [string, string] => typeof e[1] === 'string' && !FRAGMENT_NOTICES.has(e[0] as keyof WorkerNotices))
+      .map(([, v]) => v)),
     ...Object.values(WORKER_NOTICES).flatMap((notices) => Object.values(FIXED_NOTICE_SENTENCES).flatMap((sentences) => sentences?.(notices) ?? [])),
     ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, PLAN_ENDED_RESULT,
     MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WEBHOOK_ASKS_RESULT,
