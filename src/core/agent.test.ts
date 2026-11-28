@@ -5792,7 +5792,7 @@ describe('Agent lazy-tools assembly (Slice 1)', () => {
         history.close();
         rmSync(dir, { recursive: true, force: true });
       });
-      const diagnosedAs = async (principal?: typeof IDA): Promise<string> => {
+      const diagnosedAs = async (principal?: typeof IDA | { kind: 'cp-admin' }): Promise<string> => {
         const toolContext = createToolContext({ lazy_tools_enabled: false });
         toolContext.runHistory = history;
         mockProcess
@@ -5812,10 +5812,29 @@ describe('Agent lazy-tools assembly (Slice 1)', () => {
         expect(out).not.toContain('ole@example.invalid');
       });
 
+      const changedByEve = (): void => {
+        const done = engine.getDb().prepare('UPDATE workflows SET mandate_editor = ?, mandate_editor_id = ? WHERE id = ?').run('mandate:eve@example.invalid', 'G-EVE', 'wf-ole');
+        expect(done.changes, 'the plan was changed').toBe(1);
+      };
+
       it('another mandate reads neither address after a third mandate changed the plan', async () => {
-        engine.getDb().prepare('UPDATE workflows SET mandate_editor = ?, mandate_editor_id = ? WHERE id = ?').run('mandate:eve@example.invalid', 'G-EVE', 'wf-ole');
+        changedByEve();
         const out = await diagnosedAs(IDA);
+        expect(out).toContain('Run run-ole · workflow wf-ole, set up or changed by someone you let in');
         expect(out).not.toContain('eve@example.invalid');
+        expect(out).not.toContain('ole@example.invalid');
+      });
+
+      it('the plan\'s own mandate does not read the address of a mandate that changed it since', async () => {
+        changedByEve();
+        const out = await diagnosedAs(OLE);
+        expect(out).toContain('Run run-ole · workflow wf-ole, set up or changed by someone you let in');
+        expect(out).not.toContain('eve@example.invalid');
+      });
+
+      it('the control plane\'s bearer reads no mandate\'s address', async () => {
+        const out = await diagnosedAs({ kind: 'cp-admin' });
+        expect(out).toContain('Run run-ole · workflow wf-ole, set up or changed by someone you let in');
         expect(out).not.toContain('ole@example.invalid');
       });
 
@@ -5823,8 +5842,10 @@ describe('Agent lazy-tools assembly (Slice 1)', () => {
         expect(await diagnosedAs(OLE)).toContain('Run run-ole · workflow wf-ole, set up by ole@example.invalid');
       });
 
-      it('control: the owner reads the address', async () => {
+      it('control: the owner reads the address, and the address of a mandate that changed the plan', async () => {
         expect(await diagnosedAs()).toContain('Run run-ole · workflow wf-ole, set up by ole@example.invalid');
+        changedByEve();
+        expect(await diagnosedAs()).toContain('Run run-ole · workflow wf-ole, changed by eve@example.invalid');
       });
     });
   });
