@@ -1172,8 +1172,9 @@ describe('LynoxHTTPApi', () => {
           body: JSON.stringify({ task: 'go' }),
         });
         expect(res.status, 'refused').toBe(503);
-        const body = await res.json() as { error?: string };
+        const body = await res.json() as { error?: string; code?: string };
         expect(body.error, 'the client is told the message was not run').toBe('The instance is restarting, so the message was not run. Send it again in a moment.');
+        expect(body.code, 'a code the chat can tell from any other refusal').toBe('instance_restarting');
         expect(slotsOf(t.own).has('late-1'), 'it took no slot').toBe(false);
         expect(mockSessionRun, 'nothing ran').not.toHaveBeenCalled();
       } finally {
