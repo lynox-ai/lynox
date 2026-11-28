@@ -94,6 +94,30 @@ describe('without a store, the memory tools hand the graph their text masked wit
     expect(newText).not.toContain(CANARY);
   });
 
+  it('memory_update, an exact edit on an agent without a store: masked with the memory\'s own mask', async () => {
+    // A step agent holds no store of its own while its memory masks with the engine's: a value
+    // only the memory's mask knows must not reach the graph.
+    const calls: Array<[string, string]> = [];
+    const kg = {
+      updateMemoryText: vi.fn(async () => true),
+      updateMemoryTextReporting: vi.fn(async (oldText: string, newText: string) => { calls.push([oldText, newText]); return { changed: true, created: { entities: 0, relations: 0, subjects: 0 } }; }),
+    };
+    const STORED = 'zQ7memorymaskPq9Lm2Xv4';
+    const input = { namespace: 'knowledge', old_content: 'renews in March', new_content: `renews in April, key ${STORED}` };
+    delete process.env['LYNOX_VAULT_KEY'];
+    await dispatch(memoryUpdateTool as ToolEntry, input, { memory: memoryMock({ update: vi.fn(async () => true) }), knowledgeLayer: kg });
+    await settle();
+    expect(calls.flat().join('\n'), 'control: a memory without its own mask, the value is no env secret').toContain(STORED);
+
+    calls.length = 0;
+    const maskText = (t: string): string => t.split(STORED).join('***');
+    await dispatch(memoryUpdateTool as ToolEntry, input, { memory: memoryMock({ update: vi.fn(async () => true), maskText }), knowledgeLayer: kg });
+    await settle();
+    expect(calls, 'the graph was asked to edit').toHaveLength(1);
+    expect(calls[0]![1]).toContain('renews in April');
+    expect(calls[0]![1]).not.toContain(STORED);
+  });
+
   it('any publish, as an untrusted turn\'s lines are published: the graph stores it masked', async () => {
     const publish = (): void => {
       channels.memoryStore.publish({ namespace: 'knowledge', content: `line with ${CANARY}`, scopeType: 'context', scopeId: 'proj-1', sourceChannel: 'agent', sourceUntrusted: true });

@@ -1881,7 +1881,7 @@ export class Engine {
       // The log a mandate's derived entry is recorded in (660a-3); read per write, like the
       // flag above.
       () => this._toolContext.auditLog,
-      // The flat file's mask, read per write: the store can be opened after boot.
+      // The flat file's mask, read per write.
       knowledgeMask(() => this.secretStore),
     );
 

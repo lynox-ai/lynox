@@ -960,8 +960,8 @@ function namespaceLabel(ns: unknown): string {
 }
 
 /**
- * The mask the flat file uses, for the graph: the store's when there is one, read per call (it can
- * open after boot), the engine's env secrets otherwise.
+ * The mask the flat file uses, for the graph: the store's when there is one, the engine's env
+ * secrets otherwise. Read per call, so a store set later is the one used.
  */
 export function knowledgeMask(storeOf: () => Pick<SecretStore, 'maskSecrets'> | null | undefined): (text: string) => string {
   return (text) => {

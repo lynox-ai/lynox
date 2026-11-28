@@ -716,8 +716,11 @@ export const memoryUpdateTool: ToolEntry<MemoryUpdateInput> = {
           const auditLog = agent.toolContext.auditLog;
           const ref = w.correlationId;
           // The graph holds its text masked like the flat file, so both sides of the edit are
-          // masked: the old text to find what the graph stored, the new one before it is stored.
-          const maskText = (t: string): string => (agent.secretStore ? agent.secretStore.maskSecrets(t) : maskEngineEnvSecrets(t));
+          // masked with the file's own mask: the old text to find what the graph stored, the new
+          // one before it is stored. A step agent can hold no store of its own while its memory
+          // masks with the engine's; the memory's mask is the one the file got.
+          const memoryMask = agent.memory?.maskText?.bind(agent.memory);
+          const maskText = memoryMask ?? maskEngineEnvSecrets;
           const oldText = maskText(input.old_content);
           const newText = maskText(input.new_content);
           void runOutsideCallSlot(async () => withInstanceWriteAs(actor, auditLog, {
