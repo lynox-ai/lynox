@@ -361,10 +361,11 @@ export const TOOL_AUDIT_INPUT_MAX_CHARS = 2000;
 const TOOL_AUDIT_MASK_MARGIN = 1024;
 
 /**
- * A tool input as the audit records it: masked over the margin past the cut, then cut. Masking
- * shortens the text, so a cut taken after it can reach past the margin, to a credential the margin
- * ended inside and the mask did not find. When the input ran past the margin, the record therefore
- * ends at least one margin before the masked text does; that end lies before the margin's own end.
+ * A tool input as the audit records it: masked over the margin past the cut, then cut. A mask can
+ * be shorter than what it replaces, so a cut taken after it can reach past the margin, to a
+ * credential the margin ended inside and the mask did not find. Only the unmatched tail stays
+ * verbatim, so when the input ran past the margin the record ends at least one margin before the
+ * masked text does; that end lies before the margin's own end.
  */
 export function auditInputText(input: unknown, mask: (text: string) => string): string {
   const full = JSON.stringify(input) ?? '';

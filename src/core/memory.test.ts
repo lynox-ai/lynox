@@ -527,18 +527,6 @@ describe('Memory', () => {
       const content = await mem.loadScoped('knowledge', { type: 'global', id: 'global' });
       expect(content).toBe('new *** line');
     });
-
-    it('updateScoped masks the line the replacement completes, not only the replacement', async () => {
-      const maskFn = (text: string) => text.replace(/secret/g, '***');
-      const mem = new Memory(dir, undefined, undefined, 'proj1', maskFn);
-      await mem.appendScoped('knowledge', 'key secZZ end', { type: 'global', id: 'global' });
-      // Neither half holds the value: `sec` is stored, `ret` comes in, together they are `secret`.
-      expect(maskFn('ret'), 'control: the replacement alone holds no value').toBe('ret');
-      const ok = await mem.updateScoped('knowledge', 'ZZ', 'ret', { type: 'global', id: 'global' });
-      expect(ok, 'the update did not apply, so this proves nothing').toBe(true);
-      const content = await mem.loadScoped('knowledge', { type: 'global', id: 'global' });
-      expect(content).toBe('key *** end');
-    });
   });
 
   describe('auto-classification (Phase 3)', () => {

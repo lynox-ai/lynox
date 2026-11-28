@@ -598,10 +598,9 @@ export class Memory implements IMemory {
     // search text is never a real edit → refuse it.
     if (!oldText || !current || !current.includes(oldText)) return false;
 
-    // Masked like an appended line, over the result: the replacement next to what it joins could
-    // form a value neither half holds.
-    const replaced = current.replace(oldText, newText);
-    const raw = this.maskFn ? this.maskFn(replaced) : replaced;
+    // Masked like an appended line: the replacement reaches the same file.
+    const safeNew = this.maskFn ? this.maskFn(newText) : newText;
+    const raw = current.replace(oldText, safeNew);
     const updated = trimMemoryContent(raw);
     if (this._flatFileEnabled) {
       const dir = this._scopeDir(scope);

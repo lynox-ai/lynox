@@ -3282,15 +3282,18 @@ describe('Agent', () => {
 
     it('leaves none of an env secret across the margin\'s end when masking shortened the text before it', () => {
       const saved = process.env['LYNOX_VAULT_KEY'];
-      // Fifty masked copies shorten the text by far more than the gap between the cut (2000) and
-      // the margin's end (3024): a cut taken after masking would reach the copy that ends there.
-      const copies = Array.from({ length: 50 }, () => envCanary).join(' ');
+      // Seventy masked copies shorten the text by more than the gap between the cut (2000) and the
+      // margin's end (3024): a cut taken after masking reaches the copy that ends there.
+      const copies = Array.from({ length: 70 }, () => envCanary).join(' ');
       // `{"data":"` is 9 characters: the last copy starts 6 before the margin's end at 3024.
       const input = { data: `${copies} ${'x'.repeat(3024 - 9 - copies.length - 1 - 6)}${envCanary}${'y'.repeat(100)}` };
       try {
         delete process.env['LYNOX_VAULT_KEY'];
         expect(auditInputText(input, maskEngineEnvSecrets), 'control: without the env value the copies show').toContain(envCanary);
         process.env['LYNOX_VAULT_KEY'] = envCanary;
+        // Control: the earlier order, a cut after masking, leaves the copy's first part.
+        const earlier = maskEngineEnvSecrets(JSON.stringify(input).slice(0, 3024)).slice(0, 2000);
+        expect(earlier, 'control: a cut after masking reaches the copy across the margin').toContain(envCanary.slice(0, 6));
         const recorded = auditInputText(input, maskEngineEnvSecrets);
         expect(recorded.startsWith('{"data":"'), 'the input is recorded').toBe(true);
         expect(recorded).not.toContain(envCanary.slice(0, 6));
