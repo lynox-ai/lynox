@@ -1122,7 +1122,7 @@ function jsonTextHides(text: string, readings: Iterable<string>, mask: (text: st
 
 function jsonTextHidesRead(text: string, readings: Iterable<string>, mask: (text: string) => string, unread: boolean, budget: { left: number }): boolean {
   const ofText = [...readings];
-  const literalSeen = new Set<string>();
+  const literalSeen: LiteralsRead = { values: new Set(), literals: new Set() };
   for (const read of [...ofText, ...formSides(text).flatMap((side) => [...serverReadings(side)])]) {
     if (escapedLiteralHides(read, mask, literalSeen, 0)) return true;
   }
@@ -1162,6 +1162,16 @@ function jsonTextHidesRead(text: string, readings: Iterable<string>, mask: (text
 const LITERAL_READ_DEPTH = 3;
 
 /**
+ * What one {@link jsonTextHidesRead} call has read so far: the unescaped values, and the literals
+ * as written, quotes included. A literal is read the same way wherever it stands (its reading
+ * depends on its text alone, the quotes included, see {@link unescapedLiteral}), so once it was
+ * read its value is in `values` and reading it again would end at that check: skipping it before
+ * the unescape skips nothing that check would not. Both are made anew for each call, since the
+ * mask is the call's own.
+ */
+interface LiteralsRead { readonly values: Set<string>; readonly literals: Set<string> }
+
+/**
  * Whether a JSON string literal written anywhere in `text` holds a secret `mask` knows once it is
  * unescaped, as that string or in a server reading of it, and so on for literals inside it. Read
  * from the literals, not from a parse: a server's parser may take text `JSON.parse` refuses
@@ -1171,13 +1181,16 @@ const LITERAL_READ_DEPTH = 3;
  * counts as holding nothing, so it never makes text unshowable that holds no secret. Only a literal
  * with an escape is read: one without has its text as written, which the mask already saw.
  */
-function escapedLiteralHides(text: string, mask: (text: string) => string, seen: Set<string>, depth: number): boolean {
+function escapedLiteralHides(text: string, mask: (text: string) => string, seen: LiteralsRead, depth: number): boolean {
   if (depth >= LITERAL_READ_DEPTH || !text.includes('\\')) return false;
   for (const piece of literalPieces(text)) {
     for (const literal of escapedLiterals(piece)) {
+      // The same literal stands in several pieces (the text, its line, a part after `&`).
+      if (seen.literals.has(literal)) continue;
+      seen.literals.add(literal);
       const value = unescapedLiteral(literal);
-      if (seen.has(value)) continue;
-      seen.add(value);
+      if (seen.values.has(value)) continue;
+      seen.values.add(value);
       for (const read of serverReadings(value)) {
         if (mask(read) !== read) return true;
         if (escapedLiteralHides(read, mask, seen, depth + 1)) return true;

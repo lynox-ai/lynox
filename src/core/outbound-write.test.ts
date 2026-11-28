@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -1546,9 +1546,22 @@ describe('a secret inside JSON text inside a value', () => {
       expect(bodyForQuestion(`x "y {"t":"\\u0068un\\"ter2secret"} z"`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
       // An escaped backslash right before the closing quote: the quote still ends the literal.
       expect(bodyForQuestion(`x "y {"t":"\\u0068${STORED.slice(1)}\\\\"} z"`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      // The same with no quote of its kind after it, so only that quote can close the literal.
+      expect(bodyForQuestion(`{'t':"\\u0068${STORED.slice(1)}\\\\"}`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
       // Controls: the same shapes around no secret are shown.
       expect('text' in bodyForQuestion(`x "y {"t":"\\u0061un\\"ter"} z"`, masked, 'text/plain')).toBe(true);
       expect('text' in bodyForQuestion(`x "y {"t":"\\u0061\\\\"} z"`, masked, 'text/plain')).toBe(true);
+      expect('text' in bodyForQuestion(`{'t':"\\u0061\\\\"}`, masked, 'text/plain')).toBe(true);
+    });
+
+    it('a literal read for one question is read again for the next, whose secret differs', () => {
+      const text = `x "y {"t":"\\u0068${STORED.slice(1)}"} z"`;
+      const other = (t: string) => t.replaceAll('zz-other-secret', '***');
+      for (let round = 0; round < 2; round++) {
+        expect('text' in bodyForQuestion(text, other, 'text/plain')).toBe(true);
+        expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      }
     });
 
     it('a stored value that holds `&` or `=`, behind a stray quote', () => {
@@ -1572,22 +1585,42 @@ describe('a secret inside JSON text inside a value', () => {
     });
 
     it('reads stray and escaped quotes of every kind in time linear in their length', () => {
-      const time = (text: string) => { const t0 = performance.now(); bodyForQuestion(text, mask, 'text/plain'); return performance.now() - t0; };
-      // Escaped quotes, then one that is not; quotes of every kind with an escape between each two;
-      // long runs of backslashes before quotes.
-      const escapedRun = (n: number) => `${'\\"'.repeat(n)}"\\u0061`;
-      const everyKind = (n: number) => `${"\"\\a'\\b`\\c ".repeat(n)}`;
-      const backslashes = (n: number) => `${'\\\\\\\\"'.repeat(n)}`;
-      // Literals whose value has many readings, and literals inside literals of each other kind.
-      const readings = (n: number) => `${'"%25\\a%2525\\b" '.repeat(n)}`;
-      const nested = (n: number) => `${`\`'\\"%25\\\\\\\\u0061\\\\"'\` `.repeat(n)}`;
-      for (const make of [escapedRun, everyKind, backslashes, readings, nested]) {
-        time(make(1000));
-        const small = time(make(4_000));
-        const large = time(make(64_000));
+      // Each size stays under the reading budget, and every run must be read, not given up as
+      // unreadable: a run that stops at the budget is fast whatever the reading costs.
+      const time = (text: string) => {
+        expect(text.length).toBeLessThan(READING_BUDGET_CHARS);
+        const t0 = performance.now();
+        const shown = bodyForQuestion(text, mask, 'text/plain');
+        const ms = performance.now() - t0;
+        expect(shown).not.toEqual({ unshowable: 'unreadable' });
+        return ms;
+      };
+      /** `unit(i)` repeated with its index until the text is `chars` long. */
+      const build = (unit: (i: number) => string, chars: number) => {
+        const parts: string[] = [];
+        let length = 0;
+        for (let i = 0; length < chars; i++) { const part = unit(i); parts.push(part); length += part.length; }
+        return parts.join('');
+      };
+      const nest = (inner: string, quote: string) => quote + inner.replace(/\\/g, '\\\\').replaceAll(quote, `\\${quote}`) + quote;
+      const units: Array<(i: number) => string> = [
+        // Escaped quotes; quotes of every kind with an escape between each two; backslash runs before quotes.
+        () => '\\"',
+        (i) => `"\\a${i}'\\b${i}\`\\c${i} `,
+        () => '\\\\\\\\"',
+        // Literals whose value has many readings, literals whose value splits at `&`, and literals
+        // inside literals of each other kind, each with its own value so that none is read only once.
+        (i) => `"%25x${i}\\a%2525\\b" `,
+        (i) => `"%2526${i}\\a" '%2526${i}\\b' `,
+        (i) => `${nest(nest(nest(`%25x${i}\\u0061`, '"'), "'"), '`')} `,
+      ];
+      for (const unit of units) {
+        time(build(unit, 3_000));
+        const small = time(build(unit, 3_000));
+        const large = time(build(unit, 48_000));
         // Sixteen times the text: linear stays well under 256 times the time, quadratic does not.
-        expect(large).toBeLessThan(Math.max(small, 5) * 48);
-        expect(large).toBeLessThan(3_000);
+        expect(large).toBeLessThan(Math.max(small, 5) * 64);
+        expect(large).toBeLessThan(4_000);
       }
     });
 
