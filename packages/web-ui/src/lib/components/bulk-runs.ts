@@ -773,13 +773,22 @@ export const BULK_NAME_FIT = '[overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)
 /** A target's name (a product's title) cut where it may break inside its box (U-387): after a space,
  *  a slash, a dot or an underscore, never at a hyphen. Each piece keeps what ends it: the spaces after
  *  it, and a run of separators whole. No cut after a dot or a slash between two digits (`1.5 kg`, `3/4`
- *  read as one number), and none after separators that open a word (`.NET`, a loose dot). A name above
+ *  read as one number), and none after separators that do not follow a letter or a digit (`.NET`,
+ *  `(.NET`, a loose dot). A name above
  *  {@link BULK_KEY_PARTS_MAX} characters stays one piece. */
 export function bulkNameParts(name: string): string[] {
 	if (name.length > BULK_KEY_PARTS_MAX) return [name];
 	const sep = /[./_]/;
 	const space = /\s/;
 	const digit = /\p{Nd}/u;
+	const wordChar = /[\p{L}\p{N}]/u;
+	// A run of separators cuts only when a letter or a digit stands right before it: `(.NET`, `".NET"`,
+	// `..x` and a loose dot stay whole.
+	const opensAfterWord = (i: number): boolean => {
+		let j = i;
+		while (j > 0 && sep.test(name[j - 1] ?? '')) j--;
+		return wordChar.test(name[j - 1] ?? '');
+	};
 	const pieces: string[] = [];
 	let start = 0;
 	for (let i = 0; i < name.length - 1; i++) {
@@ -789,10 +798,12 @@ export function bulkNameParts(name: string): string[] {
 			? !space.test(next)
 			: sep.test(c) && !sep.test(next) && !space.test(next)
 				&& !(c !== '_' && digit.test(name[i - 1] ?? '') && digit.test(next))
-				&& [...name.slice(start, i + 1)].some((ch) => !sep.test(ch));
+				&& opensAfterWord(i);
 		if (cut) {
-			pieces.push(name.slice(start, i + 1));
-			start = i + 1;
+			// A dot that ends a run and opens a word (`ASP/.NET`) moves on with that word.
+			const end = c === '.' && i > start && sep.test(name[i - 1] ?? '') && /\p{L}/u.test(next) ? i : i + 1;
+			pieces.push(name.slice(start, end));
+			start = end;
 		}
 	}
 	if (start < name.length) pieces.push(name.slice(start));

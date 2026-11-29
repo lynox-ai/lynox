@@ -308,9 +308,9 @@ describe('a target key in the preview', () => {
 		const key = target.querySelector('table [data-testid="bulk-target-key"]');
 		expect(key?.textContent).toBe(handle);
 		expect(key?.classList.contains('break-all')).toBe(false);
-		// A part longer than the line breaks inside on a narrow screen (`anywhere`), and keeps its column wide
-		// on a wide one (`break-word`); never `break-all`.
-		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
+		// A part longer than the line breaks inside on a narrow screen (`anywhere`), and from `sm` only a part
+		// longer than the column's cap does (`break-word` under the cap); never `break-all`.
+		expect(key?.className).toBe('inline-block max-w-full align-top text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
 		// Each place it may break, and only those: the text before every <wbr> ends in „-“, „.“ or „_“.
 		const before = [...(key?.childNodes ?? [])].flatMap((n, i, all) => (n.nodeName === 'WBR' ? [all[i - 1]?.textContent ?? ''] : []));
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
@@ -327,7 +327,7 @@ describe('a target key in the preview', () => {
 		const key = target.querySelector('[data-testid="bulk-undo-creates"]')?.parentElement?.querySelector('[data-testid="bulk-target-key"]');
 		expect(key?.textContent).toBe('teeabendruhesommer2026');
 		expect(key?.querySelectorAll('wbr').length).toBe(0);
-		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
+		expect(key?.className).toBe('inline-block max-w-full align-top text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
 	});
 
 	// A key wraps after its separators only where the page shows the key; a product with a title the
@@ -348,7 +348,7 @@ describe('a target key in the preview', () => {
 	// A name read „Senche/a 001“ beside the diff (U-387): the name is now one box that moves to the next line
 	// whole, and a longer one breaks between words or after a slash, a dot or an underscore; every piece is its
 	// own box, and only a piece longer than the line breaks inside: on a narrow screen anywhere, so the table fits
-	// the screen, and on a wide one only where it would leave the cell, so the column stays as wide as a piece;
+	// the screen, and from `sm` only a piece longer than the column's cap, so the values keep their room;
 	// never `break-all`. The spaces stay text between the pieces.
 	it('shows a product\'s title of several words as one box of whole words, each its own box, with the spaces between them as text', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
@@ -421,7 +421,7 @@ describe('a target key in the preview', () => {
 		expect(pieces.map((c) => c.textContent).join(' ')).toBe(name.replace(/ +/g, ' ').trim());
 	});
 
-	it('cuts a name after a space, a slash, a dot or an underscore, never at a hyphen, between digits or after a word\'s opening dot, and leaves a name above the bound in one piece', async () => {
+	it('cuts a name after a space, a slash, a dot or an underscore, never at a hyphen, after a dot or a slash between digits or after separators that open a word, and leaves a name above the bound in one piece', async () => {
 		const { bulkNameParts, BULK_KEY_PARTS_MAX } = await import('./bulk-runs.js');
 		expect(bulkNameParts('Grüntee-Mischung Nr. 3')).toEqual(['Grüntee-Mischung ', 'Nr. ', '3']);
 		expect(bulkNameParts('a/b.c_d-e f')).toEqual(['a/', 'b.', 'c_', 'd-e ', 'f']);
@@ -431,9 +431,10 @@ describe('a target key in the preview', () => {
 		expect(bulkNameParts('.NET Core 2.0/x')).toEqual(['.NET ', 'Core ', '2.0/', 'x']);
 		expect(bulkNameParts('Set ..x und _y')).toEqual(['Set ', '..x ', 'und ', '_y']);
 		expect(bulkNameParts('2026_2027')).toEqual(['2026_', '2027']);
+		expect(bulkNameParts('Buch (.NET Edition) "x" ASP/.NET')).toEqual(['Buch ', '(.NET ', 'Edition) ', '"x" ', 'ASP/', '.NET']);
 		const long = 'x '.repeat(BULK_KEY_PARTS_MAX);
 		expect(bulkNameParts(long)).toEqual([long]);
-		for (const v of ['Sencha 001', 'a  b', ' lead', 'trail ', '..x', 'x/./y', '1.5', '.', ' .', 'a. b', '1./2']) expect(bulkNameParts(v).join('')).toBe(v);
+		for (const v of ['Sencha 001', 'a  b', ' lead', 'trail ', '..x', 'x/./y', '1.5', '.', ' .', 'a. b', '1./2', 'a/.b', 'a_.B', 'a/..b']) expect(bulkNameParts(v).join('')).toBe(v);
 	});
 
 	// An undo's approval lists its targets in the same table, as blocks on a narrow screen (U-466).
@@ -446,7 +447,7 @@ describe('a target key in the preview', () => {
 		const key = target.querySelector('[data-testid="bulk-target-row"] [data-testid="bulk-target-key"]');
 		expect(key?.textContent).toBe(handle);
 		expect(key?.classList.contains('break-all')).toBe(false);
-		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
+		expect(key?.className).toBe('inline-block max-w-full align-top text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
 		const before = [...(key?.childNodes ?? [])].flatMap((n, i, all) => (n.nodeName === 'WBR' ? [all[i - 1]?.textContent ?? ''] : []));
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
 	});
