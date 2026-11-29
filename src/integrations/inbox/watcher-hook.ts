@@ -31,7 +31,7 @@ import type { MailEnvelope } from '../mail/provider.js';
 import { prefilter, TWO_LABEL_SUFFIXES } from '../mail/triage/rules.js';
 import { listConfirmed, senderConfirmed } from '../mail/authentication-results.js';
 import { hasProviderThread, parentMessageIds, resolveThreadKey } from '../mail/thread-key.js';
-import type { InboxChannel, InboxItem, InboxRule } from '../../types/index.js';
+import type { InboxChannel, InboxItem } from '../../types/index.js';
 import type { ClassifierPromptInput } from './classifier/index.js';
 import type { InboxRulesLoader } from './rules-loader.js';
 import type { InboxQueuePayload } from './runner.js';
