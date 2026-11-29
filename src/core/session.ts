@@ -94,7 +94,7 @@ import type { KnowledgeLayer } from './knowledge-layer.js';
 import type { DataStore } from './data-store.js';
 import type { BatchIndex } from './batch-index.js';
 import type { PluginManager } from './plugins.js';
-import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, principalTag, runAuthorTag } from './request-principal.js';
+import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, ownedBy, principalTag, runAuthorTag } from './request-principal.js';
 import { OwnerKnownTargets } from './owner-known-targets.js';
 import { ConversationLatch } from './conversation-latch.js';
 import type { RequestPrincipal } from './request-principal.js';
@@ -182,6 +182,22 @@ export function classifyRunFailure(err: unknown): { noteCode: string; report: bo
   if (err instanceof ToolCallImitationError) return { noteCode: 'tool_call_imitation', report: true };
   if (err instanceof RunAbortedError) return { noteCode: 'run_interrupted', report: true };
   return { noteCode: 'provider_error', report: true };
+}
+
+/** The fixed text of {@link ForeignThreadRunRefusedError}. */
+export const FOREIGN_THREAD_RUN_REFUSAL = 'Session.run: a run of someone other than the owner writes only into a conversation of its own; this one is not, or it cannot be checked.';
+
+/**
+ * Thrown by `run()`, before anything is appended, when the run's principal is not the owner and
+ * the conversation it would write into is not theirs: another's row, no row at all, or no thread
+ * store to ask. The routes and the worker refuse such a run before it gets here; this is the
+ * second layer, so that a path which one day does not turns into a refusal instead of a write.
+ */
+export class ForeignThreadRunRefusedError extends Error {
+  constructor() {
+    super(FOREIGN_THREAD_RUN_REFUSAL);
+    this.name = 'ForeignThreadRunRefusedError';
+  }
 }
 
 export class InternalRunBlockedError extends Error {
@@ -953,6 +969,33 @@ export class Session {
    * managed hosting does not take it as a group, so every report of the run would count alone.
    */
   run(task: string | unknown[], runOptions?: RunOptions): Promise<string> {
+    // Checked for every caller, `internal` or not: the flag is the caller's to set, so it cannot
+    // be what lets a run past. Compaction, which serves a run already checked, does not come
+    // through here (`_runCompaction`).
+    if (!this._mayWriteHere(runOptions?.principal ?? this._principal)) return Promise.reject(new ForeignThreadRunRefusedError());
+    return this._runChecked(task, runOptions);
+  }
+
+  /**
+   * Whether `principal` may write into this session's conversation: the owner always; anyone else
+   * only into a row of their own. No row, or no store to ask, is not theirs (fail closed).
+   */
+  private _mayWriteHere(principal: RequestPrincipal): boolean {
+    if (principal.kind === 'owner') return true;
+    try {
+      return ownedBy(this.engine.getThreadStore()?.getThread(this.sessionId) ?? undefined, principal);
+    } catch {
+      return false;
+    }
+  }
+
+  /** The summariser run of {@link compact}: it serves the run whose conversation it compacts, which
+   *  `run()` already checked, so it is not checked again. Private, so no caller can reach it. */
+  private _runCompaction(task: string, runOptions: Omit<RunOptions, 'internal'>): Promise<string> {
+    return this._runChecked(task, { ...runOptions, internal: true });
+  }
+
+  private _runChecked(task: string | unknown[], runOptions?: RunOptions): Promise<string> {
     if (runOptions?.internal === true) return this._run(task, runOptions);
     if (runOptions?.runGroupId !== undefined && !RUN_GROUP_ID_FORMAT.test(runOptions.runGroupId)) {
       return Promise.reject(new Error('Session.run: `runGroupId` must match RUN_GROUP_ID_FORMAT when supplied.'));
@@ -2212,7 +2255,7 @@ export class Session {
     //
     // `reset()` further down clears it — the fresh-conversation path, whose
     // post-compaction seed carries no untrusted marker for `loadMessages` to
-    // re-derive from. The summariser run below (`this.run(..., { internal: true })`)
+    // re-derive from. The summariser run below (`_runCompaction`, internal)
     // rebuilds the agent around its tier swap; those rebuilds carry the latch
     // themselves (`_rebuildAgentKeepingConversation`), so the re-arm on the
     // early-return path at `if (!summary)` is a second guard there, not the only one.
@@ -2264,7 +2307,7 @@ export class Session {
       // a scoped override; `run()` restores the session's real configured tier
       // once this call returns (see the `modelTier` handling in run()).
       const compactionTier = this.engine.getUserConfig().compaction_model ?? DEFAULT_COMPACTION_MODEL;
-      summary = await this.run(prompt, { noTools: true, internal: true, modelTier: compactionTier });
+      summary = await this._runCompaction(prompt, { noTools: true, modelTier: compactionTier });
     } catch {
       // The summary run was blocked by a pre-run guard (InternalRunBlockedError
       // is THROWN so a guard's block string can't masquerade as a summary) OR it
