@@ -431,6 +431,8 @@ describe('a target key in the preview', () => {
 		expect(bulkNameParts('.NET Core 2.0/x')).toEqual(['.NET ', 'Core ', '2.0/', 'x']);
 		expect(bulkNameParts('Set ..x und _y')).toEqual(['Set ', '..x ', 'und ', '_y']);
 		expect(bulkNameParts('2026_2027')).toEqual(['2026_', '2027']);
+		// A run of separators stays whole and the cut falls after it.
+		expect(bulkNameParts('x/./y Tee_./Mix')).toEqual(['x/./', 'y ', 'Tee_./', 'Mix']);
 		const long = 'x '.repeat(BULK_KEY_PARTS_MAX);
 		expect(bulkNameParts(long)).toEqual([long]);
 		for (const v of ['Sencha 001', 'a  b', ' lead', 'trail ', '..x', 'x/./y', '1.5', '.', ' .', 'a. b', '1./2']) expect(bulkNameParts(v).join('')).toBe(v);
