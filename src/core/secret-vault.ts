@@ -171,15 +171,36 @@ export function vaultRepinnedText(dataDir: string): string {
     'lynox now uses the current key for the vault.';
 }
 
+/** What kept an empty vault from being pinned to the loaded key. */
+export interface RepinRefusal {
+  /** The entries of the data directory, and the backup directory, that hold data under the vault's key. */
+  readonly blockers: readonly string[];
+  /** The configured backup directory outside the data directory, when it is one of the blockers. */
+  readonly backupDir?: string | undefined;
+}
+
 /**
- * The sentence added to {@link vaultKeyMismatchText} when the vault is empty but the directory
- * holds data under the vault's key: which entries kept lynox from moving the vault to the current
- * key, and what to do. Operator text in the log, not a page.
+ * The sentence an operator reads instead of {@link vaultKeyMismatchText} when the vault holds no
+ * secret but the data directory (or the backup directory) holds data under the vault's key (U-329
+ * N2). It names what is in the way and the way back (the right key). For a key that is lost it
+ * does not say to move the vault alone, which would leave that data unreadable beside a new vault,
+ * but to move the whole data directory, and the backup directory when it lies outside it.
  */
-export function vaultRepinRefusedText(dataDir: string, blockers: readonly string[]): string {
-  return `The vault holds no secrets, but lynox does not move it to the current key, because ${dataDir} ` +
-    `holds data written under the vault's key: ${blockers.join(', ')}. ` +
-    'Deliver the key the vault was created with (LYNOX_VAULT_KEY) and start lynox again.';
+export function vaultRepinRefusedText(dataDir: string, refusal: RepinRefusal): string {
+  const startOver = refusal.backupDir !== undefined
+    ? `To start over, stop lynox, move the whole data directory ${dataDir} and the backup directory ${refusal.backupDir} aside, ` +
+      'and start again: lynox then starts with new, empty data and default settings. ' +
+      'Keep the moved directories: if the original key turns up, they open with it again.'
+    : `To start over, stop lynox, move the whole data directory ${dataDir} aside, and start again: ` +
+      'lynox then starts with new, empty data and default settings. ' +
+      'Keep the moved directory: if the original key turns up, it opens with it again.';
+  return `lynox does not start: LYNOX_VAULT_KEY does not open the existing vault (vault.db in ${dataDir}). ` +
+    'The vault was written with a different key, and lynox does not write to a vault under a different key. ' +
+    `The vault holds no secrets, but lynox does not move it to the current key, because ${dataDir} ` +
+    `holds data written under the vault's key: ${refusal.blockers.join(', ')}. ` +
+    'Deliver the key the vault was created with (LYNOX_VAULT_KEY) and start lynox again. ' +
+    'If that key is lost, the vault and the data written under it cannot be read again. ' +
+    startOver;
 }
 
 /**
@@ -189,12 +210,10 @@ export function vaultRepinRefusedText(dataDir: string, blockers: readonly string
  */
 export class VaultKeyMismatchError extends Error {
   readonly blockers: readonly string[];
-  constructor(dataDir: string, blockers: readonly string[] = []) {
-    super(blockers.length > 0
-      ? `${vaultKeyMismatchText(dataDir)} ${vaultRepinRefusedText(dataDir, blockers)}`
-      : vaultKeyMismatchText(dataDir));
+  constructor(dataDir: string, refusal?: RepinRefusal | undefined) {
+    super(refusal ? vaultRepinRefusedText(dataDir, refusal) : vaultKeyMismatchText(dataDir));
     this.name = 'VaultKeyMismatchError';
-    this.blockers = blockers;
+    this.blockers = refusal?.blockers ?? [];
   }
 }
 
@@ -317,9 +336,10 @@ export class SecretVault {
     if (row) {
       if (this._openKeyCheck(row.value) === KEY_CHECK_PLAINTEXT) return;
       if (!repin) throw new VaultKeyMismatchError(dataDir);
-      const blockers = this._repinEmptyVault(dataDir, row.value, repin.backupDir);
-      if (blockers.length > 0) throw new VaultKeyMismatchError(dataDir, blockers);
-      return;
+      const outcome = this._repinEmptyVault(dataDir, row.value, repin.backupDir);
+      if (outcome === 'pinned') return;
+      // A vault that holds secrets, or whose row changed meanwhile, is refused as any foreign key is.
+      throw new VaultKeyMismatchError(dataDir, outcome === 'refused' ? undefined : outcome);
     }
     const total = this.size;
     const failed = this.undecryptableCount();
@@ -339,8 +359,9 @@ export class SecretVault {
 
   /**
    * Write the check row again under the loaded key, for a vault whose row (`foreignRow`) another
-   * key wrote, when nothing in the data directory can hold data under that other key. Returns what
-   * refused the pin, empty when it was written.
+   * key wrote, when nothing in the data directory can hold data under that other key. Returns
+   * `pinned` when it wrote the row, what is in the way when the directories refuse it, and
+   * `refused` when the vault holds secrets or its row changed meanwhile.
    *
    * Not only vault.db is written under the vault key: the run history, the engine store and the
    * backups derive their own keys from it. The directory is therefore read against an allowlist of
@@ -351,31 +372,35 @@ export class SecretVault {
    * row is only replaced while it is still `foreignRow`: two opens under two other keys cannot
    * both pin it.
    */
-  private _repinEmptyVault(dataDir: string, foreignRow: Buffer, backupDir: string | undefined): string[] {
+  private _repinEmptyVault(dataDir: string, foreignRow: Buffer, backupDir: string | undefined): 'pinned' | 'refused' | RepinRefusal {
     const blockers = listedOrUnreadable(dataDir).filter(name =>
       !FIRST_START_ENTRIES.has(name) || (FIRST_START_EMPTY_DIRS.has(name) && !isEmptyDir(join(dataDir, name))));
+    let blockingBackupDir: string | undefined;
     if (backupDir !== undefined && resolve(backupDir) !== resolve(dataDir)) {
       const held = listedOrUnreadable(backupDir, true);
-      if (held.length > 0) blockers.push(backupDir);
+      if (held.length > 0) {
+        blockers.push(backupDir);
+        blockingBackupDir = backupDir;
+      }
     }
-    if (blockers.length > 0) return blockers.sort();
+    if (blockers.length > 0) return { blockers: blockers.sort(), backupDir: blockingBackupDir };
     const { encrypted, iv, authTag } = this._encrypt(KEY_CHECK_PLAINTEXT);
     const trail = Buffer.from(JSON.stringify({
       at: new Date().toISOString(),
       previous_check_sha256: createHash('sha256').update(foreignRow).digest('hex'),
     }));
-    const refused = this.db.transaction((): string[] => {
+    const pinned = this.db.transaction((): boolean => {
       const entries = (this.db.prepare('SELECT COUNT(*) as c FROM vault_secrets').get() as CountRow).c;
-      if (entries !== 0) return ['vault.db (holds secrets)'];
+      if (entries !== 0) return false;
       const changed = this.db.prepare('UPDATE vault_meta SET value = ? WHERE key = ? AND value = ?')
         .run(Buffer.concat([iv, authTag, encrypted]), KEY_CHECK_META, foreignRow).changes;
-      if (changed !== 1) return ['vault.db (its check row changed meanwhile)'];
+      if (changed !== 1) return false;
       this.db.prepare('INSERT OR REPLACE INTO vault_meta (key, value) VALUES (?, ?)').run(KEY_REPINNED_META, trail);
-      return [];
+      return true;
     }).immediate();
-    if (refused.length > 0) return refused;
+    if (!pinned) return 'refused';
     process.stderr.write(vaultRepinnedText(dataDir) + '\n');
-    return [];
+    return 'pinned';
   }
 
   /** The decrypted check row, or null when it does not decrypt under the loaded key. */
