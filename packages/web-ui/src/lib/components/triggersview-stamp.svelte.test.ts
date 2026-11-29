@@ -89,7 +89,19 @@ async function settle(): Promise<void> {
 }
 
 /** The text outside the boxes, one piece per text node the view wrote (Svelte adds empty ones). */
-const ownText = (sel: string): string[] => [...q(sel)!.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent !== '').map((n) => n.textContent ?? '');
+// lynox's own text of an element: its text nodes, and those of the punctuation kept on a box's line
+// (`data-glued`, MarkedLine), never the text inside a box.
+const ownText = (sel: string): string[] => {
+	const out: string[] = [];
+	const walk = (el: Element): void => {
+		for (const n of el.childNodes) {
+			if (n.nodeType === Node.TEXT_NODE && n.textContent !== '') out.push(n.textContent ?? '');
+			else if (n instanceof Element && n.hasAttribute('data-glued')) walk(n);
+		}
+	};
+	walk(q(sel)!);
+	return out;
+};
 const boxes = (sel: string): string[] => [...q(sel)!.querySelectorAll('[data-foreign-value]')].map((b) => b.textContent ?? '');
 
 async function render(): Promise<void> {
@@ -191,6 +203,26 @@ describe('a schedule a mandate set up', () => {
 		expect(q('[data-stamp-hidden-text]')!.textContent).toContain('auch seinen Workflow');
 		expect(q('[data-stamp-workflow]')!.textContent).toContain('Monthly⟨U+202E⟩ mail');
 		expect(q('[data-stamp-confirm-button]')).toBeNull();
+	});
+
+	// A value of Hangul fillers alone draws an empty-looking box; it is shown by its code points, and
+	// the block says it hides characters. Korean text, which spells decomposed syllables with the
+	// fillers, reads as written.
+	it('a connection named only by Hangul fillers shows them by their code points, and the block says it hides characters', async () => {
+		previewAnswers = [{ ...PREVIEW, connections: [{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: '\u115F\u1160 \uFFA0' }] }];
+		await render();
+		expect(boxes('[data-stamp-connection]')).toContain('⟨U+115F⟩⟨U+1160⟩ ⟨U+FFA0⟩');
+		expect(q('[data-stamp-hidden-text]')).not.toBeNull();
+		expect(q('[data-stamp-confirm-button]')).toBeNull();
+	});
+
+	it('control: a Korean name with a filler in a decomposed syllable reads as written, and the block confirms', async () => {
+		const korean = '\u1100\u1160\u11A8 김';
+		previewAnswers = [{ ...PREVIEW, connections: [{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: korean }] }];
+		await render();
+		expect(boxes('[data-stamp-connection]')).toContain(korean);
+		expect(q('[data-stamp-hidden-text]')).toBeNull();
+		expect(q('[data-stamp-confirm-button]')).not.toBeNull();
 	});
 
 	it('a soft hyphen in pasted text is no reason to refuse', async () => {
@@ -412,7 +444,7 @@ describe('the list of a confirmed plan (B3)', () => {
 		rows = [{ ...CONFIRMED, stamp_listed: { ...LISTED, entries: [{ provider: 'api.crm.example', account: forged, state: 'changed' }] } }];
 		await render();
 		expect(boxes('[data-stamp-entry="changed"]')).toEqual(['api.crm.example', forged]);
-		expect(ownText('[data-stamp-entry="changed"]')).toEqual([' (', '): geändert, nicht freigegeben']);
+		expect(ownText('[data-stamp-entry="changed"]')).toEqual([' (', '):', ' geändert, nicht freigegeben']);
 	});
 	it('keeps "Check connections" in sight when its note asks for it, and hidden until hover when not', async () => {
 		// The row's other controls show on hover only; a note that names a button the owner cannot see leads nowhere.
