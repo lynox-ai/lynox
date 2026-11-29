@@ -2281,7 +2281,11 @@ describe('verdicts that differ from the rest of the run', () => {
 		const boxes = [...target.querySelectorAll('[data-testid="bulk-outlier-spread"] [data-testid="bulk-outlier-spread-host"]')];
 		expect(boxes.map((b) => b.textContent)).toEqual(hosts.slice(0, 5));
 		for (const box of boxes) {
+			expect(box.tagName).toBe('BDI');
 			expect(box.hasAttribute('data-foreign-value')).toBe(true);
+			expect(box.getAttribute('dir')).toBe('ltr');
+			expect(box.querySelector('a')).toBeNull();
+			expect([...box.querySelectorAll('span.inline-block > span')].map((e) => e.textContent)).toEqual([box.textContent!.split('.')[0] + '.', 'example']);
 			for (const cls of [...VALUE_BOX.split(' '), 'font-mono']) expect(box.classList.contains(cls), cls).toBe(true);
 			expect(box.parentElement!.classList.contains('whitespace-nowrap')).toBe(true);
 		}
