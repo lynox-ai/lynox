@@ -4477,7 +4477,7 @@ export class LynoxHTTPApi {
   ): Promise<void> {
     // A migration restore has closed the engine's stores; nothing is served until the restart.
     if (this._restoring) {
-      errorResponse(res, 503, 'A migration restore is in progress; the instance restarts in a moment.');
+      errorResponse(res, 503, 'A migration restore is in progress; the instance restarts in a moment.', 'instance_restoring');
       return;
     }
     const method = req.method ?? 'GET';
