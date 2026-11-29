@@ -1693,6 +1693,48 @@ describe('Task Tools', () => {
         expect(after(out, 'Foreign empty')[0]).toBe('    ↳ last run FAILED (2026-09-21T08:00): no reason was stored');
       });
 
+      describe('a run that also left lynox\'s lines on a connection it could not use', () => {
+        // Such a run keeps the fenced block it had: the owner reads the result with the lines under
+        // it, as before. A run without lines is the one whose text is withheld.
+        const LINE = 'The plan "Weekly" did not use Shopify (profile shop-jo). jo@kanzlei.example set it up with their own login.';
+        const withLines = (id: string, lines: string[]): void => {
+          history.updateTriggerRunResult(id, { lastRunAt: '2026-09-21T08:00:00.000Z', lastRunResult: NOTE, lastRunStatus: 'halted', lastRunCause: null, lastRunMemberNotes: lines });
+        };
+
+        it('reads for the owner as it did before: the result and the lines in the fence, and no note', async () => {
+          const id = await mkSchedule('Lines check');
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          withLines(id, [LINE]);
+          const out = await taskListTool.handler({}, makeAgent());
+          const rest = after(out, 'Lines check');
+          expect(rest[0]).toMatch(/: its text is in the block below$/);
+          expect(rest[1]).toBe('<other_run_text>');
+          expect(rest[2]).toMatch(/^Recorded by the last run of a trigger set up by eva@firm\.example\. /);
+          expect(rest[3]).toBe(`${NOTE} • ${LINE}`);
+          expect(rest[4]).toBe('</other_run_text>');
+          expect(out).not.toContain('does not repeat that text');
+        });
+
+        it('the same run without lines is withheld: the control that the lines decide it', async () => {
+          const id = await mkSchedule('No lines check');
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          withLines(id, []);
+          const out = await taskListTool.handler({}, makeAgent());
+          expect(after(out, 'No lines check')[1]).toBe(NOTE_EN('eva@firm.example'));
+          noByteOf(out, NOTE);
+          expect(out).not.toContain('other_run_text');
+        });
+
+        it('the owner\'s own trigger with lines reads exactly as before', async () => {
+          const id = await mkSchedule('Own lines check');
+          withLines(id, [LINE]);
+          const out = await taskListTool.handler({}, makeAgent());
+          expect(after(out, 'Own lines check')[0]).toContain(`${NOTE} • ${LINE}`);
+          expect(out).not.toContain('other_run_text');
+          expect(out).not.toContain('does not repeat that text');
+        });
+      });
+
       it('a stored address lynox may not show is not named: the note says someone with access', async () => {
         const id = await mkSchedule('Unshown maker');
         setTrigger(id, 'created_by', 'mandate:not an address');
