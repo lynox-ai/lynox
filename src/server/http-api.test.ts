@@ -11943,12 +11943,14 @@ describe('LynoxHTTPApi', () => {
             getToolContext: () => ({ tools: [], containment }),
           }, async () => {
             /** Opens a tail and collects what it is sent, and whether the server ended it. */
+            const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
             const follow = async (who: RequestPrincipal, runId: string): Promise<{ text: () => string; ended: Promise<void> }> => {
               api.setPrincipalResolverForTesting(() => who);
               const res = await fetch(`${baseUrl}/api/runs/${runId}/stream`, { headers: authHeaders() });
               expect(res.status, `${runId} opens`).toBe(200);
               let got = '';
               const reader = res.body!.getReader();
+              readers.push(reader);
               const decoder = new TextDecoder();
               const ended = (async () => {
                 for (;;) {
@@ -11959,6 +11961,7 @@ describe('LynoxHTTPApi', () => {
               })();
               return { text: () => got, ended };
             };
+            try {
             const helper = await follow(EVA, 'run-notes');
             const owner = await follow(OWNER_PRINCIPAL, 'run-notes');
             const starter = await follow(EVA, 'run-evas');
@@ -11971,7 +11974,8 @@ describe('LynoxHTTPApi', () => {
             CONTAINED.add('evas-shop');
             notes.append({ type: 'text', text: 'shop data for notes', agent: 'main' });
             evas.append({ type: 'text', text: 'shop data for evas', agent: 'main' });
-            await helper.ended;
+            const closed = await Promise.race([helper.ended.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 3000))]);
+            expect(closed, 'the server closed the helper\'s tail').toBe(true);
             await settle();
             expect(helper.text(), 'the helper gets nothing after the containment').not.toContain('shop data');
             expect(helper.text(), 'the run has not ended: no done').not.toContain('event: done');
@@ -11982,6 +11986,9 @@ describe('LynoxHTTPApi', () => {
             await Promise.all([owner.ended, starter.ended]);
             expect(owner.text(), 'the owner\'s tail ends with the run').toContain('event: done');
             expect(starter.text()).toContain('event: done');
+            } finally {
+              for (const reader of readers) await reader.cancel().catch(() => {});
+            }
           });
         } finally {
           CONTAINED.delete('notes');
