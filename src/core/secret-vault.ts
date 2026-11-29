@@ -97,6 +97,21 @@ export function vaultKeyMismatchText(dataDir: string): string {
 }
 
 /**
+ * The stores beside vault.db that hold values under keys derived from the vault key. While any of
+ * them exists, an empty vault whose check row another key wrote is not pinned to the loaded key.
+ */
+const REPIN_BLOCKING_STORES = ['history.db', 'engine.db'] as const;
+
+/**
+ * The warning an operator reads when an empty vault, created under another key, is pinned to the
+ * key loaded now. Nothing was stored under the other key, so nothing is lost.
+ */
+export function vaultRepinnedText(dataDir: string): string {
+  return `⚠ The vault (vault.db in ${dataDir}) was created under a different LYNOX_VAULT_KEY and holds no secrets yet. ` +
+    'lynox now uses the current key for it. Nothing stored was lost.';
+}
+
+/**
  * The vault on disk was written with another key than the one loaded. Thrown before anything is
  * written to it, so the vault stays as it was and opens again under its own key.
  */
@@ -212,11 +227,16 @@ export class SecretVault {
    *   foreign. When some do and some do not, the vault already holds entries under two keys: no
    *   row is written, because it would fix whichever key is loaded now as the right one, and the
    *   start goes on as before with the count of entries that do not decrypt.
+   * - The row is there and does not open, but the vault holds no entry and no other store of
+   *   this data directory exists yet: nothing is written under the old key, so the row is written
+   *   again under this one (`_repinEmptyVault`). That is a first start whose vault was created
+   *   under another key than the one that arrived since.
    */
   private _checkKey(dataDir: string): void {
     const row = this.db.prepare('SELECT value FROM vault_meta WHERE key = ?').get(KEY_CHECK_META) as { value: Buffer } | undefined;
     if (row) {
-      if (this._openKeyCheck(row.value) !== KEY_CHECK_PLAINTEXT) throw new VaultKeyMismatchError(dataDir);
+      if (this._openKeyCheck(row.value) === KEY_CHECK_PLAINTEXT) return;
+      if (!this._repinEmptyVault(dataDir)) throw new VaultKeyMismatchError(dataDir);
       return;
     }
     const total = this.size;
@@ -233,6 +253,35 @@ export class SecretVault {
     this.db.prepare('INSERT OR IGNORE INTO vault_meta (key, value) VALUES (?, ?)').run(KEY_CHECK_META, Buffer.concat([iv, authTag, encrypted]));
     const stored = this.db.prepare('SELECT value FROM vault_meta WHERE key = ?').get(KEY_CHECK_META) as { value: Buffer } | undefined;
     if (!stored || this._openKeyCheck(stored.value) !== KEY_CHECK_PLAINTEXT) throw new VaultKeyMismatchError(dataDir);
+  }
+
+  /**
+   * Write the check row again under the loaded key, for a vault whose row another key wrote, when
+   * nothing anywhere in this data directory is held under that other key. True when it did.
+   *
+   * Not only vault.db is written under the vault key: the run history and the engine store derive
+   * their own keys from it (`deriveHistoryEncKey`, `deriveEngineEncKey`), and so do backups. A
+   * count of their encrypted columns would miss one added later and turn this into a silent
+   * fail-open, so any history.db or engine.db file (or its -wal/-shm) refuses the new pin instead.
+   * The count of vault rows and the new row share one IMMEDIATE transaction: a writer cannot add
+   * an entry between "empty" and the pin.
+   */
+  private _repinEmptyVault(dataDir: string): boolean {
+    for (const store of REPIN_BLOCKING_STORES) {
+      for (const suffix of ['', '-wal', '-shm']) {
+        if (existsSync(join(dataDir, `${store}${suffix}`))) return false;
+      }
+    }
+    const { encrypted, iv, authTag } = this._encrypt(KEY_CHECK_PLAINTEXT);
+    const pinned = this.db.transaction((): boolean => {
+      const entries = (this.db.prepare('SELECT COUNT(*) as c FROM vault_secrets').get() as CountRow).c;
+      if (entries !== 0) return false;
+      this.db.prepare('UPDATE vault_meta SET value = ? WHERE key = ?').run(Buffer.concat([iv, authTag, encrypted]), KEY_CHECK_META);
+      return true;
+    }).immediate();
+    if (!pinned) return false;
+    process.stderr.write(vaultRepinnedText(dataDir) + '\n');
+    return true;
   }
 
   /** The decrypted check row, or null when it does not decrypt under the loaded key. */

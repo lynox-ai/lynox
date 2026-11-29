@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -80,10 +80,40 @@ describe('SecretVault key check', () => {
     expect(checkRows()).toBe(1);
   });
 
-  it('refuses a key on an empty vault that another key wrote the check row for', () => {
+  it('pins an empty vault another key created to the loaded key when no other store is beside it, with a warning', () => {
     open(KEY_A).close();
-    expect(() => open(KEY_B)).toThrow(VaultKeyMismatchError);
+    const warn = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const b = open(KEY_B);
+      b.set('PROBE_B', 'beta');
+      b.close();
+      expect(warn.mock.calls.some(([text]) => String(text).includes('holds no secrets yet'))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(checkRows()).toBe(1);
+    expect(() => open(KEY_A), 'the old key is foreign now').toThrow(VaultKeyMismatchError);
+    const again = open(KEY_B);
+    expect(again.get('PROBE_B')).toBe('beta');
+    again.close();
   });
+
+  it.each(['engine.db', 'history.db', 'engine.db-wal', 'history.db-shm'])(
+    'refuses a key on an empty vault another key created while %s is beside it, and writes nothing',
+    (store) => {
+      open(KEY_A).close();
+      const before = raw();
+      const row = before.prepare("SELECT value FROM vault_meta WHERE key = 'key_check'").get() as { value: Buffer };
+      before.close();
+      writeFileSync(join(dir, store), '');
+      expect(() => open(KEY_B)).toThrow(VaultKeyMismatchError);
+      const after = raw();
+      const kept = after.prepare("SELECT value FROM vault_meta WHERE key = 'key_check'").get() as { value: Buffer };
+      after.close();
+      expect(kept.value.equals(row.value), 'the check row is the old key\'s').toBe(true);
+      open(KEY_A).close();
+    },
+  );
 
   it('refuses a check row that decrypts under the key but to something else than the check text', () => {
     const v = open(KEY_A);
