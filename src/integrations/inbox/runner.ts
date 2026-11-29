@@ -36,7 +36,7 @@ import type { SensitiveMode } from './sensitive-content.js';
 import { createFollowUpRecorder, type AccountResolver, type FollowUpRecorderOptions, type JoinVerdict } from './thread-follow-up.js';
 import type { PrefilterRule } from '../mail/triage/rules.js';
 import type { InboxRulesLoader } from './rules-loader.js';
-import type { InboxRule } from '../../types/index.js';
+import type { InboxRule, InboxRuleMatcherKind } from '../../types/index.js';
 import { ruleReasonDe } from './rule-text.js';
 import { checkDescriptionRules } from './rule-check.js';
 import { FORWARDED_REASON_DE, isForwardedByPerson } from './classifier/forwarded.js';
@@ -94,8 +94,9 @@ export interface InboxQueuePayload {
    */
   mail?: MailEnvelope | undefined;
   /**
-   * A rule on the sender or the list-id that named the mail and would file it as handled, while
-   * the receiving server did not confirm the sender's domain (the watcher hook). It applies only when the
+   * A rule on the sender or the list-id that named the mail and would file it as handled: on the
+   * sender when the receiving server did not confirm the sender's domain, on the list-id always
+   * (the watcher hook). It applies only when the
    * classifier also sees the mail as handled, as a description rule does; no description rule is
    * checked for such a mail.
    */
@@ -220,8 +221,15 @@ function ruleVerdict(rule: InboxRule, payload: InboxQueuePayload): ClassifyResul
   return { ...base, bucket: rule.bucket, reasonDe: ruleReasonDe(rule), failReason: null, rule: { ...named, withheld: false } };
 }
 
-/** A rule on the sender or list-id the receiving server did not confirm: its bucket as it would
- *  file the mail, before the classifier's check (`unconfirmedRule`). */
+/** What the audit names as the check a rule waited for: the classifier's check of a description
+ *  rule, of a rule on a list-id, or of a rule on a sender the receiving server did not confirm. */
+function ruleStage(rule: { matcherKind: InboxRuleMatcherKind }): 'description' | 'list_id' | 'unconfirmed_sender' {
+  if (rule.matcherKind === 'matches_description') return 'description';
+  return rule.matcherKind === 'list_id' ? 'list_id' : 'unconfirmed_sender';
+}
+
+/** A rule on the sender or list-id waiting for the classifier's check: its bucket as it would
+ *  file the mail, before that check (`unconfirmedRule`). */
 function unconfirmedRuleVerdict(rule: InboxRule): ClassifyResult {
   return {
     classifierVersion: `rule:${rule.id}`, bodyTruncated: false, confidence: 1, bucket: rule.bucket, reasonDe: ruleReasonDe(rule),
@@ -415,7 +423,7 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
                 ...(rule.name !== undefined ? { rule_name: rule.name } : {}),
                 matcher_kind: rule.matcherKind,
                 // A description rule, or a rule on a sender or list-id the server did not confirm.
-                stage: rule.matcherKind === 'matches_description' ? 'description' : 'unconfirmed_sender',
+                stage: ruleStage(rule),
                 bucket: result.bucket,
                 action: rule.action,
                 ...sensitiveAudit(payload),
@@ -440,7 +448,7 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
             ...(rule !== undefined && rule.withheld !== false ? { rule_withheld: rule.id, rule_withheld_reason: rule.withheld } : {}),
             ...(rule !== undefined && rule.name !== undefined ? { rule_name: rule.name } : {}),
             ...(rule !== undefined
-              ? { matcher_kind: rule.matcherKind, stage: rule.matcherKind === 'matches_description' ? 'description' : 'unconfirmed_sender' }
+              ? { matcher_kind: rule.matcherKind, stage: ruleStage(rule) }
               : {}),
             ...(result.classifierFailReason !== undefined ? { classifier_fail_reason: result.classifierFailReason } : {}),
             ...(result !== classified ? { classifier_bucket: classified.bucket } : {}),

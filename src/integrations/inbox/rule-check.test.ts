@@ -359,9 +359,9 @@ describe('rule check in the runner, between the budget check and the classifier'
   });
 });
 
-// A rule on a sender or a list-id whose sender the receiving server did not confirm (the watcher
-// hands it on as `unconfirmedRule`): it files the mail as handled only when the classifier also
-// sees it so, as a description rule does. The audit names the rule's real kind.
+// A rule on a sender the receiving server did not confirm, or on a list-id (the watcher hands it
+// on as `unconfirmedRule`): it files the mail as handled only when the classifier also sees it so,
+// as a description rule does. The audit names the rule's real kind and the check it waited for.
 describe('a rule on a sender the receiving server did not confirm, in the runner', () => {
   const fromRule = (name?: string) => {
     const id = inbox.insertRule({ accountId: 'acct-1', matcherKind: 'from', matcherValue: 'buchhaltung@lieferant.example', bucket: 'auto_handled', action: 'archive', source: 'on_demand', ...(name !== undefined ? { name } : {}) });
@@ -381,6 +381,23 @@ describe('a rule on a sender the receiving server did not confirm, in the runner
     expect(item.ruleWithheld).toEqual({ id: r.id, name: null, reason: 'rule_withheld_classifier', matcherKind: 'from' });
     expect(item.reasonDe).toBe('Regel „buchhaltung@lieferant.example“ nicht angewandt: vom Klassifizierer');
     expect(audit(item.id).payload).toMatchObject({ rule_withheld: r.id, fail_reason: 'rule_withheld_classifier', matcher_kind: 'from', stage: 'unconfirmed_sender', bucket: 'requires_user' });
+  });
+
+  it('names a list-id rule\'s check as its own in the audit, applied or withheld', async () => {
+    const id = inbox.insertRule({ accountId: 'acct-1', matcherKind: 'list_id', matcherValue: 'news.verein.example', bucket: 'auto_handled', action: 'archive', source: 'on_demand' });
+    const r = inbox.listConfirmedRulesForAccount('acct-1').find((x) => x.id === id)!;
+    const q1 = buildInboxRunner({ state: inbox, llm: classifierSays('requires_user') });
+    q1.enqueue(payload({ unconfirmedRule: r }));
+    await q1.drain();
+    const q2 = buildInboxRunner({ state: inbox, llm: classifierSays('auto_handled') });
+    q2.enqueue(payload({ unconfirmedRule: r, threadKey: 'imap:t2' }));
+    await q2.drain();
+    const withheld = inbox.listItems().find((i) => i.threadKey === 'imap:t1')!;
+    const applied = inbox.listItems().find((i) => i.threadKey === 'imap:t2')!;
+    expect(withheld.ruleWithheld).toMatchObject({ id: r.id, matcherKind: 'list_id' });
+    expect(audit(withheld.id).payload).toMatchObject({ matcher_kind: 'list_id', stage: 'list_id' });
+    expect(applied).toMatchObject({ bucket: 'auto_handled', matchedRuleId: r.id });
+    expect(audit(applied.id).payload).toMatchObject({ matcher_kind: 'list_id', stage: 'list_id' });
   });
 
   it('files the mail under the rule when the classifier also sees it as handled', async () => {

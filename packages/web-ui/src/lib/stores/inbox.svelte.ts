@@ -107,7 +107,8 @@ export interface InboxRuleWithheld {
 	reason: InboxRuleWithheldReason;
 	/**
 	 * What the rule matched. `from` or `list_id` with a classifier or unchecked reason: a fixed rule
-	 * held back because the receiving server did not confirm the mail's sender. Null or absent on
+	 * held back for the classifier's check, on the sender because the receiving server did not
+	 * confirm it, on the list-id always. Null or absent on
 	 * items from before the engine kept it: a description rule held back by the classifier, or a
 	 * rule of any kind held back on a sensitive mail.
 	 */

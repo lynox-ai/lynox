@@ -264,19 +264,21 @@ describe('InboxReadingPane — a rule held back', () => {
 
 	// A fixed rule on the sender or the list-id, held back because the receiving server did not
 	// confirm the mail's sender. It is a fixed rule already: no fixed rule is offered.
-	describe('a fixed rule on an unconfirmed sender', () => {
+	describe('a fixed rule held back for the check', () => {
 		const DE_CLASSIFIER = 'Für diese Mail liegt keine Bestätigung des Absenders vor, und der Klassifikator ordnete sie anders ein, darum zeigt lynox sie dir.';
 		const DE_UNCHECKED = 'Für diese Mail liegt keine Bestätigung des Absenders vor, und die Prüfung konnte nicht laufen, etwa weil kein KI-Budget oder Guthaben mehr frei war, darum zeigt lynox sie dir.';
-		const UNCONFIRMED = {
-			rule_withheld_classifier: { named: `Regel „Lieferant“ zurückgehalten: ${DE_CLASSIFIER}`, unnamed: `Regel zurückgehalten: ${DE_CLASSIFIER}` },
-			rule_withheld_unchecked: { named: `Regel „Lieferant“ zurückgehalten: ${DE_UNCHECKED}`, unnamed: `Regel zurückgehalten: ${DE_UNCHECKED}` },
+		const DE_LIST_CLASSIFIER = 'Regeln für Verteilerlisten greifen erst, wenn auch der Klassifikator zustimmt; er ordnete diese Mail anders ein, darum zeigt lynox sie dir.';
+		const DE_LIST_UNCHECKED = 'Regeln für Verteilerlisten greifen erst, wenn auch der Klassifikator zustimmt; die Prüfung konnte nicht laufen, etwa weil kein KI-Budget oder Guthaben mehr frei war, darum zeigt lynox sie dir.';
+		const TEXTS = {
+			from: { rule_withheld_classifier: DE_CLASSIFIER, rule_withheld_unchecked: DE_UNCHECKED },
+			list_id: { rule_withheld_classifier: DE_LIST_CLASSIFIER, rule_withheld_unchecked: DE_LIST_UNCHECKED },
 		} as const;
 		for (const matcherKind of ['from', 'list_id'] as const) {
 			for (const reason of ['rule_withheld_classifier', 'rule_withheld_unchecked'] as const) {
-				it(`${matcherKind}, ${reason}: says the sender is not confirmed and offers no fixed rule, to the owner and a mandate`, async () => {
+				it(`${matcherKind}, ${reason}: says why the rule waits for the check and offers no fixed rule, to the owner and a mandate`, async () => {
 					for (const viewer of ['owner', 'mandate'] as const) {
 						await render(item({ id: 'rul_1', name: 'Lieferant', reason, matcherKind }), viewer);
-						expect(byTestId('inbox-rule-withheld-text')?.textContent, viewer).toBe(UNCONFIRMED[reason].named);
+						expect(byTestId('inbox-rule-withheld-text')?.textContent, viewer).toBe(`Regel „Lieferant“ zurückgehalten: ${TEXTS[matcherKind][reason]}`);
 						expect(byTestId('inbox-rule-withheld-link')?.textContent, viewer).toBe('Lieferant');
 						expect(byTestId('inbox-rule-withheld-from-sender'), viewer).toBeNull();
 						expect(byTestId('inbox-rule-withheld-from-subject'), viewer).toBeNull();
@@ -285,7 +287,7 @@ describe('InboxReadingPane — a rule held back', () => {
 						resetSettingsViewer();
 					}
 					await render(item({ id: 'rul_1', name: null, reason, matcherKind }));
-					expect(byTestId('inbox-rule-withheld-text')?.textContent).toBe(UNCONFIRMED[reason].unnamed);
+					expect(byTestId('inbox-rule-withheld-text')?.textContent).toBe(`Regel zurückgehalten: ${TEXTS[matcherKind][reason]}`);
 				});
 			}
 		}
@@ -308,18 +310,23 @@ describe('InboxReadingPane — a rule held back', () => {
 		it('says it in English too, named and unnamed', async () => {
 			setLocale('en');
 			const EN = {
-				rule_withheld_classifier: 'there is no confirmation of this mail\'s sender, and the classifier sorted it differently, so lynox shows it to you.',
-				rule_withheld_unchecked: 'there is no confirmation of this mail\'s sender, and the check could not run, for example because no AI budget or credit was left, so lynox shows it to you.',
+				from: {
+					rule_withheld_classifier: 'there is no confirmation of this mail\'s sender, and the classifier sorted it differently, so lynox shows it to you.',
+					rule_withheld_unchecked: 'there is no confirmation of this mail\'s sender, and the check could not run, for example because no AI budget or credit was left, so lynox shows it to you.',
+				},
+				list_id: { rule_withheld_classifier: 'mailing list rules only apply when the classifier agrees too; it sorted this mail differently, so lynox shows it to you.', rule_withheld_unchecked: 'mailing list rules only apply when the classifier agrees too; the check could not run, for example because no AI budget or credit was left, so lynox shows it to you.' },
 			} as const;
-			for (const reason of ['rule_withheld_classifier', 'rule_withheld_unchecked'] as const) {
-				await render(item({ id: 'rul_1', name: 'Supplier', reason, matcherKind: 'from' }));
-				expect(byTestId('inbox-rule-withheld-text')?.textContent).toBe(`Rule “Supplier” held back: ${EN[reason]}`);
-				if (component) unmount(component);
-				component = undefined;
-				await render(item({ id: 'rul_1', name: null, reason, matcherKind: 'list_id' }));
-				expect(byTestId('inbox-rule-withheld-text')?.textContent).toBe(`Rule held back: ${EN[reason]}`);
-				if (component) unmount(component);
-				component = undefined;
+			for (const matcherKind of ['from', 'list_id'] as const) {
+				for (const reason of ['rule_withheld_classifier', 'rule_withheld_unchecked'] as const) {
+					await render(item({ id: 'rul_1', name: 'Supplier', reason, matcherKind }));
+					expect(byTestId('inbox-rule-withheld-text')?.textContent).toBe(`Rule “Supplier” held back: ${EN[matcherKind][reason]}`);
+					if (component) unmount(component);
+					component = undefined;
+					await render(item({ id: 'rul_1', name: null, reason, matcherKind }));
+					expect(byTestId('inbox-rule-withheld-text')?.textContent).toBe(`Rule held back: ${EN[matcherKind][reason]}`);
+					if (component) unmount(component);
+					component = undefined;
+				}
 			}
 		});
 	});
