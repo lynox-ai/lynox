@@ -832,7 +832,7 @@ describe('maskGraphForExport', () => {
 
   it('masks each distinct text once', async () => {
     const calls: string[] = [];
-    const entities = [entity(1), { ...entity(2), entityType: 'person' }];
+    const entities: EntityRecord[] = [entity(1), entity(2)];
     await maskGraphForExport({ entities, relationships: [] }, t => { calls.push(t); return t; });
     expect(calls.filter(c => c === 'person'), 'a repeated type').toHaveLength(1);
   });
