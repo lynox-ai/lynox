@@ -4,8 +4,8 @@
  * which replaces `finalMessage` on a forced stream).
  *
  * Two kinds of client:
- *  - A Claude-wire client (Anthropic, Vertex) is COUNTED: `create` and `countTokens` from the
- *    call until their promise settles, `stream` from the call until its `done()` settles. The
+ *  - A Claude-wire client (Anthropic, Vertex) is COUNTED: `create` (not streaming, see below)
+ *    and `countTokens` from the call until their promise settles, `stream` from the call until its `done()` settles. The
  *    SDK's `MessageStream` starts its request when it is made and carries `#private` fields, so
  *    it is returned as it is, never behind a Proxy, and ended through `done().then(end, end)`,
  *    never `.finally` (a rejected `.finally` chain nobody holds would end the process). One

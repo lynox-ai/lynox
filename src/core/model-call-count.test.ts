@@ -147,18 +147,39 @@ describe('a counted client', () => {
       ? new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
       : new Response(JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'x' } }), { status: 500, headers: { 'content-type': 'application/json' } }));
     const c = countModelCalls(withWireRules(new Anthropic({ apiKey: 'test', fetch: fetchFn as unknown as typeof fetch, maxRetries: 0 })));
+    // Both surfaces: the engine streams through beta.messages.
+    const surfaces = [
+      (p: Record<string, unknown>) => c.messages.stream(p as never),
+      (p: Record<string, unknown>) => c.beta.messages.stream(p as never),
+    ];
+    for (const stream of surfaces) {
+      ok = true;
+      await inRun(async (h) => {
+        const s = stream({ model: 'claude-x', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] });
+        expect(h.quietSince()).toBeNull();
+        await s.finalMessage();
+        await tick();
+        expect(h.quietSince(), 'ended, and not marked by the SDK\'s own streaming create').not.toBeNull();
+        ok = false;
+        const f = stream({ model: 'claude-x', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] });
+        expect(h.quietSince()).toBeNull();
+        await expect(f.finalMessage()).rejects.toThrow();
+        await tick();
+        expect(h.quietSince()).not.toBeNull();
+      });
+    }
+  });
+
+  it('lets no streaming create through uncounted after a stream() call that threw', async () => {
+    const c = countModelCalls({
+      messages: { stream: () => { throw new Error('bad params'); }, create: () => Promise.resolve({}) },
+      beta: { messages: {} },
+    } as unknown as Anthropic);
     await inRun(async (h) => {
-      const s = c.messages.stream({ model: 'claude-x', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] });
-      expect(h.quietSince()).toBeNull();
-      await s.finalMessage();
+      expect(() => c.messages.stream({} as never)).toThrow('bad params');
+      await c.messages.create({ stream: true } as never);
       await tick();
-      expect(h.quietSince()).not.toBeNull();
-      ok = false;
-      const f = c.messages.stream({ model: 'claude-x', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] });
-      expect(h.quietSince()).toBeNull();
-      await expect(f.finalMessage()).rejects.toThrow();
-      await tick();
-      expect(h.quietSince()).not.toBeNull();
+      expect(h.quietSince(), 'the streaming create outside a stream() call marked the run').toBeNull();
     });
   });
 });

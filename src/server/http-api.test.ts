@@ -5294,6 +5294,7 @@ describe('LynoxHTTPApi', () => {
         let release!: () => void;
         const held = new Promise<void>((r) => { release = r; });
         let open: Promise<Response> | undefined;
+        let first: Response | undefined;
         try {
           repayRateWindow();
           // A run in a long tool call: quiet for longer than the grace period, but no question open.
@@ -5311,14 +5312,15 @@ describe('LynoxHTTPApi', () => {
           expect(second.status).toBe(429);
           expect(await second.json()).toEqual({ error: 'run_queue_full', capacity: 1, parked: 0 });
         } finally {
+          // Restored first, so a failure above cannot leave a cap of one to the cases after it.
+          engineRef.getRunExecutor = originalGetRunExecutor;
           release();
           await jsonFetch('/api/sessions/no-question-1/abort', { method: 'POST' }).then((r) => r.text()).catch(() => undefined);
-          await expectSlotReclaimed(slots, 'no-question-1');
-          const first = await open?.catch(() => undefined);
-          expect(first?.status).toBe(200);
+          first = await open?.catch(() => undefined);
           await first?.body?.cancel().catch(() => undefined);
-          engineRef.getRunExecutor = originalGetRunExecutor;
         }
+        await expectSlotReclaimed(slots, 'no-question-1');
+        expect(first?.status, 'positive control: the first run was started').toBe(200);
       });
 
       it('refuses a run once the held runs reach the hard bound, even when every one of them is free', async () => {
