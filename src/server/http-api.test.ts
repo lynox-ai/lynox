@@ -5283,6 +5283,44 @@ describe('LynoxHTTPApi', () => {
         expect(r.body).toEqual({ error: 'run_queue_full', capacity: 5, parked: 5 });
       });
 
+      it('counts a run that asks no question against the cap, however long it has called no model', async () => {
+        const { RUN_IDLE_GRACE_MS } = await import('../core/run-executor.js');
+        const engineRef = (api as unknown as { engine: { getRunExecutor: () => unknown } }).engine;
+        const originalGetRunExecutor = engineRef.getRunExecutor;
+        const { RunExecutor } = await import('../core/run-executor.js');
+        const ex = new RunExecutor(1);
+        engineRef.getRunExecutor = (): unknown => ex;
+        const slots = (api as unknown as { runningSessions: Map<string, unknown> }).runningSessions;
+        let release!: () => void;
+        const held = new Promise<void>((r) => { release = r; });
+        let open: Promise<Response> | undefined;
+        try {
+          repayRateWindow();
+          // A run in a long tool call: quiet for longer than the grace period, but no question open.
+          mockSessionRun.mockImplementationOnce(async (_task: unknown, opts?: { onRunScope?: (h: { quietSince: () => number | null }) => void }) => {
+            opts?.onRunScope?.({ quietSince: () => Date.now() - RUN_IDLE_GRACE_MS - 1 });
+            await held;
+            return 'done';
+          });
+          // Not awaited: a run that writes no event yet has not flushed its response headers.
+          open = jsonFetch('/api/sessions/no-question-1/run', { method: 'POST', body: JSON.stringify({ task: 'run the long export', protocol: 1 }) });
+          for (let i = 0; i < 400 && ex.activeCount === 0; i++) await new Promise<void>((r) => setTimeout(r, 5));
+          expect(ex.activeCount, 'positive control: the run is held').toBe(1);
+          repayRateWindow();
+          const second = await jsonFetch('/api/sessions/no-question-2/run', { method: 'POST', body: JSON.stringify({ task: 'something else', protocol: 1 }) });
+          expect(second.status).toBe(429);
+          expect(await second.json()).toEqual({ error: 'run_queue_full', capacity: 1, parked: 0 });
+        } finally {
+          release();
+          await jsonFetch('/api/sessions/no-question-1/abort', { method: 'POST' }).then((r) => r.text()).catch(() => undefined);
+          await expectSlotReclaimed(slots, 'no-question-1');
+          const first = await open?.catch(() => undefined);
+          expect(first?.status).toBe(200);
+          await first?.body?.cancel().catch(() => undefined);
+          engineRef.getRunExecutor = originalGetRunExecutor;
+        }
+      });
+
       it('refuses a run once the held runs reach the hard bound, even when every one of them is free', async () => {
         const { RUN_IDLE_GRACE_MS } = await import('../core/run-executor.js');
         // Cap 1: the bound on held runs is 2. Both parked runs are free, so the cap alone would let a third start.

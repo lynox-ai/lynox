@@ -95,7 +95,7 @@ describe('a counted client', () => {
     });
   });
 
-  it('ends a create that throws before it returns', () => {
+  it('ends a counted request that throws before it returns', () => {
     const c = countModelCalls(fakeClient(() => { throw new Error('bad params'); }, () => Promise.resolve()));
     inRun((h) => {
       expect(() => c.messages.countTokens({} as never)).toThrow('bad params');
@@ -127,12 +127,13 @@ describe('a counted client', () => {
     await inRun(async (h) => { await c.beta.messages.create({ stream: true } as never); await tick(); expect(h.quietSince()).toBeNull(); });
   });
 
-  it('marks the run when a stream has no done(), or on a method it does not count', () => {
+  it('marks the run when a stream has no done(), or on a method it does not count', async () => {
     const noDone = countModelCalls({ messages: { stream: () => ({}) }, beta: { messages: {} } } as unknown as Anthropic);
     inRun((h) => { noDone.messages.stream({} as never); expect(h.quietSince()).toBeNull(); });
     const c = countModelCalls(fakeClient(() => Promise.resolve({}), () => Promise.resolve()));
-    inRun((h) => { void c.messages.parse({} as never); expect(h.quietSince()).toBeNull(); });
-    inRun((h) => { void c.messages.batches.create({} as never); expect(h.quietSince()).toBeNull(); });
+    // Awaited before the check: a request still counted also reads null while it is open.
+    await inRun(async (h) => { await c.messages.parse({} as never); await tick(); expect(h.quietSince()).toBeNull(); });
+    await inRun(async (h) => { await c.messages.batches.create({} as never); await tick(); expect(h.quietSince()).toBeNull(); });
   });
 
   it('counts a real SDK stream behind the wire rules until it ends, on success and on a failed request', async () => {
@@ -163,13 +164,13 @@ describe('a counted client', () => {
 });
 
 describe('a client the run cap cannot count', () => {
-  it('marks the run on any request, so the run never reads as quiet', () => {
+  it('marks the run on any request, so the run never reads as quiet', async () => {
     const adapterLike = markModelCallsOnUse({
       messages: { create: () => Promise.resolve({}) },
       beta: { messages: { stream: () => ({ async *[Symbol.asyncIterator]() { /* lazy */ } }), create: () => Promise.resolve({}) } },
     } as unknown as Anthropic);
     inRun((h) => { adapterLike.beta.messages.stream({} as never); expect(h.quietSince()).toBeNull(); });
-    inRun((h) => { void adapterLike.messages.create({} as never); expect(h.quietSince()).toBeNull(); });
+    await inRun(async (h) => { await adapterLike.messages.create({} as never); await tick(); expect(h.quietSince()).toBeNull(); });
   });
 
   it('marks the run when the refusing client throws, both surfaces sharing one object', () => {

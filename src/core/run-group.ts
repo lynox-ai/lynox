@@ -30,7 +30,7 @@ interface RunGroupScope {
   lastCallEndedAt: number;
   /**
    * Set for good once the run sent a request through a client whose requests are not counted
-   * (see `countModelCalls` in `llm-client.ts`). From then on the run never reads as quiet.
+   * (see `model-call-count.ts`, applied in `createLLMClient`). From then on the run never reads as quiet.
    */
   uncountable: boolean;
 }
@@ -84,9 +84,10 @@ export function runOutsideGroup<T>(fn: () => T): T {
 //
 // The run cap (`RunExecutor`) frees a slot for a run that waits on its own question only while
 // nothing in that run calls a model. Who a request belongs to is readable only when it is made:
-// the clients are long-lived and built outside any run. So every model client counts its
+// the clients are long-lived and built outside any run. So every Claude-wire client counts its
 // requests here, in the scope of the run that makes them, and a child, a workflow step or a
-// helper started inside the run counts in the same scope because it inherits it.
+// helper started inside the run counts in the same scope because it inherits it. Every other
+// client marks the run instead (see `markModelCallsUncountable`).
 
 /**
  * Count one model request in the current run. Returns the function that ends it, idempotent;

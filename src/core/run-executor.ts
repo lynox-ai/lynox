@@ -13,9 +13,13 @@
  *      A run that waits on its own question and has called no model for
  *      {@link RUN_IDLE_GRACE_MS} does not count against `maxConcurrent` (it holds
  *      its slot for up to a day otherwise). Every run still counts against the
- *      hard bound `maxConcurrent + maxParked`, so the bound on cost and memory is
- *      twice what it was: a run freed this way that starts calling the model
- *      again keeps running, above `maxConcurrent`.
+ *      bound on held runs, `maxHeld` (`maxConcurrent` × (1 +
+ *      {@link MAX_PARKED_RUNS_PER_SLOT})), so the bound on cost and memory grows
+ *      by that factor: a run freed this way that starts calling the model again
+ *      keeps running, above `maxConcurrent`. `maxHeld` is checked where the HTTP
+ *      layer checks the cap, before a request's awaits, so it is bounded, not
+ *      exact: requests in that window together can each start (http-api.ts says
+ *      which window).
  *   2. **Abort registry (AC10):** a live run can be aborted by runId from any
  *      connection (`DELETE /api/runs/:runId`) or the stop button — the abort fn
  *      is the same `session.abort()` path the request used to own.
@@ -37,7 +41,7 @@ export const DEFAULT_MAX_CONCURRENT_RUNS = 5;
 /**
  * How long a run that waits on its own question must have called no model before its slot
  * counts as free. It covers the time a tool runs between two model calls of a child that is
- * still working; a tool that runs longer lets the run look free, and the hard bound below is
+ * still working; a tool that runs longer lets the run look free, and the bound on held runs is
  * what then holds. Estimated, not measured.
  */
 export const RUN_IDLE_GRACE_MS = 60_000;
@@ -83,7 +87,7 @@ export class RunExecutor {
     return this.active.size;
   }
 
-  /** The hard bound on held runs, free ones included. */
+  /** The bound on held runs, free ones included (bounded, not exact: see the class comment). */
   get maxHeld(): number {
     return this.maxConcurrent * (1 + MAX_PARKED_RUNS_PER_SLOT);
   }
