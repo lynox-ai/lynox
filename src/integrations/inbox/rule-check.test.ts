@@ -417,7 +417,37 @@ describe('a rule on a sender the receiving server did not confirm, in the runner
       expect(item.bucket).toBe('requires_user');
       expect(item.matchedRuleId ?? null).toBeNull();
     }
-    expect(items.find((i) => i.threadKey === 'imap:t2')?.ruleWithheld).toEqual({ id: r.id, name: null, reason: 'rule_withheld_unchecked', matcherKind: 'from' });
+    for (const item of items) {
+      expect(item.ruleWithheld, item.threadKey).toEqual({ id: r.id, name: null, reason: 'rule_withheld_unchecked', matcherKind: 'from' });
+    }
+  });
+
+  it('shows the mail with the rule named when the managed credit gate refuses the call, and asks the gate once', async () => {
+    const r = fromRule();
+    let gateCalls = 0;
+    const meteredHost = { getHooks: () => [{ onBeforeRun: () => { gateCalls++; throw new Error('credit exhausted'); } }], getContext: () => undefined } as unknown as HookHost;
+    const llm = classifierSays('auto_handled');
+    const queue = buildInboxRunner({ state: inbox, llm, meteredHost });
+    queue.enqueue(payload({ unconfirmedRule: r }));
+    await queue.drain();
+    expect(llm).not.toHaveBeenCalled();
+    expect(gateCalls).toBe(1);
+    const item = inbox.listItems()[0]!;
+    expect(item.bucket).toBe('requires_user');
+    expect(item.ruleWithheld).toEqual({ id: r.id, name: null, reason: 'rule_withheld_unchecked', matcherKind: 'from' });
+  });
+
+  it('asks the gate once for the one call it makes when the gate admits it', async () => {
+    const r = fromRule();
+    let gateCalls = 0;
+    const meteredHost = { getHooks: () => [{ onBeforeRun: () => { gateCalls++; } }], getContext: () => undefined } as unknown as HookHost;
+    const llm = classifierSays('auto_handled');
+    const queue = buildInboxRunner({ state: inbox, llm, meteredHost });
+    queue.enqueue(payload({ unconfirmedRule: r }));
+    await queue.drain();
+    expect(llm).toHaveBeenCalledTimes(1);
+    expect(gateCalls).toBe(1);
+    expect(inbox.listItems()[0]!.matchedRuleId).toBe(r.id);
   });
 
   it('a description rule the classifier overrules still writes its own kind', async () => {

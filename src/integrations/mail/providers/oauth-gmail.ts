@@ -792,8 +792,10 @@ export class OAuthGmailProvider implements MailProvider {
       sizeBytes: msg.sizeEstimate,
       ...automaticMail((name) => header(headers, name)),
       listId: listIdFromHeader(header(headers, 'List-Id')),
-      // Gmail adds its own result on top of every mail it receives; one the sender wrote stands
-      // below it, and only the top one is read. Headers come in the order they stand in the mail.
+      // Gmail adds its own result on top of a mail its servers receive over SMTP; one the sender
+      // wrote stands below it, and only the top one is read. Headers come in the order they stand
+      // in the mail. A mail that reached the account another way (fetched, imported) may carry no
+      // result of Gmail's own on top.
       authentication: topAuthenticationResults(
         (headers ?? []).filter((h) => h.name.toLowerCase() === 'authentication-results').map((h) => h.value),
         GMAIL_AUTHSERV_ID,

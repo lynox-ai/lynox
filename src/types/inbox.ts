@@ -195,10 +195,11 @@ export interface InboxRuleWithheld {
   name: string | null;
   reason: InboxRuleWithheldReason;
   /**
-   * What the rule matched: `matches_description` for a rule on a description, `from` or `list_id`
-   * for a rule on a sender or list-id withheld because the receiving server did not confirm the
-   * sender, or because the mail looked sensitive. Null on items from before it was kept, which
-   * only a description rule withheld (or a fixed rule on a sensitive mail).
+   * What the rule matched: `matches_description` for a rule on a description; `from` or
+   * `list_id` for a fixed rule withheld because the receiving server did not confirm the sender;
+   * any kind, `subject_contains` included, for a rule withheld because the mail looked sensitive.
+   * Null on items from before it was kept: a description rule the classifier overruled or could
+   * not check, or a rule of any kind on a sensitive mail.
    */
   matcherKind: InboxRuleMatcherKind | null;
 }

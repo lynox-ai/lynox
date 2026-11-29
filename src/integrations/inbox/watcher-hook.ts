@@ -198,7 +198,9 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
     // sender can write a `List-Id`. A rule that files it as needing the user still applies.
     const withheldRule = rule && rule.bucket === 'auto_handled' && sensitive.isSensitive ? rule : null;
     // A rule that files a mail as handled by its sender or its list-id, when the receiving server
-    // did not confirm that sender: anyone can write a From or a List-Id. Such a rule still applies,
+    // did not confirm the sender's domain (DMARC for the From domain, a DKIM signature by the
+    // list's domain): anyone can write a From or a List-Id. What is confirmed is the domain, not
+    // the address: anyone who may send for the domain may write any address in it. Such a rule still applies,
     // but only once the classifier also sees the mail as handled (the runner, as for a rule on a
     // description); without the check the mail is shown. A rule that files a mail as needing the
     // user applies at once, confirmed or not.

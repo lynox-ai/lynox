@@ -166,11 +166,6 @@
 	};
 
 	/**
-	 * The hint's sentence, split around the rule's name so the name can link to the rule. A mandate
-	 * cannot create a rule, so where the sentence ends by offering a fixed rule, it reads the
-	 * variant that says the owner can.
-	 */
-	/**
 	 * A fixed rule (on the sender or the list-id) held back because the receiving server did not
 	 * confirm the mail's sender, and the classifier did not see the mail as handled or could not
 	 * check it. It is a fixed rule already, so no fixed rule is offered for it.
@@ -180,6 +175,11 @@
 			&& (w.reason === 'rule_withheld_classifier' || w.reason === 'rule_withheld_unchecked');
 	}
 
+	/**
+	 * The hint's sentence, split around the rule's name so the name can link to the rule. A mandate
+	 * cannot create a rule, so where the sentence ends by offering a fixed rule, it reads the
+	 * variant that says the owner can.
+	 */
 	function withheldParts(w: InboxRuleWithheld): { before: string; name: string | null; after: string } {
 		const key = unconfirmedFixed(w)
 			? (w.reason === 'rule_withheld_classifier' ? 'inbox.rule_withheld_unconfirmed_classifier' : 'inbox.rule_withheld_unconfirmed_unchecked')

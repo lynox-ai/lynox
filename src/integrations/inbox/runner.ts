@@ -95,7 +95,7 @@ export interface InboxQueuePayload {
   mail?: MailEnvelope | undefined;
   /**
    * A rule on the sender or the list-id that named the mail and would file it as handled, while
-   * the receiving server did not confirm that sender (the watcher hook). It applies only when the
+   * the receiving server did not confirm the sender's domain (the watcher hook). It applies only when the
    * classifier also sees the mail as handled, as a description rule does; no description rule is
    * checked for such a mail.
    */
@@ -302,8 +302,12 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
 
   const queueOptions: ClassifierQueueOptions<InboxQueuePayload> = {
     classify: async (payload, ctx) => {
+      // A rule on a sender or list-id whose sender the receiving server did not confirm: when no
+      // check can run, the mail is shown and the rule is named as withheld.
+      const unconfirmed = payload.unconfirmedRule;
       // Circuit-breaker: local daily $ budget exhausted → no LLM call.
       if (budget?.isExceeded()) {
+        if (unconfirmed !== undefined) return ruleUnchecked(unconfirmed, versionStamp);
         return budgetExceededVerdict('Tagesbudget für Klassifizierer erreicht — manuell prüfen.');
       }
       // The instance's daily and monthly spending caps, on every instance; then the
@@ -313,6 +317,7 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
       // so its worst case is two single calls.
       const gate = await fireBeforeRunGate(meteredHost ?? null, 'fast', { maxCostCents: 2 * SINGLE_CALL_WORST_CASE_CENTS });
       if (gate.blockedReason !== null) {
+        if (unconfirmed !== undefined) return ruleUnchecked(unconfirmed, versionStamp);
         return budgetExceededVerdict(
           gate.capReached === 'daily' ? 'Tägliches KI-Budget erreicht — manuell prüfen.'
             : gate.capReached === 'monthly' ? 'Monatliches KI-Budget erreicht — manuell prüfen.'
@@ -341,8 +346,6 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
         }
         return check.bucket === 'auto_handled' ? verdict : ruleOverruled(hit, check);
       };
-      // A rule on the sender or the list-id whose sender the receiving server did not confirm.
-      const unconfirmed = payload.unconfirmedRule;
       if (unconfirmed !== undefined) return classifierConfirms(unconfirmed, unconfirmedRuleVerdict(unconfirmed), false);
       // Description rules: one cheap call with the account's confirmed rules; a hit files the mail.
       // No rule, no call; an automatic reply is never checked. A failed call leaves the mail to the
@@ -436,6 +439,9 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
             ...(rule !== undefined && rule.withheld === false ? { rule_id: rule.id } : {}),
             ...(rule !== undefined && rule.withheld !== false ? { rule_withheld: rule.id, rule_withheld_reason: rule.withheld } : {}),
             ...(rule !== undefined && rule.name !== undefined ? { rule_name: rule.name } : {}),
+            ...(rule !== undefined
+              ? { matcher_kind: rule.matcherKind, stage: rule.matcherKind === 'matches_description' ? 'description' : 'unconfirmed_sender' }
+              : {}),
             ...(result.classifierFailReason !== undefined ? { classifier_fail_reason: result.classifierFailReason } : {}),
             ...(result !== classified ? { classifier_bucket: classified.bucket } : {}),
             ...joinedSensitiveAudit(payload),

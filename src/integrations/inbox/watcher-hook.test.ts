@@ -920,7 +920,7 @@ describe('createInboxClassifierHook — a rule on a sender the receiving server 
     for (const [i, over] of ([
       ['no result read', {}],
       ['DKIM by another domain', checks(undefined, ['evil.example'])],
-      ['DKIM by a domain the list only ends in as text', checks(undefined, ['ws.example.com.evil'])],
+      ['DKIM by a domain the list only ends in as text', checks(undefined, ['ample.com'])],
       ['DKIM by a public suffix', { ...checks(undefined, ['co.uk']), listId: 'news.shop.co.uk' }],
       ['DMARC alone', checks('example.com')],
     ] satisfies [string, Partial<MailEnvelope>][]).entries()) {

@@ -16,24 +16,38 @@ export interface MailAuthentication {
 const HEADER_MAX_CHARS = 8192;
 const DOMAIN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
-/** `text` without RFC 5322 comments (parenthesised, nesting, `\` escaping), quoted strings kept. */
-function withoutComments(text: string): string {
+/**
+ * `text` with each comment (parenthesised) read as a space, quoted strings kept; `undefined` when
+ * the value is shaped in a way a server's own text is not. A server copies text the sender chose
+ * into its comments and properties (the envelope sender in an SPF comment, `smtp.mailfrom`), and
+ * RFC 5322 reads a quote inside a comment as a plain character: a sender's `"x);dkim=pass …;"@…`
+ * would close the comment and read as a result of its own. So a value is not read at all when a
+ * comment holds a quote, a `;`, a backslash or a comment of its own, when a `)` stands outside a
+ * comment, when a quoted string holds a parenthesis or a backslash, or when a comment or a quoted
+ * string is left open.
+ */
+function withoutComments(text: string): string | undefined {
   let out = '';
-  let depth = 0;
+  let inComment = false;
   let quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (c === '\\' && (quoted || depth > 0)) {
-      if (depth === 0) out += c + (text[i + 1] ?? '');
-      i++;
+  for (const c of text) {
+    if (inComment) {
+      if (c === ')') { inComment = false; out += ' '; continue; }
+      if (c === '"' || c === ';' || c === '\\' || c === '(') return undefined;
       continue;
     }
-    if (depth === 0 && c === '"') { quoted = !quoted; out += c; continue; }
-    if (!quoted && c === '(') { depth++; out += depth === 1 ? ' ' : ''; continue; }
-    if (!quoted && c === ')' && depth > 0) { depth--; continue; }
-    if (depth === 0) out += c;
+    if (quoted) {
+      if (c === '(' || c === ')' || c === '\\') return undefined;
+      if (c === '"') quoted = false;
+      out += c;
+      continue;
+    }
+    if (c === '(') { inComment = true; continue; }
+    if (c === ')') return undefined;
+    if (c === '"') quoted = true;
+    out += c;
   }
-  return out;
+  return inComment || quoted ? undefined : out;
 }
 
 /** `text` split at every `;` outside a quoted string. */
@@ -43,7 +57,6 @@ function splitResults(text: string): string[] {
   let start = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;
-    if (c === '\\' && quoted) { i++; continue; }
     if (c === '"') quoted = !quoted;
     else if (c === ';' && !quoted) { parts.push(text.slice(start, i)); start = i + 1; }
   }
@@ -65,18 +78,23 @@ function domainValue(value: string): string | undefined {
  */
 export function authenticationResults(value: string, authservId: string): MailAuthentication | undefined {
   if (value.length > HEADER_MAX_CHARS) return undefined;
-  const [head, ...results] = splitResults(withoutComments(value));
+  const read = withoutComments(value);
+  if (read === undefined) return undefined;
+  const [head, ...results] = splitResults(read);
   // The authserv-id, then an optional version number.
   const id = (head ?? '').split(/\s+/).filter((t) => t !== '')[0];
   if (id === undefined || id.toLowerCase() !== authservId.toLowerCase()) return undefined;
   let dmarcPassFrom: string | undefined;
   const dkimPassDomains: string[] = [];
+  // A method the server reports as passed and also as not passed is no clear statement: the
+  // second may be text a sender slipped in. It counts as not passed.
+  const notPassed = new Set<string>();
   for (const result of results) {
     const tokens = result.split(/\s+/).filter((t) => t !== '');
     const verdict = /^([a-z0-9-]+)(?:\/[0-9]+)?=([a-z]+)$/i.exec(tokens[0] ?? '');
     if (!verdict) continue;
     const method = verdict[1]!.toLowerCase();
-    if (verdict[2]!.toLowerCase() !== 'pass') continue;
+    if (verdict[2]!.toLowerCase() !== 'pass') { notPassed.add(method); continue; }
     const props = new Map<string, string>();
     for (const token of tokens.slice(1)) {
       const eq = token.indexOf('=');
@@ -94,7 +112,10 @@ export function authenticationResults(value: string, authservId: string): MailAu
       if (d !== undefined && !dkimPassDomains.includes(d)) dkimPassDomains.push(d);
     }
   }
-  return { dmarcPassFrom: dmarcPassFrom === '' ? undefined : dmarcPassFrom, dkimPassDomains };
+  return {
+    dmarcPassFrom: dmarcPassFrom === '' || notPassed.has('dmarc') ? undefined : dmarcPassFrom,
+    dkimPassDomains: notPassed.has('dkim') ? [] : dkimPassDomains,
+  };
 }
 
 /**
@@ -102,6 +123,10 @@ export function authenticationResults(value: string, authservId: string): MailAu
  * adds above everything the sender wrote, when that server is `authservId`. `values` are the
  * header's values in the order they stand in the mail, top first. A header from that server
  * further down is not read: the sender may have written it, and only the top one is the server's.
+ * This holds only for a mail that server received and delivered itself. A mail that reached the
+ * account another way (fetched from another mailbox over POP, imported or inserted through the
+ * provider's API) may carry no result of the server's own, and then a header the sender wrote
+ * under the server's id stands on top.
  */
 export function topAuthenticationResults(values: readonly string[], authservId: string): MailAuthentication | undefined {
   const top = values[0];
@@ -110,8 +135,9 @@ export function topAuthenticationResults(values: readonly string[], authservId: 
 
 /**
  * Whether the receiving server confirmed the mail's sender domain: DMARC passed for the domain of
- * its one From address. A mail with several From addresses is not confirmed, since DMARC speaks
- * for one domain. `checks` unset (no result read) is never confirmed.
+ * its one From address. It confirms the domain only, not the address: anyone who may send for that
+ * domain may write any address in it. A mail with several From addresses is not confirmed, since
+ * DMARC speaks for one domain. `checks` unset (no result read) is never confirmed.
  */
 export function senderConfirmed(from: readonly { address: string }[], checks: MailAuthentication | undefined): boolean {
   if (checks?.dmarcPassFrom === undefined || from.length !== 1) return false;
@@ -122,7 +148,9 @@ export function senderConfirmed(from: readonly { address: string }[], checks: Ma
  * Whether the receiving server confirmed who sent a list's mail: a DKIM signature that passed was
  * made by the list-id's own domain or a parent of it (`news.shop.example` by `shop.example`). A
  * public suffix (`co.uk`, which `twoLabelSuffixes` names) signs for no list: anyone can sign below
- * it. `checks` unset (no result read) is never confirmed.
+ * it. Not checked: whether the signature covers the `List-Id` header, and who else may sign for
+ * that domain (a sending service that hosts many senders' lists under its own domain signs for
+ * all of them). `checks` unset (no result read) is never confirmed.
  */
 export function listConfirmed(listId: string | undefined, checks: MailAuthentication | undefined, twoLabelSuffixes: ReadonlySet<string>): boolean {
   if (listId === undefined || checks === undefined) return false;
