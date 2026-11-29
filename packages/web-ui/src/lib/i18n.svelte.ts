@@ -1816,6 +1816,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	// disappears on focus in some AT, so it can't be the only label).
 	'chat.input_label': { de: 'Nachricht an lynox', en: 'Message lynox' },
 	'chat.send': { de: 'Senden', en: 'Send' },
+	'chat.abort': { de: 'Antwort stoppen', en: 'Stop response' },
 	'chat.model_picker.label': { de: 'Modell:', en: 'Model:' },
 	'chat.model_picker.recommended': { de: 'empfohlen', en: 'recommended' },
 	'chat.model_picker.pricier': { de: 'teurer', en: 'pricier' },
