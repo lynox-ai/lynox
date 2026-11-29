@@ -799,14 +799,15 @@ describe('readSubjectsForExport', () => {
     expect(read.subjects.filter(s => s.kind === 'other').length, 'a kind the graph block maps to no entity').toBe(150);
   });
 
-  it('puts the name, every alias and the status through the mask', async () => {
+  it('puts the kind, the name, every alias and the status through the mask', async () => {
     const id = new SubjectStore(engineDb).createSubject({ kind: 'person', name: 'Jana SECRET', aliases: ['Jana', 'J SECRET'] });
-    engineDb.getDb().prepare("UPDATE subjects SET status = 'SECRET lead' WHERE id = ?").run(id);
+    engineDb.getDb().prepare("UPDATE subjects SET status = 'SECRET lead', kind = 'SECRET kind' WHERE id = ?").run(id);
     const read = await readSubjectsForExport({ engineDb, mask: t => t.replaceAll('SECRET', '***') });
     const row = read.subjects.find(s => s.id === id)!;
     expect(row.name).toBe('Jana ***');
     expect(row.aliases).toEqual(['Jana', 'J ***']);
     expect(row.status).toBe('*** lead');
+    expect(row.kind, 'a kind the column holds outside the known set').toBe('*** kind');
   });
 
   it('marks the block when there is no engine.db, and when its store cannot be opened', async () => {

@@ -972,6 +972,8 @@ describe('export of the durable knowledge block, masked like the knowledge-graph
     const filed = dk.entries.find(e => e.text === 'Pays within 30 days');
     expect(filed?.subjectName, 'fixture: filed under its subject').toContain('Client ');
     expect(JSON.stringify(filed), 'the subject name').not.toContain(forms.base64);
+    expect(body.subjects.map(s => s.name).join('\n'), 'fixture: the subjects block lists that subject').toContain('Client ');
+    expect(JSON.stringify(body.subjects), 'the subjects block').not.toContain(forms.base64);
   }, 60_000);
 
   it('masks a long token without a prefix in a source and a block from the write check\'s length on', async () => {

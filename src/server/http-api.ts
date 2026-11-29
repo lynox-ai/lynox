@@ -15384,7 +15384,8 @@ export class LynoxHTTPApi {
       let subjectsWhole = false;
       try {
         const { EXPORT_SUBJECTS_NOTE, readSubjectsForExport } = await import('../core/graph-export.js');
-        // Set first, so the block has the same keys whether or not its read succeeds.
+        // Set first, so the block has the same keys whether or not its read succeeds (the catch
+        // sets a note of its own when the import itself failed).
         exportData['subjects_note'] = EXPORT_SUBJECTS_NOTE;
         const read = await readSubjectsForExport({ engineDb: engine.getEngineDb(), mask: graphExportMask });
         exportData['subjects'] = read.subjects;
@@ -15392,6 +15393,7 @@ export class LynoxHTTPApi {
         subjectsWhole = !read.mayBeIncomplete;
       } catch {
         exportData['subjects'] = [];
+        exportData['subjects_note'] ??= 'The stored subjects could not be read.';
         exportData['subjects_may_be_incomplete'] = true;
         process.stderr.write('⚠ /api/export: subjects could not be read — exported empty and marked incomplete\n');
       }
