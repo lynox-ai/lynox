@@ -26,14 +26,16 @@ const RESTORE_SENTENCE = {
 } as const;
 const refused = (): Response => json({ error: SERVER_TEXT, code: 'instance_restarting' }, 503);
 
-/** Sends with the clock in hand, and runs it on in steps until the send is over. */
-async function sendOnTheClock(stepMs: number, steps: number): Promise<void> {
+/** Sends with the clock in hand and runs it on in steps; says whether the send was over within
+ *  them. The caller asserts it, so a send that never ends fails the test that it belongs to. */
+async function sendOnTheClock(stepMs: number, steps: number): Promise<boolean> {
 	let over = false;
 	const sent = store.sendMessage('hallo').finally(() => { over = true; });
 	for (let i = 0; i < steps && !over; i++) await vi.advanceTimersByTimeAsync(stepMs);
-	expect(over, `the send is over within ${stepMs * steps} ms on the clock`).toBe(true);
+	if (!over) return false;
 	await sent;
 	await vi.advanceTimersByTimeAsync(stepMs);
+	return true;
 }
 
 let store: Store;
@@ -155,7 +157,7 @@ describe('the refusal reached by way of a retry', () => {
 		vi.useFakeTimers();
 		serve((n) => (n === 1 ? new Response('', { status: 429, headers: { 'Retry-After': '1' } }) : refused()));
 
-		await sendOnTheClock(500, 20);
+		expect(await sendOnTheClock(500, 20), 'the send is over within 10000 ms on the clock').toBe(true);
 
 		expect(runCalls, 'the first send and its retry, and no third').toBe(2);
 		expect(store.getChatError()).toBe(SENTENCE.en);
@@ -167,7 +169,7 @@ describe('the refusal reached by way of a retry', () => {
 		vi.useFakeTimers();
 		serve((n) => (n === 1 ? json({ error: 'A run is already in progress' }, 409) : refused()));
 
-		await sendOnTheClock(1000, 20);
+		expect(await sendOnTheClock(1000, 20), 'the send is over within 20000 ms on the clock').toBe(true);
 
 		expect(runCalls, 'the first send and one poll').toBe(2);
 		expect(store.getChatError()).toBe(SENTENCE.en);
@@ -183,7 +185,7 @@ describe('which codes decide before the text', () => {
 		vi.useFakeTimers();
 		serve(() => json({ error: 'authentication failed', code: 'stream_incomplete' }, 503));
 
-		await sendOnTheClock(500, 20);
+		expect(await sendOnTheClock(500, 20), 'the send is over within 10000 ms on the clock').toBe(true);
 
 		expect(store.getChatError()).toBe(t('chat.error_auth'));
 		expect(store.getAuthError()).toBe(true);
@@ -209,7 +211,7 @@ describe('an error answer whose body never ends', () => {
 		vi.useFakeTimers();
 		serve(() => new Response(new ReadableStream<Uint8Array>({ start() { /* never sends, never closes */ } }), { status: 502 }));
 
-		await sendOnTheClock(1000, 40);
+		expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
 
 		expect(store.getIsStreaming(), 'the send is over').toBe(false);
 		expect(runCalls, 'the first send and its one retry').toBe(2);
@@ -224,7 +226,7 @@ describe('an error answer whose body never ends', () => {
 		vi.useFakeTimers();
 		serve(() => new Response('Bad Gateway', { status: 502 }));
 
-		await sendOnTheClock(1000, 40);
+		expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
 
 		expect(store.getIsStreaming()).toBe(false);
 		expect(store.getChatError()).toBe(t('chat.error_start'));
@@ -242,7 +244,7 @@ describe('an error answer whose body never ends', () => {
 		letGo = 0;
 		serve(() => endless(503));
 
-		await sendOnTheClock(1000, 40);
+		expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
 
 		expect(runCalls).toBe(2);
 		expect(letGo, 'both answers, the first and its retry').toBe(2);
@@ -254,7 +256,7 @@ describe('an error answer whose body never ends', () => {
 		vi.useFakeTimers();
 		serve(() => endless(503));
 
-		await sendOnTheClock(1000, 40);
+		expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
 
 		expect(store.getIsStreaming(), 'the send is over').toBe(false);
 		expect(runCalls, 'the first send and its one retry').toBe(2);
@@ -269,7 +271,7 @@ describe('an error answer whose body never ends', () => {
 		serve((n) => (n === 1 ? endless(409) : refused()));
 
 		// Its body is read once for both review checks: one bound and one poll, not a bound per check.
-		await sendOnTheClock(1000, 10);
+		expect(await sendOnTheClock(1000, 10), 'the send is over within 10000 ms on the clock').toBe(true);
 
 		expect(store.getIsStreaming(), 'the send is over').toBe(false);
 		expect(runCalls, 'the first send and one poll').toBe(2);
