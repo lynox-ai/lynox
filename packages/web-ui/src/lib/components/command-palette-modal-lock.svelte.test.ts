@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Ctrl/Cmd+K does not open the command palette while a modal stands open: a modal asks to be
-// finished first. Each real overlay is measured in the browser (tests/smoke/toast-layer.spec.ts);
-// this covers what the browser run cannot reach: which dialogs count as modal. jsdom has no
-// stylesheet, so an overlay's own layer is given inline here, as the classes give it in the app.
+// finished first. This covers which dialogs count as modal, not how each real overlay is drawn.
+// jsdom has no stylesheet, so an overlay's own layer is given inline here, as the classes give it
+// in the app.
 
 const CLIENT_ENTRY = vi.hoisted(() => {
 	const { createRequire: req } = require('node:module') as typeof import('node:module');

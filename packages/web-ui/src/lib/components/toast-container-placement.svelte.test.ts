@@ -4,8 +4,8 @@ import { dirname, join } from 'node:path';
 
 // A standing toast sat at the bottom: below `sm` on the whole chat input, from `sm` up on its right
 // end (stop, microphone, send). It now sits at the top under the header at every width, newest
-// first by DOM order. jsdom has no media queries, so the placement is read from the classes; which
-// layer stands above which is measured in a browser (tests/smoke/toast-layer.spec.ts).
+// first by DOM order. jsdom has no media queries, so the placement is read from the classes. Which
+// layer stands above which jsdom cannot tell: it draws nothing.
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
 type SvelteClient = {
@@ -79,7 +79,7 @@ describe('where a toast stands', () => {
 describe('one container on every route', () => {
 	// The app shell draws its own container inside its root (a stacking context of its own); the
 	// root layout's container stands down meanwhile. Whether the palette and the header's menus
-	// really stand above a toast is measured in a browser (tests/smoke/toast-layer.spec.ts).
+	// really stand above a toast needs a browser; this test does not show it.
 	const containers = (): number => document.querySelectorAll('[data-testid="toast-container"]').length;
 
 	it('the root container alone draws; with the shell container mounted only that one; back to the root when the shell goes, with the same toasts', async () => {
