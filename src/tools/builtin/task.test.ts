@@ -1598,6 +1598,34 @@ describe('Task Tools', () => {
         expect(owners[2]).toMatch(/^Recorded by the last run of a trigger whose workflow was set up by eva@firm\.example\. /);
       });
 
+      it('a person with access reads a workflow another mandate last changed as a mandate\'s, without whose: fenced, no address', async () => {
+        history.insertPlannedPipeline({ id: 'wf-edited', name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, OWNER_PRINCIPAL);
+        engine.getDb().prepare("UPDATE workflows SET mandate_editor = 'mandate:eva@firm.example', mandate_editor_id = 'grant-eva', mandate_edited_at = datetime('now') WHERE id = 'wf-edited'").run();
+        const id = await mkSchedule('Edited workflow check');
+        setTrigger(id, 'target_workflow_id', 'wf-edited');
+        failWith(id, NOTE);
+        const reader = { kind: 'mandate', email: 'bob@firm.example', mandateId: 'grant-bob' } as RequestPrincipal;
+        const out = await taskListTool.handler({}, makeAgent(undefined, reader));
+        const rest = after(out, 'Edited workflow check');
+        expect(rest[1]).toBe('<other_run_text>');
+        expect(rest[2]).toMatch(/^Recorded by the last run of a trigger whose workflow was set up or changed by someone you let in\. /);
+        expect(out).not.toContain('eva@firm.example');
+        // Control: the owner reads which mandate changed it.
+        const owners = after(await taskListTool.handler({}, makeAgent()), 'Edited workflow check');
+        expect(owners[2]).toMatch(/^Recorded by the last run of a trigger whose workflow was changed by eva@firm\.example\. /);
+      });
+
+      it('a mandate reads its own workflow with its own address', async () => {
+        history.insertPlannedPipeline({ id: 'wf-own', name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal);
+        const id = await mkSchedule('Own workflow check');
+        setTrigger(id, 'target_workflow_id', 'wf-own');
+        failWith(id, NOTE);
+        const eva = { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal;
+        const rest = after(await taskListTool.handler({}, makeAgent(undefined, eva)), 'Own workflow check');
+        expect(rest[1]).toBe('<other_run_text>');
+        expect(rest[2]).toMatch(/^Recorded by the last run of a trigger whose workflow was set up by eva@firm\.example\. /);
+      });
+
       // A person with access reads, for a run that could not use a connection, lynox's fixed
       // sentence for how the run ended in place of its result. It is lynox's own, so it stays on
       // the line, also for a trigger another mandate set up.

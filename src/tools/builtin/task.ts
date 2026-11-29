@@ -403,8 +403,7 @@ function taskReaderOf(agent: IAgent): TaskReader {
 function workflowAuthorshipOf(agent: IAgent): TaskReader['workflowAuthorship'] {
   const history = agent.toolContext.runHistory;
   if (!history || typeof history.getWorkflowAuthorship !== 'function') return undefined;
-  const principal = agent.principal ?? OWNER_PRINCIPAL;
-  return (id) => workflowAuthorshipFor(history.getWorkflowAuthorship(id), principal);
+  return (id) => workflowAuthorshipFor(history.getWorkflowAuthorship(id), agent.principal);
 }
 
 // Catches an LLM output failure mode where the model emits an escaped close-quote
