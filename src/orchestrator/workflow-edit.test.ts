@@ -14,19 +14,22 @@ function steps(): InlinePipelineStep[] {
 
 describe('applyModifications (shared workflow-step mutation)', () => {
   it.each([
-    ['task', { id: 'send', task: 'Send {{a\u200B.result}}' }],
-    ['task, the character before the id', { id: 'send', task: 'Send {{\u2060a.result}}' }],
-    ['input_template', { id: 'send', task: 'Send it', input_template: { body: '{{a\u200C.result}}' } }],
-  ] as Array<[string, InlinePipelineStep]>)('a remove is refused when a remaining step reads the removed step only through a character that renders as nothing (%s), with the refusal the plain reference gets', (_where, hidden) => {
-    const plainStep: InlinePipelineStep = {
-      ...hidden,
-      ...(hidden.task !== undefined ? { task: hidden.task.replace(/[\u200B\u200C\u2060]/g, '') } : {}),
-      ...(hidden.input_template ? { input_template: { body: '{{a.result}}' } } : {}),
-    };
-    const plain = applyModifications([{ id: 'a', task: 'A' }, plainStep], [{ action: 'remove', step_id: 'a' }]);
+    ['the character inside the placeholder', 'Send {{a\u200B.result}}'],
+    ['the character before the id', 'Send {{\u2060a.result}}'],
+  ])('a remove is refused when a remaining task reads the removed step only through a character that renders as nothing (%s), with the refusal the plain reference gets', (_where, task) => {
+    const plain = applyModifications([{ id: 'a', task: 'A' }, { id: 'send', task: 'Send {{a.result}}' }], [{ action: 'remove', step_id: 'a' }]);
     expect(plain).not.toBeNull();
-    const s: InlinePipelineStep[] = [{ id: 'a', task: 'A' }, hidden];
-    expect(applyModifications(s, [{ action: 'remove', step_id: 'a' }])).toBe(plain);
+    expect(applyModifications([{ id: 'a', task: 'A' }, { id: 'send', task }], [{ action: 'remove', step_id: 'a' }])).toBe(plain);
+  });
+
+  it('a remove goes through when only an input template holds the removed id with a character that renders as nothing, which a run resolves as stored and so never reads as step a', () => {
+    const s: InlinePipelineStep[] = [
+      { id: 'a', task: 'A' },
+      { id: 'send', task: 'Send it', input_template: { body: 'Dear {{a\u200C.result}}' } },
+    ];
+    expect(applyModifications(s, [{ action: 'remove', step_id: 'a' }])).toBeNull();
+    expect(s.map(st => st.id)).toEqual(['send']);
+    expect(s[0]!.input_template).toEqual({ body: 'Dear {{a\u200C.result}}' });
   });
 
   it('renaming a stored step a.result beside a step a leaves {{a.result}} on step a, as a run reads it', () => {

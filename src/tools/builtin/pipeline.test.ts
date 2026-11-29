@@ -1194,7 +1194,7 @@ describe('run_workflow — stored workflow (workflow_id)', () => {
     expect(mockRunManifest).not.toHaveBeenCalled();
   });
 
-  it('CONTROL: the same remove runs when no remaining step reads step a', async () => {
+  it('CONTROL: the same remove goes to the run when no remaining step reads step a, with the task stripped', async () => {
     const agent = makePipelineAgent();
     const pipelineId = seedStoredPipeline([
       { id: 'a', task: 'step a' },
@@ -1203,12 +1203,12 @@ describe('run_workflow — stored workflow (workflow_id)', () => {
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     await runWorkflowTool.handler({
       workflow_id: pipelineId,
-      modifications: [{ step_id: 'a', action: 'remove' }, { step_id: 'send', action: 'update_task', value: 'Send {{b\u200B.result}} later' }],
+      modifications: [{ step_id: 'a', action: 'remove' }, { step_id: 'send', action: 'update_task', value: 'Send\u200B it later' }],
     }, agent);
     expect(mockRunManifest).toHaveBeenCalledTimes(1);
     const agents = (mockRunManifest.mock.calls[0]![0] as Record<string, unknown>)['agents'] as Array<Record<string, unknown>>;
     expect(agents.map(x => x['id'])).toEqual(['send']);
-    expect(agents[0]!['task']).toBe('Send {{b.result}} later');
+    expect(agents[0]!['task']).toBe('Send it later');
   });
 
   it('applies update_task modification', async () => {

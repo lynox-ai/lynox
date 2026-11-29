@@ -41,16 +41,17 @@ function templateStrings(value: unknown, path: string): Array<[string, string]> 
 
 /**
  * The first field of `step` (`task`, `input_template.<path>`) with a reference to the output of `id`, or null.
- * The text is read as a run reads it, without the characters that render as nothing (`stripHidden`):
- * a run strips them from each task before it resolves a placeholder, so `{{a<zero width>.result}}` is
- * a reference to `a` there, and an edit that removes `a` must see it as one here too.
+ * Each field is read as a run reads it. A run strips the characters that render as nothing from each
+ * task before it resolves a placeholder (`stripHidden`), so `{{a<zero width>.result}}` in a task is a
+ * reference to `a` there, and an edit that removes `a` must see it as one here too. An input template
+ * is resolved as stored, and a save keeps such characters in it, so its text is read unchanged.
  */
 export function fieldReferencing(step: RefStep, id: string): string | null {
   const fields: Array<[string, string]> = [];
-  if (typeof step.task === 'string') fields.push(['task', step.task]);
+  if (typeof step.task === 'string') fields.push(['task', stripHidden(step.task)]);
   if (step.input_template) fields.push(...templateStrings(step.input_template, 'input_template'));
   for (const [field, text] of fields) {
-    if (referencePaths(stripHidden(text)).some(ref => ref.split('.')[0] === id)) return field;
+    if (referencePaths(text).some(ref => ref.split('.')[0] === id)) return field;
   }
   return null;
 }
