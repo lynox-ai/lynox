@@ -188,19 +188,40 @@ describe('a planned run', () => {
 		expect(target.textContent).not.toContain(t('bulk.awaiting_start'));
 	});
 
-	it('with a read list still tells a mandate it has not started, without the owner\'s sentence', async () => {
+	// A run waiting for its start says so once: in the head („Nächster Schritt“ or „Wartet“) and the
+	// chip „geplant“, for every reader; the sentence under the head would say it a third time (U-437).
+	const headTerms = (): string[] => [...target.querySelectorAll('dl dt')].map((dt) => dt.textContent?.trim() ?? '');
+
+	it('with a read list tells a mandate it waits in the head and the chip, without the sentence or the owner\'s sentence', async () => {
 		viewer = 'mandate';
 		run = makeRun({ phase: 'planned', haltKey: 'listed', haltReason: 'listed', applied: 0, deselected: 0, undoable: 0 });
 		targets = [tgt(1, { written: false }), tgt(2, { written: false }), tgt(3, { written: false })];
 		await render();
-		expect(target.textContent).toContain(t('bulk.awaiting_start'));
+		expect(headTerms()).toContain(t('bulk.head.waiting'));
+		expect(target.textContent).toContain(t('bulk.phase.planned'));
+		expect(target.textContent).not.toContain(t('bulk.awaiting_start'));
 		expect(target.textContent).not.toContain(tf('bulk.start.listed', { n: '3' }));
 	});
 
-	it('that waits for its start still says it has not started', async () => {
-		run = makeRun({ phase: 'planned', haltKey: 'awaitingStart', haltReason: 'awaitingStart', applied: 0, deselected: 0, undoable: 0 });
+	it.each([['owner', 'bulk.head.next'], ['mandate', 'bulk.head.waiting']] as const)(
+		'that waits for its start tells the %s so in the head and the chip, without the sentence',
+		async (reader, head) => {
+			viewer = reader;
+			run = makeRun({ phase: 'planned', haltKey: 'awaitingStart', haltReason: 'awaitingStart', applied: 0, deselected: 0, undoable: 0 });
+			targets = [];
+			await render();
+			expect(headTerms()).toContain(t(head));
+			expect(target.textContent).toContain(t('bulk.phase.planned'));
+			expect(target.textContent).not.toContain(t('bulk.awaiting_start'));
+		},
+	);
+
+	it('that waits for its start without a head row still says it has not started', async () => {
+		run = makeRun({ phase: 'planned', haltKey: 'awaitingStart', haltReason: null, applied: 0, deselected: 0, undoable: 0 });
 		targets = [];
 		await render();
+		expect(headTerms()).not.toContain(t('bulk.head.next'));
+		expect(headTerms()).not.toContain(t('bulk.head.waiting'));
 		expect(target.textContent).toContain(t('bulk.awaiting_start'));
 	});
 });
