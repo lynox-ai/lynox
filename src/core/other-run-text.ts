@@ -36,7 +36,8 @@ export function otherRunTextBlock(run: string, payload: string): string {
  * that person (`shownMandate`), absent when it is not one lynox may show or cannot be read.
  */
 export interface OtherRun {
-  readonly of: 'trigger' | 'workflow';
+  /** Whose plan: the trigger's maker, the workflow's maker, or a workflow whose maker cannot be read. */
+  readonly of: 'trigger' | 'workflow' | 'unreadable';
   readonly by?: ShownMandate | undefined;
   /** The trigger runs a workflow: its text is read under Workflows, not History. */
   readonly runsWorkflow: boolean;
@@ -56,6 +57,12 @@ export function withheldRunTextNote(language: NoticeLanguage, run: OtherRun): st
   const where = run.runsWorkflow
     ? { de: 'Aktivität & Kosten → Workflows', en: 'Activity & Cost → Workflows' }
     : { de: 'Aktivität & Kosten → Verlauf', en: 'Activity & Cost → History' };
+  if (run.of === 'unreadable') {
+    // The workflow's maker could not be read: it may be the owner's, so nobody is named as its maker.
+    return language === 'de'
+      ? `Der letzte Lauf dieses Triggers hat einen Text aufgezeichnet. Wer den Workflow dieses Triggers eingerichtet oder geändert hat, kann lynox nicht lesen, darum gibt lynox diesen Text hier nicht wieder. Du liest ihn unter ${where.de}.`
+      : `The last run of this trigger recorded text. lynox cannot read who set up or changed this trigger's workflow, so it does not repeat that text here. You can read it under ${where.en}.`;
+  }
   if (language === 'de') {
     const person = run.by?.address ?? 'eine Person mit Zugang';
     const what = run.of === 'workflow' ? 'Den Workflow dieses Triggers' : 'Den Trigger';

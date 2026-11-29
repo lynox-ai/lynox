@@ -1560,7 +1560,7 @@ describe('Task Tools', () => {
         noByteOf(out, NOTE);
       });
 
-      it('the owner\'s own trigger: the line is exactly as before, with no fence', async () => {
+      it('the owner\'s own trigger: the line is exactly as before, with its text and no note', async () => {
         const id = await mkSchedule('Own check');
         failWith(id, NOTE);
         const out = await taskListTool.handler({}, makeAgent());
@@ -1568,7 +1568,7 @@ describe('Task Tools', () => {
         expect(out).not.toContain('other_run_text');
       });
 
-      it('the owner\'s trigger written after outside content: not someone else\'s plan, so no fence', async () => {
+      it('the owner\'s trigger written after outside content: not someone else\'s plan, so its text stays', async () => {
         // `setUpByOther` reads who set the plan up, not what the turn had read: such a trigger is
         // the owner's plan (its instruction does not count as the owner's words for sends, which
         // `ownerInstructionCounts` decides), and its line stays as it is.
@@ -1582,7 +1582,7 @@ describe('Task Tools', () => {
         expect(out).not.toContain('other_run_text');
       });
 
-      it('the owner\'s trigger running a workflow a mandate set up: fenced, and the workflow is named as the origin', async () => {
+      it('the owner\'s trigger running a workflow a mandate set up: withheld, and the note names the workflow\'s maker and Workflows', async () => {
         history.insertPlannedPipeline({ id: 'wf-helper', name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal);
         const id = await mkSchedule('Workflow check');
         setTrigger(id, 'target_workflow_id', 'wf-helper');
@@ -1607,7 +1607,7 @@ describe('Task Tools', () => {
         noByteOf(out, NOTE);
       });
 
-      it('a person with access reads a workflow another mandate made as a mandate\'s, without whose: fenced, no address', async () => {
+      it('a person with access reads a workflow another mandate made as a mandate\'s, without whose: withheld, no address', async () => {
         history.insertPlannedPipeline({ id: 'wf-other', name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal);
         const id = await mkSchedule('Other workflow check');
         setTrigger(id, 'target_workflow_id', 'wf-other');
@@ -1629,7 +1629,7 @@ describe('Task Tools', () => {
       // sentence for how the run ended in place of its result. It is lynox's own, so it stays on
       // the line, also for a trigger another mandate set up.
       describe.each(['failed', 'stopped', 'timeout', 'interrupted', 'halted'] as const)('a run that ended %s without a connection it may use', (status) => {
-        it.each(['en', 'de'] as const)('reads in %s as lynox\'s own sentence, unfenced', async (language) => {
+        it.each(['en', 'de'] as const)('reads in %s as lynox\'s own sentence, on the line', async (language) => {
           const id = await mkSchedule(`Member end ${status} ${language}`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           history.updateTriggerRunResult(id, { lastRunAt: '2026-09-21T08:00:00.000Z', lastRunResult: NOTE, lastRunStatus: status, lastRunCause: null, lastRunMemberNotes: ['Shop: not allowed'] });
@@ -1654,6 +1654,44 @@ describe('Task Tools', () => {
         expect(out).not.toContain('HTTP 400');
       });
 
+      it('a workflow whose maker cannot be read: withheld, and the note names nobody as its maker', async () => {
+        history.insertPlannedPipeline({ id: 'wf-unread', name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, OWNER_PRINCIPAL);
+        const id = await mkSchedule('Unreadable maker');
+        setTrigger(id, 'target_workflow_id', 'wf-unread');
+        failWith(id, NOTE);
+        const spy = vi.spyOn(history, 'getWorkflowAuthorship').mockImplementation(() => { throw new Error('unreadable'); });
+        try {
+          const out = await taskListTool.handler({}, makeAgent());
+          expect(after(out, 'Unreadable maker')[1]).toBe('    The last run of this trigger recorded text. lynox cannot read who set up or changed this trigger\'s workflow, so it does not repeat that text here. You can read it under Activity & Cost → Workflows.');
+          noByteOf(out, NOTE);
+          const de = await taskListTool.handler({}, { ...makeAgent(), noticeLanguage: 'de' } as IAgent);
+          expect(after(de, 'Unreadable maker')[1]).toBe('    Der letzte Lauf dieses Triggers hat einen Text aufgezeichnet. Wer den Workflow dieses Triggers eingerichtet oder geändert hat, kann lynox nicht lesen, darum gibt lynox diesen Text hier nicht wieder. Du liest ihn unter Aktivität & Kosten → Workflows.');
+        } finally { spy.mockRestore(); }
+      });
+
+      it('a mandate\'s workflow trigger whose workflow was deleted still points to Workflows', async () => {
+        const id = await mkSchedule('Deleted workflow');
+        setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+        engine.getDb().prepare("UPDATE triggers SET effect = 'run_workflow', target_workflow_id = NULL WHERE id = ?").run(id);
+        failWith(id, NOTE);
+        const out = await taskListTool.handler({}, makeAgent());
+        expect(after(out, 'Deleted workflow')[1]).toBe(NOTE_EN('eva@firm.example', 'this trigger', 'Workflows'));
+        noByteOf(out, NOTE);
+      });
+
+      it('a mandate\'s trigger whose last run succeeded or stored nothing shows no note', async () => {
+        const ok = await mkSchedule('Foreign success');
+        setTrigger(ok, 'created_by', 'mandate:eva@firm.example');
+        history.updateTriggerRunResult(ok, { lastRunAt: '2026-09-21T08:00:00.000Z', lastRunResult: NOTE, lastRunStatus: 'success' });
+        const empty = await mkSchedule('Foreign empty');
+        setTrigger(empty, 'created_by', 'mandate:eva@firm.example');
+        failWith(empty, '');
+        const out = await taskListTool.handler({}, makeAgent());
+        noByteOf(out, NOTE);
+        expect(out).not.toContain('does not repeat that text');
+        expect(after(out, 'Foreign empty')[0]).toBe('    ↳ last run FAILED (2026-09-21T08:00): no reason was stored');
+      });
+
       it('a stored address lynox may not show is not named: the note says someone with access', async () => {
         const id = await mkSchedule('Unshown maker');
         setTrigger(id, 'created_by', 'mandate:not an address');
@@ -1674,7 +1712,7 @@ describe('Task Tools', () => {
       });
 
       // The worker records its notices in the instance's language. Each language's fixed sentence
-      // is lynox's own, matched whole; anything appended to it is not.
+      // is lynox's own, matched whole; anything appended to it is not, and is withheld.
       describe.each([
         { lang: 'de' as const, other: 'en' as const },
         { lang: 'en' as const, other: 'de' as const },
@@ -1682,7 +1720,7 @@ describe('Task Tools', () => {
         const asReadOn = (language: 'de' | 'en'): IAgent => ({ ...makeAgent(), noticeLanguage: language }) as IAgent;
         const own = WORKER_NOTICES[lang].planAuthorsUnreadable;
 
-        it(`the ${lang} sentence on a mandate's trigger stays on the line, outside the fence`, async () => {
+        it(`the ${lang} sentence on a mandate's trigger stays on the line`, async () => {
           const id = await mkSchedule(`Own ${lang} sentence`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           failWith(id, own);
@@ -1691,7 +1729,7 @@ describe('Task Tools', () => {
           expect(out).not.toContain('other_run_text');
         });
 
-        it(`the ${lang} sentence with text appended is fenced`, async () => {
+        it(`the ${lang} sentence with text appended is withheld`, async () => {
           const id = await mkSchedule(`Appended ${lang} sentence`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           failWith(id, `${own} ${NOTE}`);
@@ -1702,7 +1740,7 @@ describe('Task Tools', () => {
           noByteOf(out, NOTE);
         });
 
-        it(`the ${lang} sentence read on an instance in ${other} stays outside the fence too, by intent: it is still lynox's own`, async () => {
+        it(`the ${lang} sentence read on an instance in ${other} stays on the line too, by intent: it is still lynox's own`, async () => {
           const id = await mkSchedule(`Other-language ${lang} sentence`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           failWith(id, own);
@@ -1711,7 +1749,7 @@ describe('Task Tools', () => {
           expect(out).not.toContain('other_run_text');
         });
 
-        it.each([true, false])(`a ${lang} check-before-the-start sentence (managed %s), stored alone by another run, is fenced`, async (managed) => {
+        it.each([true, false])(`a ${lang} check-before-the-start sentence (managed %s), stored alone by another run, is withheld`, async (managed) => {
           const id = await mkSchedule(`Hook ${lang} ${managed}`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           const part = WORKER_NOTICES[lang].hookBlocked(managed);
@@ -1720,9 +1758,10 @@ describe('Task Tools', () => {
           const rest = after(out, `Hook ${lang} ${managed}`);
           expect(rest[0]).toBe(POINTER);
           expect(out).not.toContain(part);
+          expect(rest[1]).toBe(lang === 'de' ? NOTE_DE('eva@firm.example') : NOTE_EN('eva@firm.example'));
         });
 
-        it(`a ${lang} sentence that is only ever part of a result, stored alone, is fenced`, async () => {
+        it(`a ${lang} sentence that is only ever part of a result, stored alone, is withheld`, async () => {
           const id = await mkSchedule(`Fragment ${lang} sentence`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           const part = WORKER_NOTICES[lang].capRestart;
@@ -1731,9 +1770,10 @@ describe('Task Tools', () => {
           const rest = after(out, `Fragment ${lang} sentence`);
           expect(rest[0]).toBe(POINTER);
           expect(out).not.toContain(part);
+          expect(rest[1]).toBe(lang === 'de' ? NOTE_DE('eva@firm.example') : NOTE_EN('eva@firm.example'));
         });
 
-        it(`a ${lang} notice that puts in a value stays fenced`, async () => {
+        it(`a ${lang} notice that puts in a value is withheld`, async () => {
           const id = await mkSchedule(`Inserted ${lang} value`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           const gone = WORKER_NOTICES[lang].workflowGone('wf-gone');
@@ -1742,6 +1782,7 @@ describe('Task Tools', () => {
           const rest = after(out, `Inserted ${lang} value`);
           expect(rest[0]).toBe(POINTER);
           expect(out).not.toContain(gone);
+          expect(rest[1]).toBe(lang === 'de' ? NOTE_DE('eva@firm.example') : NOTE_EN('eva@firm.example'));
         });
       });
 
@@ -1756,7 +1797,7 @@ describe('Task Tools', () => {
 
       // A run that only an answer from another chat made due stops with lynox's own sentence, on
       // exactly the triggers a mandate runs. Whole, it stays on the line; with any text before or
-      // after it, it is not lynox's sentence and is fenced like any other recorded text.
+      // after it, it is not lynox's sentence and is withheld like any other recorded text.
       describe.each([
         ['scheduled', FOREIGN_ANSWER_STOPPED_SCHEDULED],
         ['one-shot', FOREIGN_ANSWER_STOPPED_ONE_SHOT],
@@ -1765,7 +1806,7 @@ describe('Task Tools', () => {
           history.updateTriggerRunResult(id, { lastRunAt: '2026-09-21T08:00:00.000Z', lastRunResult: result, lastRunStatus: 'stopped' });
         };
 
-        it('on a mandate\'s trigger stays on the line, outside the fence', async () => {
+        it('on a mandate\'s trigger stays on the line', async () => {
           const id = await mkSchedule(`Foreign answer ${kind}`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           stopWith(id, own);
@@ -1775,7 +1816,7 @@ describe('Task Tools', () => {
           expect(out).not.toContain('other_run_text');
         });
 
-        it('with text appended is fenced', async () => {
+        it('with text appended is withheld', async () => {
           const id = await mkSchedule(`Foreign answer appended ${kind}`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           stopWith(id, `${own} ${NOTE}`);
@@ -1786,7 +1827,7 @@ describe('Task Tools', () => {
           noByteOf(out, NOTE);
         });
 
-        it('with text put before it is fenced', async () => {
+        it('with text put before it is withheld', async () => {
           const id = await mkSchedule(`Foreign answer prefixed ${kind}`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           stopWith(id, `${NOTE} ${own}`);

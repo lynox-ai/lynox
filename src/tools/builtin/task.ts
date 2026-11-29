@@ -326,16 +326,18 @@ export function engineRunResults(): ReadonlySet<string> {
  * be read counts too, without a person). `undefined` for the owner's plan, whose line stays as it is.
  */
 export function otherRunOf(
-  t: { created_by?: string | null | undefined; mandate_editor?: string | null | undefined; pipeline_id?: string | undefined },
+  t: { created_by?: string | null | undefined; mandate_editor?: string | null | undefined; pipeline_id?: string | undefined; effect?: string | undefined },
   workflowAuthorship?: ((id: string) => { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined) | undefined,
 ): OtherRun | undefined {
-  const runsWorkflow = t.pipeline_id !== undefined && t.pipeline_id !== '';
+  // Where the owner reads the text: a trigger that runs a workflow records it there. Its effect says
+  // so also after the workflow was deleted, when the link to it is gone.
+  const runsWorkflow = t.effect === 'run_workflow' || (t.pipeline_id !== undefined && t.pipeline_id !== '');
   if (setUpByOther(t)) return { of: 'trigger', by: shownMandate(t), runsWorkflow };
   if (t.pipeline_id === undefined || workflowAuthorship === undefined) return undefined;
   const id = t.pipeline_id;
   const maker = planMakerOf(() => workflowAuthorship(id));
   if (maker.kind === 'other') return { of: 'workflow', by: maker.by, runsWorkflow };
-  if (maker.kind === 'unknown') return { of: 'workflow', runsWorkflow };
+  if (maker.kind === 'unknown') return { of: 'unreadable', runsWorkflow };
   return undefined;
 }
 
