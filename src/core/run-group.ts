@@ -24,6 +24,19 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 interface RunGroupScope {
   /** Null while a run is open but has not chosen its id yet (see {@link settleRunGroup}). */
   group: string | null;
+  /** Model requests of this run still open: started and not yet ended, failed or aborted. */
+  callsInFlight: number;
+  /** When the last of them ended; the scope's opening time while none has run. */
+  lastCallEndedAt: number;
+  /**
+   * Set for good once the run sent a request through a client whose requests are not counted
+   * (see `countModelCalls` in `llm-client.ts`). From then on the run never reads as quiet.
+   */
+  uncountable: boolean;
+}
+
+function newScope(group: string | null): RunGroupScope {
+  return { group, callsInFlight: 0, lastCallEndedAt: Date.now(), uncountable: false };
 }
 
 const scope = new AsyncLocalStorage<RunGroupScope>();
@@ -33,7 +46,7 @@ export const RUN_GROUP_ID_FORMAT = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 /** Run `fn` as group `group`. Work started inside it, awaited or not, reports in this group. */
 export function openRunGroup<T>(group: string, fn: () => T): T {
-  return scope.run({ group }, fn);
+  return scope.run(newScope(group), fn);
 }
 
 /**
@@ -42,7 +55,7 @@ export function openRunGroup<T>(group: string, fn: () => T): T {
  * point reports spend.
  */
 export function openPendingRunGroup<T>(fn: () => T): T {
-  return scope.run({ group: null }, fn);
+  return scope.run(newScope(null), fn);
 }
 
 /**
@@ -65,4 +78,53 @@ export function currentRunGroup(): string | null {
 /** Run `fn` outside any group: what it starts, and reports, belongs to no run. */
 export function runOutsideGroup<T>(fn: () => T): T {
   return scope.exit(fn);
+}
+
+// ── Model requests in flight (the run cap reads them) ─────────────────────────────────────────
+//
+// The run cap (`RunExecutor`) frees a slot for a run that waits on its own question only while
+// nothing in that run calls a model. Who a request belongs to is readable only when it is made:
+// the clients are long-lived and built outside any run. So every model client counts its
+// requests here, in the scope of the run that makes them, and a child, a workflow step or a
+// helper started inside the run counts in the same scope because it inherits it.
+
+/**
+ * Count one model request in the current run. Returns the function that ends it, idempotent;
+ * outside any run, a function that does nothing.
+ */
+export function startModelCall(): () => void {
+  const current = scope.getStore();
+  if (current === undefined) return () => {};
+  current.callsInFlight += 1;
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    current.callsInFlight -= 1;
+    current.lastCallEndedAt = Date.now();
+  };
+}
+
+/** The current run sent a request that is not counted: it never reads as quiet again. */
+export function markModelCallsUncountable(): void {
+  const current = scope.getStore();
+  if (current !== undefined) current.uncountable = true;
+}
+
+/** What the run cap may read of a run's scope, and nothing else. */
+export interface RunScopeHandle {
+  /**
+   * Since when the run has had no model request open, or null while one is open or since it
+   * sent one that is not counted.
+   */
+  quietSince(): number | null;
+}
+
+/** A handle on the current run's scope, or null outside any run. */
+export function currentRunScopeHandle(): RunScopeHandle | null {
+  const current = scope.getStore();
+  if (current === undefined) return null;
+  return {
+    quietSince: () => (current.uncountable || current.callsInFlight > 0 ? null : current.lastCallEndedAt),
+  };
 }

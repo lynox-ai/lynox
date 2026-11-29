@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { RunExecutor, DEFAULT_MAX_CONCURRENT_RUNS } from './run-executor.js';
+import { RunExecutor, DEFAULT_MAX_CONCURRENT_RUNS, MAX_PARKED_RUNS_PER_SLOT } from './run-executor.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 
 describe('RunExecutor', () => {
@@ -108,4 +108,53 @@ describe('RunExecutor', () => {
       expect(next).toHaveBeenCalledOnce();
     });
   });
+
+  describe('runs that wait on their own questions', () => {
+    const mandate = { kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' } as unknown as RequestPrincipal;
+    const state = (parked: boolean, idle: boolean) => ({ parked: () => parked, idle: () => idle });
+
+    it('does not count an idle run against the cap, and reads it anew on every check', () => {
+      const ex = new RunExecutor(1);
+      let idle = true;
+      ex.acquire('r1', 't1', () => {}, OWNER_PRINCIPAL, { parked: () => true, idle: () => idle });
+      expect(ex.atCapacity()).toBe(false);
+      idle = false;
+      expect(ex.atCapacity(), 'it calls a model again: it counts').toBe(true);
+    });
+
+    it('counts a run acquired without a state, as every run did before', () => {
+      const ex = new RunExecutor(1);
+      ex.acquire('r1', 't1', () => {}, OWNER_PRINCIPAL);
+      expect(ex.atCapacity()).toBe(true);
+    });
+
+    it('is full at the hard bound on held runs, even when every held run is idle', () => {
+      const ex = new RunExecutor(2);
+      expect(ex.maxHeld).toBe(2 * (1 + MAX_PARKED_RUNS_PER_SLOT));
+      for (let i = 0; i < ex.maxHeld - 1; i++) ex.acquire(`r${String(i)}`, `t${String(i)}`, () => {}, OWNER_PRINCIPAL, state(true, true));
+      expect(ex.atCapacity()).toBe(false);
+      ex.acquire('last', 'tl', () => {}, OWNER_PRINCIPAL, state(true, true));
+      expect(ex.atCapacity()).toBe(true);
+    });
+
+    it('names only the parked runs of the same starter', () => {
+      const ex = new RunExecutor(5);
+      ex.acquire('o1', 't1', () => {}, OWNER_PRINCIPAL, state(true, true));
+      ex.acquire('o2', 't2', () => {}, OWNER_PRINCIPAL, state(false, false));
+      ex.acquire('m1', 't3', () => {}, mandate, state(true, false));
+      expect(ex.parkedOf(OWNER_PRINCIPAL)).toBe(1);
+      expect(ex.parkedOf(mandate)).toBe(1);
+    });
+
+    it('lets a re-acquire of a held run through at the hard bound', () => {
+      const ex = new RunExecutor(1);
+      ex.acquire('r1', 't1', () => {}, OWNER_PRINCIPAL, state(true, true));
+      ex.acquire('r2', 't2', () => {}, OWNER_PRINCIPAL, state(true, true));
+      expect(ex.atCapacity()).toBe(true);
+      ex.acquire('r1', 't1', () => {}, OWNER_PRINCIPAL, state(true, true));
+      expect(ex.activeCount).toBe(2);
+      expect(ex.isActive('r1')).toBe(true);
+    });
+  });
 });
+

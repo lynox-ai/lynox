@@ -41,7 +41,7 @@ import { hashPrompt } from './prompt-hash.js';
 import { calculateCost } from './pricing.js';
 import { fireBeforeRunGate, reportMeteredCost } from './metered-request.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
-import { openPendingRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup } from './run-group.js';
+import { currentRunScopeHandle, openPendingRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup, type RunScopeHandle } from './run-group.js';
 import { channels } from './observability.js';
 import { containsUntrustedMarker, detectInjectionAttempt } from './data-boundary.js';
 import { ToolCallTracker } from './output-guard.js';
@@ -250,6 +250,12 @@ export interface RunOptions {
    *  the group of the run that started it. Must match `RUN_GROUP_ID_FORMAT`; a run passed any
    *  other form is refused before it starts. */
   runGroupId?: string | undefined;
+  /**
+   * Handed the new run's scope, once, before the run does anything else. The run cap reads
+   * from it whether the run has a model request open (`run-executor.ts`). Not called for an
+   * internal run, which opens no scope of its own.
+   */
+  onRunScope?: ((handle: RunScopeHandle) => void) | undefined;
 }
 
 /**
@@ -957,7 +963,11 @@ export class Session {
     if (runOptions?.runGroupId !== undefined && !RUN_GROUP_ID_FORMAT.test(runOptions.runGroupId)) {
       return Promise.reject(new Error('Session.run: `runGroupId` must match RUN_GROUP_ID_FORMAT when supplied.'));
     }
-    return openPendingRunGroup(() => this._run(task, runOptions));
+    return openPendingRunGroup(() => {
+      const handle = currentRunScopeHandle();
+      if (handle !== null) runOptions?.onRunScope?.(handle);
+      return this._run(task, runOptions);
+    });
   }
 
   /**

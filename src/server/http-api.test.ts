@@ -5156,8 +5156,10 @@ describe('LynoxHTTPApi', () => {
     });
 
     // A run waiting on its own question counts against the run cap until it is answered,
-    // stopped or expires.
-    it('counts runs waiting on their own questions against the run cap', async () => {
+    // stopped or expires, while the cap cannot see its model calls: the mocked run here hands
+    // no scope through `onRunScope`, so the cap reads it as working (fail-closed). The cases
+    // where it can see them are in 'the run cap and runs that wait on their own questions'.
+    it('counts runs waiting on their own questions against the run cap while the cap cannot see their model calls', async () => {
       const { db, store } = await promptDb();
       const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown; getRunExecutor: () => unknown } }).engine;
       const originalGetPromptStore = engineRef.getPromptStore;
@@ -5192,7 +5194,7 @@ describe('LynoxHTTPApi', () => {
           body: JSON.stringify({ task: 'something else', protocol: 1 }),
         });
         expect(sixth.status).toBe(429);
-        expect(await sixth.json()).toEqual({ error: 'run_queue_full', capacity: 5 });
+        expect(await sixth.json()).toEqual({ error: 'run_queue_full', capacity: 5, parked: 5 });
         // A stopped run gives its place back.
         const stop = await jsonFetch('/api/sessions/waiting-cap-1/abort', { method: 'POST' });
         expect(stop.status, await stop.text()).toBe(200);
@@ -5210,6 +5212,84 @@ describe('LynoxHTTPApi', () => {
         engineRef.getRunExecutor = originalGetRunExecutor;
         db.close();
       }
+    });
+
+    // A run that waits on its own question gives its place in the run cap back while nothing in
+    // it calls a model (the run scope says since when, through `onRunScope`). Each case parks
+    // runs whose scope reports `quiet`, then starts one more.
+    describe('the run cap and runs that wait on their own questions', () => {
+      type Quiet = () => number | null;
+      async function parkRuns(cap: number, sids: string[], quiet: Quiet, extra: string): Promise<{ status: number; body: unknown; held: number }> {
+        const { db, store } = await promptDb();
+        const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown; getRunExecutor: () => unknown } }).engine;
+        const originalGetPromptStore = engineRef.getPromptStore;
+        const originalGetRunExecutor = engineRef.getRunExecutor;
+        const { RunExecutor } = await import('../core/run-executor.js');
+        const ex = new RunExecutor(cap);
+        engineRef.getPromptStore = (): unknown => store;
+        engineRef.getRunExecutor = (): unknown => ex;
+        const slots = (api as unknown as { runningSessions: Map<string, unknown> }).runningSessions;
+        const all = [...sids, extra];
+        const open: Response[] = [];
+        try {
+          for (const sid of sids) {
+            repayRateWindow();
+            mockSessionRun.mockImplementationOnce(async (_task: unknown, opts?: { onRunScope?: (h: { quietSince: Quiet }) => void }) => {
+              opts?.onRunScope?.({ quietSince: quiet });
+              const promptUser = mockSessionInstance.promptUser as (q: string, o?: string[]) => Promise<string>;
+              return `settled:${await promptUser('Which repo did you mean?', ['lynox', 'other'])}`;
+            });
+            const res = await jsonFetch(`/api/sessions/${sid}/run`, { method: 'POST', body: JSON.stringify({ task: 'sort the invoices', protocol: 1 }) });
+            expect(res.status).toBe(200);
+            open.push(res);
+            for (let i = 0; i < 400 && !store.getPending(sid); i++) await new Promise<void>((r) => setTimeout(r, 5));
+            expect(store.getPending(sid), 'positive control: the run waits on its question').toBeDefined();
+          }
+          expect(ex.activeCount, 'positive control: the runs are held').toBe(sids.length);
+          repayRateWindow();
+          // The extra run takes the default mock: a queued implementation a 429 never consumes would leak into the next case.
+          const last = await jsonFetch(`/api/sessions/${extra}/run`, { method: 'POST', body: JSON.stringify({ task: 'something else', protocol: 1 }) });
+          const status = last.status;
+          const body: unknown = status === 429 ? await last.json() : (await last.text(), undefined);
+          return { status, body, held: ex.activeCount };
+        } finally {
+          for (const sid of all) {
+            await jsonFetch(`/api/sessions/${sid}/abort`, { method: 'POST' }).then((r) => r.text()).catch(() => undefined);
+          }
+          for (const sid of sids) await expectSlotReclaimed(slots, sid);
+          for (const res of open) await res.body?.cancel().catch(() => undefined);
+          engineRef.getPromptStore = originalGetPromptStore;
+          engineRef.getRunExecutor = originalGetRunExecutor;
+          db.close();
+        }
+      }
+      const five = (tag: string): string[] => [1, 2, 3, 4, 5].map((i) => `${tag}-${String(i)}`);
+
+      it('starts a sixth run when five runs wait on their own questions and have called no model for the grace period', async () => {
+        const { RUN_IDLE_GRACE_MS } = await import('../core/run-executor.js');
+        const r = await parkRuns(5, five('quiet-cap'), () => Date.now() - RUN_IDLE_GRACE_MS - 1, 'quiet-cap-6');
+        expect(r.status).toBe(200);
+      });
+
+      it('refuses a sixth run while the five called a model within the grace period', async () => {
+        const r = await parkRuns(5, five('recent-cap'), () => Date.now() - 1_000, 'recent-cap-6');
+        expect(r.status).toBe(429);
+        expect(r.body).toEqual({ error: 'run_queue_full', capacity: 5, parked: 5 });
+      });
+
+      it('refuses a sixth run while the five have a model request open or one the cap cannot count', async () => {
+        const r = await parkRuns(5, five('busy-cap'), () => null, 'busy-cap-6');
+        expect(r.status).toBe(429);
+        expect(r.body).toEqual({ error: 'run_queue_full', capacity: 5, parked: 5 });
+      });
+
+      it('refuses a run once the held runs reach the hard bound, even when every one of them is free', async () => {
+        const { RUN_IDLE_GRACE_MS } = await import('../core/run-executor.js');
+        // Cap 1: the bound on held runs is 2. Both parked runs are free, so the cap alone would let a third start.
+        const r = await parkRuns(1, ['bound-cap-1', 'bound-cap-2'], () => Date.now() - RUN_IDLE_GRACE_MS - 1, 'bound-cap-3');
+        expect(r.status).toBe(429);
+        expect(r.body).toEqual({ error: 'run_queue_full', capacity: 1, parked: 2 });
+      });
     });
 
     // A run that ends only releases the slot it owns.
