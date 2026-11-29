@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { randomBytes, createCipheriv, createDecipheriv, pbkdf2Sync, createHash, hkdfSync } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, chmodSync, copyFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, lstatSync, chmodSync, copyFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { SecretScope } from '../types/index.js';
 import { getLynoxDir } from './config.js';
@@ -135,11 +135,30 @@ export function vaultKeyMismatchText(dataDir: string): string {
  * `.env` (a self-hosted key it minted), `.access-token` (an HTTP secret it minted) and the
  * `config.json` it reads. `vault.key` is the self-hosted key file `ensureVaultKey` writes. None of
  * them holds data under the vault key. `engine-vault-key-refusal-boot.test.ts` holds both paths.
+ *
+ * The image adds what it creates under the data directory: a named volume (the control plane
+ * mounts `lynox-data` there) starts as a copy of it. Today that is `memory/` (Dockerfile, the
+ * `mkdir -p` of the runtime stage), allowed only as the empty directory the image ships
+ * ({@link FIRST_START_EMPTY_DIRS}). `secret-vault-key-check.test.ts` reads the Dockerfile and fails
+ * when the image creates anything under the data directory that this list does not name.
  */
 export const FIRST_START_ENTRIES: ReadonlySet<string> = new Set([
   'vault.db', 'vault.db-wal', 'vault.db-shm',
   '.volume-check', '.env', '.access-token', 'config.json', 'vault.key',
+  'memory',
 ]);
+
+/** Entries of {@link FIRST_START_ENTRIES} allowed only as an empty directory, as the image ships them. */
+export const FIRST_START_EMPTY_DIRS: ReadonlySet<string> = new Set(['memory']);
+
+/** Whether `path` is a directory (not a link to one) that holds nothing. */
+function isEmptyDir(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory() && readdirSync(path).length === 0;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The warning an operator reads when an empty vault, created under another key, is pinned to the
@@ -333,7 +352,8 @@ export class SecretVault {
    * both pin it.
    */
   private _repinEmptyVault(dataDir: string, foreignRow: Buffer, backupDir: string | undefined): string[] {
-    const blockers = listedOrUnreadable(dataDir).filter(name => !FIRST_START_ENTRIES.has(name));
+    const blockers = listedOrUnreadable(dataDir).filter(name =>
+      !FIRST_START_ENTRIES.has(name) || (FIRST_START_EMPTY_DIRS.has(name) && !isEmptyDir(join(dataDir, name))));
     if (backupDir !== undefined && resolve(backupDir) !== resolve(dataDir)) {
       const held = listedOrUnreadable(backupDir, true);
       if (held.length > 0) blockers.push(backupDir);

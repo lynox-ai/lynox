@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
-import { SecretVault, VaultKeyMismatchError, vaultKeyMismatchText, getVaultDbPath } from './secret-vault.js';
+import { FIRST_START_ENTRIES, SecretVault, VaultKeyMismatchError, vaultKeyMismatchText, getVaultDbPath } from './secret-vault.js';
 import { assertVaultKeyOpensVault, initSecrets } from './engine-init.js';
 import { MigrationExporter } from './migration-export.js';
 
@@ -157,6 +157,37 @@ describe('SecretVault key check', () => {
     open(KEY_A).close();
   });
 
+  it('at boot, the empty memory directory the image ships lets the pin through; one with a file in it, or a file of that name, refuses it', () => {
+    open(KEY_A).close();
+    mkdirSync(join(dir, 'memory'));
+    quiet(() => openAtBoot(KEY_B).close());
+    expect(() => open(KEY_A), 'pinned past the empty memory directory').toThrow(VaultKeyMismatchError);
+    writeFileSync(join(dir, 'memory', 'facts.md'), 'x');
+    expect(() => openAtBoot('vault-key-c-222222222222222222222222'), 'memory with a file').toThrow(VaultKeyMismatchError);
+    rmSync(join(dir, 'memory'), { recursive: true });
+    writeFileSync(join(dir, 'memory'), 'x');
+    expect(() => openAtBoot('vault-key-c-222222222222222222222222'), 'memory as a file').toThrow(VaultKeyMismatchError);
+    open(KEY_B).close();
+  }, 60_000);
+
+  it('names in FIRST_START_ENTRIES everything the image and its entrypoint name under the data directory', () => {
+    // A named volume starts as a copy of the image's data directory, and the entrypoint runs before
+    // the engine: anything either of them names there can be in a managed first start's directory
+    // when the check runs, and a name missing from the list would refuse every such pin without a
+    // word. Every name counts, whatever the command (mkdir, COPY, a redirect, a continuation line).
+    const read = (file: string): string => readFileSync(join(process.cwd(), file), 'utf-8');
+    const named = (text: string, prefix: RegExp): string[] =>
+      [...text.matchAll(new RegExp(`${prefix.source}/([^\\s/"'\\\\$}]+)`, 'g'))].map(m => m[1]!);
+    const fromImage = named(read('Dockerfile'), /\/home\/lynox\/\.lynox/);
+    const fromEntrypoint = [
+      ...named(read('entrypoint-webui.sh'), /\$HOME\/\.lynox/),
+      ...named(read('entrypoint-webui.sh'), /\$DATA_DIR/),
+    ];
+    expect(fromImage, 'the Dockerfile still creates memory/ under the data directory').toContain('memory');
+    expect(fromEntrypoint, 'the entrypoint still writes its access token there').toContain('.access-token');
+    expect([...new Set([...fromImage, ...fromEntrypoint])].filter(name => !FIRST_START_ENTRIES.has(name))).toEqual([]);
+  });
+
   it('at boot, a dangling link beside the vault refuses the pin', () => {
     open(KEY_A).close();
     symlinkSync(join(dir, 'not-mounted', 'engine.db'), join(dir, 'engine.db'));
@@ -182,9 +213,10 @@ describe('SecretVault key check', () => {
     quiet(() => openAtBoot('vault-key-c-222222222222222222222222', join(dir, '..', 'no-such-backups')).close());
   }, 60_000);
 
-  it('at boot, does not pin when the check row changed between the read and the write', () => {
+  it('at boot, does not pin when the update of the check row does not apply, and leaves no trail', () => {
     open(KEY_A).close();
-    // Every update of the check row is dropped, as if another open had replaced it meanwhile.
+    // Every update of the check row is dropped, so the write changes no row: the case of a row
+    // another open replaced meanwhile, which the update's `value = ?` turns into the same zero.
     const db = raw();
     db.exec("CREATE TRIGGER keep_check BEFORE UPDATE ON vault_meta WHEN NEW.key = 'key_check' BEGIN SELECT RAISE(IGNORE); END;");
     db.close();

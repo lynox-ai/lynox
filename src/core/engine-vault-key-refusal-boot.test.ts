@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -98,24 +98,30 @@ describe('Engine boot — a vault key that does not open the vault', () => {
     expect(existsSync(join(d, 'engine.db'))).toBe(true);
   });
 
-  /** A fresh data directory whose only file is an empty vault created under KEY_A. */
-  const prepareEmpty = (): string => {
+  /**
+   * A fresh data directory whose only file is an empty vault created under KEY_A. With `imageLayer`
+   * it also holds what the image ships under the data directory, as a named volume starts with it
+   * (an empty `memory/`, see FIRST_START_ENTRIES).
+   */
+  const prepareEmpty = (imageLayer = false): string => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-vault-repin-'));
     vi.stubEnv('LYNOX_DATA_DIR', dir);
     vi.stubEnv('LYNOX_BILLING_TIER', '');
     vi.stubEnv('LYNOX_MANAGED_MODE', '');
     vi.stubEnv('LYNOX_VAULT_KEY_SOURCE', '');
+    if (imageLayer) mkdirSync(join(dir, 'memory'));
     new SecretVault({ path: join(dir, 'vault.db'), masterKey: KEY_A }).close();
     return dir;
   };
 
   // The key a managed instance gets has the control plane's shape (48 random bytes, base64).
   const DELIVERED_KEY = randomBytes(48).toString('base64');
-  const firstStarts: ReadonlyArray<{ name: string; key: string; env: Record<string, string> }> = [
-    { name: 'self-hosted', key: KEY_B, env: {} },
+  const firstStarts: ReadonlyArray<{ name: string; key: string; imageLayer: boolean; env: Record<string, string> }> = [
+    { name: 'self-hosted', key: KEY_B, imageLayer: false, env: {} },
     {
-      name: 'managed, the key delivered in the environment as the control plane sets it',
+      name: 'managed, on a named volume that starts with the image layer, the key delivered in the environment as the control plane sets it',
       key: DELIVERED_KEY,
+      imageLayer: true,
       env: {
         LYNOX_BILLING_TIER: 'managed', LYNOX_VAULT_KEY_SOURCE: 'env', LYNOX_MANAGED_INSTANCE_ID: 'inst-first-start',
         LYNOX_MANAGED_CONTROL_PLANE_URL: 'http://127.0.0.1:9', LYNOX_HTTP_SECRET: 'h'.repeat(64),
@@ -123,11 +129,11 @@ describe('Engine boot — a vault key that does not open the vault', () => {
     },
   ];
 
-  it.each(firstStarts)('$name: a first start whose empty vault another key created goes on under the new key and pins the vault to it', async ({ key, env }) => {
+  it.each(firstStarts)('$name: a first start whose empty vault another key created goes on under the new key and pins the vault to it', async ({ key, imageLayer, env }) => {
     // The pin happens only when the directory holds nothing but first-start files when the check
     // runs (FIRST_START_ENTRIES). That this start goes on shows the engine wrote nothing else there
     // before the check, on this path; a store opened earlier would refuse the pin and stop it.
-    const d = prepareEmpty();
+    const d = prepareEmpty(imageLayer);
     vi.stubEnv('LYNOX_VAULT_KEY', key);
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
     _resetVaultKeySource();
