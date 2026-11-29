@@ -170,8 +170,20 @@
 	 * cannot create a rule, so where the sentence ends by offering a fixed rule, it reads the
 	 * variant that says the owner can.
 	 */
+	/**
+	 * A fixed rule (on the sender or the list-id) held back because the receiving server did not
+	 * confirm the mail's sender, and the classifier did not see the mail as handled or could not
+	 * check it. It is a fixed rule already, so no fixed rule is offered for it.
+	 */
+	function unconfirmedFixed(w: InboxRuleWithheld): boolean {
+		return (w.matcherKind === 'from' || w.matcherKind === 'list_id')
+			&& (w.reason === 'rule_withheld_classifier' || w.reason === 'rule_withheld_unchecked');
+	}
+
 	function withheldParts(w: InboxRuleWithheld): { before: string; name: string | null; after: string } {
-		const key = w.reason !== 'rule_withheld_sensitive' && isMandateSession() ? `${WITHHELD_KEYS[w.reason]}_mandate` : WITHHELD_KEYS[w.reason];
+		const key = unconfirmedFixed(w)
+			? (w.reason === 'rule_withheld_classifier' ? 'inbox.rule_withheld_unconfirmed_classifier' : 'inbox.rule_withheld_unconfirmed_unchecked')
+			: w.reason !== 'rule_withheld_sensitive' && isMandateSession() ? `${WITHHELD_KEYS[w.reason]}_mandate` : WITHHELD_KEYS[w.reason];
 		if (w.name === null || w.name.length === 0) return { before: t(`${key}_unnamed`), name: null, after: '' };
 		const template = t(key);
 		const at = template.indexOf('{name}');
@@ -180,11 +192,12 @@
 	}
 
 	/**
-	 * A sensitive mail would be held back from a fixed rule too: no way to one is offered. Creating
+	 * A sensitive mail would be held back from a fixed rule too: no way to one is offered, nor for a
+	 * fixed rule held back on an unconfirmed sender, which is one already. Creating
 	 * a rule is the owner's, so a mandate's session is offered none either.
 	 */
 	function offersFixedRule(w: InboxRuleWithheld): boolean {
-		return w.reason !== 'rule_withheld_sensitive' && !isMandateSession();
+		return w.reason !== 'rule_withheld_sensitive' && !unconfirmedFixed(w) && !isMandateSession();
 	}
 
 	/**

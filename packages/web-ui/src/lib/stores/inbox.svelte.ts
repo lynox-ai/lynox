@@ -105,6 +105,12 @@ export interface InboxRuleWithheld {
 	/** The rule's name when it was withheld; null when it had none. */
 	name: string | null;
 	reason: InboxRuleWithheldReason;
+	/**
+	 * What the rule matched. `from` or `list_id`: a fixed rule held back because the receiving
+	 * server did not confirm the mail's sender. Null or absent on items from before the engine kept
+	 * it, which only a description rule held back on a classifier's verdict.
+	 */
+	matcherKind?: 'from' | 'subject_contains' | 'list_id' | 'matches_description' | null | undefined;
 }
 
 export interface InboxCounts {

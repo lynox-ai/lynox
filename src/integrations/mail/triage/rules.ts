@@ -45,7 +45,7 @@ const HOST_NAME = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-
  * company's own two-level domain, not a bulk subdomain. Not the full public
  * suffix list: a suffix missing here counts one level too many.
  */
-const TWO_LABEL_SUFFIXES: ReadonlySet<string> = new Set([
+export const TWO_LABEL_SUFFIXES: ReadonlySet<string> = new Set([
   'co.uk', 'org.uk', 'ac.uk', 'gov.uk',
   'co.at', 'or.at', 'gv.at', 'ac.at',
   'com.au', 'co.nz', 'co.jp', 'com.br',

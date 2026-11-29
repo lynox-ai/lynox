@@ -268,7 +268,8 @@ describe('bootstrapInbox — wiring', () => {
       action: 'archive',
       source: 'on_demand',
     });
-    await runtime.hook(ACCOUNT.id, envelope());
+    // The receiving server confirmed the sender: a rule on it applies without a check.
+    await runtime.hook(ACCOUNT.id, envelope({ authentication: { dmarcPassFrom: 'example.com', dkimPassDomains: [] } }));
     await runtime.shutdown();
     expect(create).not.toHaveBeenCalled();
     expect(runtime.state.listItems()[0]?.bucket).toBe('auto_handled');
