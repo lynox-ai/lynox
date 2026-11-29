@@ -248,6 +248,26 @@ describe('the host in the sentences of a run\'s page', () => {
 		}
 	});
 
+	it('boxes no host before a dot a browser reads on into a further label', async () => {
+		const { bulkHostSplit } = await import('./bulk-runs.js');
+		for (const longer of ['shop.ch.%65vil.example', 'shop.ch.-evil', 'shop.ch..evil']) {
+			expect(bulkHostSplit(longer, 'shop.ch'), longer).toEqual([{ text: longer }]);
+		}
+	});
+
+	it('still boxes a host whose dot ends the sentence, before a space, a parenthesis or the end', async () => {
+		const { bulkHostSplit } = await import('./bulk-runs.js');
+		expect(bulkHostSplit('an shop.ch. Ende', 'shop.ch')).toEqual([{ text: 'an ' }, { slot: true }, { text: '. Ende' }]);
+		expect(bulkHostSplit('(an shop.ch.)', 'shop.ch')).toEqual([{ text: '(an ' }, { slot: true }, { text: '.)' }]);
+		expect(bulkHostSplit('an shop.ch.', 'shop.ch')).toEqual([{ text: 'an ' }, { slot: true }, { text: '.' }]);
+	});
+
+	it('reads a character outside the basic plane before the host whole', async () => {
+		const { bulkHostSplit } = await import('./bulk-runs.js');
+		expect(bulkHostSplit('\u{1D41A}shop.ch', 'shop.ch'), 'a mathematical letter').toEqual([{ text: '\u{1D41A}shop.ch' }]);
+		expect(bulkHostSplit('\u{1F600}shop.ch', 'shop.ch'), 'CONTROL: an emoji is no part of a name').toEqual([{ text: '\u{1F600}' }, { slot: true }]);
+	});
+
 	it('still boxes a host beside a character a browser reads as a mark between words', async () => {
 		const { bulkHostSplit } = await import('./bulk-runs.js');
 		for (const ch of ['\uFF0C', '\uFF08', '\u3001', '\u00A0']) {

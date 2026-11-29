@@ -1237,16 +1237,18 @@ export function bulkTemplateParts(template: string, slots: readonly string[], va
 
 // A letter, mark, digit, format character or underscore beside a name makes it part of a longer
 // name; so does a dot that a browser reads as a full stop (U+3002, U+FF0E, U+FF61) before a further
-// label. A user, a port, an escape or the page's mark for a hidden character beside it
+// label, or before what a browser still reads as the start of one (an escape, a hyphen, a second
+// dot: `shop.ch.%65vil`, `shop.ch.-evil`, `shop.ch..evil`). A user, a port, an escape or the page's
+// mark for a hidden character beside it
 // (`shop.ch@other`, `other%2Eshop.ch`, `shop.ch\u27E8U+200B\u27E9other`), or a hyphen, makes it part
 // of another address too.
 const HOST_NAME_PART = /[\p{L}\p{M}\p{N}\p{Cf}_]/u;
 const HOST_DOT = /[.\u3002\uFF0E\uFF61]/u;
 const HOST_JOINED = /[@%:\u27E8\u27E9-]/u;
 
-/** Whether a character, as written or as a browser reads it in a host name (NFKC, which turns a
- *  fullwidth hyphen into `-`, a circled letter into a letter and the trade mark sign into `TM`),
- *  matches `chars`. */
+/** Whether a character, as written or after NFKC (which turns a fullwidth hyphen into `-`, a circled
+ *  letter into a letter and the trade mark sign into `TM`, close to how a browser reads a host
+ *  name), matches `chars`. */
 function hostReads(ch: string, chars: RegExp): boolean {
 	return chars.test(ch) || chars.test(ch.normalize('NFKC'));
 }
@@ -1269,8 +1271,8 @@ function charAt(text: string, at: number): string {
  *  inside a longer name (`api.shop.ch`, `shop.ch.other.example`, `myshop.ch`, `shop.ch_x`, a name in
  *  another script, a neighbour a browser reads as a name's character) stays text, so a target's key
  *  or a remote's message never gets a box that vouches for part of a foreign name. The neighbours
- *  are read as a browser reads them in a host name, not by listing more characters. Without a host,
- *  the text whole. */
+ *  are read after NFKC, an approximation of how a browser reads a host name, not by listing more
+ *  characters. Without a host, the text whole. */
 export function bulkHostSplit(text: string, host: string | null): BulkSentencePart[] {
 	if (host === null || host === '') return [{ text }];
 	const parts: BulkSentencePart[] = [];
@@ -1283,7 +1285,8 @@ export function bulkHostSplit(text: string, host: string | null): BulkSentencePa
 		const afterNext = after === '' ? '' : charAt(text, end + after.length);
 		const joinedBefore = before !== '' && (hostReads(before, HOST_NAME_PART) || hostReads(before, HOST_DOT) || hostReads(before, HOST_JOINED));
 		const joinedAfter = after !== '' && (hostReads(after, HOST_NAME_PART) || hostReads(after, HOST_JOINED)
-			|| (hostReads(after, HOST_DOT) && afterNext !== '' && hostReads(afterNext, HOST_NAME_PART)));
+			|| (hostReads(after, HOST_DOT) && afterNext !== ''
+				&& (hostReads(afterNext, HOST_NAME_PART) || hostReads(afterNext, HOST_JOINED) || hostReads(afterNext, HOST_DOT))));
 		if (joinedBefore || joinedAfter) continue;
 		if (at > from) parts.push({ text: text.slice(from, at) });
 		parts.push({ slot: true });
