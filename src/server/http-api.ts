@@ -6615,7 +6615,17 @@ export class LynoxHTTPApi {
         clearInterval(keepalive);
         if (!res.writableEnded) res.end();
       };
-      const unsub = buffer.subscribe((e) => write(e.seq, e.event), finish, { principal: this._principalOf(req), close: closeTail });
+      // The read check above ran once, when the tail attached. A chat can become contained while
+      // its run goes on (the run reads a connected system), and from then on a helper who did not
+      // start it may not read it: every event is checked again before it goes out, and the first
+      // one the holder may no longer read closes the tail instead. The owner is not checked.
+      const principal = this._principalOf(req);
+      const mayStillRead = (): boolean => isOwnerPrincipal(principal) || this._containedReadRefusal(principal, { liveRun: runId }) === null;
+      let unsub: () => void = () => {};
+      unsub = buffer.subscribe((e) => {
+        if (!mayStillRead()) { unsub(); closeTail(); return; }
+        write(e.seq, e.event);
+      }, finish, { principal, close: closeTail });
 
       req.on('close', () => {
         clearInterval(keepalive);

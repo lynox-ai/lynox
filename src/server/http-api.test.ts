@@ -11923,6 +11923,72 @@ describe('LynoxHTTPApi', () => {
         });
       });
 
+      it('a tail attached before the chat becomes contained gets no event after it: a helper\'s closes, the owner\'s and the starter\'s stay connected', async () => {
+        const { RunBufferManager } = await import('../core/run-buffer.js');
+        const mgr = new RunBufferManager();
+        const notes = mgr.create('run-notes');
+        const evas = mgr.create('run-evas');
+        // One event each before the tails attach, so the replay opens every response.
+        notes.append({ type: 'text', text: 'start', agent: 'main' });
+        evas.append({ type: 'text', text: 'start', agent: 'main' });
+        const rows: Record<string, { thread_id: string }> = { 'run-notes': { thread_id: 'notes' }, 'run-evas': { thread_id: 'evas-shop' } };
+        // Both chats start out not contained; the runs read a connected system and they become so.
+        CONTAINED.delete('evas-shop');
+        try {
+          await swapEngine({
+            getRunBufferManager: () => mgr,
+            getRunRegistry: () => ({ getByRunId: (id: string) => rows[id] }),
+            getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
+            getRunHistory: () => ({ getPipelineRunOrigins: () => new Map() }),
+            getToolContext: () => ({ tools: [], containment }),
+          }, async () => {
+            /** Opens a tail and collects what it is sent, and whether the server ended it. */
+            const follow = async (who: RequestPrincipal, runId: string): Promise<{ text: () => string; ended: Promise<void> }> => {
+              api.setPrincipalResolverForTesting(() => who);
+              const res = await fetch(`${baseUrl}/api/runs/${runId}/stream`, { headers: authHeaders() });
+              expect(res.status, `${runId} opens`).toBe(200);
+              let got = '';
+              const reader = res.body!.getReader();
+              const decoder = new TextDecoder();
+              const ended = (async () => {
+                for (;;) {
+                  const { done, value } = await reader.read();
+                  if (done) return;
+                  got += decoder.decode(value);
+                }
+              })();
+              return { text: () => got, ended };
+            };
+            const helper = await follow(EVA, 'run-notes');
+            const owner = await follow(OWNER_PRINCIPAL, 'run-notes');
+            const starter = await follow(EVA, 'run-evas');
+            const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 50));
+            notes.append({ type: 'text', text: 'before-notes', agent: 'main' });
+            evas.append({ type: 'text', text: 'before-evas', agent: 'main' });
+            await settle();
+            expect(helper.text(), 'control: the helper follows the chat while it is not contained').toContain('before-notes');
+            CONTAINED.add('notes');
+            CONTAINED.add('evas-shop');
+            notes.append({ type: 'text', text: 'shop data for notes', agent: 'main' });
+            evas.append({ type: 'text', text: 'shop data for evas', agent: 'main' });
+            await helper.ended;
+            await settle();
+            expect(helper.text(), 'the helper gets nothing after the containment').not.toContain('shop data');
+            expect(helper.text(), 'the run has not ended: no done').not.toContain('event: done');
+            expect(owner.text(), 'the owner keeps following').toContain('shop data for notes');
+            expect(starter.text(), 'the starter keeps following her own chat').toContain('shop data for evas');
+            notes.end();
+            evas.end();
+            await Promise.all([owner.ended, starter.ended]);
+            expect(owner.text(), 'the owner\'s tail ends with the run').toContain('event: done');
+            expect(starter.text()).toContain('event: done');
+          });
+        } finally {
+          CONTAINED.delete('notes');
+          CONTAINED.add('evas-shop');
+        }
+      });
+
       it('the list of live runs leaves out, for a helper, the runs and questions of another person\'s contained chat and a run that names no chat; the owner sees all', async () => {
         const at = '2026-03-02 09:00:00';
         const row = (run_id: string, thread_id: string, status: string) => ({ run_id, thread_id, status, started_at: at, last_activity: at, last_persisted_seq: 0 });
