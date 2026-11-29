@@ -1626,6 +1626,19 @@ describe('Task Tools', () => {
         expect(rest[2]).toMatch(/^Recorded by the last run of a trigger whose workflow was set up by eva@firm\.example\. /);
       });
 
+      it('a mandate reads its own workflow another mandate last changed as a mandate\'s, without whose', async () => {
+        history.insertPlannedPipeline({ id: 'wf-mixed', name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal);
+        engine.getDb().prepare("UPDATE workflows SET mandate_editor = 'mandate:mallory@firm.example', mandate_editor_id = 'grant-mallory', mandate_edited_at = datetime('now') WHERE id = 'wf-mixed'").run();
+        const id = await mkSchedule('Mixed workflow check');
+        setTrigger(id, 'target_workflow_id', 'wf-mixed');
+        failWith(id, NOTE);
+        const eva = { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal;
+        const out = await taskListTool.handler({}, makeAgent(undefined, eva));
+        const rest = after(out, 'Mixed workflow check');
+        expect(rest[2]).toMatch(/^Recorded by the last run of a trigger whose workflow was set up or changed by someone you let in\. /);
+        expect(out).not.toContain('mallory@firm.example');
+      });
+
       // A person with access reads, for a run that could not use a connection, lynox's fixed
       // sentence for how the run ended in place of its result. It is lynox's own, so it stays on
       // the line, also for a trigger another mandate set up.
