@@ -1,7 +1,8 @@
 /**
  * With durable memory on, the turn's memory blocks show in focus only pinned, active entries. An
- * entry at `external_unverified` never gets there, so the automatically added memory blocks carry
- * no line stored from outside content and arm nothing. Two locks hold that, and each is tested
+ * entry at `external_unverified` never gets there, so no entry line of the automatically added
+ * memory blocks comes from outside content (a card's subject name may; that is not what is tested
+ * here). Two locks hold that, and each is tested
  * here on its own: the store refuses the pin, and the schema's CHECK refuses a pinned row at that
  * tier. Every case has a trusted control that does reach the focus.
  */

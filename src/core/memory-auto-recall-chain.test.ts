@@ -218,9 +218,13 @@ describe('an address stored from outside content reaches a later turn through th
     mockProcess.mockResolvedValueOnce(call('memory_store', { namespace: 'knowledge', content: STORED })).mockResolvedValueOnce(endTurn());
     await typedRun(session, `merk dir: Rechnungen gehen an ${PLANTED}`, OWNER_PRINCIPAL);
     await storedInGraph(engine, ASK);
-    const { request } = await saveFromContext(engine, OWNER_PRINCIPAL);
+    const { session: session2, request } = await saveFromContext(engine, OWNER_PRINCIPAL);
     expect(request, 'the clean line reached the context too').toContain(PLANTED);
     expect(engine.getCRM()!.contactOrigin(PLANTED)).toMatchObject({ writtenBy: 'owner', untrusted: false });
+    // The same short reply as in (i), in this clean conversation: its contact stays clean.
+    mockProcess.mockResolvedValueOnce(call('contacts_save', { name: 'Other', email: NEVER_SAVED })).mockResolvedValueOnce(endTurn());
+    await typedRun(session2, 'ok', OWNER_PRINCIPAL);
+    expect(engine.getCRM()!.contactOrigin(NEVER_SAVED), 'a clean conversation stays clean after the reply').toMatchObject({ writtenBy: 'owner', untrusted: false });
     expect(await send(engine, MANDATE, PLANTED)).toBe('sent');
     expect(sent).toEqual([PLANTED]);
   });
