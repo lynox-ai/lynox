@@ -250,7 +250,7 @@ describe('SecretVault key check', () => {
     expect(vaultRepinRefusedText('/data', { blockers: ['engine.db', 'history.db'] })).toBe(
       'lynox does not start: LYNOX_VAULT_KEY does not open the existing vault (vault.db in /data). ' +
       'The vault was written with a different key, and lynox does not write to a vault under a different key. ' +
-      'The vault holds no secrets, but lynox does not move it to the current key, because /data holds data written under the vault\'s key: engine.db, history.db. ' +
+      'The vault holds no secrets, but lynox does not move it to the current key, because data written under the vault\'s key still exists: engine.db, history.db. ' +
       'Deliver the key the vault was created with (LYNOX_VAULT_KEY) and start lynox again. ' +
       'If that key is lost, the vault and the data written under it cannot be read again. ' +
       'To start over, stop lynox, move the whole data directory /data aside, and start again: lynox then starts with new, empty data and default settings. ' +
@@ -258,7 +258,7 @@ describe('SecretVault key check', () => {
     expect(vaultRepinRefusedText('/data', { blockers: ['/srv/backups'], backupDir: '/srv/backups' })).toBe(
       'lynox does not start: LYNOX_VAULT_KEY does not open the existing vault (vault.db in /data). ' +
       'The vault was written with a different key, and lynox does not write to a vault under a different key. ' +
-      'The vault holds no secrets, but lynox does not move it to the current key, because /data holds data written under the vault\'s key: /srv/backups. ' +
+      'The vault holds no secrets, but lynox does not move it to the current key, because data written under the vault\'s key still exists: /srv/backups. ' +
       'Deliver the key the vault was created with (LYNOX_VAULT_KEY) and start lynox again. ' +
       'If that key is lost, the vault and the data written under it cannot be read again. ' +
       'To start over, stop lynox, move the whole data directory /data and the backup directory /srv/backups aside, and start again: lynox then starts with new, empty data and default settings. ' +
