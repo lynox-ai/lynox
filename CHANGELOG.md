@@ -4,6 +4,15 @@
 
 ### Upgrade notes
 
+- The data export (`GET /api/export`) has a new `subjects` block: every person,
+  company and topic stored, of every kind, archived and merged ones included,
+  with `subjects_may_be_incomplete` beside it. Before, archived subjects and
+  subjects of a kind the knowledge graph block does not map were in no block,
+  and every subject was missing while the subject graph was off. A subject the
+  `knowledge_graph` block lists as an entity is listed in both. The durable
+  knowledge block's entries, sources and memory blocks are now masked with the
+  export's mask, like the knowledge graph block, and a large knowledge graph is
+  masked without holding the server.
 - With durable memory switched off, turning a chat private now removes the
   durable knowledge entries that chat seeded while durable memory was on, and
   deleting a chat marks their source as a deleted chat. Switching durable memory

@@ -33,6 +33,7 @@ type ExportBody = {
     blocks: Record<string, string | null>; may_be_incomplete: boolean; enabled: boolean;
   };
   knowledge_graph: { entities: unknown[]; relationships: unknown[]; enabled: boolean; memories?: MemoryTexts }; knowledge_graph_may_be_incomplete: boolean;
+  subjects: Array<{ id: string; kind: string; name: string; archivedAt: string | null; mergedInto: string | null }>; subjects_may_be_incomplete: boolean;
   secrets: string[]; secrets_may_be_incomplete: boolean; secrets_note: string;
   set_aside_databases?: Array<{ database: string; files: string[] }>;
   set_aside_databases_unknown?: string;
@@ -299,13 +300,15 @@ describe('export with every store open, durable memory off, then the CRM gone (r
     expect(after.knowledge_graph_may_be_incomplete).toBe(false);
   }, 60_000);
 
-  it('marks the knowledge graph while engine.db holds a subject no block lists, on the layer path', async () => {
+  it('lists a subject the graph block does not in the subjects block, and does not mark the graph for it, on the layer path', async () => {
     expect(h.engine().getKnowledgeLayer(), 'fixture: the knowledge graph opened').not.toBeNull();
     const engineDb = h.engine().getEngineDb() as EngineDb;
     const id = new SubjectStore(engineDb).createSubject({ kind: 'service', name: 'Hosting' });
     try {
       const held = await h.exportBody();
-      expect(held.knowledge_graph_may_be_incomplete, 'with the subject graph off, a stored subject is in no block').toBe(true);
+      expect(held.subjects.find(s => s.id === id), 'with the subject graph off, the subjects block carries it').toMatchObject({ kind: 'service', name: 'Hosting' });
+      expect(held.subjects_may_be_incomplete, 'the subjects block was read whole').toBe(false);
+      expect(held.knowledge_graph_may_be_incomplete, 'a subject the subjects block carries is not left out').toBe(false);
     } finally {
       engineDb.getDb().prepare('DELETE FROM subjects WHERE id = ?').run(id);
     }
@@ -323,7 +326,8 @@ describe('export with every store open, durable memory off, then the CRM gone (r
     h.engine().getUserConfig = () => ({ ...getUserConfig.call(h.engine()), subject_graph_enabled: true });
     try {
       const body = await h.exportBody();
-      expect(body.knowledge_graph_may_be_incomplete, 'the layer lists no subject, so Bob is left out').toBe(true);
+      expect(body.subjects.map(s => s.name), 'the layer lists no subject; the subjects block carries Bob').toContain('Bob');
+      expect(body.knowledge_graph_may_be_incomplete, 'Bob is not left out').toBe(false);
     } finally {
       h.engine().getUserConfig = getUserConfig;
       engineDb.getDb().prepare('DELETE FROM subjects WHERE id = ?').run(id);
@@ -642,12 +646,13 @@ describe('export with the knowledge graph switched off after it held entities an
     expect(body.knowledge_graph_may_be_incomplete, 'read in full, the remembered text included').toBe(false);
   }, 60_000);
 
-  it('marks the held graph while engine.db holds a subject no block lists', async () => {
+  it('lists a subject the held graph does not in the subjects block, and does not mark the held graph for it', async () => {
     const engineDb = h.engine().getEngineDb() as EngineDb;
     const id = new SubjectStore(engineDb).createSubject({ kind: 'person', name: 'Bob' });
     try {
       const body = await h.exportBody();
-      expect(body.knowledge_graph_may_be_incomplete, 'with the subject graph off, a stored subject is in no block').toBe(true);
+      expect(body.subjects.find(s => s.id === id), 'with the subject graph off, the subjects block carries it').toMatchObject({ kind: 'person', name: 'Bob' });
+      expect(body.knowledge_graph_may_be_incomplete, 'a subject the subjects block carries is not left out').toBe(false);
     } finally {
       engineDb.getDb().prepare('DELETE FROM subjects WHERE id = ?').run(id);
     }
@@ -672,7 +677,8 @@ describe('export with the knowledge graph switched off and durable memory on (re
 
     const body = await h.exportBody();
     expect(body.knowledge_graph).toMatchObject({ entities: [], relationships: [], enabled: false });
-    expect(body.knowledge_graph_may_be_incomplete, 'the entry\'s subject ACME is stored, and with the subject graph off no block lists it').toBe(true);
+    expect(body.subjects.map(s => s.name), 'the entry\'s subject ACME is stored, and the subjects block carries it with the subject graph off').toContain('ACME');
+    expect(body.knowledge_graph_may_be_incomplete, 'ACME is not left out').toBe(false);
     expect(body.durable_knowledge.enabled, 'durable memory on').toBe(true);
     expect(body.durable_knowledge.entries.map((e) => e.text)).toEqual(['Quotes are valid for 30 days']);
     expect(body.durable_knowledge.may_be_incomplete, 'the graph being off does not mark durable knowledge').toBe(false);
@@ -918,5 +924,78 @@ describe('export with a set-aside engine.db while the subject graph is on (real 
     } finally {
       view.userConfig = saved;
     }
+  }, 60_000);
+});
+
+describe('export of the durable knowledge block, masked like the knowledge-graph block (real engine)', () => {
+  // A stored value in a form the store's own mask does not look for (its base64), and a long
+  // token without a prefix in a text long enough for the facts' write check to read it. The
+  // source and the block take words no write check read, so they are written as stored.
+  const forms = { base64: '', token: `${randomBytes(30).toString('hex')}` };
+  const prose = 'The supplier sends the monthly statement as a PDF, and the bookkeeper files it the same week. ';
+  const h = harness((dir) => {
+    forms.base64 = Buffer.from(process.env['LYNOX_HTTP_SECRET']!, 'utf8').toString('base64');
+    const db = new EngineDb(join(dir, 'engine.db'));
+    const store = new KnowledgeStore(db, new SubjectStore(db), null);
+    const entry = store.write({ text: `The portal login is ${forms.base64}`, sourceChannel: 'agent', sourceUntrusted: false, sourceThreadId: 'chat-mask' });
+    db.getDb().prepare('UPDATE entry_sources SET text = ? WHERE entry_id = ?').run(db.enc(`${prose}It quoted ${forms.base64} and ${forms.token}.`), entry.id);
+    store.setBlockContent('playbook', `${prose}Use ${forms.token} for the upload, or ${forms.base64}.`);
+    db.close();
+  }, true);
+
+  it('masks a stored value in another written form in the entries, the sources and the blocks', async () => {
+    const body = await h.exportBody();
+    const dk = body.durable_knowledge as unknown as { entries: Array<{ text: string }>; sources: Array<{ text: string }>; blocks: Record<string, string | null> };
+    expect(forms.base64.length, 'fixture: the base64 form is shorter than the long-token shape').toBeLessThan(40);
+    expect(dk.entries.map(e => e.text).join('\n'), 'the entry').not.toContain(forms.base64);
+    expect(dk.sources.map(s => s.text).join('\n'), 'the source').not.toContain(forms.base64);
+    expect(dk.blocks['playbook'], 'the block').not.toContain(forms.base64);
+    expect(dk.entries.map(e => e.text).join('\n'), 'masked, not dropped').toContain('The portal login is ');
+  }, 60_000);
+
+  it('masks a long token without a prefix in a source and a block from the write check\'s length on', async () => {
+    const body = await h.exportBody();
+    const dk = body.durable_knowledge as unknown as { sources: Array<{ text: string }>; blocks: Record<string, string | null> };
+    expect(dk.sources.map(s => s.text).join('\n'), 'the source').not.toContain(forms.token);
+    expect(dk.blocks['playbook'], 'the block').not.toContain(forms.token);
+    expect(dk.blocks['playbook'], 'masked, not dropped').toContain('***');
+    expect(dk.blocks['playbook']).toContain('The supplier sends the monthly statement');
+  }, 60_000);
+});
+
+describe('export of every stored subject, with the subject graph on (real engine)', () => {
+  const ids = { person: '', archived: '', service: '', merged: '', target: '' };
+  const h = harness((dir) => {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ subject_graph_enabled: true }));
+    const db = new EngineDb(join(dir, 'engine.db'));
+    const subjects = new SubjectStore(db);
+    ids.person = subjects.createSubject({ kind: 'person', name: 'Alice Keller' });
+    ids.archived = subjects.createSubject({ kind: 'organization', name: 'Old Bakery AG' });
+    db.getDb().prepare("UPDATE subjects SET archived_at = datetime('now') WHERE id = ?").run(ids.archived);
+    ids.service = subjects.createSubject({ kind: 'service', name: 'Monthly hosting' });
+    ids.target = subjects.createSubject({ kind: 'organization', name: 'Nordberg GmbH' });
+    ids.merged = subjects.createSubject({ kind: 'organization', name: 'Nordberg' });
+    db.getDb().prepare("UPDATE subjects SET merged_into = ?, archived_at = datetime('now') WHERE id = ?").run(ids.target, ids.merged);
+    db.close();
+  }, true);
+
+  it('carries an archived subject, a merged one and a service subject, each with its kind and state', async () => {
+    const body = await h.exportBody();
+    const byId = new Map(body.subjects.map(s => [s.id, s]));
+    expect(byId.get(ids.archived), 'archived').toMatchObject({ kind: 'organization', name: 'Old Bakery AG' });
+    expect(byId.get(ids.archived)?.archivedAt, 'marked as archived').not.toBeNull();
+    expect(byId.get(ids.service), 'a kind the graph block maps to no entity').toMatchObject({ kind: 'service', name: 'Monthly hosting', archivedAt: null });
+    expect(byId.get(ids.merged), 'merged').toMatchObject({ mergedInto: ids.target });
+    expect(body.subjects_may_be_incomplete, 'read whole').toBe(false);
+  }, 60_000);
+
+  it('CONTROL: a subject the graph block lists as an entity is in both blocks, and the graph is not marked for any of them', async () => {
+    expect(h.engine().getUserConfig().subject_graph_enabled, 'fixture: the subject graph is on').toBe(true);
+    const body = await h.exportBody();
+    const entities = body.knowledge_graph.entities as Array<{ canonicalName?: string }>;
+    expect(entities.map(e => e.canonicalName), 'the graph block lists the active person').toContain('Alice Keller');
+    expect(entities.map(e => e.canonicalName), 'and not the archived one').not.toContain('Old Bakery AG');
+    expect(body.subjects.map(s => s.id), 'the subjects block lists the person too').toContain(ids.person);
+    expect(body.knowledge_graph_may_be_incomplete, 'no subject is counted as left out').toBe(false);
   }, 60_000);
 });

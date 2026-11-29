@@ -11,7 +11,7 @@ import { EXPORT_TABLES } from './export-tables.js';
 import { EXPORT_RELATIONS_PER_ENTITY, legacyRelationForExport, listSubjectEntitiesAfterOn, listSubjectEntitiesOn, relRowToRelationRecord } from './knowledge-layer.js';
 import { sourceDeletedSql } from './relation-source.js';
 import { RelationshipStore } from './relationship-store.js';
-import { ENTITY_MAPPABLE_SUBJECT_KINDS, SubjectStore } from './subject-store.js';
+import { ENTITY_MAPPABLE_SUBJECT_KINDS, SubjectStore, type SubjectListRow } from './subject-store.js';
 
 /**
  * The knowledge graph as the data export writes it, from either of two sources: the live layer
@@ -89,10 +89,10 @@ export async function collectGraphForExport(source: GraphExportSource): Promise<
  * remembered texts beside them are, so they go through the same mask. Ids, counts and times are
  * left as they are.
  */
-export function maskGraphForExport(
+export async function maskGraphForExport(
   graph: { entities: EntityRecord[]; relationships: ExportRelation[] },
   mask: (text: string) => string,
-): { entities: EntityRecord[]; relationships: ExportRelation[] } {
+): Promise<{ entities: EntityRecord[]; relationships: ExportRelation[] }> {
   // A field is masked where it holds text, as `readMemoryTextsForExport` masks its rows: a record
   // read from an older or partial row passes through with what it has. Types, empty descriptions
   // and relation kinds repeat across a graph, and the mask costs the same for each, so each
@@ -104,22 +104,39 @@ export function maskGraphForExport(
     return out;
   };
   const text = <T>(v: T): T => (typeof v === 'string' ? once(v) as T : v);
-  return {
-    entities: graph.entities.map(e => ({
+  // At the entity cap the block holds up to a few hundred thousand distinct texts, each masked on
+  // the event loop: the loop is given back after every MASK_TURN records, so the server answers
+  // other requests while a large export is masked.
+  const entities: EntityRecord[] = [];
+  for (const e of graph.entities) {
+    entities.push({
       ...e,
       canonicalName: text(e.canonicalName),
       // An older row's type is a free text column, so it is masked too.
       entityType: text(e.entityType),
       aliases: Array.isArray(e.aliases) ? e.aliases.map(text) : text(e.aliases),
       description: text(e.description),
-    })),
-    relationships: graph.relationships.map(r => ({
+    });
+    if (entities.length % MASK_TURN === 0) await turn();
+  }
+  const relationships: ExportRelation[] = [];
+  for (const r of graph.relationships) {
+    relationships.push({
       ...r,
       relationType: text(r.relationType),
       description: text(r.description),
-    })),
-  };
+    });
+    if (relationships.length % MASK_TURN === 0) await turn();
+  }
+  return { entities, relationships };
 }
+
+/** Records masked between two turns of the event loop in {@link maskGraphForExport}. */
+export const MASK_TURN = 200;
+
+/** Yield to the event loop, so a long mask does not stall every other request. */
+// run-group-starter: one immediate that resolves once on the next turn; it starts nothing else and reports no spend.
+const turn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 
 /** Walks every entity by key, page by page; `null` when the source cannot, or stops part way. */
 async function walkByKey(
@@ -135,6 +152,85 @@ async function walkByKey(
     after = batch[batch.length - 1]!.id;
   }
   return entities;
+}
+
+/** One stored subject as the data export carries it. */
+export interface ExportedSubject {
+  id: string;
+  kind: string;
+  name: string;
+  aliases: string[] | string;
+  isSelf: boolean;
+  parentId: string | null;
+  status: string | null;
+  ownerUserId: string;
+  /** Set when the subject was archived; it is still stored. */
+  archivedAt: string | null;
+  /** Set when the subject was merged into another: the id of the subject it now points to. */
+  mergedInto: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** What the subjects block says beside its rows. */
+export const EXPORT_SUBJECTS_NOTE = 'Every person, company and topic stored, of every kind, archived and merged ones included. '
+  + 'archivedAt: when it was archived. mergedInto: the subject it was merged into. '
+  + 'A subject the knowledge_graph block lists as an entity is listed here as well.';
+
+/**
+ * Every subject engine.db stores, of every kind, archived and merged ones included, with its
+ * free text through `mask`. Read by key, page by page, whatever the subject-graph setting: the
+ * graph block lists only the active subjects of the kinds it maps (and none while the setting is
+ * off), and an access copy carries what is stored. A page cap bounds a runaway walk; hitting it,
+ * or a read that throws part way, marks the block. Without engine.db nothing is read, and the
+ * block is marked. The subjects table holds no encrypted column, so nothing here can fail to
+ * decrypt.
+ */
+export async function readSubjectsForExport(opts: { engineDb: EngineDb | null; mask: (text: string) => string }): Promise<{
+  subjects: ExportedSubject[]; mayBeIncomplete: boolean;
+}> {
+  if (!opts.engineDb) return { subjects: [], mayBeIncomplete: true };
+  const out: ExportedSubject[] = [];
+  let after: string | null = null;
+  try {
+    const store = new SubjectStore(opts.engineDb);
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const rows = store.listEverySubjectAfter(after, PAGE);
+      for (const r of rows) out.push(exportedSubject(r, opts.mask));
+      if (rows.length < PAGE) return { subjects: out, mayBeIncomplete: false };
+      after = rows[rows.length - 1]!.id;
+      await turn();
+    }
+    process.stderr.write(`⚠ /api/export: subject export hit the ${MAX_PAGES * PAGE}-row cap — dump may be incomplete\n`);
+    return { subjects: out, mayBeIncomplete: true };
+  } catch {
+    return { subjects: out, mayBeIncomplete: true };
+  }
+}
+
+function exportedSubject(r: SubjectListRow, mask: (text: string) => string): ExportedSubject {
+  let aliases: string[] | string;
+  try {
+    const parsed: unknown = JSON.parse(r.aliases);
+    aliases = Array.isArray(parsed) ? parsed.map(a => (mask(typeof a === 'string' ? a : String(a)))) : mask(r.aliases);
+  } catch {
+    // Not the JSON list it should be: carried as stored, masked.
+    aliases = mask(r.aliases);
+  }
+  return {
+    id: r.id,
+    kind: r.kind,
+    name: mask(r.name),
+    aliases,
+    isSelf: r.is_self === 1,
+    parentId: r.parent_id,
+    status: r.status === null ? null : mask(r.status),
+    ownerUserId: r.owner_user_id,
+    archivedAt: r.archived_at,
+    mergedInto: r.merged_into,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
 }
 
 export interface HeldGraph {
@@ -409,7 +505,8 @@ export function readMemoryTextsForExport(opts: {
  * Whether the stores hold graph rows that no block of the export carries, counted, never read:
  *  - engine.db subjects the graph block does not list: with the subject graph on, archived ones
  *    and those of a kind it maps to no entity; with it off, every subject, since the block is
- *    then read from agent-memory.db;
+ *    then read from agent-memory.db. Not counted when `subjectsExported` says the export's
+ *    subjects block carries every one of them;
  *  - any row in an agent-memory.db table this build does not export (one an older schema kept);
  *  - with the subject graph off, agent-memory.db relations neither of whose entities is stored,
  *    since the graph block collects relations through their entities (with it on, the legacy
@@ -422,15 +519,20 @@ export function graphHoldsRowsNotExported(opts: {
   agentMemoryFile: string;
   engineDb: EngineDb | null;
   subjectGraph: boolean;
+  /** The export's subjects block was read whole ({@link readSubjectsForExport}): every subject is
+   *  carried there, so none counts as left out. */
+  subjectsExported?: boolean;
 }): boolean {
   if (!opts.engineDb) return true;
-  try {
-    const subjects = new SubjectStore(opts.engineDb);
-    const all = subjects.count({ includeArchived: true });
-    const listed = opts.subjectGraph ? subjects.count({ kinds: ENTITY_MAPPABLE_SUBJECT_KINDS }) : 0;
-    if (all > listed) return true;
-  } catch {
-    return true;
+  if (opts.subjectsExported !== true) {
+    try {
+      const subjects = new SubjectStore(opts.engineDb);
+      const all = subjects.count({ includeArchived: true });
+      const listed = opts.subjectGraph ? subjects.count({ kinds: ENTITY_MAPPABLE_SUBJECT_KINDS }) : 0;
+      if (all > listed) return true;
+    } catch {
+      return true;
+    }
   }
   if (!existsSync(opts.agentMemoryFile)) return false;
   let legacy: Database.Database | null = null;

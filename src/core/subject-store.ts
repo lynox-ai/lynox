@@ -1184,6 +1184,19 @@ export class SubjectStore {
     ).all(...args, limit) as SubjectListRow[];
   }
 
+  /**
+   * The next `limit` subjects after the subject `after` (by id, ascending; `null` starts at the
+   * first), of every kind, archived and merged ones included, without the embedding. For the data
+   * export, which carries every stored subject: a walk by key reads each row once.
+   */
+  listEverySubjectAfter(after: string | null, limit: number): SubjectListRow[] {
+    const n = boundedCount(limit);
+    if (n === 0) return [];
+    return this.db.prepare(
+      `SELECT ${SUBJECT_LIST_COLUMNS} FROM subjects${after === null ? '' : ' WHERE id > ?'} ORDER BY id ASC LIMIT ?`,
+    ).all(...(after === null ? [] : [after]), n) as SubjectListRow[];
+  }
+
   /** Count subjects, optionally restricted to a set of kinds. Active only unless `includeArchived`. */
   count(opts?: { kinds?: readonly string[] | undefined; includeArchived?: boolean | undefined }): number {
     const where: string[] = [];
