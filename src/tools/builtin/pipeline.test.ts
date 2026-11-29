@@ -1170,25 +1170,45 @@ describe('run_workflow — stored workflow (workflow_id)', () => {
     expect(agents[0]!['input_from']).toBeUndefined();
   });
 
-  it('a run whose copy dropped step a still reads {{a.result}} as step a, not as a stored step a.result', async () => {
-    // The remove check reads the placeholder before hidden characters are stripped; after the strip it
-    // is `{{a.result}}` in a copy without step a. Read against the stored ids it still means step a.
+  it('a run that removes step a is refused when another step reads it only through a character that renders as nothing, with the refusal the plain reference gets', async () => {
+    // A run strips those characters from each task before it resolves a placeholder, so
+    // `{{a<ZWSP>.result}}` reads step a there. The remove check reads it the same way and refuses
+    // the edit with its own sentence, before the run's manifest is built or checked.
+    const refusal = async (task: string): Promise<unknown> => {
+      const agent = makePipelineAgent();
+      const pipelineId = seedStoredPipeline([
+        { id: 'a', task: 'step a' },
+        { id: 'a.result', task: 'step R' },
+        { id: 'send', task: 'Send it', input_from: ['a.result'] },
+      ]);
+      return runWorkflowTool.handler({
+        workflow_id: pipelineId,
+        modifications: [{ step_id: 'a', action: 'remove' }, { step_id: 'send', action: 'update_task', value: task }],
+      }, agent);
+    };
+    const plain = await refusal('Send {{a.result}}');
+    expect(String(plain)).toMatch(/^Error: /);
+    expect(String(plain)).toContain('step "send"');
+    expect(await refusal('Send {{a\u200B.result}}')).toBe(plain);
+    expect(await refusal('Send {{\u200Ba.result}}')).toBe(plain);
+    expect(mockRunManifest).not.toHaveBeenCalled();
+  });
+
+  it('CONTROL: the same remove runs when no remaining step reads step a', async () => {
     const agent = makePipelineAgent();
     const pipelineId = seedStoredPipeline([
       { id: 'a', task: 'step a' },
-      { id: 'a.result', task: 'step R' },
-      { id: 'send', task: 'Send it', input_from: ['a.result'] },
+      { id: 'send', task: 'Send it' },
     ]);
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     await runWorkflowTool.handler({
       workflow_id: pipelineId,
-      modifications: [{ step_id: 'a', action: 'remove' }, { step_id: 'send', action: 'update_task', value: 'Send {{a\u200B.result}}' }],
+      modifications: [{ step_id: 'a', action: 'remove' }, { step_id: 'send', action: 'update_task', value: 'Send {{b\u200B.result}} later' }],
     }, agent);
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
     const agents = (mockRunManifest.mock.calls[0]![0] as Record<string, unknown>)['agents'] as Array<Record<string, unknown>>;
-    expect(agents.map(x => x['id'])).toEqual(['step-2', 'send']);
-    // The placeholder keeps naming step a; moved, it would read the stored step a.result (`{{step-2}}`).
-    expect(agents[1]!['task']).toBe('Send {{a.result}}');
-    expect(agents[1]!['input_from']).toEqual(['step-2']);
+    expect(agents.map(x => x['id'])).toEqual(['send']);
+    expect(agents[0]!['task']).toBe('Send {{b.result}} later');
   });
 
   it('applies update_task modification', async () => {
