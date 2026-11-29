@@ -48,10 +48,9 @@ afterEach(() => {
   mail.close();
 });
 
-/** What Gmail's receiving server writes for a mail whose sender and signature it confirmed: DMARC
- *  passed for the sender's domain, DKIM for the domain. A rule on a sender or list-id applies at once
- *  only for such a mail. */
-const CONFIRMED = { authentication: { dmarcPassFrom: 'example.com', dkimPassDomains: ['example.com'] } };
+/** What Gmail's receiving server writes for a mail whose sender it confirmed: DMARC passed for the
+ *  sender's domain. A rule on a sender applies at once only for such a mail. */
+const CONFIRMED = { authentication: { dmarcPassFrom: 'example.com' } };
 
 function envelope(overrides: Partial<MailEnvelope> = {}): MailEnvelope {
   return {
@@ -783,7 +782,8 @@ describe('createInboxClassifierHook — prefilter rules', () => {
     const hook = createInboxClassifierHook({ state: inbox, rules, queue, accounts });
     const coded = { subject: 'Your verification code', snippet: 'Bestätigungscode 482917 ist gültig für 5 Minuten.' };
     expect(await hook(ACCOUNT.id, envelope({ listId: LIST, ...coded }))).toBe('sensitive_skipped');
-    expect(await hook(ACCOUNT.id, envelope({ threadKey: 'imap:thread-2', listId: LIST, ...CONFIRMED })), 'CONTROL: without a code the rule applies').toBe('rule_applied');
+    expect(await hook(ACCOUNT.id, envelope({ threadKey: 'imap:thread-2', listId: LIST, ...CONFIRMED })), 'CONTROL: without a code the rule goes to the check').toBe('enqueued');
+    expect(queueCalls.at(-1)?.unconfirmedRule?.matcherKind).toBe('list_id');
   });
 
   it('the sensitive check comes first: a newsletter mail with a code stores no body', async () => {
@@ -870,8 +870,9 @@ describe('createInboxClassifierHook — a flagged mail on the rule path and in t
   });
 });
 
-// Anyone can write a From or a List-Id. A rule that files a mail as handled by one of them applies
-// at once only when the receiving server confirmed the sender; otherwise the runner applies it once
+// Anyone can write a From or a List-Id. A rule that files a mail as handled by the sender applies
+// at once only when the receiving server confirmed the sender's domain, one by the list-id never;
+// otherwise the runner applies it once
 // the classifier also sees the mail as handled. A rule that files a mail as needing the user is
 // never held back.
 describe('createInboxClassifierHook — a rule on a sender the receiving server did not confirm', () => {
@@ -880,7 +881,7 @@ describe('createInboxClassifierHook — a rule on a sender the receiving server 
   const rule = (matcherKind: 'from' | 'list_id', bucket: 'auto_handled' | 'requires_user' = 'auto_handled') => inbox.insertRule({
     accountId: ACCOUNT.id, matcherKind, matcherValue: matcherKind === 'from' ? SENDER : LIST, bucket, action: bucket === 'auto_handled' ? 'archive' : 'show', source: 'on_demand',
   });
-  const checks = (dmarcPassFrom: string | undefined, dkimPassDomains: string[] = []) => ({ authentication: { dmarcPassFrom, dkimPassDomains } });
+  const checks = (dmarcPassFrom: string | undefined) => ({ authentication: { dmarcPassFrom } });
   const hook = () => createInboxClassifierHook({ state: inbox, rules, queue, accounts });
 
   it('hands a from rule on an unconfirmed sender to the runner with the mail, and files nothing itself', async () => {
@@ -888,7 +889,7 @@ describe('createInboxClassifierHook — a rule on a sender the receiving server 
     for (const [i, over] of ([
       ['no result read', {}],
       ['DMARC for another domain', checks('other.example')],
-      ['DMARC not passed, only DKIM', checks(undefined, ['example.com'])],
+      ['DMARC not passed', checks(undefined)],
       ['two From addresses', { ...checks('example.com'), from: [{ address: SENDER }, { address: 'b@example.com' }] }],
     ] satisfies [string, Partial<MailEnvelope>][]).entries()) {
       expect(await hook()(ACCOUNT.id, envelope({ threadKey: `imap:u-${i}`, messageId: `<u${i}@x>`, ...over[1] })), over[0]).toBe('enqueued');
@@ -911,22 +912,22 @@ describe('createInboxClassifierHook — a rule on a sender the receiving server 
     expect(inbox.listItems()[0]).toMatchObject({ bucket: 'requires_user', matchedRuleId: ruleId });
   });
 
-  it('applies a list-id rule at once only for a DKIM pass by the list\'s domain or a parent of it', async () => {
-    const ruleId = rule('list_id');
-    expect(await hook()(ACCOUNT.id, envelope({ listId: LIST, ...checks(undefined, ['example.com']) }))).toBe('rule_applied');
-    expect(inbox.listItems()[0]).toMatchObject({ matchedRuleId: ruleId });
-    inbox.insertRule({ accountId: ACCOUNT.id, matcherKind: 'list_id', matcherValue: 'news.shop.co.uk', bucket: 'auto_handled', action: 'archive', source: 'on_demand' });
-    rules.invalidateAll();
+  it('never applies a list-id rule that files the mail as handled at once, whatever the checks say', async () => {
+    rule('list_id');
     for (const [i, over] of ([
       ['no result read', {}],
-      ['DKIM by another domain', checks(undefined, ['evil.example'])],
-      ['DKIM by a domain the list only ends in as text', checks(undefined, ['ample.com'])],
-      ['DKIM by a public suffix', { ...checks(undefined, ['co.uk']), listId: 'news.shop.co.uk' }],
-      ['DMARC alone', checks('example.com')],
+      ['DMARC passed for the sender', checks('example.com')],
     ] satisfies [string, Partial<MailEnvelope>][]).entries()) {
       expect(await hook()(ACCOUNT.id, envelope({ listId: LIST, threadKey: `imap:l-${i}`, messageId: `<l${i}@x>`, ...over[1] })), over[0]).toBe('enqueued');
       expect(queueCalls.at(-1)?.unconfirmedRule?.matcherKind, over[0]).toBe('list_id');
     }
+    expect(inbox.listItems()).toHaveLength(0);
+  });
+
+  it('applies a list-id rule that files the mail as needing the user at once', async () => {
+    const ruleId = rule('list_id', 'requires_user');
+    expect(await hook()(ACCOUNT.id, envelope({ listId: LIST }))).toBe('rule_applied');
+    expect(inbox.listItems()[0]).toMatchObject({ bucket: 'requires_user', matchedRuleId: ruleId });
   });
 
   it('hands it on before the newsletter prefilter would file it', async () => {

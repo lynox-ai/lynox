@@ -250,8 +250,8 @@ describe('OAuthGmailProvider — list', () => {
     const metaUrl = fetchMock.mock.calls.map((c) => String(c[0])).find((u) => u.includes('messages/m1'))!;
     expect(metaUrl).toContain('metadataHeaders=Authentication-Results');
     const of = (id: string) => envs.find((e) => e.messageId === `<${id}@gmail.com>`)?.authentication;
-    expect(of('m1')).toEqual({ dmarcPassFrom: 'shop.example', dkimPassDomains: ['shop.example'] });
-    expect(of('m2'), 'a pass the sender wrote below Gmail\'s fail').toEqual({ dmarcPassFrom: undefined, dkimPassDomains: [] });
+    expect(of('m1')).toEqual({ dmarcPassFrom: 'shop.example' });
+    expect(of('m2'), 'a pass the sender wrote below Gmail\'s fail').toEqual({ dmarcPassFrom: undefined });
     expect(of('m3'), 'a top header from another server').toBeUndefined();
     expect(of('m4'), 'no header at all').toBeUndefined();
   });

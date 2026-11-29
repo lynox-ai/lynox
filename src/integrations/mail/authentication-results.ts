@@ -8,8 +8,6 @@
 export interface MailAuthentication {
   /** The From domain DMARC passed for (`header.from`), lower case; unset when DMARC did not pass. */
   readonly dmarcPassFrom: string | undefined;
-  /** The signing domains (`header.d`) of every DKIM signature that passed, lower case. */
-  readonly dkimPassDomains: readonly string[];
 }
 
 /** A header value longer than this is not read: the sender adds to the server's checks' length. */
@@ -19,7 +17,12 @@ const DOMAIN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-
 const VERDICT = /^([a-z0-9-]+)(?:\/[0-9]+)?=([a-z]+)$/i;
 /** `ptype.property=value`, as in `header.from=…`, `smtp.mailfrom=…`. */
 const PROPERTY = /^([a-z0-9-]+\.[a-z0-9-]+)=(.+)$/i;
-/** A property value: a domain, or an address with a plain local part (none quoted), or `@domain`. */
+/**
+ * A property value: a domain, or an address with a plain local part (none quoted), or `@domain`.
+ * An envelope sender with `=` in its local part, as sending services write for bounces
+ * (`bounces+123-user=example.com@em.shop.example`), is not of this form: such a mail's whole value
+ * is not read, and its sender is not confirmed.
+ */
 const PLAIN_VALUE = /^(?:[A-Za-z0-9._+-]*@)?[A-Za-z0-9.-]+$/;
 /** A DKIM signature's value (`header.b`), which the server writes in base64. */
 const SIGNATURE_VALUE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -82,7 +85,7 @@ function readResult(result: string): { method: string; passed: boolean; props: M
 /**
  * The checks of one `Authentication-Results` value, when it names `authservId` as the server
  * that made them; `undefined` for a value from any other server, or one that is not of the plain
- * form `readResult` reads. A method with several results (two DKIM signatures) is read for each.
+ * form `readResult` reads. Every result is checked for its form; what is read of them is DMARC.
  */
 export function authenticationResults(value: string, authservId: string): MailAuthentication | undefined {
   if (value.length > HEADER_MAX_CHARS) return undefined;
@@ -95,35 +98,22 @@ export function authenticationResults(value: string, authservId: string): MailAu
   if ((version !== undefined && !/^[0-9]+$/.test(version)) || more.length > 0) return undefined;
   const results = parts.filter((p) => p !== '');
   // `none`: the server checked nothing.
-  if (results.length === 1 && results[0]!.toLowerCase() === 'none') return { dmarcPassFrom: undefined, dkimPassDomains: [] };
+  if (results.length === 1 && results[0]!.toLowerCase() === 'none') return { dmarcPassFrom: undefined };
   let dmarcPassFrom: string | undefined;
   let dmarcNotPassed = false;
-  const dkimPassDomains: string[] = [];
-  const dkimNotPassedDomains = new Set<string>();
   for (const text of results) {
     const result = readResult(text);
     if (result === undefined) return undefined;
     const { method, passed, props } = result;
-    if (method === 'dmarc') {
-      if (!passed) { dmarcNotPassed = true; continue; }
-      const from = domainValue(props.get('header.from') ?? '');
-      // Two DMARC passes for different domains say nothing about either.
-      if (from !== undefined) dmarcPassFrom = dmarcPassFrom === undefined || dmarcPassFrom === from ? from : '';
-    } else if (method === 'dkim') {
-      const d = domainValue(props.get('header.d') ?? '') ?? domainValue(props.get('header.i') ?? '');
-      if (d === undefined) continue;
-      if (!passed) dkimNotPassedDomains.add(d);
-      else if (!dkimPassDomains.includes(d)) dkimPassDomains.push(d);
-    }
+    if (method !== 'dmarc') continue;
+    if (!passed) { dmarcNotPassed = true; continue; }
+    const from = domainValue(props.get('header.from') ?? '');
+    // Two DMARC passes for different domains say nothing about either.
+    if (from !== undefined) dmarcPassFrom = dmarcPassFrom === undefined || dmarcPassFrom === from ? from : '';
   }
-  // Defence in depth: a server that reports DMARC as passed and as not passed, or a domain's
-  // signature as passed and as not passed, makes no clear statement, and it counts as not passed.
-  // DKIM is counted per domain: a list's mail often carries the author's signature broken by the
-  // list (not passed) beside the list's own (passed), and the one says nothing about the other.
-  return {
-    dmarcPassFrom: dmarcPassFrom === '' || dmarcNotPassed ? undefined : dmarcPassFrom,
-    dkimPassDomains: dkimPassDomains.filter((d) => !dkimNotPassedDomains.has(d)),
-  };
+  // Defence in depth: a server that reports DMARC as passed and as not passed makes no clear
+  // statement, and it counts as not passed.
+  return { dmarcPassFrom: dmarcPassFrom === '' || dmarcNotPassed ? undefined : dmarcPassFrom };
 }
 
 /**
@@ -150,18 +140,4 @@ export function topAuthenticationResults(values: readonly string[], authservId: 
 export function senderConfirmed(from: readonly { address: string }[], checks: MailAuthentication | undefined): boolean {
   if (checks?.dmarcPassFrom === undefined || from.length !== 1) return false;
   return domainValue(from[0]!.address) === checks.dmarcPassFrom;
-}
-
-/**
- * Whether the receiving server confirmed who sent a list's mail: a DKIM signature that passed was
- * made by the list-id's own domain or a parent of it (`news.shop.example` by `shop.example`). A
- * public suffix (`co.uk`, which `twoLabelSuffixes` names) signs for no list: anyone can sign below
- * it. Not checked: whether the signature covers the `List-Id` header, and who else may sign for
- * that domain (a sending service that hosts many senders' lists under its own domain signs for
- * all of them). `checks` unset (no result read) is never confirmed.
- */
-export function listConfirmed(listId: string | undefined, checks: MailAuthentication | undefined, twoLabelSuffixes: ReadonlySet<string>): boolean {
-  if (listId === undefined || checks === undefined) return false;
-  const list = listId.toLowerCase();
-  return checks.dkimPassDomains.some((d) => !twoLabelSuffixes.has(d) && (list === d || list.endsWith(`.${d}`)));
 }

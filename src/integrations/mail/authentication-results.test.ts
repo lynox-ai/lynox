@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { authenticationResults, listConfirmed, senderConfirmed, topAuthenticationResults } from './authentication-results.js';
-import { TWO_LABEL_SUFFIXES } from './triage/rules.js';
+import { authenticationResults, senderConfirmed, topAuthenticationResults } from './authentication-results.js';
 
 const GMAIL = 'mx.google.com';
 const real = [
@@ -11,8 +10,8 @@ const real = [
 ].join('\r\n');
 
 describe('authenticationResults', () => {
-  it('reads the DMARC domain and the DKIM signing domains a server passed', () => {
-    expect(authenticationResults(real, GMAIL)).toEqual({ dmarcPassFrom: 'shop.example', dkimPassDomains: ['shop.example'] });
+  it('reads the DMARC domain a server passed', () => {
+    expect(authenticationResults(real, GMAIL)).toEqual({ dmarcPassFrom: 'shop.example' });
   });
 
   it('reads nothing from a value another server wrote', () => {
@@ -27,13 +26,13 @@ describe('authenticationResults', () => {
   it('counts only a pass, not fail, none, neutral or a softfail', () => {
     for (const verdict of ['fail', 'softfail', 'none', 'neutral', 'temperror', 'permerror', 'policy']) {
       const text = `mx.google.com; dkim=${verdict} header.d=shop.example; dmarc=${verdict} header.from=shop.example`;
-      expect(authenticationResults(text, GMAIL)).toEqual({ dmarcPassFrom: undefined, dkimPassDomains: [] });
+      expect(authenticationResults(text, GMAIL)).toEqual({ dmarcPassFrom: undefined });
     }
   });
 
   it('takes nothing from a comment shaped like a result, and reads no value whose comment holds a semicolon', () => {
     expect(authenticationResults('mx.google.com; dmarc=fail (dmarc=pass header.from=bank.example) header.from=evil.example', GMAIL))
-      .toEqual({ dmarcPassFrom: undefined, dkimPassDomains: [] });
+      .toEqual({ dmarcPassFrom: undefined });
     expect(authenticationResults('mx.google.com; dkim=none (; dkim=pass header.d=bank.example )', GMAIL)).toBeUndefined();
   });
 
@@ -58,24 +57,13 @@ describe('authenticationResults', () => {
     }
     it('still reads the real form of the comment, with the address in it', () => {
       expect(authenticationResults(`mx.google.com; dkim=pass header.i=@shop.example; ${spf('bounce@mail.shop.example')}; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=shop.example`, GMAIL))
-        .toEqual({ dmarcPassFrom: 'shop.example', dkimPassDomains: ['shop.example'] });
+        .toEqual({ dmarcPassFrom: 'shop.example' });
     });
   });
 
   it('counts DMARC reported as passed and as not passed as not passed', () => {
     expect(authenticationResults('mx.google.com; dmarc=fail header.from=bank.example; dmarc=pass header.from=bank.example', GMAIL)?.dmarcPassFrom).toBeUndefined();
     expect(authenticationResults('mx.google.com; dkim=fail header.d=bank.example; dmarc=pass header.from=shop.example', GMAIL)?.dmarcPassFrom, 'another method is read as it is').toBe('shop.example');
-  });
-
-  it('counts a domain\'s DKIM signature reported as passed and as not passed as not passed', () => {
-    expect(authenticationResults('mx.google.com; dkim=fail header.d=bank.example; dkim=pass header.d=bank.example', GMAIL)?.dkimPassDomains).toEqual([]);
-    expect(authenticationResults('mx.google.com; dkim=pass header.i=@bank.example; dkim=neutral header.i=@Bank.Example', GMAIL)?.dkimPassDomains).toEqual([]);
-  });
-
-  it('reads a list\'s own signature beside the author\'s one the list broke, and beside none', () => {
-    expect(authenticationResults('mx.google.com; dkim=neutral (body hash did not verify) header.i=@author.example header.s=s1 header.b=AbCd; dkim=pass header.i=@list.example header.s=s2 header.b=EfGh', GMAIL)?.dkimPassDomains)
-      .toEqual(['list.example']);
-    expect(authenticationResults('mx.google.com; dkim=none; dkim=pass header.d=list.example', GMAIL)?.dkimPassDomains).toEqual(['list.example']);
   });
 
   // Which forms are read is a list of what is allowed: anything else makes the whole value unread.
@@ -99,6 +87,9 @@ describe('authenticationResults', () => {
         expect(authenticationResults(text, GMAIL)).toBeUndefined();
       });
     }
+    it('reads nothing of an envelope sender with an equals sign, as sending services write for bounces, so its sender is not confirmed', () => {
+      expect(authenticationResults('mx.google.com; dkim=pass header.i=@shop.example; spf=pass smtp.mailfrom=bounces+123-user=example.com@em.shop.example; dmarc=pass header.from=shop.example', GMAIL)).toBeUndefined();
+    });
     it('reads a real one with ARC, a versioned id, a signature in base64 and an address in smtp.mailfrom', () => {
       const text = [
         'mx.google.com 1;',
@@ -107,18 +98,13 @@ describe('authenticationResults', () => {
         '       spf=pass (google.com: domain of bounce+x.1@mail.shop.example designates 192.0.2.1 as permitted sender) smtp.mailfrom=bounce+x.1@mail.shop.example;',
         '       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=shop.example',
       ].join('\r\n');
-      expect(authenticationResults(text, GMAIL)).toEqual({ dmarcPassFrom: 'shop.example', dkimPassDomains: ['shop.example'] });
+      expect(authenticationResults(text, GMAIL)).toEqual({ dmarcPassFrom: 'shop.example' });
     });
   });
 
-  it('reads every DKIM signature that passed', () => {
-    const text = 'mx.google.com; dkim=pass header.d=shop.example; dkim=pass header.i=@esp.example';
-    expect(authenticationResults(text, GMAIL)?.dkimPassDomains).toEqual(['shop.example', 'esp.example']);
-  });
-
   it('counts a property named twice as not there', () => {
-    const text = 'mx.google.com; dmarc=pass header.from=evil.example header.from=bank.example; dkim=pass header.d=evil.example header.d=bank.example';
-    expect(authenticationResults(text, GMAIL)).toEqual({ dmarcPassFrom: undefined, dkimPassDomains: [] });
+    const text = 'mx.google.com; dmarc=pass header.from=evil.example header.from=bank.example';
+    expect(authenticationResults(text, GMAIL)).toEqual({ dmarcPassFrom: undefined });
   });
 
   it('counts two DMARC passes for different domains as no pass, and for one domain as that pass', () => {
@@ -137,7 +123,7 @@ describe('authenticationResults', () => {
   });
 
   it('reads a value with no result as no pass', () => {
-    expect(authenticationResults('mx.google.com; none', GMAIL)).toEqual({ dmarcPassFrom: undefined, dkimPassDomains: [] });
+    expect(authenticationResults('mx.google.com; none', GMAIL)).toEqual({ dmarcPassFrom: undefined });
     expect(authenticationResults('', GMAIL)).toBeUndefined();
   });
 });
@@ -146,7 +132,7 @@ describe('topAuthenticationResults', () => {
   it('reads the top value only, so a value the sender wrote below it says nothing', () => {
     const forged = 'mx.google.com; dmarc=pass header.from=bank.example; dkim=pass header.d=bank.example';
     const server = 'mx.google.com; dmarc=fail header.from=bank.example; dkim=none';
-    expect(topAuthenticationResults([server, forged], GMAIL)).toEqual({ dmarcPassFrom: undefined, dkimPassDomains: [] });
+    expect(topAuthenticationResults([server, forged], GMAIL)).toEqual({ dmarcPassFrom: undefined });
     expect(topAuthenticationResults([real, forged], GMAIL)?.dmarcPassFrom).toBe('shop.example');
   });
 
@@ -157,7 +143,7 @@ describe('topAuthenticationResults', () => {
 });
 
 describe('senderConfirmed', () => {
-  const passed = { dmarcPassFrom: 'shop.example', dkimPassDomains: [] };
+  const passed = { dmarcPassFrom: 'shop.example' };
   it('confirms the one From address of the domain DMARC passed for, in any case', () => {
     expect(senderConfirmed([{ address: 'Rechnung@Shop.Example' }], passed)).toBe(true);
   });
@@ -170,26 +156,6 @@ describe('senderConfirmed', () => {
     expect(senderConfirmed([{ address: 'a@shop.example' }, { address: 'b@shop.example' }], passed)).toBe(false);
     expect(senderConfirmed([], passed)).toBe(false);
     expect(senderConfirmed([{ address: 'a@shop.example' }], undefined)).toBe(false);
-    expect(senderConfirmed([{ address: 'a@shop.example' }], { dmarcPassFrom: undefined, dkimPassDomains: ['shop.example'] })).toBe(false);
-  });
-});
-
-describe('listConfirmed', () => {
-  const signed = (...dkimPassDomains: string[]) => ({ dmarcPassFrom: undefined, dkimPassDomains });
-  it('confirms a list-id signed by its own domain or a parent of it, in any case', () => {
-    expect(listConfirmed('news.shop.example', signed('news.shop.example'), TWO_LABEL_SUFFIXES)).toBe(true);
-    expect(listConfirmed('News.Shop.EXAMPLE', signed('shop.example'), TWO_LABEL_SUFFIXES)).toBe(true);
-  });
-  it('confirms no list-id that only ends in the signer as text, nor a child of the list', () => {
-    expect(listConfirmed('news.shop.example', signed('hop.example'), TWO_LABEL_SUFFIXES)).toBe(false);
-    expect(listConfirmed('news.shop.example', signed('a.news.shop.example'), TWO_LABEL_SUFFIXES)).toBe(false);
-  });
-  it('confirms nothing signed by a public suffix', () => {
-    expect(listConfirmed('news.shop.co.uk', signed('co.uk'), TWO_LABEL_SUFFIXES)).toBe(false);
-    expect(listConfirmed('news.shop.co.uk', signed('shop.co.uk'), TWO_LABEL_SUFFIXES)).toBe(true);
-  });
-  it('confirms nothing without a list-id or a result', () => {
-    expect(listConfirmed(undefined, signed('shop.example'), TWO_LABEL_SUFFIXES)).toBe(false);
-    expect(listConfirmed('news.shop.example', undefined, TWO_LABEL_SUFFIXES)).toBe(false);
+    expect(senderConfirmed([{ address: 'a@shop.example' }], { dmarcPassFrom: undefined })).toBe(false);
   });
 });
