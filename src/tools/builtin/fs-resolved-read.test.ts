@@ -107,6 +107,7 @@ describe.runIf(LINUX)('read_file with a workspace, a folder on the way to a file
     const message = await failure(readFileTool.handler({ path }));
     expect(swap).toBeNull(); // the hook ran
     expect(message).toContain(`${path}: a link on the way to the file is not followed; nothing was read.`);
+    expect(message).toContain('If the same refusal comes back, the link leads to nothing that exists.');
     expect(message).not.toContain('private');
   });
 
@@ -114,5 +115,37 @@ describe.runIf(LINUX)('read_file with a workspace, a folder on the way to a file
     setTenantWorkspace(wsDir);
     const out = await readFileTool.handler({ path: join(tmp, 'judged', 'notes.txt') });
     expect(out).toContain('hello world');
+  });
+});
+
+describe.runIf(LINUX)('edit_file in the artifacts directory, a folder on the way swapped for a link after the check', () => {
+  it('is refused with the artifact link text before anything is compared, and the other file is untouched', async () => {
+    const art = join(root, 'artifacts');
+    await mkdir(join(art, 'sub'), { recursive: true });
+    const judgedPath = join(art, 'sub', 'report.html');
+    await writeFile(judgedPath, 'hello world\n');
+    renameSync(join(art, 'sub'), join(art, 'sub.old'));
+    symlinkSync(join(tmp, 'other'), join(art, 'sub'));
+    await writeFile(join(tmp, 'other', 'report.html'), 'private other\n');
+    const message = await failure(editFileTool.handler(
+      { path: judgedPath, old_string: 'private', new_string: 'pwned' }, agent(), { writeTarget: judgedPath } as never));
+    expect(message).toMatch(/^edit_file: .*: a link on the way to the file is not followed; nothing was written/);
+    expect(message).not.toMatch(/not followed here|not found|matches/);
+    expect(await readFile(join(tmp, 'other', 'report.html'), 'utf-8')).toBe('private other\n');
+  });
+});
+
+describe('edit_file and read_file outside the workspace, what the walk says by the file\'s own path', () => {
+  it('edit_file on a missing file in /tmp says it does not exist', async () => {
+    const path = join(tmp, 'judged', 'missing.txt');
+    const message = await failure(editFileTool.handler({ path, old_string: 'a', new_string: 'b' }, agent(), { writeTarget: path } as never));
+    expect(message).toBe(`edit_file: file does not exist: ${path}. Use write_file to create it.`);
+  });
+
+  it('read_file on a folder in /tmp says it is not a regular file, without a process-handle path', async () => {
+    setTenantWorkspace(wsDir);
+    const path = join(tmp, 'judged');
+    const message = await failure(readFileTool.handler({ path }));
+    expect(message).toBe(`read_file: ${path} is not a regular file; read_file reads only regular files.`);
   });
 });

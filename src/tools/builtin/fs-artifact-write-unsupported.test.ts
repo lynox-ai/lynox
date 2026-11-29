@@ -17,7 +17,7 @@ vi.mock('../../core/workspace-fd.js', async (importOriginal) => {
   };
 });
 
-const { writeArtifactFile, writeResolvedFile } = await import('./fs.js');
+const { writeArtifactFile, writeResolvedFile, editFileTool } = await import('./fs.js');
 
 let root: string;
 let prevDataDir: string | undefined;
@@ -80,5 +80,28 @@ describe('writeResolvedFile where handles are not available', () => {
     const path = join(root, 'workspace', 'd1', 'a.txt');
     expect(() => writeResolvedFile(path, 'made', true)).not.toThrow();
     expect(await readFile(path, 'utf-8')).toBe('made');
+  });
+});
+
+describe('edit_file outside the workspace where the walk is not available', () => {
+  const agent = (): import('../../types/index.js').IAgent =>
+    ({ sessionCounters: { writeBytes: 0 } } as unknown as import('../../types/index.js').IAgent);
+
+  it('reads and edits the file by name (control)', async () => {
+    const path = join(root, 'notes.txt');
+    await writeFile(path, 'hello world');
+    await editFileTool.handler({ path, old_string: 'hello', new_string: 'hi' }, agent(), { writeTarget: path } as never);
+    expect(await readFile(path, 'utf-8')).toBe('hi world');
+  });
+
+  it.runIf(process.platform !== 'win32')('refuses a link at the file with the link text, before anything is compared', async () => {
+    const { symlinkSync } = await import('node:fs');
+    await writeFile(join(root, 'other.txt'), 'private');
+    const path = join(root, 'notes.txt');
+    symlinkSync(join(root, 'other.txt'), path);
+    const message = await editFileTool.handler({ path, old_string: 'private', new_string: 'pwned' }, agent(), { writeTarget: path } as never)
+      .then(() => '', (err: Error) => err.message);
+    expect(message).toMatch(/^edit_file: .*: a link on the way to the file is not followed here; nothing was written\./);
+    expect(await readFile(join(root, 'other.txt'), 'utf-8')).toBe('private');
   });
 });

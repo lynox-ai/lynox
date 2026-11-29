@@ -510,7 +510,13 @@ function openResolvedRead(path: string, refusal: { readonly link: () => string; 
   } catch (err) {
     if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') {
       // O_NONBLOCK: a FIFO at the file must not hold the process until a writer comes.
-      return openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+      // O_NOFOLLOW where the platform has it: a link at the file is refused, as before the walk.
+      try {
+        return openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+      } catch (openErr) {
+        if ((openErr as NodeJS.ErrnoException).code === 'ELOOP') throw new Error(refusal.link(), { cause: openErr });
+        throw openErr;
+      }
     }
     throw readOpenError(path, err, refusal);
   }
@@ -549,6 +555,7 @@ function readOpenError(path: string, err: unknown, refusal: { readonly link: () 
 function resolvedReadLinkRefusal(path: string): string {
   return `${path}: a link on the way to the file is not followed; nothing was read. ` +
     'If the link was set while the file was being read, reading it once more checks the path anew. ' +
+    'If the same refusal comes back, the link leads to nothing that exists. ' +
     'Do not read it with bash either: bash would follow the link.';
 }
 
