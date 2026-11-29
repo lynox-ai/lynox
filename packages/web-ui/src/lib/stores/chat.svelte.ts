@@ -1290,7 +1290,7 @@ const ERROR_BODY_MS = 5000;
 const ERROR_BODY_CHARS = 16_384;
 
 /** Reads the body of an error answer within {@link ERROR_BODY_MS} and up to
- *  {@link ERROR_BODY_CHARS} characters, each read on its own: an answer whose body never ends
+ *  {@link ERROR_BODY_CHARS} characters, one bound for the whole of each answer: an answer whose body never ends
  *  would otherwise hold the send in its running state. Past the time the body counts as empty and
  *  the status decides. The answer's own stream is read, not a copy, and is let go either way, so
  *  its connection is free again. Read through {@link errorBodyOf}: once per answer. */

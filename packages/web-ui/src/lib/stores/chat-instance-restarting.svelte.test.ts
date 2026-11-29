@@ -231,8 +231,22 @@ describe('an error answer whose body never ends', () => {
 		expect(store.getChatErrorDetail(), 'the body was read').toBe('Bad Gateway');
 	});
 
+	let letGo = 0;
 	const endless = (status: number): Response =>
-		new Response(new ReadableStream<Uint8Array>({ start() { /* never sends, never closes */ } }), { status });
+		new Response(new ReadableStream<Uint8Array>({ start() { /* never sends, never closes */ }, cancel() { letGo++; } }), { status });
+
+	it('lets go of each answer whose body never ends, so its connection is free again', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		letGo = 0;
+		serve(() => endless(503));
+
+		await sendOnTheClock(1000, 40);
+
+		expect(runCalls).toBe(2);
+		expect(letGo, 'both answers, the first and its retry').toBe(2);
+	});
 
 	it('a 503 whose body never ends does not hold the send either, and keeps the status as its detail', async () => {
 		const { setLocale, t } = await import('../i18n.svelte.js');
@@ -254,7 +268,8 @@ describe('an error answer whose body never ends', () => {
 		vi.useFakeTimers();
 		serve((n) => (n === 1 ? endless(409) : refused()));
 
-		await sendOnTheClock(1000, 40);
+		// Its body is read once for both review checks: one bound and one poll, not a bound per check.
+		await sendOnTheClock(1000, 10);
 
 		expect(store.getIsStreaming(), 'the send is over').toBe(false);
 		expect(runCalls, 'the first send and one poll').toBe(2);
