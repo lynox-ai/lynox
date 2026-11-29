@@ -582,11 +582,16 @@ export class ArtifactStore {
     }
   }
 
-  /** An artifact's title from the index alone, without reading its content: what the owner's
-   *  access log names a read of it by (`nameReads`). Undefined for an id the index has not. */
+  /** An artifact's title, without reading its content: what the owner's access log names a read
+   *  of it by (`nameReads`). Undefined for an id that is not an artifact id, that the index has
+   *  not, or whose file is gone (a read of it answers 404). No `reconcile()`: a page of the log
+   *  can ask this for hundreds of rows, and opening the log must not write the index. */
   titleOf(id: string): string | undefined {
-    this.reconcile();
-    return this.index.find(a => a.id === id)?.title;
+    let path: string;
+    try { path = this.contentPath(id); } catch { return undefined; }
+    const meta = this.index.find(a => a.id === id);
+    if (meta === undefined || !existsSync(path)) return undefined;
+    return meta.title;
   }
 
   list(): ArtifactMeta[] {

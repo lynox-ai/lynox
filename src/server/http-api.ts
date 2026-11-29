@@ -11217,8 +11217,12 @@ export class LynoxHTTPApi {
       })), { complete });
       // What each read was about, by name, looked up for this answer only (never stored in a row).
       const history = engine.getRunHistory();
+      const artifactTitles = new Map<string, string | undefined>();
       const named = nameReads(entries, {
-        artifact: (id) => engine.getArtifactStore()?.titleOf(id),
+        artifact: (id) => {
+          if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id));
+          return artifactTitles.get(id);
+        },
         subject: (id) => engine.getSubjectStore()?.getSubject(id)?.name,
         thread: (id) => engine.getThreadStore()?.getThread(id)?.title,
         mail: (id) => engine.getInboxRuntime()?.state.getItem(id)?.subject,
