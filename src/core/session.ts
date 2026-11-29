@@ -995,7 +995,6 @@ export class Session {
     }
   }
 
-
   /**
    * What the admission hooks set aside for a run is given back however the run ends — a
    * result, an early return before the model is asked (a content-policy block, a denied
@@ -1038,8 +1037,9 @@ export class Session {
     // Before anything that could rebuild the agent below, so every rebuild of this run is
     // built for this run's principal. Absent = keep the one before (see `RunOptions`).
     if (runOptions?.principal !== undefined) this._principal = runOptions.principal;
-    // Sticky for this session: someone other than the owner has run here (B6 below). Not left to
-    // the thread row alone, which depends on the route refusing a mandate on another's thread.
+    // Sticky for this session: someone other than the owner has run here (B6 below). `run()` lets
+    // a non-owner run only in a row of their own, which the constructor has usually read already;
+    // this covers a row written after the session opened, and a row gone by the owner's next turn.
     if (this._principal.kind !== 'owner') this._foreignRunHere = true;
     // Who this run writes as, set before any rebuild like the principal. An internal run
     // (compaction) keeps the author of the run it serves.

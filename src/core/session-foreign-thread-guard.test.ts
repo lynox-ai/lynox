@@ -26,7 +26,8 @@ vi.mock('./stream.js', () => ({
 import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
-import { ForeignThreadRunRefusedError } from './session.js';
+import { FOREIGN_THREAD_RUN_REFUSAL, ForeignThreadRunRefusedError } from './session.js';
+import { errorText } from './error-egress.js';
 import type { LynoxConfig } from '../types/config.js';
 
 const ENV_KEYS = ['LYNOX_DATA_DIR', 'LYNOX_VAULT_KEY', 'ANTHROPIC_API_KEY', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_EMBEDDING_PROVIDER'] as const;
@@ -143,6 +144,10 @@ describe('a run of someone other than the owner writes only into a conversation 
     const compacted = await evas.compact();
     expect(compacted.success, 'the compaction went through').toBe(true);
     expect(mockProcess.mock.calls.length, 'the summary run asked the model').toBeGreaterThan(asked);
+  });
+
+  it('the refusal keeps its reason where an error is reduced to its class (a contained conversation)', () => {
+    expect(errorText(new ForeignThreadRunRefusedError(), true)).toBe(FOREIGN_THREAD_RUN_REFUSAL);
   });
 
   it('a run marked internal by its caller is checked all the same', async () => {
