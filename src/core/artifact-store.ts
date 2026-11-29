@@ -584,7 +584,8 @@ export class ArtifactStore {
 
   /** An artifact's title, without reading its content: what the owner's access log names a read
    *  of it by (`nameReads`). Undefined for an id that is not an artifact id, that the index has
-   *  not, or whose file is gone (a read of it answers 404). No `reconcile()`: a page of the log
+   *  not, or whose file is missing. (A read also refuses a link or a file with a second name;
+   *  this does not, and names such an artifact by its own title.) No `reconcile()`: a page of the log
    *  can ask this for hundreds of rows, and opening the log must not write the index. */
   titleOf(id: string): string | undefined {
     let path: string;

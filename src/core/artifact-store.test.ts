@@ -31,6 +31,18 @@ describe('ArtifactStore', () => {
     expect(c.version).toBe(3);
   });
 
+  it('titleOf gives the title of an indexed artifact whose file is there, and nothing else', () => {
+    const a = store.save({ title: 'angebot-brunner.md', content: '<p>x</p>' });
+    expect(store.titleOf(a.id)).toBe('angebot-brunner.md');
+    store.save({ id: a.id, title: 'angebot-brunner-v2.md', content: '<p>y</p>' });
+    expect(store.titleOf(a.id)).toBe('angebot-brunner-v2.md');
+    // Not an artifact id, a way out of the directory, or an id the index has not.
+    for (const id of ['../index', '..%2Fx', 'ZZZZZZZZ', '', 'deadbeef']) expect(store.titleOf(id), id).toBeUndefined();
+    // The file removed behind the index's back.
+    rmSync(store.pathFor(a.id));
+    expect(store.titleOf(a.id)).toBeUndefined();
+  });
+
   it('pathFor returns the content file path the agent can edit', () => {
     const a = store.save({ title: 'Doc', content: 'body' });
     const p = store.pathFor(a.id);

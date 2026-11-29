@@ -826,7 +826,15 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
     // The artifact list and the subject list name no one object.
     expect(nameOf(event('GET /api/artifacts', '/api/artifacts'), more)).toBeUndefined();
     // Shown like every name: one line, cut.
-    expect(nameOf(event('GET /api/subjects/:id/footprint', '/api/subjects/x/footprint'), { ...more, subject: () => `Anna\nKeller ${'y'.repeat(200)}` })!.startsWith('Anna Keller ')).toBe(true);
+    const long = { ...more, artifact: () => `angebot\nbrunner ${'y'.repeat(200)}`, subject: () => `Anna\nKeller ${'y'.repeat(200)}` };
+    for (const [e, start] of [
+      [event('GET /api/artifacts/:id', '/api/artifacts/x'), 'angebot brunner '],
+      [event('GET /api/subjects/:id/footprint', '/api/subjects/x/footprint'), 'Anna Keller '],
+    ] as const) {
+      const shown = nameOf(e, long)!;
+      expect(shown.startsWith(start), start).toBe(true);
+      expect(shown.length, start).toBeLessThanOrEqual(80);
+    }
   });
 
   it('shows a name on one line, without control or format characters, and cuts a long one', () => {
