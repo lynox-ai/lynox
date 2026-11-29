@@ -61,7 +61,7 @@ describe('the command palette and an open modal', () => {
 		expect(isOpen()).toBe(true);
 	});
 
-	it('does not open over a dialog marked modal, wherever it stands', () => {
+	it('does not open over a dialog marked modal outside a window-wide overlay with a layer', () => {
 		// Not inside a window-wide overlay with a layer: only the mark decides here.
 		place('<div class="fixed"><div role="dialog" aria-modal="true"></div></div>');
 		pressCtrlK();

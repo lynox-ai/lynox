@@ -2,9 +2,9 @@ import { test, expect, type APIResponse, type Page, type Route } from '@playwrig
 import { mintOwnerSessionCookie } from './session-cookie.js';
 
 /**
- * The toast layer rule: a standing toast stands above everything, overlays included, except the
- * command palette and the menus that open under the header. And the palette does not open over a
- * modal.
+ * The toast layer rule: inside the app, a standing toast stands above every overlay; of the app's
+ * own layers, only the command palette and the menus that open under the header stand above it.
+ * And the palette does not open over a modal.
  *
  * Measured in a browser, because it is a matter of stacking: the app shell's root is
  * `position: fixed`, a stacking context of its own, and a test of class strings stayed green
@@ -158,10 +158,18 @@ async function politely(send: () => Promise<APIResponse>): Promise<APIResponse> 
 
 /** Ctrl+K over an open modal: the palette does not open. */
 async function paletteStaysShut(page: Page): Promise<void> {
-	// The key must reach the app's own document, or the palette stays shut without the lock.
-	const focusInApp = await page.evaluate(() => document.hasFocus() && document.activeElement?.tagName !== 'IFRAME');
-	expect(focusInApp, 'the focus is in the app, where Ctrl+K arrives').toBe(true);
+	// The key must reach the app's own document, where the palette listens, or the palette stays
+	// shut without the lock. A listener of the test's own, on the same document, sees whether it did.
+	await page.evaluate(() => {
+		const w = window as unknown as { ctrlKSeen?: boolean };
+		w.ctrlKSeen = false;
+		document.addEventListener('keydown', (e) => {
+			if ((e.ctrlKey || e.metaKey) && e.key === 'k') w.ctrlKSeen = true;
+		}, { once: true });
+	});
 	await page.keyboard.press('Control+k');
+	const seen = await page.evaluate(() => (window as unknown as { ctrlKSeen?: boolean }).ctrlKSeen === true);
+	expect(seen, 'Ctrl+K reached the app document, where the palette listens').toBe(true);
 	await page.clock.runFor(200);
 	await expect(page.locator(PALETTE), 'no palette over the modal').toHaveCount(0);
 }
