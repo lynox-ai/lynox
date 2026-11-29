@@ -153,7 +153,7 @@ describe('the reads of a bulk run, in words with their host', () => {
 		expect(summary).not.toContain('bulk:read');
 	});
 
-	it('keeps a bulk read of a form it does not know on its row, as before, under its kind', async () => {
+	it('keeps a bulk read of a form it does not know on its row, under its kind', async () => {
 		await render([bulk(`POST ${GQL} shopify_other_read gid://shopify/Product/7`)]);
 		const [li] = items();
 		expect(li?.querySelector('[data-technical]')).toBeNull();

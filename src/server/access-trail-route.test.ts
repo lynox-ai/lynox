@@ -29,6 +29,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     engine: {
       engineDb: { getDb: () => import('better-sqlite3').Database; enc: (text: string) => string };
       getThreadStore: () => import('../core/thread-store.js').ThreadStore | null;
+      getBulkLedger: () => unknown;
     };
     rateCounts: Map<string, unknown>;
     server: Server | null;
@@ -186,6 +187,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
         new Map(((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries.map((e) => [e.target, e] as const));
 
       // Off (this engine's default), then on.
+      expect(inner().engine.getBulkLedger()).toBeNull();
       let page = await byTarget();
       expect(page.get(read('gid://shopify/Product/7'))?.name).toBe('Teekanne Blau');
       bulkSwitch(true);
