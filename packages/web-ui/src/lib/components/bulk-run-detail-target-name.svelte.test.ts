@@ -345,7 +345,8 @@ describe('a target key in the preview', () => {
 
 	// A name read „Senche/a 001“ beside the diff (U-387): the name is now one box that moves to the next line
 	// whole, and a longer one breaks between words or after a slash, a dot or an underscore; every piece is its
-	// own box, and only a piece longer than the line breaks inside. The spaces stay text between the pieces.
+	// own box, and only a piece longer than the line breaks inside (`break-words`, never `break-all`, which would
+	// let the column shrink below a word). The spaces stay text between the pieces.
 	it('shows a product\'s title of several words as one box of whole words, each its own box, with the spaces between them as text', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
 		const name = 'Sencha Kagoshima Bio 50 g / Dose-Nachfüllpack';
@@ -356,10 +357,60 @@ describe('a target key in the preview', () => {
 		expect(title?.className).toBe('inline-block max-w-full');
 		const pieces = [...(title?.children ?? [])].filter((c) => c.tagName === 'SPAN');
 		expect(pieces.map((c) => c.textContent)).toEqual(['Sencha', 'Kagoshima', 'Bio', '50', 'g', '/', 'Dose-Nachfüllpack']);
-		expect(pieces.every((c) => c.className === 'inline-block max-w-full break-all')).toBe(true);
+		expect(pieces.every((c) => c.className === 'inline-block max-w-full break-words')).toBe(true);
 		// A break may fall at each space (text between the boxes); none falls at the hyphen.
 		expect(title?.querySelectorAll('wbr').length).toBe(0);
 		expect([...(title?.childNodes ?? [])].filter((n) => n.nodeType === 3 && n.textContent !== '').map((n) => n.textContent)).toEqual([' ', ' ', ' ', ' ', ' ', ' ']);
+	});
+
+	// On a narrow screen the column's head stands in the row above a pair of values; a row of the preview that
+	// shows no pair (a refused target) gets none, or the head would label nothing.
+	it('puts the column head into a preview row only above a pair of values, not into a row that shows none', async () => {
+		run = makeRun({ phase: 'previewed', undone: 0, undoneBy: null, targetSystem: 'workspace', total: 3, applied: 0,
+			changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 1 } });
+		targets = [
+			{ seq: 1, key: 'a-1', change: 'update', diff: fieldsDiff('', 'Neu'), error: null, deselected: false } as BulkTarget,
+			{ seq: 2, key: 'a-2', change: 'update', diff: { kind: 'text', from: 0, removed: ['alt'], added: ['neu'] } as BulkTarget['diff'], error: null, deselected: false } as BulkTarget,
+			{ seq: 3, key: 'k1', change: 'invalid', diff: { kind: 'none' }, error: 'secret_in_context', contextField: 'api_notes', deselected: false } as unknown as BulkTarget,
+		];
+		await render();
+		const rowsShown = [...target.querySelectorAll('[data-testid="bulk-target-row"]')];
+		expect(rowsShown).toHaveLength(3);
+		const labels = rowsShown.map((r) => r.querySelector('[data-testid="bulk-values-label"]')?.textContent ?? null);
+		const keys = rowsShown.map((r) => r.querySelector('[data-testid="bulk-target-key"]')?.textContent);
+		expect(Object.fromEntries(keys.map((k, i) => [k, labels[i]]))).toEqual({ 'a-1': t('bulk.preview.before_after'), 'a-2': t('bulk.preview.before_after'), k1: null });
+	});
+
+	// A name above the bound gets no box per piece (that would cost a node each, without bound). It stays plain
+	// text that breaks between its words, as before the boxes, and never inside a word with `break-all`.
+	it('shows a title above the bound as plain text that breaks between its words, with no piece boxes and no break-all', async () => {
+		const { BULK_KEY_PARTS_MAX } = await import('./bulk-runs.js');
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
+		const name = 'Sencha Kagoshima '.repeat(Math.ceil((BULK_KEY_PARTS_MAX + 1) / 17)).trimEnd();
+		expect(name.length).toBeGreaterThan(BULK_KEY_PARTS_MAX);
+		targets = [{ ...seoTarget(1), title: name } as unknown as BulkTarget];
+		await render();
+		const title = target.querySelector('[data-testid="bulk-target-title"]');
+		expect(title?.textContent).toBe(name);
+		expect(title?.className).toBe('block text-sm break-words');
+		expect(title?.querySelectorAll('span').length).toBe(0);
+		const cell = title?.closest('[data-testid="bulk-target-cell"]');
+		expect(cell).not.toBeNull();
+		expect(cell?.querySelector('.break-all')).toBeNull();
+	});
+
+	// A title exactly at the bound still gets its boxes: the bound is on the visible text, and only above it the
+	// page falls back.
+	it('still boxes a title of exactly the bound', async () => {
+		const { BULK_KEY_PARTS_MAX } = await import('./bulk-runs.js');
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
+		const name = `${'ab '.repeat(Math.floor(BULK_KEY_PARTS_MAX / 3))}`.padEnd(BULK_KEY_PARTS_MAX, 'x');
+		expect(name.length).toBe(BULK_KEY_PARTS_MAX);
+		targets = [{ ...seoTarget(1), title: name } as unknown as BulkTarget];
+		await render();
+		const title = target.querySelector('[data-testid="bulk-target-title"]');
+		expect(title?.textContent).toBe(name);
+		expect(title?.className).toBe('inline-block max-w-full');
 	});
 
 	it('cuts a name after a space, a slash, a dot or an underscore and never at a hyphen, and leaves a name above the bound in one piece', async () => {
