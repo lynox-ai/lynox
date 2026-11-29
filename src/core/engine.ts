@@ -1365,8 +1365,9 @@ export class Engine {
     // both stores would otherwise capture no key and write plaintext. Idempotent.
     ensureVaultKey();
     // A key that does not open the vault on disk stops the start here, before any store below
-    // opens or writes under it (`assertVaultKeyOpensVault`).
-    assertVaultKeyOpensVault();
+    // opens or writes under it (`assertVaultKeyOpensVault`). The backup directory is the one the
+    // backup manager uses below; while it holds anything, an empty vault keeps its key.
+    assertVaultKeyOpensVault(this.userConfig.backup_dir);
 
     // Initialize run history (optional — fails gracefully)
     try {

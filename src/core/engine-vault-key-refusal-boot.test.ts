@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import type { LynoxConfig } from '../types/index.js';
 import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
@@ -108,11 +109,27 @@ describe('Engine boot — a vault key that does not open the vault', () => {
     return dir;
   };
 
-  it('a first start whose empty vault another key created goes on under the new key and pins the vault to it', async () => {
-    // The vault check runs before history.db and engine.db exist, so a fresh directory holds
-    // nothing under KEY_A but the empty vault.
+  // The key a managed instance gets has the control plane's shape (48 random bytes, base64).
+  const DELIVERED_KEY = randomBytes(48).toString('base64');
+  const firstStarts: ReadonlyArray<{ name: string; key: string; env: Record<string, string> }> = [
+    { name: 'self-hosted', key: KEY_B, env: {} },
+    {
+      name: 'managed, the key delivered in the environment as the control plane sets it',
+      key: DELIVERED_KEY,
+      env: {
+        LYNOX_BILLING_TIER: 'managed', LYNOX_VAULT_KEY_SOURCE: 'env', LYNOX_MANAGED_INSTANCE_ID: 'inst-first-start',
+        LYNOX_MANAGED_CONTROL_PLANE_URL: 'http://127.0.0.1:9', LYNOX_HTTP_SECRET: 'h'.repeat(64),
+      },
+    },
+  ];
+
+  it.each(firstStarts)('$name: a first start whose empty vault another key created goes on under the new key and pins the vault to it', async ({ key, env }) => {
+    // The pin happens only when the directory holds nothing but first-start files when the check
+    // runs (FIRST_START_ENTRIES). That this start goes on shows the engine wrote nothing else there
+    // before the check, on this path; a store opened earlier would refuse the pin and stop it.
     const d = prepareEmpty();
-    vi.stubEnv('LYNOX_VAULT_KEY', KEY_B);
+    vi.stubEnv('LYNOX_VAULT_KEY', key);
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
     _resetVaultKeySource();
     reloadConfig();
     const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
@@ -124,8 +141,8 @@ describe('Engine boot — a vault key that does not open the vault', () => {
     }
     await engine.shutdown();
     expect(existsSync(join(d, 'engine.db'))).toBe(true);
-    expect(() => new SecretVault({ path: join(d, 'vault.db'), masterKey: KEY_A }), 'pinned to KEY_B').toThrow(VaultKeyMismatchError);
-    new SecretVault({ path: join(d, 'vault.db'), masterKey: KEY_B }).close();
+    expect(() => new SecretVault({ path: join(d, 'vault.db'), masterKey: KEY_A }), 'pinned to the new key').toThrow(VaultKeyMismatchError);
+    new SecretVault({ path: join(d, 'vault.db'), masterKey: key }).close();
   });
 
   it('a start whose empty vault another key created stops while engine.db is beside it, and adds no store', async () => {

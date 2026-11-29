@@ -514,12 +514,15 @@ function requireDeliveredVaultKey(): void {
  * check). Called right after the key is settled and before any store opens, so nothing on this
  * boot writes under a key that is not the vault's. Only that refusal stops the start: no vault yet,
  * no key, or a vault that cannot be opened for another reason leaves it to `initSecrets`, as before.
+ * It is the one opener that lets an empty vault on a first start move to the loaded key
+ * (`repinOnFirstStart`); `backupDir` is the configured backup directory, which refuses that move
+ * while it holds anything.
  */
-export function assertVaultKeyOpensVault(): void {
+export function assertVaultKeyOpensVault(backupDir?: string | undefined): void {
   if (!process.env['LYNOX_VAULT_KEY'] || !existsSync(getVaultDbPath())) return;
   let vault: SecretVault | null = null;
   try {
-    vault = new SecretVault();
+    vault = new SecretVault({ repinOnFirstStart: { backupDir } });
   } catch (err) {
     if (err instanceof VaultKeyMismatchError) throw err;
   } finally {

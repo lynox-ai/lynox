@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { randomBytes, createCipheriv, createDecipheriv, pbkdf2Sync, createHash, hkdfSync } from 'node:crypto';
-import { existsSync, readFileSync, chmodSync, copyFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, chmodSync, copyFileSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import type { SecretScope } from '../types/index.js';
 import { getLynoxDir } from './config.js';
 import { CRYPTO_ALGORITHM, CRYPTO_KEY_LENGTH, CRYPTO_IV_LENGTH, CRYPTO_TAG_LENGTH } from './crypto-constants.js';
@@ -53,6 +53,13 @@ export interface VaultEntry {
 export interface VaultOptions {
   path?: string | undefined;
   masterKey?: string | undefined; // Raw key or from LYNOX_VAULT_KEY env
+  /**
+   * Only the boot's key check sets this: an empty vault whose check row another key wrote may then
+   * be pinned to the loaded key, on a first start (`_repinEmptyVault`). Every other opener (export,
+   * rotation, scripts) refuses such a key as before. `backupDir` is the configured backup
+   * directory when it lies outside the data directory; one that is not empty refuses the pin too.
+   */
+  repinOnFirstStart?: { backupDir?: string | undefined } | undefined;
 }
 
 interface RawRow {
@@ -78,6 +85,24 @@ interface CountRow {
 const KEY_CHECK_META = 'key_check';
 /** What the check row holds once decrypted; anything else is another key's. */
 const KEY_CHECK_PLAINTEXT = 'lynox-vault-key-check-v1';
+/**
+ * The `vault_meta` row a first-start pin leaves behind: when it happened and a hash of the check
+ * row it replaced, so the pin can be traced later. Plain JSON, no key material.
+ */
+const KEY_REPINNED_META = 'key_repinned';
+
+/**
+ * The names in `dir`. A directory that does not exist lists nothing; one that cannot be read lists
+ * itself, so a caller that refuses on anything listed refuses on it too.
+ */
+function listedOrUnreadable(dir: string, missingIsEmpty = false): string[] {
+  try {
+    return readdirSync(dir);
+  } catch (err) {
+    if (missingIsEmpty && (err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    return [`${dir} (unreadable)`];
+  }
+}
 
 /**
  * The sentence an operator reads when lynox stops because its vault key does not open the vault
@@ -97,28 +122,60 @@ export function vaultKeyMismatchText(dataDir: string): string {
 }
 
 /**
- * The stores beside vault.db that hold values under keys derived from the vault key. While any of
- * them exists, an empty vault whose check row another key wrote is not pinned to the loaded key.
+ * What a data directory may hold, besides the vault, for an empty vault under another key's check
+ * row to be pinned to the loaded key. An allowlist, not a list of stores: anything else in the
+ * directory (history.db, engine.db, backups/, sweeps/, a `*.corrupt-*` set aside by a crash, a
+ * migration's leftovers, or any store added later) may hold data under a key derived from the vault
+ * key (`deriveHistoryEncKey`, `deriveEngineEncKey`, `deriveBackupKey`), so it refuses the pin.
+ *
+ * Measured 2026-11-29 with a real `Engine.init` in a fresh directory, self-hosted and managed (the
+ * key delivered in the environment as the control plane sets it): when the key check runs, the
+ * engine has written nothing there. The rest comes from the container's entrypoint
+ * (entrypoint-webui.sh), which runs first: `.volume-check` (its write test, removed at once),
+ * `.env` (a self-hosted key it minted), `.access-token` (an HTTP secret it minted) and the
+ * `config.json` it reads. `vault.key` is the self-hosted key file `ensureVaultKey` writes. None of
+ * them holds data under the vault key. `engine-vault-key-refusal-boot.test.ts` holds both paths.
  */
-const REPIN_BLOCKING_STORES = ['history.db', 'engine.db'] as const;
+export const FIRST_START_ENTRIES: ReadonlySet<string> = new Set([
+  'vault.db', 'vault.db-wal', 'vault.db-shm',
+  '.volume-check', '.env', '.access-token', 'config.json', 'vault.key',
+]);
 
 /**
  * The warning an operator reads when an empty vault, created under another key, is pinned to the
- * key loaded now. Nothing was stored under the other key, so nothing is lost.
+ * key loaded now. It says what was checked: the vault held no secret, and the directory held
+ * nothing but the first-start files.
  */
 export function vaultRepinnedText(dataDir: string): string {
-  return `⚠ The vault (vault.db in ${dataDir}) was created under a different LYNOX_VAULT_KEY and holds no secrets yet. ` +
-    'lynox now uses the current key for it. Nothing stored was lost.';
+  return `⚠ The vault (vault.db in ${dataDir}) was created under a different LYNOX_VAULT_KEY. It held no secrets, ` +
+    'and the data directory held nothing else written under a key, only the files of a first start. ' +
+    'lynox now uses the current key for the vault.';
+}
+
+/**
+ * The sentence added to {@link vaultKeyMismatchText} when the vault is empty but the directory
+ * holds data under the vault's key: which entries kept lynox from moving the vault to the current
+ * key, and what to do. Operator text in the log, not a page.
+ */
+export function vaultRepinRefusedText(dataDir: string, blockers: readonly string[]): string {
+  return `The vault holds no secrets, but lynox does not move it to the current key, because ${dataDir} ` +
+    `holds data written under the vault's key: ${blockers.join(', ')}. ` +
+    'Deliver the key the vault was created with (LYNOX_VAULT_KEY) and start lynox again.';
 }
 
 /**
  * The vault on disk was written with another key than the one loaded. Thrown before anything is
- * written to it, so the vault stays as it was and opens again under its own key.
+ * written to it, so the vault stays as it was and opens again under its own key. `blockers` names
+ * what kept an empty vault from being pinned to the loaded key, when that was the question.
  */
 export class VaultKeyMismatchError extends Error {
-  constructor(dataDir: string) {
-    super(vaultKeyMismatchText(dataDir));
+  readonly blockers: readonly string[];
+  constructor(dataDir: string, blockers: readonly string[] = []) {
+    super(blockers.length > 0
+      ? `${vaultKeyMismatchText(dataDir)} ${vaultRepinRefusedText(dataDir, blockers)}`
+      : vaultKeyMismatchText(dataDir));
     this.name = 'VaultKeyMismatchError';
+    this.blockers = blockers;
   }
 }
 
@@ -209,9 +266,11 @@ export class SecretVault {
     this.derivedKey = Buffer.from(canonical);
 
     // Before anything is written: is this the key the vault was written with? A mismatch closes
-    // the connection and throws, so no entry, marker or check row lands under a foreign key.
+    // the connection and throws, so no entry or marker lands under a foreign key. The one row it
+    // may write under a key the vault was not created with is the check row of an empty vault on
+    // a first start, and only when the boot asks for that (`repinOnFirstStart`).
     try {
-      this._checkKey(dir);
+      this._checkKey(dir, options?.repinOnFirstStart);
     } catch (err) {
       this.derivedKey.fill(0);
       this.db.close();
@@ -221,22 +280,26 @@ export class SecretVault {
 
   /**
    * The key check. A vault carries one encrypted row in `vault_meta` that only its own key opens.
-   * - The row is there: it must decrypt to the expected text, otherwise the key is foreign.
+   * - The row is there: it must decrypt to the expected text, otherwise the key is foreign, with
+   *   one exception below.
    * - No row yet (a new vault, or one written before the check existed): it is written only when
    *   every stored entry decrypts, which includes an empty vault. When none does, the key is
    *   foreign. When some do and some do not, the vault already holds entries under two keys: no
    *   row is written, because it would fix whichever key is loaded now as the right one, and the
    *   start goes on as before with the count of entries that do not decrypt.
-   * - The row is there and does not open, but the vault holds no entry and no other store of
-   *   this data directory exists yet: nothing is written under the old key, so the row is written
-   *   again under this one (`_repinEmptyVault`). That is a first start whose vault was created
-   *   under another key than the one that arrived since.
+   * - The exception: the row is there and does not open, the boot asked for a first-start pin,
+   *   the vault holds no entry, and the data directory holds only first-start files: nothing is
+   *   written under the old key, so the row is written again under this one (`_repinEmptyVault`).
+   *   That is a first start whose vault was created under another key than the one that arrived
+   *   since.
    */
-  private _checkKey(dataDir: string): void {
+  private _checkKey(dataDir: string, repin: VaultOptions['repinOnFirstStart']): void {
     const row = this.db.prepare('SELECT value FROM vault_meta WHERE key = ?').get(KEY_CHECK_META) as { value: Buffer } | undefined;
     if (row) {
       if (this._openKeyCheck(row.value) === KEY_CHECK_PLAINTEXT) return;
-      if (!this._repinEmptyVault(dataDir)) throw new VaultKeyMismatchError(dataDir);
+      if (!repin) throw new VaultKeyMismatchError(dataDir);
+      const blockers = this._repinEmptyVault(dataDir, row.value, repin.backupDir);
+      if (blockers.length > 0) throw new VaultKeyMismatchError(dataDir, blockers);
       return;
     }
     const total = this.size;
@@ -256,32 +319,43 @@ export class SecretVault {
   }
 
   /**
-   * Write the check row again under the loaded key, for a vault whose row another key wrote, when
-   * nothing anywhere in this data directory is held under that other key. True when it did.
+   * Write the check row again under the loaded key, for a vault whose row (`foreignRow`) another
+   * key wrote, when nothing in the data directory can hold data under that other key. Returns what
+   * refused the pin, empty when it was written.
    *
-   * Not only vault.db is written under the vault key: the run history and the engine store derive
-   * their own keys from it (`deriveHistoryEncKey`, `deriveEngineEncKey`), and so do backups. A
-   * count of their encrypted columns would miss one added later and turn this into a silent
-   * fail-open, so any history.db or engine.db file (or its -wal/-shm) refuses the new pin instead.
-   * The count of vault rows and the new row share one IMMEDIATE transaction: a writer cannot add
-   * an entry between "empty" and the pin.
+   * Not only vault.db is written under the vault key: the run history, the engine store and the
+   * backups derive their own keys from it. The directory is therefore read against an allowlist of
+   * first-start files ({@link FIRST_START_ENTRIES}) rather than a list of stores, so a store added
+   * later refuses the pin instead of slipping past it; any entry counts, a dangling link included.
+   * A configured backup directory outside the data directory refuses it while it holds anything.
+   * The count of vault rows, the new row and its trail share one IMMEDIATE transaction, and the
+   * row is only replaced while it is still `foreignRow`: two opens under two other keys cannot
+   * both pin it.
    */
-  private _repinEmptyVault(dataDir: string): boolean {
-    for (const store of REPIN_BLOCKING_STORES) {
-      for (const suffix of ['', '-wal', '-shm']) {
-        if (existsSync(join(dataDir, `${store}${suffix}`))) return false;
-      }
+  private _repinEmptyVault(dataDir: string, foreignRow: Buffer, backupDir: string | undefined): string[] {
+    const blockers = listedOrUnreadable(dataDir).filter(name => !FIRST_START_ENTRIES.has(name));
+    if (backupDir !== undefined && resolve(backupDir) !== resolve(dataDir)) {
+      const held = listedOrUnreadable(backupDir, true);
+      if (held.length > 0) blockers.push(backupDir);
     }
+    if (blockers.length > 0) return blockers.sort();
     const { encrypted, iv, authTag } = this._encrypt(KEY_CHECK_PLAINTEXT);
-    const pinned = this.db.transaction((): boolean => {
+    const trail = Buffer.from(JSON.stringify({
+      at: new Date().toISOString(),
+      previous_check_sha256: createHash('sha256').update(foreignRow).digest('hex'),
+    }));
+    const refused = this.db.transaction((): string[] => {
       const entries = (this.db.prepare('SELECT COUNT(*) as c FROM vault_secrets').get() as CountRow).c;
-      if (entries !== 0) return false;
-      this.db.prepare('UPDATE vault_meta SET value = ? WHERE key = ?').run(Buffer.concat([iv, authTag, encrypted]), KEY_CHECK_META);
-      return true;
+      if (entries !== 0) return ['vault.db (holds secrets)'];
+      const changed = this.db.prepare('UPDATE vault_meta SET value = ? WHERE key = ? AND value = ?')
+        .run(Buffer.concat([iv, authTag, encrypted]), KEY_CHECK_META, foreignRow).changes;
+      if (changed !== 1) return ['vault.db (its check row changed meanwhile)'];
+      this.db.prepare('INSERT OR REPLACE INTO vault_meta (key, value) VALUES (?, ?)').run(KEY_REPINNED_META, trail);
+      return [];
     }).immediate();
-    if (!pinned) return false;
+    if (refused.length > 0) return refused;
     process.stderr.write(vaultRepinnedText(dataDir) + '\n');
-    return true;
+    return [];
   }
 
   /** The decrypted check row, or null when it does not decrypt under the loaded key. */

@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { SecretVault, VaultKeyMismatchError, vaultKeyMismatchText, getVaultDbPath } from './secret-vault.js';
 import { assertVaultKeyOpensVault, initSecrets } from './engine-init.js';
+import { MigrationExporter } from './migration-export.js';
 
 /**
  * The key check of a vault: a vault opens only under the key it was written with, and a vault
@@ -80,40 +81,121 @@ describe('SecretVault key check', () => {
     expect(checkRows()).toBe(1);
   });
 
-  it('pins an empty vault another key created to the loaded key when no other store is beside it, with a warning', () => {
-    open(KEY_A).close();
+  /** An open as the boot's key check makes it: an empty vault may move to the loaded key. */
+  const openAtBoot = (key: string, backupDir?: string): SecretVault =>
+    new SecretVault({ path, masterKey: key, repinOnFirstStart: { backupDir } });
+  const checkRow = (): Buffer => {
+    const db = raw();
+    try {
+      return (db.prepare("SELECT value FROM vault_meta WHERE key = 'key_check'").get() as { value: Buffer }).value;
+    } finally {
+      db.close();
+    }
+  };
+  const quiet = <T>(fn: () => T): { result: T; stderr: string } => {
     const warn = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
-      const b = open(KEY_B);
-      b.set('PROBE_B', 'beta');
-      b.close();
-      expect(warn.mock.calls.some(([text]) => String(text).includes('holds no secrets yet'))).toBe(true);
+      const result = fn();
+      return { result, stderr: warn.mock.calls.map(([text]) => String(text)).join('') };
     } finally {
       warn.mockRestore();
     }
+  };
+
+  it('at boot, pins an empty vault another key created to the loaded key when the directory holds only first-start files, with a warning and a trail', () => {
+    open(KEY_A).close();
+    for (const f of ['.env', '.access-token', 'config.json', 'vault.key']) writeFileSync(join(dir, f), 'x');
+    const { stderr } = quiet(() => {
+      const b = openAtBoot(KEY_B);
+      b.set('PROBE_B', 'beta');
+      b.close();
+    });
+    expect(stderr).toContain('It held no secrets');
     expect(checkRows()).toBe(1);
+    const db = raw();
+    const trail = db.prepare("SELECT value FROM vault_meta WHERE key = 'key_repinned'").get() as { value: Buffer } | undefined;
+    db.close();
+    expect(trail, 'the pin leaves a trail').toBeDefined();
+    expect(JSON.parse(trail!.value.toString()) as Record<string, unknown>).toMatchObject({ previous_check_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect(() => open(KEY_A), 'the old key is foreign now').toThrow(VaultKeyMismatchError);
     const again = open(KEY_B);
     expect(again.get('PROBE_B')).toBe('beta');
     again.close();
+  }, 60_000);
+
+  it('outside the boot, every opener refuses a key on an empty vault another key created, and writes nothing', () => {
+    open(KEY_A).close();
+    const row = checkRow();
+    expect(() => open(KEY_B), 'a plain open').toThrow(VaultKeyMismatchError);
+    expect(() => SecretVault.rotateVault(path, KEY_B, 'vault-key-c-222222222222222222222222'), 'rotateVault').toThrow(VaultKeyMismatchError);
+    expect(new MigrationExporter({ lynoxDir: dir, vaultKey: KEY_B }).preview().secrets, 'the export preview').toBe(0);
+    expect(checkRow().equals(row), 'the check row is the old key\'s').toBe(true);
+    open(KEY_A).close();
+  }, 60_000);
+
+  it.each([
+    'engine.db', 'engine.db-wal', 'engine.db-shm', 'history.db', 'history.db-wal', 'history.db-shm',
+    'history.db.corrupt-1700000000000', 'agent-memory.db', '.rekey-engine.db', 'something-added-later',
+  ])('at boot, refuses a key on an empty vault another key created while %s is beside it, names it, and writes nothing', (entry) => {
+    open(KEY_A).close();
+    const row = checkRow();
+    writeFileSync(join(dir, entry), '');
+    let thrown: unknown;
+    try { openAtBoot(KEY_B); } catch (err) { thrown = err; }
+    expect(thrown).toBeInstanceOf(VaultKeyMismatchError);
+    expect((thrown as VaultKeyMismatchError).blockers).toEqual([entry]);
+    expect((thrown as Error).message).toContain(`holds data written under the vault's key: ${entry}.`);
+    expect((thrown as Error).message).toContain('Deliver the key the vault was created with');
+    expect(checkRow().equals(row), 'the check row is the old key\'s').toBe(true);
+    open(KEY_A).close();
   });
 
-  it.each(['engine.db', 'history.db', 'engine.db-wal', 'history.db-shm'])(
-    'refuses a key on an empty vault another key created while %s is beside it, and writes nothing',
-    (store) => {
-      open(KEY_A).close();
-      const before = raw();
-      const row = before.prepare("SELECT value FROM vault_meta WHERE key = 'key_check'").get() as { value: Buffer };
-      before.close();
-      writeFileSync(join(dir, store), '');
-      expect(() => open(KEY_B)).toThrow(VaultKeyMismatchError);
-      const after = raw();
-      const kept = after.prepare("SELECT value FROM vault_meta WHERE key = 'key_check'").get() as { value: Buffer };
-      after.close();
-      expect(kept.value.equals(row.value), 'the check row is the old key\'s').toBe(true);
-      open(KEY_A).close();
-    },
-  );
+  it.each(['backups', 'sweeps'])('at boot, a %s directory beside the vault refuses the pin', (sub) => {
+    open(KEY_A).close();
+    mkdirSync(join(dir, sub));
+    expect(() => openAtBoot(KEY_B)).toThrow(VaultKeyMismatchError);
+    open(KEY_A).close();
+  });
+
+  it('at boot, a dangling link beside the vault refuses the pin', () => {
+    open(KEY_A).close();
+    symlinkSync(join(dir, 'not-mounted', 'engine.db'), join(dir, 'engine.db'));
+    expect(() => openAtBoot(KEY_B)).toThrow(VaultKeyMismatchError);
+    open(KEY_A).close();
+  });
+
+  it('at boot, a backup directory outside the data directory refuses the pin while it holds anything, and not when it is empty or absent', () => {
+    open(KEY_A).close();
+    const outside = mkdtempSync(join(tmpdir(), 'lynox-vault-backups-'));
+    try {
+      writeFileSync(join(outside, 'backup-1.tar.enc'), 'x');
+      let thrown: unknown;
+      try { openAtBoot(KEY_B, outside); } catch (err) { thrown = err; }
+      expect(thrown).toBeInstanceOf(VaultKeyMismatchError);
+      expect((thrown as VaultKeyMismatchError).blockers).toEqual([outside]);
+      rmSync(join(outside, 'backup-1.tar.enc'));
+      quiet(() => openAtBoot(KEY_B, outside).close());
+      expect(() => open(KEY_A), 'an empty backup directory let the pin through').toThrow(VaultKeyMismatchError);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+    quiet(() => openAtBoot('vault-key-c-222222222222222222222222', join(dir, '..', 'no-such-backups')).close());
+  }, 60_000);
+
+  it('at boot, does not pin when the check row changed between the read and the write', () => {
+    open(KEY_A).close();
+    // Every update of the check row is dropped, as if another open had replaced it meanwhile.
+    const db = raw();
+    db.exec("CREATE TRIGGER keep_check BEFORE UPDATE ON vault_meta WHEN NEW.key = 'key_check' BEGIN SELECT RAISE(IGNORE); END;");
+    db.close();
+    let thrown: unknown;
+    try { openAtBoot(KEY_B); } catch (err) { thrown = err; }
+    expect(thrown).toBeInstanceOf(VaultKeyMismatchError);
+    expect((thrown as VaultKeyMismatchError).blockers).toEqual(['vault.db (its check row changed meanwhile)']);
+    const after = raw();
+    expect(after.prepare("SELECT COUNT(*) AS c FROM vault_meta WHERE key = 'key_repinned'").get()).toEqual({ c: 0 });
+    after.close();
+  });
 
   it('refuses a check row that decrypts under the key but to something else than the check text', () => {
     const v = open(KEY_A);
