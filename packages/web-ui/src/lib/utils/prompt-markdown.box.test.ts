@@ -65,6 +65,13 @@ describe('a value\'s box breaks between its pieces only', () => {
 		return [...doc.querySelectorAll('bdi[data-foreign-value]')].map((b) => [...b.querySelectorAll(':scope > span')].map((s) => s.textContent ?? ''));
 	};
 
+	it('is one unit no wider than the card, so it moves to the next line whole while it fits', () => {
+		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Host: '), value('shop.example.com')])}</div>`, 'text/html');
+		const cls = doc.querySelector('bdi[data-foreign-value]')?.className.split(/\s+/) ?? [];
+		expect(cls).toContain('inline-block');
+		expect(cls).toContain('max-w-full');
+	});
+
 	it('keeps a host with a hyphen whole up to its dot', () => {
 		expect(pieces(renderPromptSegments([frame('Formula reads '), value('https://tracking-beispiel.ch/kunden_liste'), frame('.')])))
 			.toEqual([['https://', 'tracking-beispiel.', 'ch/', 'kunden_liste']]);
