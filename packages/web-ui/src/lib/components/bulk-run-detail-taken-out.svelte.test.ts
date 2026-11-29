@@ -191,6 +191,8 @@ describe('a planned run', () => {
 	// A run waiting for its start says so once: in the head („Nächster Schritt“ or „Wartet“) and the
 	// chip „geplant“, for every reader; the sentence under the head would say it a third time (U-437).
 	const headTerms = (): string[] => [...target.querySelectorAll('dl dt')].map((dt) => dt.textContent?.trim() ?? '');
+	const cause = (): string | undefined => target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent?.trim();
+	const chip = (): string | undefined => target.querySelector('li[aria-current="step"]')?.textContent?.trim();
 
 	it('with a read list tells a mandate it waits in the head and the chip, without the sentence or the owner\'s sentence', async () => {
 		viewer = 'mandate';
@@ -198,23 +200,39 @@ describe('a planned run', () => {
 		targets = [tgt(1, { written: false }), tgt(2, { written: false }), tgt(3, { written: false })];
 		await render();
 		expect(headTerms()).toContain(t('bulk.head.waiting'));
-		expect(target.textContent).toContain(t('bulk.phase.planned'));
+		expect(cause()).toBe(t('bulk.halt.wait_owner_only'));
+		expect(chip()).toBe(t('bulk.step.planned'));
 		expect(target.textContent).not.toContain(t('bulk.awaiting_start'));
 		expect(target.textContent).not.toContain(tf('bulk.start.listed', { n: '3' }));
 	});
 
-	it.each([['owner', 'bulk.head.next'], ['mandate', 'bulk.head.waiting']] as const)(
+	it.each([
+		['owner', 'bulk.head.next', () => tf('bulk.halt.awaitingStart_start', { button: t('bulk.start.read') })],
+		['mandate', 'bulk.head.waiting', () => t('bulk.halt.wait_owner_only')],
+	] as const)(
 		'that waits for its start tells the %s so in the head and the chip, without the sentence',
-		async (reader, head) => {
+		async (reader, head, says) => {
 			viewer = reader;
 			run = makeRun({ phase: 'planned', haltKey: 'awaitingStart', haltReason: 'awaitingStart', applied: 0, deselected: 0, undoable: 0 });
 			targets = [];
 			await render();
 			expect(headTerms()).toContain(t(head));
-			expect(target.textContent).toContain(t('bulk.phase.planned'));
+			expect(cause()).toBe(says());
+			expect(chip()).toBe(t('bulk.step.planned'));
 			expect(target.textContent).not.toContain(t('bulk.awaiting_start'));
 		},
 	);
+
+	it('that waits for its start with no start button tells the owner it waits in the head and the chip, without the sentence', async () => {
+		run = makeRun({ phase: 'planned', haltKey: 'awaitingStart', haltReason: 'awaitingStart', applied: 0, deselected: 0, undoable: 0,
+			judge: { tier: 'standard', unjudged: 3 } as BulkRunDetailData['judge'] });
+		targets = [];
+		await render();
+		expect(headTerms()).toContain(t('bulk.head.waiting'));
+		expect(cause()).toBe(t('bulk.halt.wait_no_start'));
+		expect(chip()).toBe(t('bulk.step.planned'));
+		expect(target.textContent).not.toContain(t('bulk.awaiting_start'));
+	});
 
 	it('that waits for its start without a head row still says it has not started', async () => {
 		run = makeRun({ phase: 'planned', haltKey: 'awaitingStart', haltReason: null, applied: 0, deselected: 0, undoable: 0 });
