@@ -1284,6 +1284,21 @@ describe('the dialog for keyboard and screen reader', () => {
 });
 
 describe('the library\'s own sentences', () => {
+	it.each([
+		['de', 'Dieser Workflow wurde nicht gestartet: Vom KI-Budget ist weniger übrig als die $12.50, die ein Workflow-Lauf höchstens ausgeben darf. Starte ihn wieder nach dem Kauf eines Credit-Packs, in der nächsten Abrechnungsperiode oder sobald eine laufende Aufgabe fertig ist.'],
+		['en', 'This workflow was not started: what is left of your AI budget is less than the $12.50 a workflow run may spend at most. Start it again after buying a credit pack or in your next billing period, or once a running task has finished.'],
+	] as const)('a run not started under the hold reads in %s as the page\'s own sentence with the amount, without the engine\'s "Run blocked:"', async (lang, sentence) => {
+		setLocale(lang);
+		runAnswer = { status: 400, body: { error: 'Run blocked: This workflow was not started: what is left of your AI budget is less than the $12.50 a workflow run may spend at most.', code: 'hold_exhausted', cap: '$12.50' } };
+		await open([base('wf-h', 'Held one')]);
+		const run = [...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === t('workflow_library.run'));
+		run!.click();
+		await settle();
+		const shown = target.querySelector('[data-page-error]')?.textContent;
+		expect(shown).toBe(sentence);
+		expect(target.textContent).not.toContain('Run blocked');
+	});
+
 	it('at a mark whose person cannot be told, names no one: neither in the note nor after a refused run', async () => {
 		const wf: Record<string, unknown> = { ...base('wf-u', 'Undetermined'), runs_as: { person: 'extern@kanzlei.example', ended: false, undetermined: true } };
 		runAnswer = { status: 403, body: { error: 'engine sentence', code: 'author_ended', runs_as: 'extern@kanzlei.example' } };
