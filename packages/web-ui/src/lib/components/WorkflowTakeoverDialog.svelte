@@ -7,7 +7,7 @@
 	import MarkedLine from './MarkedLine.svelte';
 	import DialogStatusLine from './DialogStatusLine.svelte';
 	import { FoldGroup } from '../utils/fold-group.svelte.js';
-	import { shownValue } from '../utils/plan-takeover.js';
+	import { WHOLE, shownValue, wholeValue } from '../utils/plan-takeover.js';
 	import { DIALOG_FOOT_CLASS, bringIntoReview, holdScrollPadding } from '../utils/dialog-sticky.js';
 	import { stampChanges, type StampChanges } from '../utils/workflow-stamp.js';
 	import {
@@ -147,12 +147,15 @@
 	async function confirm(): Promise<void> {
 		const shown = preview;
 		if (shown === null || sending) return;
+		// The workflow this confirm is for: given another one meanwhile, the dialog shows that one, and
+		// what was shown of this one is compared with nothing.
+		const id = workflow.id;
 		sending = true;
 		error = '';
 		// Set only when this confirm reloaded a moved version: then the focus goes to what changed.
 		let toMark = false;
 		try {
-			const res = await fetch(`${getApiBase()}/workflows/${encodeURIComponent(workflow.id)}/takeover`, {
+			const res = await fetch(`${getApiBase()}/workflows/${encodeURIComponent(id)}/takeover`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ expect: shown.expect }),
@@ -164,7 +167,7 @@
 			if (outcome.kind === 'changed') {
 				// The line says the new state is shown below, so it goes up only once it is.
 				changedLine = '';
-				if (await load() && preview !== null) {
+				if (await load() && preview !== null && workflow.id === id) {
 					changedLine = outcome.text;
 					// A step's note counts too: a known connection that changed hands changes the step. A step
 					// whose target is set only when it runs has no note; whether it is one is in the step itself
@@ -230,7 +233,7 @@
 	data-testid="takeover-dialog"
 >
 	<div bind:this={frame} class="w-full max-w-2xl rounded-[var(--radius-md)] border border-border bg-bg p-5 shadow-lg max-h-[85vh] overflow-y-auto">
-		<h2 id="workflow-takeover-title" bind:this={heading} tabindex="-1" class="text-sm font-medium mb-1 break-words"><MarkedLine text={tf('workflow_library.takeover.title', { name: shownValue(preview?.workflow.name ?? workflow.name) })} mono={false} /></h2>
+		<h2 id="workflow-takeover-title" bind:this={heading} tabindex="-1" class="text-sm font-medium mb-1 break-words"><MarkedLine text={tf('workflow_library.takeover.title', { name: (nameBefore !== null ? wholeValue : shownValue)(preview?.workflow.name ?? workflow.name) })} mono={false} /></h2>
 		{#if changedLine}
 			<DialogStatusLine text={changedLine} testid="takeover-changed" bind:el={changedEl} />
 			{#if unseen}
@@ -239,7 +242,7 @@
 		{/if}
 		<!-- Below the line that says why, as every other mark. -->
 		{#if nameBefore !== null}
-			{@render removedBox([shownValue(nameBefore)], 'takeover-removed-name', 'mb-3', false)}
+			{@render removedBox([wholeValue(nameBefore)], 'takeover-removed-name', 'mb-3', false)}
 		{/if}
 		{#if error}
 			<p bind:this={errorLine} role="alert" data-testid="takeover-error" class="rounded-[var(--radius-sm)] bg-danger/10 border border-danger/20 px-3 py-2 text-xs text-danger mb-3">{error}</p>
@@ -249,15 +252,17 @@
 			<p class="text-text-subtle text-sm">{t('common.loading')}</p>
 		{:else if preview}
 			{@const p = preview}
+			<!-- The lines below the stamp part with every value whole and every list unfolded, for those marked as changed. -->
+			{@const whole = lineChanges !== null && lineChanges.lines.size > 0 ? workflowTakeoverLines(p, WHOLE) : null}
 			<ul class="mb-2 space-y-0.5 text-xs" data-takeover-part="marks">
 				{#each boxesAt(lineChanges?.removedMarks, -1) as box, b (b)}
-					<li class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '')}</li>
+					<li role="presentation" class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '')}</li>
 				{/each}
 				{#each p.marks as m, i (i)}
 					{@const changed = lineChanges?.marks.has(i) === true}
-					<li data-testid="takeover-mark" data-stamp-changed={changed ? '' : undefined} tabindex="-1" class="break-words outline-none {changed ? CHANGED_LINE : ''}">{#if changed}{@render changedMark()} {/if}<MarkedLine text={markLine(m)} /></li>
+					<li data-testid="takeover-mark" data-stamp-changed={changed ? '' : undefined} tabindex="-1" class="break-words outline-none {changed ? CHANGED_LINE : ''}">{#if changed}{@render changedMark()} {/if}<MarkedLine text={markLine(m, changed ? WHOLE : undefined)} /></li>
 					{#each boxesAt(lineChanges?.removedMarks, i) as box, b (b)}
-						<li class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '')}</li>
+						<li role="presentation" class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '')}</li>
 					{/each}
 				{/each}
 			</ul>
@@ -271,7 +276,8 @@
 				{/each}
 				{#each workflowTakeoverLines(p) as line, i (i)}
 					{@const changed = lineChanges?.lines.has(i) === true}
-					<p data-takeover-part={line.kind} data-stamp-changed={changed ? '' : undefined} tabindex="-1" class="break-words outline-none {changed ? CHANGED_LINE : ''}">{#if changed}{@render changedMark()} {/if}<MarkedLine text={line.text} group={folds} /></p>
+					<!-- A changed line shows every value whole and every list unfolded, as its box does. -->
+					<p data-takeover-part={line.kind} data-stamp-changed={changed ? '' : undefined} tabindex="-1" class="break-words outline-none {changed ? CHANGED_LINE : ''}">{#if changed}{@render changedMark()} {/if}<MarkedLine text={changed && whole !== null ? whole[i]!.text : line.text} group={folds} /></p>
 					{#each boxesAt(lineChanges?.removedLines, i) as box, b (b)}
 						{@render removedBox(box.texts, 'takeover-removed-lines', '')}
 					{/each}
