@@ -395,13 +395,14 @@ describe('WorkerLoop', () => {
     expect((msg.followUps ?? []).some((f) => HIDDEN.test(f.task))).toBe(false);
   });
 
-  // A mandate's plan whose run the session refuses because its conversation is not the mandate's
-  // (no row, another's row, no store): the run ends failed with the refusal's text, never silently.
+  // What the worker does with the session's refusal of a run whose conversation is not the
+  // mandate's (the refusal itself: session-foreign-thread-guard.test.ts): the run ends failed and
+  // says why, never silently.
   for (const [what, result, status] of [
-    ['refused for its conversation', new ForeignThreadRunRefusedError(), 'failed'],
-    ['CONTROL: allowed in its own conversation', 'Report generated.', 'success'],
+    ['refused by the session for its conversation', new ForeignThreadRunRefusedError(), 'failed'],
+    ['CONTROL: answered', 'Report generated.', 'success'],
   ] as const) {
-    it(`a mandate's plan whose run is ${what} is recorded ${status}`, async () => {
+    it(`a mandate's plan whose run is ${what} is recorded ${status}, with the reason when it failed`, async () => {
       const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
       const tm = makeTaskManager([task]);
       const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: makeSession(result) }), makeNotificationRouter(), 60_000);

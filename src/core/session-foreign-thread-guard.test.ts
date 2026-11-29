@@ -126,6 +126,25 @@ describe('a run of someone other than the owner writes only into a conversation 
     await expect(owners.run('hallo', { principal: OWNER_PRINCIPAL })).resolves.toBeTypeOf('string');
   });
 
+  it('a store that throws when asked for the row: refused', async () => {
+    const engine = await boot();
+    const evas = open(engine, EVAS_CHAT, EVA);
+    vi.spyOn(engine.getThreadStore()!, 'getThread').mockImplementation(() => { throw new Error('database is locked'); });
+    await expect(evas.run('hallo', { principal: EVA })).rejects.toBeInstanceOf(ForeignThreadRunRefusedError);
+    expect(mockProcess).not.toHaveBeenCalled();
+  });
+
+  it('a mandate\'s own conversation is still compacted: its summary run passes', async () => {
+    const engine = await boot();
+    const evas = open(engine, EVAS_CHAT, EVA);
+    await evas.run('hallo', { principal: EVA });
+    const asked = mockProcess.mock.calls.length;
+    mockProcess.mockResolvedValueOnce(endTurn('Summary: the helper said hello.'));
+    const compacted = await evas.compact();
+    expect(compacted.success, 'the compaction went through').toBe(true);
+    expect(mockProcess.mock.calls.length, 'the summary run asked the model').toBeGreaterThan(asked);
+  });
+
   it('a run marked internal by its caller is checked all the same', async () => {
     const engine = await boot();
     open(engine, OWNERS_CHAT, OWNER_PRINCIPAL);
