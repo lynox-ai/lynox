@@ -12,7 +12,7 @@ import { lastRunResultFor } from '../../core/member-connection-notes.js';
 import { noticeLanguage } from '../../core/notice-language.js';
 import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, memberEndOfStatus, type WorkerNotices } from '../../core/worker-notices.js';
 import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
-import { otherRunTextBlock, setUpByPhrase, withheldRunTextNote, type OtherRun } from '../../core/other-run-text.js';
+import { withheldRunTextNote, type OtherRun } from '../../core/other-run-text.js';
 import type { NoticeLanguage } from '../../core/notice-language.js';
 import { planMakerOf } from './diagnose-workflow.js';
 import { isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
@@ -134,10 +134,7 @@ export function triggerDetailLine(t: {
 reader?: PausedDoneWorkflowReader | null,
 // Set when someone else set up or changed the plan (`otherRunOf`), with the language of the note
 // that stands in for the stored result: that result is not shown at all (`withheldRunTextNote`).
-// `lines`: lynox's lines on the connections the run could not use (`last_run_member_notes`), which the
-// owner reads. They stay, in the fence that named the run's text before: their values (the plan's
-// title, a profile's name) were chosen by others, so they are not put on the line unfenced.
-otherRun?: { run: OtherRun; language: NoticeLanguage; lines?: readonly string[] | undefined } | undefined): string {
+otherRun?: { run: OtherRun; language: NoticeLanguage } | undefined): string {
   let withheld = false;
   const parts: string[] = [];
   // A paused plan says so first; it has no next run while it is paused (`plan-pause.ts`).
@@ -258,18 +255,7 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; lines?: readonly string[] 
   else if (t.effect === 'run_workflow') parts.push('NO WORKFLOW LINKED — it dispatches to one and has none');
   if (t.pipeline_params) parts.push(`params ${cut(clean(t.pipeline_params), PARAMS_CHARS)}`);
   if (parts.length === 0) return '';
-  if (!withheld || otherRun === undefined) return `\n    ↳ ${parts.join(FIELD_SEPARATOR)}`;
-  const lines = otherRun.lines ?? [];
-  const fence = lines.length === 0 ? ''
-    : `\n${otherRunTextBlock(otherRunPhrase(otherRun.run), cut(lines.map((l) => `• ${clean(l)}`).join(' '), FAILURE_REASON_CHARS))}`;
-  return `\n    ↳ ${parts.join(FIELD_SEPARATOR)}\n    ${withheldRunTextNote(otherRun.language, otherRun.run)}${fence}`;
-}
-
-/** Which run the fence around the lines names, as it named the run's text before. */
-function otherRunPhrase(run: OtherRun): string {
-  if (run.of === 'trigger') return `the last run of a trigger ${setUpByPhrase(run.by)}`;
-  if (run.of === 'workflow') return `the last run of a trigger whose workflow was ${setUpByPhrase(run.by)}`;
-  return 'the last run of a trigger whose workflow\'s author cannot be read';
+  return `\n    ↳ ${parts.join(FIELD_SEPARATOR)}${withheld && otherRun !== undefined ? `\n    ${withheldRunTextNote(otherRun.language, otherRun.run)}` : ''}`;
 }
 
 /**
@@ -395,10 +381,9 @@ function formatTaskLine(
   return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, last_run_result: (t.last_run_member_notes ?? []).length === 0 ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t.last_run_status)) }, workflowReader, otherRunFor(t, reader, ended))}`;
 }
 
-function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_notes?: readonly string[] | undefined }, reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage; lines: readonly string[] } | undefined {
+function otherRunFor(t: Parameters<typeof otherRunOf>[0], reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage } | undefined {
   const run = ended ? otherRunOf(t, reader.workflowAuthorship) : undefined;
-  // Only the owner reads the lines; anyone else reads the fixed sentence in place of the result.
-  return run === undefined ? undefined : { run, language: reader.language, lines: reader.owner() ? (t.last_run_member_notes ?? []) : [] };
+  return run === undefined ? undefined : { run, language: reader.language };
 }
 
 /**
