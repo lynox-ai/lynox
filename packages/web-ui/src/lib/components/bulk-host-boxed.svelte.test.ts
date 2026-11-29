@@ -61,8 +61,9 @@ beforeEach(() => {
 		if (u.endsWith('/config')) return viewer === null ? new Response('', { status: 502 }) : reply({ managed: true, viewer });
 		if (u.endsWith('/bulk/runs')) return reply({ runs: [run] });
 		if (u.endsWith('/merges')) return reply({ merges: [MERGE] });
-		const page = /\/targets\?offset=(\d+)&limit=(\d+)$/.exec(u);
-		if (page) return reply({ targets: shownTargets.slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
+		// `changed=1`: as the engine serves it, the changed targets, the written ones first.
+		const page = /\/targets\?offset=(\d+)&limit=(\d+)(&changed=1)?$/.exec(u);
+		if (page) return reply({ targets: (page[3] ? shownTargets.filter((x) => x.change !== 'unchanged').sort((a, b) => Number(b.written === true) - Number(a.written === true) || a.seq - b.seq) : shownTargets).slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
 		return reply(run);
 	}));
 });
@@ -292,6 +293,18 @@ describe('where a boxed value may wrap', () => {
 		expect([...(box?.querySelectorAll('span') ?? [])].map((s) => s.textContent)).toEqual(['summer-shoes-test.', 'myshopify.', 'com']);
 		expect([...(box?.querySelectorAll('span') ?? [])].every((s) => s.classList.contains('inline-block') && s.classList.contains('break-all'))).toBe(true);
 		expect([...(box?.childNodes ?? [])].filter((n) => n.nodeType !== Node.COMMENT_NODE && !(n.nodeType === Node.TEXT_NODE && n.textContent === '')).map((n) => n.nodeName)).toEqual(['SPAN', 'WBR', 'SPAN', 'WBR', 'SPAN']);
+	});
+
+	// The class contract only: jsdom lays nothing out. That the box then reads as one rectangle at
+	// 390 px (one client rect, nothing past the viewport) is measured on rendered shots.
+	it('frames the box and puts it in the line as one inline-block, capped at the line\'s width', async () => {
+		const { default: BulkHost } = await import('./BulkHost.svelte');
+		component = mount(BulkHost, { target, props: { value: 'summer-shoes-and-sandals-test-store.myshopify.com' } });
+		flushSync();
+		const box = target.querySelector('code[data-testid="bulk-host"]');
+		expect(box?.classList.contains('inline-block')).toBe(true);
+		expect(box?.classList.contains('max-w-full')).toBe(true);
+		expect(box?.classList.contains('border')).toBe(true);
 	});
 
 	it('keeps a space in a boxed value as text between its pieces, where it shows and a line may end', async () => {

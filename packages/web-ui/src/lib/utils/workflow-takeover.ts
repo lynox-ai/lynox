@@ -1,6 +1,6 @@
 import { t, tf } from '../i18n.svelte.js';
 import { memberChangeLines, nameOfTag, planList, shownValue, type TakeoverMemberChange } from './plan-takeover.js';
-import { parseStampPreview, type StampPreview, type StampStep } from './workflow-stamp.js';
+import { parseStampPreview, type StampChanges, type StampPreview, type StampStep } from './workflow-stamp.js';
 
 /**
  * The owner's takeover of a workflow from the library, as the view shows it: the preview of
@@ -30,6 +30,8 @@ export interface WorkflowTakeoverStep extends StampStep {
 	foreignConnection: boolean;
 	/** That profile's id, when the engine could read it off the call. */
 	connectionProfile: string | null;
+	/** The call's target is set only when it runs: it may use a connection someone with access made. */
+	targetAtRun: boolean;
 }
 
 export interface WorkflowTakeoverPreview extends Omit<StampPreview, 'steps'> {
@@ -73,7 +75,11 @@ export function parseWorkflowTakeoverPreview(body: unknown): WorkflowTakeoverPre
 		if (!isRecord(raw) || typeof raw['foreignConnection'] !== 'boolean') return null;
 		const profile = raw['connectionProfile'];
 		if (profile !== undefined && profile !== null && typeof profile !== 'string') return null;
-		steps.push({ ...stamp.steps[i]!, foreignConnection: raw['foreignConnection'], connectionProfile: typeof profile === 'string' ? profile : null });
+		const atRun = raw['targetAtRun'];
+		if (atRun !== undefined && typeof atRun !== 'boolean') return null;
+		// A target set only when it runs is a marked step without a profile, nothing else.
+		if (atRun === true && (!raw['foreignConnection'] || typeof profile === 'string')) return null;
+		steps.push({ ...stamp.steps[i]!, foreignConnection: raw['foreignConnection'], connectionProfile: typeof profile === 'string' ? profile : null, targetAtRun: atRun === true });
 	}
 	if (!Array.isArray(body['marks'])) return null;
 	const marks: WorkflowTakeoverMark[] = [];
@@ -113,16 +119,34 @@ export function markLine(m: WorkflowTakeoverMark): string {
 	return `${who} · ${m.ended ? t('workflow_library.takeover.access_ended') : t('workflow_library.takeover.still_access')}`;
 }
 
+/**
+ * The sentence for the steps whose target is set only when they run: each by its task, the list
+ * folded past five, or none when it is every step of the workflow. It names no person: such a step
+ * may reach anyone's connection, not only those the preview lists, so a name would say too little;
+ * and a sentence that never names one does not change when the person behind a connection does.
+ * Without a sentence on a connection before it, it says where to connect the service.
+ */
+function atRunSentence(p: Pick<WorkflowTakeoverPreview, 'steps'>, steps: readonly WorkflowTakeoverStep[], afterConnection: boolean): string {
+	const all = steps.length === p.steps.length && steps.length > 1;
+	const one = steps.length === 1 || all;
+	const end = afterConnection ? t('workflow_library.takeover.at_run.end') : t(one ? 'workflow_library.takeover.at_run.end_where_one' : 'workflow_library.takeover.at_run.end_where_many');
+	if (all) return tf('workflow_library.takeover.at_run.all', { end });
+	if (steps.length === 1) return tf('workflow_library.takeover.at_run.one', { step: shownValue(steps[0]!.task), end });
+	return tf('workflow_library.takeover.at_run.many', { steps: planList(steps.map((s) => s.task)), end });
+}
+
 /** The note at a step whose call uses a connection someone with access made; named only when that connection is one the preview names. */
 export function stepConnectionNote(p: Pick<WorkflowTakeoverPreview, 'connections'>, step: WorkflowTakeoverStep): string | null {
 	if (!step.foreignConnection) return null;
+	// Which connection it uses shows only when it runs: the sentence below names it, not a note.
+	if (step.targetAtRun) return null;
 	const by = step.connectionProfile === null ? undefined : p.connections.find((c) => c.profileId === step.connectionProfile)?.by;
 	return by === undefined ? t('workflow_library.takeover.step_connection_unnamed') : tf('workflow_library.takeover.step_connection', { name: shownValue(by) });
 }
 
 /** One sentence below the steps; `kind` names the part of the dialog it is. */
 export interface WorkflowTakeoverLine {
-	kind: 'connection' | 'member_change' | 'lapsing' | 'released' | 'paused' | 'afterwards';
+	kind: 'connection' | 'connection_at_run' | 'member_change' | 'lapsing' | 'released' | 'paused' | 'afterwards';
 	text: string;
 }
 
@@ -131,7 +155,8 @@ export interface WorkflowTakeoverLine {
  * used, the plans that then run for someone else, the plans whose allowed connections lapse, the
  * plans that run again, the plans that stay paused, and who may start the workflow afterwards.
  * A connection gets its sentence only where a marked step uses it: the sentence speaks of the
- * marked steps. A plan that stays paused runs for no one, so it is not one that runs for someone
+ * marked steps. Steps whose target is set only when it runs get one sentence of their own,
+ * after those. A plan that stays paused runs for no one, so it is not one that runs for someone
  * else: it gets only its sentence that it stays paused. A plan that runs again and then runs under
  * the owner's name instead of a person's gets one sentence that says both. A plan that runs again
  * and then runs under another person's name is said twice: once among the plans that run again,
@@ -154,6 +179,11 @@ export function workflowTakeoverLines(p: WorkflowTakeoverPreview): WorkflowTakeo
 			}),
 		});
 	}
+	// Steps whose target is set only when it runs: which connection they use shows only then. One
+	// sentence names them all, after the ones above, and only when there is such a step: a step
+	// without a note is either named here or reaches no one's connection.
+	const atRun = p.steps.filter((s) => s.foreignConnection && s.targetAtRun);
+	if (atRun.length > 0) lines.push({ kind: 'connection_at_run', text: atRunSentence(p, atRun, lines.length > 0) });
 	const paused = new Set(p.stillPaused.map((s) => s.id));
 	const released = new Set(p.alsoReleased.map((r) => r.id));
 	// Released and then run under the owner's name instead of a person's: one sentence for both.
@@ -200,6 +230,118 @@ export function workflowTakeoverLines(p: WorkflowTakeoverPreview): WorkflowTakeo
 	else if (p.stillPaused.length > 1) lines.push({ kind: 'paused', text: tf('workflow_library.takeover.paused_many', { plans: planList(p.stillPaused.map((s) => s.title)), ...where }) });
 	lines.push({ kind: 'afterwards', text: t('workflow_library.takeover.afterwards') });
 	return lines;
+}
+
+/**
+ * A box of lines that were shown before and do not stand word for word any more, as they read then.
+ * `at`: the position of the line in the new version it stands directly under (-1: above the first).
+ */
+export interface TakeoverRemovedBox {
+	at: number;
+	texts: readonly string[];
+}
+
+/** Which lines outside the stamp part differ from the version shown before. */
+export interface TakeoverLineChanges {
+	/** The workflow's name as the heading showed it before, when it reads differently now; else null. */
+	nameBefore: string | null;
+	/** Positions in `marks` (the lines above the stamp part) that are new or read differently. */
+	marks: ReadonlySet<number>;
+	/** The boxes of lines above the stamp part that are gone, by where they stand. */
+	removedMarks: readonly TakeoverRemovedBox[];
+	/** Positions in `workflowTakeoverLines` (the lines below it) that are new or read differently. */
+	lines: ReadonlySet<number>;
+	/** The boxes of lines below it that are gone, by where they stand. */
+	removedLines: readonly TakeoverRemovedBox[];
+}
+
+/**
+ * A line as it is compared (`key`), as it is shown (`text`) and what kind of line it is (`kind`).
+ * `readsOn`: set on the one line that names no plan; it means the plan of the line before it.
+ */
+interface Compared { key: string; text: string; kind: string; readsOn?: boolean }
+
+/**
+ * The lines above and below the stamp part that are new, read differently or are gone, compared
+ * by what they say: a line that only moved is not marked, and two lines that say the same thing
+ * count twice. The one line that names no plan ("its connections allowed so far lapse") means the
+ * plan of the line before it, so it is compared together with that line, and it is marked where
+ * the line before it changed. Every other line says whom it means. The closing line says the same
+ * in every version, so it is never marked.
+ *
+ * A line that is gone stands in a box directly under the line that follows it up, where that is
+ * beyond doubt: it is the one line of its kind that is gone, and one line of its kind is new or
+ * changed. Otherwise it stands where it stood: under the last line before it that is still there.
+ * The line that names no plan never stands alone: with the line it read on from when that line
+ * still stands, and in that line's box when that line is gone too, so "its" keeps what it means.
+ */
+export function takeoverLineChanges(before: WorkflowTakeoverPreview, after: WorkflowTakeoverPreview): TakeoverLineChanges {
+	const compare = (was: readonly Compared[], now: readonly Compared[]): { changed: Set<number>; removed: TakeoverRemovedBox[] } => {
+		const free = new Map<string, number[]>();
+		was.forEach((s, j) => free.set(s.key, [...(free.get(s.key) ?? []), j]));
+		const changed = new Set<number>();
+		// Each line of the version shown that still stands, by its position now.
+		const stands = new Map<number, number>();
+		now.forEach((s, i) => {
+			const j = free.get(s.key)?.shift();
+			if (j === undefined) changed.add(i);
+			else stands.set(j, i);
+		});
+		// The line that names no plan, gone with the line it read on from, stays in that line's box.
+		const ownBox = (j: number): boolean => !(was[j]!.readsOn === true && j > 0 && !stands.has(j - 1));
+		const count = (kinds: string[]): Map<string, number> => {
+			const n = new Map<string, number>();
+			for (const k of kinds) n.set(k, (n.get(k) ?? 0) + 1);
+			return n;
+		};
+		const goneOfKind = count(was.flatMap((s, j) => (stands.has(j) || !ownBox(j) ? [] : [s.kind])));
+		const newOfKind = count([...changed].map((i) => now[i]!.kind));
+		const placed = new Map<number, number>();
+		const boxes = new Map<number, string[]>();
+		was.forEach((s, j) => {
+			if (stands.has(j)) return;
+			if (!ownBox(j)) {
+				const at = placed.get(j - 1)!;
+				boxes.get(at)!.push(s.text);
+				placed.set(j, at);
+				return;
+			}
+			// Under the line that follows it up only where that line is beyond doubt: one line of its
+			// kind gone, one of its kind new or changed. Otherwise where it stood.
+			let at = goneOfKind.get(s.kind) === 1 && newOfKind.get(s.kind) === 1 ? [...changed].find((i) => now[i]!.kind === s.kind) : undefined;
+			if (at === undefined) {
+				at = -1;
+				for (let k = j - 1; k >= 0; k--) {
+					const n = stands.get(k);
+					if (n !== undefined) { at = n; break; }
+				}
+			}
+			const box = boxes.get(at) ?? [];
+			// Here the line it read on from still stands (else it went into that line's box above).
+			if (s.readsOn === true) box.push(was[j - 1]!.text);
+			box.push(s.text);
+			boxes.set(at, box);
+			placed.set(j, at);
+		});
+		return { changed, removed: [...boxes].sort((a, b) => a[0] - b[0]).map(([at, texts]) => ({ at, texts })) };
+	};
+	const marksOf = (p: WorkflowTakeoverPreview): Compared[] => p.marks.map((m) => { const text = markLine(m); return { key: text, text, kind: m.role }; });
+	const same = t('workflow_library.takeover.lapsing_after_same');
+	const below = (p: WorkflowTakeoverPreview): Compared[] => workflowTakeoverLines(p).map((l, i, all) => {
+		const prev = i === 0 ? undefined : all[i - 1]!.text;
+		return l.kind === 'lapsing' && l.text === same && prev !== undefined
+			? { key: `${prev}\n${l.text}`, text: l.text, kind: l.kind, readsOn: true }
+			: { key: l.text, text: l.text, kind: l.kind };
+	});
+	const marks = compare(marksOf(before), marksOf(after));
+	const lines = compare(below(before), below(after));
+	return { nameBefore: shownValue(before.workflow.name) !== shownValue(after.workflow.name) ? before.workflow.name : null, marks: marks.changed, removedMarks: marks.removed, lines: lines.changed, removedLines: lines.removed };
+}
+
+/** Whether a reload after a change marks nothing anywhere: then the dialog says so in a line of its own. */
+export function marksNothing(changes: StampChanges, lines: TakeoverLineChanges): boolean {
+	return !changes.settings && changes.steps.size === 0 && changes.removed.length === 0 && lines.nameBefore === null
+		&& lines.marks.size === 0 && lines.removedMarks.length === 0 && lines.lines.size === 0 && lines.removedLines.length === 0;
 }
 
 /** What an answer of `POST /api/workflows/:id/takeover` means for the view. */

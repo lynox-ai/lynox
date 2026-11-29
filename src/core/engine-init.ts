@@ -27,7 +27,7 @@ import type { RunHistory } from './run-history.js';
 import { Memory } from './memory.js';
 import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys } from './llm/provider-keys.js';
 import { SecretVault } from './secret-vault.js';
-import { SecretStore } from './secret-store.js';
+import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
 import { channels, type MemoryStoreMessage } from './observability.js';
 import type { AuditLog } from './audit-log.js';
@@ -842,9 +842,10 @@ export async function initMemoryInstance(
 ): Promise<Memory | null> {
   if (config.memory === false) return null;
 
+  // Without a store, the engine's own env secrets: the flat file and its recall mirror are kept.
   const maskFn = secretStore
     ? (text: string) => secretStore.maskSecrets(text)
-    : undefined;
+    : maskEngineEnvSecrets;
   const { isFeatureEnabled } = await import('./features.js');
   // Provider-aware key resolution — mirror Engine._recreateClient (engine.ts).
   // The pre-fix code passed userConfig.api_key unconditionally; that is the
@@ -984,6 +985,17 @@ function namespaceLabel(ns: unknown): string {
   return typeof ns === 'string' && (ALL_NAMESPACES as readonly string[]).includes(ns) ? ns : 'other';
 }
 
+/**
+ * The mask the flat file uses, for the graph: the store's when there is one, the engine's env
+ * secrets otherwise. Read per call, so a store set later is the one used.
+ */
+export function knowledgeMask(storeOf: () => Pick<SecretStore, 'maskSecrets'> | null | undefined): (text: string) => string {
+  return (text) => {
+    const store = storeOf();
+    return store ? store.maskSecrets(text) : maskEngineEnvSecrets(text);
+  };
+}
+
 export function setupMemoryStoreSubscription(
   knowledgeLayer: KnowledgeLayer | null,
   _embeddingProvider: EmbeddingProvider | null,
@@ -1001,6 +1013,11 @@ export function setupMemoryStoreSubscription(
    * runs as before.
    */
   auditLogOf?: (() => AuditLog | null | undefined) | undefined,
+  /**
+   * Masks a published text before the graph stores it, as the flat file is masked: a publisher
+   * hands its text as given (an agent's tool input among them). Absent, the engine's env secrets.
+   */
+  mask: (text: string) => string = maskEngineEnvSecrets,
 ): void {
   if (!knowledgeLayer) return;
 
@@ -1035,7 +1052,7 @@ export function setupMemoryStoreSubscription(
         ? { type: data.scopeType as MemoryScopeType, id: data.scopeId }
         : { type: 'context', id: contextId };
       const store = (): Promise<KnowledgeStoreResult> => knowledgeLayer.store(
-        data.content,
+        mask(data.content),
         data.namespace as MemoryNamespace,
         scope,
         {

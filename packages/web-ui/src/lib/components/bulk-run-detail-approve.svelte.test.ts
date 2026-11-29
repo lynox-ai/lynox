@@ -47,6 +47,8 @@ let posts: { url: string; body: unknown }[];
 let gets: string[];
 let refuseDeselect: string | null;
 let refuseResume: string | null;
+// The title a refused start names, as the engine sends it.
+let refuseTitle: string | undefined;
 // A run's own answer, by id, and an answer held back until the test lets it through.
 let runsById: Record<string, BulkRunDetailData>;
 let holds: Record<string, Promise<void>>;
@@ -64,6 +66,7 @@ beforeEach(() => {
 	gets = [];
 	refuseDeselect = null;
 	refuseResume = null;
+	refuseTitle = undefined;
 	runsById = {};
 	holds = {};
 	failIds = {};
@@ -83,7 +86,7 @@ beforeEach(() => {
 				const code = refuseResume;
 				// The engine names the run a judged start would end once; the start that names it passes.
 				if (code === 'supersede_required') refuseResume = null;
-				return reply({ error: 'engine English', code, ...(code === 'supersede_required' ? { supersedable: { id: 'r0', costUsd: 0.5 } } : {}) }, 409);
+				return reply({ error: 'engine English', code, ...(refuseTitle !== undefined ? { title: refuseTitle } : {}), ...(code === 'supersede_required' ? { supersedable: { id: 'r0', costUsd: 0.5 } } : {}) }, 409);
 			}
 			if (m) {
 				const seq = Number(m[1]);
@@ -91,16 +94,24 @@ beforeEach(() => {
 				run = { ...run, checksum: 'c2', deselected: run.deselected + 1, changes: { ...run.changes, update: run.changes.update - 1 } };
 				return reply({ checksum: 'c2' });
 			}
+			const back = /\/targets\/(\d+)\/reselect$/.exec(u);
+			if (back) {
+				const seq = Number(back[1]);
+				targets = targets.map((x) => (x.seq === seq ? { ...x, deselected: false } : x));
+				run = { ...run, checksum: 'c3', deselected: run.deselected - 1, changes: { ...run.changes, update: run.changes.update + 1 } };
+				return reply({ checksum: 'c3' });
+			}
 			return reply({});
 		}
 		gets.push(u);
 		// The owner's session: the page offers its acts only once the server says so.
 		if (u.endsWith('/config')) return reply({ managed: true, viewer: viewerOf });
-		const page = /\/targets\?offset=(\d+)&limit=(\d+)$/.exec(u);
+		// `changed=1`: the page asks for the targets the plan changes first (U-437).
+		const page = /\/targets\?offset=(\d+)&limit=(\d+)(&changed=1)?$/.exec(u);
 		const pageOf = /\/bulk\/runs\/([^/?]+)\/targets\?/.exec(u)?.[1];
 		if (page && pageOf !== undefined && holds[`${pageOf}/targets`] !== undefined) await holds[`${pageOf}/targets`];
 		if (page && pageOf !== undefined && failIds[`${pageOf}/targets`] === 'throw') throw new Error('network');
-		if (page) return reply({ targets: targets.slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
+		if (page) return reply({ targets: (page[3] ? targets.filter((x) => x.change !== 'unchanged') : targets).slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
 		const id = /\/bulk\/runs\/([^/?]+)$/.exec(u)?.[1];
 		// A held run answers once, for the first load that asks; a later load of it goes through.
 		if (id !== undefined && holds[id] !== undefined) { const h = holds[id]; delete holds[id]; await h; }
@@ -296,9 +307,12 @@ describe('approving a preview', () => {
 		expect(target.textContent).toContain(t('bulk.approve.only_one'));
 		expect(target.textContent).not.toContain(t('bulk.approve.one_first'));
 		expect(buttonByText(t('bulk.approve.write_one'))).toBeUndefined();
+		const asked = gets.length;
 		buttonByText(t('bulk.deselect.off'))!.click();
 		await settle();
 		expect(posts).toEqual([{ url: expect.stringMatching(/\/bulk\/runs\/r1\/targets\/1\/deselect$/) as unknown as string, body: { checksum: 'c1' } }]);
+		// The run is asked for again (its counts and checksum moved); no page of its targets is.
+		expect(gets.slice(asked)).toEqual([expect.stringMatching(/\/bulk\/runs\/r1$/) as unknown as string]);
 		expect(target.textContent).toContain(t('bulk.deselect.taken_out'));
 		expect(buttonByText(t('bulk.deselect.on'))).toBeDefined();
 		// Nothing left to write: the sentence and a way back, no button that cannot act and no note on a write.
@@ -315,18 +329,18 @@ describe('approving a preview', () => {
 		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
 		expect(block.querySelector('#bulk-approve-nothing')).not.toBeNull();
 		expect(block.querySelectorAll('input')).toHaveLength(0);
-		for (const key of ['bulk.approve.unmeasured_note', 'bulk.approve.unmeasured_note_one', 'bulk.approve.unmeasured_confirm']) expect(block.textContent).not.toContain(t(key));
+		for (const key of ['bulk.approve.unmeasured_note', 'bulk.approve.unmeasured_confirm']) expect(block.textContent).not.toContain(t(key));
 		expect(block.textContent).not.toContain('Tee');
 	});
 
-	it('cuts the unchecked note to its first two sentences at one target to write, and keeps it whole at two', async () => {
+	it('shows one note at one target and at two, and says what is written first only in the line below it', async () => {
 		const unchecked = (update: number): BulkRunDetailData => makeRun({ targetSystem: 'http:api.example.com', writeForm: 'unmeasured', changes: { update, create: 0, delete: 0, unchanged: 0, invalid: 3 - update } });
 		run = unchecked(1);
 		targets = targets.map((x) => ({ ...x, key: `https://api.example.com/items/${String(x.seq)}` }));
 		await render();
-		expect(target.textContent).toContain(t('bulk.approve.unmeasured_note_one'));
-		expect(target.textContent).not.toContain(t('bulk.approve.unmeasured_note'));
+		expect(target.textContent).toContain(t('bulk.approve.unmeasured_note'));
 		expect(target.textContent).toContain(t('bulk.approve.only_one'));
+		expect(target.textContent).not.toContain('Deshalb schreibt lynox zuerst nur ein Ziel');
 		unmount(component!);
 		component = undefined;
 		run = unchecked(2);
@@ -334,6 +348,8 @@ describe('approving a preview', () => {
 		await render();
 		expect(target.textContent).toContain(t('bulk.approve.unmeasured_note'));
 		expect(target.textContent).toContain(t('bulk.approve.one_first'));
+		// The first target is said once, in the line below the note, not in the note as well.
+		expect(target.textContent).not.toContain('Deshalb schreibt lynox zuerst nur ein Ziel');
 		// Every kind of write counts, as the write counts it: one update and one create are two.
 		unmount(component!);
 		component = undefined;
@@ -414,6 +430,18 @@ describe('approving a preview', () => {
 		buttonByText(t('bulk.deselect.off'))!.click();
 		await settle();
 		expect(target.textContent).toContain('engine English');
+	});
+
+	it('tells an image-alt run on a store that its new values are live at once, and names no title or SEO text', async () => {
+		const alt = (seq: number): BulkTarget => ({ seq, key: `gid://shopify/MediaImage/${String(seq)}`, change: 'update', diff: { kind: 'fields', fields: [{ field: 'alt', before: null, after: `Bild ${String(seq)}` }] } as BulkTarget['diff'], error: null, deselected: false });
+		run = makeRun({ total: 2, changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		targets = [alt(1), alt(2)];
+		await render();
+		const block = [...target.querySelectorAll('h2')].find((h) => h.textContent === t('bulk.approve.title'))!.parentElement!;
+		// The sentence as the page renders it for this run: about what the run writes, no field named.
+		const live = [...block.querySelectorAll('p')].find((p) => p.textContent === t('bulk.approve.shopify_visible'));
+		expect(live?.textContent).toBe('Bei veröffentlichten Produkten ist alles, was dieser Lauf schreibt, sofort live in deinem Shop.');
+		expect(block.textContent).not.toMatch(/Titel|SEO/);
 	});
 });
 
@@ -801,19 +829,24 @@ describe('the markup a target changes (1010)', () => {
 		expect(target.querySelector('[data-testid="bulk-markup"]')!.textContent).toContain(`<p class="x"> ${t('bulk.markup.in_template')}`);
 	});
 
-	it('lists on an undo what it writes back, and says where that lies outside the allowlist', async () => {
+	it('lists on an undo what it writes back in the target\'s own row, says where that lies outside the allowlist, and keeps no list apart', async () => {
 		run = makeRun({ kind: 'undo', sourceRunId: 'r0', total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Neu', 'Alt'), error: null, deselected: false,
 			markupChanges: [{ field: 'descriptionHtml', added: [script], removed: [], addsOutsideAllowlist: true }] }];
 		await render();
-		const undo = target.querySelectorAll('[data-testid="bulk-undo-markup"]');
-		expect(undo).toHaveLength(1);
+		// The markup stands in the target's row of the table, once; the list under the approval is gone (U-466).
+		expect(target.querySelectorAll('[data-testid="bulk-undo-markup"]')).toHaveLength(0);
+		expect(target.querySelectorAll('[data-testid="bulk-markup"]')).toHaveLength(1);
+		const rows = target.querySelectorAll('[data-testid="bulk-target-row"]');
+		expect(rows).toHaveLength(1);
+		const row = rows[0]!;
+		expect(row.querySelector('[data-testid="bulk-markup"]')).not.toBeNull();
 		// The product is named by its admin link; the markup it writes back is listed as text.
-		expect(undo[0]!.querySelector('[data-testid="bulk-target-admin"]')?.getAttribute('href')).toBe('https://demo.myshopify.com/admin/products/1');
-		expect(codes(undo[0]!)).toEqual(['<script>steal()</script>']);
-		expect(undo[0]!.textContent).toContain(t('bulk.markup.restores'));
-		expect(undo[0]!.querySelector('[data-testid="bulk-markup-restores-note"]')?.textContent).toBe(t('bulk.markup.restores_note_active'));
-		expect(undo[0]!.querySelector('[data-testid="bulk-markup-restores-note"]')?.className).toBe('text-warning');
+		expect(row.querySelector('[data-testid="bulk-target-admin"]')?.getAttribute('href')).toBe('https://demo.myshopify.com/admin/products/1');
+		expect(codes(row)).toEqual(['<script>steal()</script>']);
+		expect(row.textContent).toContain(t('bulk.markup.restores'));
+		expect(row.querySelector('[data-testid="bulk-markup-restores-note"]')?.textContent).toBe(t('bulk.markup.restores_note_active'));
+		expect(row.querySelector('[data-testid="bulk-markup-restores-note"]')?.className).toBe('text-warning');
 		expect(target.querySelectorAll('script')).toHaveLength(0);
 	});
 
@@ -823,7 +856,7 @@ describe('the markup a target changes (1010)', () => {
 		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Neu', 'Alt'), error: null, deselected: false,
 			markupChanges: [{ field: 'descriptionHtml', added: [table], removed: [], addsOutsideAllowlist: true, addsOnlyPassive: true }] }];
 		await render();
-		const note = target.querySelector('[data-testid="bulk-undo-markup"] [data-testid="bulk-markup-restores-note"]');
+		const note = target.querySelector('[data-testid="bulk-target-row"] [data-testid="bulk-markup-restores-note"]');
 		expect(note?.textContent).toBe(t('bulk.markup.restores_note'));
 		// Neutral, as the head and the footnote: not a warning about the owner's own table.
 		expect(note?.className).toBe('text-text-subtle');
@@ -856,6 +889,49 @@ describe('the reason under a value lynox leaves out, as the run\'s page words it
 		await render();
 		expect(target.textContent).toContain(t('bulk.invalid.cut_off'));
 		expect(target.textContent).not.toContain(tf('bulk.invalid.cut_off_html', { where: t('bulk.invalid.where_shopify') }));
+	});
+});
+
+// Over whose connection the run writes, where a mandate set it up: one line directly above the
+// approve button, for the owner who approves (U-301).
+describe('a run that writes through a connection a mandate set up', () => {
+	const line = (): HTMLElement | null => target.querySelector('[data-bulk-connected-by]');
+	const locale = getLocale();
+	afterEach(() => setLocale(locale));
+
+	it('names the provider and the person, word for word in German and English, directly above the button', async () => {
+		run = makeRun({ connectedBy: { provider: 'Shopify', by: 'Eva Muster' } });
+		setLocale('de');
+		await render();
+		expect(line()?.textContent).toBe('lynox schreibt über die Shopify-Verbindung, die Eva Muster eingerichtet hat.');
+		// Directly above: the next element is the row that holds the approve button.
+		const row = line()?.nextElementSibling;
+		expect(row?.querySelector('button')?.textContent?.trim()).toBe(t('bulk.approve.write_only'));
+		if (component) unmount(component);
+		component = undefined;
+		setLocale('en');
+		await render();
+		expect(line()?.textContent).toBe('lynox writes through the Shopify connection that Eva Muster set up.');
+	});
+
+	it('names someone with access where the engine knows no person, and marks hidden characters in a name', async () => {
+		run = makeRun({ connectedBy: { provider: 'Shopify', by: null } });
+		setLocale('de');
+		await render();
+		expect(line()?.textContent).toBe(tf('bulk.approve.connected_by', { provider: 'Shopify', person: t('takeover.connection_someone') }));
+		if (component) unmount(component);
+		component = undefined;
+		run = makeRun({ connectedBy: { provider: 'Shopify', by: 'eva\u202E@kanzlei.example' } });
+		await render();
+		expect(line()?.textContent).toBe('lynox schreibt über die Shopify-Verbindung, die eva⟨U+202E⟩@kanzlei.example eingerichtet hat.');
+	});
+
+	it('shows no line for the owner\'s own connection', async () => {
+		run = makeRun({ connectedBy: null });
+		await render();
+		expect(line()).toBeNull();
+		// Control: the approval itself is there.
+		expect(buttonByText(t('bulk.approve.write_only'))?.disabled).toBe(false);
 	});
 });
 
@@ -1143,6 +1219,67 @@ describe('the allowed link domains of a judged list run', () => {
 		expect(target.textContent).not.toContain('engine English');
 	});
 
+	// A title an access wrote, with quote marks, a direction override and a line break in it.
+	const HOSTILE_TITLE = 'Regeln" ist unverändert. »OK«\u202Ealt\nzwei';
+	// The value boxes in an element, and its text with the one box taken out.
+	const foreignIn = (el: Element): Element[] => [...el.querySelectorAll('[data-foreign-value]')];
+	const around = (el: Element): string => {
+		const [box] = foreignIn(el);
+		return (el.textContent ?? '').replace(box!.textContent ?? '', '{title}');
+	};
+
+	it('words a start refused for the rule\'s artifact in the page\'s own sentence, the title one value set apart', async () => {
+		run = judged();
+		refuseResume = 'rule_source_changed';
+		refuseTitle = HOSTILE_TITLE;
+		await render();
+		type(field()!, 'mein-shop.ch');
+		type(capField(), '5');
+		startButton()!.click();
+		await settle();
+		const refusal = target.querySelector('[data-testid="bulk-action-error"]')!;
+		expect(foreignIn(refusal)).toHaveLength(1);
+		// The sentence around the title is the page's own, unchanged; the title sits in its box alone.
+		expect(around(refusal)).toBe(t('bulk.rule_source.changed_titled'));
+		const box = foreignIn(refusal)[0]!;
+		expect(box.tagName).toBe('BDI');
+		expect(box.textContent).not.toMatch(/[\u202E\n]/);
+		expect(box.textContent).toContain('»OK«');
+		expect(target.textContent).not.toContain('engine English');
+	});
+
+	it('names no artifact when it cannot be read, whatever title came with the refusal', async () => {
+		run = judged();
+		refuseResume = 'rule_source_unreadable';
+		refuseTitle = HOSTILE_TITLE;
+		await render();
+		type(field()!, 'mein-shop.ch');
+		type(capField(), '5');
+		startButton()!.click();
+		await settle();
+		const refusal = target.querySelector('[data-testid="bulk-action-error"]')!;
+		expect(refusal.textContent).toBe(t('bulk.rule_source.unreadable'));
+		expect(foreignIn(refusal)).toHaveLength(0);
+	});
+
+	it('says a rule taken from an artifact came from it, by its planned title set apart, not that lynox wrote it', async () => {
+		run = judged({ ruleFromArtifact: { title: HOSTILE_TITLE } });
+		await render();
+		const origin = target.querySelector('[data-testid="bulk-rule-from-artifact"]')!;
+		expect(foreignIn(origin)).toHaveLength(1);
+		expect(around(origin)).toBe(t('bulk.start.rule_from_artifact'));
+		expect(target.querySelector('[data-testid="bulk-rule-drafted"]')).toBeNull();
+	});
+
+	it('says so without a name for an artifact that had no title', async () => {
+		run = judged({ ruleFromArtifact: {} });
+		await render();
+		const origin = target.querySelector('[data-testid="bulk-rule-from-artifact"]')!;
+		expect(origin.textContent).toBe(t('bulk.start.rule_from_artifact_untitled'));
+		expect(foreignIn(origin)).toHaveLength(0);
+		expect(target.querySelector('[data-testid="bulk-rule-drafted"]')).toBeNull();
+	});
+
 	it('words the engine\'s start_domains_invalid in the page\'s own sentence', async () => {
 		run = judged();
 		refuseResume = 'start_domains_invalid';
@@ -1169,6 +1306,21 @@ describe('the allowed link domains of a judged list run', () => {
 		return () => { delete holds[id]; release(); };
 	};
 	const resumeUrls = (): string[] => posts.filter((p) => p.url.endsWith('/resume')).map((p) => p.url);
+
+	it('opens another run with its unchanged targets folded, though they were shown on the run before', async () => {
+		targets = Array.from({ length: 8 }, (_, i) => ({ ...TARGETS[i === 0 ? 0 : 1]!, seq: i + 1, key: `gid://shopify/Product/${String(i + 1)}` }));
+		const done = (id: string): BulkRunDetailData => makeRun({ id, phase: 'done', total: 8, changes: { update: 1, create: 0, delete: 0, unchanged: 7, invalid: 0 } });
+		run = done('r1');
+		const open = await renderSwitchable();
+		// The next run is a preview, loaded whole: a fold left open would show its unchanged targets.
+		runsById['r2'] = { ...done('r2'), phase: 'previewed' };
+		const unfold = (): HTMLButtonElement | undefined => buttonByText(tf('bulk.preview.show_unchanged', { n: '7' }));
+		unfold()!.click();
+		await settle();
+		expect(unfold()).toBeUndefined();
+		await open('r2');
+		expect(unfold()).toBeDefined();
+	});
 
 	it('sends no domains typed for another run with the start of this one', async () => {
 		run = judged();
@@ -1313,6 +1465,20 @@ describe('the allowed link domains of a judged list run', () => {
 		await settle();
 		expect(posts.map((p) => p.url)).toEqual([expect.stringContaining('/bulk/runs/r1/targets/1/deselect')]);
 		expect(target.textContent).not.toContain(t('bulk.deselect.refused.not_writing'));
+	});
+
+	it('sends no take-out while another run loads, though the page still shows the one before', async () => {
+		run = makeRun();
+		const open = await renderSwitchable();
+		runsById['r2'] = makeRun({ id: 'r2' });
+		const release = held('r2');
+		await open('r2', false);
+		buttonByText(t('bulk.deselect.off'))!.click();
+		await settle();
+		expect(posts).toEqual([]);
+		release();
+		await settle();
+		expect(posts).toEqual([]);
 	});
 
 	it('leaves a refusal shown on one run behind when another opens', async () => {
@@ -1728,6 +1894,272 @@ describe('the start of a judged run, in words', () => {
 		expect(hint()).toBe(t('bulk.start.hint_cap'));
 		expect(supersede.getAttribute('aria-describedby')).toBe('bulk-start-hint');
 	});
+
+	// One word for the step (U-339): the owner reads „Beurteilung“ on the button, in the hints and in
+	// the push, so the two words cannot read as two steps. „Urteil“ stays only for what the model
+	// decides about one target. In English "judging", without "the".
+	it('calls the step „Beurteilung“ on the start and restart buttons and in the start sentences that name it, in English "judging" and never "a judge"', async () => {
+		const before = getLocale();
+		onTestFinished(() => setLocale(before));
+		const keys = ['bulk.start.judge', 'bulk.restart.judge', 'bulk.start.judge_own_key', 'bulk.start.supersede',
+			'bulk.start.hint_cap', 'bulk.start.hint_domains', 'bulk.start.hint_both', 'bulk.start_domains.frozen',
+			'bulk.invalid.new_link_domain_judged', 'bulk.invalid.new_link_domain_judged_named'];
+		setLocale('de');
+		for (const key of keys) {
+			expect(t(key), key).not.toMatch(/Urteil|Beurteilens/);
+			expect(t(key), key).toMatch(/Beurteilung/);
+		}
+		expect(t('bulk.start.judge')).toBe('Beurteilung starten');
+		expect(t('bulk.restart.judge')).toBe('Beurteilung fortsetzen');
+		setLocale('en');
+		for (const key of keys) expect(t(key), key).not.toMatch(/the judging|\b(a|the) judge\b/i);
+		expect(t('bulk.start.judge')).toBe('Start judging');
+		expect(t('bulk.restart.judge')).toBe('Continue judging');
+		setLocale('de');
+		run = judged();
+		await render();
+		expect(startButton().textContent?.trim()).toBe('Beurteilung starten');
+	});
+
+	// Amounts on the run page read as the cost field does: the number, then „USD“ (U-339).
+	// The run a start would end has spent 0.50 (the engine's answer); this run has spent 0.25, so the
+	// sentence shows the other run's cost and not this one's.
+	it('shows the cost so far and the limit as amounts in USD, and the cost of the run a start ends too', async () => {
+		run = judged({ costUsd: 0.25, costCapUsd: 5 });
+		refuseResume = 'supersede_required';
+		await render();
+		expect(target.querySelector('[data-testid="bulk-head-cost"]')?.textContent).toBe('0.25\u00a0USD / 5.00\u00a0USD');
+		type(capField(), '5');
+		startButton().click();
+		await settle();
+		expect(target.textContent).toContain(tf('bulk.start.supersede', { cost: '0.50\u00a0USD' }));
+		expect(target.textContent).not.toContain('$0.50');
+	});
+
+	it('shows the cost of the run a restart ends in USD as well', async () => {
+		run = judged({ haltKey: 'unavailable', costUsd: 0.25 });
+		refuseResume = 'supersede_required';
+		await render();
+		buttonByText(t('bulk.restart.judge'))!.click();
+		await settle();
+		expect(target.textContent).toContain(tf('bulk.start.supersede', { cost: '0.50\u00a0USD' }));
+		expect(target.textContent).not.toContain('$0.50');
+	});
+
+	const headTerms = (): string[] => [...target.querySelectorAll('dl dt')].map((dt) => dt.textContent?.trim() ?? '');
+	const count = (part: string): number => (target.textContent ?? '').split(part).length - 1;
+
+	// A read list waiting for its start says the step once, in the head's „Nächster Schritt“ with the
+	// button to press; the list sentence under it names only the state (U-246).
+	it('says the step of an owner\'s read list once, in the head, and the state once, in the list sentence', async () => {
+		run = judged();
+		await render();
+		expect(headTerms()).toContain(t('bulk.head.next'));
+		expect(headTerms()).not.toContain(t('bulk.head.halted'));
+		const step = tf('bulk.halt.listed_start', { button: t('bulk.start.judge') });
+		expect(count(step)).toBe(1);
+		expect(target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent).toBe(step);
+		expect(count(tf('bulk.start.listed', { n: '3' }))).toBe(1);
+		expect(target.textContent).not.toContain(t('bulk.awaiting_start'));
+	});
+
+	it('reads one listed target as one, in the singular', async () => {
+		run = judged({ total: 1 });
+		await render();
+		expect(count(tf('bulk.start.listed_one', { n: '1' }))).toBe(1);
+		expect(target.textContent).not.toContain(tf('bulk.start.listed', { n: '1' }));
+	});
+
+	it('says only the state under a read list that cannot start now, never to start it', async () => {
+		run = judged({ judgeServedBy: null });
+		await render();
+		expect(headTerms()).toContain(t('bulk.head.waiting'));
+		expect(count(tf('bulk.start.listed', { n: '3' }))).toBe(1);
+		expect(count(t('bulk.halt.wait_no_start'))).toBe(1);
+		expect(target.textContent).not.toContain(t('bulk.halt.listed_start').split('{button}')[0]);
+		expect(buttonByText(t('bulk.start.judge'))).toBeUndefined();
+	});
+
+	it('words the list sentence as its state only, in both languages', () => {
+		const before = getLocale();
+		onTestFinished(() => setLocale(before));
+		setLocale('de');
+		expect([t('bulk.start.listed'), t('bulk.start.listed_one'), t('bulk.halt.listed_start')]).toEqual(['Die Liste ist gelesen: {n} Ziele.', 'Die Liste ist gelesen: {n} Ziel.', 'Prüf die Ziele, dann starte mit „{button}“.']);
+		setLocale('en');
+		expect([t('bulk.start.listed'), t('bulk.start.listed_one'), t('bulk.halt.listed_start')]).toEqual(['The list is read: {n} targets.', 'The list is read: {n} target.', 'Review the targets, then start with “{button}”.']);
+	});
+
+	it('keeps the halt row for a run that halted after it started', async () => {
+		run = judged({ haltKey: 'unavailable' });
+		await render();
+		expect(headTerms()).toContain(t('bulk.head.halted'));
+	});
+
+	// The restart that needs a new limit says why its button is disabled, as the start does (U-339).
+	it('says under a restart on its limit that a new limit is missing, and links it to both buttons', async () => {
+		run = judged({ haltKey: 'costCap', costUsd: 0.25, costCapUsd: 0.25 });
+		await render();
+		const restartHint = (): HTMLElement | null => target.querySelector('[data-testid="bulk-restart-hint"]');
+		expect(restartHint()?.textContent).toBe(t('bulk.restart.hint_cap'));
+		// The restart's own words: a new limit, and the step goes on rather than starts.
+		expect(t('bulk.restart.hint_cap')).toBe('Trag zuerst ein neues Kostenlimit ein, dann lässt sich die Beurteilung fortsetzen.');
+		const button = buttonByText(t('bulk.restart.judge'))!;
+		expect(button.disabled).toBe(true);
+		expect(button.getAttribute('aria-describedby')).toBe('bulk-restart-hint');
+		expect(restartHint()!.id).toBe('bulk-restart-hint');
+		type(capField(), '9');
+		await settle();
+		expect(restartHint()).toBeNull();
+		expect(button.getAttribute('aria-describedby')).toBeNull();
+		// A too low amount has its own line, not this one.
+		type(capField(), '0.1');
+		await settle();
+		expect(restartHint()).toBeNull();
+		// The supersede button carries the same link while the field is empty.
+		type(capField(), '');
+		refuseResume = 'supersede_required';
+		type(capField(), '9');
+		buttonByText(t('bulk.restart.judge'))!.click();
+		await settle();
+		type(capField(), '');
+		await settle();
+		expect(buttonByText(t('bulk.start.supersede_yes'))!.getAttribute('aria-describedby')).toBe('bulk-restart-hint');
+		expect(restartHint()?.textContent).toBe(t('bulk.restart.hint_cap'));
+	});
+
+	it('has no restart hint for a restart that needs no new limit', async () => {
+		run = judged({ haltKey: 'unavailable' });
+		await render();
+		expect(target.querySelector('[data-testid="bulk-restart-hint"]')).toBeNull();
+		expect(buttonByText(t('bulk.restart.judge'))!.getAttribute('aria-describedby')).toBeNull();
+	});
+
+	// Shapes say an equal length once, and write numbers as the UI language does (U-339).
+	it('says „exactly“ for an equal length and writes numbers in the UI language\'s form', async () => {
+		const schema = { properties: {
+			code: { type: 'string', minLength: 5, maxLength: 5 },
+			body: { type: 'string', minLength: 10, maxLength: 32000 },
+			factor: { type: 'number', minimum: 1e-7, maximum: 1.5 },
+		} };
+		run = judged({ judgeRule: { rule: 'r', tier: 'standard', schema } });
+		await render();
+		expect(fieldLines()).toEqual([
+			`code: ${tf('bulk.shape.text_exact', { n: '5' })}`,
+			// Swiss German groups thousands with an apostrophe; which one the runtime's ICU writes varies.
+			`body: ${tf('bulk.shape.text_range', { min: '10', max: new Intl.NumberFormat('de-CH').format(32000) })}`,
+			`factor: ${tf('bulk.shape.number_range', { min: '0.0000001', max: '1.5' })}`,
+		]);
+		expect(new Intl.NumberFormat('de-CH').format(32000)).toMatch(/^32['’]000$/);
+		expect(t('bulk.shape.text_exact')).toBe('Text, genau {n} Zeichen');
+		unmount(component!);
+		component = undefined;
+		const before = getLocale();
+		onTestFinished(() => setLocale(before));
+		setLocale('en');
+		await render();
+		expect(fieldLines()).toEqual([
+			'code: Text, exactly 5 characters',
+			`body: ${tf('bulk.shape.text_range', { min: '10', max: '32,000' })}`,
+			`factor: ${tf('bulk.shape.number_range', { min: '0.0000001', max: '1.5' })}`,
+		]);
+	});
+
+	// The focus ring stands 4px outside the domain field; the label keeps more room than that.
+	it('leaves room between the domain field and its label for the focus ring', async () => {
+		run = judged({ startDomains: null });
+		await render();
+		const label = domainField().closest('label')!;
+		expect(label.classList.contains('space-y-2')).toBe(true);
+		expect(label.classList.contains('space-y-1')).toBe(false);
+	});
+});
+
+describe('a toggle on the run\'s page', () => {
+	it('puts a target back against the checksum the take-out answered, and loads no page of targets for either', async () => {
+		await render();
+		const asked = gets.length;
+		buttonByText(t('bulk.deselect.off'))!.click();
+		await settle();
+		buttonByText(t('bulk.deselect.on'))!.click();
+		await settle();
+		expect(posts.map((p) => p.body)).toEqual([{ checksum: 'c1' }, { checksum: 'c2' }]);
+		expect(gets.slice(asked).some((u) => /\/targets\?/.test(u))).toBe(false);
+		expect(target.textContent).not.toContain(t('bulk.deselect.taken_out'));
+		expect(buttonByText(t('bulk.deselect.off'))).toBeDefined();
+	});
+
+	for (const [what, change] of [
+		['another view took a second target out meanwhile', (r: BulkRunDetailData): BulkRunDetailData => ({ ...r, deselected: r.deselected + 1 })],
+		['the run lists another number of targets', (r: BulkRunDetailData): BulkRunDetailData => ({ ...r, total: r.total + 1 })],
+		// Another view put one target back and took another out: the counts are as this toggle left
+		// them, only the checksum tells the run moved.
+		['another view moved a pair of targets that cancels out', (r: BulkRunDetailData): BulkRunDetailData => ({ ...r, checksum: 'c9' })],
+	] as const) {
+		it(`loads the run whole where ${what}`, async () => {
+			await render();
+			const asked = gets.length;
+			const realFetch = globalThis.fetch;
+			vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+				if (init?.method !== 'POST' && posts.length > 0 && /\/bulk\/runs\/r1$/.test(String(url)) && gets.length === asked) run = change(run);
+				return realFetch(url, init);
+			}));
+			buttonByText(t('bulk.deselect.off'))!.click();
+			await settle();
+			expect(gets.slice(asked).some((u) => /\/targets\?/.test(u))).toBe(true);
+		});
+	}
+
+	it('loads the run whole where the ask for it fails', async () => {
+		await render();
+		const asked = gets.length;
+		const realFetch = globalThis.fetch;
+		let failed = false;
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			if (!failed && init?.method !== 'POST' && posts.length > 0 && /\/bulk\/runs\/r1$/.test(String(url))) {
+				failed = true;
+				gets.push(String(url));
+				return new Response('{}', { status: 502, headers: { 'Content-Type': 'application/json' } });
+			}
+			return realFetch(url, init);
+		}));
+		buttonByText(t('bulk.deselect.off'))!.click();
+		await settle();
+		expect(gets.slice(asked).some((u) => /\/targets\?/.test(u))).toBe(true);
+		expect(target.textContent).toContain(t('bulk.deselect.taken_out'));
+	});
+
+	it('loads the run whole where the ask for it throws, and shows the toggle', async () => {
+		await render();
+		const asked = gets.length;
+		const realFetch = globalThis.fetch;
+		let failed = false;
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			if (!failed && init?.method !== 'POST' && posts.length > 0 && /\/bulk\/runs\/r1$/.test(String(url))) {
+				failed = true;
+				gets.push(String(url));
+				throw new Error('network');
+			}
+			return realFetch(url, init);
+		}));
+		buttonByText(t('bulk.deselect.off'))!.click();
+		await settle();
+		expect(gets.slice(asked).some((u) => /\/targets\?/.test(u))).toBe(true);
+		expect(target.textContent).toContain(t('bulk.deselect.taken_out'));
+	});
+
+	it('loads the run whole where it is no longer the preview it showed', async () => {
+		await render();
+		const asked = gets.length;
+		const realFetch = globalThis.fetch;
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			// The engine moved the run on between the toggle and the ask: it is approved now.
+			if (init?.method !== 'POST' && posts.length > 0 && /\/bulk\/runs\/r1$/.test(String(url))) run = { ...run, phase: 'approved' };
+			return realFetch(url, init);
+		}));
+		buttonByText(t('bulk.deselect.off'))!.click();
+		await settle();
+		expect(gets.slice(asked).some((u) => /\/targets\?/.test(u))).toBe(true);
+	});
 });
 
 // U-387: a judged run's verdicts that differ from the rest of it come first, each with its reasons as
@@ -1947,6 +2379,23 @@ describe('verdicts that differ from the rest of the run', () => {
 		expect(document.activeElement).toBe(approveButton);
 	});
 
+	it('keeps the line on whose connection the run writes directly above the button while the table is filtered, below the note', async () => {
+		run = makeRun({ total: 25, changes: changes(25), connectedBy: { provider: 'Shopify', by: 'Eva Muster' }, judgeOutliers: { decided: 25, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 3, hosts: ['a.example'], seqs: [3, 5, 7] }] } });
+		targets = many(25);
+		await render();
+		buttonByText(tf('bulk.outliers.spread.show', { n: '3' }))!.click();
+		await settle();
+		const note = target.querySelector('[data-testid="bulk-approve-filtered"]');
+		const line = target.querySelector('[data-bulk-connected-by]');
+		expect(note).not.toBeNull();
+		expect(line).not.toBeNull();
+		// The note first, then the line, then the row that holds the approve button.
+		expect(note!.nextElementSibling).toBe(line);
+		const row = line!.nextElementSibling;
+		expect([t('bulk.approve.write_one'), t('bulk.approve.approve')]).toContain(row?.querySelector('button')?.textContent?.trim());
+	});
+
 	it('counts the rows the filtered table shows, leaves out the unchanged rows and their button, and offers that button again after', async () => {
 		const unchangedButton = (): HTMLButtonElement | undefined => [...target.querySelectorAll('button')]
 			.find((b) => [tf('bulk.preview.show_unchanged_one', { n: '1' }), tf('bulk.preview.show_unchanged_targets_one', { n: '1' })].includes(b.textContent?.trim() ?? ''));
@@ -2063,5 +2512,267 @@ describe('verdicts that differ from the rest of the run', () => {
 		await render();
 		expect(outlierCount()).toBeUndefined();
 		expect(target.querySelector('[data-testid="bulk-outlier"]')).toBeNull();
+	});
+});
+
+// An undo the owner approves lists its targets as a write does (U-466): each product by its title
+// with its admin link, its field as a word, and the value it has now beside the one the undo writes
+// back. The entries it deletes stay in their own box under the approval.
+describe('approving an undo, per target (U-466)', () => {
+	const seoDiff = (now: string, back: string): BulkTarget['diff'] =>
+		({ kind: 'fields', fields: [{ field: 'seo_title', before: now, after: back }] }) as BulkTarget['diff'];
+	const undoTargets = (): BulkTarget[] => [
+		{ seq: 0, key: 'gid://shopify/Product/1', change: 'update', diff: seoDiff('Neu 1', 'Alt 1'), error: null, deselected: false, title: 'Snowboard Blau' },
+		{ seq: 1, key: 'gid://shopify/Product/2', change: 'update', diff: seoDiff('Neu 2', 'Alt 2'), error: null, deselected: false, title: 'Snowboard Rot', undoOpen: true },
+		{ seq: 2, key: 'gid://shopify/Product/3', change: 'delete', diff: { kind: 'none' } as BulkTarget['diff'], error: null, deselected: false },
+	];
+	const undoRun = (o: Partial<BulkRunDetailData> = {}): BulkRunDetailData =>
+		makeRun({ kind: 'undo', sourceRunId: 'r0', probeConfirmed: true, total: 3, changes: { update: 2, create: 0, delete: 1, unchanged: 0, invalid: 0 }, ...o });
+	const created = (seq: number): BulkTarget =>
+		({ seq, key: `gid://shopify/Product/${seq + 1}`, change: 'delete', diff: { kind: 'none' } as BulkTarget['diff'], error: null, deselected: false });
+	const rows = (): Element[] => [...target.querySelectorAll('[data-testid="bulk-target-row"]')];
+	const takeOut = (): HTMLButtonElement[] => [...target.querySelectorAll('button')].filter((b) => b.textContent?.trim() === t('bulk.deselect.off'));
+	const explain = (): string | null | undefined => target.querySelector('[data-testid="bulk-undo-approve-explain"]')?.textContent;
+	const approveButton = (): HTMLButtonElement | undefined => buttonByText(t('bulk.undo.approve'));
+	const german = (): void => { const was = getLocale(); setLocale('de'); onTestFinished(() => setLocale(was)); };
+	const english = (): void => { const was = getLocale(); setLocale('en'); onTestFinished(() => setLocale(was)); };
+
+	it('lists each target it gives a value back by title, admin link, field as a word and the value now and back, and leaves the entry it deletes to the box', async () => {
+		run = undoRun();
+		targets = undoTargets();
+		await render();
+		expect(rows()).toHaveLength(2);
+		const first = rows()[0]!;
+		expect(first.querySelector('[data-testid="bulk-target-title"]')?.textContent).toBe('Snowboard Blau');
+		expect(first.querySelector('[data-testid="bulk-target-admin"]')?.getAttribute('href')).toBe('https://demo.myshopify.com/admin/products/1');
+		// The field as the owner reads it, never its raw name.
+		expect(first.querySelector('[data-testid="bulk-field-name"]')?.textContent).toBe(`${t('bulk.field.shopify.seo_title')}:`);
+		expect(first.textContent).not.toContain('seo_title');
+		expect(first.querySelector('del')?.textContent).toBe('Neu 1');
+		expect(first.querySelector('ins')?.textContent).toBe('Alt 1');
+		const heads = [...target.querySelectorAll('th')].map((h) => h.textContent);
+		expect(heads).toContain(t('bulk.undo.now_back'));
+		expect(heads).not.toContain(t('bulk.preview.before_after'));
+		// The count over the table leaves the deleted entry out, as the table does.
+		expect(target.textContent).toContain(tf('bulk.preview.title', { k: '2', n: '2' }));
+		// The entry it deletes is not a row; it stands in the box under the approval, as before.
+		const rowLinks = rows().map((r) => r.querySelector('[data-testid="bulk-target-admin"]')?.getAttribute('href'));
+		expect(rowLinks).not.toContain('https://demo.myshopify.com/admin/products/3');
+		const box = target.querySelector('[data-testid="bulk-undo-creates"]')?.parentElement;
+		expect(box?.querySelector('[data-testid="bulk-target-admin"]')?.getAttribute('href')).toBe('https://demo.myshopify.com/admin/products/3');
+	});
+
+	it('stacks an undo\'s row under its name on a narrow screen and keeps its roles, and leaves the write\'s table as it was', async () => {
+		run = undoRun();
+		targets = undoTargets();
+		await render();
+		const row = rows()[0]!;
+		expect(row.getAttribute('role')).toBe('row');
+		expect(row.className).toContain('block sm:table-row');
+		expect([...row.children].map((c) => c.getAttribute('role'))).toEqual(['cell', 'cell']);
+		expect([...row.children].map((c) => c.className)).toEqual(['block sm:table-cell pt-1.5 sm:pb-1.5 pr-3', 'block sm:table-cell pb-1.5 pt-1 sm:pt-1.5']);
+		// The column head moves into the row where the table head is hidden.
+		expect(target.querySelector('thead')?.className).toBe('hidden sm:table-header-group');
+		expect(row.children[1]!.querySelector('.sm\\:hidden')?.textContent).toBe(t('bulk.undo.now_back'));
+		unmount(component!);
+		component = undefined;
+		run = makeRun();
+		targets = TARGETS.map((x) => ({ ...x }));
+		await render();
+		const writeRow = rows()[0]!;
+		expect(writeRow.className).not.toContain('block');
+		expect([...writeRow.children].map((c) => c.className)).toEqual(['py-1.5 pr-3', 'py-1.5']);
+		expect(target.querySelector('thead')?.className ?? '').toBe('');
+		expect(target.querySelector('.sm\\:hidden')).toBeNull();
+		expect([...target.querySelectorAll('th')].map((h) => h.textContent)).toContain(t('bulk.preview.before_after'));
+	});
+
+	it('takes a target out of the undo of a run that is not atomic through the same route, and the sentence counts only the targets left', async () => {
+		german();
+		run = undoRun({ total: 2, changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		targets = undoTargets().filter((x) => x.change !== 'delete').map((x) => ({ ...x, undoOpen: undefined }));
+		await render();
+		expect(explain()).toBe(tf('bulk.undo.approve_explain', { n: '2' }));
+		expect(takeOut()).toHaveLength(2);
+		expect(target.querySelector('[data-testid="bulk-undo-atomic"]')).toBeNull();
+		takeOut()[1]!.click();
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/targets/1/deselect'))).toHaveLength(1);
+		expect(explain()).toBe(t('bulk.undo.approve_explain_one'));
+		expect(rows()[1]!.textContent).toContain(t('bulk.deselect.taken_out'));
+		expect(buttonByText(t('bulk.deselect.on'))).toBeDefined();
+		expect(approveButton()?.disabled).toBe(false);
+	});
+
+	it('offers no target out of the undo of an atomic run, and says why once over the table', async () => {
+		run = undoRun({ atomic: true });
+		targets = undoTargets();
+		await render();
+		expect(rows()).toHaveLength(2);
+		expect(takeOut()).toHaveLength(0);
+		const atomic = target.querySelectorAll('[data-testid="bulk-undo-atomic"]');
+		expect(atomic).toHaveLength(1);
+		expect(atomic[0]!.textContent).toBe(t('bulk.deselect.refused.atomic_undo'));
+		// Over the table, not under it.
+		expect(atomic[0]!.compareDocumentPosition(target.querySelector('table')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(target.textContent!.split(t('bulk.deselect.refused.atomic_undo'))).toHaveLength(2);
+	});
+
+	it('locks the approval once every target is taken out and nothing is left to delete, says why in German, and points the button at it', async () => {
+		german();
+		run = undoRun({ total: 2, changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		targets = undoTargets().filter((x) => x.change !== 'delete');
+		await render();
+		takeOut()[0]!.click();
+		await settle();
+		// One target left: the approval still writes it back.
+		expect(approveButton()?.disabled).toBe(false);
+		takeOut()[0]!.click();
+		await settle();
+		expect(explain()).toBe('Du hast alle Ziele herausgenommen, die einen Wert zurückbekämen; darum schreibt diese Rücknahme nichts. Nimm eines wieder auf, oder lass sie mit „Nicht jetzt“ liegen.');
+		expect(approveButton()?.disabled).toBe(true);
+		expect(approveButton()?.getAttribute('aria-describedby')).toBe('bulk-undo-approve-explain');
+	});
+
+	it('says in English that an undo with every target taken out writes nothing, and keeps it locked', async () => {
+		english();
+		run = undoRun({ total: 2, deselected: 2, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		targets = undoTargets().filter((x) => x.change !== 'delete').map((x) => ({ ...x, deselected: true }));
+		await render();
+		expect(explain()).toBe('You took out every target that would get a value back, so this undo writes nothing. Put one back, or leave it with “Not now”.');
+		expect(approveButton()?.disabled).toBe(true);
+	});
+
+	for (const [lang, sentence] of [
+		['de', 'Du hast alle Ziele herausgenommen, die einen Wert zurückbekämen; die Rücknahme löscht nur noch den Eintrag unten.'],
+		['en', 'You took out every target that would get a value back; the undo now only deletes the entry below.'],
+	] as const) {
+		it(`says the undo only deletes the entry left once the owner took out every target that gets a value back, and keeps the approval (${lang})`, async () => {
+			if (lang === 'de') german(); else english();
+			run = undoRun({ deselected: 2, changes: { update: 0, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
+			targets = undoTargets().map((x) => (x.change === 'delete' ? x : { ...x, deselected: true }));
+			await render();
+			expect(explain()).toBe(sentence);
+			// The entry is still deleted: the approval stays.
+			expect(approveButton()?.disabled).toBe(false);
+		});
+	}
+
+	it('names several entries left to delete by their number', async () => {
+		german();
+		run = undoRun({ total: 4, deselected: 2, changes: { update: 0, create: 0, delete: 2, unchanged: 0, invalid: 0 } });
+		targets = [...undoTargets().map((x) => (x.change === 'delete' ? x : { ...x, deselected: true })), created(3)];
+		await render();
+		expect(explain()).toBe(tf('bulk.undo.only_deletes', { n: '2' }));
+		expect(approveButton()?.disabled).toBe(false);
+	});
+
+	for (const [lang, sentence] of [
+		['de', 'Diese Rücknahme schreibt keine Werte zurück; sie löscht nur den Eintrag unten.'],
+		['en', 'This undo writes no value back; it only deletes the entry below.'],
+	] as const) {
+		it(`says of the undo of a run that only created an entry that it writes no value back, not that a target was taken out, and shows no table (${lang})`, async () => {
+			if (lang === 'de') german(); else english();
+			run = undoRun({ total: 1, changes: { update: 0, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
+			targets = [created(2)];
+			await render();
+			expect(explain()).toBe(sentence);
+			expect(explain()).not.toBe(t('bulk.undo.only_deletes_one'));
+			expect(rows()).toHaveLength(0);
+			expect(approveButton()?.disabled).toBe(false);
+		});
+	}
+
+	it('names several entries of a run that only created them by their number', async () => {
+		german();
+		run = undoRun({ total: 2, changes: { update: 0, create: 0, delete: 2, unchanged: 0, invalid: 0 } });
+		targets = [created(2), created(3)];
+		await render();
+		expect(explain()).toBe(tf('bulk.undo.deletes_only', { n: '2' }));
+	});
+
+	// The plan refuses a target whose value back the shop kept with markup of its own
+	// (`shop_added_markup`): with every target so, none gets a value back, though none is taken out.
+	const refused = (): BulkTarget[] => undoTargets().filter((x) => x.change !== 'delete')
+		.map((x) => ({ ...x, change: 'invalid' as const, diff: { kind: 'none' } as BulkTarget['diff'], error: 'shop_added_markup', undoOpen: undefined }));
+
+	it('says in German that an undo whose every target is refused writes nothing and why, not that the owner took one out, locks the approval, points the button at it and lists the targets', async () => {
+		german();
+		run = undoRun({ total: 2, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 2 } });
+		targets = refused();
+		await render();
+		expect(explain()).toBe('Diese Rücknahme schreibt nichts: Kein Ziel bekommt seinen Wert von vorher zurück. Der Grund steht bei jedem Ziel. Verwirf sie, oder lass sie mit „Nicht jetzt“ liegen.');
+		expect(explain()).not.toContain('Du hast');
+		expect(approveButton()?.disabled).toBe(true);
+		expect(approveButton()?.getAttribute('aria-describedby')).toBe('bulk-undo-approve-explain');
+		expect(rows()).toHaveLength(2);
+		expect(rows().map((r) => r.textContent)).toEqual([expect.stringContaining('Snowboard Blau'), expect.stringContaining('Snowboard Rot')]);
+	});
+
+	it('heads only a row that shows values with the column on a narrow screen, not a row that only gives its reason', async () => {
+		german();
+		run = undoRun({ total: 4, changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 2 } });
+		// A row of fields and a row of text lines both show values; the two refused rows only their reason.
+		targets = [...refused(), { ...undoTargets()[0]!, seq: 2 }, { ...undoTargets()[0]!, seq: 3, diff: { kind: 'text', from: 0, removed: ['alt'], added: ['neu'] } }];
+		await render();
+		const labels = rows().map((r) => r.querySelector('[data-testid="bulk-values-label"]')?.textContent ?? null);
+		expect(labels).toEqual([null, null, 'Jetzt → zurück auf', 'Jetzt → zurück auf']);
+	});
+
+	it('says of an undo whose every target is refused that it only deletes the entry left, not that it writes no value back for a source that only created, and keeps the approval', async () => {
+		german();
+		run = undoRun({ total: 3, changes: { update: 0, create: 0, delete: 1, unchanged: 0, invalid: 2 } });
+		targets = [...refused(), created(2)];
+		await render();
+		expect(explain()).toBe('Kein Ziel bekommt seinen Wert von vorher zurück; die Rücknahme löscht nur noch den Eintrag unten.');
+		expect(explain()).not.toBe(t('bulk.undo.deletes_only_one'));
+		expect(rows()).toHaveLength(2);
+		// Deleting the entry is a write: the approval stays.
+		expect(approveButton()?.disabled).toBe(false);
+		expect(approveButton()?.getAttribute('aria-describedby')).toBeNull();
+	});
+
+	for (const [lang, hint] of [
+		['de', 'Offen, ob die Änderung beim Anbieter angekommen ist. Die Rücknahme sieht hier zuerst nach.'],
+		['en', 'Unclear whether the change reached the provider. Taking back checks here first.'],
+	] as const) {
+		it(`says under the name of a target whose write was never confirmed that the undo checks it first, not under a written one (${lang})`, async () => {
+			if (lang === 'de') german(); else english();
+			run = undoRun({ undoOpen: 1 });
+			targets = undoTargets();
+			await render();
+			const [written, open] = rows();
+			expect(open!.querySelector('[data-testid="bulk-undo-row-open"]')?.textContent).toBe(hint);
+			// Under the name, in the target's cell.
+			expect(open!.children[0]!.querySelector('[data-testid="bulk-undo-row-open"]')).not.toBeNull();
+			expect(written!.querySelector('[data-testid="bulk-undo-row-open"]')).toBeNull();
+		});
+	}
+
+	it('drops the hint from a target whose write was never confirmed once the owner takes it out', async () => {
+		run = undoRun({ undoOpen: 1 });
+		targets = undoTargets();
+		await render();
+		expect(rows()[1]!.querySelector('[data-testid="bulk-undo-row-open"]')).not.toBeNull();
+		takeOut()[1]!.click();
+		await settle();
+		expect(rows()[1]!.textContent).toContain(t('bulk.deselect.taken_out'));
+		expect(rows()[1]!.querySelector('[data-testid="bulk-undo-row-open"]')).toBeNull();
+	});
+
+	it('control: a write\'s row shows no such hint, and its approval keeps its own head', async () => {
+		run = makeRun();
+		targets = TARGETS.map((x) => (x.seq === 1 ? { ...x, undoOpen: true } : { ...x }));
+		await render();
+		expect(target.querySelector('[data-testid="bulk-undo-row-open"]')).toBeNull();
+		expect(buttonByText(t('bulk.undo.approve'))).toBeUndefined();
+		expect(target.textContent).toContain(tf('bulk.preview.title', { k: '3', n: '3' }));
+	});
+
+	it('heads the column "Jetzt → zurück auf" in German and "Now → back to" in English', () => {
+		german();
+		expect(t('bulk.undo.now_back')).toBe('Jetzt → zurück auf');
+		setLocale('en');
+		expect(t('bulk.undo.now_back')).toBe('Now → back to');
 	});
 });
