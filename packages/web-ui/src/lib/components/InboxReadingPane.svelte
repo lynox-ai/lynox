@@ -196,7 +196,8 @@
 
 	/**
 	 * A sensitive mail would be held back from a fixed rule too: no way to one is offered, nor for a
-	 * fixed rule held back on an unconfirmed sender, which is one already. Creating
+	 * fixed rule held back for the classifier's check (on a sender or a list-id), which is one
+	 * already. Creating
 	 * a rule is the owner's, so a mandate's session is offered none either.
 	 */
 	function offersFixedRule(w: InboxRuleWithheld): boolean {

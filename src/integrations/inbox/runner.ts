@@ -422,7 +422,7 @@ export function buildInboxRunner(opts: BuildInboxRunnerOptions): ClassifierQueue
                 ...(result.classifierFailReason !== undefined ? { classifier_fail_reason: result.classifierFailReason } : {}),
                 ...(rule.name !== undefined ? { rule_name: rule.name } : {}),
                 matcher_kind: rule.matcherKind,
-                // A description rule, or a rule on a sender or list-id the server did not confirm.
+                // A description rule, a rule on a list-id, or a rule on a sender the server did not confirm.
                 stage: ruleStage(rule),
                 bucket: result.bucket,
                 action: rule.action,

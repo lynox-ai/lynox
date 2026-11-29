@@ -362,7 +362,7 @@ describe('rule check in the runner, between the budget check and the classifier'
 // A rule on a sender the receiving server did not confirm, or on a list-id (the watcher hands it
 // on as `unconfirmedRule`): it files the mail as handled only when the classifier also sees it so,
 // as a description rule does. The audit names the rule's real kind and the check it waited for.
-describe('a rule on a sender the receiving server did not confirm, in the runner', () => {
+describe('a fixed rule that waits for the classifier (an unconfirmed sender, a list-id), in the runner', () => {
   const fromRule = (name?: string) => {
     const id = inbox.insertRule({ accountId: 'acct-1', matcherKind: 'from', matcherValue: 'buchhaltung@lieferant.example', bucket: 'auto_handled', action: 'archive', source: 'on_demand', ...(name !== undefined ? { name } : {}) });
     return inbox.listConfirmedRulesForAccount('acct-1').find((r) => r.id === id)!;

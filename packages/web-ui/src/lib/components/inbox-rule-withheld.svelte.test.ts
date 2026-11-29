@@ -262,8 +262,8 @@ describe('InboxReadingPane — a rule held back', () => {
 		expect(byTestId('inbox-rule-withheld-text')?.textContent).toBe('Rule held back: a person forwarded this mail. A description rule does not file such mail as handled, so lynox shows it to you. If the rule should apply here too, turn it into a fixed rule.');
 	});
 
-	// A fixed rule on the sender or the list-id, held back because the receiving server did not
-	// confirm the mail's sender. It is a fixed rule already: no fixed rule is offered.
+	// A fixed rule held back for the classifier's check: on the sender because the receiving server
+	// did not confirm it, on the list-id always. It is a fixed rule already: no fixed rule is offered.
 	describe('a fixed rule held back for the check', () => {
 		const DE_CLASSIFIER = 'Für diese Mail liegt keine Bestätigung des Absenders vor, und der Klassifikator ordnete sie anders ein, darum zeigt lynox sie dir.';
 		const DE_UNCHECKED = 'Für diese Mail liegt keine Bestätigung des Absenders vor, und die Prüfung konnte nicht laufen, etwa weil kein KI-Budget oder Guthaben mehr frei war, darum zeigt lynox sie dir.';
