@@ -157,32 +157,47 @@ describe('SecretVault key check', () => {
     open(KEY_A).close();
   });
 
-  it('at boot, the empty memory directory the image ships lets the pin through; one with a file in it, or a file of that name, refuses it', () => {
+  it('at boot, the empty memory directory the image ships lets the pin through; one with a file in it, a file of that name, or a link of that name to an empty directory refuses it, naming memory', () => {
     open(KEY_A).close();
     mkdirSync(join(dir, 'memory'));
     quiet(() => openAtBoot(KEY_B).close());
     expect(() => open(KEY_A), 'pinned past the empty memory directory').toThrow(VaultKeyMismatchError);
+    const refusedBy = (): readonly string[] => {
+      try { openAtBoot('vault-key-c-222222222222222222222222').close(); } catch (err) {
+        if (err instanceof VaultKeyMismatchError) return err.blockers;
+        throw err;
+      }
+      return [];
+    };
     writeFileSync(join(dir, 'memory', 'facts.md'), 'x');
-    expect(() => openAtBoot('vault-key-c-222222222222222222222222'), 'memory with a file').toThrow(VaultKeyMismatchError);
+    expect(refusedBy(), 'memory with a file').toEqual(['memory']);
     rmSync(join(dir, 'memory'), { recursive: true });
     writeFileSync(join(dir, 'memory'), 'x');
-    expect(() => openAtBoot('vault-key-c-222222222222222222222222'), 'memory as a file').toThrow(VaultKeyMismatchError);
+    expect(refusedBy(), 'memory as a file').toEqual(['memory']);
+    rmSync(join(dir, 'memory'));
+    const elsewhere = mkdtempSync(join(tmpdir(), 'lynox-memory-elsewhere-'));
+    try {
+      symlinkSync(elsewhere, join(dir, 'memory'));
+      expect(refusedBy(), 'memory as a link to an empty directory').toEqual(['memory']);
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
     open(KEY_B).close();
   }, 60_000);
 
-  it('names in FIRST_START_ENTRIES everything the image and its entrypoint name under the data directory', () => {
+  it('names in FIRST_START_ENTRIES every path the image and its entrypoint spell out under the data directory', () => {
     // A named volume starts as a copy of the image's data directory, and the entrypoint runs before
     // the engine: anything either of them names there can be in a managed first start's directory
     // when the check runs, and a name missing from the list would refuse every such pin without a
-    // word. Every name counts, whatever the command (mkdir, COPY, a redirect, a continuation line).
+    // word. Every spelled-out path counts, whatever the command (mkdir, COPY, a redirect, a
+    // continuation line), under any spelling of the directory below. A path the shell builds from
+    // a variable or a `cd` is not seen; the managed boot test below is the check for that.
     const read = (file: string): string => readFileSync(join(process.cwd(), file), 'utf-8');
-    const named = (text: string, prefix: RegExp): string[] =>
-      [...text.matchAll(new RegExp(`${prefix.source}/([^\\s/"'\\\\$}]+)`, 'g'))].map(m => m[1]!);
-    const fromImage = named(read('Dockerfile'), /\/home\/lynox\/\.lynox/);
-    const fromEntrypoint = [
-      ...named(read('entrypoint-webui.sh'), /\$HOME\/\.lynox/),
-      ...named(read('entrypoint-webui.sh'), /\$DATA_DIR/),
-    ];
+    const DATA_DIR_SPELLINGS = /(?:\/home\/lynox\/\.lynox|\$\{?HOME\}?\/\.lynox|~\/\.lynox|\$\{?(?:LYNOX_)?DATA_DIR\}?|\$\{?LYNOX_DIR\}?)/;
+    const named = (text: string): string[] =>
+      [...text.matchAll(new RegExp(`${DATA_DIR_SPELLINGS.source}/(\\.?[A-Za-z0-9_][^\\s/"'\\\\$}:]*)`, 'g'))].map(m => m[1]!);
+    const fromImage = named(read('Dockerfile'));
+    const fromEntrypoint = named(read('entrypoint-webui.sh'));
     expect(fromImage, 'the Dockerfile still creates memory/ under the data directory').toContain('memory');
     expect(fromEntrypoint, 'the entrypoint still writes its access token there').toContain('.access-token');
     expect([...new Set([...fromImage, ...fromEntrypoint])].filter(name => !FIRST_START_ENTRIES.has(name))).toEqual([]);
