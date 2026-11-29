@@ -34,6 +34,10 @@ describe('a value in its box, in every question', () => {
 		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['Tabelle1!A1:C20']);
 	});
 
+	it('draws no empty box for an empty value', () => {
+		expect(renderPromptSegments([frame('Reply to '), value(''), frame(' now?')])).not.toContain('<bdi');
+	});
+
 	it('leaves a value that is the whole question as prose: there is no frame to set it apart from', () => {
 		expect(renderPromptSegments([value('Which of the two offers should I send?')])).not.toContain('<bdi');
 	});
