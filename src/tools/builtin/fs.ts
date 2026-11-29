@@ -555,7 +555,7 @@ function readOpenError(path: string, err: unknown, refusal: { readonly link: () 
 function resolvedReadLinkRefusal(path: string): string {
   return `${path}: a link on the way to the file is not followed; nothing was read. ` +
     'If the link was set while the file was being read, reading it once more checks the path anew. ' +
-    'If the same refusal comes back, the link leads to nothing that exists. ' +
+    'If the same refusal comes back, the link leads to nothing this tool can reach. ' +
     'Do not read it with bash either: bash would follow the link.';
 }
 

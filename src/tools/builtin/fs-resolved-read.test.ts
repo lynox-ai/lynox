@@ -107,7 +107,7 @@ describe.runIf(LINUX)('read_file with a workspace, a folder on the way to a file
     const message = await failure(readFileTool.handler({ path }));
     expect(swap).toBeNull(); // the hook ran
     expect(message).toContain(`${path}: a link on the way to the file is not followed; nothing was read.`);
-    expect(message).toContain('If the same refusal comes back, the link leads to nothing that exists.');
+    expect(message).toContain('If the same refusal comes back, the link leads to nothing this tool can reach.');
     expect(message).not.toContain('private');
   });
 
