@@ -15,106 +15,114 @@ export interface MailAuthentication {
 /** A header value longer than this is not read: the sender adds to the server's checks' length. */
 const HEADER_MAX_CHARS = 8192;
 const DOMAIN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+/** `method=result`, the method with an optional version (`dkim/1=pass`). */
+const VERDICT = /^([a-z0-9-]+)(?:\/[0-9]+)?=([a-z]+)$/i;
+/** `ptype.property=value`, as in `header.from=…`, `smtp.mailfrom=…`. */
+const PROPERTY = /^([a-z0-9-]+\.[a-z0-9-]+)=(.+)$/i;
+/** A property value: a domain, or an address with a plain local part (none quoted), or `@domain`. */
+const PLAIN_VALUE = /^(?:[A-Za-z0-9._+-]*@)?[A-Za-z0-9.-]+$/;
+/** A DKIM signature's value (`header.b`), which the server writes in base64. */
+const SIGNATURE_VALUE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 /**
- * `text` with each comment (parenthesised) read as a space, quoted strings kept; `undefined` when
- * the value is shaped in a way a server's own text is not. A server copies text the sender chose
- * into its comments and properties (the envelope sender in an SPF comment, `smtp.mailfrom`), and
- * RFC 5322 reads a quote inside a comment as a plain character: a sender's `"x);dkim=pass …;"@…`
- * would close the comment and read as a result of its own. So a value is not read at all when a
- * comment holds a quote, a `;`, a backslash or a comment of its own, when a `)` stands outside a
- * comment, when a quoted string holds a parenthesis or a backslash, or when a comment or a quoted
- * string is left open.
+ * `text` with each comment (parenthesised) read as a space; `undefined` when a comment holds a
+ * quote, a `;`, a backslash or a comment of its own, when a `)` stands outside a comment, or when a
+ * comment is left open. A server copies text the sender chose into its comments (the envelope
+ * sender in an SPF comment), and RFC 5322 reads a quote inside a comment as a plain character: a
+ * sender's `"x);dkim=pass …;"@…` would close the comment and read as a result of its own.
  */
 function withoutComments(text: string): string | undefined {
   let out = '';
   let inComment = false;
-  let quoted = false;
   for (const c of text) {
     if (inComment) {
       if (c === ')') { inComment = false; out += ' '; continue; }
       if (c === '"' || c === ';' || c === '\\' || c === '(') return undefined;
       continue;
     }
-    if (quoted) {
-      if (c === '(' || c === ')' || c === '\\') return undefined;
-      if (c === '"') quoted = false;
-      out += c;
-      continue;
-    }
     if (c === '(') { inComment = true; continue; }
     if (c === ')') return undefined;
-    if (c === '"') quoted = true;
     out += c;
   }
-  return inComment || quoted ? undefined : out;
+  return inComment ? undefined : out;
 }
 
-/** `text` split at every `;` outside a quoted string. */
-function splitResults(text: string): string[] {
-  const parts: string[] = [];
-  let quoted = false;
-  let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (c === '"') quoted = !quoted;
-    else if (c === ';' && !quoted) { parts.push(text.slice(start, i)); start = i + 1; }
-  }
-  parts.push(text.slice(start));
-  return parts.map((p) => p.trim());
-}
-
-/** A property value as a domain: `@` and a local part before it dropped, quotes removed. */
+/** A property value as a domain: `@` and a local part before it dropped. */
 function domainValue(value: string): string | undefined {
-  const unquoted = value.startsWith('"') && value.endsWith('"') && value.length >= 2 ? value.slice(1, -1) : value;
-  const domain = unquoted.slice(unquoted.lastIndexOf('@') + 1).toLowerCase().replace(/\.$/, '');
+  const domain = value.slice(value.lastIndexOf('@') + 1).toLowerCase().replace(/\.$/, '');
   return domain.length <= 253 && DOMAIN.test(domain) ? domain : undefined;
 }
 
 /**
+ * One result (`dkim=pass header.i=@shop.example header.s=s1 header.b=AbCd`) as its method,
+ * whether it passed, and its properties; `undefined` when any part of it is not of the plain form
+ * a server writes. Which forms are read is a list of what is allowed, not of what is refused:
+ * anything else, a quoted string among it, makes the whole value unread, since a server copies
+ * text the sender chose into its properties (`smtp.mailfrom`, `header.i`). Servers do write some
+ * of those forms for real mail (a quoted local part); such a mail is then not confirmed and goes
+ * to the classifier, the safe direction.
+ */
+function readResult(result: string): { method: string; passed: boolean; props: Map<string, string> } | undefined {
+  const [first, ...rest] = result.split(/[ \t\r\n]+/).filter((t) => t !== '');
+  const verdict = VERDICT.exec(first ?? '');
+  if (!verdict) return undefined;
+  const props = new Map<string, string>();
+  for (const token of rest) {
+    const prop = PROPERTY.exec(token);
+    if (!prop) return undefined;
+    const key = prop[1]!.toLowerCase();
+    const value = prop[2]!;
+    if (!(key === 'header.b' ? SIGNATURE_VALUE : PLAIN_VALUE).test(value)) return undefined;
+    // A property named twice is no clear statement: it counts as not there.
+    props.set(key, props.has(key) ? '' : value);
+  }
+  return { method: verdict[1]!.toLowerCase(), passed: verdict[2]!.toLowerCase() === 'pass', props };
+}
+
+/**
  * The checks of one `Authentication-Results` value, when it names `authservId` as the server
- * that made them; `undefined` for a value from any other server, or one that does not parse.
- * A method with several results (two DKIM signatures) is read for each.
+ * that made them; `undefined` for a value from any other server, or one that is not of the plain
+ * form `readResult` reads. A method with several results (two DKIM signatures) is read for each.
  */
 export function authenticationResults(value: string, authservId: string): MailAuthentication | undefined {
   if (value.length > HEADER_MAX_CHARS) return undefined;
   const read = withoutComments(value);
   if (read === undefined) return undefined;
-  const [head, ...results] = splitResults(read);
+  const [head, ...parts] = read.split(';').map((p) => p.trim());
   // The authserv-id, then an optional version number.
-  const id = (head ?? '').split(/\s+/).filter((t) => t !== '')[0];
+  const [id, version, ...more] = (head ?? '').split(/[ \t\r\n]+/).filter((t) => t !== '');
   if (id === undefined || id.toLowerCase() !== authservId.toLowerCase()) return undefined;
+  if ((version !== undefined && !/^[0-9]+$/.test(version)) || more.length > 0) return undefined;
+  const results = parts.filter((p) => p !== '');
+  // `none`: the server checked nothing.
+  if (results.length === 1 && results[0]!.toLowerCase() === 'none') return { dmarcPassFrom: undefined, dkimPassDomains: [] };
   let dmarcPassFrom: string | undefined;
+  let dmarcNotPassed = false;
   const dkimPassDomains: string[] = [];
-  // A method the server reports as passed and also as not passed is no clear statement: the
-  // second may be text a sender slipped in. It counts as not passed.
-  const notPassed = new Set<string>();
-  for (const result of results) {
-    const tokens = result.split(/\s+/).filter((t) => t !== '');
-    const verdict = /^([a-z0-9-]+)(?:\/[0-9]+)?=([a-z]+)$/i.exec(tokens[0] ?? '');
-    if (!verdict) continue;
-    const method = verdict[1]!.toLowerCase();
-    if (verdict[2]!.toLowerCase() !== 'pass') { notPassed.add(method); continue; }
-    const props = new Map<string, string>();
-    for (const token of tokens.slice(1)) {
-      const eq = token.indexOf('=');
-      if (eq <= 0) continue;
-      const key = token.slice(0, eq).toLowerCase();
-      // A property named twice is no clear statement: it counts as not there.
-      props.set(key, props.has(key) ? '' : token.slice(eq + 1));
-    }
+  const dkimNotPassedDomains = new Set<string>();
+  for (const text of results) {
+    const result = readResult(text);
+    if (result === undefined) return undefined;
+    const { method, passed, props } = result;
     if (method === 'dmarc') {
+      if (!passed) { dmarcNotPassed = true; continue; }
       const from = domainValue(props.get('header.from') ?? '');
       // Two DMARC passes for different domains say nothing about either.
       if (from !== undefined) dmarcPassFrom = dmarcPassFrom === undefined || dmarcPassFrom === from ? from : '';
     } else if (method === 'dkim') {
       const d = domainValue(props.get('header.d') ?? '') ?? domainValue(props.get('header.i') ?? '');
-      if (d !== undefined && !dkimPassDomains.includes(d)) dkimPassDomains.push(d);
+      if (d === undefined) continue;
+      if (!passed) dkimNotPassedDomains.add(d);
+      else if (!dkimPassDomains.includes(d)) dkimPassDomains.push(d);
     }
   }
+  // Defence in depth: a server that reports DMARC as passed and as not passed, or a domain's
+  // signature as passed and as not passed, makes no clear statement, and it counts as not passed.
+  // DKIM is counted per domain: a list's mail often carries the author's signature broken by the
+  // list (not passed) beside the list's own (passed), and the one says nothing about the other.
   return {
-    dmarcPassFrom: dmarcPassFrom === '' || notPassed.has('dmarc') ? undefined : dmarcPassFrom,
-    dkimPassDomains: notPassed.has('dkim') ? [] : dkimPassDomains,
+    dmarcPassFrom: dmarcPassFrom === '' || dmarcNotPassed ? undefined : dmarcPassFrom,
+    dkimPassDomains: dkimPassDomains.filter((d) => !dkimNotPassedDomains.has(d)),
   };
 }
 

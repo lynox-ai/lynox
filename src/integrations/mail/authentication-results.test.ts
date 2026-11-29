@@ -62,15 +62,53 @@ describe('authenticationResults', () => {
     });
   });
 
-  it('counts a method reported as passed and as not passed as not passed', () => {
+  it('counts DMARC reported as passed and as not passed as not passed', () => {
     expect(authenticationResults('mx.google.com; dmarc=fail header.from=bank.example; dmarc=pass header.from=bank.example', GMAIL)?.dmarcPassFrom).toBeUndefined();
-    expect(authenticationResults('mx.google.com; dkim=none; dkim=pass header.d=bank.example', GMAIL)?.dkimPassDomains).toEqual([]);
     expect(authenticationResults('mx.google.com; dkim=fail header.d=bank.example; dmarc=pass header.from=shop.example', GMAIL)?.dmarcPassFrom, 'another method is read as it is').toBe('shop.example');
   });
 
-  it('takes nothing from a quoted string, even one holding a semicolon', () => {
-    const text = 'mx.google.com; dkim=fail reason="x; dkim=pass header.d=bank.example" header.d=evil.example';
-    expect(authenticationResults(text, GMAIL)).toEqual({ dmarcPassFrom: undefined, dkimPassDomains: [] });
+  it('counts a domain\'s DKIM signature reported as passed and as not passed as not passed', () => {
+    expect(authenticationResults('mx.google.com; dkim=fail header.d=bank.example; dkim=pass header.d=bank.example', GMAIL)?.dkimPassDomains).toEqual([]);
+    expect(authenticationResults('mx.google.com; dkim=pass header.i=@bank.example; dkim=neutral header.i=@Bank.Example', GMAIL)?.dkimPassDomains).toEqual([]);
+  });
+
+  it('reads a list\'s own signature beside the author\'s one the list broke, and beside none', () => {
+    expect(authenticationResults('mx.google.com; dkim=neutral (body hash did not verify) header.i=@author.example header.s=s1 header.b=AbCd; dkim=pass header.i=@list.example header.s=s2 header.b=EfGh', GMAIL)?.dkimPassDomains)
+      .toEqual(['list.example']);
+    expect(authenticationResults('mx.google.com; dkim=none; dkim=pass header.d=list.example', GMAIL)?.dkimPassDomains).toEqual(['list.example']);
+  });
+
+  // Which forms are read is a list of what is allowed: anything else makes the whole value unread.
+  describe('a value not of the plain form a server writes', () => {
+    const refused: Array<[string, string]> = [
+      ['a quoted local part with a space, which would leave a property of its own', 'mx.google.com; dkim=pass header.i="x header.d=bank.example y"@evil.example header.s=s1 header.b=AbCd; dmarc=pass header.from=evil.example'],
+      ['a quoted local part', 'mx.google.com; spf=pass smtp.mailfrom="a"@shop.example; dmarc=pass header.from=shop.example'],
+      ['a quoted string holding a semicolon', 'mx.google.com; dkim=fail reason="x; dkim=pass header.d=bank.example" header.d=evil.example'],
+      ['a word that is no property', 'mx.google.com; dkim=pass header.d=shop.example signed'],
+      ['a property with no type', 'mx.google.com; dkim=pass d=shop.example'],
+      ['a value with an equals sign', 'mx.google.com; dkim=pass header.d=shop.example=x'],
+      ['a value with a character outside the plain set', 'mx.google.com; dmarc=pass header.from=shop.example,bank.example'],
+      ['a signature value outside base64', 'mx.google.com; dkim=pass header.d=shop.example header.b=Ab@cd'],
+      ['a result that is no verdict', 'mx.google.com; dkim pass header.d=shop.example'],
+      ['a second word after the version', 'mx.google.com 1 x; dmarc=pass header.from=shop.example'],
+      ['a version that is no number', 'mx.google.com v1; dmarc=pass header.from=shop.example'],
+      ['a property split by a non-breaking space', `mx.google.com; dkim=pass header.d=evil.example${String.fromCharCode(0xa0)}header.d=bank.example`],
+    ];
+    for (const [label, text] of refused) {
+      it(`reads nothing of ${label}`, () => {
+        expect(authenticationResults(text, GMAIL)).toBeUndefined();
+      });
+    }
+    it('reads a real one with ARC, a versioned id, a signature in base64 and an address in smtp.mailfrom', () => {
+      const text = [
+        'mx.google.com 1;',
+        '       dkim=pass header.i=@shop.example header.s=s1 header.b=Ab+/Cd=;',
+        '       arc=pass (i=1 spf=pass spfdomain=shop.example dkim=pass dkdomain=shop.example dmarc=pass fromdomain=shop.example);',
+        '       spf=pass (google.com: domain of bounce+x.1@mail.shop.example designates 192.0.2.1 as permitted sender) smtp.mailfrom=bounce+x.1@mail.shop.example;',
+        '       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=shop.example',
+      ].join('\r\n');
+      expect(authenticationResults(text, GMAIL)).toEqual({ dmarcPassFrom: 'shop.example', dkimPassDomains: ['shop.example'] });
+    });
   });
 
   it('reads every DKIM signature that passed', () => {
