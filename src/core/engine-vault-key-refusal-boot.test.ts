@@ -93,10 +93,17 @@ describe('Engine boot — a vault key that does not open the vault', () => {
       const lived = new Engine({} as LynoxConfig);
       await lived.init();
       await lived.shutdown();
-      const stores = ['history.db', 'engine.db'].map(name => {
-        const st = statSync(join(d, name));
+      // Both stores run in WAL mode: a write on the refused boot would land in -wal, not in the
+      // main file, so every file of each store is part of the snapshot, present or not.
+      const files = ['history.db', 'engine.db'].flatMap(store => ['', '-wal', '-shm'].map(suffix => `${store}${suffix}`));
+      const snapshot = (): Array<{ name: string; size: number | null; mtimeMs: number | null }> => files.map(name => {
+        const path = join(d, name);
+        if (!existsSync(path)) return { name, size: null, mtimeMs: null };
+        const st = statSync(path);
         return { name, size: st.size, mtimeMs: st.mtimeMs };
       });
+      const stores = snapshot();
+      expect(stores.filter(f => f.name.endsWith('.db')).every(f => f.size !== null), 'the lived-in boot wrote both stores').toBe(true);
       vi.stubEnv('LYNOX_VAULT_KEY', KEY_B);
       _resetVaultKeySource();
       reloadConfig();
@@ -105,10 +112,7 @@ describe('Engine boot — a vault key that does not open the vault', () => {
       expect(thrown).toBeInstanceOf(VaultKeyMismatchError);
       expect((thrown as Error).message).toBe(vaultKeyMismatchText(d));
       expect((thrown as Error).message).not.toContain('holds no secrets');
-      for (const store of stores) {
-        const st = statSync(join(d, store.name));
-        expect({ name: store.name, size: st.size, mtimeMs: st.mtimeMs }, `${store.name} untouched`).toEqual(store);
-      }
+      expect(snapshot(), 'no file of either store was written or created').toEqual(stores);
     } finally {
       stderr.mockRestore();
     }
