@@ -34,10 +34,11 @@
 	order (the list is walked from its end), not from a reversed column, so the tab order and the
 	order on screen are the same.
 
-	Layer: a standing toast stands above everything, overlays included (a full-screen preview, a
-	dialog, the setup wizard): an error raised in one must be seen there. The one exception is
-	exactly four things, which stand above it: the command palette and the language, model and
-	thread-actions menus, each with its backdrop. Each is opened by the user and can open over the
+	Layer: inside the app, a standing toast stands above every overlay (a full-screen preview, a
+	dialog, the setup wizard): an error raised in one must be seen there. Of the app's own layers,
+	four stand above it: the command palette and the language, model and thread-actions menus,
+	each with its backdrop. What the browser draws itself (a native select's list, a confirm)
+	stands above all of them anyway. Each is opened by the user and can open over the
 	toast's place; while one is open, its backdrop takes the first click, the toast the next. The
 	palette does not open over a modal (CommandPalette.svelte). The values: `Z_TOAST`, `Z_ABOVE_TOAST`
 	(utils/layers.ts). Inside the app shell the shell draws this container as the last child of

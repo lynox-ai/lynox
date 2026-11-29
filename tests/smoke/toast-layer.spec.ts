@@ -158,6 +158,9 @@ async function politely(send: () => Promise<APIResponse>): Promise<APIResponse> 
 
 /** Ctrl+K over an open modal: the palette does not open. */
 async function paletteStaysShut(page: Page): Promise<void> {
+	// The key must reach the app's own document, or the palette stays shut without the lock.
+	const focusInApp = await page.evaluate(() => document.hasFocus() && document.activeElement?.tagName !== 'IFRAME');
+	expect(focusInApp, 'the focus is in the app, where Ctrl+K arrives').toBe(true);
 	await page.keyboard.press('Control+k');
 	await page.clock.runFor(200);
 	await expect(page.locator(PALETTE), 'no palette over the modal').toHaveCount(0);

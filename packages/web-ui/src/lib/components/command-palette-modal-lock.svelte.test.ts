@@ -61,13 +61,14 @@ describe('the command palette and an open modal', () => {
 		expect(isOpen()).toBe(true);
 	});
 
-	it('does not open over a dialog marked modal', () => {
-		place('<div class="fixed inset-0" style="z-index: 9998"><div role="dialog" aria-modal="true"></div></div>');
+	it('does not open over a dialog marked modal, wherever it stands', () => {
+		// Not inside a window-wide overlay with a layer: only the mark decides here.
+		place('<div class="fixed"><div role="dialog" aria-modal="true"></div></div>');
 		pressCtrlK();
 		expect(isOpen()).toBe(false);
 	});
 
-	it('does not open over a dialog inside a window-wide overlay with a layer of its own, marked modal or not', () => {
+	it('does not open over an unmarked dialog inside a window-wide overlay with a layer of its own', () => {
 		place('<div class="fixed inset-0" style="z-index: 60"><div role="dialog" aria-label="Setup"></div></div>');
 		pressCtrlK();
 		expect(isOpen()).toBe(false);
