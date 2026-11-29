@@ -1461,10 +1461,12 @@ export function bulkHeadCounts(
 const BULK_ENDED: ReadonlySet<BulkPhase> = new Set(['done', 'aborted', 'undone']);
 
 /** The classes the head names, in the engine's rank order, except that the written targets
- *  come before the ones taken back, and both kinds of taken back are named together. Written, conflicts and failed always
+ *  come before the ones taken back. Written, conflicts and failed always
  *  stand, at 0 too: they are what the owner looks for. Every other class stands only when it
- *  holds a target. A target taken back without having been written counts with the ones taken
- *  back: for the owner the old value is back either way. An undo run's writes are what it took
+ *  holds a target. A target taken back without having been written (`settled`: a send whose
+ *  answer was never recorded, which the rollback wrote back or found as before) reads „wie
+ *  vorher“, apart from the ones taken back: whether the send arrived is not known, so it is
+ *  neither called taken back nor not written (U-491). An undo run's writes are what it took
  *  back, and what it in turn took back is restored. The rest is open while the run may still
  *  write it. Once the run has ended, or halted with no way on (`bulkResumeKind` `none`), lynox
  *  has no result for it: it may hold a send whose answer was never recorded, so it is not called
@@ -1478,7 +1480,8 @@ export function bulkHeadParts(run: Pick<BulkRunDetailData, 'kind' | 'phase' | 'h
 		['bulk.heads.invalid', heads.invalid, false],
 		['bulk.heads.unchanged', heads.unchanged, false],
 		[undo ? 'bulk.heads.undone' : 'bulk.heads.written', heads.written, true],
-		[undo ? 'bulk.heads.restored' : 'bulk.heads.undone', heads.takenBack + heads.settled, false],
+		[undo ? 'bulk.heads.restored' : 'bulk.heads.undone', heads.takenBack, false],
+		['bulk.heads.as_before', heads.settled, false],
 		[bulkOne('bulk.heads.conflict', heads.conflict), heads.conflict, true],
 		[bulkOne('bulk.heads.unclear', heads.unclear), heads.unclear, false],
 		['bulk.heads.failed', heads.failed, true],

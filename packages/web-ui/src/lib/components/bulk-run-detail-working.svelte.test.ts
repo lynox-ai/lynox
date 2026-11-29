@@ -490,10 +490,10 @@ describe('the head names every target once', () => {
 		expect(shown()).toContain('Ask lynox in the chat to connect the store again. Then you can continue the run here.');
 	});
 
-	it('names each class in the engine\'s order, a target taken back unwritten with the ones taken back', () => {
+	it('names each class in the engine\'s order, a target taken back unwritten as before, apart from the ones taken back', () => {
 		const one = { deselected: 1, invalid: 1, unchanged: 1, takenBack: 1, written: 1, conflict: 1, unclear: 1, failed: 1, settled: 1, open: 1 };
-		expect(done(10, one, 'apply', 'writing')).toBe('10 Ziele: 1 herausgenommen · 1 ausgelassen · 1 unverändert · 1 geschrieben · 2 zurückgenommen · 1 Konflikt · 1 unklar, ob angekommen · 1 fehlgeschlagen · 1 offen');
-		expect(done(2, { settled: 1, conflict: 1 })).toBe('2 Ziele: 0 geschrieben · 1 zurückgenommen · 1 Konflikt · 0 fehlgeschlagen');
+		expect(done(10, one, 'apply', 'writing')).toBe('10 Ziele: 1 herausgenommen · 1 ausgelassen · 1 unverändert · 1 geschrieben · 1 zurückgenommen · 1 wie vorher · 1 Konflikt · 1 unklar, ob angekommen · 1 fehlgeschlagen · 1 offen');
+		expect(done(2, { settled: 1, conflict: 1 })).toBe('2 Ziele: 0 geschrieben · 1 wie vorher · 1 Konflikt · 0 fehlgeschlagen');
 		expect(done(3, { written: 1, conflict: 2 })).toBe('3 Ziele: 1 geschrieben · 2 Konflikte · 0 fehlgeschlagen');
 	});
 
@@ -512,6 +512,16 @@ describe('the head names every target once', () => {
 			.toBe('4 Ziele: 0 geschrieben · 0 Konflikte · 0 fehlgeschlagen · 4 ohne Ergebnis');
 	});
 
+	it('says a target taken back and one settled unwritten as two parts in EN too, and the parts add up to the targets', () => {
+		const before = getLocale();
+		onTestFinished(() => setLocale(before));
+		setLocale('en');
+		expect(done(3, { written: 1, takenBack: 1, settled: 1 })).toBe('3 targets: 1 written · 1 undone · 1 as before · 0 conflicts · 0 failed');
+		expect(done(3, { written: 1, takenBack: 1, settled: 1 }, 'undo')).toBe('3 targets: 1 undone · 1 restored · 1 as before · 0 conflicts · 0 failed');
+		const sum = (line: string): number => [...line.split(': ')[1]!.matchAll(/(\d+) /g)].reduce((a, m) => a + Number(m[1]), 0);
+		expect(sum(done(3, { written: 1, takenBack: 1, settled: 1 }))).toBe(3);
+	});
+
 	it('says arrival unclear in the singular and arrivals unclear in the plural in EN', () => {
 		const before = getLocale();
 		onTestFinished(() => setLocale(before));
@@ -526,18 +536,19 @@ describe('the head names every target once', () => {
 		expect(bulkConflictsText({ conflicts: 2 }, i18n)).toBe(tf('bulk.conflicts', { n: '2' }));
 	});
 
-	it('an atomic run rolled back counts the failed target with the ones taken back, and the page still says why it stopped', async () => {
+	it('an atomic run rolled back counts the failed target as before, apart from the ones taken back, and the page still says why it stopped', async () => {
 		run = makeRun({
 			phase: 'aborted', atomic: true, total: 10, changes: UPDATES(10), applied: 6, failed: 1, undone: 6, haltKey: 'atomicRolledBack', haltReason: 'atomicRolledBack',
 			heads: { ...NONE, takenBack: 6, settled: 1, open: 3 },
 		});
 		await render();
-		expect(counts()).toBe('10 Ziele: 0 geschrieben · 7 zurückgenommen · 0 Konflikte · 0 fehlgeschlagen · 3 ohne Ergebnis');
+		expect(counts()).toBe('10 Ziele: 0 geschrieben · 6 zurückgenommen · 1 wie vorher · 0 Konflikte · 0 fehlgeschlagen · 3 ohne Ergebnis');
 		expect(shown()).toContain(t('bulk.halt.atomicRolledBack'));
 	});
 
-	it('an undo run names its writes as taken back and what was taken back from it as restored', () => {
+	it('an undo run names its writes as taken back, what was taken back from it as restored, and what it settled unwritten as before', () => {
 		expect(done(3, { written: 2, takenBack: 1 }, 'undo')).toBe('3 Ziele: 2 zurückgenommen · 1 wiederhergestellt · 0 Konflikte · 0 fehlgeschlagen');
+		expect(done(3, { written: 1, takenBack: 1, settled: 1 }, 'undo')).toBe('3 Ziele: 1 zurückgenommen · 1 wiederhergestellt · 1 wie vorher · 0 Konflikte · 0 fehlgeschlagen');
 		expect(done(3, { written: 3 }, 'undo')).toBe('3 Ziele: 3 zurückgenommen · 0 Konflikte · 0 fehlgeschlagen');
 	});
 

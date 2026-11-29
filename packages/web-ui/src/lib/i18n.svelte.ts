@@ -422,6 +422,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.heads.written': { de: '{n} geschrieben', en: '{n} written' },
 	'bulk.heads.undone': { de: '{n} zurückgenommen', en: '{n} undone' },
 	'bulk.heads.restored': { de: '{n} wiederhergestellt', en: '{n} restored' },
+	'bulk.heads.as_before': { de: '{n} wie vorher', en: '{n} as before' },
 	'bulk.heads.conflict': { de: '{n} Konflikte', en: '{n} conflicts' },
 	'bulk.heads.conflict_one': { de: '{n} Konflikt', en: '{n} conflict' },
 	'bulk.heads.unclear': { de: '{n} unklar, ob angekommen', en: '{n} arrivals unclear' },
