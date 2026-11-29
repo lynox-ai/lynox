@@ -163,9 +163,13 @@ async function paletteStaysShut(page: Page): Promise<void> {
 	await page.evaluate(() => {
 		const w = window as unknown as { ctrlKSeen?: boolean };
 		w.ctrlKSeen = false;
-		document.addEventListener('keydown', (e) => {
-			if ((e.ctrlKey || e.metaKey) && e.key === 'k') w.ctrlKSeen = true;
-		}, { once: true });
+		// Not `once`: the press sends a keydown for Control before the one for k.
+		const listen = (e: KeyboardEvent): void => {
+			if (!((e.ctrlKey || e.metaKey) && e.key === 'k')) return;
+			w.ctrlKSeen = true;
+			document.removeEventListener('keydown', listen);
+		};
+		document.addEventListener('keydown', listen);
 	});
 	await page.keyboard.press('Control+k');
 	const seen = await page.evaluate(() => (window as unknown as { ctrlKSeen?: boolean }).ctrlKSeen === true);
