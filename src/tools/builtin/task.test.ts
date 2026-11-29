@@ -13,6 +13,7 @@ import { recipientsConfirmable } from '../../core/recipient-confirm.js';
 import type { RequestPrincipal } from '../../core/request-principal.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
 import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_UNSTAMPED_RESULT, MEMBER_ENDS, WATCH_URL_MISSING_RESULT, WORKER_NOTICES, memberEndOfStatus } from '../../core/worker-notices.js';
+import { ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from '../../core/plan-pause.js';
 
 let sharedTaskManager: TaskManager | null = null;
 let sharedHistory: RunHistory | null = null;
@@ -1730,8 +1731,9 @@ describe('Task Tools', () => {
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
           stopWith(id, own);
           const out = await taskListTool.handler({}, makeAgent());
-          // The listing cuts a long result; what it shows is the start of lynox's sentence, unfenced.
-          expect(after(out, `Foreign answer ${kind}`)[0]).toContain(`    ↳ last run STOPPED BY ITS OWNER (2026-09-21T08:00): ${own.slice(0, 120)}`);
+          // lynox made this stop, not the owner, and its sentence is shown whole, unfenced.
+          expect(own.length, 'the sentence fits the listing\'s cut').toBeLessThan(300);
+          expect(after(out, `Foreign answer ${kind}`)[0]).toBe(`    ↳ last run STOPPED BY LYNOX (2026-09-21T08:00): ${own}`);
           expect(out).not.toContain('other_run_text');
         });
 
@@ -1755,6 +1757,19 @@ describe('Task Tools', () => {
           expect(rest[3]?.startsWith(NOTE)).toBe(true);
         });
       });
+    });
+
+    it.each([
+      ['an access that ended', PLAN_ENDED_RESULT],
+      ['an access that ended part-way', ACCESS_ENDED_RESULT],
+      ['an answer from another chat', FOREIGN_ANSWER_STOPPED_SCHEDULED],
+    ])('a stop lynox made (%s) is labelled lynox\'s, not the owner\'s', (_case, result) => {
+      expect(triggerDetailLine({ last_run_status: 'stopped', last_run_result: result })).toContain('last run STOPPED BY LYNOX');
+      expect(triggerDetailLine({ last_run_status: 'stopped', last_run_result: result })).not.toContain('BY ITS OWNER');
+      // Control: the owner's own stop keeps the owner's label.
+      expect(triggerDetailLine({ last_run_status: 'stopped', last_run_result: 'run aborted by its owner' })).toContain('last run STOPPED BY ITS OWNER');
+      // A failed run with the same sentence is not a stop, and keeps its own label.
+      expect(triggerDetailLine({ last_run_status: 'failed', last_run_result: result })).toContain('last run FAILED');
     });
 
     it('a STOPPED run is not labelled a failure, and draws no repair nudge', () => {

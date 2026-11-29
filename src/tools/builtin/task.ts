@@ -72,6 +72,17 @@ const ENDED_LABEL: ReadonlyMap<string, string> = new Map([
   // Not a failure to repair: the spending cap or a check before the run kept it from starting.
   ['not_run', 'DID NOT RUN (the spending cap or a check before the run did not let it start; nothing of it happened)'],
 ]);
+/** The results of a stop lynox made, not the owner: an access that ended, an answer from another
+ *  chat it would not take. Read by the whole stored sentence, as {@link engineRunResults} reads it. */
+const LYNOX_STOP_RESULTS: ReadonlySet<string> = new Set([
+  PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT,
+  FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT,
+]);
+/** The label of a recorded run's end: a stop is lynox's when its stored sentence is lynox's own. */
+function endedLabel(status: string | undefined, result: string | undefined): string {
+  if (status === 'stopped' && LYNOX_STOP_RESULTS.has(result ?? '')) return 'STOPPED BY LYNOX';
+  return ENDED_LABEL.get(status ?? '') ?? 'FAILED';
+}
 
 /** How much of the stored parameter set is rendered. Shorter than the reason:
  *  it is a pointer to what was configured, not the configuration itself. */
@@ -185,7 +196,7 @@ otherRun?: string | undefined): string {
     // Someone else's plan: its run's text is that person's or from outside. It goes into the fenced
     // block, so it does not read as a fact of this listing; a sentence lynox itself stores stays here.
     if (otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '')) fenced = reason;
-    parts.push(`last run ${ENDED_LABEL.get(t.last_run_status ?? '') ?? 'FAILED'}${when}: ${fenced !== undefined ? 'its text is in the block below' : reason}`);
+    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}: ${fenced !== undefined ? 'its text is in the block below' : reason}`);
     // …and whether that failure was the last word. `last run FAILED` alone does
     // not say: a cron row keeps its next run through a failure and tries again, a
     // one-shot loses it (`task-manager.ts` nulls the column) and does not. That is
