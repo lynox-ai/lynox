@@ -812,24 +812,26 @@
 {#snippet targetName(target: { key: string; title?: string | undefined })}
 	{@const name = bulkTargetName(run?.targetSystem ?? '', target)}
 	{#if name.adminUrl === null}
-		<!-- A key breaks after a hyphen, a dot or an underscore (U-341). In the table on a wide screen that is
-		     the only place: its column grows and scrolls. On a narrow screen, where a row is a block, and in the
-		     list of what an undo deletes, neither of which scrolls, a part longer than the box breaks inside.
-		     A key above BULK_KEY_PARTS_MAX is one part. -->
+		<!-- A key breaks after a hyphen, a dot or an underscore (U-341). On a wide screen that is the only place:
+		     its column grows as wide as its longest part and the table scrolls. On a narrow screen, where a row is
+		     a block, and in the list of what an undo deletes, a part longer than the line breaks inside it
+		     (`anywhere` also lets the table shrink to the screen; `break-word` would not). A key above
+		     BULK_KEY_PARTS_MAX is one part. -->
 		{@const parts = bulkKeyParts(bulkVisibleText(target.key))}
-		<code class="text-xs break-normal break-words" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
+		<code class="text-xs [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
 	{:else if target.title}
 		<!-- The name is one box (U-387, as WholeValue): it moves to the next line whole while it fits on one.
 		     Only a longer name breaks inside, after a space, a slash, a dot or an underscore, never at a hyphen;
-		     a piece longer than the line breaks inside only where it would leave the cell (`break-words`, which
-		     keeps the column as wide as its longest piece). A name above BULK_KEY_PARTS_MAX is plain text that
-		     breaks between its words, without a box per piece. -->
+		     a piece longer than the line breaks inside only where it would not fit. On a narrow screen that is
+		     `anywhere`, so the table shrinks to the screen; on a wide one `break-word`, so the column stays as wide
+		     as the longest piece. A name above BULK_KEY_PARTS_MAX is plain text that breaks between its words,
+		     without a box per piece, by the same rule. -->
 		{@const visible = bulkVisibleText(target.title)}
 		{#if visible.length > BULK_KEY_PARTS_MAX}
-			<span class="block text-sm break-words" data-testid="bulk-target-title">{visible}</span>
+			<span class="block text-sm [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]" data-testid="bulk-target-title">{visible}</span>
 		{:else}
 			{@const pieces = bulkNameParts(visible)}
-			<span class="block text-sm"><span class="inline-block max-w-full" data-testid="bulk-target-title">{#each pieces as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-words">{word}</span>{/if}{piece.slice(word.length)}{#if i < pieces.length - 1 && word.length === piece.length}<wbr />{/if}{/each}</span></span>
+			<span class="block text-sm"><span class="inline-block max-w-full" data-testid="bulk-target-title">{#each pieces as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]">{word}</span>{/if}{piece.slice(word.length)}{#if i < pieces.length - 1 && word.length === piece.length}<wbr />{/if}{/each}</span></span>
 		{/if}
 		<a class="text-xs text-text-muted underline hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{t('bulk.target.open_in_shop')}<span aria-hidden="true"> ↗</span></a>
 	{:else}

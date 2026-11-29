@@ -308,16 +308,18 @@ describe('a target key in the preview', () => {
 		const key = target.querySelector('table [data-testid="bulk-target-key"]');
 		expect(key?.textContent).toBe(handle);
 		expect(key?.classList.contains('break-all')).toBe(false);
-		expect(key?.classList.contains('break-normal')).toBe(true);
+		// A part longer than the line breaks inside on a narrow screen (`anywhere`), and keeps its column wide
+		// on a wide one (`break-word`); never `break-all`.
+		expect(key?.className).toBe('text-xs [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]');
 		// Each place it may break, and only those: the text before every <wbr> ends in „-“, „.“ or „_“.
 		const before = [...(key?.childNodes ?? [])].flatMap((n, i, all) => (n.nodeName === 'WBR' ? [all[i - 1]?.textContent ?? ''] : []));
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
 	});
 
 	// In the list of what an undo deletes, which does not scroll, a key with no hyphen, dot or underscore gets
-	// no break point of its own but `break-words`, so the browser may cut it where it would leave its
-	// box. Where a browser then breaks the key needs a layout and is not checked here.
-	it('gives a key with no hyphen, dot or underscore in the list of what an undo deletes no break point of its own and the break-words class', async () => {
+	// no break point of its own, but its class lets the browser cut it where it would leave its box. Where a
+	// browser then breaks the key needs a layout and is not checked here.
+	it('gives a key with no hyphen, dot or underscore in the list of what an undo deletes no break point of its own and the class that lets it break inside', async () => {
 		run = makeRun({ kind: 'undo', phase: 'previewed', undone: 0, undoneBy: null, sourceRunId: 'r0', targetSystem: 'workspace', total: 1, applied: 0,
 			changes: { update: 0, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
 		targets = [{ seq: 1, key: handle.replace(/[-._]/g, ''), change: 'delete', diff: { kind: 'none' }, error: null, deselected: false } as unknown as BulkTarget];
@@ -325,7 +327,7 @@ describe('a target key in the preview', () => {
 		const key = target.querySelector('[data-testid="bulk-undo-creates"]')?.parentElement?.querySelector('[data-testid="bulk-target-key"]');
 		expect(key?.textContent).toBe('teeabendruhesommer2026');
 		expect(key?.querySelectorAll('wbr').length).toBe(0);
-		expect(key?.classList.contains('break-words')).toBe(true);
+		expect(key?.className).toBe('text-xs [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]');
 	});
 
 	// A key wraps after its separators only where the page shows the key; a product with a title the
@@ -345,8 +347,9 @@ describe('a target key in the preview', () => {
 
 	// A name read „Senche/a 001“ beside the diff (U-387): the name is now one box that moves to the next line
 	// whole, and a longer one breaks between words or after a slash, a dot or an underscore; every piece is its
-	// own box, and only a piece longer than the line breaks inside (`break-words`, never `break-all`, which would
-	// let the column shrink below a word). The spaces stay text between the pieces.
+	// own box, and only a piece longer than the line breaks inside: on a narrow screen anywhere, so the table fits
+	// the screen, and on a wide one only where it would leave the cell, so the column stays as wide as a piece;
+	// never `break-all`. The spaces stay text between the pieces.
 	it('shows a product\'s title of several words as one box of whole words, each its own box, with the spaces between them as text', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
 		const name = 'Sencha Kagoshima Bio 50 g / Dose-Nachfüllpack';
@@ -357,7 +360,7 @@ describe('a target key in the preview', () => {
 		expect(title?.className).toBe('inline-block max-w-full');
 		const pieces = [...(title?.children ?? [])].filter((c) => c.tagName === 'SPAN');
 		expect(pieces.map((c) => c.textContent)).toEqual(['Sencha', 'Kagoshima', 'Bio', '50', 'g', '/', 'Dose-Nachfüllpack']);
-		expect(pieces.every((c) => c.className === 'inline-block max-w-full break-words')).toBe(true);
+		expect(pieces.every((c) => c.className === 'inline-block max-w-full [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]')).toBe(true);
 		// A break may fall at each space (text between the boxes); none falls at the hyphen.
 		expect(title?.querySelectorAll('wbr').length).toBe(0);
 		expect([...(title?.childNodes ?? [])].filter((n) => n.nodeType === 3 && n.textContent !== '').map((n) => n.textContent)).toEqual([' ', ' ', ' ', ' ', ' ', ' ']);
@@ -379,6 +382,8 @@ describe('a target key in the preview', () => {
 		const labels = rowsShown.map((r) => r.querySelector('[data-testid="bulk-values-label"]')?.textContent ?? null);
 		const keys = rowsShown.map((r) => r.querySelector('[data-testid="bulk-target-key"]')?.textContent);
 		expect(Object.fromEntries(keys.map((k, i) => [k, labels[i]]))).toEqual({ 'a-1': t('bulk.preview.before_after'), 'a-2': t('bulk.preview.before_after'), k1: null });
+		// Above the values: the head is the first thing in the values' cell.
+		for (const r of rowsShown.slice(0, 2)) expect(r.querySelector('[data-testid="bulk-values-cell"]')?.firstElementChild?.getAttribute('data-testid')).toBe('bulk-values-label');
 	});
 
 	// A name above the bound gets no box per piece (that would cost a node each, without bound). It stays plain
@@ -392,7 +397,7 @@ describe('a target key in the preview', () => {
 		await render();
 		const title = target.querySelector('[data-testid="bulk-target-title"]');
 		expect(title?.textContent).toBe(name);
-		expect(title?.className).toBe('block text-sm break-words');
+		expect(title?.className).toBe('block text-sm [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]');
 		expect(title?.querySelectorAll('span').length).toBe(0);
 		const cell = title?.closest('[data-testid="bulk-target-cell"]');
 		expect(cell).not.toBeNull();
@@ -411,6 +416,9 @@ describe('a target key in the preview', () => {
 		const title = target.querySelector('[data-testid="bulk-target-title"]');
 		expect(title?.textContent).toBe(name);
 		expect(title?.className).toBe('inline-block max-w-full');
+		const pieces = [...(title?.children ?? [])].filter((c) => c.tagName === 'SPAN');
+		expect(pieces.length).toBeGreaterThan(1);
+		expect(pieces.map((c) => c.textContent).join(' ')).toBe(name.replace(/ +/g, ' ').trim());
 	});
 
 	it('cuts a name after a space, a slash, a dot or an underscore and never at a hyphen, and leaves a name above the bound in one piece', async () => {
@@ -433,7 +441,7 @@ describe('a target key in the preview', () => {
 		const key = target.querySelector('[data-testid="bulk-target-row"] [data-testid="bulk-target-key"]');
 		expect(key?.textContent).toBe(handle);
 		expect(key?.classList.contains('break-all')).toBe(false);
-		expect(key?.classList.contains('break-normal')).toBe(true);
+		expect(key?.className).toBe('text-xs [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]');
 		const before = [...(key?.childNodes ?? [])].flatMap((n, i, all) => (n.nodeName === 'WBR' ? [all[i - 1]?.textContent ?? ''] : []));
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
 	});
