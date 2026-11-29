@@ -1,9 +1,20 @@
 <script lang="ts">
-	import { getToasts, dismissToast } from '../stores/toast.svelte.js';
+	import { getToasts, dismissToast, claimToastHost, toastHostClaimed } from '../stores/toast.svelte.js';
 	import Icon from '../primitives/Icon.svelte';
 	import { t } from '../i18n.svelte.js';
+	import { Z_TOAST } from '../utils/layers.js';
+
+	/** `inShell`: the container the app shell draws inside its own root (see `claimToastHost`). */
+	let { inShell = false }: { inShell?: boolean } = $props();
+
+	// A pre-effect runs before the DOM update, and the root layout's container stands down in the
+	// flush that follows in the same task, before the browser paints: the two never show together.
+	$effect.pre(() => {
+		if (inShell) return claimToastHost();
+	});
 
 	const toasts = $derived(getToasts());
+	const shown = $derived(inShell || !toastHostClaimed());
 </script>
 
 <!--
@@ -16,17 +27,30 @@
 	screen edge it sits on, so it is pointer-events-none and each toast re-enables
 	pointer-events on itself.
 
-	Placement: below `sm` a toast sits at the top, under the app's 3rem header and the safe area,
-	newest first: at the bottom it covered the chat input, and the on-screen keyboard covers the
-	bottom too. From `sm` up it sits bottom right as before, newest last.
+	Placement: at every width a toast sits at the top, 3.5rem below the safe area (under the app
+	shell's 3rem header; pages without that header keep the same gap), newest first. At the bottom it covered the chat input: below `sm` the whole row, from `sm`
+	up its right end (stop, microphone, send), and the on-screen keyboard covers the bottom too.
+	From `sm` up it keeps to the right, at most `max-w-sm` wide. Newest first comes from the DOM
+	order (the list is walked from its end), not from a reversed column, so the tab order and the
+	order on screen are the same.
+
+	Layer: a standing toast stands above everything, overlays included (a full-screen preview, a
+	dialog, the setup wizard): an error raised in one must be seen there. The one exception is
+	exactly four things, which stand above it: the command palette and the language, model and
+	thread-actions menus, each with its backdrop. Each is opened by the user and can open over the
+	toast's place; while one is open, its backdrop takes the first click, the toast the next. The
+	palette does not open over a modal (CommandPalette.svelte). The values: `Z_TOAST`, `Z_ABOVE_TOAST`
+	(utils/layers.ts). Inside the app shell the shell draws this container as the last child of
+	its root, a stacking context of its own; drawn from outside, it would stand over the four too.
 -->
+{#if shown}
 <div
-	class="fixed top-[calc(env(safe-area-inset-top,0px)+3.5rem)] right-4 left-4 sm:top-auto sm:bottom-4 sm:left-auto z-50 flex flex-col-reverse sm:flex-col gap-2 sm:max-w-sm pointer-events-none"
+	class="fixed top-[calc(env(safe-area-inset-top,0px)+3.5rem)] right-4 left-4 sm:left-auto {Z_TOAST} flex flex-col gap-2 sm:max-w-sm pointer-events-none"
 	data-testid="toast-container"
 	aria-live="polite"
 	aria-atomic="false"
 >
-	{#each toasts as toast (toast.id)}
+	{#each [...toasts].reverse() as toast (toast.id)}
 		<div
 			role={toast.type === 'error' ? 'alert' : undefined}
 			class="pointer-events-auto rounded-[var(--radius-md)] px-4 py-3 text-sm shadow-lg transition-all animate-in flex items-start gap-3
@@ -64,19 +88,12 @@
 		</div>
 	{/each}
 </div>
+{/if}
 
 <style>
+	/* The toasts hang from the top, so they come in from above. */
 	.animate-in {
-		animation: slideIn 0.2s ease-out;
-	}
-	/* Below `sm` the toasts hang from the top, so they come in from above. */
-	/* The exact complement of Tailwind's `sm` (width >= 40rem), so both follow the browser's default font size. */
-	@media (width < 40rem) {
-		.animate-in { animation-name: slideDown; }
-	}
-	@keyframes slideIn {
-		from { opacity: 0; transform: translateY(8px); }
-		to { opacity: 1; transform: translateY(0); }
+		animation: slideDown 0.2s ease-out;
 	}
 	@keyframes slideDown {
 		from { opacity: 0; transform: translateY(-8px); }
