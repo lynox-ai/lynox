@@ -31,7 +31,7 @@ describe('authenticationResults', () => {
   });
 
   it('takes nothing from a comment, even one shaped like a result', () => {
-    const text = 'mx.google.com; dmarc=fail (dmarc=pass header.from=bank.example) header.from=evil.example; dkim=none (; dkim=pass header.d=bank.example)';
+    const text = 'mx.google.com; dmarc=fail (dmarc=pass header.from=bank.example) header.from=evil.example; dkim=none (; dkim=pass header.d=bank.example )';
     expect(authenticationResults(text, GMAIL)).toEqual({ dmarcPassFrom: undefined, dkimPassDomains: [] });
   });
 
