@@ -22,7 +22,7 @@ describe('applyModifications (shared workflow-step mutation)', () => {
     expect(applyModifications([{ id: 'a', task: 'A' }, { id: 'send', task }], [{ action: 'remove', step_id: 'a' }])).toBe(plain);
   });
 
-  it('a remove goes through when only an input template holds the removed id with a character that renders as nothing, which a run resolves as stored and so never reads as step a', () => {
+  it('a remove goes through when only an input template holds the removed id with a character that renders as nothing, and the template stays as stored', () => {
     const s: InlinePipelineStep[] = [
       { id: 'a', task: 'A' },
       { id: 'send', task: 'Send it', input_template: { body: 'Dear {{a\u200C.result}}' } },
