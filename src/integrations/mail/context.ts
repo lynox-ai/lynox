@@ -40,6 +40,7 @@ import {
   type MailSendResult,
 } from './provider.js';
 import type { MailStateDb, MailFollowup } from './state.js';
+import type { NotificationMessage } from '../../core/notification-router.js';
 import { createMailTools, InMemoryMailRegistry } from './tools/index.js';
 import { MailWatcher, type MailWatcherHandler } from './watch.js';
 import { googleFetch } from '../../core/connector-egress.js';
@@ -914,4 +915,21 @@ export class MailContext {
     await Promise.allSettled(providers.map(p => p.close()));
     this.registry.clear();
   }
+}
+
+/**
+ * The push for a tracked follow-up that fell due. It names the owner's correspondent and the
+ * reason the owner noted, so it goes to the owner's devices only: a push skips the access trail a
+ * read of the owner's mail leaves, and lands on a lock screen. A follow-up names no author, so
+ * one a person the owner let in set up reminds the owner, not them.
+ */
+export function followupDuePush(followup: Pick<MailFollowup, 'reason' | 'recipient'>): NotificationMessage & { audience: 'owner' } {
+  return {
+    title: 'Follow-up fällig',
+    body: followup.reason
+      ? `${followup.reason} (an ${followup.recipient})`
+      : `Antwort ausstehend von ${followup.recipient}`,
+    priority: 'normal',
+    audience: 'owner',
+  };
 }
