@@ -62,7 +62,8 @@ describe('ending the owner sessions (real engine)', () => {
     process.env['LYNOX_HTTP_SECRET'] = SECRET;
     process.env['LYNOX_HTTP_ADMIN_SECRET'] = ADMIN;
     process.env['LYNOX_ALLOW_PLAIN_HTTP'] = 'true';
-    process.env['LYNOX_VAULT_KEY'] = `v-${randomBytes(12).toString('hex')}`;
+    // A managed engine starts only with a key the platform could have delivered: its shape.
+    process.env['LYNOX_VAULT_KEY'] = randomBytes(48).toString('base64');
     process.env['LYNOX_BILLING_TIER'] = 'managed';
     process.env['LYNOX_MANAGED_INSTANCE_ID'] = 'TEST-INSTANCE-1';
     delete process.env['LYNOX_MANAGED_MODE'];
