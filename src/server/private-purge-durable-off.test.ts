@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,6 +34,7 @@ describe('private mode and chat deletion while durable memory is off (real engin
   type EngineView = {
     getThreadStore: () => ThreadStore | null;
     getKnowledgeStore: () => KnowledgeStore | null;
+    getEngineDb: () => EngineDb | null;
   };
   const engine = (): EngineView => (api as unknown as { engine: EngineView }).engine;
 
@@ -60,6 +61,29 @@ describe('private mode and chat deletion while durable memory is off (real engin
     });
     await res.arrayBuffer();
     return res.status;
+  }
+  async function callJson(method: string, path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+    const res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: res.status, json: await res.json() as Record<string, unknown> };
+  }
+  /** Boot with durable memory off over an engine.db that is on disk but cannot be opened: the
+   *  file is set aside and a directory takes its name, so the open fails and nothing recreates
+   *  it. `restore` puts the real file back. */
+  async function bootWithEngineDbUnopenable(): Promise<{ restore: () => void }> {
+    const path = join(dir, 'engine.db');
+    renameSync(path, `${path}.aside`);
+    mkdirSync(path);
+    await boot(false);
+    return {
+      restore: () => {
+        rmSync(path, { recursive: true, force: true });
+        renameSync(`${path}.aside`, path);
+      },
+    };
   }
   async function exportTexts(): Promise<string[]> {
     const res = await fetch(`${baseUrl}/api/export`, { headers: { Authorization: `Bearer ${SECRET}` } });
@@ -105,6 +129,12 @@ describe('private mode and chat deletion while durable memory is off (real engin
     try {
       await stop();
     } finally {
+      // A test that set engine.db aside and failed before putting it back.
+      try {
+        const path = join(dir, 'engine.db');
+        rmSync(path, { recursive: true, force: true });
+        renameSync(`${path}.aside`, path);
+      } catch { /* not set aside */ }
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -146,5 +176,36 @@ describe('private mode and chat deletion while durable memory is off (real engin
     expect(sources.find((s) => s.threadId === 'chat-a')?.threadDeletedAt, 'the deleted chat is marked').toEqual(expect.any(String));
     expect(sources.find((s) => s.threadId === 'chat-b')?.threadDeletedAt, 'the other chat is not').toBeNull();
     expect(ks.recall({ query: 'Walkfalke ships' }).map((e) => e.text)).toContain('Walkfalke ships in March');
+  }, 120_000);
+
+  it('private mode while engine.db is on disk but did not open fails and names the durable store, and the entry is still there afterwards', async () => {
+    await seed();
+    const aside = await bootWithEngineDbUnopenable();
+    expect(engine().getEngineDb(), 'fixture: engine.db did not open').toBeNull();
+    const res = await callJson('PATCH', '/api/threads/chat-a', { skip_extraction: true });
+    expect(res.status).toBe(500);
+    expect(res.json['skip_extraction'], 'the flag is stored all the same').toBe(true);
+    expect(JSON.stringify(res.json['failed']), 'the failure names the durable store').toContain('durable knowledge');
+    await stop();
+    aside.restore();
+
+    await boot(true);
+    expect(engine().getKnowledgeStore()!.recall({ query: 'Walkfalke ships' }).map((e) => e.text), 'nothing was removed').toContain('Walkfalke ships in March');
+  }, 120_000);
+
+  it('deleting a chat while engine.db is on disk but did not open fails, names the durable store, and keeps the chat', async () => {
+    await seed();
+    const aside = await bootWithEngineDbUnopenable();
+    expect(engine().getEngineDb(), 'fixture: engine.db did not open').toBeNull();
+    const res = await callJson('DELETE', '/api/threads/chat-a');
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(res.json['failed']), 'the failure names the durable store').toContain('durable knowledge');
+    expect(engine().getThreadStore()?.getThread('chat-a'), 'the chat is still there').not.toBeNull();
+    await stop();
+    aside.restore();
+
+    await boot(true);
+    const sources = engine().getKnowledgeStore()!.listSourcesMasked(10);
+    expect(sources.find((s) => s.threadId === 'chat-a')?.threadDeletedAt, 'its source is not marked').toBeNull();
   }, 120_000);
 });

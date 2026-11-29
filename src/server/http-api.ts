@@ -688,13 +688,20 @@ function containedFields(states: { contained: Set<string>; unknown: Set<string> 
  * The durable knowledge store a removal reaches: the engine's, or one built over engine.db while
  * durable memory is switched off. Switching it off deletes nothing, so the entries a chat seeded
  * while it was on are still there, and private mode or deleting the chat has to reach them, as
- * the person erasure does. Null only without engine.db.
+ * the person erasure does. Null only when there is no engine.db file, so nothing to reach.
+ *
+ * Throws when engine.db is on disk but did not open at boot: the entries are still in it, and a
+ * removal that skipped them would answer as done while they stay. The callers turn the throw
+ * into a failure that names the durable store.
  */
 async function durableStoreForRemoval(engine: Engine): Promise<import('../core/knowledge-store.js').KnowledgeStore | null> {
   const open = engine.getKnowledgeStore();
   if (open) return open;
   const engineDb = engine.getEngineDb();
-  if (!engineDb) return null;
+  if (!engineDb) {
+    if (existsSync(join(getLynoxDir(), 'engine.db'))) throw new Error('engine.db did not open at boot, so its entries could not be reached');
+    return null;
+  }
   const { SubjectStore } = await import('../core/subject-store.js');
   const { KnowledgeStore } = await import('../core/knowledge-store.js');
   const { makeSubjectExternalRefs } = await import('../core/subject-store.js');
