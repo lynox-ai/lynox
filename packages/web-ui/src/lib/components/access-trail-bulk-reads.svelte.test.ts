@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
+import { BULK_READ_FIELDS } from '../access-trail-words.js';
 
 // A bulk run's reads, planned by a person with delegated access, are said in words with the
 // product by its name and the store's host; the row's path, form and key stand only under
@@ -76,12 +77,12 @@ const mainText = (li: Element | undefined): string => {
 	return text(copy);
 };
 
+// The rows as the engine writes them (`graphqlRead`, bulk-external.ts; `shopifyReadRequest`).
 const WORDS: ReadonlyArray<[string, string, string]> = [
 	[`POST ${GQL} shopify_product_read gid://shopify/Product/7`, 'Angaben eines Produkts: Titel, Beschreibung, Typ, Hersteller, Status, Tags, SEO-Texte', 'Product details: title, description, type, vendor, status, tags, SEO texts'],
 	[`POST ${GQL} shopify_media_read gid://shopify/MediaImage/3`, 'Alt-Text eines Produktbilds', 'Alt text of a product image'],
-	[`POST ${GQL} shopify_products_list status:active`, 'Liste der Produkte (nur Kennungen)', 'List of products (ids only)'],
-	[`POST ${GQL} shopify_media_list`, 'Liste der Produktbilder (Kennungen und Medientyp)', 'List of product images (ids and media type)'],
-	['GET api.example.com/v3/items/<key>', 'Ein Eintrag mit allen Feldern', 'One record with all its fields'],
+	[`POST ${GQL} shopify_products_list id:>0 AND status:"active"`, 'Liste der Produkte (nur Kennungen)', 'List of products (ids only)'],
+	[`POST ${GQL} shopify_media_list id:>0`, 'Liste der Produktmedien (Kennungen und Medientyp)', 'List of product media (ids and media type)'],
 ];
 
 describe('the reads of a bulk run, in words with their host', () => {
@@ -130,16 +131,35 @@ describe('the reads of a bulk run, in words with their host', () => {
 
 	it('says "Technical details" in English', async () => {
 		setLocale('en');
-		await render([bulk(`POST ${GQL} shopify_media_list`)]);
+		await render([bulk(`POST ${GQL} shopify_media_list id:>0`)]);
 		expect(text(items()[0]?.querySelector('details[data-technical] summary'))).toBe('Technical details');
 	});
 
-	it('keeps a bulk read of a form it does not know on its route, as before', async () => {
+	it('keeps a REST read on its path, with no word: its row cannot tell a list page from one record', async () => {
+		await render([bulk('GET api.example.com/wp-json/wc/v3/products')]);
+		const [li] = items();
+		expect(li?.querySelector('[data-word]')).toBeNull();
+		expect(li?.querySelector('[data-technical]')).toBeNull();
+		expect(mainText(li)).toContain('Lesezugriff (Massenlauf)');
+		expect(text(li?.querySelector('[data-route]'))).toBe('GET api.example.com/wp-json/wc/v3/products');
+		expect(mainText(li)).not.toContain('bulk:read');
+	});
+
+	it('folds REST list pages into one line that names the path, not a record', async () => {
+		const page = 'GET api.example.com/wp-json/wc/v3/products';
+		await render([bulk(page, {}, 1), bulk(page, {}, 2), bulk(page, {}, 3)]);
+		const summary = text(items()[0]?.querySelector('[data-repeat-summary]'));
+		expect(summary).toMatch(/^Lesezugriff \(Massenlauf\) GET api\.example\.com\/wp-json\/wc\/v3\/products \(3×, .+\)$/);
+		expect(summary).not.toContain('bulk:read');
+	});
+
+	it('keeps a bulk read of a form it does not know on its row, as before, under its kind', async () => {
 		await render([bulk(`POST ${GQL} shopify_other_read gid://shopify/Product/7`)]);
 		const [li] = items();
 		expect(li?.querySelector('[data-technical]')).toBeNull();
 		expect(li?.querySelector('[data-word]')).toBeNull();
-		expect(text(li?.querySelector('[data-route]'))).toContain('shopify_other_read');
+		expect(mainText(li)).toContain('Lesezugriff (Massenlauf)');
+		expect(text(li?.querySelector('[data-route]'))).toBe(`POST ${GQL} shopify_other_read gid://shopify/Product/7`);
 	});
 
 	it('folds the same read again into one line that names the store, with no path in its summary', async () => {
@@ -158,10 +178,86 @@ describe('the reads of a bulk run, in words with their host', () => {
 describe('the date in English follows the rest of the English interface', () => {
 	it('writes month before day (en-US), not 24/11/2026', async () => {
 		setLocale('en');
-		const e = { ...read('GET /api/threads', '/api/threads'), at: '2026-11-24T12:00:00.000Z' };
+		// Noon in the test's own time zone, so the day is the 24th wherever it runs.
+		const e = { ...read('GET /api/threads', '/api/threads'), at: new Date(2026, 10, 24, 12).toISOString() };
 		await render([e]);
 		const shown = text(items()[0]);
 		expect(shown).toContain('11/24/2026');
 		expect(shown).not.toContain('24/11/2026');
+	});
+});
+
+/**
+ * The fields a query document selects, as dotted paths below its root field: `nodes` wrappers and
+ * inline fragments are transparent, arguments and `pageInfo` (paging, not data) are left out.
+ */
+function selectedFields(doc: string): string[] {
+	const body = doc.replace(/\([^)]*\)/g, '').replace(/\.\.\.\s*on\s+\w+/g, '');
+	const tokens: string[] = body.match(/[{}]|\w+/g) ?? [];
+	const out: string[] = [];
+	// The open selections: each the field it belongs to, '' for a fragment's own braces.
+	const path: string[] = [];
+	let pending: string | null = null;
+	for (const tok of tokens.slice(tokens.indexOf('{') + 1)) {
+		if (tok === '{') { path.push(pending ?? ''); pending = null; continue; }
+		if (tok === '}') { path.pop(); pending = null; continue; }
+		pending = tok;
+		if (path.length === 0) continue; // the root field (product, products, node)
+		const shown = [...path.slice(1), tok].filter((x) => x !== 'nodes' && x !== '');
+		if (tok === 'nodes' || shown.includes('pageInfo') || shown.length === 0) continue;
+		out.push(shown.join('.'));
+	}
+	return [...new Set(out)];
+}
+
+/** How each selected field is said in the word, in both languages. */
+const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
+	id: { de: /Kennungen|eines Produkts|eines Produktbilds/, en: /ids|Product details|of a product image/ },
+	title: { de: /Titel/, en: /title/ },
+	descriptionHtml: { de: /Beschreibung/, en: /description/ },
+	productType: { de: /Typ/, en: /type/ },
+	vendor: { de: /Hersteller/, en: /vendor/ },
+	status: { de: /Status/, en: /status/ },
+	tags: { de: /Tags/, en: /tags/ },
+	seo: { de: /SEO-Texte/, en: /SEO texts/ },
+	'seo.title': { de: /SEO-Texte/, en: /SEO texts/ },
+	'seo.description': { de: /SEO-Texte/, en: /SEO texts/ },
+	alt: { de: /Alt-Text/, en: /Alt text/ },
+	media: { de: /Produktmedien/, en: /product media/ },
+	'media.id': { de: /Kennungen/, en: /ids/ },
+	'media.mediaContentType': { de: /Medientyp/, en: /media type/ },
+};
+
+describe('each bulk read word says every field its query selects', () => {
+	const SRC = readFileSync(join(__dirname, '../../../../../src/core/shopify-graphql.ts'), 'utf8');
+	const doc = (form: string): string => {
+		const m = new RegExp(`${form}: '([^']+)'`).exec(SRC);
+		if (m === null) throw new Error(`no query document for ${form}`);
+		return m[1]!;
+	};
+
+	it('names the fields of each document as the view declares them', () => {
+		for (const [form, fields] of Object.entries(BULK_READ_FIELDS)) expect(selectedFields(doc(form)), form).toEqual(fields);
+		// Every read form of the engine has a word.
+		const forms = [...SRC.matchAll(/^\s+(shopify_\w+): 'query/gm)].map((m) => m[1]);
+		expect(forms.sort()).toEqual(Object.keys(BULK_READ_FIELDS).sort());
+	});
+
+	it('and each word says each of them, in German and English', () => {
+		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list' } as Record<string, string>)[form]!}`;
+		for (const lang of ['de', 'en'] as const) {
+			setLocale(lang);
+			for (const [form, fields] of Object.entries(BULK_READ_FIELDS)) {
+				const word = t(key(form));
+				for (const f of fields) expect(FIELD_TERMS[f]?.[lang].test(word), `${lang} ${form} ${f}: ${word}`).toBe(true);
+			}
+		}
+	});
+
+	it('reads a document as the engine writes it, and sees a field added to it', () => {
+		expect(selectedFields('query($id: ID!) { product(id: $id) { id title seo { title } } }')).toEqual(['id', 'title', 'seo', 'seo.title']);
+		expect(selectedFields('query($id: ID!) { node(id: $id) { ... on MediaImage { id alt } } }')).toEqual(['id', 'alt']);
+		expect(selectedFields('query { products(first: 1) { nodes { id media(first: 2) { nodes { id } pageInfo { hasNextPage } } } } }')).toEqual(['id', 'media', 'media.id']);
+		expect(selectedFields('query($id: ID!) { product(id: $id) { id title handle } }')).not.toEqual(['id', 'title']);
 	});
 });

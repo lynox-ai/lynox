@@ -11219,7 +11219,8 @@ export class LynoxHTTPApi {
       const history = engine.getRunHistory();
       // A bulk run's titles, read once per run for this answer.
       const bulkTitles = new Map<string, ReadonlyMap<string, string>>();
-      const bulkLedger = engine.getBulkLedger();
+      // While bulk runs are off the ledger still holds its titles: the owner may be reviewing exactly then.
+      const bulkLedger = engine.getBulkLedger() ?? engine.getBulkLedgerSwitchedOff();
       const named = nameReads(entries, {
         thread: (id) => engine.getThreadStore()?.getThread(id)?.title,
         mail: (id) => engine.getInboxRuntime()?.state.getItem(id)?.subject,

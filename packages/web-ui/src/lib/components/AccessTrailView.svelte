@@ -10,7 +10,7 @@
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { foldInterfacePolls } from '../access-trail-fold.js';
-	import { readWord, routeText, bulkRead } from '../access-trail-words.js';
+	import { readWord, routeText, bulkRead, BULK_READ_ACTION } from '../access-trail-words.js';
 
 	type Status = 'running' | 'done' | 'halted' | 'ended' | 'refused' | 'failed' | 'interrupted' | 'review';
 	type Note = 'awaits-answer' | 'awaits-approval' | 'question-open' | 'approval-expired' | 'approval-rejected' | 'send-unknown' | 'no-result';
@@ -157,6 +157,10 @@
 		const word = wordText(e.action);
 		return word === null ? t('access_trail.refused') : tf('access_trail.refused_word', { word });
 	}
+	/** Any read of a bulk run: its kind says so, with or without a word. */
+	function isBulkRead(e: Step | Event): boolean {
+		return e.kind === 'event' && e.phase === 'read' && e.action === BULK_READ_ACTION;
+	}
 	/** A bulk run's read, said in words with its host; its route, form and key are the technical details. */
 	function bulkOf(e: Step | Event): ReturnType<typeof bulkRead> {
 		return e.kind === 'event' && e.phase === 'read' ? bulkRead(e.action, e.target) : null;
@@ -169,13 +173,15 @@
 	}
 	/** The route, cut after each `/`, `?`, `&` and `=`, so a narrow screen breaks it there and not inside a name. */
 	function routePieces(e: Step | Event): string[] {
-		return routeText(e.action, e.target).split(/(?<=[/?&=])/);
+		// A bulk read without a word shows its row as it is: the kind already says where it came from.
+		const text = isBulkRead(e) && bulkOf(e) === null && e.target !== null ? e.target : routeText(e.action, e.target);
+		return text.split(/(?<=[/?&=])/);
 	}
 	function kindText(e: Entry): string {
 		if (e.kind === 'event') {
 			if (e.action === REVOKED_ACTION) return t('access_trail.revoked');
 			if (e.phase === 'refused') return refusedText(e);
-			if (bulkOf(e) !== null) return t('access_trail.kind_bulk_read');
+			if (isBulkRead(e)) return t('access_trail.kind_bulk_read');
 			return t(e.phase === 'read' ? 'access_trail.kind_read' : 'access_trail.kind_event');
 		}
 		// A workflow run started in a chat (660b) is a run like a plan's, without a trigger.
@@ -293,7 +299,7 @@
 						<details>
 							<summary class="text-sm cursor-pointer" data-repeat-summary>
 								<span class="text-text-muted">{kindText(first)}</span>
-								<span class="ml-2">{tf('access_trail.repeat', { word: word ?? routeText(first.action, first.target), n: String(item.entries.length), span: span(item.from, item.to) })}</span>
+								<span class="ml-2">{tf('access_trail.repeat', { word: word ?? routePieces(first).join(''), n: String(item.entries.length), span: span(item.from, item.to) })}</span>
 								{#if first.name !== undefined}<span class="ml-2 text-text-muted" data-name>{first.name}</span>{/if}
 								{#if bulk !== null}<span class="ml-2 text-xs text-text-muted" data-host>{bulk.host}</span>
 								{:else if word !== null}<span class="ml-2">{@render route(first)}</span>{/if}
