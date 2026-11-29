@@ -11217,12 +11217,21 @@ export class LynoxHTTPApi {
       })), { complete });
       // What each read was about, by name, looked up for this answer only (never stored in a row).
       const history = engine.getRunHistory();
+      // A bulk run's titles, read once per run for this answer.
+      const bulkTitles = new Map<string, ReadonlyMap<string, string>>();
+      const bulkLedger = engine.getBulkLedger();
       const named = nameReads(entries, {
         thread: (id) => engine.getThreadStore()?.getThread(id)?.title,
         mail: (id) => engine.getInboxRuntime()?.state.getItem(id)?.subject,
         workflow: (id) => {
           const run = history?.getPipelineRun(id);
           return run === undefined ? undefined : { id: run.id, name: run.manifest_name };
+        },
+        bulkTarget: (runId, key) => {
+          if (bulkLedger === null) return undefined;
+          let titles = bulkTitles.get(runId);
+          if (titles === undefined) { titles = bulkLedger.targetTitlesOf(runId); bulkTitles.set(runId, titles); }
+          return titles.get(key);
         },
       });
       // A page holds its entries whole (readTrailPage); the next one starts below its oldest row.
