@@ -2159,23 +2159,20 @@ export const BULK_SPREAD_UNMARKED_SHOWN = 5;
  *  this many, a host planted among throwaway ones hides by their number, not by a fold. */
 export const BULK_SPREAD_MARKED_SHOWN = 20;
 
+/** A part of a line of {@link bulkOutlierSpreadParts}: the page's own words, or one host as shown with
+ *  the punctuation right after it (`after`), which the page keeps on the box's last line. */
+export type BulkSpreadPart = { text: string } | { host: string; after: string };
+
+/** Marks a host's place in a line while it is built. Only these marks and the counts go into the
+ *  sentence; the hosts go straight into the parts, so no host can stand in for a mark. */
+const SPREAD_HOST = (i: number): string => `\u0000${String(i)}\u0000`;
+
 /** The lines for a kind of marker many verdicts add (U-387): count, kind and hosts as text,
  *  never as a link. The way out stands once below them ({@link bulkOutlierSpreadClosing}, U-417). The hosts that mark a row come first, up to twenty, the rarest
  *  first: past the first fifty flagged rows the line is the one place they show. Then up to five of the
- *  others and how many more, and how many more marking hosts there are, in a sentence of its own. */
-export function bulkOutlierSpreadTexts(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n): string[] {
-	return bulkOutlierSpreadParts(outliers, i18n).map((line) => line.map((p) => ('host' in p ? p.host : p.text)).join(''));
-}
-
-/** A part of a line of {@link bulkOutlierSpreadParts}: the page's own words, or one host as shown. */
-export type BulkSpreadPart = { text: string } | { host: string };
-
-/** Marks a host's place in a line while it is built; a host as shown holds no control character. */
-const SPREAD_HOST = (i: number): string => `\u0000${String(i)}\u0000`;
-
-/** The lines of {@link bulkOutlierSpreadTexts} in parts, each host its own part, so the page sets it
- *  apart as a value someone else wrote, in a box, as text and never as a link, and breaks it only
- *  after a dot (U-387, U-401). */
+ *  others and how many more, and how many more marking hosts there are, in a sentence of its own.
+ *  Each line comes in parts, each host its own part, so the page sets it apart as a value someone
+ *  else wrote, in a box, as text and never as a link, and breaks it only after a dot (U-387, U-401). */
 export function bulkOutlierSpreadParts(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n): BulkSpreadPart[][] {
 	if (!outliers) return [];
 	return outliers.spread.map((s) => {
@@ -2197,14 +2194,20 @@ export function bulkOutlierSpreadParts(outliers: BulkJudgeOutliers | null | unde
 		const line = i18n.tf(bulkOne(`bulk.outliers.spread.${s.kind}`, s.count), { n, hosts });
 		const parts: BulkSpreadPart[] = [];
 		line.split(/\u0000(\d+)\u0000/).forEach((piece, i) => {
-			if (i % 2 === 1) parts.push({ host: shown[Number(piece)]! });
-			else if (piece !== '') parts.push({ text: piece });
+			const last = parts[parts.length - 1];
+			if (i % 2 === 1) parts.push({ host: shown[Number(piece)] ?? '', after: '' });
+			else if (last !== undefined && 'host' in last) {
+				// A comma or full stop right after a host stays with it, never at the start of the next line.
+				const after = /^[,.;:]/u.exec(piece)?.[0] ?? '';
+				last.after = after;
+				if (piece.length > after.length) parts.push({ text: piece.slice(after.length) });
+			} else if (piece !== '') parts.push({ text: piece });
 		});
 		return parts;
 	});
 }
 
-/** The sentence below the lines of {@link bulkOutlierSpreadTexts}, once however many there are (U-417),
+/** The sentence below the lines of {@link bulkOutlierSpreadParts}, once however many there are (U-417),
  *  or null for none. */
 export function bulkOutlierSpreadClosing(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n): string | null {
 	return outliers && outliers.spread.length > 0 ? i18n.t('bulk.outliers.spread.closing') : null;
