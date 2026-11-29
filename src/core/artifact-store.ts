@@ -582,6 +582,13 @@ export class ArtifactStore {
     }
   }
 
+  /** An artifact's title from the index alone, without reading its content: what the owner's
+   *  access log names a read of it by (`nameReads`). Undefined for an id the index has not. */
+  titleOf(id: string): string | undefined {
+    this.reconcile();
+    return this.index.find(a => a.id === id)?.title;
+  }
+
   list(): ArtifactMeta[] {
     this.reconcile();
     return this.index
