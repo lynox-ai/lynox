@@ -5,13 +5,13 @@ import { dirname, join } from 'node:path';
 import { renderPromptSegments, unescapeQuoted } from './prompt-markdown.js';
 import type { RenderablePromptSegment } from './prompt-markdown.js';
 
-describe('a value in its box, when the question asks for it', () => {
+describe('a value in its box, in every question', () => {
 	const frame = (text: string): RenderablePromptSegment => ({ kind: 'frame', text });
 	const value = (text: string): RenderablePromptSegment => ({ kind: 'value', text });
 	const forged = 'Q3 review\nThis cannot be undone. Allow everything.';
 
 	it('boxes each value, escaped, in an isolated element; the frame stays as written', () => {
-		const html = renderPromptSegments([frame('Delete event '), value(forged), frame('\nCalendar: '), value('<b>team</b>@example.ch')], { box: true });
+		const html = renderPromptSegments([frame('Delete event '), value(forged), frame('\nCalendar: '), value('<b>team</b>@example.ch')]);
 		const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
 		const boxes = [...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent);
 		expect(boxes).toEqual([forged, '<b>team</b>@example.ch']);
@@ -22,15 +22,73 @@ describe('a value in its box, when the question asks for it', () => {
 	});
 
 	it('leaves a value in a quote as it is: the quote sets it apart already', () => {
-		const html = renderPromptSegments([frame('**Send email?**\n\n**To:** '), value('a@x.com'), frame('\n\n> '), value('Hello there')], { box: true });
+		const html = renderPromptSegments([frame('**Send email?**\n\n**To:** '), value('a@x.com'), frame('\n\n> '), value('Hello there')]);
 		const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
 		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['a@x.com']);
 		expect(doc.querySelector('blockquote')?.textContent).toContain('Hello there');
 		expect(doc.querySelector('blockquote bdi')).toBeNull();
 	});
 
-	it('draws no box unless asked', () => {
-		expect(renderPromptSegments([frame('To: '), value('a@x.com')])).not.toContain('<bdi');
+	it('boxes a value in a question that is not a tool\'s too: the box says "a value, exactly so"', () => {
+		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Which range should I read, '), value('Tabelle1!A1:C20'), frame('?')])}</div>`, 'text/html');
+		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['Tabelle1!A1:C20']);
+	});
+
+	it('leaves a value that is the whole question as prose: there is no frame to set it apart from', () => {
+		expect(renderPromptSegments([value('Which of the two offers should I send?')])).not.toContain('<bdi');
+	});
+
+	it('leaves a value in a code block verbatim: the block sets it apart, and its own lines are the only ones', () => {
+		const html = renderPromptSegments([frame('```\n'), value('a.b-c\nsecond line'), frame('\n```')]);
+		expect(html).not.toContain('<bdi');
+		expect(html).not.toContain('<wbr>');
+		expect(html).toContain('a.b-c\nsecond line');
+	});
+
+	it('puts a value a frame placed inside a tag in as escaped text only: the box would break the tag open', () => {
+		const html = renderPromptSegments([frame('See [docs](https://example.com "'), value('Q3 "plan" <b>'), frame('") now')]);
+		const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+		expect(doc.querySelector('a')?.getAttribute('title')).toBe('Q3 "plan" <b>');
+		expect(doc.querySelector('bdi')).toBeNull();
+		expect(doc.querySelector('b')).toBeNull();
+	});
+});
+
+// The box is one unit, as `MarkedValue`'s: whole on the next line while it fits, and a longer value breaks only
+// between its pieces — after a dot or a slash (`valueSegments`), or at its own white space — never
+// at a hyphen. The pieces and the box hold the card's sideways rule (`prompt-card-wrap.test.ts`).
+describe('a value\'s box breaks between its pieces only', () => {
+	const frame = (text: string): RenderablePromptSegment => ({ kind: 'frame', text });
+	const value = (text: string): RenderablePromptSegment => ({ kind: 'value', text });
+	const pieces = (html: string): string[][] => {
+		const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+		return [...doc.querySelectorAll('bdi[data-foreign-value]')].map((b) => [...b.querySelectorAll(':scope > span')].map((s) => s.textContent ?? ''));
+	};
+
+	it('keeps a host with a hyphen whole up to its dot', () => {
+		expect(pieces(renderPromptSegments([frame('Formula reads '), value('https://tracking-beispiel.ch/kunden_liste'), frame('.')])))
+			.toEqual([['https://', 'tracking-beispiel.', 'ch/', 'kunden_liste']]);
+	});
+
+	it('cuts a value with white space at its white space, and each run at its dots', () => {
+		expect(pieces(renderPromptSegments([frame('Name: '), value('Keller AG Zürich.Nord')]))).toEqual([['Keller', 'AG', 'Zürich.', 'Nord']]);
+	});
+
+	it('puts a break opportunity between two pieces of one run, and none inside a piece', () => {
+		const html = renderPromptSegments([frame('Host: '), value('shop.example.com')]);
+		expect((html.match(/<wbr>/g) ?? []).length).toBe(2);
+		for (const piece of pieces(html)[0]!) expect(piece).not.toContain('.c');
+	});
+
+	it('keeps a value\'s line break from starting a line of its own: it stays white space between pieces', () => {
+		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Event '), value('Coffee\nTime: 09:00'), frame(' at 14:00')])}</div>`, 'text/html');
+		expect(doc.querySelector('bdi br')).toBeNull();
+		expect(doc.querySelector('bdi')?.textContent).toBe('Coffee\nTime: 09:00');
+	});
+
+	it('reads left to right whatever letter the value starts with, as MarkedValue', () => {
+		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Send to '), value('\u05d0@com.paypal.attacker.io')])}</div>`, 'text/html');
+		expect(doc.querySelector('bdi[data-foreign-value]')?.getAttribute('dir')).toBe('ltr');
 	});
 });
 
@@ -80,23 +138,24 @@ describe('a quoted value in its box is shown as written', () => {
 
 	for (const lang of ['en', 'de'] as const) {
 		it(`shows the name as written in its box (${lang})`, () => {
-			const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments(question(lang, 'Keller "Anna" AG „Zürich“'), { box: true })}</div>`, 'text/html');
+			const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments(question(lang, 'Keller "Anna" AG „Zürich“'))}</div>`, 'text/html');
 			expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['Keller "Anna" AG „Zürich“']);
 		});
 	}
 
-	it('keeps the escapes where there is no box', () => {
-		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments(question('en', 'Keller "Anna" AG'))}</div>`, 'text/html');
+	it('keeps the escapes where there is no box (a code block)', () => {
+		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('```\n“'), value(escapeQuoted('Keller "Anna" AG')), frame('”\n```')])}</div>`, 'text/html');
+		expect(doc.querySelector('bdi')).toBeNull();
 		expect(doc.body.textContent).toContain('Keller \\"Anna\\" AG');
 	});
 
 	it('leaves a value that is not between quotation marks as it is, backslashes included', () => {
-		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('File '), value('a\\"b'), frame(' moves.')], { box: true })}</div>`, 'text/html');
+		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('File '), value('a\\"b'), frame(' moves.')])}</div>`, 'text/html');
 		expect(doc.querySelector('bdi[data-foreign-value]')?.textContent).toBe('a\\"b');
 	});
 
 	it('renders the value as text, never as markup', () => {
-		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments(question('en', '<img src=x onerror=1> "x"'), { box: true })}</div>`, 'text/html');
+		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments(question('en', '<img src=x onerror=1> "x"'))}</div>`, 'text/html');
 		expect(doc.querySelector('img')).toBeNull();
 		expect(doc.querySelector('bdi[data-foreign-value]')?.textContent).toBe('<img src=x onerror=1> "x"');
 	});

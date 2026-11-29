@@ -73,7 +73,8 @@ describe('an agent-authored prompt cannot render as system structure', () => {
 		]);
 		expect(html, 'a framed value forged a field line').not.toContain('Coffee<br>');
 		// The real field line is the frame's own, and it still renders.
-		expect(html).toMatch(/Time: 14:00/);
+		// The value after it stands in its box; read as text, the line is the frame's.
+		expect(html.replace(/<[^>]+>/g, '')).toMatch(/Time: 14:00/);
 	});
 
 	it('keeps a value verbatim when the frame opened a code fence', () => {
