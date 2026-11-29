@@ -316,6 +316,21 @@ describe('export with every store open, durable memory off, then the CRM gone (r
     expect(after.knowledge_graph_may_be_incomplete, 'with it gone nothing is left out').toBe(false);
   }, 60_000);
 
+  it('still marks the knowledge graph for a subject no block lists when the subjects block could not be read whole', async () => {
+    const engineDb = h.engine().getEngineDb() as EngineDb;
+    const id = new SubjectStore(engineDb).createSubject({ kind: 'service', name: 'Hosting' });
+    const real = SubjectStore.prototype.listEverySubjectAfter;
+    SubjectStore.prototype.listEverySubjectAfter = () => { throw new Error('page unreadable'); };
+    try {
+      const body = await h.exportBody();
+      expect(body.subjects_may_be_incomplete, 'the subjects block says it is not whole').toBe(true);
+      expect(body.knowledge_graph_may_be_incomplete, 'so the subject is counted as left out').toBe(true);
+    } finally {
+      SubjectStore.prototype.listEverySubjectAfter = real;
+      engineDb.getDb().prepare('DELETE FROM subjects WHERE id = ?').run(id);
+    }
+  }, 60_000);
+
   it('counts with the subject-graph setting the layer started with, not one switched on in the config since', async () => {
     const layer = h.engine().getKnowledgeLayer() as { readsSubjectGraph: boolean } | null;
     expect(layer?.readsSubjectGraph, 'fixture: the layer started with the subject graph off').toBe(false);
