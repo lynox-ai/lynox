@@ -163,13 +163,12 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     expect(stored.n).toBe(0);
   });
 
-  it('names the product read of a bulk run by the title its run stored, read when asked and never written into a row', async () => {
+  it('names the product read of a bulk run by the title its run stored, with bulk runs off or on, read when asked and never written into a row', async () => {
     const edb = inner().engine.engineDb;
     const db = edb.getDb();
     const HOST = 'shop.example.myshopify.com';
-    // Names come from the ledger the engine serves while bulk runs are on, as the trail's statuses do.
+    // Names come from the ledger whether bulk runs are on or off: the owner may review a helper's run after switching them off.
     const bulkSwitch = (on: boolean): void => { (inner().engine as unknown as { _applyBulkSwitch(on: boolean): void })._applyBulkSwitch(on); };
-    bulkSwitch(true);
     try {
       db.prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase) VALUES ('run-named', 'h', ?, 'restorable', 'previewed')`).run(`https://${HOST}`);
       const target = db.prepare(`INSERT INTO bulk_targets (run_id, seq, target_key, change, target_title) VALUES ('run-named', ?, ?, 'unchanged', ?)`);
@@ -186,7 +185,11 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       const byTarget = async (): Promise<Map<string | null | undefined, Entry & { runId?: string }>> =>
         new Map(((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries.map((e) => [e.target, e] as const));
 
+      // Off (this engine's default), then on.
       let page = await byTarget();
+      expect(page.get(read('gid://shopify/Product/7'))?.name).toBe('Teekanne Blau');
+      bulkSwitch(true);
+      page = await byTarget();
       expect(page.get(read('gid://shopify/Product/7'))?.name).toBe('Teekanne Blau');
       expect(page.get(read('gid://shopify/Product/7'))?.runId).toBe('run-named');
       // A product the run holds no title for: no name, the row as it was.
