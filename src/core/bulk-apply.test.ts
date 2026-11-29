@@ -2034,6 +2034,19 @@ describe('undo — a second approval, its own run (§7 d)', () => {
     expect(ledger.getStatus(redo.status.id)!.phase).toBe('done');
   });
 
+  // A failed write the rollback settles: it finds the target as before the run and marks it
+  // settled. The preview says so (undone, not applied), and the page reads the row as standing
+  // before the run instead of open.
+  it('an atomic local run settles its failed write in the rollback, and the preview says the target is undone, not applied', async () => {
+    const { runId, initial } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    const { writer, state } = memory(initial, new Set(['k001']));
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('aborted');
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2']);
+    expect(ledger.getPreview(runId).find((t) => t.key === 'k001')).toMatchObject({ error: 'write_failed', undone: true, applied: false });
+    expect(ledger.getStatus(runId)!.heads).toMatchObject({ settled: 1, takenBack: 1 });
+  });
+
   it('an atomic undo of the undo that rolls back leaves the run taken back', async () => {
     const { runId, initial } = recordMemoryRun(3, { atomic: true });
     approve(runId);

@@ -264,6 +264,52 @@ describe('the error of a target, in the preview', () => {
 		});
 	}
 
+	// A send left open that a rollback or an undo settled since: the target stands as before,
+	// whether the send arrived or not, so the row says so instead of leaving it open (U-424). On
+	// a local run as on an external one.
+	const SETTLED: Record<string, { de: string; en: string }> = {
+		write_failed: {
+			de: 'Beim Schreiben dieses Ziels kam ein Fehler zurück. Jetzt steht es wieder wie vor dem Lauf.',
+			en: 'Writing this target returned an error. It is now back as it was before the run.',
+		},
+		redirect: {
+			de: 'Der Anbieter hat mit einer Weiterleitung geantwortet, und lynox folgt keiner Weiterleitung. Jetzt steht das Ziel wieder wie vor dem Lauf.',
+			en: 'The provider answered with a redirect, and lynox does not follow redirects. The target is now back as it was before the run.',
+		},
+		sent_unknown: {
+			de: 'Offen war, ob die Änderung angekommen ist. Jetzt steht das Ziel wieder wie vor dem Lauf.',
+			en: 'It was unclear whether the change arrived. The target is now back as it was before the run.',
+		},
+	};
+	for (const lang of ['de', 'en'] as const) {
+		it(`says a target whose open send a rollback settled stands as before the run in ${lang}, not as open`, async () => {
+			setLocale(lang);
+			run = writeRun([
+				{ ...field(0, 'write_failed'), written: true, applied: false, undone: true, sendUnclear: true },
+				{ ...unread(1, 'redirect'), applied: false, undone: true, sendUnclear: true },
+				{ ...field(2, 'sent_unknown'), written: true, applied: false, undone: true, sendUnclear: true },
+				// Not settled: still open.
+				{ ...field(3, 'write_failed'), written: true, applied: false, sendUnclear: true },
+			]);
+			await render();
+			expect(errorTexts()).toEqual([SETTLED['write_failed']![lang], SETTLED['redirect']![lang], SETTLED['sent_unknown']![lang], SENTENCES['write_failed']![lang]]);
+		});
+
+		it(`says a settled failed write on a local run stands as before the run in ${lang}, not as open in the target`, async () => {
+			setLocale(lang);
+			run = { ...writeRun([{ ...field(0, 'write_failed'), written: true, applied: false, undone: true, sendUnclear: true }]), targetSystem: 'data_store' };
+			await render();
+			expect(errorTexts()).toEqual([SETTLED['write_failed']![lang]]);
+		});
+	}
+
+	it('keeps the sentence of a code a settle does not touch, and of a target recorded as applied', () => {
+		const i18n = { t };
+		setLocale('de');
+		expect(bulkTargetErrorText({ error: 'conflict', undone: true, applied: false }, false, i18n)).toBe(SENTENCES['conflict']!.de);
+		expect(bulkTargetErrorText({ error: 'write_failed', undone: true, applied: true, sendUnclear: true }, false, i18n)).toBe(SENTENCES['write_failed']!.de);
+	});
+
 	it('says the other codes the same whether or not a send to the target is unclear', async () => {
 		const others = ['read_failed', 'path_changed', 'secret', 'conflict', 'sent_unknown'] as const;
 		run = writeRun(others.flatMap((c, i) => [{ ...unread(2 * i, c), sendUnclear: false }, { ...unread(2 * i + 1, c), sendUnclear: true }]));
