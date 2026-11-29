@@ -23,7 +23,7 @@ describe('ending the owner sessions (real engine)', () => {
   let dir: string;
   let base: string;
   const saved: Record<string, string | undefined> = {};
-  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_HTTP_ADMIN_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_MANAGED_CONTROL_PLANE_URL'];
+  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_HTTP_ADMIN_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_VAULT_KEY_SOURCE', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_MANAGED_CONTROL_PLANE_URL'];
   let auth: typeof import('../../packages/web-ui/src/lib/server/auth.js');
 
   const sessionsOf = (): OwnerSessions => {
@@ -64,6 +64,7 @@ describe('ending the owner sessions (real engine)', () => {
     process.env['LYNOX_ALLOW_PLAIN_HTTP'] = 'true';
     // A managed engine starts only with a key the platform could have delivered: its shape.
     process.env['LYNOX_VAULT_KEY'] = randomBytes(48).toString('base64');
+    delete process.env['LYNOX_VAULT_KEY_SOURCE'];
     process.env['LYNOX_BILLING_TIER'] = 'managed';
     process.env['LYNOX_MANAGED_INSTANCE_ID'] = 'TEST-INSTANCE-1';
     delete process.env['LYNOX_MANAGED_MODE'];
