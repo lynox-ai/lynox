@@ -1140,6 +1140,20 @@ describe('going on from a run that halted', () => {
 			.toBe(`Was schon zurückgenommen ist, bleibt so. lynox nimmt alle übrigen Ziele zurück.${UNDO_TAIL}`);
 	});
 
+	// The halt sentences that say what the run wrote stays count the same way (U-364): a run that
+	// only found its targets already holding their values wrote nothing.
+	it('says a run that only found its targets wrote nothing, on a refused request, an outdated consent and a missing product write', () => {
+		const found = { deselected: 0, invalid: 0, unchanged: 2, takenBack: 0, written: 0, settled: 0, conflict: 0, unclear: 0, failed: 0, open: 1 };
+		const wrote = { ...found, unchanged: 1, written: 1 };
+		const head = (key: string): string => DE.t(key).split('. ')[0]!;
+		expect(bulkResumeText(w('storeRequestRefused', { applied: 2, heads: found }), true, DE, false)?.kept ?? null).toBeNull();
+		expect(bulkResumeText(w('storeRequestRefused', { applied: 2, heads: wrote }), true, DE, false)?.kept).toBe(DE.t('bulk.halt.storeRequestRefused_kept'));
+		expect(bulkResumeText(w('consentOutdated', { applied: 2, heads: found }), true, DE, false)?.cause.startsWith(head('bulk.halt.consentOutdated'))).toBe(true);
+		expect(bulkResumeText(w('consentOutdated', { applied: 2, heads: wrote }), true, DE, false)?.cause.startsWith(head('bulk.halt.consentOutdated_more'))).toBe(true);
+		expect(bulkResumeText(w('productWriteNotAsked', { applied: 2, heads: found }), true, DE, false)?.cause.startsWith(head('bulk.halt.productWriteNotAsked'))).toBe(true);
+		expect(bulkResumeText(w('productWriteNotAsked', { applied: 2, heads: wrote }), true, DE, false)?.cause.startsWith(head('bulk.halt.productWriteNotAsked_more'))).toBe(true);
+	});
+
 	it('says all the rest is tried only when the maximum does not stop the pass first', () => {
 		expect(bulkResumeText(w('timeBudget'), true, DE, true)?.kept).toBe('Was schon geschrieben ist, bleibt. lynox versucht alle übrigen Ziele noch einmal. Ausgenommen sind Ziele, deren Inhalt lynox nicht senden darf, und Ziele, bei denen offen ist, ob eine frühere Sendung angekommen ist.');
 		expect(bulkResumeText(w('timeBudget', { resumeTries: 4 }), true, DE, true)?.kept).toBe('Was schon geschrieben ist, bleibt. lynox versucht die übrigen Ziele bis zur freigegebenen Höchstzahl. Ausgenommen sind Ziele, deren Inhalt lynox nicht senden darf, und Ziele, bei denen offen ist, ob eine frühere Sendung angekommen ist.');
