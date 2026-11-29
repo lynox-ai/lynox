@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -130,11 +130,11 @@ describe('private mode and chat deletion while durable memory is off (real engin
       await stop();
     } finally {
       // A test that set engine.db aside and failed before putting it back.
-      try {
-        const path = join(dir, 'engine.db');
+      const path = join(dir, 'engine.db');
+      if (existsSync(`${path}.aside`)) {
         rmSync(path, { recursive: true, force: true });
         renameSync(`${path}.aside`, path);
-      } catch { /* not set aside */ }
+      }
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -184,8 +184,9 @@ describe('private mode and chat deletion while durable memory is off (real engin
     expect(engine().getEngineDb(), 'fixture: engine.db did not open').toBeNull();
     const res = await callJson('PATCH', '/api/threads/chat-a', { skip_extraction: true });
     expect(res.status).toBe(500);
-    expect(res.json['skip_extraction'], 'the flag is stored all the same').toBe(true);
-    expect(JSON.stringify(res.json['failed']), 'the failure names the durable store').toContain('durable knowledge');
+    expect(res.json['skip_extraction'], 'the answer says private mode is on').toBe(true);
+    expect(engine().getThreadStore()?.getThread('chat-a')?.skip_extraction, 'the flag is stored all the same').toBe(1);
+    expect(JSON.stringify(res.json['failed']), 'the failure names the durable store').toContain('durable knowledge: engine.db did not open');
     await stop();
     aside.restore();
 
@@ -199,7 +200,7 @@ describe('private mode and chat deletion while durable memory is off (real engin
     expect(engine().getEngineDb(), 'fixture: engine.db did not open').toBeNull();
     const res = await callJson('DELETE', '/api/threads/chat-a');
     expect(res.status).toBe(500);
-    expect(JSON.stringify(res.json['failed']), 'the failure names the durable store').toContain('durable knowledge');
+    expect(JSON.stringify(res.json['failed']), 'the failure names the durable store').toContain('durable knowledge: engine.db did not open');
     expect(engine().getThreadStore()?.getThread('chat-a'), 'the chat is still there').not.toBeNull();
     await stop();
     aside.restore();
