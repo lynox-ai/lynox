@@ -11996,6 +11996,42 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('a helper\'s tail whose check can no longer be answered is closed, without the event', async () => {
+        const { RunBufferManager } = await import('../core/run-buffer.js');
+        const mgr = new RunBufferManager();
+        const notes = mgr.create('run-notes');
+        notes.append({ type: 'text', text: 'start', agent: 'main' });
+        let broken = false;
+        await swapEngine({
+          getRunBufferManager: () => mgr,
+          getRunRegistry: () => ({ getByRunId: (id: string) => { if (broken) throw new Error('registry closed'); return id === 'run-notes' ? { thread_id: 'notes' } : undefined; } }),
+          getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
+          getRunHistory: () => ({ getPipelineRunOrigins: () => new Map() }),
+          getToolContext: () => ({ tools: [], containment }),
+        }, async () => {
+          api.setPrincipalResolverForTesting(() => EVA);
+          const res = await fetch(`${baseUrl}/api/runs/run-notes/stream`, { headers: authHeaders() });
+          expect(res.status).toBe(200);
+          const reader = res.body!.getReader();
+          const decoder = new TextDecoder();
+          let got = '';
+          const ended = (async () => { for (;;) { const { done, value } = await reader.read(); if (done) return; got += decoder.decode(value); } })();
+          try {
+            notes.append({ type: 'text', text: 'while readable', agent: 'main' });
+            await new Promise((r) => setTimeout(r, 50));
+            expect(got, 'control: the tail delivers while the check answers').toContain('while readable');
+            broken = true;
+            notes.append({ type: 'text', text: 'after the check broke', agent: 'main' });
+            const closed = await Promise.race([ended.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 3000))]);
+            expect(closed, 'the tail is closed').toBe(true);
+            expect(got).not.toContain('after the check broke');
+            expect(got).not.toContain('event: done');
+          } finally {
+            await reader.cancel().catch(() => {});
+          }
+        });
+      });
+
       it('the list of live runs leaves out, for a helper, the runs and questions of another person\'s contained chat and a run that names no chat; the owner sees all', async () => {
         const at = '2026-03-02 09:00:00';
         const row = (run_id: string, thread_id: string, status: string) => ({ run_id, thread_id, status, started_at: at, last_activity: at, last_persisted_seq: 0 });
