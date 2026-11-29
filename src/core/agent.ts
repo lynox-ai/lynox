@@ -915,6 +915,8 @@ export class Agent implements IAgent {
   private readonly changesetManager: ChangesetManagerLike | undefined;
   private readonly costGuard: CostGuard | null;
   private knowledgeContext: string | undefined;
+  /** See {@link setKnowledgeContext}. */
+  private _knowledgeContextUntrusted = false;
   /** Durable Knowledge Substrate (DK.1): the pre-rendered always-loaded blocks
    *  (profile + playbook + derived focus) for THIS turn. Set by Session via
    *  {@link setMemoryBlocks} when `durable_memory_enabled` is on; rides the ephemeral
@@ -2795,8 +2797,13 @@ export class Agent implements IAgent {
     this.secretsBriefing = text;
   }
 
-  setKnowledgeContext(text: string | undefined): void {
+  /** `holdsUntrusted`: the context carries a memory stored from outside content (its tier is
+   *  `external_unverified`, the rule `recall` reads by). The next `send` then counts the turn as
+   *  untrusted, the way an uploaded document does: the text reaches the model on this turn as
+   *  surely as a tool result would. Every call sets it anew, so a context set without it is clean. */
+  setKnowledgeContext(text: string | undefined, opts?: { holdsUntrusted?: boolean }): void {
     this.knowledgeContext = text;
+    this._knowledgeContextUntrusted = text ? opts?.holdsUntrusted === true : false;
   }
 
   /** DK.1: set the always-loaded memory blocks for this turn (profile + playbook + derived
@@ -3007,7 +3014,9 @@ export class Agent implements IAgent {
     // latch is only re-derived in `loadMessages`, so without this an upload-bearing turn
     // reads as perfectly clean: a `remember` on it lands `active` and pinnable instead of in
     // the review queue. Placed after the reset above, or it would be cleared again.
-    if (Agent._contentHoldsUntrustedMarker(content)) {
+    // The automatically added knowledge context takes the same path: a memory stored from outside
+    // content reaches the model on this turn without a tool call.
+    if (Agent._contentHoldsUntrustedMarker(content) || this._knowledgeContextUntrusted) {
       this._sawUntrustedData = true;
       this._armConversationLatch();
       // An upload is data from no connection: whatever is written from here on may hold it. A

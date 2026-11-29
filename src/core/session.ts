@@ -1483,13 +1483,15 @@ export class Session {
             threadId: this.sessionId,
           });
           this._retrievedMemoryIds = result.memories.map(m => m.id);
-          this.agent.setKnowledgeContext(knowledgeLayer.formatRetrievalContext(result, undefined, task));
+          this.agent.setKnowledgeContext(knowledgeLayer.formatRetrievalContext(result, undefined, task), {
+            holdsUntrusted: result.memories.some(m => m.sourceType === 'external_unverified'),
+          });
         } catch {
           this.agent.setKnowledgeContext('');
         }
-      } else if (skipShortInputRetrieval) {
-        // Clear any prior turn's retrieved context so stale memory can't
-        // bleed forward as still-relevant grounding.
+      } else {
+        // Clear any prior turn's retrieved context so stale memory can't bleed forward as
+        // still-relevant grounding: a short clarification, a turn with an upload, or no layer.
         this.agent.setKnowledgeContext('');
       }
     }
