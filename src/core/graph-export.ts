@@ -173,7 +173,7 @@ export interface ExportedSubject {
 }
 
 /** What the subjects block says beside its rows. */
-export const EXPORT_SUBJECTS_NOTE = 'Every person, company and topic stored, of every kind, archived and merged ones included. '
+export const EXPORT_SUBJECTS_NOTE = 'Every subject stored, of every kind (person, organization, engagement, product, service, other), archived and merged ones included. '
   + 'archivedAt: when it was archived. mergedInto: the subject it was merged into. '
   + 'A subject the knowledge_graph block lists as an entity is listed here as well.';
 
@@ -219,7 +219,8 @@ function exportedSubject(r: SubjectListRow, mask: (text: string) => string): Exp
   }
   return {
     id: r.id,
-    kind: r.kind,
+    // The write paths keep it to a closed set, but the column has no check of its own.
+    kind: mask(r.kind),
     name: mask(r.name),
     aliases,
     isSelf: r.is_self === 1,

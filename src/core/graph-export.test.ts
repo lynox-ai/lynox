@@ -809,10 +809,29 @@ describe('readSubjectsForExport', () => {
     expect(row.status).toBe('*** lead');
   });
 
-  it('marks the block when there is no engine.db, and when a page cannot be read', async () => {
+  it('marks the block when there is no engine.db, and when its store cannot be opened', async () => {
     expect(await readSubjectsForExport({ engineDb: null, mask: t => t }), 'no engine.db').toEqual({ subjects: [], mayBeIncomplete: true });
     const broken = { getDb: () => { throw new Error('closed'); } } as unknown as EngineDb;
-    expect((await readSubjectsForExport({ engineDb: broken, mask: t => t })).mayBeIncomplete, 'a read that throws').toBe(true);
+    expect(await readSubjectsForExport({ engineDb: broken, mask: t => t }), 'a store that cannot be opened').toEqual({ subjects: [], mayBeIncomplete: true });
+  });
+
+  it('keeps the rows of the pages read before a page that cannot be read, and marks the block', async () => {
+    const subjects = new SubjectStore(engineDb);
+    for (let i = 0; i < 250; i++) subjects.createSubject({ kind: 'person', name: `Subject ${String(i)}` });
+    const real = SubjectStore.prototype.listEverySubjectAfter;
+    let pages = 0;
+    SubjectStore.prototype.listEverySubjectAfter = function (this: SubjectStore, after: string | null, limit: number) {
+      pages++;
+      if (pages === 2) throw new Error('page unreadable');
+      return real.call(this, after, limit);
+    };
+    try {
+      const read = await readSubjectsForExport({ engineDb, mask: t => t });
+      expect(read.mayBeIncomplete, 'marked').toBe(true);
+      expect(read.subjects, 'the first page kept').toHaveLength(200);
+    } finally {
+      SubjectStore.prototype.listEverySubjectAfter = real;
+    }
   });
 });
 

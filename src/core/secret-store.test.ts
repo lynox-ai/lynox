@@ -8,6 +8,7 @@ vi.mock('./observability.js', () => ({
 
 import { SecretStore, maskEngineEnvSecrets, SECRET_REF_PATTERN, SECRET_SHAPES, isInfraSecret, isProtectedSecretWrite, maskSecretPatterns, maskSecretsAndPatterns, matchesSecretPattern, maskCredentialInput, withoutTypedCredentials } from './secret-store.js';
 import { MICROSOFT_OAUTH_TOKENS_KEY } from '../integrations/microsoft/vault-keys.js';
+import { JWT_SHAPE, LinearJwtRegExp, withFlags } from './jwt-scan.js';
 import { LLM_CATALOG } from './llm/catalog.js';
 import { VAULT_SLOT_BY_PROVIDER } from './llm/provider-keys.js';
 import type { LynoxUserConfig, SecretScope } from '../types/index.js';
@@ -1080,21 +1081,52 @@ describe('withoutTypedCredentials', () => {
 describe('the maskers build their patterns once', () => {
   // A large data export masks tens of thousands of texts; a pattern built again on every call was
   // a third of each call's cost. Counted at the constructor, so a clock plays no part.
-  it('builds no pattern while masking many distinct texts', () => {
+  it('builds no pattern while masking many distinct texts, the linear JWT pattern included', () => {
     const Real = globalThis.RegExp;
     let built = 0;
+    // The JWT pattern is a subclass whose constructor reaches RegExp through `super`, past the
+    // proxy; building one asks `instanceof LinearJwtRegExp` (`withFlags`), which is counted.
+    let jwtBuilt = 0;
+    const hasInstance = Object.getOwnPropertyDescriptor(LinearJwtRegExp, Symbol.hasInstance);
+    Object.defineProperty(LinearJwtRegExp, Symbol.hasInstance, {
+      configurable: true,
+      value: (v: unknown): boolean => { jwtBuilt++; return Function.prototype[Symbol.hasInstance].call(LinearJwtRegExp, v); },
+    });
     globalThis.RegExp = new Proxy(Real, {
       construct(target, args, newTarget) { built++; return Reflect.construct(target, args, newTarget) as object; },
     }) as RegExpConstructor;
+    const jwt = ['eyJ' + 'a'.repeat(12), 'eyJ' + 'b'.repeat(12), 'c'.repeat(8)].join('.');
     try {
       for (let i = 0; i < 200; i++) {
-        maskSecretsAndPatterns(`Invoice ${String(i)} paid by card, see Bearer abcdefghijklmnopqrstuvwxyz${String(i)}`, ['value-123456'], { includeGeneric: i % 2 === 0 });
-        maskSecretPatterns(`Note ${String(i)}: nothing secret here`, { includeGeneric: i % 2 === 1 });
+        maskSecretsAndPatterns(`Invoice ${String(i)} paid by card, see Bearer abcdefghijklmnopqrstuvwxyz${String(i)} and ${jwt}`, ['value-123456'], { includeGeneric: i % 2 === 0 });
+        maskSecretPatterns(`Note ${String(i)}: the session was ${jwt}`, { includeGeneric: i % 2 === 1 });
       }
     } finally {
       globalThis.RegExp = Real;
+      if (hasInstance) Object.defineProperty(LinearJwtRegExp, Symbol.hasInstance, hasInstance);
+      else delete (LinearJwtRegExp as unknown as Record<symbol, unknown>)[Symbol.hasInstance];
     }
     expect(built, 'patterns built during 400 masks').toBe(0);
+    // `matchAll` scans a copy of a global pattern, made through its constructor: one per call of
+    // the scanning masker (200 here). A pattern built on every call would come on top of that.
+    expect(jwtBuilt, 'JWT patterns built during 400 masks, beyond the copy each scan makes').toBeLessThanOrEqual(200);
+    expect(maskSecretPatterns(`the session was ${jwt}`), 'fixture: the JWT is masked').not.toContain(jwt);
+  });
+
+  it('CONTROL: the JWT counter sees a JWT pattern built', () => {
+    let jwtBuilt = 0;
+    const hasInstance = Object.getOwnPropertyDescriptor(LinearJwtRegExp, Symbol.hasInstance);
+    Object.defineProperty(LinearJwtRegExp, Symbol.hasInstance, {
+      configurable: true,
+      value: (v: unknown): boolean => { jwtBuilt++; return Function.prototype[Symbol.hasInstance].call(LinearJwtRegExp, v); },
+    });
+    try {
+      withFlags(new LinearJwtRegExp(JWT_SHAPE, 'g'), 'g');
+    } finally {
+      if (hasInstance) Object.defineProperty(LinearJwtRegExp, Symbol.hasInstance, hasInstance);
+      else delete (LinearJwtRegExp as unknown as Record<symbol, unknown>)[Symbol.hasInstance];
+    }
+    expect(jwtBuilt).toBeGreaterThan(0);
   });
 
   it('CONTROL: the counter sees a pattern built with the constructor', () => {

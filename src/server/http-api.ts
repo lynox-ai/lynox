@@ -15384,9 +15384,10 @@ export class LynoxHTTPApi {
       let subjectsWhole = false;
       try {
         const { EXPORT_SUBJECTS_NOTE, readSubjectsForExport } = await import('../core/graph-export.js');
+        // Set first, so the block has the same keys whether or not its read succeeds.
+        exportData['subjects_note'] = EXPORT_SUBJECTS_NOTE;
         const read = await readSubjectsForExport({ engineDb: engine.getEngineDb(), mask: graphExportMask });
         exportData['subjects'] = read.subjects;
-        exportData['subjects_note'] = EXPORT_SUBJECTS_NOTE;
         exportData['subjects_may_be_incomplete'] = read.mayBeIncomplete;
         subjectsWhole = !read.mayBeIncomplete;
       } catch {

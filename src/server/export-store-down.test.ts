@@ -940,6 +940,11 @@ describe('export of the durable knowledge block, masked like the knowledge-graph
     const entry = store.write({ text: `The portal login is ${forms.base64}`, sourceChannel: 'agent', sourceUntrusted: false, sourceThreadId: 'chat-mask' });
     db.getDb().prepare('UPDATE entry_sources SET text = ? WHERE entry_id = ?').run(db.enc(`${prose}It quoted ${forms.base64} and ${forms.token}.`), entry.id);
     store.setBlockContent('playbook', `${prose}Use ${forms.token} for the upload, or ${forms.base64}.`);
+    // Queued for review (an untrusted write), rejected, and one filed under a subject whose name holds the form.
+    store.write({ text: `Queued: the login is ${forms.base64}`, sourceChannel: 'agent', sourceUntrusted: true });
+    const rejected = store.write({ text: `Rejected: the login is ${forms.base64}`, sourceChannel: 'agent', sourceUntrusted: false });
+    db.getDb().prepare("UPDATE knowledge_entries SET status = 'rejected' WHERE id = ?").run(rejected.id);
+    store.write({ text: 'Pays within 30 days', subjectName: `Client ${forms.base64}`, sourceChannel: 'agent', sourceUntrusted: false });
     db.close();
   }, true);
 
@@ -951,6 +956,22 @@ describe('export of the durable knowledge block, masked like the knowledge-graph
     expect(dk.sources.map(s => s.text).join('\n'), 'the source').not.toContain(forms.base64);
     expect(dk.blocks['playbook'], 'the block').not.toContain(forms.base64);
     expect(dk.entries.map(e => e.text).join('\n'), 'masked, not dropped').toContain('The portal login is ');
+  }, 60_000);
+
+  it('masks it in the queued and the rejected entries, and in the subject name an entry is filed under', async () => {
+    const body = await h.exportBody();
+    const dk = body.durable_knowledge as unknown as {
+      entries: Array<{ text: string; subjectName: string | null; subjectHint: string | null }>;
+      pending_entries: Array<{ text: string; subjectHint: string | null }>;
+      rejected_or_superseded_entries: Array<{ text: string }>;
+    };
+    expect(dk.pending_entries.map(e => e.text), 'fixture: one queued entry').toHaveLength(1);
+    expect(JSON.stringify(dk.pending_entries), 'the queued entry').not.toContain(forms.base64);
+    expect(dk.rejected_or_superseded_entries.map(e => e.text).join('\n'), 'fixture: the rejected entry').toContain('Rejected: the login is ');
+    expect(JSON.stringify(dk.rejected_or_superseded_entries), 'the rejected entry').not.toContain(forms.base64);
+    const filed = dk.entries.find(e => e.text === 'Pays within 30 days');
+    expect(filed?.subjectName, 'fixture: filed under its subject').toContain('Client ');
+    expect(JSON.stringify(filed), 'the subject name').not.toContain(forms.base64);
   }, 60_000);
 
   it('masks a long token without a prefix in a source and a block from the write check\'s length on', async () => {
