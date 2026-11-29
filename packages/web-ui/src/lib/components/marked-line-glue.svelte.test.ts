@@ -29,6 +29,7 @@ describe('gluedSegments takes the punctuation behind a box or the fold into the 
 		expect(tails(`Der Plan ${shownValue('Wochenbericht')}.`)).toEqual(['.']);
 		expect(tails(`„${shownValue('Wochenbericht')}“, danach`)).toEqual(['“,']);
 		expect(tails(`von ${shownValue('a@x.ch')}: los`)).toEqual([':']);
+		expect(tails(`»${shownValue('Wochenbericht')}«, danach`)).toEqual(['«,']);
 		expect(tails(`Pläne ${planList(TITLES)}.`)).toEqual([',', ',', ',', ',', '', '.']);
 		const words = gluedSegments(`von ${shownValue('a@x.ch')}: los`).filter((s) => !s.foreign).map((s) => s.text);
 		expect(words).toEqual(['von ', ' los']);
@@ -51,17 +52,19 @@ describe('MarkedLine keeps the punctuation on the box\'s line', () => {
 		expect(el.textContent).toBe('Der Plan läuft unter buchhaltung@kanzlei-muster.example.');
 	});
 
-	it('a full stop behind "and {n} more" stands with the button, and after it opens, with the last title', async () => {
+	it('a full stop behind "and {n} more" stands with the button, and after it opens, each comma with its title and the full stop with the last', async () => {
 		setLocale('de');
-		const el = await draw(`Diese Pläne laufen danach weiter: ${planList(TITLES)}.`);
+		const el = await draw(`Diese Pläne laufen danach weiter: ${planList([...TITLES, 'P7'])}.`);
 		const button = el.querySelector('[data-testid="plans-more"]') as HTMLButtonElement;
 		expect(button.parentElement!.hasAttribute('data-glued')).toBe(true);
 		expect(button.parentElement!.textContent).toBe(`${button.textContent}.`);
+		// The button's own label may still wrap inside it, as a box does.
+		expect(button.className).toContain('whitespace-normal');
 		button.click();
 		flushSync();
-		const glued = [...el.querySelectorAll('[data-glued]')];
-		expect(glued.at(-1)!.textContent).toBe('P6.');
-		expect(el.textContent!.endsWith('P5, P6.')).toBe(true);
+		const glued = [...el.querySelectorAll('[data-glued]')].map((g) => g.textContent);
+		expect(glued).toEqual(['P1,', 'P2,', 'P3,', 'P4,', 'P6,', 'P7.']);
+		expect(el.textContent!.endsWith('P5, P6, P7.')).toBe(true);
 	});
 
 	it('control: a box with a space behind it is drawn on its own, without an element around it', async () => {

@@ -109,31 +109,40 @@ export function segments(line: string): Segment[] {
 
 /**
  * Punctuation that closes on what stands before it: it never starts a line of its own. With the
- * German closing quotes (“ ‘ ›, which open in English): right behind a box, with no space, they close.
+ * German closing quotes (“ ‘ › « ‹, which open elsewhere): right behind a box, with no space, they close.
  */
-const CLOSING = /^[.,:;!?…)\]’”»“‘›]+/u;
+const CLOSING = /^[.,:;!?…)\]’”»“‘›«‹]+/u;
 
-/** A {@link Segment} with the punctuation right behind it (`tail`), which the view keeps on its line. */
-export interface GluedSegment extends Segment { tail: string }
+/**
+ * A {@link Segment} with the punctuation right behind it (`tail`), which the view keeps on its line;
+ * a folded rest carries its opened pieces glued the same way (`opened`).
+ */
+export interface GluedSegment extends Segment { tail: string; opened?: GluedSegment[] }
 
 /**
  * {@link segments}, with the punctuation that directly follows a value's box or the folded rest of
- * a list ("and {n} more") taken from the next piece of lynox's words into `tail`. The view draws a
- * box and its tail in one element that does not wrap, so a full stop or a comma never stands alone
- * at the start of the next line. The words, the boxes and what a reader reads stay as they were.
+ * a list ("and {n} more") taken from the next piece of lynox's words into `tail`, and the same
+ * inside the rest once it is opened (the commas between its titles). The view draws a box and its
+ * tail in one element that does not wrap, so a full stop or a comma never stands alone at the start
+ * of the next line. The words, the boxes and what a reader reads stay as they were.
  */
 export function gluedSegments(line: string): GluedSegment[] {
-	const segs = segments(line);
+	return glue(segments(line));
+}
+
+function glue(input: readonly Segment[]): GluedSegment[] {
+	const segs = [...input];
 	const out: GluedSegment[] = [];
 	for (let i = 0; i < segs.length; i++) {
 		const s = segs[i]!;
 		const next = segs[i + 1];
+		const opened = s.more === undefined ? {} : { opened: glue(s.more.pieces) };
 		const m = (s.foreign || s.more !== undefined) && next !== undefined && !next.foreign && next.more === undefined ? CLOSING.exec(next.text) : null;
 		if (m !== null && next !== undefined) {
-			out.push({ ...s, tail: m[0] });
+			out.push({ ...s, ...opened, tail: m[0] });
 			segs[i + 1] = { ...next, text: next.text.slice(m[0].length) };
 		} else {
-			out.push({ ...s, tail: '' });
+			out.push({ ...s, ...opened, tail: '' });
 		}
 	}
 	return out;

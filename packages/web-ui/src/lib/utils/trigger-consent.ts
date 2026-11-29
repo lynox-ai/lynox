@@ -135,18 +135,27 @@ const DROPPED_SILENTLY = /[\u00AD\r]/gu;
  * instead, so a reader sees WHERE text was hidden. `DROPPED_SILENTLY` still goes without a mark.
  */
 export function markHidden(text: string): string {
-	const marked = text.replace(MARKED, (c) => (c === '\u00AD' || c === '\r' ? '' : codePoint(c)));
-	// The Hangul fillers draw nothing, and a value of them alone reads as an empty box. They stay
-	// unmarked inside Korean text, which spells decomposed syllables with them; a value with no
-	// other character than them and space shows each one as its code point.
-	return ONLY_FILLERS.test(marked) && FILLER.test(marked) ? marked.replace(FILLERS, codePoint) : marked;
+	// A value that draws nothing at all reads as an empty box: Hangul fillers, joiners, variation
+	// selectors, marks without a base, U+2800. Then each of its characters but space is shown by
+	// its code point. Inside text with something visible they stay as written: Korean spells
+	// decomposed syllables with the fillers, an emoji needs its joiner.
+	// A soft hyphen goes without a mark here too (`DROPPED_SILENTLY`).
+	if (DRAWS_NOTHING.test(text) && /\S/u.test(text)) return text.replace(/\S/gu, (c) => (c === '\u00AD' ? '' : codePoint(c)));
+	return text.replace(MARKED, (c) => (c === '\u00AD' || c === '\r' ? '' : codePoint(c)));
 }
 
 const codePoint = (c: string): string => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`;
-/** The Hangul choseong and jungseong fillers and the halfwidth filler (U+3164 is in `FORGING_CHARS`). */
-const FILLERS = /[\u115F\u1160\uFFA0]/gu;
-const FILLER = /[\u115F\u1160\uFFA0]/u;
-const ONLY_FILLERS = /^[\s\u115F\u1160\uFFA0]*$/u;
+/** Only characters that draw nothing: space, the Hangul fillers, U+2800, default-ignorables, marks and format characters. */
+const DRAWS_NOTHING = /^[\s\u115F\u1160\u3164\uFFA0\u2800\p{Default_Ignorable_Code_Point}\p{M}\p{Cf}]*$/u;
+
+/**
+ * The instruction as the block shows it ({@link instructionOf}), each field marked on its own
+ * first: a field that draws nothing is shown by its code points also next to a field that does,
+ * as `stamp-confirm.ts` `hiddenIn` reads each field on its own.
+ */
+export function markedInstruction(trigger: { title: string; description?: string | undefined }): string {
+	return instructionOf({ title: markHidden(trigger.title), description: trigger.description === undefined ? undefined : markHidden(trigger.description) });
+}
 
 /** Whether `markHidden` marks anything in this text. */
 export function marksHidden(text: string): boolean {

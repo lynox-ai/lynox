@@ -216,6 +216,27 @@ describe('a schedule a mandate set up', () => {
 		expect(q('[data-stamp-confirm-button]')).toBeNull();
 	});
 
+	it('fillers with a joiner, or a braille blank alone, are shown by their code points; an emoji with its joiner reads as written', async () => {
+		previewAnswers = [{ ...PREVIEW, connections: [
+			{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: '\uFFA0\u200D' },
+			{ id: 'erp', profile: 'ERP', provider: '\u2800', account: 'team 👩\u200D💻' },
+		] }];
+		await render();
+		const shown = [...document.querySelectorAll('[data-stamp-connection] [data-foreign-value]')].map((b) => b.textContent);
+		expect(shown).toContain('⟨U+FFA0⟩⟨U+200D⟩');
+		expect(shown).toContain('⟨U+2800⟩');
+		expect(shown).toContain('team 👩\u200D💻');
+		expect(q('[data-stamp-hidden-text]')).not.toBeNull();
+	});
+
+	it('an instruction whose description is only fillers shows them by their code points where it refuses over them', async () => {
+		previewAnswers = [{ ...PREVIEW, subject: { ...SUBJECT, title: 'Weekly report', description: '\u115F\u1160' } }];
+		await render();
+		expect(q('[data-stamp-instruction]')!.textContent).toContain('⟨U+115F⟩⟨U+1160⟩');
+		expect(q('[data-stamp-hidden-text]')).not.toBeNull();
+		expect(q('[data-stamp-confirm-button]')).toBeNull();
+	});
+
 	it('control: a Korean name with a filler in a decomposed syllable reads as written, and the block confirms', async () => {
 		const korean = '\u1100\u1160\u11A8 김';
 		previewAnswers = [{ ...PREVIEW, connections: [{ id: 'crm', profile: 'CRM', provider: 'api.crm.example', account: korean }] }];
