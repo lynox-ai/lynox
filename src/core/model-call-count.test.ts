@@ -121,6 +121,12 @@ describe('a counted client', () => {
     });
   });
 
+  it('marks the run for a streaming create made outside a stream() call, also once its promise settled', async () => {
+    const c = countModelCalls(fakeClient(() => Promise.resolve({}), () => Promise.resolve()));
+    await inRun(async (h) => { await c.messages.create({ stream: true } as never); await tick(); expect(h.quietSince()).toBeNull(); });
+    await inRun(async (h) => { await c.beta.messages.create({ stream: true } as never); await tick(); expect(h.quietSince()).toBeNull(); });
+  });
+
   it('marks the run when a stream has no done(), or on a method it does not count', () => {
     const noDone = countModelCalls({ messages: { stream: () => ({}) }, beta: { messages: {} } } as unknown as Anthropic);
     inRun((h) => { noDone.messages.stream({} as never); expect(h.quietSince()).toBeNull(); });
@@ -189,8 +195,29 @@ describe('createLLMClient wraps every client it returns', () => {
     });
   });
 
-  it('marks the run for a request through the OpenAI-compatible adapter', () => {
+  it('marks the run for a request through the refusing client it returns on a contained instance', () => {
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '1');
+    try {
+      const c = createLLMClient({ provider: 'vertex' });
+      inRun((h) => {
+        expect(() => c.messages.create({ model: 'm', max_tokens: 1, messages: [] } as never)).toThrow();
+        // Counted, the refused request would have ended and the run would read as quiet.
+        expect(h.quietSince()).toBeNull();
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('marks the run for a request through the OpenAI-compatible adapter, also once the request has ended', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('connection refused'))));
     const c = createLLMClient({ provider: 'openai', apiBaseURL: 'http://127.0.0.1:9', apiKey: 'k', openaiModelId: 'm' });
     inRun((h) => { c.beta.messages.stream({ model: 'm', max_tokens: 1, messages: [] } as never); expect(h.quietSince()).toBeNull(); });
+    await inRun(async (h) => {
+      await expect(c.messages.create({ model: 'm', max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] } as never)).rejects.toThrow();
+      await tick();
+      // Counted, the run would read as quiet again once the request ended; marked, it never does.
+      expect(h.quietSince()).toBeNull();
+    });
   });
 });

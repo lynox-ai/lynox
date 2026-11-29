@@ -16,6 +16,13 @@
  *    as it did before the cap counted requests. Fail-closed: a request the count cannot see
  *    must not make a run look quiet.
  *
+ * A `create` with `stream: true` settles when the response headers arrive, while the stream it
+ * returns runs on; counted to its promise it would end too early. The SDK's own `stream()` makes
+ * exactly that call, synchronously, from inside the `stream` method (`MessageStream.createMessage`),
+ * and is counted until `done()`, so a streaming `create` made while a `stream` call is on the
+ * stack passes uncounted. Any other streaming `create` marks the run: no caller in src makes one
+ * today, and one added later must not slip through as counted.
+ *
  * Methods are replaced in place on the client's own `messages` and `beta.messages` surfaces,
  * like `withWireRules` does, so a caller that holds the client or its surface reaches them. A
  * method on those surfaces this file does not know is wrapped to mark, not to count.
@@ -43,6 +50,23 @@ function isThenable(v: unknown): v is PromiseLike<unknown> {
   return typeof v === 'object' && v !== null && typeof (v as { then?: unknown }).then === 'function';
 }
 
+/** How many `stream` calls of a counted client are on the stack right now. */
+let streamDepth = 0;
+
+function asksForStream(args: unknown[]): boolean {
+  const params = args[0];
+  return typeof params === 'object' && params !== null && (params as { stream?: unknown }).stream === true;
+}
+
+/** A `create`: counted to its promise, or, when it streams, passed through or marking (see above). */
+function countCreate(orig: Fn, args: unknown[]): unknown {
+  if (asksForStream(args)) {
+    if (streamDepth === 0) markModelCallsUncountable();
+    return orig(...args);
+  }
+  return countPromise(orig, args);
+}
+
 /** Count a call whose result is a promise (or throws, synchronously or not). */
 function countPromise(orig: Fn, args: unknown[]): unknown {
   const end = startModelCall();
@@ -62,11 +86,14 @@ function countPromise(orig: Fn, args: unknown[]): unknown {
 function countStream(orig: Fn, args: unknown[]): unknown {
   const end = startModelCall();
   let s: unknown;
+  streamDepth += 1;
   try {
     s = orig(...args);
   } catch (err: unknown) {
     end();
     throw err;
+  } finally {
+    streamDepth -= 1;
   }
   const done = typeof s === 'object' && s !== null ? (s as { done?: unknown }).done : undefined;
   if (typeof done === 'function') {
@@ -109,7 +136,8 @@ function markAll(surface: Surface | undefined): void {
 function countSurface(surface: Surface | undefined): void {
   if (surface === undefined) return;
   for (const k of functionKeys(surface)) {
-    if (k === 'create' || k === 'countTokens') wrap(surface, k, (orig, _this, args) => countPromise(orig, args));
+    if (k === 'create') wrap(surface, k, (orig, _this, args) => countCreate(orig, args));
+    else if (k === 'countTokens') wrap(surface, k, (orig, _this, args) => countPromise(orig, args));
     else if (k === 'stream') wrap(surface, k, (orig, _this, args) => countStream(orig, args));
     else wrap(surface, k, (orig, _this, args) => { markModelCallsUncountable(); return orig(...args); });
   }
