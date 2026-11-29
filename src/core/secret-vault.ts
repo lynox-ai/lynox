@@ -196,8 +196,8 @@ export function vaultRepinRefusedText(dataDir: string, refusal: RepinRefusal): s
       'Keep the moved directory: if the original key turns up, it opens with it again.';
   return `lynox does not start: LYNOX_VAULT_KEY does not open the existing vault (vault.db in ${dataDir}). ` +
     'The vault was written with a different key, and lynox does not write to a vault under a different key. ' +
-    `The vault holds no secrets, but lynox does not move it to the current key, because ${dataDir} ` +
-    `holds data written under the vault's key: ${refusal.blockers.join(', ')}. ` +
+    'The vault holds no secrets, but lynox does not move it to the current key, because data written under ' +
+    `the vault's key still exists: ${refusal.blockers.join(', ')}. ` +
     'Deliver the key the vault was created with (LYNOX_VAULT_KEY) and start lynox again. ' +
     'If that key is lost, the vault and the data written under it cannot be read again. ' +
     startOver;
