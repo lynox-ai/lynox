@@ -1290,13 +1290,15 @@ const ERROR_BODY_MS = 5000;
 const ERROR_BODY_CHARS = 16_384;
 
 /** Reads the body of an error answer within {@link ERROR_BODY_MS} and up to
- *  {@link ERROR_BODY_CHARS} characters. An answer whose body never ends would otherwise hold the
- *  send in its running state; past the time the body counts as empty and the status decides. The
- *  stream is let go either way. */
+ *  {@link ERROR_BODY_CHARS} characters, each read on its own: an answer whose body never ends
+ *  would otherwise hold the send in its running state. Past the time the body counts as empty and
+ *  the status decides. The answer's own stream is read, not a copy, and is let go either way, so
+ *  its connection is free again. Read through {@link errorBodyOf}: once per answer. */
 async function readErrorBody(res: Response): Promise<string> {
 	const stream = res.body;
 	if (!stream) return '';
-	const reader = stream.getReader();
+	let reader: ReadableStreamDefaultReader<Uint8Array>;
+	try { reader = stream.getReader(); } catch { return ''; }
 	const decoder = new TextDecoder();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const expired = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ERROR_BODY_MS); });
@@ -1305,7 +1307,7 @@ async function readErrorBody(res: Response): Promise<string> {
 		while (text.length < ERROR_BODY_CHARS) {
 			const next = await Promise.race([reader.read(), expired]);
 			if (next === null) return '';
-			if (next.done) break;
+			if (next.done) { text += decoder.decode(); break; }
 			text += decoder.decode(next.value, { stream: true });
 		}
 		return text.slice(0, ERROR_BODY_CHARS);
@@ -1315,6 +1317,18 @@ async function readErrorBody(res: Response): Promise<string> {
 		clearTimeout(timer);
 		reader.cancel().catch(() => {});
 	}
+}
+
+/** The bounded body of each error answer, read once: the checks on one answer (the review codes,
+ *  the restart code, the error text) share it instead of each waiting out a body of their own. */
+const errorBodies = new WeakMap<Response, Promise<string>>();
+function errorBodyOf(res: Response): Promise<string> {
+	let body = errorBodies.get(res);
+	if (!body) {
+		body = readErrorBody(res);
+		errorBodies.set(res, body);
+	}
+	return body;
 }
 
 /** Map HTTP status + error detail to a user-friendly i18n message. */
@@ -1868,16 +1882,16 @@ function requeueHeldInThread(sid: string, turn: TurnStart, task: string, files: 
 }
 
 /** Whether a refused `/run` says the open review holds the message (`code: 'review_pending'`).
- *  Reads a copy of the body, so the caller can still read the answer itself. */
+ *  Reads the body once, through {@link errorBodyOf}, so the later checks on the same answer get it too. */
 async function reviewPendingIn(res: Response): Promise<boolean> {
-	return bodyCode(await readErrorBody(res.clone())) === 'review_pending';
+	return bodyCode(await errorBodyOf(res)) === 'review_pending';
 }
 
 /** Whether a refused `/run` says another person's open review in this conversation keeps the
  *  run from starting (`code: 'review_pending_owner'`): the sender cannot answer it, so waiting
- *  would never end. Reads a copy of the body, as {@link reviewPendingIn} does. */
+ *  would never end. Reads the body as {@link reviewPendingIn} does. */
 async function ownerReviewPendingIn(res: Response): Promise<boolean> {
-	return bodyCode(await readErrorBody(res.clone())) === 'review_pending_owner';
+	return bodyCode(await errorBodyOf(res)) === 'review_pending_owner';
 }
 
 async function _runTurn(task: string, files: FileAttachment[] | undefined, displayText: string | undefined, runOptions: RunOptions | undefined, queueId: string | undefined, turn: TurnStart): Promise<void> {
@@ -2017,7 +2031,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// Provider error (502/503) — retry once after 2s (Vertex AI cold start). Not the server's own
 	// 503 for a restart or a data restore: the message was not run, the instance is going away, and
 	// a second send would meet a refused connection or a proxy's 502 instead of the reason.
-	const refusedUnrun = res.status === 503 && refusedUnrunCode(res.status, await readErrorBody(res.clone())) !== undefined;
+	const refusedUnrun = res.status === 503 && refusedUnrunCode(res.status, await errorBodyOf(res)) !== undefined;
 	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun) {
 		retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
 		await new Promise(r => setTimeout(r, 2000));
@@ -2161,7 +2175,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			messages[userMsgIdx]!.failed = false;
 		}
 		const POLL_MS = 3000;
-		const MAX_POLLS = 120; // 6 min — long enough to cover heavy research runs
+		const MAX_POLLS = 120; // 6 min of polls — long enough to cover heavy research runs (an answer whose body never ends adds up to ERROR_BODY_MS to its poll)
 		_queuePollController = new AbortController();
 		const signal = _queuePollController.signal;
 		let bailedOut = false;
@@ -2245,7 +2259,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			handleSessionExpired(assistantIdx, userMsgIdx);
 			return;
 		}
-		chatErrorDetail = await readErrorBody(res);
+		chatErrorDetail = (await errorBodyOf(res)) || `HTTP ${res.status}`;
 		if (isKeyInputRefusal(res.status, chatErrorDetail)) {
 			// The message read as carrying a key in a chat that takes none (a mandate's): the server
 			// kept nothing of it, and this page drops it too, so it is neither stored here nor sent

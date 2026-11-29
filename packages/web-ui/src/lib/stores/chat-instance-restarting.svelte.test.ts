@@ -228,5 +228,36 @@ describe('an error answer whose body never ends', () => {
 
 		expect(store.getIsStreaming()).toBe(false);
 		expect(store.getChatError()).toBe(t('chat.error_start'));
+		expect(store.getChatErrorDetail(), 'the body was read').toBe('Bad Gateway');
+	});
+
+	const endless = (status: number): Response =>
+		new Response(new ReadableStream<Uint8Array>({ start() { /* never sends, never closes */ } }), { status });
+
+	it('a 503 whose body never ends does not hold the send either, and keeps the status as its detail', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		serve(() => endless(503));
+
+		await sendOnTheClock(1000, 40);
+
+		expect(store.getIsStreaming(), 'the send is over').toBe(false);
+		expect(runCalls, 'the first send and its one retry').toBe(2);
+		expect(store.getChatError()).toBe(t('chat.error_start'));
+		expect(store.getChatErrorDetail()).toBe('HTTP 503');
+	});
+
+	it('a 409 whose body never ends is waited on as a busy chat, and the refusal after it still reads', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		serve((n) => (n === 1 ? endless(409) : refused()));
+
+		await sendOnTheClock(1000, 40);
+
+		expect(store.getIsStreaming(), 'the send is over').toBe(false);
+		expect(runCalls, 'the first send and one poll').toBe(2);
+		expect(store.getChatError()).toBe(SENTENCE.en);
 	});
 });
