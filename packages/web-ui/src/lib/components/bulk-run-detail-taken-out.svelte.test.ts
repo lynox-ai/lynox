@@ -7,9 +7,9 @@ import { bulkHeadCounts, type BulkRunDetailData, type BulkTarget } from './bulk-
 
 // A target the owner took out before approving stays named as taken out in every phase, not only
 // while approving: after „fertig“ and after a take-back it looked like the targets that were reset.
-// The head counts it, so it is not missing from the numbers. An owner's read list is not also told
-// it has not started: its own sentence says what comes next. A mandate does not get that sentence
-// and keeps the one that says the run has not started.
+// The head counts it, so it is not missing from the numbers. A run waiting for its start is not
+// also told it has not started, by any reader: its head and its chip say so. Only a run with no
+// head row keeps that sentence.
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
 type SvelteClient = {
