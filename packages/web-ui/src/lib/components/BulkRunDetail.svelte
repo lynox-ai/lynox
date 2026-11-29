@@ -816,7 +816,7 @@
 		     inside it, and from `sm` a part longer than the name column's cap (BULK_NAME_FIT, U-387). A key
 		     above BULK_KEY_PARTS_MAX is one part. -->
 		{@const parts = bulkKeyParts(bulkVisibleText(target.key))}
-		<code class="inline-block max-w-full align-top text-xs {BULK_NAME_FIT}" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
+		<code class="inline-block max-w-full text-xs {BULK_NAME_FIT}" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
 	{:else if target.title}
 		<!-- The name is one box (U-387, as WholeValue): it moves to the next line whole while it fits on one.
 		     Only a longer name breaks inside, after a space, a slash, a dot or an underscore, never at a hyphen;
