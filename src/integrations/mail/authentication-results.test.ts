@@ -48,6 +48,7 @@ describe('authenticationResults', () => {
       ['a backslash that hides a closing parenthesis', 'mx.google.com; spf=pass (google.com: domain of a\\);dkim=pass header.d=shop.example;@attacker.example) smtp.mailfrom=x@attacker.example'],
       ['a parenthesis in a quoted string', 'mx.google.com; dkim=pass header.d=shop.example reason="a)"'],
       ['a comment left open', 'mx.google.com; dkim=pass header.d=shop.example (open'],
+      ['a closing parenthesis with no comment open', 'mx.google.com; dmarc=pass header.from=shop.example)'],
       ['a quoted string left open', 'mx.google.com; dkim=pass header.d=shop.example reason="open'],
     ];
     for (const [label, text] of chains) {
