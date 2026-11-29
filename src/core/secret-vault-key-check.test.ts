@@ -213,6 +213,21 @@ describe('SecretVault key check', () => {
     quiet(() => openAtBoot('vault-key-c-222222222222222222222222', join(dir, '..', 'no-such-backups')).close());
   }, 60_000);
 
+  it('at boot, a backup directory that is a file refuses the pin and is named', () => {
+    open(KEY_A).close();
+    const outside = join(dir, '..', `lynox-backup-file-${process.pid}`);
+    writeFileSync(outside, 'x');
+    try {
+      let thrown: unknown;
+      try { openAtBoot(KEY_B, outside); } catch (err) { thrown = err; }
+      expect(thrown).toBeInstanceOf(VaultKeyMismatchError);
+      expect((thrown as VaultKeyMismatchError).blockers).toEqual([outside]);
+    } finally {
+      rmSync(outside, { force: true });
+    }
+    open(KEY_A).close();
+  });
+
   it('at boot, does not pin when the update of the check row does not apply, and leaves no trail', () => {
     open(KEY_A).close();
     // Every update of the check row is dropped, so the write changes no row: the case of a row
