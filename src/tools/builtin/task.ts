@@ -189,8 +189,10 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefin
     // the model. A fence around it named whose it was and still drew offers to do what it asked;
     // what the context holds gets offered. The line says there is text and the note below says
     // whose and where the owner reads it. A sentence lynox itself stores stays here.
+    // Not yet for a run that also left lynox's lines on a connection it could not use (`fence`):
+    // the result and its lines stay in the fenced block, so the owner still reads the lines.
     const foreign = otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '');
-    withheld = foreign && otherRun?.fence !== true;
+    withheld = foreign && otherRun !== undefined && !otherRun.fence;
     const reason = raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
     if (foreign && !withheld) fenced = reason;
     parts.push(`last run ${ENDED_LABEL.get(t.last_run_status ?? '') ?? 'FAILED'}${when}: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below'

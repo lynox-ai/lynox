@@ -1709,10 +1709,29 @@ describe('Task Tools', () => {
           const rest = after(out, 'Lines check');
           expect(rest[0]).toMatch(/: its text is in the block below$/);
           expect(rest[1]).toBe('<other_run_text>');
-          expect(rest[2]).toMatch(/^Recorded by the last run of a trigger set up by eva@firm\.example\. /);
+          expect(rest[2]).toMatch(/^Recorded by the last run of a trigger set up by eva@firm\.example\. The owner did not write it/);
           expect(rest[3]).toBe(`${NOTE} • ${LINE}`);
           expect(rest[4]).toBe('</other_run_text>');
           expect(out).not.toContain('does not repeat that text');
+        });
+
+        it.each([
+          ['set up by eva@firm.example', 'other'],
+          ['whose author cannot be read', 'unreadable'],
+        ] as const)('on the owner\'s trigger running a workflow %s, the fence names that workflow as before', async (_name, kind) => {
+          history.insertPlannedPipeline({ id: `wf-lines-${kind}`, name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal);
+          const id = await mkSchedule(`Lines workflow ${kind}`);
+          setTrigger(id, 'target_workflow_id', `wf-lines-${kind}`);
+          withLines(id, [LINE]);
+          const spy = kind === 'unreadable' ? vi.spyOn(history, 'getWorkflowAuthorship').mockImplementation(() => { throw new Error('unreadable'); }) : undefined;
+          try {
+            const rest = after(await taskListTool.handler({}, makeAgent()), `Lines workflow ${kind}`);
+            expect(rest[1]).toBe('<other_run_text>');
+            expect(rest[2]).toMatch(kind === 'other'
+              ? /^Recorded by the last run of a trigger whose workflow was set up by eva@firm\.example\. /
+              : /^Recorded by the last run of a trigger whose workflow's author cannot be read\. /);
+            expect(rest[3]).toBe(`${NOTE} • ${LINE}`);
+          } finally { spy?.mockRestore(); }
         });
 
         it('the same run without lines is withheld: the control that the lines decide it', async () => {
@@ -1729,7 +1748,7 @@ describe('Task Tools', () => {
           const id = await mkSchedule('Own lines check');
           withLines(id, [LINE]);
           const out = await taskListTool.handler({}, makeAgent());
-          expect(after(out, 'Own lines check')[0]).toContain(`${NOTE} • ${LINE}`);
+          expect(after(out, 'Own lines check')[0]).toBe(`    ↳ last run HALTED AS PLANNED, waiting for the owner to continue it (2026-09-21T08:00): ${NOTE} • ${LINE}`);
           expect(out).not.toContain('other_run_text');
           expect(out).not.toContain('does not repeat that text');
         });
