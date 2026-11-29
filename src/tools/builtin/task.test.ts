@@ -13,7 +13,9 @@ import { recipientsConfirmable } from '../../core/recipient-confirm.js';
 import type { RequestPrincipal } from '../../core/request-principal.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
 import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_UNSTAMPED_RESULT, MEMBER_ENDS, WATCH_URL_MISSING_RESULT, WORKER_NOTICES, memberEndOfStatus } from '../../core/worker-notices.js';
-import { ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from '../../core/plan-pause.js';
+import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from '../../core/plan-pause.js';
+import { BULK_NOTICES } from '../../core/bulk-notices.js';
+import { BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
 
 let sharedTaskManager: TaskManager | null = null;
 let sharedHistory: RunHistory | null = null;
@@ -1762,7 +1764,11 @@ describe('Task Tools', () => {
     it.each([
       ['an access that ended', PLAN_ENDED_RESULT],
       ['an access that ended part-way', ACCESS_ENDED_RESULT],
+      ['an access that ended part-way, the plan paused', ACCESS_ENDED_PAUSED_RESULT],
       ['an answer from another chat', FOREIGN_ANSWER_STOPPED_SCHEDULED],
+      ['an answer from another chat, a one-shot', FOREIGN_ANSWER_STOPPED_ONE_SHOT],
+      ...(['en', 'de'] as const).flatMap((lang) => (['preview', 'judge'] as const).map((phase) =>
+        [`a bulk ${phase} whose access ended, ${lang}`, BULK_NOTICES[lang].halted(phase, BULK_HALT_REASONS.mandateEnded)] as [string, string])),
     ])('a stop lynox made (%s) is labelled lynox\'s, not the owner\'s', (_case, result) => {
       expect(triggerDetailLine({ last_run_status: 'stopped', last_run_result: result })).toContain('last run STOPPED BY LYNOX');
       expect(triggerDetailLine({ last_run_status: 'stopped', last_run_result: result })).not.toContain('BY ITS OWNER');
@@ -1770,6 +1776,16 @@ describe('Task Tools', () => {
       expect(triggerDetailLine({ last_run_status: 'stopped', last_run_result: 'run aborted by its owner' })).toContain('last run STOPPED BY ITS OWNER');
       // A failed run with the same sentence is not a stop, and keeps its own label.
       expect(triggerDetailLine({ last_run_status: 'failed', last_run_result: result })).toContain('last run FAILED');
+    });
+
+    it.each([
+      ['superseded', BULK_HALT_REASONS.superseded],
+      ['discarded', BULK_HALT_REASONS.discarded],
+    ])('a bulk pass the owner ended (%s) keeps the owner\'s label', (_case, reason) => {
+      for (const lang of ['en', 'de'] as const) {
+        const result = BULK_NOTICES[lang].halted('preview', reason);
+        expect(triggerDetailLine({ last_run_status: 'stopped', last_run_result: result })).toContain('last run STOPPED BY ITS OWNER');
+      }
     });
 
     it('a STOPPED run is not labelled a failure, and draws no repair nudge', () => {
