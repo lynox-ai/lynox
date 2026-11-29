@@ -2280,7 +2280,13 @@ describe('verdicts that differ from the rest of the run', () => {
 		await render();
 		const boxes = [...target.querySelectorAll('[data-testid="bulk-outlier-spread"] [data-testid="bulk-outlier-spread-host"]')];
 		expect(boxes.map((b) => b.textContent)).toEqual(hosts.slice(0, 5));
-		expect(boxes.every((b) => b.hasAttribute('data-foreign-value'))).toBe(true);
+		for (const box of boxes) {
+			expect(box.hasAttribute('data-foreign-value')).toBe(true);
+			for (const cls of [...VALUE_BOX.split(' '), 'font-mono']) expect(box.classList.contains(cls), cls).toBe(true);
+			expect(box.parentElement!.classList.contains('whitespace-nowrap')).toBe(true);
+		}
+		expect(boxes.slice(0, 4).map((b) => b.parentElement!.textContent)).toEqual(hosts.slice(0, 4).map((h) => `${h},`));
+		expect(boxes.slice(0, 4).every((b) => b.classList.contains('max-w-[calc(100%-1ch)]'))).toBe(true);
 		// The last shown host stands before the words for how many more, with no comma of its own.
 		expect(boxes[4]!.parentElement!.textContent).toBe('e.example');
 		expect(boxes[4]!.classList.contains('max-w-full')).toBe(true);
