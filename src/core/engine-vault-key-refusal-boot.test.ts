@@ -1,12 +1,11 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
 import type { LynoxConfig } from '../types/index.js';
 import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
-import { SecretVault, VaultKeyMismatchError } from './secret-vault.js';
+import { SecretVault, VaultKeyMismatchError, vaultKeyMismatchText } from './secret-vault.js';
 import { _resetVaultKeySource } from './vault-key-source.js';
 
 /**
@@ -81,6 +80,46 @@ describe('Engine boot — a vault key that does not open the vault', () => {
     expect(existsSync(join(d, 'engine.db')), 'engine.db was not opened').toBe(false);
   });
 
+  it('a lived-in instance with secrets and its stores beside the vault stops under a foreign key with the standard refusal, and its stores stay as they were', async () => {
+    // The common wrong-key case: the vault holds secrets, and history.db and engine.db were
+    // written under its key. The refusal must say what it always says: that the secrets cannot be
+    // recovered without the key. It never says the vault holds no secrets.
+    const d = prepare();
+    vi.stubEnv('LYNOX_VAULT_KEY', KEY_A);
+    _resetVaultKeySource();
+    reloadConfig();
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      const lived = new Engine({} as LynoxConfig);
+      await lived.init();
+      await lived.shutdown();
+      const stores = ['history.db', 'engine.db'].map(name => {
+        const st = statSync(join(d, name));
+        return { name, size: st.size, mtimeMs: st.mtimeMs };
+      });
+      vi.stubEnv('LYNOX_VAULT_KEY', KEY_B);
+      _resetVaultKeySource();
+      reloadConfig();
+      let thrown: unknown;
+      try { await new Engine({} as LynoxConfig).init(); } catch (err) { thrown = err; }
+      expect(thrown).toBeInstanceOf(VaultKeyMismatchError);
+      expect((thrown as Error).message).toBe(vaultKeyMismatchText(d));
+      expect((thrown as Error).message).not.toContain('holds no secrets');
+      for (const store of stores) {
+        const st = statSync(join(d, store.name));
+        expect({ name: store.name, size: st.size, mtimeMs: st.mtimeMs }, `${store.name} untouched`).toEqual(store);
+      }
+    } finally {
+      stderr.mockRestore();
+    }
+    const a = new SecretVault({ path: join(d, 'vault.db'), masterKey: KEY_A });
+    try {
+      expect(a.get('PROBE_A')).toBe('alpha');
+    } finally {
+      a.close();
+    }
+  }, 60_000);
+
   it('CONTROL: under the vault\'s own key the same boot opens the stores', async () => {
     const d = prepare();
     vi.stubEnv('LYNOX_VAULT_KEY', KEY_A);
@@ -96,75 +135,5 @@ describe('Engine boot — a vault key that does not open the vault', () => {
     await engine.shutdown();
     expect(existsSync(join(d, 'history.db'))).toBe(true);
     expect(existsSync(join(d, 'engine.db'))).toBe(true);
-  });
-
-  /**
-   * A fresh data directory whose only file is an empty vault created under KEY_A. With `imageLayer`
-   * it also holds what the image ships under the data directory, as a named volume starts with it
-   * (an empty `memory/`, see FIRST_START_ENTRIES).
-   */
-  const prepareEmpty = (imageLayer = false): string => {
-    dir = mkdtempSync(join(tmpdir(), 'lynox-vault-repin-'));
-    vi.stubEnv('LYNOX_DATA_DIR', dir);
-    vi.stubEnv('LYNOX_BILLING_TIER', '');
-    vi.stubEnv('LYNOX_MANAGED_MODE', '');
-    vi.stubEnv('LYNOX_VAULT_KEY_SOURCE', '');
-    if (imageLayer) mkdirSync(join(dir, 'memory'));
-    new SecretVault({ path: join(dir, 'vault.db'), masterKey: KEY_A }).close();
-    return dir;
-  };
-
-  // The key a managed instance gets has the control plane's shape (48 random bytes, base64).
-  const DELIVERED_KEY = randomBytes(48).toString('base64');
-  const firstStarts: ReadonlyArray<{ name: string; key: string; imageLayer: boolean; env: Record<string, string> }> = [
-    { name: 'self-hosted', key: KEY_B, imageLayer: false, env: {} },
-    {
-      name: 'managed, on a named volume that starts with the image layer, the key delivered in the environment as the control plane sets it',
-      key: DELIVERED_KEY,
-      imageLayer: true,
-      env: {
-        LYNOX_BILLING_TIER: 'managed', LYNOX_VAULT_KEY_SOURCE: 'env', LYNOX_MANAGED_INSTANCE_ID: 'inst-first-start',
-        LYNOX_MANAGED_CONTROL_PLANE_URL: 'http://127.0.0.1:9', LYNOX_HTTP_SECRET: 'h'.repeat(64),
-      },
-    },
-  ];
-
-  it.each(firstStarts)('$name: a first start whose empty vault another key created goes on under the new key and pins the vault to it', async ({ key, imageLayer, env }) => {
-    // The pin happens only when the directory holds nothing but first-start files when the check
-    // runs (FIRST_START_ENTRIES). That this start goes on shows the engine wrote nothing else there
-    // before the check, on this path; a store opened earlier would refuse the pin and stop it.
-    const d = prepareEmpty(imageLayer);
-    vi.stubEnv('LYNOX_VAULT_KEY', key);
-    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
-    _resetVaultKeySource();
-    reloadConfig();
-    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-    const engine = new Engine({} as LynoxConfig);
-    try {
-      await engine.init();
-    } finally {
-      stderr.mockRestore();
-    }
-    await engine.shutdown();
-    expect(existsSync(join(d, 'engine.db'))).toBe(true);
-    expect(() => new SecretVault({ path: join(d, 'vault.db'), masterKey: KEY_A }), 'pinned to the new key').toThrow(VaultKeyMismatchError);
-    new SecretVault({ path: join(d, 'vault.db'), masterKey: key }).close();
-  });
-
-  it('a start whose empty vault another key created stops while engine.db is beside it, and adds no store', async () => {
-    const d = prepareEmpty();
-    writeFileSync(join(d, 'engine.db'), '');
-    vi.stubEnv('LYNOX_VAULT_KEY', KEY_B);
-    _resetVaultKeySource();
-    reloadConfig();
-    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-    try {
-      await expect(new Engine({} as LynoxConfig).init()).rejects.toThrow(VaultKeyMismatchError);
-    } finally {
-      stderr.mockRestore();
-    }
-    expect(existsSync(join(d, 'history.db')), 'history.db was not opened').toBe(false);
-    expect(statSync(join(d, 'engine.db')).size, 'engine.db untouched').toBe(0);
-    new SecretVault({ path: join(d, 'vault.db'), masterKey: KEY_A }).close();
   });
 });
