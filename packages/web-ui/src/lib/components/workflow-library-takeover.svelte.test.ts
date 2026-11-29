@@ -892,6 +892,8 @@ describe('the dialog', () => {
 		expect(d.querySelector('[data-testid="takeover-changed"]')).toBeNull();
 		expect(d.querySelectorAll('[data-stamp-changed]')).toHaveLength(0);
 		expect(d.querySelector('[data-testid="takeover-unseen"]')).toBeNull();
+		// The other workflow's preview was loaded once, when it was given; the answer loads nothing again.
+		expect(served.previews).toBe(2);
 	});
 
 	it('after a rename, the old name stands in a marked box under the line that says why, which takes the focus, and the heading still names the dialog alone, in German and English', async () => {

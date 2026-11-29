@@ -165,6 +165,8 @@
 			const outcome = takeoverOutcome(res.status, body, !res.ok && refusalNamesSupport(body?.code) ? await isHosted() : false);
 			if (outcome.kind === 'taken_over') { ondone(outcome.stillOff); return; }
 			if (outcome.kind === 'changed') {
+				// Given another workflow meanwhile, the dialog has loaded that one already.
+				if (workflow.id !== id) return;
 				// The line says the new state is shown below, so it goes up only once it is.
 				changedLine = '';
 				if (await load() && preview !== null && workflow.id === id) {
