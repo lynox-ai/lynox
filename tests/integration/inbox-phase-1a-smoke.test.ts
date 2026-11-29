@@ -164,7 +164,8 @@ describe('Inbox Phase 1a — end-to-end smoke', () => {
     });
     runtime.rules.invalidate(ACCOUNT.id);
 
-    await runtime.hook(ACCOUNT.id, envelope());
+    // The receiving server confirmed the sender's domain, so the rule applies without a check.
+    await runtime.hook(ACCOUNT.id, envelope({ authentication: { dmarcPassFrom: 'example.com' } }));
     await runtime.shutdown();
 
     // No LLM call
