@@ -1662,10 +1662,11 @@ describe('Task Tools', () => {
         const spy = vi.spyOn(history, 'getWorkflowAuthorship').mockImplementation(() => { throw new Error('unreadable'); });
         try {
           const out = await taskListTool.handler({}, makeAgent());
-          expect(after(out, 'Unreadable maker')[1]).toBe('    The last run of this trigger recorded text. lynox cannot read who set up or changed this trigger\'s workflow, so it does not repeat that text here. You can read it under Activity & Cost → Workflows.');
+          expect(after(out, 'Unreadable maker')[1]).toBe('    The last run of this trigger recorded text. lynox cannot tell who set up or changed this trigger\'s workflow, so it does not repeat that text here. You can read it under Activity & Cost → Workflows.');
           noByteOf(out, NOTE);
           const de = await taskListTool.handler({}, { ...makeAgent(), noticeLanguage: 'de' } as IAgent);
-          expect(after(de, 'Unreadable maker')[1]).toBe('    Der letzte Lauf dieses Triggers hat einen Text aufgezeichnet. Wer den Workflow dieses Triggers eingerichtet oder geändert hat, kann lynox nicht lesen, darum gibt lynox diesen Text hier nicht wieder. Du liest ihn unter Aktivität & Kosten → Workflows.');
+          expect(after(de, 'Unreadable maker')[1]).toBe('    Der letzte Lauf dieses Triggers hat einen Text aufgezeichnet. lynox kann nicht feststellen, wer den Workflow dieses Triggers eingerichtet oder geändert hat, darum gibt lynox diesen Text hier nicht wieder. Du liest ihn unter Aktivität & Kosten → Workflows.');
+          noByteOf(de, NOTE);
         } finally { spy.mockRestore(); }
       });
 

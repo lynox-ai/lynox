@@ -60,8 +60,8 @@ export function withheldRunTextNote(language: NoticeLanguage, run: OtherRun): st
   if (run.of === 'unreadable') {
     // The workflow's maker could not be read: it may be the owner's, so nobody is named as its maker.
     return language === 'de'
-      ? `Der letzte Lauf dieses Triggers hat einen Text aufgezeichnet. Wer den Workflow dieses Triggers eingerichtet oder geändert hat, kann lynox nicht lesen, darum gibt lynox diesen Text hier nicht wieder. Du liest ihn unter ${where.de}.`
-      : `The last run of this trigger recorded text. lynox cannot read who set up or changed this trigger's workflow, so it does not repeat that text here. You can read it under ${where.en}.`;
+      ? `Der letzte Lauf dieses Triggers hat einen Text aufgezeichnet. lynox kann nicht feststellen, wer den Workflow dieses Triggers eingerichtet oder geändert hat, darum gibt lynox diesen Text hier nicht wieder. Du liest ihn unter ${where.de}.`
+      : `The last run of this trigger recorded text. lynox cannot tell who set up or changed this trigger's workflow, so it does not repeat that text here. You can read it under ${where.en}.`;
   }
   if (language === 'de') {
     const person = run.by?.address ?? 'eine Person mit Zugang';
