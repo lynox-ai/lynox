@@ -12,7 +12,8 @@ import { lastRunResultFor } from '../../core/member-connection-notes.js';
 import { noticeLanguage } from '../../core/notice-language.js';
 import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, memberEndOfStatus, type WorkerNotices } from '../../core/worker-notices.js';
 import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
-import { otherRunTextBlock, setUpByPhrase } from '../../core/other-run-text.js';
+import { withheldRunTextNote, type OtherRun } from '../../core/other-run-text.js';
+import type { NoticeLanguage } from '../../core/notice-language.js';
 import { planMakerOf } from './diagnose-workflow.js';
 import { isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
@@ -131,10 +132,10 @@ export function triggerDetailLine(t: {
 // Reads the workflow of a completed plan that keeps its pause, to say whether its takeover comes
 // first (`pausedDoneWorkflow`). Without it the sentence names the condition instead.
 reader?: PausedDoneWorkflowReader | null,
-// Set when someone else set up or changed the plan (`otherRunOf`): it names that run, and the
-// stored result is shown in a fenced block under the line instead of in it.
-otherRun?: string | undefined): string {
-  let fenced: string | undefined;
+// Set when someone else set up or changed the plan (`otherRunOf`), with the language of the note
+// that stands in for the stored result: that result is not shown at all (`withheldRunTextNote`).
+otherRun?: { run: OtherRun; language: NoticeLanguage } | undefined): string {
+  let withheld = false;
   const parts: string[] = [];
   // A paused plan says so first; it has no next run while it is paused (`plan-pause.ts`).
   const paused = isPaused(t);
@@ -181,11 +182,14 @@ otherRun?: string | undefined): string {
       ? ACCESS_ENDED_RESULT
       : t.last_run_result;
     const raw = clean(stored ?? '').split(FIELD_SEPARATOR).join(' - ').trim();
-    const reason = raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
-    // Someone else's plan: its run's text is that person's or from outside. It goes into the fenced
-    // block, so it does not read as a fact of this listing; a sentence lynox itself stores stays here.
-    if (otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '')) fenced = reason;
-    parts.push(`last run ${ENDED_LABEL.get(t.last_run_status ?? '') ?? 'FAILED'}${when}: ${fenced !== undefined ? 'its text is in the block below' : reason}`);
+    // Someone else's plan: its run's text is that person's or from outside, and none of it reaches
+    // the model. A fence around it named whose it was and still drew offers to do what it asked;
+    // what the context holds gets offered. The line says there is text and the note below says
+    // whose and where the owner reads it. A sentence lynox itself stores stays here.
+    withheld = otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '');
+    const reason = withheld ? 'it recorded text that lynox does not repeat here, see the note below'
+      : raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
+    parts.push(`last run ${ENDED_LABEL.get(t.last_run_status ?? '') ?? 'FAILED'}${when}: ${reason}`);
     // …and whether that failure was the last word. `last run FAILED` alone does
     // not say: a cron row keeps its next run through a failure and tries again, a
     // one-shot loses it (`task-manager.ts` nulls the column) and does not. That is
@@ -251,7 +255,7 @@ otherRun?: string | undefined): string {
   else if (t.effect === 'run_workflow') parts.push('NO WORKFLOW LINKED — it dispatches to one and has none');
   if (t.pipeline_params) parts.push(`params ${cut(clean(t.pipeline_params), PARAMS_CHARS)}`);
   if (parts.length === 0) return '';
-  return `\n    ↳ ${parts.join(FIELD_SEPARATOR)}${fenced !== undefined && otherRun !== undefined ? `\n${otherRunTextBlock(otherRun, fenced)}` : ''}`;
+  return `\n    ↳ ${parts.join(FIELD_SEPARATOR)}${withheld && otherRun !== undefined ? `\n    ${withheldRunTextNote(otherRun.language, otherRun.run)}` : ''}`;
 }
 
 /**
@@ -319,18 +323,19 @@ export function engineRunResults(): ReadonlySet<string> {
  * Which run a trigger's stored result comes from, when someone other than the owner set up or
  * changed the plan: the trigger itself (`setUpByOther`, the test the failure escalation applies),
  * else the workflow it runs (`planMakerOf`, the test the diagnosis applies; a record that cannot
- * be read counts too). `undefined` for the owner's plan, whose line stays as it is.
+ * be read counts too, without a person). `undefined` for the owner's plan, whose line stays as it is.
  */
 export function otherRunOf(
   t: { created_by?: string | null | undefined; mandate_editor?: string | null | undefined; pipeline_id?: string | undefined },
   workflowAuthorship?: ((id: string) => { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined) | undefined,
-): string | undefined {
-  if (setUpByOther(t)) return `the last run of a trigger ${setUpByPhrase(shownMandate(t))}`;
+): OtherRun | undefined {
+  const runsWorkflow = t.pipeline_id !== undefined && t.pipeline_id !== '';
+  if (setUpByOther(t)) return { of: 'trigger', by: shownMandate(t), runsWorkflow };
   if (t.pipeline_id === undefined || workflowAuthorship === undefined) return undefined;
   const id = t.pipeline_id;
   const maker = planMakerOf(() => workflowAuthorship(id));
-  if (maker.kind === 'other') return `the last run of a trigger whose workflow was ${setUpByPhrase(maker.by)}`;
-  if (maker.kind === 'unknown') return 'the last run of a trigger whose workflow\'s author cannot be read';
+  if (maker.kind === 'other') return { of: 'workflow', by: maker.by, runsWorkflow };
+  if (maker.kind === 'unknown') return { of: 'workflow', runsWorkflow };
   return undefined;
 }
 
@@ -371,7 +376,12 @@ function formatTaskLine(
   const prio = t.priority ? `[${t.priority.toUpperCase()}] ` : '';
   // Whose plan the run's text comes from is read only for a run whose result the line shows.
   const ended = t.last_run_status !== undefined && t.last_run_status !== 'success';
-  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, last_run_result: (t.last_run_member_notes ?? []).length === 0 ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t.last_run_status)) }, workflowReader, ended ? otherRunOf(t, reader.workflowAuthorship) : undefined)}`;
+  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, last_run_result: (t.last_run_member_notes ?? []).length === 0 ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t.last_run_status)) }, workflowReader, otherRunFor(t, reader, ended))}`;
+}
+
+function otherRunFor(t: Parameters<typeof otherRunOf>[0], reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage } | undefined {
+  const run = ended ? otherRunOf(t, reader.workflowAuthorship) : undefined;
+  return run === undefined ? undefined : { run, language: reader.language };
 }
 
 /**
@@ -382,6 +392,8 @@ interface TaskReader {
   readonly owner: () => boolean;
   /** The sentence for the last run's end, by its stored status (`memberEndOfStatus`). */
   readonly forMandates: (status: string | null | undefined) => string;
+  /** The language of lynox's own sentences in the listing (`withheldRunTextNote`). */
+  readonly language: NoticeLanguage;
   /** Who made a workflow, for a trigger that runs one (`otherRunOf`); absent without a run history. */
   readonly workflowAuthorship?: ((id: string) => { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined) | undefined;
 }
@@ -391,6 +403,7 @@ function taskReaderOf(agent: IAgent): TaskReader {
   return {
     owner: () => isOwnerPrincipal(agent.principal),
     forMandates: (status) => WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].memberEndForMandates(memberEndOfStatus(status)),
+    language: agent.noticeLanguage ?? noticeLanguage(undefined),
     workflowAuthorship: workflowAuthorshipOf(agent),
   };
 }
