@@ -60,6 +60,35 @@ export interface InboxItem {
 	matchedRuleId?: string | undefined;
 	/** The rule that named this item but was not applied, or null when none was withheld. */
 	ruleWithheld?: InboxRuleWithheld | null | undefined;
+	/** Mail that came into the thread after this item's own mail while it is open; absent when none. */
+	followUps?: InboxItemFollowUps | undefined;
+	/** The prefilter rule the item's own mail met; `'bounce'` for a delivery failure notice. */
+	prefilterRule?: string | undefined;
+	/** For an item a delivery failure notice created: the newest mail of its thread after it,
+	 *  which the list row shows in place of the notice. Absent when there is none. */
+	shown?: InboxItemShown | undefined;
+}
+
+/** The mail the list row shows for an item a delivery failure notice created. Every field comes
+ *  from that one mail; name and subject are absent when it reads as sensitive. */
+export interface InboxItemShown {
+	/** Thread-message row id, as `followUps.latestMessageId` names one. */
+	id: string;
+	fromAddress: string;
+	fromName?: string | undefined;
+	subject?: string | undefined;
+	messageId: string;
+	mailDate?: string | undefined; // ISO
+	sensitive: boolean;
+}
+
+/** How many mails came into an open item's thread after its own mail, and the newest one's
+ *  date, sender name (absent when that mail reads as sensitive) and thread-message row id. */
+export interface InboxItemFollowUps {
+	count: number;
+	latestAt?: string | undefined; // ISO
+	latestFromName?: string | undefined;
+	latestMessageId: string;
 }
 
 /** Why a rule that named a mail was not applied, so the mail is shown instead. */
@@ -313,6 +342,8 @@ export interface InboxThreadMessage {
 	direction: InboxMessageDirection;
 	fetchedAt: string; // ISO
 	inboxItemId?: string | undefined;
+	/** A received message the inbox kept without its text because it read as confidential. */
+	confidential?: boolean | undefined;
 }
 
 export interface InboxThreadResponse {

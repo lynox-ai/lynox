@@ -4,6 +4,9 @@
 	dot, a slash or a space, never at a hyphen inside a name; each piece stays whole while it fits on a
 	line, and only a piece longer than a line breaks inside (U-423). A space stays text outside the
 	pieces, so it shows and a line may end there.
+	The box is one block in the line (U-391): a host that fits on a line moves to the next one whole,
+	and a longer one wraps inside the box, which stays one rectangle with a closed edge. As a box that
+	ran with the text, its first line had no frame and its middle lines ran to the card's edge.
 -->
 <script lang="ts">
 	import { BULK_HOST_BOX, bulkBoxParts } from './bulk-runs.js';
@@ -12,4 +15,4 @@
 	const parts = $derived(bulkBoxParts(value));
 </script>
 
-<code class={BULK_HOST_BOX} data-testid={testid}>{#each parts as part, i (i)}{@const word = part.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{part.slice(word.length)}{#if i < parts.length - 1 && word.length === part.length}<wbr />{/if}{/each}</code>
+<code class="{BULK_HOST_BOX} inline-block max-w-full" data-testid={testid}>{#each parts as part, i (i)}{@const word = part.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{part.slice(word.length)}{#if i < parts.length - 1 && word.length === part.length}<wbr />{/if}{/each}</code>

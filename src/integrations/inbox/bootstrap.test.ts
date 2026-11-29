@@ -77,7 +77,7 @@ describe('bootstrapInbox — wiring', () => {
     const id = runtime.state.insertItem({
       accountId: 'acct-1', channel: 'email', threadKey: 't-r', bucket: 'requires_user', confidence: 0.5,
       reasonDe: 'r', classifiedAt: new Date('2026-05-01'), classifierVersion: 'v', subject: 'Vertrag prüfen',
-    });
+    }).id;
     runtime.state.setSnooze(id, new Date(Date.now() - 5000), null, true, true);
     await vi.waitFor(() => expect(titles).toEqual(['Erinnerung']));
     await runtime.shutdown();
@@ -95,7 +95,7 @@ describe('bootstrapInbox — wiring', () => {
         { accountId: 'acct-1', channel: 'email', threadKey, bucket: 'requires_user', confidence: 0, reasonDe: 'r',
           classifiedAt: new Date('2026-05-01'), classifierVersion: 'v', subject },
         { action: 'classified', actor: 'rule_engine', payloadJson: JSON.stringify(sensitive ? { sensitive_categories: ['otp'] } : {}) },
-      );
+      ).id;
       runtime.state.setSnooze(id, new Date(Date.now() - 5000), null, true, true);
       return id;
     };
@@ -126,7 +126,7 @@ describe('bootstrapInbox — wiring', () => {
     const id = runtime.state.insertItem({
       accountId: 'acct-1', channel: 'email', threadKey: 't-l', bucket: 'draft_ready', confidence: 0.9,
       reasonDe: 'r', classifiedAt: new Date('2026-05-01'), classifierVersion: 'v', messageId: '<label@x>',
-    });
+    }).id;
     const before = runtime.inboxLabelOf('acct-1', 't-l');
     expect(before?.bucket).toBe('draft_ready');
     expect(before?.userAction).toBeUndefined();
@@ -135,6 +135,23 @@ describe('bootstrapInbox — wiring', () => {
     expect(runtime.inboxLabelOf('acct-1', 't-l')).toEqual({ bucket: 'draft_ready', userAction: 'replied', reason: 'r' });
     expect(runtime.inboxLabelOf('acct-2', 't-l')).toBeNull();
     expect(runtime.inboxLabelOf('acct-1', 't-unknown')).toBeNull();
+  });
+
+  it('takes a follow-up from any account connected here, also one connected after the start, for our own mail', async () => {
+    const client = makeClient({ content: [{ type: 'text', text: '{}' }] });
+    const runtime = bootstrapInbox({ mailStateDb: mail, anthropicClient: client });
+    const id = runtime.state.insertItem({
+      accountId: 'acct-1', channel: 'email', threadKey: 'imap:t1', bucket: 'requires_user', confidence: 0.9,
+      reasonDe: 'r', classifiedAt: new Date('2026-05-01'), classifierVersion: 'v', messageId: '<m1@x>',
+    }).id;
+    runtime.state.updateUserAction(id, 'replied');
+    const later = new Date(Date.now() + 60_000);
+    mail.upsertAccount({ ...ACCOUNT, id: 'acct-2', address: 'support@acme.example', isDefault: false });
+    await runtime.hook(ACCOUNT.id, envelope({ from: [{ address: 'Support@Acme.Example' }], messageId: '<m2@x>', date: later }));
+    expect(runtime.state.getItem(id)!.userAction, 'a copy from the shared address').toBe('replied');
+    await runtime.hook(ACCOUNT.id, envelope({ from: [{ address: 'mustermann@example.com' }], messageId: '<m3@x>', date: later }));
+    expect(runtime.state.getItem(id)!.userAction, 'a customer reopens').toBeUndefined();
+    await runtime.shutdown();
   });
 
   it('the rule proposer files waiting rules in its tenant, at most ten per account, and the runtime does not apply them', () => {
@@ -255,6 +272,25 @@ describe('bootstrapInbox — wiring', () => {
     await runtime.shutdown();
     expect(create).not.toHaveBeenCalled();
     expect(runtime.state.listItems()[0]?.bucket).toBe('auto_handled');
+  });
+
+  // The rule a mail met rides through the queue onto the item the classifier
+  // writes, so what it spends on, say, no-reply mail can be counted.
+  it('a classified no-reply mail records its prefilter rule; a newsletter costs no call', async () => {
+    const client = makeClient({
+      content: [{ type: 'text', text: JSON.stringify({ bucket: 'requires_user', confidence: 0.9, one_line_why_de: 'Rechnung' }) }],
+      usage: { input_tokens: 500, output_tokens: 80 },
+    });
+    const runtime = bootstrapInbox({ mailStateDb: mail, anthropicClient: client });
+    expect(await runtime.hook(ACCOUNT.id, envelope({ from: [{ address: 'noreply@billing.example' }] }))).toBe('enqueued');
+    expect(await runtime.hook(ACCOUNT.id, envelope({ threadKey: 'imap:t2', from: [{ address: 'promo@newsletter.shop.example' }] }))).toBe('prefilter_filed');
+    await runtime.shutdown();
+    expect((client.messages.create as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
+    const rows = mail.getConnection().prepare('SELECT bucket, prefilter_rule AS rule FROM inbox_items ORDER BY thread_key').all();
+    expect(rows).toEqual([
+      { bucket: 'requires_user', rule: 'automated_sender' },
+      { bucket: 'auto_handled', rule: 'newsletter_domain' },
+    ]);
   });
 
   it('shutdown drains the queue without throwing on an empty runtime', async () => {
