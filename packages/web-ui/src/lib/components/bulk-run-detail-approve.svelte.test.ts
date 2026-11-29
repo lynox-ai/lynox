@@ -2238,6 +2238,29 @@ describe('verdicts that differ from the rest of the run', () => {
 		expect(target.querySelector('[data-testid="bulk-outlier-spread"] a')).toBeNull();
 	});
 
+	// U-387, U-401: each host stands apart as a value someone else wrote, in the box of the question
+	// card, as text, and breaks only after a dot, never at a hyphen.
+	it('sets each host apart in its own box for a value someone else wrote, as text, breaking only after a dot', async () => {
+		const hosts = ['matcha-direktimport.muster.example', 'b.example', 'x\u200bshop.example'];
+		run = makeRun({ total: 25, changes: changes(25), judgeOutliers: { decided: 25, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 25, hosts }] } });
+		targets = many(25);
+		await render();
+		const boxes = [...target.querySelectorAll('[data-testid="bulk-outlier-spread"] [data-testid="bulk-outlier-spread-host"]')];
+		expect(boxes.map((b) => b.textContent)).toEqual(['matcha-direktimport.muster.example', 'b.example', 'x\u27e8U+200B\u27e9shop.example']);
+		for (const box of boxes) {
+			expect(box.tagName).toBe('BDI');
+			expect(box.hasAttribute('data-foreign-value')).toBe(true);
+			expect(box.getAttribute('dir')).toBe('ltr');
+			expect(box.querySelector('a')).toBeNull();
+		}
+		// Pieces end after a dot, so the hyphen stays inside one: `matcha-direktimport.` / `muster.` / `example`.
+		expect([...boxes[0]!.querySelectorAll('span.inline-block > span')].map((e) => e.textContent)).toEqual(['matcha-direktimport.', 'muster.', 'example']);
+		// The page's own words stay outside the boxes.
+		const words = [...target.querySelector('[data-testid="bulk-outlier-spread"]')!.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
+		expect(words).toBe(tf('bulk.outliers.spread.link', { n: '25', hosts: tf('bulk.outliers.spread.link_hosts', { hosts: ['', '', ''].join(', ') }) }));
+	});
+
 	it('names seven hosts that mark a row, all of them first, and of the others five and how many more, for links and for addresses', async () => {
 		const marking = ['m1.example', 'm2.example', 'm3.example', 'm4.example', 'm5.example', 'm6.example', 'm7.example'];
 		const others = ['o1.example', 'o2.example', 'o3.example', 'o4.example', 'o5.example', 'o6.example', 'o7.example'];
