@@ -43,6 +43,17 @@ describe('ArtifactStore', () => {
     expect(store.titleOf(a.id)).toBeUndefined();
   });
 
+  it('titleOf gives no title for an index entry whose id is not an artifact id', () => {
+    // The index is a file the agent's file tools can reach; an entry it was given by hand is not trusted.
+    const a = store.save({ title: 'real.md', content: '<p>x</p>' });
+    const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf-8')) as Array<Record<string, unknown>>;
+    index.push({ ...index[0], id: '../escape', title: 'planted.md' });
+    writeFileSync(join(dir, 'index.json'), JSON.stringify(index));
+    const reopened = new ArtifactStore(dir);
+    expect(reopened.titleOf(a.id)).toBe('real.md');
+    expect(reopened.titleOf('../escape')).toBeUndefined();
+  });
+
   it('pathFor returns the content file path the agent can edit', () => {
     const a = store.save({ title: 'Doc', content: 'body' });
     const p = store.pathFor(a.id);
