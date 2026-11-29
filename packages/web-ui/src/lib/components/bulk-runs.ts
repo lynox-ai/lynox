@@ -763,12 +763,40 @@ export function bulkKeyParts(key: string): string[] {
 	return key.split(/(?<=[-._])/);
 }
 
+/** How a target's name or key fits its column (U-387). On a narrow screen a piece longer than the line
+ *  breaks inside it (`anywhere`, which also lets the table shrink to the screen). From `sm` the name
+ *  column is capped (at most 20rem and 30% of the viewport, about 40% of the table) so the values the
+ *  owner checks keep their room; a piece longer than the cap breaks inside it, one that fits never does
+ *  (`break-word` keeps the column at least as wide as such a piece). */
+export const BULK_NAME_FIT = '[overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]';
+
 /** A target's name (a product's title) cut where it may break inside its box (U-387): after a space,
- *  a slash, a dot or an underscore, never at a hyphen. Each piece keeps what ends it. A name above
+ *  a slash, a dot or an underscore, never at a hyphen. Each piece keeps what ends it: the spaces after
+ *  it, and a run of separators whole. No cut after a dot or a slash between two digits (`1.5 kg`, `3/4`
+ *  read as one number), and none after separators that open a word (`.NET`, a loose dot). A name above
  *  {@link BULK_KEY_PARTS_MAX} characters stays one piece. */
 export function bulkNameParts(name: string): string[] {
 	if (name.length > BULK_KEY_PARTS_MAX) return [name];
-	return name.match(/[^./_\s]+[./_]*\s*|[./_\s]+/g) ?? [];
+	const sep = /[./_]/;
+	const space = /\s/;
+	const digit = /\p{Nd}/u;
+	const pieces: string[] = [];
+	let start = 0;
+	for (let i = 0; i < name.length - 1; i++) {
+		const c = name[i] ?? '';
+		const next = name[i + 1] ?? '';
+		const cut = space.test(c)
+			? !space.test(next)
+			: sep.test(c) && !sep.test(next) && !space.test(next)
+				&& !(c !== '_' && digit.test(name[i - 1] ?? '') && digit.test(next))
+				&& [...name.slice(start, i + 1)].some((ch) => !sep.test(ch));
+		if (cut) {
+			pieces.push(name.slice(start, i + 1));
+			start = i + 1;
+		}
+	}
+	if (start < name.length) pieces.push(name.slice(start));
+	return pieces;
 }
 
 /** At most this many characters of a refused link's domain on the page (U-311). */

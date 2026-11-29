@@ -310,7 +310,7 @@ describe('a target key in the preview', () => {
 		expect(key?.classList.contains('break-all')).toBe(false);
 		// A part longer than the line breaks inside on a narrow screen (`anywhere`), and keeps its column wide
 		// on a wide one (`break-word`); never `break-all`.
-		expect(key?.className).toBe('text-xs [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]');
+		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
 		// Each place it may break, and only those: the text before every <wbr> ends in „-“, „.“ or „_“.
 		const before = [...(key?.childNodes ?? [])].flatMap((n, i, all) => (n.nodeName === 'WBR' ? [all[i - 1]?.textContent ?? ''] : []));
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
@@ -327,7 +327,7 @@ describe('a target key in the preview', () => {
 		const key = target.querySelector('[data-testid="bulk-undo-creates"]')?.parentElement?.querySelector('[data-testid="bulk-target-key"]');
 		expect(key?.textContent).toBe('teeabendruhesommer2026');
 		expect(key?.querySelectorAll('wbr').length).toBe(0);
-		expect(key?.className).toBe('text-xs [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]');
+		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
 	});
 
 	// A key wraps after its separators only where the page shows the key; a product with a title the
@@ -357,10 +357,10 @@ describe('a target key in the preview', () => {
 		await render();
 		const title = target.querySelector('[data-testid="bulk-target-title"]');
 		expect(title?.textContent).toBe(name);
-		expect(title?.className).toBe('inline-block max-w-full');
+		expect(title?.className).toBe('inline-block max-w-full sm:max-w-[min(20rem,30vw)]');
 		const pieces = [...(title?.children ?? [])].filter((c) => c.tagName === 'SPAN');
 		expect(pieces.map((c) => c.textContent)).toEqual(['Sencha', 'Kagoshima', 'Bio', '50', 'g', '/', 'Dose-Nachfüllpack']);
-		expect(pieces.every((c) => c.className === 'inline-block max-w-full [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]')).toBe(true);
+		expect(pieces.every((c) => c.className === 'inline-block max-w-full [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]')).toBe(true);
 		// A break may fall at each space (text between the boxes); none falls at the hyphen.
 		expect(title?.querySelectorAll('wbr').length).toBe(0);
 		expect([...(title?.childNodes ?? [])].filter((n) => n.nodeType === 3 && n.textContent !== '').map((n) => n.textContent)).toEqual([' ', ' ', ' ', ' ', ' ', ' ']);
@@ -397,7 +397,7 @@ describe('a target key in the preview', () => {
 		await render();
 		const title = target.querySelector('[data-testid="bulk-target-title"]');
 		expect(title?.textContent).toBe(name);
-		expect(title?.className).toBe('block text-sm [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]');
+		expect(title?.className).toBe('block text-sm [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
 		expect(title?.querySelectorAll('span').length).toBe(0);
 		const cell = title?.closest('[data-testid="bulk-target-cell"]');
 		expect(cell).not.toBeNull();
@@ -415,20 +415,25 @@ describe('a target key in the preview', () => {
 		await render();
 		const title = target.querySelector('[data-testid="bulk-target-title"]');
 		expect(title?.textContent).toBe(name);
-		expect(title?.className).toBe('inline-block max-w-full');
+		expect(title?.className).toBe('inline-block max-w-full sm:max-w-[min(20rem,30vw)]');
 		const pieces = [...(title?.children ?? [])].filter((c) => c.tagName === 'SPAN');
 		expect(pieces.length).toBeGreaterThan(1);
 		expect(pieces.map((c) => c.textContent).join(' ')).toBe(name.replace(/ +/g, ' ').trim());
 	});
 
-	it('cuts a name after a space, a slash, a dot or an underscore and never at a hyphen, and leaves a name above the bound in one piece', async () => {
+	it('cuts a name after a space, a slash, a dot or an underscore, never at a hyphen, between digits or after a word\'s opening dot, and leaves a name above the bound in one piece', async () => {
 		const { bulkNameParts, BULK_KEY_PARTS_MAX } = await import('./bulk-runs.js');
 		expect(bulkNameParts('Grüntee-Mischung Nr. 3')).toEqual(['Grüntee-Mischung ', 'Nr. ', '3']);
 		expect(bulkNameParts('a/b.c_d-e f')).toEqual(['a/', 'b.', 'c_', 'd-e ', 'f']);
 		expect(bulkNameParts('')).toEqual([]);
+		// No cut after a dot or a slash between two digits, nor after separators that open a word.
+		expect(bulkNameParts('Sencha 1.5 kg 3/4 Dose')).toEqual(['Sencha ', '1.5 ', 'kg ', '3/4 ', 'Dose']);
+		expect(bulkNameParts('.NET Core 2.0/x')).toEqual(['.NET ', 'Core ', '2.0/', 'x']);
+		expect(bulkNameParts('Set ..x und _y')).toEqual(['Set ', '..x ', 'und ', '_y']);
+		expect(bulkNameParts('2026_2027')).toEqual(['2026_', '2027']);
 		const long = 'x '.repeat(BULK_KEY_PARTS_MAX);
 		expect(bulkNameParts(long)).toEqual([long]);
-		for (const v of ['Sencha 001', 'a  b', ' lead', 'trail ', '..x', 'x/./y']) expect(bulkNameParts(v).join('')).toBe(v);
+		for (const v of ['Sencha 001', 'a  b', ' lead', 'trail ', '..x', 'x/./y', '1.5', '.', ' .', 'a. b', '1./2']) expect(bulkNameParts(v).join('')).toBe(v);
 	});
 
 	// An undo's approval lists its targets in the same table, as blocks on a narrow screen (U-466).
@@ -441,7 +446,7 @@ describe('a target key in the preview', () => {
 		const key = target.querySelector('[data-testid="bulk-target-row"] [data-testid="bulk-target-key"]');
 		expect(key?.textContent).toBe(handle);
 		expect(key?.classList.contains('break-all')).toBe(false);
-		expect(key?.className).toBe('text-xs [overflow-wrap:anywhere] sm:[overflow-wrap:break-word]');
+		expect(key?.className).toBe('inline-block max-w-full text-xs [overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)] sm:[overflow-wrap:break-word]');
 		const before = [...(key?.childNodes ?? [])].flatMap((n, i, all) => (n.nodeName === 'WBR' ? [all[i - 1]?.textContent ?? ''] : []));
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
 	});
