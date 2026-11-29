@@ -330,15 +330,46 @@ describe('a target key in the preview', () => {
 
 	// A key wraps after its separators only where the page shows the key; a product with a title the
 	// store answered stands by that title, as text, with its link below, and no key part at all.
-	it('shows a product with a title by its title and link, with no key and no break point of the key', async () => {
+	it('shows a product with a title by its title and link, with no key, as one box that may break after a dot or an underscore and never at a hyphen', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
 		targets = [{ ...seoTarget(1), title: handle } as unknown as BulkTarget];
 		await render();
 		const title = target.querySelector('[data-testid="bulk-target-title"]');
 		expect(title?.textContent).toBe(handle);
-		expect(title?.querySelectorAll('wbr').length).toBe(0);
+		expect(title?.classList.contains('inline-block')).toBe(true);
+		expect([...(title?.children ?? [])].filter((c) => c.tagName === 'SPAN').map((c) => c.textContent)).toEqual(['tee-abendruhe.', 'sommer_', '2026']);
+		expect(title?.querySelectorAll('wbr').length).toBe(2);
 		expect(target.querySelector('[data-testid="bulk-target-key"]')).toBeNull();
 		expect(adminLinks().map((x) => x.getAttribute('href'))).toEqual(['https://demo.myshopify.com/admin/products/1']);
+	});
+
+	// A name read „Senche/a 001“ beside the diff (U-387): the name is now one box that moves to the next line
+	// whole, and a longer one breaks between words or after a slash, a dot or an underscore; every piece is its
+	// own box, and only a piece longer than the line breaks inside. The spaces stay text between the pieces.
+	it('shows a product\'s title of several words as one box of whole words, each its own box, with the spaces between them as text', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
+		const name = 'Sencha Kagoshima Bio 50 g / Dose-Nachfüllpack';
+		targets = [{ ...seoTarget(1), title: name } as unknown as BulkTarget];
+		await render();
+		const title = target.querySelector('[data-testid="bulk-target-title"]');
+		expect(title?.textContent).toBe(name);
+		expect(title?.className).toBe('inline-block max-w-full');
+		const pieces = [...(title?.children ?? [])].filter((c) => c.tagName === 'SPAN');
+		expect(pieces.map((c) => c.textContent)).toEqual(['Sencha', 'Kagoshima', 'Bio', '50', 'g', '/', 'Dose-Nachfüllpack']);
+		expect(pieces.every((c) => c.className === 'inline-block max-w-full break-all')).toBe(true);
+		// A break may fall at each space (text between the boxes); none falls at the hyphen.
+		expect(title?.querySelectorAll('wbr').length).toBe(0);
+		expect([...(title?.childNodes ?? [])].filter((n) => n.nodeType === 3 && n.textContent !== '').map((n) => n.textContent)).toEqual([' ', ' ', ' ', ' ', ' ', ' ']);
+	});
+
+	it('cuts a name after a space, a slash, a dot or an underscore and never at a hyphen, and leaves a name above the bound in one piece', async () => {
+		const { bulkNameParts, BULK_KEY_PARTS_MAX } = await import('./bulk-runs.js');
+		expect(bulkNameParts('Grüntee-Mischung Nr. 3')).toEqual(['Grüntee-Mischung ', 'Nr. ', '3']);
+		expect(bulkNameParts('a/b.c_d-e f')).toEqual(['a/', 'b.', 'c_', 'd-e ', 'f']);
+		expect(bulkNameParts('')).toEqual([]);
+		const long = 'x '.repeat(BULK_KEY_PARTS_MAX);
+		expect(bulkNameParts(long)).toEqual([long]);
+		for (const v of ['Sencha 001', 'a  b', ' lead', 'trail ', '..x', 'x/./y']) expect(bulkNameParts(v).join('')).toBe(v);
 	});
 
 	// An undo's approval lists its targets in the same table, as blocks on a narrow screen (U-466).

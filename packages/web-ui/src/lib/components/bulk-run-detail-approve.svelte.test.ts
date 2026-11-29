@@ -2562,7 +2562,7 @@ describe('approving an undo, per target (U-466)', () => {
 		expect(box?.querySelector('[data-testid="bulk-target-admin"]')?.getAttribute('href')).toBe('https://demo.myshopify.com/admin/products/3');
 	});
 
-	it('stacks an undo\'s row under its name on a narrow screen and keeps its roles, and leaves the write\'s table as it was', async () => {
+	it('stacks an undo\'s row and a write\'s row under its name on a narrow screen, each with its own column head by the values, and keeps their roles', async () => {
 		run = undoRun();
 		targets = undoTargets();
 		await render();
@@ -2579,11 +2579,14 @@ describe('approving an undo, per target (U-466)', () => {
 		run = makeRun();
 		targets = TARGETS.map((x) => ({ ...x }));
 		await render();
+		// The preview of a write stacks the same way (U-387): side by side, its target column was too narrow for a name.
 		const writeRow = rows()[0]!;
-		expect(writeRow.className).not.toContain('block');
-		expect([...writeRow.children].map((c) => c.className)).toEqual(['py-1.5 pr-3', 'py-1.5']);
-		expect(target.querySelector('thead')?.className ?? '').toBe('');
-		expect(target.querySelector('.sm\\:hidden')).toBeNull();
+		expect(writeRow.getAttribute('role')).toBe('row');
+		expect(writeRow.className).toContain('block sm:table-row');
+		expect([...writeRow.children].map((c) => c.getAttribute('role'))).toEqual(['cell', 'cell']);
+		expect([...writeRow.children].map((c) => c.className)).toEqual(['block sm:table-cell pt-1.5 sm:pb-1.5 pr-3', 'block sm:table-cell pb-1.5 pt-1 sm:pt-1.5']);
+		expect(target.querySelector('thead')?.className).toBe('hidden sm:table-header-group');
+		expect(writeRow.children[1]!.querySelector('.sm\\:hidden')?.textContent).toBe(t('bulk.preview.before_after'));
 		expect([...target.querySelectorAll('th')].map((h) => h.textContent)).toContain(t('bulk.preview.before_after'));
 	});
 

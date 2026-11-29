@@ -763,6 +763,14 @@ export function bulkKeyParts(key: string): string[] {
 	return key.split(/(?<=[-._])/);
 }
 
+/** A target's name (a product's title) cut where it may break inside its box (U-387): after a space,
+ *  a slash, a dot or an underscore, never at a hyphen. Each piece keeps what ends it. A name above
+ *  {@link BULK_KEY_PARTS_MAX} characters stays one piece. */
+export function bulkNameParts(name: string): string[] {
+	if (name.length > BULK_KEY_PARTS_MAX) return [name];
+	return name.match(/[^./_\s]+[./_]*\s*|[./_\s]+/g) ?? [];
+}
+
 /** At most this many characters of a refused link's domain on the page (U-311). */
 export const BULK_LINK_DOMAIN_SHOWN_MAX = 64;
 /** A refused link's domain as the page names it: visible as text, and cut with „…“ past
