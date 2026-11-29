@@ -1299,6 +1299,16 @@ describe('the library\'s own sentences', () => {
 		expect(target.textContent).not.toContain('Run blocked');
 	});
 
+	it('a hold refusal without an amount falls back to the server\'s sentence, never a sentence with a gap', async () => {
+		runAnswer = { status: 400, body: { error: 'Run blocked: the engine sentence.', code: 'hold_exhausted' } };
+		await open([base('wf-n', 'No amount')]);
+		const run = [...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === t('workflow_library.run'));
+		run!.click();
+		await settle();
+		expect(target.querySelector('[data-page-error]')?.textContent).toBe('Run blocked: the engine sentence.');
+		expect(target.textContent).not.toContain('{cap}');
+	});
+
 	it('at a mark whose person cannot be told, names no one: neither in the note nor after a refused run', async () => {
 		const wf: Record<string, unknown> = { ...base('wf-u', 'Undetermined'), runs_as: { person: 'extern@kanzlei.example', ended: false, undetermined: true } };
 		runAnswer = { status: 403, body: { error: 'engine sentence', code: 'author_ended', runs_as: 'extern@kanzlei.example' } };
