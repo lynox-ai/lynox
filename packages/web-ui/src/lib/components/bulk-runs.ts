@@ -1237,9 +1237,9 @@ export function bulkTemplateParts(template: string, slots: readonly string[], va
 
 // A letter, mark, digit, format character or underscore beside a name makes it part of a longer
 // name; so does a dot that a browser reads as a full stop (U+3002, U+FF0E, U+FF61) before a further
-// label, or before what a browser still reads as the start of one (an escape, a hyphen, a second
-// dot: `shop.ch.%65vil`, `shop.ch.-evil`, `shop.ch..evil`). A user, a port, an escape or the page's
-// mark for a hidden character beside it
+// label, or before what joins a name on (any of HOST_JOINED, such as an escape or a hyphen, or a
+// second dot: `shop.ch.%65vil`, `shop.ch.-evil`, `shop.ch..evil`). A user, a port, an escape or the
+// page's mark for a hidden character beside it
 // (`shop.ch@other`, `other%2Eshop.ch`, `shop.ch\u27E8U+200B\u27E9other`), or a hyphen, makes it part
 // of another address too.
 const HOST_NAME_PART = /[\p{L}\p{M}\p{N}\p{Cf}_]/u;
