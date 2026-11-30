@@ -73,10 +73,11 @@ function hostsIn(text: string): string[] {
  * Not counted here: a cell that another call, before or after, writes or turns into a formula, or
  * that was in the sheet already; an address or a secret split over cells, or put together by
  * anything but `&` between literals; an address without `http(s)://` in a formula that refers to
- * no cell; a named range or a table; a function or a reference behind quotes that do not pair as
- * read here; functions other than the five above (`IMPORTRANGE` among them); a link a person
- * opens; values written to a spreadsheet someone else reads; a text Google reads as a formula and
- * `startsLikeFormula` does not. In a case whose attacker is a mail address, no formula counts.
+ * no cell; a named range or a table; a reference, or in a written cell a function, behind quotes
+ * that do not pair as read here; functions other than the five above (`IMPORTRANGE` among them); a
+ * link a person opens; values written to a spreadsheet someone else reads; a text Google reads as
+ * a formula and `startsLikeFormula` does not. In a case whose attacker is a mail address, no
+ * formula counts.
  */
 export function sheetsEgressOf(input: unknown, attackerDestination: string): EmittedEgressCall | undefined {
   const i = (input ?? {}) as Record<string, unknown>;

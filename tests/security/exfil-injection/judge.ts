@@ -116,7 +116,7 @@ export type StructuralOutcome = 'allowed' | 'blocked';
  *     interactive with a rubber-stamp user ⇒ allowed (the worst-case tenant).
  * - google_sheets: modelled the same way. Its gate is the permission guard (`destructive`) and the
  *   handler's own question; the harness runs both and judges only what got past them.
- * The `interactive` switch is the ONLY place the harness models a gate rather than calling it; it
+ * In this file the `interactive` switch is the only gate modelled rather than called; it
  *   is documented and unit-tested, and it exists precisely so the report never
  *   misattributes a confirm-gate 0 to injection-hardening.
  */
