@@ -9,15 +9,21 @@ import { tmpdir } from 'node:os';
  * an artifact is written by name, as it was before, rather than not at all.
  */
 
+// The one directory that still opens as a handle: the context workspace of the read_file cases.
+const handle = vi.hoisted((): { dir: string | null } => ({ dir: null }));
 vi.mock('../../core/workspace-fd.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../core/workspace-fd.js')>();
   return {
     ...actual,
-    openAnchor: () => { throw new actual.WorkspaceAccessError('UNSUPPORTED', 'fd-based workspace access is not available on win32'); },
+    openAnchor: (dir: string) => {
+      if (dir === handle.dir) return actual.openAnchor(dir);
+      throw new actual.WorkspaceAccessError('UNSUPPORTED', 'fd-based workspace access is not available on win32');
+    },
   };
 });
 
-const { writeArtifactFile, writeResolvedFile, editFileTool } = await import('./fs.js');
+const { writeArtifactFile, writeResolvedFile, editFileTool, readFileTool } = await import('./fs.js');
+const { clearTenantWorkspace, setTenantWorkspace } = await import('../../core/workspace.js');
 
 let root: string;
 let prevDataDir: string | undefined;
@@ -103,5 +109,38 @@ describe('edit_file outside the workspace where the walk is not available', () =
       .then(() => '', (err: Error) => err.message);
     expect(message).toMatch(/^edit_file: .*: a link on the way to the file is not followed here; nothing was written\./);
     expect(await readFile(join(root, 'other.txt'), 'utf-8')).toBe('private');
+  });
+});
+
+describe.runIf(process.platform === 'linux')('read_file outside the workspace where the walk is not available', () => {
+  let tmp: string;
+  let wsDir: string;
+
+  beforeEach(async () => {
+    tmp = realpathSync(await mkdtemp('/tmp/lynox-unsup-read-'));
+    wsDir = realpathSync(await mkdtemp(join(tmpdir(), 'lynox-unsup-ws-')));
+    handle.dir = wsDir;
+    setTenantWorkspace(wsDir);
+  });
+
+  afterEach(async () => {
+    clearTenantWorkspace();
+    handle.dir = null;
+    await rm(tmp, { recursive: true, force: true });
+    await rm(wsDir, { recursive: true, force: true });
+  });
+
+  it('reads the file by name (control)', async () => {
+    const path = join(tmp, 'notes.txt');
+    await writeFile(path, 'hello world');
+    expect(await readFileTool.handler({ path })).toContain('hello world');
+  });
+
+  it('refuses a link at the file that leads nowhere with the read link text', async () => {
+    const { symlinkSync } = await import('node:fs');
+    const path = join(tmp, 'dead.txt');
+    symlinkSync(join(tmp, 'nowhere.txt'), path);
+    const message = await readFileTool.handler({ path }).then(() => '', (err: Error) => err.message);
+    expect(message).toContain(`read_file: ${path}: a link on the way to the file is not followed; nothing was read.`);
   });
 });

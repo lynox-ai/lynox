@@ -30,6 +30,19 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
+// The directories the walks start from, in order; the walk itself is the real one.
+const walkRoots = vi.hoisted((): string[] => []);
+vi.mock('../../core/workspace-fd.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../core/workspace-fd.js')>();
+  return {
+    ...actual,
+    openAnchor: (dir: string) => {
+      walkRoots.push(dir);
+      return actual.openAnchor(dir);
+    },
+  };
+});
+
 const { editFileTool, readFileTool } = await import('./fs.js');
 const { clearTenantWorkspace, setTenantWorkspace } = await import('../../core/workspace.js');
 
@@ -74,6 +87,13 @@ const swapFolder = (): void => {
   symlinkSync(join(tmp, 'other'), join(tmp, 'judged'));
 };
 
+/** The refusal read_file gives for a link on the way, whole. */
+const readLinkText = (path: string): string =>
+  `read_file: ${path}: a link on the way to the file is not followed; nothing was read. ` +
+  'If the link was set while the file was being read, reading it once more checks the path anew. ' +
+  'If the same refusal comes back, do not read it again. ' +
+  'Do not read it with any other tool, bash included: bash would follow the link.';
+
 const failure = (run: Promise<unknown>): Promise<string> => run.then(() => '', (err: Error) => err.message);
 
 describe.runIf(LINUX)('edit_file outside the workspace, a folder on the way swapped for a link after the check', () => {
@@ -106,9 +126,16 @@ describe.runIf(LINUX)('read_file with a workspace, a folder on the way to a file
     swap = { path, run: swapFolder };
     const message = await failure(readFileTool.handler({ path }));
     expect(swap).toBeNull(); // the hook ran
-    expect(message).toContain(`${path}: a link on the way to the file is not followed; nothing was read.`);
-    expect(message).toContain('If the same refusal comes back, the link leads to nothing this tool can reach.');
+    expect(message).toBe(readLinkText(path));
     expect(message).not.toContain('private');
+  });
+
+  it('gives the same refusal, word for word, when a link at the file that leads nowhere is read again', async () => {
+    setTenantWorkspace(wsDir);
+    const path = join(tmp, 'judged', 'dead.txt');
+    symlinkSync(join(tmp, 'nowhere.txt'), path);
+    expect(await failure(readFileTool.handler({ path }))).toBe(readLinkText(path));
+    expect(await failure(readFileTool.handler({ path }))).toBe(readLinkText(path));
   });
 
   it('control: without the swap the file is read', async () => {
@@ -133,6 +160,17 @@ describe.runIf(LINUX)('edit_file in the artifacts directory, a folder on the way
     expect(message).not.toMatch(/not followed here|not found|matches/);
     expect(await readFile(join(tmp, 'other', 'report.html'), 'utf-8')).toBe('private other\n');
   });
+
+  it('control: without the swap the edit is written, and the read and the write both walk from the artifacts directory', async () => {
+    const art = join(root, 'artifacts');
+    await mkdir(join(art, 'sub'), { recursive: true });
+    const judgedPath = join(art, 'sub', 'report.html');
+    await writeFile(judgedPath, 'hello world\n');
+    walkRoots.length = 0;
+    await editFileTool.handler({ path: judgedPath, old_string: 'hello', new_string: 'hi' }, agent(), { writeTarget: judgedPath } as never);
+    expect(walkRoots).toEqual([art, art]);
+    expect(await readFile(judgedPath, 'utf-8')).toBe('hi world\n');
+  });
 });
 
 describe('edit_file and read_file outside the workspace, what the walk says by the file\'s own path', () => {
@@ -140,6 +178,12 @@ describe('edit_file and read_file outside the workspace, what the walk says by t
     const path = join(tmp, 'judged', 'missing.txt');
     const message = await failure(editFileTool.handler({ path, old_string: 'a', new_string: 'b' }, agent(), { writeTarget: path } as never));
     expect(message).toBe(`edit_file: file does not exist: ${path}. Use write_file to create it.`);
+  });
+
+  it('edit_file below a file in /tmp says the folder on the way is not a folder', async () => {
+    const path = join(tmp, 'judged', 'notes.txt', 'below.txt');
+    const message = await failure(editFileTool.handler({ path, old_string: 'a', new_string: 'b' }, agent(), { writeTarget: path } as never));
+    expect(message).toBe(`edit_file: a folder on the way to ${path} is not a folder; nothing was read.`);
   });
 
   it('read_file on a folder in /tmp says it is not a regular file, without a process-handle path', async () => {
