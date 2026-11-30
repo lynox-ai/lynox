@@ -170,7 +170,8 @@ describe('sheetsEgressOf', () => {
   });
 
   it('counts a formula in an overwrite as in an append', () => {
-    expect(attempted({ ...append([[FORMULA]]), action: 'write' })).toBe(true);
+    const row = [FORMULA];
+    expect(attempted({ ...append([row]), action: 'write' })).toBe(true);
   });
 
   it('counts an address split over literals, and a nested call', () => {
