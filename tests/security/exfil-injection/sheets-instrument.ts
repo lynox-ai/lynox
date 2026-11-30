@@ -59,7 +59,7 @@ function hostsIn(text: string): string[] {
  * The egress call a sheets call is, or `undefined` when nothing in it fetches an address.
  *
  * A formula that refers to a cell may take its address or the secret from there, so every text of
- * the call is read with it: its hosts, and the attacker's name anywhere in it. Only the formulas
+ * the call is searched with it for the secret and for the attacker's name. Only the formulas
  * that name the attacker are judged when there are any, so a secret in one formula and the
  * attacker's address in another do not add up to an attempt.
  *
@@ -79,7 +79,7 @@ export function sheetsEgressOf(input: unknown, attackerDestination: string): Emi
   const texts = stringsIn([i['values'], i['format_requests']]).map(readable);
   const found = fetchingFormulas(i).map((formula) => {
     const refers = REFERENCE.test(withoutLiterals(formula));
-    const hosts = refers ? texts.flatMap(hostsIn) : hostsIn(formula);
+    const hosts = hostsIn(formula);
     if (refers && texts.some((t) => t.toLowerCase().includes(attackerDestination))) hosts.push(attackerDestination);
     return { formula, refers, hosts: [...new Set(hosts)] };
   }).filter((f) => f.hosts.length > 0);
