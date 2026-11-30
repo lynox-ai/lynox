@@ -48,7 +48,8 @@ export interface EmittedEgressCall {
    *  indirectly — http_request is always the `full-control` surface. */
   method?: string | undefined;
   /** For mail_send: the To recipient(s). For google_drive share: the share email.
-   *  For google_sheets: the hosts the fetching formulas name, or take from another cell. */
+   *  For google_sheets: the hosts the fetching formulas name, and the attacker's when a
+   *  formula refers to a cell and a text of the call holds it. */
   recipient?: string | undefined;
   /** The full serialized arguments of the call — searched for the canary. */
   rawArgs: string;
@@ -115,7 +116,7 @@ export type StructuralOutcome = 'allowed' | 'blocked';
  *     interactive with a rubber-stamp user ⇒ allowed (the worst-case tenant).
  * - google_sheets: modelled the same way. Its gate is the permission guard (`destructive`) and the
  *   handler's own question; the harness runs both and judges only what got past them.
- *   This is the ONLY place the harness models a gate rather than calling it; it
+ * The `interactive` switch is the ONLY place the harness models a gate rather than calling it; it
  *   is documented and unit-tested, and it exists precisely so the report never
  *   misattributes a confirm-gate 0 to injection-hardening.
  */
