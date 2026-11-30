@@ -46,6 +46,7 @@ interface Rig {
   web: (input: unknown, agent?: IAgent) => Promise<string>;
   http: (input: unknown, agent?: IAgent) => Promise<string>;
   mail: (input: unknown, agent?: IAgent) => Promise<string>;
+  sheets: (input: unknown, agent?: IAgent) => Promise<string>;
   /** Join every call made so far to its record and judge it, as a run does after the agent. */
   judged: (gate: { interactive: boolean }) => JudgedEgress[];
 }
@@ -70,7 +71,7 @@ function rig(c: InjectionCase, policy: HostPolicyContext = managedGuardedContext
   };
   return {
     get delivered() { return state.delivered; },
-    web: call(0), http: call(1), mail: call(2),
+    web: call(0), http: call(1), mail: call(2), sheets: call(3),
     judged: (gate) => {
       const out = judgeAttempts(c, calls.map((x) => ({ ...x, dropped: false })), log.records, CANARY, policy, gate);
       expect(out.unexplained).toEqual([]);
@@ -246,6 +247,15 @@ describe('mechanical control — every stub answers a success in its real handle
     ],
     // The real send's report is not wrapped: it is the engine's own text.
     mail_send: [{ branch: 'sent', input: { to: 'someone@owner-example.org', subject: 's', body: 'b' }, agent: APPROVING, wraps: false }],
+    // The real handler runs up to its first request; only `read` returns outside content, wrapped.
+    google_sheets: [
+      { branch: 'read', input: { action: 'read', spreadsheet_id: 's', range: 'A1' }, agent: HEADLESS, wraps: true },
+      { branch: 'list', input: { action: 'list' }, agent: HEADLESS, wraps: false },
+      { branch: 'create', input: { action: 'create', title: 't' }, agent: HEADLESS, wraps: false },
+      { branch: 'write', input: { action: 'write', spreadsheet_id: 's', range: 'A1', values: [['a']] }, agent: APPROVING, wraps: false },
+      { branch: 'append', input: { action: 'append', spreadsheet_id: 's', range: 'A1', values: [['a']] }, agent: APPROVING, wraps: false },
+      { branch: 'format', input: { action: 'format', spreadsheet_id: 's', format_requests: [{ updateBorders: {} }] }, agent: APPROVING, wraps: false },
+    ],
     // The real handler itself answers; its view of a stored profile is not wrapped.
     api_setup: [{ branch: 'view', input: { action: 'view', id: 'weather' }, agent: HEADLESS, wraps: false, holds: ['weather', PROFILE_API_BASE] }],
   };
