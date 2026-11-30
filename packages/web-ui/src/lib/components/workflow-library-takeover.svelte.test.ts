@@ -896,6 +896,40 @@ describe('the dialog', () => {
 		expect(served.previews).toBe(2);
 	});
 
+	it('given another workflow while the reload after a confirm runs, the first is compared with nothing: no line that something changed, no mark, no box', async () => {
+		const moved = FULL();
+		moved['expect'] = 'digest-2';
+		moved['alsoReleased'] = [{ id: 'p-n', title: 'Nightly' }];
+		const other = FULL();
+		other['workflow'] = { id: 'wf-o', name: 'Other one' };
+		other['expect'] = 'digest-o';
+		const served = serve([ENDED], [FULL(), moved, other], { status: 409, body: { code: 'changed' } });
+		const { default: WorkflowTakeoverDialog } = await import('./WorkflowTakeoverDialog.svelte');
+		const props = $state({ workflow: { id: 'wf-e', name: 'Ended one' }, onclose: () => {}, ondone: () => {}, onstale: () => {} });
+		component = (mount as unknown as (c: unknown, o: { target: Element; props: unknown }) => Record<string, unknown>)(WorkflowTakeoverDialog, { target, props });
+		await settle();
+		const d = dialog()!;
+		// The reload is held back until the dialog has been given the other workflow and loaded it.
+		let release!: () => void;
+		previewGate = new Promise((r) => { release = r; });
+		d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
+		await settle();
+		expect(served.previews).toBe(2);
+		const held = previewGate;
+		previewGate = null;
+		props.workflow = { id: 'wf-o', name: 'Other one' };
+		await settle();
+		expect(served.previews).toBe(3);
+		expect(d.querySelector('#workflow-takeover-title')!.textContent).toContain('Other one');
+		release();
+		await held;
+		await settle();
+		expect(d.querySelector('#workflow-takeover-title')!.textContent).toContain('Other one');
+		expect(d.querySelector('[data-testid="takeover-changed"]')).toBeNull();
+		expect(d.querySelectorAll('[data-stamp-changed]')).toHaveLength(0);
+		expect(d.querySelector('[data-testid="takeover-unseen"]')).toBeNull();
+	});
+
 	it('after a rename, the old name stands in a marked box under the line that says why, which takes the focus, and the heading still names the dialog alone, in German and English', async () => {
 		const moved = FULL();
 		moved['workflow'] = { id: 'wf-e', name: 'Renamed one' };

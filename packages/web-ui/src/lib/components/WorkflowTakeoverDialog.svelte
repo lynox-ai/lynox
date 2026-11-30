@@ -165,11 +165,12 @@
 			const outcome = takeoverOutcome(res.status, body, !res.ok && refusalNamesSupport(body?.code) ? await isHosted() : false);
 			if (outcome.kind === 'taken_over') { ondone(outcome.stillOff); return; }
 			if (outcome.kind === 'changed') {
-				// Given another workflow meanwhile, the dialog has loaded that one already.
+				// Given another workflow meanwhile, the dialog has loaded that one already. Given one while
+				// this reload runs, its load overtakes this one, which then answers false (`generation`).
 				if (workflow.id !== id) return;
 				// The line says the new state is shown below, so it goes up only once it is.
 				changedLine = '';
-				if (await load() && preview !== null && workflow.id === id) {
+				if (await load() && preview !== null) {
 					changedLine = outcome.text;
 					// A step's note counts too: a known connection that changed hands changes the step. A step
 					// whose target is set only when it runs has no note; whether it is one is in the step itself
