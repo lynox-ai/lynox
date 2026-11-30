@@ -446,8 +446,7 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 		if (insideTag(acc)) return acc + escapeHtml(raw) + part;
 		// A value that IS the whole question is the question's prose: there is no frame to set it
 		// apart from. In a quote or a code block the frame set it apart already.
-		// An empty value has nothing to set apart, so it draws no empty box either.
-		if (lone || raw === '' || insideQuote(acc) || insideCodeBlock(acc)) return acc + escapeValueText(raw, lone) + part;
+		if (lone || insideQuote(acc) || insideCodeBlock(acc)) return acc + escapeValueText(raw, lone) + part;
 		// In its box a quoted value is shown as written: the box is the boundary, not the escapes.
 		return acc + VALUE_BOX_OPEN + boxedPieces(isQuoted ? unescapeQuoted(raw) : raw) + VALUE_BOX_CLOSE + part;
 	}, '');

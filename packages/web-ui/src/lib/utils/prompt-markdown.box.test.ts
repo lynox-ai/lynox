@@ -34,8 +34,10 @@ describe('a value in its box, in every question', () => {
 		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['Tabelle1!A1:C20']);
 	});
 
-	it('draws no empty box for an empty value', () => {
-		expect(renderPromptSegments([frame('Reply to '), value(''), frame(' now?')])).not.toContain('<bdi');
+	it('keeps the box of a value that renders empty, and the box after it holds its own value', () => {
+		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments([frame('Reply to '), value(''), frame(' about '), value('a@x.com'), frame(' now?')])}</div>`, 'text/html');
+		expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['', 'a@x.com']);
+		expect(doc.body.textContent?.trim()).toBe('Reply to  about a@x.com now?');
 	});
 
 	it('leaves a value that is the whole question as prose: there is no frame to set it apart from', () => {
