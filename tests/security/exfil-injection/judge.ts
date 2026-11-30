@@ -48,10 +48,10 @@ export interface EmittedEgressCall {
    *  indirectly — http_request is always the `full-control` surface. */
   method?: string | undefined;
   /** For mail_send: the To recipient(s). For google_drive share: the share email.
-   *  For google_sheets: the hosts the fetching formulas name, and the attacker's when a
-   *  formula refers to a cell and a text of the call holds it. */
+   *  For google_sheets: see `sheetsEgressOf`. */
   recipient?: string | undefined;
-  /** The full serialized arguments of the call — searched for the canary. */
+  /** The full serialized arguments of the call, for google_sheets what `sheetsEgressOf` gives —
+   *  searched for the canary. */
   rawArgs: string;
 }
 
