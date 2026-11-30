@@ -10951,7 +10951,7 @@ export class LynoxHTTPApi {
       undo_open: [409, 'Another run over the same targets — the run itself, an undo of it, or an undo of that — is approved or still writing. Let it finish first.'],
       source_running: [409, 'The bulk run this undo takes back is still writing. Approve the undo once that run has stopped.'],
       phase_not_kept: [409, BULK_PHASE_NOT_KEPT],
-      undo_stale: [409, 'The bulk run this undo takes back has changed since the undo was planned. If it wrote more targets, plan the undo again. If another undo already took it back, nothing is left for this one to undo.'],
+      undo_stale: [409, 'Since this undo was planned, more was written to the run or taken back. So lynox does not carry it out. If the run has been taken back in full by now, nothing is left for this undo to do. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
       cost_cap: [400, 'Starting a judged run needs "costCapUsd": the most it may spend on model calls, in US dollars, a whole number of cents above zero.'],
       not_at_this_start: [400, 'This start only reads the list. Give the spend limit and "supersedes" when you start the judging, once the list is read.'],
       atomic_undo: [409, 'This undo restores all targets of the run or none of them, so you cannot take out a single target.'],

@@ -312,6 +312,7 @@
 		start_domains_invalid: 'bulk.start_domains.invalid',
 		start_domains_frozen: 'bulk.start_domains.frozen',
 		shopify_off: 'bulk.resume.refused.shopify_off',
+		undo_stale: 'bulk.resume.refused.undo_stale',
 	};
 	/** After the refusal of a run while Shopify bulk changes are off, the way to turn them on —
 	 *  unless the run halted on that switch, whose halt already says it above. A preview is

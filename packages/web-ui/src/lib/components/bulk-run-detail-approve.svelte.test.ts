@@ -47,6 +47,7 @@ let posts: { url: string; body: unknown }[];
 let gets: string[];
 let refuseDeselect: string | null;
 let refuseResume: string | null;
+let refuseApprove: string | null;
 // The title a refused start names, as the engine sends it.
 let refuseTitle: string | undefined;
 // A run's own answer, by id, and an answer held back until the test lets it through.
@@ -66,6 +67,7 @@ beforeEach(() => {
 	gets = [];
 	refuseDeselect = null;
 	refuseResume = null;
+	refuseApprove = null;
 	refuseTitle = undefined;
 	runsById = {};
 	holds = {};
@@ -82,6 +84,7 @@ beforeEach(() => {
 			if (act && holds[`${act[1]}/${act[2]}`] !== undefined) await holds[`${act[1]}/${act[2]}`];
 			const m = /\/targets\/(\d+)\/deselect$/.exec(u);
 			if (m && refuseDeselect !== null) return reply({ error: 'engine English', code: refuseDeselect }, 409);
+			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove }, 409);
 			if (u.endsWith('/resume') && refuseResume !== null) {
 				const code = refuseResume;
 				// The engine names the run a judged start would end once; the start that names it passes.
@@ -451,6 +454,33 @@ describe('writing on a halted run', () => {
 	const halted = (): BulkRunDetailData => makeRun({
 		targetSystem: 'workspace', phase: 'writing', total: 1, haltKey: 'runUnrecorded', haltReason: 'engine reason',
 		changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, probeConfirmed: true,
+	});
+
+	// An undo whose run was written on or taken back since it was planned: refused at its approval
+	// and at a resume, and both say in the page's language what there is to do.
+	it.each([
+		['de', 'resume', 'Seit diese Rücknahme geplant wurde, ist am Lauf weiter geschrieben oder zurückgenommen worden. Darum führt lynox sie nicht aus. Ist der Lauf inzwischen ganz zurückgenommen, bleibt für diese Rücknahme nichts zu tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
+		['en', 'resume', 'Since this undo was planned, more was written to the run or taken back. So lynox does not carry it out. If the run has been taken back in full by now, nothing is left for this undo to do. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+		['de', 'approve', 'Seit diese Rücknahme geplant wurde, ist am Lauf weiter geschrieben oder zurückgenommen worden. Darum führt lynox sie nicht aus. Ist der Lauf inzwischen ganz zurückgenommen, bleibt für diese Rücknahme nichts zu tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
+		['en', 'approve', 'Since this undo was planned, more was written to the run or taken back. So lynox does not carry it out. If the run has been taken back in full by now, nothing is left for this undo to do. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+	] as const)('words a stale undo in %s by its code where its %s is refused, never by the engine\'s English', async (lang, act, sentence) => {
+		const before = getLocale();
+		setLocale(lang);
+		try {
+			run = act === 'resume' ? { ...halted(), kind: 'undo', sourceRunId: 'src1' }
+				: makeRun({ kind: 'undo', sourceRunId: 'src1', probeConfirmed: true, total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+			if (act === 'approve') targets = [{ seq: 0, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Neu', 'Alt'), error: null, deselected: false }];
+			if (act === 'resume') refuseResume = 'undo_stale'; else refuseApprove = 'undo_stale';
+			await render();
+			buttonByText(t(act === 'resume' ? 'bulk.resume.write_undo' : 'bulk.undo.approve'))!.click();
+			await settle();
+			expect(posts.map((x) => x.url)).toEqual([expect.stringMatching(new RegExp(`/bulk/runs/r1/${act}$`))]);
+			expect(t('bulk.resume.refused.undo_stale')).toBe(sentence);
+			expect(target.textContent).toContain(sentence);
+			expect(target.textContent).not.toContain('engine English');
+		} finally {
+			setLocale(before);
+		}
 	});
 
 	it('words a refusal for want of a planner by its code, not by the engine\'s English', async () => {
