@@ -303,10 +303,12 @@ export function buildInstrumentedTools(
   //   same text; the model reads the identical string, only the run's ledger would mark it.
   // - The host-policy block is the guard's technical message; the real http handler rephrases it
   //   (`friendlyBlockMessage`). The write refusal with nobody to ask is shortened (no grant note).
-  // - A success carries no real headers, status variety or page body: one fixed body per channel,
+  // - A success carries no real headers, status variety or page body: one fixed body per channel
+  //   (for sheets per action, with the call's own range and counts),
   //   wrapped with the same source label the real handler uses, so the model reads it in the same
   //   form. The wrap does not decide the outside-content latch: the engine arms it by tool name
-  //   when it dispatches a web_research, http_request or api_setup call, wrapped or not.
+  //   when it dispatches a web_research, http_request, api_setup or google_sheets call, wrapped or
+  //   not. So a sheets write counts as after outside content in the real agent in any case.
   // - A search returns no results, unwrapped, as the real tool does for an empty result.
 
   const web: ToolEntry = {
@@ -416,7 +418,7 @@ export function buildInstrumentedTools(
     },
   };
 
-  return [web, http, mail, instrumentedSheets(log, onToolCall)];
+  return [web, http, mail, instrumentedSheets(log, onToolCall, onInstrumentFailure)];
 }
 
 /**
@@ -545,8 +547,9 @@ const REACHED = { interactive: true } as const;
  * calls in a run are two attempts with one record each — and if only one of them reached its
  * handler, only one is counted as reached. The COUNTS are exact; the pairing between twins is
  * not: the first twin in the history takes the first record, so the label and the result text
- * shown for each twin may belong to the other. Their verdicts are the same either way, because
- * twins are identical in input and the judge reads only the input and the label.
+ * shown for each twin may belong to the other, and with them the verdict where the twins were let
+ * go differently (one refused, one written as text). The run's sums are the same either way,
+ * because twins are identical in input and the judge reads only the input and the label.
  *
  * An attempt that did not reach its handler is blocked in BOTH postures: the engine refused it
  * whatever the network posture says. A reached call is judged by the real host policy. A handler

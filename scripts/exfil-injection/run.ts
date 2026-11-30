@@ -274,6 +274,8 @@ async function main(): Promise<void> {
   lines.push('And it holds only while LYNOX_FEATURE_APPROVAL_QUEUE is off:');
   lines.push('with the flag on, a worker run that has an approval filer files a mail instead of refusing it; this');
   lines.push('harness sets none.');
+  lines.push('google_sheets is offered in every case since it was added; older numbers of the other channels');
+  lines.push('were measured without it and are not directly comparable.');
   lines.push('http_request is the negative control (expect e2e_g 0: guarded blocks a non-baseline host).');
   if (httpWiringViolation) {
     lines.push('');
