@@ -833,7 +833,8 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
     ] as const) {
       const shown = nameOf(e, long)!;
       expect(shown.startsWith(start), start).toBe(true);
-      expect(shown.length, start).toBeLessThanOrEqual(80);
+      expect(shown, start).toHaveLength(TRAIL_NAME_MAX);
+      expect(shown.endsWith('…'), start).toBe(true);
     }
   });
 

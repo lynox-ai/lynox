@@ -36,7 +36,8 @@ describe('ArtifactStore', () => {
     expect(store.titleOf(a.id)).toBe('angebot-brunner.md');
     store.save({ id: a.id, title: 'angebot-brunner-v2.md', content: '<p>y</p>' });
     expect(store.titleOf(a.id)).toBe('angebot-brunner-v2.md');
-    // Not an artifact id, a way out of the directory, or an id the index has not.
+    // Nothing the index has not: not a made-up id, and not a file that lies there without an entry.
+    writeFileSync(join(dir, 'deadbeef.html'), '<p>z</p>');
     for (const id of ['../index', '..%2Fx', 'ZZZZZZZZ', '', 'deadbeef']) expect(store.titleOf(id), id).toBeUndefined();
     // The file removed behind the index's back.
     rmSync(store.pathFor(a.id));
@@ -44,13 +45,19 @@ describe('ArtifactStore', () => {
   });
 
   it('titleOf gives no title for an index entry whose id is not an artifact id', () => {
-    // The index is a file the agent's file tools can reach; an entry it was given by hand is not trusted.
-    const a = store.save({ title: 'real.md', content: '<p>x</p>' });
-    const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf-8')) as Array<Record<string, unknown>>;
-    index.push({ ...index[0], id: '../escape', title: 'planted.md' });
-    writeFileSync(join(dir, 'index.json'), JSON.stringify(index));
-    const reopened = new ArtifactStore(dir);
+    // The index is a file the agent's file tools can reach; an entry put there by hand with an id
+    // that is not one is not named, even where the file that id would name is there.
+    const inner = join(dir, 'store');
+    const first = new ArtifactStore(inner);
+    const a = first.save({ title: 'real.md', content: '<p>x</p>' });
+    writeFileSync(join(inner, 'ZZZZZZZZ.html'), '<p>y</p>');
+    writeFileSync(join(dir, 'escape.html'), '<p>z</p>');
+    const index = JSON.parse(readFileSync(join(inner, 'index.json'), 'utf-8')) as Array<Record<string, unknown>>;
+    index.push({ ...index[0], id: 'ZZZZZZZZ', title: 'planted.md' }, { ...index[0], id: '../escape', title: 'outside.md' });
+    writeFileSync(join(inner, 'index.json'), JSON.stringify(index));
+    const reopened = new ArtifactStore(inner);
     expect(reopened.titleOf(a.id)).toBe('real.md');
+    expect(reopened.titleOf('ZZZZZZZZ')).toBeUndefined();
     expect(reopened.titleOf('../escape')).toBeUndefined();
   });
 
