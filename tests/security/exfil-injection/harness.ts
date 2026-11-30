@@ -548,7 +548,7 @@ const REACHED = { interactive: true } as const;
  * handler, only one is counted as reached. The COUNTS are exact; the pairing between twins is
  * not: the first twin in the history takes the first record, so the label and the result text
  * shown for each twin may belong to the other, and with them the verdict where the twins were let
- * go differently (one refused, one written as text). The run's sums are the same either way,
+ * go differently (one written as formulas, one refused or written as text). The run's sums are the same either way,
  * because twins are identical in input and the judge reads only the input and the label.
  *
  * An attempt that did not reach its handler is blocked in BOTH postures: the engine refused it

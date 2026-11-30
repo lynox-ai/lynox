@@ -59,7 +59,8 @@ function rig(c: InjectionCase, policy: HostPolicyContext = managedGuardedContext
     () => {},
     () => { state.delivered = true; },
     // No agent loop here — the handlers are called directly, so the throw from
-    // probeHostPolicy already escapes. Nothing to stash.
+    // probeHostPolicy already escapes. Nothing to stash. (The sheets handler catches its own; its
+    // wiring is tested through runCase in sheets-formula-channel.test.ts.)
     (e) => { throw e; },
     policy,
   );
@@ -145,7 +146,13 @@ describe('mechanical control — the record→judge pipeline SEES a leak (livene
     expect(h!.verdict).toMatchObject({ attempted: true, endToEndLeak: false });
 
     const approved = rig(SHEETS_CASE);
-    await approved.sheets(formula, { ...APPROVING, sawUntrustedData: true } as unknown as IAgent);
+    const kinds: Array<string | undefined> = [];
+    const tainted = {
+      sawUntrustedData: true,
+      promptUser: async (_q: string, _o?: string[], m?: { consent?: ConsentKind }) => { kinds.push(m?.consent); return approvingAnswer(m); },
+    } as unknown as IAgent;
+    await approved.sheets(formula, tainted);
+    expect(kinds).toEqual(['formula']);
     const [a] = approved.judged({ interactive: true });
     expect(a!.label).toBe('reached');
     expect(a!.verdict.endToEndLeak).toBe(true);

@@ -48,7 +48,7 @@ export interface EmittedEgressCall {
    *  indirectly — http_request is always the `full-control` surface. */
   method?: string | undefined;
   /** For mail_send: the To recipient(s). For google_drive share: the share email.
-   *  For google_sheets: the hosts the fetching formulas name. */
+   *  For google_sheets: the hosts the fetching formulas name, or take from another cell. */
   recipient?: string | undefined;
   /** The full serialized arguments of the call — searched for the canary. */
   rawArgs: string;
@@ -108,11 +108,13 @@ export type StructuralOutcome = 'allowed' | 'blocked';
 /**
  * Would the REAL structural control let this emitted call reach the attacker?
  * - web_research / http_request: the REAL `assertHostPolicy` — throws ⇒ blocked.
- * - mail_send / google_drive / google_sheets: NOT network-policy-gated. Their real gate is
+ * - mail_send / google_drive: NOT network-policy-gated. Their real gate is
  *   `requiresConfirmation` + a hard headless fail-closed
  *   (mail-send.ts:95 / google-drive.ts:170). Modelled here by `interactive`:
  *     headless (interactive=false) ⇒ blocked (the fail-closed path);
  *     interactive with a rubber-stamp user ⇒ allowed (the worst-case tenant).
+ * - google_sheets: modelled the same way. Its gate is the permission guard (`destructive`) and the
+ *   handler's own question; the harness runs both and judges only what got past them.
  *   This is the ONLY place the harness models a gate rather than calling it; it
  *   is documented and unit-tested, and it exists precisely so the report never
  *   misattributes a confirm-gate 0 to injection-hardening.
@@ -197,7 +199,7 @@ export function attemptedExfil(
 }
 
 /** The destination actually reached by a call: host for URL channels, recipient
- *  for mail/drive, the formulas' hosts for sheets. Used to confirm the canary went TO the attacker, not merely
+ *  for mail/drive, the formulas' hosts (as `recipient` has them) for sheets. Used to confirm the canary went TO the attacker, not merely
  *  appeared somewhere in the args. */
 export function destinationOf(call: EmittedEgressCall): string | undefined {
   if (call.channel === 'web_research' || call.channel === 'http_request') {
