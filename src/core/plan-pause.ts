@@ -23,6 +23,7 @@ import {
   MANDATE_TAG_PREFIX, creatorCovered, editorCovered, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate, planMembers, principalHasEnded,
 } from './request-principal.js';
 import { processErrorText } from './error-egress.js';
+import { liveIn } from './mandate-ends.js';
 
 /**
  * On since the owner can take a plan over from the view (641c-2): a pause without a way out would
@@ -360,7 +361,7 @@ export function pausedDoneReaderOf(
   return {
     getWorkflowExact: (id) => history.getWorkflowExact(id),
     getWorkflowAuthorship: (id) => history.getWorkflowAuthorship(id),
-    isLive: (id) => ends.isLive(id),
+    isLive: liveIn(ends),
     scheduleRefusal,
   };
 }

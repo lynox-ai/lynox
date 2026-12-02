@@ -30,6 +30,8 @@ export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
 	'bulk.halt.consentOutdated_undo', 'bulk.halt.consentOutdated_more_undo', 'bulk.halt.discarded_undo',
 	// Only the owner starts an undo again: a mandate reads that the owner does it, and where.
 	'bulk.sent_unknown.one_undo', 'bulk.sent_unknown.many_undo',
+	// Only the owner plans an undo: a mandate reads that the owner starts a rolled-back one again.
+	'bulk.halt.atomicRolledBack_undo', 'bulk.halt.atomicTimeRolledBack_undo',
 	'bulk.invalid.before_has_shop_markup', 'bulk.invalid.before_has_shop_markup_undated',
 ]);
 
@@ -423,6 +425,14 @@ export function bulkResumeKind(
 	return BULK_RESUME_WRITE.has(run.haltKey) ? 'write' : null;
 }
 
+/** How many targets the run's own writes reached: the head's written and taken back. A target
+ *  found already holding its value (the head's `unchanged`) was not written by the run, by a write
+ *  run or an undo alike, so a sentence that says what the run wrote stays does not count it. An
+ *  engine that sends no head classes counts what it applied. */
+export function bulkWroteCount(run: Pick<BulkRunDetailData, 'applied' | 'heads'>): number {
+	return run.heads !== undefined ? run.heads.written + run.heads.takenBack : run.applied;
+}
+
 /** The page's own sentences for a write run's halt (`bulkResumeKind` not null): why it halted,
  *  what the owner can do first, and for a halt on failures how many failed so far and what the
  *  next pass may still fail. Every count comes from the engine: the page computes none of them. */
@@ -453,10 +463,10 @@ export function bulkResumeText(
 		// Going on by checking: the cause leaves out "continue it here", the way follows the check.
 		: key === 'shopifyWriteOff' && kind === 'check' ? i18n.t('bulk.halt.shopifyWriteOff_check')
 		// "wrote nothing" only where nothing of the run was written or sent.
-		: key === 'consentOutdated' ? i18n.tf(bulkHaltKeyOf(run, run.applied === 0 && run.sentUnknown === 0 ? 'bulk.halt.consentOutdated' : 'bulk.halt.consentOutdated_more'), {
+		: key === 'consentOutdated' ? i18n.tf(bulkHaltKeyOf(run, bulkWroteCount(run) === 0 && run.sentUnknown === 0 ? 'bulk.halt.consentOutdated' : 'bulk.halt.consentOutdated_more'), {
 			field: bulkConsentFields(run.consentFields, i18n), path: `${i18n.t('nav.settings')} → ${i18n.t('settings.apis')}`,
 		})
-		: key === 'productWriteNotAsked' ? i18n.t(bulkHaltKeyOf(run, run.applied === 0 && run.sentUnknown === 0 ? 'bulk.halt.productWriteNotAsked' : 'bulk.halt.productWriteNotAsked_more'))
+		: key === 'productWriteNotAsked' ? i18n.t(bulkHaltKeyOf(run, bulkWroteCount(run) === 0 && run.sentUnknown === 0 ? 'bulk.halt.productWriteNotAsked' : 'bulk.halt.productWriteNotAsked_more'))
 		: i18n.tf(bulkHaltKeyOf(run, `bulk.halt.${key}`), vars);
 	// "Check the targets with an error below" only where the preview marks one.
 	const beforeKey = failures ? (failureMarked ? `bulk.halt.failures_before_${verb}` : null)
@@ -474,7 +484,7 @@ export function bulkResumeText(
 	const before = beforeKey === null ? null : i18n.tf(beforeKey, vars);
 	// What was written (or taken back) before the refused request stays; from it on nothing was
 	// sent. Said only where something was: before the first target the cause says it all.
-	const stays = key === 'storeRequestRefused' && run.applied > 0 ? i18n.t(bulkHaltKeyOf(run, 'bulk.halt.storeRequestRefused_kept')) : null;
+	const stays = key === 'storeRequestRefused' && bulkWroteCount(run) > 0 ? i18n.t(bulkHaltKeyOf(run, 'bulk.halt.storeRequestRefused_kept')) : null;
 	if (kind === 'none') return { cause, before, check: null, after: null, kept: stays, soFar: null, allows: null };
 	// Nothing to send: no step before writing on applies, and what is left needs a new run.
 	if (kind === 'nothing') return { cause, before: null, check: i18n.tf(`bulk.resume.nothing_left${run.kind === 'undo' ? '_undo' : ''}`, vars), after: null, kept: null, soFar: null, allows: null };
@@ -505,8 +515,8 @@ export function bulkResumeText(
 	// written by the run (the head's `unchanged`), so it does not count: the applied ones less those
 	// are the head's written and taken back.
 	const capped = kind === 'max' || run.resumeTries < open;
-	// Only for a write: an undo's sentence keeps reading the applied count, as before.
-	const written = verb === 'write' && run.heads !== undefined ? run.heads.written + run.heads.takenBack : run.applied;
+	// For an undo too: a target it found already back on the old value was not taken back by it.
+	const written = bulkWroteCount(run);
 	const kept = i18n.t(`bulk.resume.kept_${verb}${written === 0 ? '_none' : ''}${capped ? '_capped' : ''}`);
 	if (!failures) return { cause, before, check: null, after: null, kept, soFar: null, allows: null };
 	const f = run.failed;
@@ -1609,7 +1619,10 @@ export function bulkRolledBackParts(
 ): { before: string; link: string; after: string } | null {
 	if (run.kind !== 'undo' || run.phase !== 'aborted' || run.sourceRunId === null) return null;
 	if (run.haltKey !== 'atomicRolledBack' && run.haltKey !== 'atomicTimeRolledBack') return null;
-	const [before = '', after = ''] = i18n.t(`bulk.halt.${run.haltKey}_undo`).split('{link}');
+	// A mandate's form names no way to start it, so it has no words to link (U-437).
+	const text = i18n.t(`bulk.halt.${run.haltKey}_undo`);
+	if (!text.includes('{link}')) return null;
+	const [before = '', after = ''] = text.split('{link}');
 	return { before, link: i18n.t('bulk.resume.none_undo_link'), after };
 }
 

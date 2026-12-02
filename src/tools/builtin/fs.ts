@@ -489,6 +489,76 @@ export function writeResolvedFile(path: string, data: string, create: boolean): 
   writeBelow('/', path.slice(1), path, data, create, { link: () => resolvedLinkRefusal(path), secondName: () => secondNameRefusal(path) });
 }
 
+/**
+ * Open a file outside the workspace, whose path was resolved when it was checked, for reading the
+ * way `writeResolvedFile` and `writeArtifactFile` write it: from the root (the artifacts directory
+ * for a file in it), every component opened again with O_NOFOLLOW. A folder on the way swapped for
+ * a link after the check is refused before anything is read, so nothing another file holds reaches
+ * the reader. As for the write, the walk holds every folder open only on Linux; elsewhere each step
+ * is opened by the path joined so far, and a platform without O_NOFOLLOW (Windows) opens by name.
+ * The caller closes the descriptor. Every refusal names the file by `path`, never by the process
+ * handle the walk went through: `link` says a link on the way, `notFile` a file that is no regular file.
+ */
+function openResolvedRead(path: string, refusal: { readonly link: () => string; readonly notFile: () => string }): number {
+  if (!isAbsolute(path) || path === '/') throw new Error(`${path} is not a resolved file path.`);
+  const inArtifacts = isInArtifactsRoot(path);
+  const root = inArtifacts ? artifactsRoot() : '/';
+  const rel = inArtifacts ? relative(root, path) : path.slice(1);
+  let anchor: WorkspaceAnchor;
+  try {
+    anchor = openAnchor(root);
+  } catch (err) {
+    if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') {
+      // O_NONBLOCK: a FIFO at the file must not hold the process until a writer comes.
+      // O_NOFOLLOW where the platform has it: a link at the file is refused, as before the walk.
+      try {
+        return openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+      } catch (openErr) {
+        if ((openErr as NodeJS.ErrnoException).code === 'ELOOP') throw new Error(refusal.link(), { cause: openErr });
+        throw openErr;
+      }
+    }
+    throw readOpenError(path, err, refusal);
+  }
+  try {
+    return openRead(anchor, rel);
+  } catch (err) {
+    throw readOpenError(path, err, refusal);
+  } finally {
+    closeAnchor(anchor);
+  }
+}
+
+/**
+ * A failed read open outside the workspace, said by the file's own path (the walk's errors name it
+ * by the process handle it went through, which the model would copy). A missing file or folder
+ * keeps its ENOENT code, so a caller can say the file does not exist.
+ */
+function readOpenError(path: string, err: unknown, refusal: { readonly link: () => string; readonly notFile: () => string }): Error {
+  if (err instanceof WorkspaceAccessError) {
+    if (err.code === 'SYMLINK') return new Error(refusal.link(), { cause: err });
+    if (err.code === 'NOT_FILE') return new Error(refusal.notFile(), { cause: err });
+    if (err.code === 'NOT_DIR') return new Error(`a folder on the way to ${path} is not a folder; nothing was read.`, { cause: err });
+    return new Error(`${path} cannot be read (${err.code}).`, { cause: err });
+  }
+  const code = (err as NodeJS.ErrnoException).code;
+  if (typeof code !== 'string') return err instanceof Error ? err : new Error(String(err));
+  const out = new Error(`${errnoText(code, err)}: ${path}`, { cause: err }) as NodeJS.ErrnoException;
+  out.code = code;
+  return out;
+}
+
+/**
+ * The refusal read_file gives for a link on the way to a file outside the workspace that turned up
+ * after the path was checked: nothing was read, and bash is no way around it.
+ */
+function resolvedReadLinkRefusal(path: string): string {
+  return `${path}: a link on the way to the file is not followed; nothing was read. ` +
+    'If the link was set while the file was being read, reading it once more checks the path anew. ' +
+    'If the same refusal comes back, do not read it again. ' +
+    'Do not read it with any other tool, bash included: bash would follow the link.';
+}
+
 
 /**
  * An open that failed for another reason than a link, said by the file's own path: the walk's
@@ -595,7 +665,12 @@ export const readFileTool: ToolEntry<ReadFileInput> = {
           }
         } else {
           filePath = target.path;
-          fd = openSync(filePath, 'r');
+          // Resolved by the check: a link on the way that turns up after it is refused, not followed.
+          const resolvedPath = target.path;
+          fd = openResolvedRead(resolvedPath, {
+            link: () => resolvedReadLinkRefusal(resolvedPath),
+            notFile: () => `${resolvedPath} is not a regular file; read_file reads only regular files.`,
+          });
         }
       } else {
         const resolved = resolve(input.path);
@@ -751,18 +826,16 @@ export const editFileTool: ToolEntry<EditFileInput> = {
         }
       } else {
         try {
-          // O_NONBLOCK: a FIFO at the file must not hold the process until a writer comes.
-          // O_NOFOLLOW: the path is resolved, so a link AT the file was set after that; it is
-          // refused here as the write refuses it, before anything is compared with it. The
-          // folders on the way are opened by name here (the write walks them without links).
-          fd = openSync(realPath, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+          // The path is resolved, so a link on the way to the file, the file's own included, was
+          // set after that. The read walks the path as the write does, every folder without links,
+          // and refuses such a link before anything is read or compared with old_string.
+          fd = openResolvedRead(realPath, {
+            link: () => isInArtifactsRoot(realPath) ? linkRefusal(realPath, relative(artifactsRoot(), realPath)) : resolvedLinkRefusal(realPath),
+            notFile: () => `${realPath} is not a regular file; edit_file edits only regular files.`,
+          });
         } catch (err) {
-          const code = (err as NodeJS.ErrnoException).code;
-          if (code === 'ENOENT') {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
             throw new Error(`file does not exist: ${realPath}. Use write_file to create it.`);
-          }
-          if (code === 'ELOOP') {
-            throw new Error(isInArtifactsRoot(realPath) ? linkRefusal(realPath, relative(artifactsRoot(), realPath)) : resolvedLinkRefusal(realPath), { cause: err });
           }
           throw err;
         }

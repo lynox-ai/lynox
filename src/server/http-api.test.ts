@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll, o
 import { recipientConfirmDigest } from '../core/recipient-confirm.js';
 import { CP_ADMIN_PRINCIPAL, principalFromTag, principalTag, OWNER_PRINCIPAL, ownerInstructionCounts, type RequestPrincipal } from '../core/request-principal.js';
 import { parseBrokerStartTokenV2 } from '../contract/broker-start.js';
-import { exportMaskValues, maskSecretPatterns, maskSecretsAndPatterns } from '../core/secret-store.js';
+import { GENERIC_SHAPE_MIN_TEXT, exportMaskValues, maskSecretPatterns, maskSecretsAndPatterns } from '../core/secret-store.js';
 import { request as httpRequest, Agent as HttpAgent, ServerResponse, type Server } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -375,6 +375,7 @@ vi.mock('../core/engine.js', () => ({
       // The export's masker (`SecretStore.exportGuard`), over the same value list and its written forms.
       exportGuard: () => ({
         mask: (t: string) => maskSecretsAndPatterns(t, exportMaskValues(mockStoreValues)),
+        maskListed: (t: string) => maskSecretsAndPatterns(t, exportMaskValues(mockStoreValues), { includeGeneric: t.length >= GENERIC_SHAPE_MIN_TEXT }),
         holds: () => false,
         maxNeedle: 0,
       }),
@@ -1205,6 +1206,25 @@ describe('LynoxHTTPApi', () => {
         expect(slotsOf(t.own).has('late-1'), 'it took no slot').toBe(false);
         expect(mockSessionRun, 'nothing ran').not.toHaveBeenCalled();
       } finally {
+        await t.close();
+      }
+    });
+
+    it('a send while a data restore runs is refused with 503 and its own code, and nothing runs', async () => {
+      const t = await bootOwn();
+      try {
+        (t.own as unknown as { _restoring: boolean })._restoring = true;
+        const res = await fetch(`http://127.0.0.1:${portOf(t.own)}/api/sessions/restore-1/run`, {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ task: 'go' }),
+        });
+        expect(res.status, 'refused').toBe(503);
+        const body = await res.json() as { error?: string; code?: string };
+        expect(body.code, 'a code of its own, apart from a restart').toBe('instance_restoring');
+        expect(mockSessionRun, 'nothing ran').not.toHaveBeenCalled();
+      } finally {
+        (t.own as unknown as { _restoring: boolean })._restoring = false;
         await t.close();
       }
     });
@@ -7612,7 +7632,7 @@ describe('LynoxHTTPApi', () => {
 
     async function connect(
       author: string | undefined, asMandate: boolean, id = 'books',
-      opts: { clientIdKey?: string; others?: import('../core/api-store.js').ApiProfile[]; unreleased?: boolean; method?: 'GET' | 'POST' | 'HEAD'; query?: string; lang?: string; scope?: string; login?: typeof MANDATE_LOGIN } = {},
+      opts: { clientIdKey?: string; others?: import('../core/api-store.js').ApiProfile[]; unreleased?: boolean; noClientId?: boolean; readers?: import('../core/api-store.js').ApiProfile[]; method?: 'GET' | 'POST' | 'HEAD'; query?: string; lang?: string; scope?: string; login?: typeof MANDATE_LOGIN } = {},
     ): Promise<{ status: number; text: string; state: string | null; location: string }> {
       const { ApiStore } = await import('../core/api-store.js');
       const store = new ApiStore();
@@ -7625,8 +7645,10 @@ describe('LynoxHTTPApi', () => {
       // Every `others` here names the connection's token slot: the admission holds it back now,
       // still stored, and the checks read stored profiles.
       for (const other of opts.others ?? []) expect(store.register(other)).toBe(false);
+      // Held back by the admission or not, these are stored, and the checks read stored profiles.
+      for (const reader of opts.readers ?? []) store.register(reader);
       mockGetApiStore.mockReturnValue(store);
-      mockSecretResolve.mockImplementation((n: string) => (n === 'BOOKS_CLIENT_ID' ? 'client-id-stored' : n === 'BOOKS_CLIENT_SECRET' ? 'client-secret-stored' : null));
+      mockSecretResolve.mockImplementation((n: string) => (n === 'BOOKS_CLIENT_ID' && !opts.noClientId ? 'client-id-stored' : n === 'BOOKS_CLIENT_SECRET' ? 'client-secret-stored' : null));
       const presets = await vi.importActual<typeof import('../core/oauth-presets.js')>('../core/oauth-presets.js');
       mockDerivePresetEndpoints.mockImplementation((pid: string, params: Record<string, unknown> | undefined) => presets.derivePresetEndpoints(pid, params));
       const priorSecret = process.env['LYNOX_HTTP_SECRET'];
@@ -7977,14 +7999,47 @@ describe('LynoxHTTPApi', () => {
       expect(r.status).toBe(302);
     });
 
+    // The way on is storing the client id under another name, which a mandate's session cannot:
+    // it is told who can.
+    const OWNER_STORES_IT = 'Only the owner of this instance can change that. Let the owner know, then ask for a new link.';
+    const STORE_IT = 'Store the client id under its own name, then ask for a new link.';
     it.each([
-      ['a mandate\'s session', TAG, true],
-      ['the owner\'s session', undefined, false],
-    ])('does not put a client secret into the link for %s', async (_label, author, asMandate) => {
+      ['a mandate\'s session', TAG, true, OWNER_STORES_IT, STORE_IT],
+      ['the owner\'s session', undefined, false, STORE_IT, OWNER_STORES_IT],
+    ])('does not put a client secret into the link for %s', async (_label, author, asMandate, says, saysNot) => {
       const r = await connect(author, asMandate, 'books', { clientIdKey: 'BOOKS_CLIENT_SECRET' });
       expect(r.status).toBe(409);
       expect(r.location).not.toContain('client-secret-stored');
-      expect(r.text).toContain('also holds a credential');
+      expect(r.text).toContain(says);
+      expect(r.text).not.toContain(saysNot);
+      expect(r.state).toBeNull();
+    });
+
+    // On a built-in provider the client id's name is fixed: when another profile reads it as a
+    // credential, the owner is pointed at that profile, by name. A mandate's session is told who can.
+    const OTHER_READS_IT = { id: 'books-pat', name: 'Books PAT', base_url: 'https://api.bexio.com/3.0', description: 'd', auth: { type: 'bearer' as const, vault_keys: ['BOOKS_CLIENT_ID'] } };
+    const POINTS_AT_OTHER = 'The client id of this profile is stored under a name that another profile &quot;Books PAT&quot; reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.';
+    it.each([
+      ['the owner\'s session is pointed at the other profile', undefined, false, POINTS_AT_OTHER, [STORE_IT, OWNER_STORES_IT]],
+      ['a mandate\'s session is told who can', TAG, true, OWNER_STORES_IT, [POINTS_AT_OTHER, STORE_IT, 'Books PAT']],
+    ] as const)('refuses a client id another profile reads as a credential: %s', async (_label, author, asMandate, says, saysNot) => {
+      const r = await connect(author, asMandate, 'books', { readers: [OTHER_READS_IT] });
+      expect(r.status).toBe(409);
+      expect(r.text).toContain(says);
+      for (const not of saysNot) expect(r.text).not.toContain(not);
+      expect(r.state).toBeNull();
+    });
+
+    // Missing is not withheld: the owner's session stores it again, a mandate's is told who can.
+    it.each([
+      ['a mandate\'s session', TAG, true, 'Only the owner of this instance can store it again. Let the owner know, then ask for a new link.', 'Set it again'],
+      ['the owner\'s session', undefined, false, 'Set it again, then ask for a new link.', 'Only the owner'],
+    ])('starts nothing for %s when the client id has left the vault', async (_label, author, asMandate, says, saysNot) => {
+      const r = await connect(author, asMandate, 'books', { noClientId: true });
+      expect(r.status).toBe(409);
+      expect(r.text).toContain('The client id for this profile is no longer in the vault.');
+      expect(r.text).toContain(says);
+      expect(r.text).not.toContain(saysNot);
       expect(r.state).toBeNull();
     });
   });
@@ -23143,7 +23198,7 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
     const refusedExchange = { ok: false, message: 'token exchange refused: no pass', unsentForPass: true };
     it.each([
       ['switched_off', 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only lynox can switch them on.'],
-      ['self_hosted', 'lynox reaches Shopify stores only on an instance run by lynox. You run this instance yourself. Nothing was stored.'],
+      ['self_hosted', 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.'],
       ['not_set_up', 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.'],
       ['unconfirmed', 'lynox could not confirm just now that this instance may reach Shopify. Nothing was stored. Try again in a few minutes.'],
       ['not_cleared', 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only lynox can clear it.'],
@@ -24241,6 +24296,23 @@ describe('GET /api/oauth/callback — the half behind the cookie check', () => {
       const res = await complete(cookie);
       expect(res.status).toBe(409);
       expect(await res.text()).toContain('has not released the credentials');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+    });
+
+    // Missing is not withheld: the owner's session stores the pair again, a mandate's is told who can.
+    it.each([
+      ['a mandate\'s session', { tag: TAG, mandateId: MID }, 'Only the owner of this instance can store them again. Let the owner know, then ask for a new link.', 'Set them again'],
+      ['the owner\'s session', undefined, 'Set them again, then ask for a new link.', 'Only the owner'],
+    ])('stores nothing for %s when the client pair has left the vault', async (_label, by, says, saysNot) => {
+      const { cookie, store } = await arrange(by === undefined ? {} : { by });
+      if (by !== undefined) store.register({ ...store.get(PROFILE)!, created_by: TAG });
+      mockSecretResolve.mockImplementation(() => null);
+      const res = await complete(cookie);
+      expect(res.status).toBe(409);
+      const text = await res.text();
+      expect(text).toContain('The credentials for this connection are no longer in the vault.');
+      expect(text).toContain(says);
+      expect(text).not.toContain(saysNot);
       expect(mockSecretSet).not.toHaveBeenCalled();
     });
 
