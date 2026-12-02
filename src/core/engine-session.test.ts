@@ -3903,6 +3903,32 @@ describe('Engine + Session (Orchestrator)', () => {
       expect((title()![2] as Ctx).runGroupId).toBe('run-a');
     });
 
+    // The run cap reads from a run's scope whether it has a model request open; the HTTP layer
+    // gets that scope through onRunScope, which an internal run (it opens no scope) never calls.
+    it('hands the run its own scope through onRunScope before it runs, and an internal run none', async () => {
+      const { startModelCall } = await import('./run-group.js');
+      const { engine, session } = await createEngineAndSession();
+      // The title is started inside the run's scope after it ends; stubbed, it sends nothing.
+      stubTitleStream(engine);
+      const handles: Array<{ quietSince: () => number | null }> = [];
+      let seenInRun: number | null | 'unset' = 'unset';
+      mockSend.mockImplementationOnce(async () => {
+        expect(handles, 'the hook ran before the run did').toHaveLength(1);
+        const end = startModelCall();
+        seenInRun = handles[0]!.quietSince();
+        end();
+        return 'ok';
+      });
+      await session.run('Plan the Q3 budget', { onRunScope: (h) => { handles.push(h); } });
+      expect(handles).toHaveLength(1);
+      expect(seenInRun, 'a request inside the run is open in the handed scope').toBeNull();
+      expect(handles[0]!.quietSince()).not.toBeNull();
+      const internal = vi.fn();
+      mockSend.mockResolvedValueOnce('summary text');
+      await session.run('Summarize this conversation concisely.', { noTools: true, internal: true, onRunScope: internal });
+      expect(internal).not.toHaveBeenCalled();
+    });
+
     // A summary of another thread runs as an internal run in a session of its own. Its prompt is
     // that thread's history, so it gets no title, and no second model call for one.
     it('an internal run in a fresh session gets no title (control: a first user turn does)', async () => {
