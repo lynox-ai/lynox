@@ -9,6 +9,7 @@
  * stylesheet below, by its SHA-256 in `style-src`. Not `'unsafe-inline'`: a hash admits these
  * bytes and nothing else, so markup injected into a page could not bring a style of its own.
  */
+import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
 import { createHash } from 'node:crypto';
 
 /**
@@ -96,6 +97,11 @@ export const OAUTH_RESULT_TEXTS = {
     en: 'In this session you can connect only an API profile you set up yourself. Nothing was sent to the provider.',
     de: 'In dieser Sitzung kannst du nur ein API-Profil verbinden, das du selbst eingerichtet hast. An den Anbieter wurde nichts gesendet.',
   },
+  // The owner on a profile a person with access set up (`ownerConnectionCarries`).
+  setUpByMember: {
+    en: 'A person with access set up this connection, so only they can connect it. To connect it yourself, tell lynox in the chat that you are taking it over, then connect it. Nothing was sent to the provider.',
+    de: 'Diese Verbindung hat eine Person mit Zugang eingerichtet; verbinden kann sie nur diese Person. Willst du sie selbst verbinden, sag lynox im Chat, dass du sie übernimmst, und verbinde sie danach. An den Anbieter wurde nichts gesendet.',
+  },
   tokenSlotNotOwn: {
     en: 'This connection would store its token under a name that is not this session\'s to fill. Nothing was sent to the provider.',
     de: 'Diese Verbindung würde ihr Token unter einem Namen speichern, den diese Sitzung nicht füllen darf. An den Anbieter wurde nichts gesendet.',
@@ -180,6 +186,28 @@ export const OAUTH_RESULT_TEXTS = {
     en: 'The authorization could not be completed with the provider. Nothing was stored. You can start the connection again.',
     de: 'Die Anmeldung beim Anbieter liess sich nicht abschliessen. Es wurde nichts gespeichert. Du kannst die Verbindung neu starten.',
   },
+  // A store's exchange that got no pass (`storeExchangePassFor`), one text per cause. Only the
+  // one the control plane did not answer says to try again: for the others, it changes nothing.
+  shopifySwitchedOff: {
+    en: 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only lynox can switch them on.',
+    de: 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.',
+  },
+  shopifySelfHosted: {
+    en: 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.',
+    de: 'Shopify-Shops erreicht lynox nur auf Instanzen, die lynox betreibt, und diese gehört nicht dazu. Es wurde nichts gespeichert.',
+  },
+  shopifyNotSetUp: {
+    en: 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.',
+    de: 'Shopify ist auf dieser Instanz nicht eingerichtet. Es wurde nichts gespeichert. Das behebt lynox, nicht du; bis dahin ändert ein neuer Versuch nichts.',
+  },
+  shopifyUnconfirmed: {
+    en: 'lynox could not confirm just now that this instance may reach Shopify. Nothing was stored. Try again in a few minutes.',
+    de: 'lynox konnte gerade nicht bestätigen, dass diese Instanz Shopify erreichen darf. Es wurde nichts gespeichert. Versuch es in ein paar Minuten noch einmal.',
+  },
+  shopifyNotCleared: {
+    en: 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only lynox can clear it.',
+    de: 'Shopify ist für diese Instanz zurzeit nicht freigegeben. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; freigeben kann nur lynox.',
+  },
   unreadableAnswer: {
     en: 'The provider answered with something lynox could not read. Nothing was stored.',
     de: 'Der Anbieter hat mit etwas geantwortet, das lynox nicht lesen konnte. Es wurde nichts gespeichert.',
@@ -191,6 +219,10 @@ export const OAUTH_RESULT_TEXTS = {
   otherSessionStored: {
     en: 'This connection can no longer be completed for the session that started it. Nothing was stored.',
     de: 'Diese Verbindung lässt sich für die Sitzung, die sie gestartet hat, nicht mehr abschliessen. Es wurde nichts gespeichert.',
+  },
+  refreshRunning: {
+    en: 'lynox is renewing its access to this store right now. Nothing was stored. Wait a minute, then start the connection again.',
+    de: 'lynox erneuert gerade seinen Zugang zu diesem Shop. Es wurde nichts gespeichert. Warte eine Minute und starte die Verbindung dann noch einmal.',
   },
   addressChanged: {
     en: 'This connection\'s address changed while it was being completed. Nothing was stored.',
@@ -212,11 +244,74 @@ export const OAUTH_RESULT_TEXTS = {
     en: 'This connection has no provider this instance knows, so it cannot show what the owner sees of it. Nothing was sent to the provider.',
     de: 'Diese Verbindung nennt keinen Anbieter, den lynox kennt. Deshalb kann diese Seite nicht zeigen, was der Inhaber dieser Instanz von ihr sieht. An den Anbieter wurde nichts gesendet.',
   },
+  consentChanged: {
+    en: 'The text for this connection changed while you had the page open. Open the link again and read the new text. Nothing was sent to the provider.',
+    de: 'Der Text zu dieser Verbindung hat sich geändert, während du die Seite offen hattest. Öffne den Link noch einmal und lies den neuen Text. An den Anbieter wurde nichts gesendet.',
+  },
   noteChanged: {
     en: 'This connection now shows another note than the page you confirmed. Open the link again and read the page. Nothing was sent to the provider.',
     de: 'Der Hinweis zu dieser Verbindung hat sich geändert, seit du die Seite bestätigt hast. Öffne den Link noch einmal und lies die Seite. An den Anbieter wurde nichts gesendet.',
   },
 } as const satisfies Record<string, OAuthText>;
+
+/**
+ * The version a session under a mandate reads instead, for the texts above whose way on is
+ * storing a value. In a mandate's session nothing stores one: the client pair is the owner's,
+ * and a key asked for in a mandate's turn is not stored. So the helper is told who can, as on
+ * the engine-less page ({@link ENGINE_LESS_PAGE_CLOSE}).
+ */
+export const OAUTH_HELPER_TEXTS = {
+  clientIdBesideCredential: {
+    en: 'The client id of this profile is stored in a way that lynox may not put into the link. Only the owner of this instance can change that. Let the owner know, then ask for a new link. Nothing was sent to the provider.',
+    de: 'Die Client-ID dieses Profils ist so gespeichert, dass lynox sie nicht in den Link setzen darf. Ändern kann das nur der Inhaber dieser Instanz. Sag dem Inhaber Bescheid und fordere danach einen neuen Link an. An den Anbieter wurde nichts gesendet.',
+  },
+  clientIdMissing: {
+    en: 'The client id for this profile is no longer in the vault. Only the owner of this instance can store it again. Let the owner know, then ask for a new link.',
+    de: 'Die Client-ID für dieses Profil liegt nicht mehr im Tresor. Erneut speichern kann sie nur der Inhaber dieser Instanz. Sag dem Inhaber Bescheid und fordere danach einen neuen Link an.',
+  },
+  credentialsMissing: {
+    en: 'The credentials for this connection are no longer in the vault. Only the owner of this instance can store them again. Let the owner know, then ask for a new link.',
+    de: 'Die Zugangsdaten für diese Verbindung liegen nicht mehr im Tresor. Erneut speichern kann sie nur der Inhaber dieser Instanz. Sag dem Inhaber Bescheid und fordere danach einen neuen Link an.',
+  },
+} as const satisfies Partial<Record<keyof typeof OAUTH_RESULT_TEXTS, OAuthText>>;
+
+/** A result text in the version for this session: the helper's where it has one, else the one text. */
+export function oauthResultText(key: keyof typeof OAUTH_RESULT_TEXTS, owner: boolean): OAuthText {
+  if (!owner && Object.hasOwn(OAUTH_HELPER_TEXTS, key)) return OAUTH_HELPER_TEXTS[key as keyof typeof OAUTH_HELPER_TEXTS];
+  return OAUTH_RESULT_TEXTS[key];
+}
+
+/**
+ * The owner's page when the client id's name is another profile's credential, on a built-in
+ * provider. There the name is fixed (the save path allows no other), so storing the client id
+ * under a name of its own is not a way on; changing the other profile is. `other` is that
+ * profile's name where the route found it; the page is the owner's, so it may name it.
+ */
+export function clientIdOnFixedNameText(other: string | undefined): OAuthText {
+  const en = other === undefined ? '' : ` "${other}"`;
+  const de = other === undefined ? '' : ` „${other}“`;
+  return {
+    en: `The client id of this profile is stored under a name that another profile${en} reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.`,
+    de: `Die Client-ID dieses Profils liegt unter einem Namen, den ein anderes Profil${de} als Zugangsschlüssel liest. Bei diesem Anbieter ist der Name fest; ändere darum beim anderen Profil den Namen, unter dem es seinen Schlüssel liest, und fordere dann einen neuen Link an. An den Anbieter wurde nichts gesendet.`,
+  };
+}
+
+/**
+ * The page's text for an exchange that was not sent: the cause a store's exchange got no pass for,
+ * else (no store, or the callback, token URL and profile are not one store) the plain failure,
+ * where starting again is right.
+ */
+export function exchangeRefusedText(refused: StoreExchangeRefusal | undefined): OAuthText {
+  switch (refused) {
+    case 'switched_off': return OAUTH_RESULT_TEXTS.shopifySwitchedOff;
+    case 'self_hosted': return OAUTH_RESULT_TEXTS.shopifySelfHosted;
+    case 'not_set_up': return OAUTH_RESULT_TEXTS.shopifyNotSetUp;
+    case 'unconfirmed': return OAUTH_RESULT_TEXTS.shopifyUnconfirmed;
+    case 'not_cleared': return OAUTH_RESULT_TEXTS.shopifyNotCleared;
+    case 'not_this_store':
+    case undefined: return OAUTH_RESULT_TEXTS.exchangeFailed;
+  }
+}
 
 /** The 200 page's text: which provider is now connected. */
 export function connectedText(provider: string): OAuthText {
@@ -286,7 +381,7 @@ export function engineLessPageText(kind: keyof typeof ENGINE_LESS_PAGE_HEADS, ma
 
 /**
  * Where a result page's one button leads. `apis` once the page knows the
- * profile — Settings → APIs shows the connection's state; `app` where it does not. The paths are
+ * profile — Settings → API connections shows the connection's state; `app` where it does not. The paths are
  * fixed here and a caller names only the kind, so no request value can become the target.
  */
 export type OAuthBack = 'apis' | 'app';
