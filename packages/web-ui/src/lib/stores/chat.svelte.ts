@@ -1348,7 +1348,7 @@ function mapApiError(status: number, detail: string, code?: string, fromRun = fa
 		authError = true;
 		return t('chat.error_auth');
 	}
-	// A 502 or 503 without one of the codes above, after the retry: a proxy answered for an instance
+	// A 502 or 503 without one of the codes above, after any retry: a proxy answered for an instance
 	// that did not. Whether the run began is not known, so the text says neither that it ran nor that
 	// it did not, and it does not point at the settings, where there is nothing to do.
 	if (fromRun && (status === 502 || status === 503)) return t('chat.error_instance_unresponsive');

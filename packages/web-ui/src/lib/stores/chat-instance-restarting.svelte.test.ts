@@ -154,6 +154,25 @@ describe('a send that a proxy answers with 502 or 503 and no code', () => {
 		expect(store.getAuthError()).toBe(true);
 	});
 
+	it('control: a 503 that refuses to open the session keeps the generic text', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		runCalls = 0;
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+			const url = String(input);
+			if (url.endsWith('/run')) { runCalls++; return json({}); }
+			if (url.endsWith('/sessions')) return json({ error: 'Service Unavailable' }, 503);
+			if (url.endsWith('/runs/active')) return json({ runs: [] });
+			return json({ messages: [], activeRun: null });
+		}));
+
+		await store.sendMessage('hallo');
+		await settle();
+
+		expect(runCalls, 'no run without a session').toBe(0);
+		expect(store.getChatError()).toBe(t('chat.error_start'));
+	});
+
 	it('control: a 503 read out of a reply\'s text comes from the AI service and keeps the generic text', async () => {
 		const { setLocale, t } = await import('../i18n.svelte.js');
 		setLocale('en');
