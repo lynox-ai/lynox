@@ -8020,7 +8020,7 @@ describe('LynoxHTTPApi', () => {
     const POINTS_AT_OTHER = 'The client id of this profile is stored under a name that another profile &quot;Books PAT&quot; reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.';
     it.each([
       ['the owner\'s session is pointed at the other profile', undefined, false, POINTS_AT_OTHER, [STORE_IT, OWNER_STORES_IT]],
-      ['a mandate\'s session is told who can', TAG, true, OWNER_STORES_IT, [POINTS_AT_OTHER, STORE_IT]],
+      ['a mandate\'s session is told who can', TAG, true, OWNER_STORES_IT, [POINTS_AT_OTHER, STORE_IT, 'Books PAT']],
     ] as const)('refuses a client id another profile reads as a credential: %s', async (_label, author, asMandate, says, saysNot) => {
       const r = await connect(author, asMandate, 'books', { readers: [OTHER_READS_IT] });
       expect(r.status).toBe(409);
