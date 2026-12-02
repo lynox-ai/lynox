@@ -17,6 +17,7 @@ import { OpenAIAdapter, type ApiKeyProvider } from './openai-adapter.js';
 import { createVertexOAuthProvider } from './vertex-oauth.js';
 import { withWireRules } from './llm-wire-rules.js';
 import { providerListApplies, refusedProviderClass, refusingClient } from './contained-providers.js';
+import { countModelCalls, markModelCallsOnUse } from './model-call-count.js';
 
 // Cached dynamic module reference — loaded once via initLLMProvider()
 type VertexCtor = new (opts: { projectId?: string | undefined; region?: string | undefined; accessToken?: string | undefined }) => Anthropic;
@@ -66,6 +67,14 @@ export interface LLMClientOptions {
  * (Agent only uses client.beta.messages.stream() which the adapter implements).
  */
 export function createLLMClient(opts: LLMClientOptions = {}): Anthropic {
+  const { client, counted } = buildLLMClient(opts);
+  // The run cap counts a run's model requests (model-call-count.ts). Every client is built
+  // here, so this is the one place that wraps them, last, over `withWireRules`.
+  return counted ? countModelCalls(client) : markModelCallsOnUse(client);
+}
+
+/** `counted`: a Claude-wire client whose requests the run cap can count; the others mark. */
+function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: boolean } {
   const provider = opts.provider ?? _activeProvider;
   // Dispatch on the registry descriptor's wire client instead of branching per
   // provider — so a new provider that reuses an existing wire protocol (e.g.
@@ -84,7 +93,7 @@ export function createLLMClient(opts: LLMClientOptions = {}): Anthropic {
     if (listApplies && refusedProviderClass({
       wire: 'openai', provider, baseURL: opts.apiBaseURL, apiKey: opts.apiKey,
       googleVertexAuth: opts.openaiAuth === 'google-vertex',
-    }) !== null) return refusingClient();
+    }) !== null) return { client: refusingClient(), counted: false };
     // Boot-time tolerance: we DELIBERATELY do NOT throw here on missing
     // apiBaseURL / openaiModelId / apiKey. BYOK tenants legitimately reach
     // this codepath at boot with an empty vault — the customer is meant to
@@ -97,22 +106,28 @@ export function createLLMClient(opts: LLMClientOptions = {}): Anthropic {
     const apiKey: ApiKeyProvider = opts.openaiAuth === 'google-vertex'
       ? createVertexOAuthProvider()
       : opts.apiKey ?? '';
-    return new OpenAIAdapter({
-      baseURL: opts.apiBaseURL ?? '',
-      apiKey,
-      modelId: opts.openaiModelId ?? '',
-    }) as unknown as Anthropic;
+    return {
+      client: new OpenAIAdapter({
+        baseURL: opts.apiBaseURL ?? '',
+        apiKey,
+        modelId: opts.openaiModelId ?? '',
+      }) as unknown as Anthropic,
+      counted: false,
+    };
   }
 
   if (wireClient === 'vertex') {
-    if (listApplies) return refusingClient();
+    if (listApplies) return { client: refusingClient(), counted: false };
     if (!_vertexCtor) {
       throw new Error('Vertex provider not initialized. Call initLLMProvider("vertex") first.');
     }
-    return withWireRules(new _vertexCtor({
-      projectId: opts.gcpProjectId,
-      region: opts.gcpRegion,
-    }));
+    return {
+      client: withWireRules(new _vertexCtor({
+        projectId: opts.gcpProjectId,
+        region: opts.gcpRegion,
+      })),
+      counted: true,
+    };
   }
 
   // Standard Anthropic API. Every Claude-wire client goes through `withWireRules`, which
@@ -128,8 +143,8 @@ export function createLLMClient(opts: LLMClientOptions = {}): Anthropic {
       : withWireRules(new Anthropic());
   if (listApplies && refusedProviderClass({
     wire: 'anthropic', provider, baseURL: client.baseURL, apiKey: client.apiKey, authToken: client.authToken,
-  }) !== null) return refusingClient();
-  return client;
+  }) !== null) return { client: refusingClient(), counted: false };
+  return { client, counted: true };
 }
 
 /** Get the currently active provider (set by initLLMProvider). */
