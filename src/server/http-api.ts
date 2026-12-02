@@ -8,6 +8,7 @@
 
 import { recipientConfirmDigest, recipientsConfirmable } from '../core/recipient-confirm.js';
 import { errorText, errorTextReduced, processErrorText } from '../core/error-egress.js';
+import { liveIn } from '../core/mandate-ends.js';
 import { jsonFault } from '../core/json-fault.js';
 import { mayAnswerReview } from '../core/changeset.js';
 import { createServer } from 'node:http';
@@ -113,7 +114,7 @@ import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -2740,7 +2741,7 @@ export class LynoxHTTPApi {
       const engine = this.engine!;
       // A subscription a mandate added ends with its grant; with no store of ends, every mandate counts as ended.
       this.pushChannel = new WebPushNotificationChannel(dataDir, {
-        isMandateLive: (mandateId) => engine.getMandateEnds()?.isLive(mandateId) ?? false,
+        isMandateLive: (mandateId) => liveIn(engine.getMandateEnds())(mandateId),
       });
       this.engine!.getNotificationRouter().register(this.pushChannel);
     } catch (err: unknown) {
@@ -2890,7 +2891,7 @@ export class LynoxHTTPApi {
    * and a revoked mandate. Only a mandate's cookie is asked: the owner's verifies to no principal.
    */
   private _mandateLive(mandateId: string): boolean {
-    return this.engine?.getMandateEnds()?.isLive(mandateId) ?? false;
+    return liveIn(this.engine?.getMandateEnds())(mandateId);
   }
 
   /**
@@ -2926,7 +2927,7 @@ export class LynoxHTTPApi {
     return {
       db: engineDb.getDb(),
       triggers: new TriggerStore(engineDb),
-      isLive: (mandateId) => ends.isLive(mandateId),
+      isLive: liveIn(ends),
       audit: engine.getAuditLog(),
       prompts: engine.getPromptStore(),
     };
@@ -2977,7 +2978,7 @@ export class LynoxHTTPApi {
   async #planAsksShown(trigger: TriggerRecord): Promise<string | null> {
     const history = this.engine?.getRunHistory();
     if (!history) return null;
-    const p = await planAsks(trigger, history, (id) => this._mandateLive(id));
+    const p = await planAsks(trigger, history, liveIn(this.engine?.getMandateEnds()));
     return p !== undefined && p.kind === 'mandate' ? p.email : null;
   }
 
@@ -2985,7 +2986,7 @@ export class LynoxHTTPApi {
   #planAsksShownWith(read: PipelineReader, trigger: TriggerRecord): string | null {
     const history = this.engine?.getRunHistory();
     if (!history) return null;
-    const p = planAsksWith(read, trigger, history, (id) => this._mandateLive(id));
+    const p = planAsksWith(read, trigger, history, liveIn(this.engine?.getMandateEnds()));
     return p !== undefined && p.kind === 'mandate' ? p.email : null;
   }
 
@@ -2998,14 +2999,14 @@ export class LynoxHTTPApi {
   async #workflowAsksShown(planned: PlannedPipeline): Promise<{ count: number; name: string | null } | null> {
     const history = this.engine?.getRunHistory();
     if (!history || !workflowAsksOnSchedule(planned)) return null;
-    return asksShown(await workflowAsks(planned.id, history.getPlansOfWorkflow(planned.id), history, (id) => this._mandateLive(id)));
+    return asksShown(await workflowAsks(planned.id, history.getPlansOfWorkflow(planned.id), history, liveIn(this.engine?.getMandateEnds())));
   }
 
   /** {@link #workflowAsksShown} with the reader in hand, without an await: for the confirm. */
   #workflowAsksShownWith(read: PipelineReader, planned: PlannedPipeline): { count: number; name: string | null } | null {
     const history = this.engine?.getRunHistory();
     if (!history || !workflowAsksOnSchedule(planned)) return null;
-    return asksShown(workflowAsksWith(read, planned.id, history.getPlansOfWorkflow(planned.id), history, (id) => this._mandateLive(id)));
+    return asksShown(workflowAsksWith(read, planned.id, history.getPlansOfWorkflow(planned.id), history, liveIn(this.engine?.getMandateEnds())));
   }
 
   /**
@@ -3074,7 +3075,7 @@ export class LynoxHTTPApi {
     // workflow would still run for that mandate. `workflow` when that mandate ended (its workflow
     // goes too); `workflow_other` when it is still live and another member ended — the note then
     // leaves the live member's workflow alone and does not say the ended person wrote it.
-    const isLive = (id: string): boolean => ends?.isLive(id) ?? false;
+    const isLive = liveIn(ends);
     const anyEnded = plan.members.some((m) => principalHasEnded(m, isLive));
     const wf = plan.workflowMember;
     const endedOn = !anyEnded ? null : wf === undefined ? 'plan' : this._workflowAuthorEnded(wf) ? 'workflow' : 'workflow_other';
@@ -4697,7 +4698,7 @@ export class LynoxHTTPApi {
             this._sessionPrincipal.set(req, session.principal);
             this._recordMandateEnd(session.principal, session.iat);
             // Recorded first: `record` never moves a revoked end, so a revoke stays a revoke.
-            if (!this._mandateLive(session.principal.mandateId)) {
+            if (principalHasEnded(session.principal, (id) => this._mandateLive(id))) {
               errorResponse(res, 403, 'This access has ended.', 'mandate_revoked');
               return;
             }
@@ -13658,8 +13659,7 @@ export class LynoxHTTPApi {
         if (by.tag === 'owner') return ownerConnectionCarries(current);
         const store = engine.getSecretStore();
         return current.created_by === by.tag
-          && by.mandateId !== undefined
-          && engine.getMandateEnds()?.isLive(by.mandateId) === true
+          && !grantHasEnded(by.mandateId, liveIn(engine.getMandateEnds()))
           && store !== null && store !== undefined
           && mandateMayConnect(store, apiStore, by.tag, current, readCtx);
       };
