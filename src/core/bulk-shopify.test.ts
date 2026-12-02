@@ -1784,7 +1784,7 @@ describe('applying a Shopify run', () => {
     // the run held back: the halt holds the lease in the same statement, as every other one does.
     describe('a loop that lost its lease before a Shopify run is held back', () => {
       /** The run approved; its lease taken by loop B, then over by loop A once B's lapsed. */
-      const takenOver = (id: string, approvedTrigger: string): { triggerId: string; holder: string } => {
+      const takenOver = (approvedTrigger: string): { triggerId: string; holder: string } => {
         const triggers = new TriggerStore(engineDb);
         const later = new Date(Date.now() + 15 * 60_000).toISOString();
         expect(triggers.claimLease(approvedTrigger, 'B', later, new Date().toISOString())).toBe('claimed');
@@ -1828,7 +1828,7 @@ describe('applying a Shopify run', () => {
       ];
       it.each(cases)('records no halt on the other loop\'s run and pushes nothing: %s', async (_what, setup) => {
         const { id, grant } = await setup();
-        const lease = takenOver(id, approved(id));
+        const lease = takenOver(approved(id));
         const product = JSON.stringify(s.products.get(10));
         const out = await runBulkEffect(id, 'bulk_apply', {
           ledger, trailFor: () => null, lease, shopifyGrantOf: (host) => (host === HOST ? grant : undefined),
