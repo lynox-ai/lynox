@@ -1894,10 +1894,10 @@ function releaseDestinations(profile: ApiProfile): { hosts: string[]; withDetail
  *
  * The owner's view is recorded, so that question can say whether the profile changed since
  * (`ownerViewOf`); a mandate's view is not, since it is not the owner seeing it. It is recorded
- * only once the block reached the model whole, as the engine delivered the result: after it masked
- * known secrets and cut the result to its limit (`onCallDelivered`). A view that lost any part of
- * the block, or masked a value in it here, records nothing, and the question keeps naming the way
- * to a view. Empty for the owner's own profiles.
+ * only once the call returned the block whole, as the engine delivered the result: after it masked
+ * known secrets and cut the result to its limit (`onCallDelivered`, which says what a return does
+ * not prove). A view that lost any part of the block, or masked a value in it here, records
+ * nothing, and the question keeps naming the way to a view. Empty for the owner's own profiles.
  */
 function releaseVersionNote(agent: IAgent, apiStore: ApiStore, profile: ApiProfile): string {
   if (!isMandateAuthored(profile)) return '';
