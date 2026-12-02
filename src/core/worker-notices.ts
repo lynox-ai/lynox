@@ -17,6 +17,7 @@ import type { NoticeLanguage } from './notice-language.js';
 import type { WatchFetchCause } from './watch-fetch-cause.js';
 import { watchPolicyWordsDe, watchPolicyWordsEn, type WatchPolicyReason, type WatchPolicyWords } from './watch-policy-reason.js';
 import type { ShownMandate } from './request-principal.js';
+import type { BudgetNoteRef } from './render-projection.js';
 import { ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
@@ -49,6 +50,15 @@ export const RESUMED_RUN_NOT_CONTAINED = 'This run\'s chat was marked as holding
 export const WAIT_EXPIRED_RESULT = 'The run asked a question and the wait ran out before an answer arrived.';
 /** A run whose question was asked under a delegated access that ended before the answer. */
 export const MANDATE_ENDED_RESULT = 'The run asked a question under a delegated access, and that access ended before the run could continue.';
+/** What a run records that only an answer from another chat made due, and that does not take it (U-484). */
+export const FOREIGN_ANSWER_RESULT = 'The run did not continue: its question had been asked in another chat, and this task now runs under a delegated access, so it does not take an answer from there.';
+/** Said after {@link FOREIGN_ANSWER_RESULT} for a trigger with a schedule of its own (a cron or a watch). */
+export const FOREIGN_ANSWER_NEXT_RUN = 'The next scheduled run asks again if it needs to.';
+/** Said after {@link FOREIGN_ANSWER_RESULT} for a one-shot, which ends with this run (U-484 N2). */
+export const FOREIGN_ANSWER_ONE_SHOT = 'It does not run again on its own. Starting it again runs it from the beginning, including the steps before the question; check first what it already did.';
+/** The two results {@link FOREIGN_ANSWER_RESULT} is stored as, whole: lynox's own, shown unfenced. */
+export const FOREIGN_ANSWER_STOPPED_SCHEDULED = `${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_NEXT_RUN}`;
+export const FOREIGN_ANSWER_STOPPED_ONE_SHOT = `${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_ONE_SHOT}`;
 /** A watch whose stored config names no page. */
 export const WATCH_URL_MISSING_RESULT = 'Watch task missing URL in config';
 /** A watch read on someone's behalf that could not be recorded first. */
@@ -153,6 +163,12 @@ export function memberEndOfStatus(status: string | null | undefined): MemberEnd 
     default: return 'ended';
   }
 }
+
+/** A moment as a notice says it ({@link resetAt}): today, tomorrow or on a date, at a time with its zone. */
+export type ResetAt =
+  | { readonly day: 'today'; readonly time: string }
+  | { readonly day: 'tomorrow'; readonly time: string }
+  | { readonly day: 'on'; readonly date: string; readonly time: string };
 
 export interface WorkerNotices {
   /** The summary of more than a few triggers waiting for confirmation. */
@@ -344,6 +360,64 @@ export interface WorkerNotices {
   watchFetchReason(cause: WatchFetchCause): string;
   /** A watch the network policy keeps from its page, at the poll: why, and what the owner or the operator can do. */
   watchPolicyRefused(reason: WatchPolicyReason, alsoHttps: boolean): string;
+  /**
+   * A run that never started ({@link notRunReason}): the title of its notice, with the task's
+   * title as it came, and the sentences of its body.
+   */
+  notRunTitle(title: string): string;
+  /** The budget reached, its amount and the spend against it. */
+  capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
+  /** When the budget's period starts anew ({@link resetAt}): a new day, or a new month. */
+  periodStarts(cap: 'daily' | 'monthly', at: ResetAt): string;
+  readonly capUnverifiable: string;
+  /**
+   * Where the owner changes the budget: only on a self-hosted instance. On one the control plane
+   * runs, its budget comes from the instance's environment, which wins over the limits page.
+   */
+  readonly capNextSelf: string;
+  /** The step when spend cannot be checked: on a self-hosted instance, and on a hosted one. */
+  readonly capRestart: string;
+  readonly capSupportIfStays: string;
+  /** A check before the run (a run hook) refused it; its own reason goes to the log, not here. */
+  hookBlocked(managed: boolean): string;
+  /** Nothing of the AI budget was free for the run: the chat's note without its lead, its second
+   *  sentence for a run in the background, where the owner does not continue anything. */
+  readonly holdExhausted: string;
+  /**
+   * What becomes of the trigger: it stays due (until the budget allows, or a start is possible
+   * after a check before the run or the content check), its next time runs, or a watch's next check.
+   */
+  readonly notRunWaits: string;
+  readonly notRunWaitsCheck: string;
+  readonly notRunSkipped: string;
+  readonly notRunWatchNext: string;
+  /** A watch's first check, which has no last one to compare against. */
+  readonly notRunWatchFirst: string;
+  /** A one-shot due again later; `when` as {@link resetWhen} says it. */
+  notRunRetryAt(when: string): string;
+  /** A run started by hand: its schedule stays as it was, and the owner starts it again. */
+  readonly notRunByHand: string;
+  /** A webhook event's run stopped inside it: the event is not run again, and the way out. */
+  readonly notRunEventNotAgain: string;
+  /**
+   * Recorded spend leaves less under a cap than a run of this kind is given: `need` is what it
+   * reserves (`atLeast` false: "up to") or the least a run is started with (`atLeast` true).
+   */
+  capTooSmall(cap: 'daily' | 'monthly', limit: string, left: string, need: string, atLeast: boolean): string;
+  /** Only other runs in flight hold the rest of the cap, and have since `since`. */
+  waitingForOthers(since: string): string;
+  /** The close of a wait for other runs: no advice, as nothing tells a hung run from a long one. */
+  readonly waitingNext: string;
+  /** The content check did not pass the run's task (or a watched page) to the model. */
+  readonly contentRefused: string;
+  readonly contentNextTask: string;
+  readonly contentNextWatch: string;
+  /** Where a self-hosted owner finds the reason a check gave: the instance's own log. */
+  readonly logNamesReason: string;
+  /** A time after a preposition ("Next try …", "seit …"): today, tomorrow or on a date, each with its zone. */
+  resetToday(time: string): string;
+  resetTomorrow(time: string): string;
+  resetOn(date: string, time: string): string;
 }
 
 /** The sentence that marks a watch's analysis as the page's, unchecked (U-499). */
@@ -417,6 +491,10 @@ const DE_WORKFLOW_STATUS: Readonly<Record<string, string>> = Object.freeze({
   failed: 'fehlgeschlagen',
   rejected: 'abgelehnt',
 });
+
+/** The sentence a check before the run and the content check share for the instance's log. */
+const EN_LOG_NAMES_REASON = 'The lynox server log names the reason.';
+const DE_LOG_NAMES_REASON = 'Den Grund nennt das lynox-Server-Log.';
 
 const EN: WorkerNotices = Object.freeze({
   consentManyTitle: (count: number) => `⏸ ${String(count)} scheduled actions are waiting for your confirmation`,
@@ -514,11 +592,45 @@ const EN: WorkerNotices = Object.freeze({
   unknownEffect: (effect: string) => `Unknown trigger effect '${effect}' — skipped`,
   resumedRunNotContained: (provisioned: boolean) => provisioned
     ? `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, write to support@lynox.ai.`
-    : `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, the instance log names the cause.`,
+    : `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, the lynox server log names the cause.`,
   watchChanged: (url: string, analysis: string) => watchChangedPush(url, analysis, (u) => `${u} changed.`, WATCH_SUMMARY_MARK.en),
   watchFetchFailed: (url: string, cause: WatchFetchCause) => `The watched page ${url} could not be read: ${watchFetchReasonEn(cause)}`,
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonEn(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('The watched page was not read:', watchPolicyWordsEn(reason, alsoHttps)),
+  notRunTitle: (title: string) => `${title} did not run`,
+  capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
+    ? `The daily budget of ${limit} is reached (today ${spent}).`
+    : `The monthly budget of ${limit} is reached (this month ${spent}).`,
+  periodStarts: (cap: 'daily' | 'monthly', at: ResetAt) => `A new ${cap === 'daily' ? 'day' : 'month'} starts ${
+    at.day === 'today' ? `today at ${at.time}` : at.day === 'tomorrow' ? `tomorrow at ${at.time}` : `on ${at.date} at ${at.time}`}.`,
+  capUnverifiable: 'lynox can\'t check spending right now, so it starts no run.',
+  holdExhausted: 'Nothing is left of the AI budget for this run right now. If another task is running, some may be free again once it has finished; otherwise buy a credit pack or wait for your next billing period.',
+  capNextSelf: 'You can change the limit under Settings → Limits.',
+  capRestart: 'Restart lynox.',
+  capSupportIfStays: 'If it stays, write to support@lynox.ai.',
+  hookBlocked: (managed: boolean) => managed
+    ? 'A check before the start did not let the run begin. If it stays, write to support@lynox.ai.'
+    : `A check before the start did not let the run begin. ${EN_LOG_NAMES_REASON}`,
+  notRunWaits: 'The run stays due and starts as soon as the budget allows.',
+  notRunWaitsCheck: 'The run stays due and starts as soon as a start is possible.',
+  notRunSkipped: 'This time is skipped; the next one runs as scheduled.',
+  notRunWatchNext: 'The next check runs as scheduled and reports what changed since the last one.',
+  notRunWatchFirst: 'The first check runs at the next time as scheduled.',
+  notRunRetryAt: (when: string) => `Next try ${when}.`,
+  notRunByHand: 'The schedule stays as it was. Start again by hand as soon as a start is possible.',
+  notRunEventNotAgain: 'lynox does not run this event again; later events run as usual. If it should have changed something, make that change by hand or ask lynox in a chat.',
+  capTooSmall: (cap: 'daily' | 'monthly', limit: string, left: string, need: string, atLeast: boolean) => cap === 'daily'
+    ? `Only ${left} of the daily budget of ${limit} is left today, too little for a run of this kind (${atLeast ? 'at least' : 'up to'} ${need}).`
+    : `Only ${left} of the monthly budget of ${limit} is left this month, too little for a run of this kind (${atLeast ? 'at least' : 'up to'} ${need}).`,
+  waitingForOthers: (since: string) => `Waiting since ${since} for other runs, which hold the rest of the budget.`,
+  waitingNext: 'Runs once the other runs end.',
+  contentRefused: 'The content check did not pass the task on to the model.',
+  contentNextTask: 'Check the task\'s text under Automation → Triggers.',
+  contentNextWatch: 'The content of the watched page was refused.',
+  logNamesReason: EN_LOG_NAMES_REASON,
+  resetToday: (time: string) => `today at ${time}`,
+  resetTomorrow: (time: string) => `tomorrow at ${time}`,
+  resetOn: (date: string, time: string) => `on ${date} at ${time}`,
 });
 
 /** A resumed run whose new chat could not be contained, in English (ux U-089). */
@@ -669,11 +781,49 @@ const DE: WorkerNotices = Object.freeze({
   unknownEffect: (effect: string) => `Unbekannte Wirkung „${effect}“ im Auslöser; übersprungen.`,
   resumedRunNotContained: (provisioned: boolean) => provisioned
     ? `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, schreib an support@lynox.ai.`
-    : `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, nennt das Instanz-Protokoll den Grund.`,
+    : `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, nennt das lynox-Server-Log den Grund.`,
   watchChanged: (url: string, analysis: string) => watchChangedPush(url, analysis, (u) => `${u} hat sich geändert.`, WATCH_SUMMARY_MARK.de),
   watchFetchFailed: (url: string, cause: WatchFetchCause) => `Die beobachtete Seite ${url} liess sich nicht lesen: ${watchFetchReasonDe(cause)}`,
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonDe(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('Die beobachtete Seite wurde nicht gelesen:', watchPolicyWordsDe(reason, alsoHttps)),
+  notRunTitle: (title: string) => `${title} ist nicht gelaufen`,
+  capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
+    ? `Das Tagesbudget von ${limit} ist erreicht (heute ${spent}).`
+    : `Das Monatsbudget von ${limit} ist erreicht (diesen Monat ${spent}).`,
+  // The time leads: "Morgen um 01:00 MEZ beginnt ein neuer Tag."
+  periodStarts: (cap: 'daily' | 'monthly', at: ResetAt) => `${
+    at.day === 'today' ? `Heute um ${at.time}` : at.day === 'tomorrow' ? `Morgen um ${at.time}` : `Am ${at.date} um ${at.time}`} beginnt ein neuer ${cap === 'daily' ? 'Tag' : 'Monat'}.`,
+  capUnverifiable: 'lynox kann die Ausgaben gerade nicht prüfen und startet deshalb keinen Lauf.',
+  holdExhausted: 'Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft gerade eine andere Aufgabe, kann nach ihrem Ende wieder etwas frei sein; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
+  capNextSelf: 'Du kannst das Limit unter Einstellungen → Limits ändern.',
+  capRestart: 'Starte lynox neu.',
+  capSupportIfStays: 'Bleibt das, schreib an support@lynox.ai.',
+  hookBlocked: (managed: boolean) => managed
+    ? 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. Bleibt das, schreib an support@lynox.ai.'
+    : `Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. ${DE_LOG_NAMES_REASON}`,
+  // "Der Lauf" as the subject: a task, a watch („Beobachtung“) and a trigger take different genders.
+  notRunWaits: 'Der Lauf bleibt fällig und startet, sobald das Budget es zulässt.',
+  notRunWaitsCheck: 'Der Lauf bleibt fällig und startet, sobald ein Start möglich ist.',
+  notRunSkipped: 'Dieser Termin entfällt; der nächste läuft wie geplant.',
+  notRunWatchNext: 'Die nächste Prüfung läuft wie geplant und meldet, was sich seit der letzten geändert hat.',
+  notRunWatchFirst: 'Die erste Prüfung läuft wie geplant zum nächsten Termin.',
+  // "Neuer Versuch ab dem 1. Juli": the slot follows "ab", as in `capReached`.
+  notRunRetryAt: (when: string) => `Neuer Versuch ab ${when}.`,
+  notRunByHand: 'Der Zeitplan bleibt, wie er war. Von Hand neu starten, sobald ein Start möglich ist.',
+  notRunEventNotAgain: 'lynox führt dieses Ereignis nicht noch einmal aus; spätere Ereignisse laufen wie gewohnt. Sollte es etwas ändern, mach das von Hand oder bitte lynox in einem Chat darum.',
+  capTooSmall: (cap: 'daily' | 'monthly', limit: string, left: string, need: string, atLeast: boolean) => cap === 'daily'
+    ? `Vom Tagesbudget von ${limit} ist heute nur noch ${left} übrig, zu wenig für einen Lauf dieser Art (${atLeast ? 'mindestens' : 'bis zu'} ${need}).`
+    : `Vom Monatsbudget von ${limit} ist diesen Monat nur noch ${left} übrig, zu wenig für einen Lauf dieser Art (${atLeast ? 'mindestens' : 'bis zu'} ${need}).`,
+  waitingForOthers: (since: string) => `Wartet seit ${since} auf andere Läufe, die den Rest des Budgets belegen.`,
+  waitingNext: 'Läuft, sobald die anderen Läufe enden.',
+  contentRefused: 'Die Inhaltsprüfung hat den Auftrag nicht ans Modell weitergegeben.',
+  contentNextTask: 'Prüf den Text des Auftrags unter Automation → Trigger.',
+  contentNextWatch: 'Abgelehnt wurde der Inhalt der beobachteten Seite.',
+  logNamesReason: DE_LOG_NAMES_REASON,
+  resetToday: (time: string) => `heute um ${time}`,
+  resetTomorrow: (time: string) => `morgen um ${time}`,
+  // "ab dem 1. Dezember", not "ab am": the slot follows "ab".
+  resetOn: (date: string, time: string) => `dem ${date} um ${time}`,
 });
 
 /** A cause no new attempt changes: the owner has to change the watch's address or delete it. */
@@ -754,3 +904,106 @@ function watchFetchReasonDe(cause: WatchFetchCause): string {
 }
 
 export const WORKER_NOTICES: Readonly<Record<NoticeLanguage, WorkerNotices>> = Object.freeze({ en: EN, de: DE });
+
+/** An amount in the notice: always two decimals, so `$1.00` stands next to `$1.20`. */
+function usd(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+/**
+ * When a cap opens again: the daily cap at the next midnight UTC, the monthly cap at midnight
+ * UTC on the first of the next month — the boundaries spend is summed by.
+ */
+export function capResetAt(cap: 'daily' | 'monthly', now: Date): Date {
+  return cap === 'daily'
+    ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1))
+    : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+}
+
+/**
+ * A moment as the notice says it: today, tomorrow or a date, at a time that names its zone. The
+ * engine does not know the reader's zone, so the time carries the instance's own (`timeZone` for
+ * tests) and says which one it is.
+ */
+export function resetAt(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): ResetAt {
+  const zone = timeZone === undefined ? {} : { timeZone };
+  const time = at.toLocaleTimeString(lang === 'de' ? 'de-DE' : 'en-US', { hour: '2-digit', minute: '2-digit', timeZoneName: 'short', ...zone });
+  const day = (d: Date): string => d.toLocaleDateString('en-CA', zone);
+  const today = day(now);
+  // The next calendar day from today's date in that zone, not now + 24 h: a day of a clock
+  // change is 23 or 25 hours long.
+  const [y, m, d] = today.split('-').map(Number) as [number, number, number];
+  const tomorrow = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+  if (day(at) === today) return { day: 'today', time };
+  if (day(at) === tomorrow) return { day: 'tomorrow', time };
+  const date = at.toLocaleDateString(lang === 'de' ? 'de-DE' : 'en-US', { day: 'numeric', month: 'long', ...zone });
+  return { day: 'on', date, time };
+}
+
+/** {@link resetAt} after a preposition: "Next try tomorrow at …", "seit heute um …". */
+export function resetWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): string {
+  const n = WORKER_NOTICES[lang];
+  const r = resetAt(at, now, lang, timeZone);
+  return r.day === 'today' ? n.resetToday(r.time) : r.day === 'tomorrow' ? n.resetTomorrow(r.time) : n.resetOn(r.date, r.time);
+}
+
+/** What the notice of a run that never started needs to know about the instance. */
+export interface NotRunContext {
+  /** The control plane supplies the model key: support is the way for a check before the run. */
+  readonly managed: boolean;
+  /** No control plane at all: a step can say "restart lynox", and the owner sets the budget. */
+  readonly selfHosted: boolean;
+  readonly now: Date;
+  /** For tests; the worker passes none and gets the instance's zone. */
+  readonly timeZone?: string | undefined;
+  /** The run is a watch's check: a refused content is the watched page's. */
+  readonly watch?: boolean | undefined;
+}
+
+/**
+ * Why a background run did not start:
+ * - `cap`: a cap recorded spend reached, or spend that cannot be checked (the session's or the
+ *   admission's {@link BudgetNoteRef});
+ * - `too_small`: recorded spend leaves less under a cap than a run of this kind needs, `needUSD`
+ *   (up to, or `atLeast`);
+ * - `waiting`: only other runs in flight have held the rest of the cap, since `since`;
+ * - `hook`: a check before the run (a run hook) refused it;
+ * - `content`: the content check did not pass the task to the model.
+ */
+export type NotRunCause =
+  | { readonly kind: 'cap'; readonly ref: BudgetNoteRef }
+  | { readonly kind: 'too_small'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly needUSD: number; readonly atLeast: boolean }
+  | { readonly kind: 'waiting'; readonly since: Date }
+  | { readonly kind: 'hook' }
+  | { readonly kind: 'hold' }
+  | { readonly kind: 'content' };
+
+/**
+ * Why a background run did not start, and what the owner can do: the budget with its amount, the
+ * spend, when its period starts anew and, on a self-hosted instance, where to change it — or
+ * lynox's own sentence for a check before the run or the content check, without their text,
+ * which may be a third party's.
+ */
+export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotRunContext): string {
+  const n = WORKER_NOTICES[lang];
+  const step = ctx.selfHosted ? ` ${n.capNextSelf}` : '';
+  const ifStays = ctx.selfHosted ? n.capRestart : n.capSupportIfStays;
+  switch (cause.kind) {
+    case 'hook': return n.hookBlocked(ctx.managed);
+    case 'hold': return n.holdExhausted;
+    // The check's reason is in the instance's log, which only a self-hosted owner reads.
+    case 'content': return `${n.contentRefused} ${ctx.watch === true ? n.contentNextWatch : n.contentNextTask}${ctx.selfHosted ? ` ${n.logNamesReason}` : ''}`;
+    case 'waiting': return `${n.waitingForOthers(resetWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;
+    case 'too_small': {
+      const starts = n.periodStarts(cause.cap, resetAt(capResetAt(cause.cap, ctx.now), ctx.now, lang, ctx.timeZone));
+      const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));
+      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${step}`;
+    }
+    case 'cap': {
+      const ref = cause.ref;
+      if (ref.cap === 'unknown' || ref.limitUSD === undefined || ref.spentUSD === undefined) return `${n.capUnverifiable} ${ifStays}`;
+      const starts = n.periodStarts(ref.cap, resetAt(capResetAt(ref.cap, ctx.now), ctx.now, lang, ctx.timeZone));
+      return `${n.capReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${step}`;
+    }
+  }
+}

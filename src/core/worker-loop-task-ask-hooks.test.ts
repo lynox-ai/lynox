@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { WorkerLoop } from './worker-loop.js';
 import { RunHistory } from './run-history.js';
 import { PromptStore } from './prompt-store.js';
+import { EngineDb } from './engine-db.js';
 import { Engine } from './engine.js';
 import { reloadConfig } from './config.js';
 import type { LynoxConfig, LynoxUserConfig, TriggerRecord } from '../types/index.js';
@@ -89,22 +90,30 @@ const TASK: TriggerRecord = {
 };
 
 /** Starts the task, whose agent turn asks its owner and parks; resolves once the question is pushed. */
-async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutcome: 'delivered' | 'failed' | 'no_recipient' | 'reached_others' }): Promise<{
+async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutcome: 'delivered' | 'failed' | 'no_recipient'; task?: TriggerRecord; outcomeFor?: (msg: NotificationMessage) => 'delivered' | 'no_recipient'; question?: string; options?: string[] }): Promise<{
   outcomes: Array<[string, DeliverySummary]>;
   starts: string[];
   notified: NotificationMessage[];
   startChats: unknown[];
   details: unknown[];
 }> {
-  const history = new RunHistory(join(tempDir('lynox-task-question-'), 'history.db'));
+  const dir = tempDir('lynox-task-question-');
+  const history = new RunHistory(join(dir, 'history.db'));
   closers.push(() => { history.close(); });
+  // A plan a mandate shaped writes on its trigger as it runs; the owner's own does not need this.
+  if (o.task !== undefined) {
+    const engineDb = new EngineDb(join(dir, 'engine.db'));
+    history.setVerbGraph(engineDb);
+    closers.push(() => { engineDb.close(); });
+  }
   const promptStore = new PromptStore(history.getDb());
   const outcomes: Array<[string, DeliverySummary]> = [];
   const starts: string[] = [];
   const startChats: unknown[] = [];
   const details: unknown[] = [];
+  const task = o.task ?? TASK;
   const taskManager = {
-    getDueTriggers: vi.fn(() => [TASK]),
+    getDueTriggers: vi.fn(() => [task]),
     getExpiredWaitingTriggers: vi.fn(() => []),
     getWaitingTriggers: vi.fn(() => []),
     getAwaitingConsentUnreminded: vi.fn(() => []),
@@ -112,7 +121,7 @@ async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutco
     claimLease: vi.fn(() => 'claimed'),
     renewLease: vi.fn(() => true),
     releaseLease: vi.fn(),
-    getTrigger: vi.fn((id: string) => (id === TASK.id ? TASK : undefined)),
+    getTrigger: vi.fn((id: string) => (id === task.id ? task : undefined)),
     recordTaskRun: vi.fn(),
     setEnabled: vi.fn(() => true),
     startEscalation: vi.fn((id: string, _at: string, _retry: boolean, chat?: unknown) => { starts.push(id); startChats.push(chat); return true; }),
@@ -122,7 +131,7 @@ async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutco
     sessionId: SESSION_ID, _recreateAgent: vi.fn(), getAgent: () => null, getLastRunStop: () => null,
     promptUser: undefined as ((q: string, opts?: string[]) => Promise<string>) | undefined,
     run: vi.fn(async () => {
-      await session.promptUser!('Which supplier?', ['A', 'B']);
+      await session.promptUser!(o.question ?? 'Which supplier?', o.options ?? ['A', 'B']);
       return 'Done.';
     }),
   };
@@ -143,7 +152,7 @@ async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutco
   const notified: NotificationMessage[] = [];
   const router = {
     hasChannels: () => true,
-    notify: vi.fn(async (msg: NotificationMessage) => { notified.push(msg); return [{ channel: 'push', outcome: o.pushOutcome }]; }),
+    notify: vi.fn(async (msg: NotificationMessage) => { notified.push(msg); return [{ channel: 'push', outcome: o.outcomeFor?.(msg) ?? o.pushOutcome }]; }),
   } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000);
   closers.unshift(() => { loop.stop(); });
@@ -151,6 +160,24 @@ async function askingTask(o: { reporter: Engine['escalationReporter']; pushOutco
   if (!await settles(() => notified.some((m) => m.inquiry !== undefined))) throw new Error('the task never pushed its question');
   return { outcomes, starts, notified, startChats, details };
 }
+
+describe('a scheduled task question that leaves the box, on an engine without a store', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('carries no env secret in the question or its options', async () => {
+    // Made up and without a credential shape: only the env value set can mask it.
+    const canary = 'zQ7offboxcanaryPq9Lm2Xv4';
+    vi.stubEnv('LYNOX_VAULT_KEY', canary);
+    const h = await askingTask({
+      reporter: (() => undefined) as unknown as Engine['escalationReporter'],
+      pushOutcome: 'delivered',
+      question: `Use the key ${canary}?`, options: [`yes ${canary}`, 'no'],
+    });
+    const pushed = JSON.stringify(h.notified.map((m) => m.inquiry));
+    expect(pushed).toContain('Use the key');
+    expect(pushed).not.toContain(canary);
+  });
+});
 
 // Each case boots a managed engine: about 1 s alone, but one of six runs on a loaded machine
 // passed the 10 s default.
@@ -182,14 +209,20 @@ describe('a scheduled task question on an instance the control plane runs', { ti
   });
 
   // The trigger view tells the owner that none of their devices received it: true here as well.
-  it('one whose push reached only a mandate\'s device is written as reaching nobody and reported to the control plane', async () => {
+  // The owner's push is the one written and reported: a mandate's device that took its own copy
+  // does not stand in for the owner's.
+  it('one whose push reached only the run\'s mandate\'s device is written as the owner having none and reported to the control plane', async () => {
     const { engine, fetchSpy } = await bootManaged();
-    const h = await askingTask({ reporter: engine.escalationReporter.bind(engine), pushOutcome: 'reached_others' });
+    const h = await askingTask({
+      reporter: engine.escalationReporter.bind(engine), pushOutcome: 'no_recipient', task: { ...TASK, created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA', confirmed_by: 'owner' },
+      outcomeFor: (msg) => (msg.audience === 'mandates' ? 'delivered' : 'no_recipient'),
+    });
     expect(await settles(() => h.outcomes.length > 0)).toBe(true);
     expect(h.outcomes).toEqual([[TASK.id, 'not_delivered']]);
-    // No case: the channel answers reached_others and does not say whether the owner had a device
-    // of their own, so the trigger keeps the general sentence instead of naming a cause.
-    expect(h.details).toEqual([{ case: undefined }]);
+    expect(h.details).toEqual([{ case: 'no_subscription' }]);
+    // The run is the mandate's: its own copy went out, and was not the one recorded.
+    expect(await settles(() => h.notified.length > 1)).toBe(true);
+    expect(h.notified.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
     expect(await settles(() => escalationPosts(fetchSpy).length > 0)).toBe(true);
     expect(escalationPosts(fetchSpy)).toHaveLength(1);
   });
@@ -211,5 +244,24 @@ describe('a scheduled task question on an instance the control plane runs', { ti
     expect(h.outcomes).toEqual([[TASK.id, 'not_delivered']]);
     // Same timing as above: with the switch on, the POST would be visible by now.
     expect(escalationPosts(fetchSpy)).toHaveLength(0);
+  });
+});
+
+// The model words a run's question after what the run met, which can be another member's connection
+// refused: no device of a grant the run is not for may read it.
+describe('a scheduled task question goes to whoever can answer it', { timeout: 30_000 }, () => {
+  it('pushes the owner\'s run\'s question to the owner\'s devices only', async () => {
+    const { engine } = await bootManaged();
+    const h = await askingTask({ reporter: engine.escalationReporter.bind(engine), pushOutcome: 'delivered' });
+    expect(h.notified.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined]]);
+  });
+
+  it('pushes a mandate\'s plan\'s question to the owner\'s devices and to that mandate\'s, the same question on both', async () => {
+    const { engine } = await bootManaged();
+    const h = await askingTask({ reporter: engine.escalationReporter.bind(engine), pushOutcome: 'delivered', task: { ...TASK, created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA', confirmed_by: 'owner' } });
+    expect(await settles(() => h.notified.length > 1)).toBe(true);
+    expect(h.notified.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    expect(h.notified[1]!.body).toBe(h.notified[0]!.body);
+    expect(h.notified[1]!.inquiry).toEqual(h.notified[0]!.inquiry);
   });
 });

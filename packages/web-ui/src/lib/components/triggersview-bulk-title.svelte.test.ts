@@ -63,18 +63,16 @@ describe('the schedules list names a bulk run\'s trigger by stage and host', () 
 		];
 		await render();
 		const shown = [...target.querySelectorAll('[data-trigger-title]')].map((e) => e.textContent?.trim());
-		expect(shown).toEqual([
-			`${t('triggers.bulk.preview')} · demo-shop.myshopify.com`,
-			`${t('triggers.bulk.apply')} · api.bexio.com`,
-			t('triggers.bulk.undo'),
-			t('triggers.bulk.judge'),
-			'Wochenreport',
-		]);
+		expect(shown).toEqual([t('triggers.bulk.preview'), t('triggers.bulk.apply'), t('triggers.bulk.undo'), t('triggers.bulk.judge'), 'Wochenreport']);
+		const hosts = [...target.querySelectorAll('[data-trigger-title]')].map((e) => e.closest('.group')?.querySelector('[data-trigger-host]')?.textContent ?? null);
+		expect(hosts).toEqual(['demo-shop.myshopify.com', 'api.bexio.com', null, null, null]);
 		// The id stays where the model reads it, never where a person does.
 		expect(target.textContent ?? '').not.toContain(RUN_ID);
 	});
 
-	it('boxes the host as code beside the stage, the stage staying text, and boxes nothing else', async () => {
+	// The title clamps at two lines; the host, one box that does not count into those lines, stands on
+	// a line of its own under it, so it is neither cut away nor stretches the title (U-403 N1).
+	it('boxes the host as code on its own line under the stage, outside the clamped title, and boxes nothing else', async () => {
 		rows = [
 			{ ...BASE, id: `bulk-${RUN_ID}`, title: `Bulk run ${RUN_ID}`, effect: 'bulk_apply', bulk_host: 'api.bexio.com' },
 			{ ...BASE, id: 'bulk-u', title: `Bulk undo ${RUN_ID}`, effect: 'bulk_undo', bulk_host: '' },
@@ -82,8 +80,16 @@ describe('the schedules list names a bulk run\'s trigger by stage and host', () 
 		];
 		await render();
 		const titles = [...target.querySelectorAll('[data-trigger-title]')];
-		expect(titles.map((e) => [...e.querySelectorAll('code[data-testid="trigger-bulk-host"]')].map((c) => c.textContent))).toEqual([['api.bexio.com'], [], []]);
-		expect([...titles[0]!.childNodes].filter((n) => !(n instanceof Element)).map((n) => n.textContent).join('')).toBe(`${t('triggers.bulk.apply')} · `);
+		expect(titles.every((e) => e.querySelector('code') === null)).toBe(true);
+		expect(titles[0]!.classList.contains('line-clamp-2')).toBe(true);
+		expect(titles[0]!.textContent?.trim()).toBe(t('triggers.bulk.apply'));
+		const lines = titles.map((e) => e.closest('.group')?.querySelector('[data-trigger-host]') ?? null);
+		expect(lines.map((l) => (l === null ? null : [...l.querySelectorAll('code[data-testid="trigger-bulk-host"]')].map((c) => c.textContent)))).toEqual([['api.bexio.com'], null, null]);
+		expect(lines[0]!.classList.contains('line-clamp-2')).toBe(false);
+		// Its own line: not in the row of the title and its badges, and only once per card.
+		expect(titles[0]!.parentElement!.contains(lines[0]!)).toBe(false);
+		expect(titles[0]!.closest('.group')!.querySelectorAll('[data-trigger-host]')).toHaveLength(1);
+		expect(lines[0]!.textContent).toBe('api.bexio.com');
 	});
 
 	it('words the stages as they are worded, in both languages', async () => {
@@ -104,7 +110,8 @@ describe('the schedules list names a bulk run\'s trigger by stage and host', () 
 		];
 		await render();
 		const [bulk, plan] = [...target.querySelectorAll('[data-trigger-title]')];
-		expect(bulk?.textContent?.trim()).toBe(`${t('triggers.bulk.apply')} · api.bexio.com`);
+		expect(bulk?.textContent?.trim()).toBe(t('triggers.bulk.apply'));
+		expect(bulk?.closest('.group')?.querySelector('[data-trigger-host]')?.textContent).toBe('api.bexio.com');
 		expect(bulk?.querySelector('[data-foreign-value]')).toBeNull();
 		expect(plan?.querySelector('[data-foreign-value]')?.textContent).toBe('Wochenreport');
 		expect(target.textContent ?? '').not.toContain(RUN_ID);
