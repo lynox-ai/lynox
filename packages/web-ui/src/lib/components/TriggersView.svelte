@@ -241,6 +241,12 @@
 		if ((trigger.effect ?? '').startsWith('bulk_')) return 'triggers.awaiting_hint_bulk';
 		return 'triggers.awaiting_hint_paused';
 	}
+	// A helper at an open paused plan is told who lets it run again by the paused line above
+	// (`paused_owner_takes_over`); "the owner confirms" would name a second way, and confirming is
+	// refused there.
+	function showsAwaitingHint(trigger: Trigger): boolean {
+		return ownerActs || !pausedOpen(trigger) || (trigger.effect ?? '').startsWith('bulk_');
+	}
 	// "Check connections": a confirmed schedule whose run can use a connection, opened on demand,
 	// so the preview is not asked for on every refresh (ux U-058, ii-c-min).
 	let checking = $state<Record<string, boolean>>({});
@@ -797,7 +803,9 @@
 									<WatchAddress host={watchOf(trigger)?.host ?? ''} rest={watchOf(trigger)?.rest ?? ''} testid="trigger-watch-address" />
 								</p>
 							{/if}
-							{#if held(trigger)}
+							<!-- A completed plan that keeps its pause has one way, a new plan (U-275, its line above):
+							     no confirmation is offered or named there. -->
+							{#if held(trigger) && !pausedDone(trigger)}
 								<!-- Confirming allows this to run without the owner present, so what the run
 								     would carry out is shown beside the button — a button next to nothing but an
 								     agent-written heading is a rubber stamp. `displaySafe` removes what could
@@ -809,7 +817,9 @@
 								     never outlive the thing it consents to. -->
 								<div class="mt-2 space-y-1.5" data-trigger-consent>
 									<!-- Only a known owner confirms here; anyone else is told who does, in place of the hint and the button. -->
-									<p class="text-xs text-warning" data-trigger-awaits>{t(awaitingHintKey(trigger))}</p>
+									{#if showsAwaitingHint(trigger)}
+										<p class="text-xs text-warning" data-trigger-awaits>{t(awaitingHintKey(trigger))}</p>
+									{/if}
 									{#if ownerStamps(trigger)}
 										<!-- The owner's block reads the schedule from the stamp preview, so what
 										     is shown is what the stamp holds (`StampConfirm`). -->

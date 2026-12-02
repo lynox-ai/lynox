@@ -195,11 +195,29 @@ describe('the line above a waiting row names the way the row offers (U-276)', ()
 		expect(target.querySelector('[data-trigger-held]')?.textContent).toBe('Wartet auf Bestätigung');
 		expect(target.querySelector('[data-stamp-confirm="held"]')).not.toBeNull();
 	});
-	it('a helper is told the owner confirms, at a paused plan too', async () => {
+	it('a helper at a waiting paused plan reads one way, the owner\'s takeover, and not that the owner confirms', async () => {
 		viewer = 'mandate';
 		rows = [{ ...PAUSED, confirmed_at: null }];
 		await render();
+		expect(hint()).toBeUndefined();
+		expect(target.querySelector('[data-trigger-paused-owner]')?.textContent).toBe('Pausiert, bis der Inhaber den Plan übernimmt.');
+		expect(target.textContent).not.toContain('Läuft erst, wenn der Inhaber diesen Plan bestätigt.');
+	});
+	it('control: a helper at a waiting plan that is not paused is told the owner confirms', async () => {
+		viewer = 'mandate';
+		rows = [{ ...PAUSED, paused: false, paused_who: undefined, paused_ended: undefined, confirmed_at: null }];
+		await render();
 		expect(hint()).toBe('Läuft erst, wenn der Inhaber diesen Plan bestätigt.');
+	});
+	it.each([['owner'], ['mandate']] as const)('a completed plan that keeps its pause and waits names only its own way, a new plan (%s)', async (who) => {
+		viewer = who;
+		rows = [{ ...PAUSED, status: 'completed', confirmed_at: null }];
+		await render();
+		expect(target.querySelector('[data-trigger-paused-done-hint]')?.textContent).toContain('leg einen neuen an');
+		expect(hint()).toBeUndefined();
+		expect(target.querySelector('[data-trigger-consent]')).toBeNull();
+		expect(target.querySelector('[data-stamp-confirm]')).toBeNull();
+		expect(target.querySelector('[data-trigger-held]')).toBeNull();
 	});
 });
 
