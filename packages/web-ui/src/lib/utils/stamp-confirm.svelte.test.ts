@@ -190,6 +190,50 @@ describe('what the preview shows', () => {
 		}
 	});
 
+	// A value that draws nothing is marked whole, also where a character in it counts as space for
+	// JavaScript's `\s` (U+FEFF, the line separators, \v, \f) or goes without a mark (a soft hyphen,
+	// a CR): a soft hyphen in front must not let the rest through unmarked.
+	for (const [name, hidden, mark] of [
+		['a soft hyphen and U+FEFF', '\u00AD\uFEFF', '⟨U+FEFF⟩'],
+		['a soft hyphen and U+2028', '\u00AD\u2028', '⟨U+2028⟩'],
+		['a soft hyphen and U+2029', '\u00AD\u2029', '⟨U+2029⟩'],
+		['a soft hyphen and a vertical tab', '\u00AD\u000B', '⟨U+000B⟩'],
+		['a soft hyphen and a form feed', '\u00AD\u000C', '⟨U+000C⟩'],
+		['a soft hyphen, a CR and U+FEFF', '\u00AD\r\uFEFF', '⟨U+FEFF⟩'],
+	] as const) {
+		it(`a value of ${name} is marked and refused`, () => {
+			setLocale('en');
+			const p = preview({ connections: [{ id: 'a', profile: 'P', provider: 'crm.example', account: hidden }] });
+			const boxed = segments(connectionsSentence(p)!).filter((x) => x.foreign).map((x) => x.text);
+			expect(boxed).toContain(mark);
+			expect(hiddenIn(p)).toBe('plan');
+		});
+	}
+
+	it('a value of a soft hyphen and a CRLF says nothing and is not refused: nothing is left to mark', () => {
+		setLocale('en');
+		const p = preview({ connections: [{ id: 'a', profile: 'P', provider: 'crm.example', account: '\u00AD\r\n' }] });
+		expect(connectionsSentence(p)).toContain('(account unknown)');
+		expect(hiddenIn(p)).toBeNull();
+	});
+
+	it('a value of U+FEFF alone is marked and refused, as before', () => {
+		setLocale('en');
+		const p = preview({ connections: [{ id: 'a', profile: 'P', provider: 'crm.example', account: '\uFEFF' }] });
+		expect(segments(connectionsSentence(p)!).filter((x) => x.foreign).map((x) => x.text)).toContain('⟨U+FEFF⟩');
+		expect(hiddenIn(p)).toBe('plan');
+	});
+
+	it('a value of a spacing or an enclosing mark alone draws something: shown as written, not as empty', () => {
+		setLocale('en');
+		for (const drawn of ['\u0903', '\u20DD']) {
+			const p = preview({ connections: [{ id: 'a', profile: 'P', provider: 'crm.example', account: drawn }] });
+			const s = connectionsSentence(p)!;
+			expect(segments(s).filter((x) => x.foreign).map((x) => x.text), JSON.stringify(drawn)).toContain(drawn);
+			expect(s, JSON.stringify(drawn)).not.toContain('(account unknown)');
+		}
+	});
+
 	it('lays the sentence out one connection per line, and its parts read as the sentence', () => {
 		const p = preview({ connections: [
 			{ id: 'a', profile: 'CRM', provider: 'api.crm.example', account: 'eva@crm' },

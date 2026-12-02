@@ -59,6 +59,8 @@ function metadataMessage(id: string, opts: {
   autoSubmitted?: string;
   listId?: string;
   listUnsubscribe?: string;
+  /** `Authentication-Results` values, top first, as Gmail returns them in the mail's order. */
+  authenticationResults?: string[];
 } = {}): Record<string, unknown> {
   const headers: Array<{ name: string; value: string }> = [];
   if (opts.from) headers.push({ name: 'From', value: opts.from });
@@ -69,6 +71,7 @@ function metadataMessage(id: string, opts: {
   if (opts.autoSubmitted) headers.push({ name: 'Auto-Submitted', value: opts.autoSubmitted });
   if (opts.listId) headers.push({ name: 'List-Id', value: opts.listId });
   if (opts.listUnsubscribe) headers.push({ name: 'List-Unsubscribe', value: opts.listUnsubscribe });
+  for (const value of opts.authenticationResults ?? []) headers.push({ name: 'Authentication-Results', value });
   return {
     id,
     threadId: opts.threadId ?? `thread-${id}`,
@@ -227,6 +230,30 @@ describe('OAuthGmailProvider — list', () => {
     expect(metaUrl).toContain('metadataHeaders=List-Id');
     expect(envs.find((e) => e.messageId === '<m1@gmail.com>')?.listId).toBe('news.acme.example');
     expect(envs.find((e) => e.messageId === '<m2@gmail.com>')?.listId, 'List-Unsubscribe alone is no list').toBeUndefined();
+  });
+
+  // Gmail's receiving server puts its own sender checks on top of every mail; one the sender wrote
+  // stands below it. Only the top one, under Gmail's authserv-id, says the sender was confirmed.
+  it('asks for Authentication-Results and reads only the top one Gmail wrote', async () => {
+    const forged = 'mx.google.com; dmarc=pass header.from=bank.example; dkim=pass header.d=bank.example';
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('?labelIds')) return Promise.resolve(respondJson({ messages: ['m1', 'm2', 'm3', 'm4'].map((id) => ({ id, threadId: `t-${id}` })) }));
+      if (url.includes('messages/m1')) return Promise.resolve(respondJson(metadataMessage('m1', { authenticationResults: ['mx.google.com; dkim=pass header.i=@shop.example; dmarc=pass (p=REJECT) header.from=shop.example', forged] })));
+      if (url.includes('messages/m2')) return Promise.resolve(respondJson(metadataMessage('m2', { authenticationResults: ['mx.google.com; dmarc=fail header.from=bank.example; dkim=none', forged] })));
+      if (url.includes('messages/m3')) return Promise.resolve(respondJson(metadataMessage('m3', { authenticationResults: ['mx.evil.example; dmarc=pass header.from=bank.example'] })));
+      if (url.includes('messages/m4')) return Promise.resolve(respondJson(metadataMessage('m4')));
+      return Promise.resolve(respondText('not stubbed', 404));
+    });
+
+    const provider = new OAuthGmailProvider(makeAccount(), makeAuth());
+    const envs = await provider.list();
+    const metaUrl = fetchMock.mock.calls.map((c) => String(c[0])).find((u) => u.includes('messages/m1'))!;
+    expect(metaUrl).toContain('metadataHeaders=Authentication-Results');
+    const of = (id: string) => envs.find((e) => e.messageId === `<${id}@gmail.com>`)?.authentication;
+    expect(of('m1')).toEqual({ dmarcPassFrom: 'shop.example' });
+    expect(of('m2'), 'a pass the sender wrote below Gmail\'s fail').toEqual({ dmarcPassFrom: undefined });
+    expect(of('m3'), 'a top header from another server').toBeUndefined();
+    expect(of('m4'), 'no header at all').toBeUndefined();
   });
 
   it('asks for the autoresponder headers and marks them, a bounce, and not X-Auto-Response-Suppress', async () => {

@@ -690,6 +690,9 @@ export interface RunSavedWorkflowResult {
   runId?: string | undefined;
   status?: string | undefined;
   error?: string | undefined;
+  /** A refusal the run's starter shows in the owner's own language: its code and the values
+   *  its sentence needs. `error` keeps the engine's English sentence for every other reader. */
+  refusal?: { code: 'hold_exhausted'; cap: string } | undefined;
   /** Total USD cost of the run, so a caller can report it to the managed
    *  credit hook (onAfterRun) — the pipeline path otherwise bypasses billing. */
   costUsd?: number | undefined;
