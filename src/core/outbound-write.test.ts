@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -664,10 +664,11 @@ describe('a secret is not shown in any form a server may read it in', () => {
     expect(bodyForQuestion('x=pass%80word', euro, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
   });
   // IIS and JavaScript's `unescape` read `%uXXXX` as the code unit it names: a server reading,
-  // so the question must not show a secret written that way, in any piece and either hex case.
+  // so the question must not show a secret written that way, in any piece and either hex case;
+  // an upper-case `%U` as well, as the query reading takes it, since more readings only mask more.
   it('read as %uXXXX: a secret written with it is not shown, in path, query or form body', () => {
     const latin = (t: string) => t.replaceAll('café-secret', '[s]');
-    for (const e of ['%u00e9', '%u00E9']) {
+    for (const e of ['%u00e9', '%u00E9', '%U00e9', '%U00E9']) {
       expect(pathForQuestion(`https://h.example/a/caf${e}-secret`, latin)).toBe('/a/***');
       expect(pathForQuestion(`https://h.example/a?caf${e}-secret=1&b=2`, latin)).toBe('/a?***=…&b=…');
       expect(bodyFieldNames(`caf${e}-secret=1&b=2`, latin)).toBe('fields "***", "b"');
@@ -676,14 +677,19 @@ describe('a secret is not shown in any form a server may read it in', () => {
     }
     // An ASCII secret, one letter escaped; and a surrogate pair written as two escapes.
     expect(bodyForQuestion('x=%u0068unter2secret', vault, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+    expect(bodyForQuestion('x=%U0068unter2secret', vault, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+    expect(pathForQuestion('https://h.example/a/%U0068unter2secret', vault)).toBe('/a/***');
     const emoji = (t: string) => t.replaceAll('key-😀', '[s]');
     expect(pathForQuestion('https://h.example/a/key-%uD83D%uDE00', emoji)).toBe('/a/***');
+    expect(pathForQuestion('https://h.example/a/key-%uD83D%UDE00', emoji)).toBe('/a/***');
   });
   it('positive control: %uXXXX that holds no secret is shown as before', () => {
     const latin = (t: string) => t.replaceAll('café-secret', '[s]');
     expect(pathForQuestion('https://h.example/a/caf%u00e9', latin)).toBe('/a/caf%u00e9');
     expect(bodyForQuestion('x=caf%u00e9', latin, 'text/plain')).toEqual({ text: 'x=caf%u00e9', escapedSecret: false });
     expect(bodyForQuestion('x=%u00zz-secret', latin, 'text/plain')).toEqual({ text: 'x=%u00zz-secret', escapedSecret: false });
+    expect(pathForQuestion('https://h.example/a/caf%U00e9', latin)).toBe('/a/caf%U00e9');
+    expect(bodyForQuestion('x=%U00zz-secret', latin, 'text/plain')).toEqual({ text: 'x=%U00zz-secret', escapedSecret: false });
   });
   it('a secret holding a `/`: masked whole before the split, and starred when only a reading across segments holds it', () => {
     const slash = (t: string) => t.replaceAll('hunter/2secret', '[s]');
@@ -1484,6 +1490,163 @@ describe('a secret inside JSON text inside a value', () => {
       // Eight times the text: linear stays well under 64 times the time, quadratic does not.
       expect(large).toBeLessThan(Math.max(small, 20) * 24);
       expect(large).toBeLessThan(3_000);
+    });
+
+    // Each form is refused as text, in a header and in a form; the same shape around no secret is shown.
+    const refusedEverywhere = (text: string) => {
+      expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      expect(headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      expect(bodyForQuestion(`v=${encodeURIComponent(text)}`, mask, FORM)).toEqual({ text: 'v = ***', escapedSecret: true });
+    };
+    const shownEverywhere = (text: string) => {
+      expect('text' in bodyForQuestion(text, mask, 'text/plain')).toBe(true);
+      expect('lines' in headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toBe(true);
+      expect(bodyForQuestion(`v=${encodeURIComponent(text)}`, mask, FORM)).toMatchObject({ escapedSecret: false });
+    };
+
+    it('a single-quoted literal, the way JSON5-style parsers take strings', () => {
+      refusedEverywhere(`{'token':'\\u0068${STORED.slice(1)}'}`);
+      refusedEverywhere(`{a:1,token:'\\x68${STORED.slice(1)}'}`);
+      shownEverywhere(`{'token':'\\u0061'}`);
+      shownEverywhere(`{a:1,token:'\\x61'}`);
+    });
+
+    it('a stray quote in a comment, or a double quote inside a single-quoted literal, on the same line', () => {
+      refusedEverywhere(`/* say " */ {"token":${esc}}`);
+      refusedEverywhere(`{"a":1 /* it"s */, "token":${esc}}`);
+      refusedEverywhere(`{'a':'say "hi','token':${esc}}`);
+      // Stray quotes on both sides, so the passes from the left and from the right both pair them wrongly.
+      refusedEverywhere(`/* a"b */ {"token":${esc}} /* c"d */`);
+      refusedEverywhere(`{'a':'say "hi','token':${esc},'b':'it"s'}`);
+      shownEverywhere(`/* say " */ {"token":"\\u0061"}`);
+      shownEverywhere(`{'a':'say "hi','token':"\\u0061"}`);
+      shownEverywhere(`/* a"b */ {"token":"\\u0061"} /* c"d */`);
+    });
+
+    it('stray double quotes on both sides, two, three or four of them, with no other quote or comment', () => {
+      refusedEverywhere(`say "hi {"token":${esc}} bye"`);
+      refusedEverywhere(`a "b "c {"token":${esc}} d"`);
+      refusedEverywhere(`"x" "y {"token":${esc}} z" "w`);
+      shownEverywhere(`say "hi {"token":"\\u0061"} bye"`);
+      shownEverywhere(`"x" "y {"token":"\\u0061"} z" "w`);
+    });
+
+    it('quotes of another kind inside a literal, a template literal and a YAML scalar over several lines', () => {
+      // A single quote inside the double-quoted literal that holds the secret, and one stray before it.
+      refusedEverywhere(`x' {"t":"it's \\u0068${STORED.slice(1)}"}`);
+      // A double quote inside a single-quoted literal that holds the secret.
+      refusedEverywhere(`{'t':'say "\\u0068${STORED.slice(1)}'}`);
+      // A template literal and a double-quoted YAML scalar run over a line break with no backslash.
+      for (const text of [`v: \`a\n\\u0068${STORED.slice(1)}\``, `t: "a\n  \\u0068${STORED.slice(1)}"`]) {
+        expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(bodyForQuestion(`v=${encodeURIComponent(text)}`, mask, FORM)).toEqual({ text: 'v = ***', escapedSecret: true });
+      }
+      shownEverywhere(`x' {"t":"it's \\u0061"}`);
+      expect('text' in bodyForQuestion(`t: "a\n  \\u0061"`, mask, 'text/plain')).toBe(true);
+    });
+
+    it('a quote a backslash escapes ends no literal, and one behind an escaped backslash does', () => {
+      // The stored value holds a quote: written escaped inside the literal, it does not end it.
+      const quoted = 'hun"ter2secret';
+      const masked = (t: string) => t.replaceAll(quoted, '***cret').replaceAll(STORED, '***cret');
+      expect(bodyForQuestion(`x "y {"t":"\\u0068un\\"ter2secret"} z"`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      // An escaped backslash right before the closing quote: the quote still ends the literal.
+      expect(bodyForQuestion(`x "y {"t":"\\u0068${STORED.slice(1)}\\\\"} z"`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      // The same with no quote of its kind after it, so only that quote can close the literal.
+      expect(bodyForQuestion(`{'t':"\\u0068${STORED.slice(1)}\\\\"}`, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+      // Controls: the same shapes around no secret are shown.
+      expect('text' in bodyForQuestion(`x "y {"t":"\\u0061un\\"ter"} z"`, masked, 'text/plain')).toBe(true);
+      expect('text' in bodyForQuestion(`x "y {"t":"\\u0061\\\\"} z"`, masked, 'text/plain')).toBe(true);
+      expect('text' in bodyForQuestion(`{'t':"\\u0061\\\\"}`, masked, 'text/plain')).toBe(true);
+    });
+
+    it('a literal read for one question is read again for the next, whose secret differs', () => {
+      const text = `x "y {"t":"\\u0068${STORED.slice(1)}"} z"`;
+      const other = (t: string) => t.replaceAll('zz-other-secret', '***');
+      for (let round = 0; round < 2; round++) {
+        expect('text' in bodyForQuestion(text, other, 'text/plain')).toBe(true);
+        expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      }
+    });
+
+    it('a literal read deep inside another is read again where it stands less deep, written alike or differently', () => {
+      const held = (inner: string) => {
+        const literal = JSON.stringify(`"${inner}"`);
+        // The same value written with another escape: a different literal, the same value.
+        const otherWay = literal.replace('\\"', '\\u0022');
+        const deep = `x ${JSON.stringify(JSON.stringify(literal))}`;
+        return [`${deep}\nkey: ${literal}`, `${deep}\nkey: ${otherWay}`, `${deep} y ${literal}`];
+      };
+      for (const text of held(`\\u0068${STORED.slice(1)}`)) {
+        expect(bodyForQuestion(text, mask, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+      }
+      // Control: the same shapes around no secret are shown.
+      for (const text of held('\\u0061bc')) {
+        expect('text' in bodyForQuestion(text, mask, 'text/plain')).toBe(true);
+        expect('lines' in headersForQuestion({ 'X-Meta': text }, mask, () => 'show')).toBe(true);
+      }
+    });
+
+    it('a stored value that holds `&` or `=`, behind a stray quote', () => {
+      for (const stored of ['hunt&er2secret', 'hunt=er2secret']) {
+        const masked = (t: string) => t.replaceAll(stored, '***cret');
+        const text = `x "y {"t":"\\u0068${stored.slice(1)}"}`;
+        expect(bodyForQuestion(text, masked, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+        expect(headersForQuestion({ 'X-Meta': text }, masked, () => 'show')).toEqual({ unshowable: { reason: 'escaped-secret', name: 'X-Meta' } });
+        expect(bodyForQuestion(`v=${encodeURIComponent(text)}`, masked, FORM)).toEqual({ text: 'v = ***', escapedSecret: true });
+        // Control: the same shape around no secret is shown, as text, in a header and in a form.
+        const plain = `x "y {"t":"\\u0061&b"}`;
+        expect('text' in bodyForQuestion(plain, masked, 'text/plain')).toBe(true);
+        expect('lines' in headersForQuestion({ 'X-Meta': plain }, masked, () => 'show')).toBe(true);
+        expect(bodyForQuestion(`v=${encodeURIComponent(plain)}`, masked, FORM)).toMatchObject({ escapedSecret: false });
+      }
+    });
+
+    it('a literal after a later `=` of a value, behind a stray quote', () => {
+      refusedEverywhere(`a=b=c "d=e ${esc}`);
+      shownEverywhere(`a=b=c "d=e "\\u0061"`);
+    });
+
+    it('reads stray and escaped quotes of every kind in time linear in their length', () => {
+      // Each size stays under the reading budget, and every run must be read, not given up as
+      // unreadable: a run that stops at the budget is fast whatever the reading costs.
+      const time = (text: string) => {
+        expect(text.length).toBeLessThan(READING_BUDGET_CHARS);
+        const t0 = performance.now();
+        const shown = bodyForQuestion(text, mask, 'text/plain');
+        const ms = performance.now() - t0;
+        expect(shown).not.toEqual({ unshowable: 'unreadable' });
+        return ms;
+      };
+      /** `unit(i)` repeated with its index until the text is `chars` long. */
+      const build = (unit: (i: number) => string, chars: number) => {
+        const parts: string[] = [];
+        let length = 0;
+        for (let i = 0; length < chars; i++) { const part = unit(i); parts.push(part); length += part.length; }
+        return parts.join('');
+      };
+      const nest = (inner: string, quote: string) => quote + inner.replace(/\\/g, '\\\\').replaceAll(quote, `\\${quote}`) + quote;
+      const units: Array<(i: number) => string> = [
+        // Escaped quotes; quotes of every kind with an escape between each two; backslash runs before quotes.
+        () => '\\"',
+        (i) => `"\\a${i}'\\b${i}\`\\c${i} `,
+        () => '\\\\\\\\"',
+        // Literals whose value has many readings, literals whose value splits at `&`, and literals
+        // inside literals of each other kind, each with its own value so that none is read only once.
+        (i) => `"%25x${i}\\a%2525\\b" `,
+        (i) => `"%2526${i}\\a" '%2526${i}\\b' `,
+        (i) => `${nest(nest(nest(`%25x${i}\\u0061`, '"'), "'"), '`')} `,
+      ];
+      for (const unit of units) {
+        time(build(unit, 3_000));
+        const small = time(build(unit, 3_000));
+        const large = time(build(unit, 48_000));
+        // Sixteen times the text: linear stays well under 256 times the time, quadratic does not.
+        expect(large).toBeLessThan(Math.max(small, 5) * 64);
+        expect(large).toBeLessThan(4_000);
+      }
     });
 
     it('a form in a decoded value whose name has a space or starts with a bracket', () => {

@@ -41,7 +41,7 @@ import { hashPrompt } from './prompt-hash.js';
 import { calculateCost } from './pricing.js';
 import { fireBeforeRunGate, reportMeteredCost } from './metered-request.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
-import { openPendingRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup } from './run-group.js';
+import { currentRunScopeHandle, openPendingRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup, type RunScopeHandle } from './run-group.js';
 import { channels } from './observability.js';
 import { containsUntrustedMarker, detectInjectionAttempt } from './data-boundary.js';
 import { ToolCallTracker } from './output-guard.js';
@@ -94,7 +94,7 @@ import type { KnowledgeLayer } from './knowledge-layer.js';
 import type { DataStore } from './data-store.js';
 import type { BatchIndex } from './batch-index.js';
 import type { PluginManager } from './plugins.js';
-import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, principalTag, runAuthorTag } from './request-principal.js';
+import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, ownedBy, principalTag, runAuthorTag } from './request-principal.js';
 import { OwnerKnownTargets } from './owner-known-targets.js';
 import { ConversationLatch } from './conversation-latch.js';
 import type { RequestPrincipal } from './request-principal.js';
@@ -102,6 +102,7 @@ import { turnIsLocked } from './mandate-tool-lock.js';
 import { ConversationGrants } from './conversation-grants.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
+import { FixedTextError } from './error-egress.js';
 
 /** Context-usage % at which auto-compaction fires as a LAST-RESORT safety net.
  *  The primary path is user-triggered "prepare & compact" from COMPACT_PREPARE_PERCENT
@@ -184,6 +185,23 @@ export function classifyRunFailure(err: unknown): { noteCode: string; report: bo
   return { noteCode: 'provider_error', report: true };
 }
 
+/** The fixed text of {@link ForeignThreadRunRefusedError}. */
+export const FOREIGN_THREAD_RUN_REFUSAL = 'This run did not start: someone other than the owner can only run in a conversation of their own, and this one is not theirs or could not be checked.';
+
+/**
+ * Thrown by `run()`, before anything is appended, when the run's principal is not the owner and
+ * the conversation it would write into is not theirs: another's row, no row at all, or no thread
+ * store to ask. The routes and the worker refuse such a run before it gets here; this is the
+ * second layer, so that a path which one day does not turns into a refusal instead of a write.
+ */
+export class ForeignThreadRunRefusedError extends FixedTextError {
+  constructor() {
+    // Fixed text, so a contained conversation's notice still says why and not only the class.
+    super(FOREIGN_THREAD_RUN_REFUSAL, FOREIGN_THREAD_RUN_REFUSAL);
+    this.name = 'ForeignThreadRunRefusedError';
+  }
+}
+
 export class InternalRunBlockedError extends Error {
   constructor(reason: string) {
     super(reason);
@@ -250,6 +268,12 @@ export interface RunOptions {
    *  the group of the run that started it. Must match `RUN_GROUP_ID_FORMAT`; a run passed any
    *  other form is refused before it starts. */
   runGroupId?: string | undefined;
+  /**
+   * Handed the new run's scope, once, before the run does anything else. The run cap reads
+   * from it whether the run has a model request open (`run-executor.ts`). Not called for an
+   * internal run, which opens no scope of its own.
+   */
+  onRunScope?: ((handle: RunScopeHandle) => void) | undefined;
 }
 
 /**
@@ -953,11 +977,32 @@ export class Session {
    * managed hosting does not take it as a group, so every report of the run would count alone.
    */
   run(task: string | unknown[], runOptions?: RunOptions): Promise<string> {
+    // Checked for every run, `internal` ones included: the flag is the caller's to set, so it
+    // cannot be what lets a run past. The compaction summary run passes because the run it
+    // serves did: the same principal, in the same conversation.
+    if (!this._mayWriteHere(runOptions?.principal ?? this._principal)) return Promise.reject(new ForeignThreadRunRefusedError());
     if (runOptions?.internal === true) return this._run(task, runOptions);
     if (runOptions?.runGroupId !== undefined && !RUN_GROUP_ID_FORMAT.test(runOptions.runGroupId)) {
       return Promise.reject(new Error('Session.run: `runGroupId` must match RUN_GROUP_ID_FORMAT when supplied.'));
     }
-    return openPendingRunGroup(() => this._run(task, runOptions));
+    return openPendingRunGroup(() => {
+      const handle = currentRunScopeHandle();
+      if (handle !== null) runOptions?.onRunScope?.(handle);
+      return this._run(task, runOptions);
+    });
+  }
+
+  /**
+   * Whether `principal` may write into this session's conversation: the owner always; anyone else
+   * only into a row of their own. No row, or no store to ask, is not theirs (fail closed).
+   */
+  private _mayWriteHere(principal: RequestPrincipal): boolean {
+    if (principal.kind === 'owner') return true;
+    try {
+      return ownedBy(this.engine.getThreadStore()?.getThread(this.sessionId) ?? undefined, principal);
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -1002,8 +1047,9 @@ export class Session {
     // Before anything that could rebuild the agent below, so every rebuild of this run is
     // built for this run's principal. Absent = keep the one before (see `RunOptions`).
     if (runOptions?.principal !== undefined) this._principal = runOptions.principal;
-    // Sticky for this session: someone other than the owner has run here (B6 below). Not left to
-    // the thread row alone, which depends on the route refusing a mandate on another's thread.
+    // Sticky for this session: someone other than the owner has run here (B6 below). `run()` lets
+    // a non-owner run only in a row of their own, which the constructor has usually read already;
+    // this covers a row written after the session opened, and a row gone by the owner's next turn.
     if (this._principal.kind !== 'owner') this._foreignRunHere = true;
     // Who this run writes as, set before any rebuild like the principal. An internal run
     // (compaction) keeps the author of the run it serves.

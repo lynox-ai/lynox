@@ -1263,11 +1263,83 @@ function isKeyInputRefusal(status: number, detail: string | null): boolean {
 /** The code the run stream's terminal `error` event carries when the AI service cut the reply off
  *  on every attempt (the engine's `StreamIncompleteError.CODE`). */
 const STREAM_INCOMPLETE_CODE = 'stream_incomplete';
+/** The code of the server's 503 for a send that reached it while it restarts. */
+const INSTANCE_RESTARTING_CODE = 'instance_restarting';
+/** The code of the server's 503 for a send that reached it while it restores data. */
+const INSTANCE_RESTORING_CODE = 'instance_restoring';
+
+/** The `code` of an error body, when the body is JSON and carries a string one. */
+function bodyCode(detail: string): string | undefined {
+	try {
+		const code = (JSON.parse(detail) as { code?: unknown } | null)?.code;
+		return typeof code === 'string' ? code : undefined;
+	} catch { return undefined; }
+}
+
+/** The server's own code for a 503 that refused a send unrun: a restart or a data restore. Only
+ *  these two, and only on a 503: any other code there, or either of them on another status, is
+ *  not taken, so it cannot step in front of the checks on the text (the sign-in one first). */
+function refusedUnrunCode(status: number, detail: string): string | undefined {
+	if (status !== 503) return undefined;
+	const code = bodyCode(detail);
+	return code === INSTANCE_RESTARTING_CODE || code === INSTANCE_RESTORING_CODE ? code : undefined;
+}
+
+/** How long, and how much of, an error answer's body is read. */
+const ERROR_BODY_MS = 5000;
+const ERROR_BODY_CHARS = 16_384;
+
+/** Reads the body of an error answer within {@link ERROR_BODY_MS} and up to
+ *  {@link ERROR_BODY_CHARS} characters, one bound for the whole of each answer: an answer whose body never ends
+ *  would otherwise hold the send in its running state. Past the time the body counts as empty and
+ *  the status decides. The answer's own stream is read, not a copy, and is let go either way, so
+ *  its connection is free again. Read through {@link errorBodyOf}: once per answer. */
+async function readErrorBody(res: Response): Promise<string> {
+	const stream = res.body;
+	if (!stream) return '';
+	let reader: ReadableStreamDefaultReader<Uint8Array>;
+	try { reader = stream.getReader(); } catch { return ''; }
+	const decoder = new TextDecoder();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const expired = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ERROR_BODY_MS); });
+	let text = '';
+	try {
+		while (text.length < ERROR_BODY_CHARS) {
+			const next = await Promise.race([reader.read(), expired]);
+			if (next === null) return '';
+			if (next.done) { text += decoder.decode(); break; }
+			text += decoder.decode(next.value, { stream: true });
+		}
+		return text.slice(0, ERROR_BODY_CHARS);
+	} catch {
+		return '';
+	} finally {
+		clearTimeout(timer);
+		reader.cancel().catch(() => {});
+	}
+}
+
+/** The bounded body of each error answer, read once: the checks on one answer (the review codes,
+ *  the restart code, the error text) share it instead of each waiting out a body of their own. */
+const errorBodies = new WeakMap<Response, Promise<string>>();
+function errorBodyOf(res: Response): Promise<string> {
+	let body = errorBodies.get(res);
+	if (!body) {
+		body = readErrorBody(res);
+		errorBodies.set(res, body);
+	}
+	return body;
+}
 
 /** Map HTTP status + error detail to a user-friendly i18n message. */
 function mapApiError(status: number, detail: string, code?: string): string {
 	// A stable code from the engine decides before any text does.
 	if (code === STREAM_INCOMPLETE_CODE) return t('chat.error_incomplete');
+	// A send the server refused because it is restarting: the message was not run, and sending it
+	// again in a moment is all there is to do.
+	if (code === INSTANCE_RESTARTING_CODE) return t('chat.error_instance_restarting');
+	// The same refusal while the instance restores data, which can take minutes, not a moment.
+	if (code === INSTANCE_RESTORING_CODE) return t('chat.error_instance_restoring');
 	const lower = detail.toLowerCase();
 	if (status === 409) return t('chat.error_busy');
 	if (status === 401 || lower.includes('authentication') || lower.includes('invalid_api_key') || lower.includes('invalid x-api-key')) {
@@ -1810,26 +1882,16 @@ function requeueHeldInThread(sid: string, turn: TurnStart, task: string, files: 
 }
 
 /** Whether a refused `/run` says the open review holds the message (`code: 'review_pending'`).
- *  Reads a copy of the body, so the caller can still read the answer itself. */
+ *  Reads the body once, through {@link errorBodyOf}, so the later checks on the same answer get it too. */
 async function reviewPendingIn(res: Response): Promise<boolean> {
-	try {
-		const body = (await res.clone().json()) as { code?: unknown } | null;
-		return body?.code === 'review_pending';
-	} catch {
-		return false;
-	}
+	return bodyCode(await errorBodyOf(res)) === 'review_pending';
 }
 
 /** Whether a refused `/run` says another person's open review in this conversation keeps the
  *  run from starting (`code: 'review_pending_owner'`): the sender cannot answer it, so waiting
- *  would never end. Reads a copy of the body, as {@link reviewPendingIn} does. */
+ *  would never end. Reads the body as {@link reviewPendingIn} does. */
 async function ownerReviewPendingIn(res: Response): Promise<boolean> {
-	try {
-		const body = (await res.clone().json()) as { code?: unknown } | null;
-		return body?.code === 'review_pending_owner';
-	} catch {
-		return false;
-	}
+	return bodyCode(await errorBodyOf(res)) === 'review_pending_owner';
 }
 
 async function _runTurn(task: string, files: FileAttachment[] | undefined, displayText: string | undefined, runOptions: RunOptions | undefined, queueId: string | undefined, turn: TurnStart): Promise<void> {
@@ -1966,8 +2028,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		});
 	}
 
-	// Provider error (502/503) — retry once after 2s (Vertex AI cold start)
-	if ((res.status === 502 || res.status === 503) && !retried) {
+	// Provider error (502/503) — retry once after 2s (Vertex AI cold start). Not the server's own
+	// 503 for a restart or a data restore: the message was not run, the instance is going away, and
+	// a second send would meet a refused connection or a proxy's 502 instead of the reason.
+	const refusedUnrun = res.status === 503 && refusedUnrunCode(res.status, await errorBodyOf(res)) !== undefined;
+	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun) {
 		retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
 		await new Promise(r => setTimeout(r, 2000));
 		retryStatus = null;
@@ -2110,7 +2175,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			messages[userMsgIdx]!.failed = false;
 		}
 		const POLL_MS = 3000;
-		const MAX_POLLS = 120; // 6 min — long enough to cover heavy research runs
+		const MAX_POLLS = 120; // 6 min of polls — long enough to cover heavy research runs (an answer whose body never ends adds up to ERROR_BODY_MS to its poll)
 		_queuePollController = new AbortController();
 		const signal = _queuePollController.signal;
 		let bailedOut = false;
@@ -2194,7 +2259,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			handleSessionExpired(assistantIdx, userMsgIdx);
 			return;
 		}
-		try { chatErrorDetail = await res.text(); } catch { chatErrorDetail = `HTTP ${res.status}`; }
+		chatErrorDetail = (await errorBodyOf(res)) || `HTTP ${res.status}`;
 		if (isKeyInputRefusal(res.status, chatErrorDetail)) {
 			// The message read as carrying a key in a chat that takes none (a mandate's): the server
 			// kept nothing of it, and this page drops it too, so it is neither stored here nor sent
@@ -2213,7 +2278,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			chatErrorDetail = null;
 			return;
 		}
-		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '');
+		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', refusedUnrunCode(res.status, chatErrorDetail ?? ''));
 		// Remove empty assistant message and mark user message as failed
 		if (messages[assistantIdx] && !messages[assistantIdx]!.content) messages.splice(assistantIdx, 1);
 		if (messages[userMsgIdx]) messages[userMsgIdx]!.failed = true;

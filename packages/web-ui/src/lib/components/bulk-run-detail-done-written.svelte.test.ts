@@ -110,7 +110,7 @@ describe('the page of a run that wrote a target late in its plan', () => {
 		expect(rows()).toEqual(['14']);
 		expect(target.textContent).toContain('Neu 14');
 		expect(target.textContent).toContain(tf('bulk.preview.title', { k: '1', n: '17' }));
-		expect(counts()).toContain('16 unverändert');
+		expect(counts()).toContain('16\u00a0unverändert');
 		expect(button(tf('bulk.preview.show_unchanged', { n: '16' }))).toBeDefined();
 		expect(asked).toEqual(['/targets?offset=0&limit=6&changed=1']);
 	});
