@@ -29,7 +29,7 @@ import { collapseToSingleLine } from './sanitize.js';
 import type { SecretReleases } from './secret-releases.js';
 import type { VaultNameBindings } from './vault-name-bindings.js';
 import { DERIVED_NAME_SHAPE, shapedForLog, VAULT_NAME_SHAPE } from './profile-value-shape.js';
-import { isProtectedSecretWrite } from './secret-store.js';
+import { isProtectedSecretWrite, maskSecretPatterns } from './secret-store.js';
 import { VAULT_SCOPE_ALL, vaultScopeOf } from './secret-scope.js';
 
 /**
@@ -745,6 +745,41 @@ export function releaseBoundFields(profile: ApiProfile): Array<[string, unknown]
   add('auth.', boundOf(AUTH_FIELDS, profile.auth));
   add('auth.oauth.', boundOf(OAUTH_FIELDS, profile.auth?.oauth));
   return out;
+}
+
+/**
+ * Every setting a release binds, one line each, as `view` shows a profile a mandate wrote: each
+ * endpoint of {@link credentialEndpoints} whole (path, query and all), then each field of
+ * {@link releaseBoundFields}. These are what {@link bindingOf} digests, so the owner can read in
+ * the view every setting the release question only counts. Each value is JSON, never cut, with every
+ * character that does not show — format and control characters, separators, unassigned code points —
+ * written as a visible `\u{…}` escape, so two values that differ only in such a character never read
+ * alike. A value that has the shape of a credential is masked, and `masked` says so: the view then
+ * shows less than the digest covers and must not count as the owner having read it.
+ */
+export function releaseSettingsLines(profile: ApiProfile): { lines: string[]; masked: boolean } {
+  const raw = [
+    ...credentialEndpoints(profile).map((e) => `endpoint: ${visibleJson(e)}`),
+    ...releaseBoundFields(profile).map(([path, value]) => `${path}: ${visibleJson(value)}`),
+  ];
+  let masked = false;
+  const lines = raw.map((line) => {
+    // The long-token shape too: a mandate's turn wrote these values, and a value masked here
+    // costs only the record of a read, while one missed would print a credential.
+    const shown = maskSecretPatterns(line, { includeGeneric: true });
+    if (shown !== line) masked = true;
+    return shown;
+  });
+  return { lines, masked };
+}
+
+/** Characters that do not show as themselves: every control, format, surrogate, private-use and
+ *  unassigned code point, the line and paragraph separators, and every space but the plain one. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}]|[^\P{Zs} ]/gu;
+
+/** `value` as JSON (a string quoted, so a backslash in it is doubled), with {@link UNSEEN} written as `\u{…}`. */
+function visibleJson(value: unknown): string {
+  return stableJson(value).replace(UNSEEN, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`);
 }
 
 /** `value` as JSON with every object's keys sorted, so the same configuration always spells the same. */

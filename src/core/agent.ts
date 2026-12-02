@@ -130,7 +130,7 @@ import { isPresetClientSecretName, presetClientSecretGuidance } from './oauth-pr
 import { isContestedName } from './vault-name-bindings.js';
 import { isEndpointAcked } from './llm/endpoint-allowlist.js';
 import { checkKnowledgeText } from './knowledge-store.js';
-import { apiCostOf, callFiledOf, currentCallFiling, currentCallSignal, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
+import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
 
 /** What a call's row carries beyond its outcome (PRD 3f-1b-α §2.1). */
 interface CallFacts { contract: CallContract; grant?: GrantLift; filed?: CallFiled; apiCost?: CallApiCost }
@@ -6103,6 +6103,9 @@ export class Agent implements IAgent {
       if (callSlot.stoppedByRun === true && !thrownSoftFailure && callSlot.ownStopSentence !== true && Agent._readsOutsideOnly(tool, tc.input)) {
         sanitizedResult += `\n\n${TOOL_STOPPED_RESULT_NOTE}`;
       }
+      // What the model reads of this result, now that nothing more is cut from it: a handler that
+      // records what it showed (`api_setup` view) learns here whether it was shown whole.
+      if (!thrownSoftFailure && softFailureReason === null) deliverCallResult(callSlot, sanitizedResult);
 
       const duration = timer.end();
       const auditInput = tool.redactInputForAudit ? tool.redactInputForAudit(tc.input as never) : tc.input;

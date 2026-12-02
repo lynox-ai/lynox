@@ -20,12 +20,12 @@ import { join } from 'node:path';
 import type { ToolEntry, IAgent, SecretStoreLike } from '../../types/index.js';
 import { getLynoxDir } from '../../core/config.js';
 import { turnIsLocked } from '../../core/mandate-tool-lock.js';
-import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStopSentence } from '../../core/call-connection.js';
+import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStopSentence, onCallDelivered } from '../../core/call-connection.js';
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
 import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isMandateAuthored, isMandateConnection, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
-import { compose, engineText, renderFence } from '../../core/data-boundary.js';
+import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
 import { connectCallText, builtInPresetOf, retiredPresetIdOf, RETIRED_PRESET_IDS, derivePresetEndpoints, presetIds, presetParamsForModel, type OAuthPreset, presetScopeNeedUnmet, presetScopeRequest, OAUTH_PRESETS, PRESET_ID_PATTERN, presetStoreHost, presetTokenBodyFormat, isPresetClientSecretName, presetClientSecretGuidance, presetClientKeys, normalizedPresetParams, scopesOfAnswer } from '../../core/oauth-presets.js';
@@ -49,7 +49,7 @@ import { ownersCleanBatch } from '../../core/owner-clean-batch.js';
 import { OAUTH_CONNECT_PATH } from '../../core/oauth-connect-path.js';
 import { noteMemberRefusal, refuseMemberConnection, refuseSharedRefresh } from '../../core/member-connection-notes.js';
 import { erasureOnDeleteEnabled } from '../../core/connection-erasure.js';
-import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf } from '../../core/profile-secret-view.js';
+import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, releaseSettingsLines, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf } from '../../core/profile-secret-view.js';
 import { bindingQuestion, hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import type { ReleaseAsk } from '../../core/secret-releases.js';
 import { delegatedRedirects, httpTarget, newCorrelationId, outwardReadRecorder } from '../../core/audit-log.js';
@@ -1886,13 +1886,29 @@ function releaseDestinations(profile: ApiProfile): { hosts: string[]; withDetail
 }
 
 /**
- * For a profile a mandate wrote: the version of the settings a release binds, as the owner's
- * release question names it. The owner's view is recorded, so that question can say whether the
- * profile changed since (`ownerViewOf`); a mandate's view is not, since it is not the owner seeing
- * it. Empty for the owner's own profiles.
+ * For a profile a mandate wrote: every setting a release binds (`releaseSettingsLines`), and their
+ * version as the owner's release question names it. The question only counts these settings and
+ * points here, so here each is shown whole. A mandate's turn wrote every value, so they stand
+ * inside an untrusted-data block, whatever the profile's provenance says.
+ *
+ * The owner's view is recorded, so that question can say whether the profile changed since
+ * (`ownerViewOf`); a mandate's view is not, since it is not the owner seeing it. It is recorded
+ * only once the block reached the model whole, as the engine delivered the result: after it masked
+ * known secrets and cut the result to its limit (`onCallDelivered`). A view that lost any part of
+ * the block, or masked a value in it here, records nothing, and the question keeps naming the way
+ * to a view. Empty for the owner's own profiles.
  */
 function releaseVersionNote(agent: IAgent, apiStore: ApiStore, profile: ApiProfile): string {
   if (!isMandateAuthored(profile)) return '';
+  const settings = releaseSettingsLines(profile);
+  const block = wrapUntrustedData(settings.lines.join('\n'), 'api_profile.release_settings');
+  const shown = [
+    'Settings that a release of this connection binds, as a mandate\'s session saved them. Each value is shown whole, as JSON, with any character that does not show written as \\u{…}. A change to any of them ends a release; no other setting is bound.',
+    block,
+    ...(settings.masked
+      ? ['A value above has the shape of a credential and is shown masked, so this view does not count as the owner having read these settings.']
+      : []),
+  ].join('\n');
   // Only an owner's interactive turn counts as a read the question may name: a workflow or worker
   // run, or an autonomous turn, reads the profile without anyone being shown it. A trigger's,
   // workflow's or task's run carries its run tag as author under the owner's principal, and a
@@ -1903,10 +1919,15 @@ function releaseVersionNote(agent: IAgent, apiStore: ApiStore, profile: ApiProfi
   // then keeps saying the settings changed, which is the safe side.
   if (isOwnerPrincipal(agent.principal) && agent.writeAuthor === principalTag(OWNER_PRINCIPAL)
     && agent.sendOrigin === undefined && agent.autonomy !== 'autonomous' && agent.promptUser !== undefined) {
-    apiStore.noteOwnerView(profile.id, bindingOf(profile), new Date());
+    if (!settings.masked) {
+      const binding = bindingOf(profile);
+      onCallDelivered((delivered) => {
+        if (delivered.includes(shown)) apiStore.noteOwnerView(profile.id, binding, new Date());
+      });
+    }
   }
   const trailId = apiStore.trailIdOf(profile.id);
-  return `\n\nRelease settings of API profile ${trailId ?? '(no opaque id)'}: version ${settingsVersion(profile)}.`;
+  return `\n\n${shown}\n\nRelease settings of API profile ${trailId ?? '(no opaque id)'}: version ${settingsVersion(profile)}.`;
 }
 
 /** `at` as the release question names a time: HH:MM in the person's timezone, else in UTC, said. */

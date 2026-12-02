@@ -127,6 +127,8 @@ export interface CallSlot {
   instanceRefused?: boolean | undefined;
   /** Set by {@link noteApiCost} when this call sent a request to an API whose profile has a cost. */
   apiCost?: CallApiCost | undefined;
+  /** Added by {@link onCallDelivered}: each is handed the result as the model reads it. */
+  delivered?: Array<(text: string) => void> | undefined;
 }
 
 /**
@@ -362,6 +364,26 @@ export function noteCallConnection(connection: CallConnection): void {
  *  slot built without one. */
 export function currentInstanceTrail(): InstanceTrail | 'exempt' | 'unnamed' | undefined {
   return slotStorage.getStore()?.instanceTrail;
+}
+
+/**
+ * Hand `fn` this call's result as the model reads it: after the engine masked known secrets,
+ * scanned it, and cut it to the tool-result limit (`Agent`). For a handler that may only record
+ * what it showed once it is known to have been shown whole. `fn` runs at most once, and not at all
+ * outside a slot or for a call that ended as a failure, so it can only ever miss a showing, never
+ * invent one.
+ */
+export function onCallDelivered(fn: (text: string) => void): void {
+  const slot = slotStorage.getStore();
+  if (slot) (slot.delivered ??= []).push(fn);
+}
+
+/** Hand `text`, the result as delivered, to every reader {@link onCallDelivered} added to `slot`. */
+export function deliverCallResult(slot: CallSlot, text: string): void {
+  for (const fn of slot.delivered ?? []) {
+    // A reader that throws only loses its own record; the call has already answered.
+    try { fn(text); } catch { /* see above */ }
+  }
 }
 
 /** Whether there is a slot at all: a write outside one takes its actor from the writer. */
