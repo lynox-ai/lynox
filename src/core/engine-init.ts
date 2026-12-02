@@ -26,7 +26,7 @@ import type { RunHistory } from './run-history.js';
 import { Memory } from './memory.js';
 import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys } from './llm/provider-keys.js';
 import { SecretVault } from './secret-vault.js';
-import { SecretStore } from './secret-store.js';
+import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
 import { channels, type MemoryStoreMessage } from './observability.js';
 import type { AuditLog } from './audit-log.js';
@@ -175,8 +175,12 @@ export function applyEgressSettings(userConfig: LynoxUserConfig, toolContext: To
   // control-plane calls. Still out of scope: the LLM provider call, push
   // notifications, error reporting, IMAP/SMTP mail, voice transcribe/TTS, and
   // a shell command outside sidecar mode (in sidecar mode with the egress
-  // proxy, a shell command reaches only the exact host names this policy lets
-  // http_request reach; src/shell-sidecar/egress.ts). The same list is stated in
+  // proxy, a shell command reaches only what src/shell-sidecar/egress.ts
+  // registers: under allow-all and no policy every host, until a tool round
+  // starts after the conversation took in foreign content; then, and under
+  // guarded, exact host names this policy names plus hosts the owner typed,
+  // and under guarded before that round a connected API's host;
+  // under allow-list the list; under deny-all none). The same list is stated in
   // network-guard.ts's deny-all case and in the `network_policy` doc comment.
   // The three move together: whoever edits one and not the others leaves two
   // statements behind that claim the opposite.
@@ -812,9 +816,10 @@ export async function initMemoryInstance(
 ): Promise<Memory | null> {
   if (config.memory === false) return null;
 
+  // Without a store, the engine's own env secrets: the flat file and its recall mirror are kept.
   const maskFn = secretStore
     ? (text: string) => secretStore.maskSecrets(text)
-    : undefined;
+    : maskEngineEnvSecrets;
   const { isFeatureEnabled } = await import('./features.js');
   // Provider-aware key resolution — mirror Engine._recreateClient (engine.ts).
   // The pre-fix code passed userConfig.api_key unconditionally; that is the
@@ -954,6 +959,17 @@ function namespaceLabel(ns: unknown): string {
   return typeof ns === 'string' && (ALL_NAMESPACES as readonly string[]).includes(ns) ? ns : 'other';
 }
 
+/**
+ * The mask the flat file uses, for the graph: the store's when there is one, the engine's env
+ * secrets otherwise. Read per call, so a store set later is the one used.
+ */
+export function knowledgeMask(storeOf: () => Pick<SecretStore, 'maskSecrets'> | null | undefined): (text: string) => string {
+  return (text) => {
+    const store = storeOf();
+    return store ? store.maskSecrets(text) : maskEngineEnvSecrets(text);
+  };
+}
+
 export function setupMemoryStoreSubscription(
   knowledgeLayer: KnowledgeLayer | null,
   _embeddingProvider: EmbeddingProvider | null,
@@ -971,6 +987,11 @@ export function setupMemoryStoreSubscription(
    * runs as before.
    */
   auditLogOf?: (() => AuditLog | null | undefined) | undefined,
+  /**
+   * Masks a published text before the graph stores it, as the flat file is masked: a publisher
+   * hands its text as given (an agent's tool input among them). Absent, the engine's env secrets.
+   */
+  mask: (text: string) => string = maskEngineEnvSecrets,
 ): void {
   if (!knowledgeLayer) return;
 
@@ -1005,7 +1026,7 @@ export function setupMemoryStoreSubscription(
         ? { type: data.scopeType as MemoryScopeType, id: data.scopeId }
         : { type: 'context', id: contextId };
       const store = (): Promise<KnowledgeStoreResult> => knowledgeLayer.store(
-        data.content,
+        mask(data.content),
         data.namespace as MemoryNamespace,
         scope,
         {

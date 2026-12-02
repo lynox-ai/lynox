@@ -23,6 +23,7 @@ import type { DefaultTreeAdapterTypes } from 'parse5';
 import { HIDDEN_ALLOWED_MAX, hiddenCharIndexes } from './hidden-chars.js';
 import { withinReadingBounds } from './html-tree.js';
 import type { BulkListSourceForm } from './bulk-list.js';
+import { htmlEqual } from './html-tree.js';
 
 export type HtmlFragment = DefaultTreeAdapterTypes.DocumentFragment;
 type Node = DefaultTreeAdapterTypes.Node;
@@ -117,6 +118,12 @@ const HTML_FIELDS: Readonly<Record<BulkListSourceForm, readonly string[]>> = Obj
 /** The fields of a list form whose values are HTML. Empty for a run without a list form. */
 export function htmlFieldsOfListForm(form: BulkListSourceForm | null): readonly string[] {
   return form === null ? [] : HTML_FIELDS[form] ?? [];
+}
+
+/** {@link htmlFieldsOfListForm} for a form as the planner or a stored source names it: none for a
+ *  name that is no list form (`constructor` included — the map is a plain object). */
+export function htmlFieldsOfFormName(form: unknown): readonly string[] {
+  return typeof form === 'string' && Object.hasOwn(HTML_FIELDS, form) ? HTML_FIELDS[form as BulkListSourceForm] : [];
 }
 
 // --- The extraction.
@@ -618,6 +625,40 @@ const OPEN_AT_END = new Set(['p', 'ul', 'ol', 'li', 'h2', 'h3', 'h4']);
  * So a mark is appended and must come out as the last node of the tree, below allowed blocks
  * only; and a form appended must come out as a form, which it does not while one is still open.
  */
+/** Elements below which a store shows whitespace as it is: there a line break or a second space is
+ *  part of what the page shows. `pre`, `textarea`, `listing`, `plaintext` and `xmp`. */
+const WHITESPACE_SHOWN = new Set(['pre', 'textarea', 'listing', 'plaintext', 'xmp']);
+
+/**
+ * Whether a value holds an element that shows its whitespace: one of {@link WHITESPACE_SHOWN}, or
+ * any element whose `style` names `white-space` or `display` (an inline `li` shows its
+ * line break as a space), or holds a backslash (a CSS escape the name test does not read), or a
+ * `style` element in the value itself, whose rules no name test reads.
+ */
+export function showsWhitespace(value: string): boolean {
+  for (const [c] of descendants(parseHtmlFragment(value), false)) {
+    if (!isElement(c)) continue;
+    if (c.tagName === 'style') return true;
+    if (c.namespaceURI === p5.NS.HTML && WHITESPACE_SHOWN.has(c.tagName)) return true;
+    if (c.attrs.some((a) => a.name === 'style' && (/white-space|display/i.test(a.value) || a.value.includes('\\')))) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether two values of an HTML field are the same: under `htmlEqual`, except where either side ends open (`endsClosed`), holds a stretch the parser drops
+ * (`droppedTagsOf`), or shows its whitespace ({@link showsWhitespace}). Those compare byte for
+ * byte: the tree does not see what the page does with them. `sameHtmlField` parses neither side
+ * beyond the reading bounds ({@link withinReadingBounds}): such a value compares byte for byte too.
+ */
+export function sameHtmlField(a: string, b: string): boolean {
+  if (!withinReadingBounds(a) || !withinReadingBounds(b)) return a === b;
+  if (a === b) return true;
+  if (!endsClosed(a) || !endsClosed(b) || droppedTagsOf(a).length > 0 || droppedTagsOf(b).length > 0) return false;
+  if (showsWhitespace(a) || showsWhitespace(b)) return false;
+  return htmlEqual(a, b);
+}
+
 export function endsClosed(value: string): boolean {
   const count = (tree: HtmlFragment, name: string): number => {
     let n = 0;
@@ -728,6 +769,11 @@ function countedAttribute(name: string): boolean {
  *  as written. */
 export function htmlTextsOf(value: string): string[] {
   return textsOf(parseHtmlFragment(value));
+}
+
+/** {@link htmlTextsOf} over a tree already parsed, such as the one `readWithinBounds` returns. */
+export function htmlTextsOfTree(tree: HtmlFragment): string[] {
+  return textsOf(tree);
 }
 
 /** Every text a tree carries: text nodes, attribute values, comments. */
@@ -1130,6 +1176,11 @@ export interface FieldMarkupChange {
    *  element) counts as outside here. It does not judge a link's domain, which depends on what
    *  the product pointed to before: a link to a domain new to the product counts as within. */
   addsOutsideAllowlist: boolean;
+  /** Whether every added item is one lynox can tell is harmless to show again ({@link passiveItem}):
+   *  on an undo it picks the sentence that says so, else the one that names markup lynox cannot
+   *  confirm is harmless (U-092). Display only: the undo sends the same bytes
+   *  either way. Fail-closed: anything not on the passive list counts as active. */
+  addsOnlyPassive: boolean;
   /** Set where the value or its before-image lies beyond {@link withinReadingBounds}: nothing is
    *  listed, the page says the field's markup could not be listed, and `addsOutsideAllowlist` is
    *  set, so an undo still says it may write back a script. */
@@ -1145,6 +1196,41 @@ export function withinAllowlist(item: MarkupItem): boolean {
   return item.kind === 'element' && item.namespace === 'html' && ALLOWED_ELEMENTS.has(item.element) && item.text === null
     && !item.inTemplate
     && item.attributes.every(([name, value]) => item.element === 'a' && name === 'href' && linkTarget(value, ANY_STORE_HOST).ok);
+}
+
+/** Elements whose occurrence does nothing on the page but lay out or format text: the write
+ *  allowlist, tables, and text-level formatting. Not `img`: its `src` loads from a host the
+ *  owner may not control. */
+const PASSIVE_ELEMENTS: ReadonlySet<string> = new Set([
+  ...ALLOWED_ELEMENTS,
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption', 'colgroup', 'col',
+  'span', 'div', 'b', 'i', 'u', 's', 'sub', 'sup', 'small', 'blockquote', 'hr', 'h1', 'h5', 'h6', 'pre', 'code',
+]);
+/** Attributes that only size, align or label. Not `class` (themes hang behaviour on classes,
+ *  utility classes hide content), not `id`/`name` (they shadow what a theme's script looks up),
+ *  not `style` (`url()` loads), and no URL but an `a`'s checked `href`. */
+const PASSIVE_ATTRIBUTES: ReadonlySet<string> = new Set([
+  'width', 'height', 'align', 'valign', 'colspan', 'rowspan', 'border', 'cellpadding', 'cellspacing', 'title', 'alt', 'lang', 'dir',
+]);
+const PASSIVE_CELL_ATTRIBUTES: ReadonlySet<string> = new Set(['scope', 'headers', 'abbr']);
+
+function passiveAttribute(element: string, name: string, value: string): boolean {
+  if (PASSIVE_ATTRIBUTES.has(name)) return true;
+  if ((element === 'td' || element === 'th') && PASSIVE_CELL_ATTRIBUTES.has(name)) return true;
+  if (element === 'a' && name === 'rel') return true;
+  return element === 'a' && name === 'href' && linkTarget(value, ANY_STORE_HOST).ok;
+}
+
+/** Whether an item is harmless to show again: a comment node of the parser outside a
+ *  `template`, or an HTML element — by its namespace, so an `svg` `a` is not an HTML one —
+ *  outside a `template`, on the passive list, with no raw text and only passive attributes.
+ *  Every element of an added subtree is an item of its own ({@link markupOf}), so an `iframe`
+ *  inside a passive `div` makes the change active. */
+export function passiveItem(item: MarkupItem): boolean {
+  if (item.inTemplate) return false;
+  if (item.kind === 'comment') return true;
+  return item.namespace === 'html' && PASSIVE_ELEMENTS.has(item.element) && item.text === null
+    && item.attributes.every(([name, value]) => passiveAttribute(item.element, name, value));
 }
 
 /** Whether an occurrence is worth naming. Left out is only a bare allowlisted element — on
@@ -1164,12 +1250,12 @@ function toItem(o: Occurrence): MarkupItem {
  *  the bytes sent (sec-core M3: a rewrite to the allowlist must not delete an image unseen). */
 export function markupChangesOf(field: string, before: string | null, after: string): FieldMarkupChange {
   if (!withinReadingBounds(after) || (before !== null && !withinReadingBounds(before))) {
-    return { field, added: [], removed: [], addsOutsideAllowlist: true, unread: true };
+    return { field, added: [], removed: [], addsOutsideAllowlist: true, addsOnlyPassive: false, unread: true };
   }
   const b = markupOf(parseHtmlFragment(before ?? '')).occurrences.filter(named);
   const a = markupOf(parseHtmlFragment(after)).occurrences.filter(named);
   const added = multisetMinus(a, b).map(toItem);
-  return { field, added, removed: multisetMinus(b, a).map(toItem), addsOutsideAllowlist: added.some((i) => !withinAllowlist(i)) };
+  return { field, added, removed: multisetMinus(b, a).map(toItem), addsOutsideAllowlist: added.some((i) => !withinAllowlist(i)), addsOnlyPassive: added.every(passiveItem) };
 }
 
 function multisetMinus(xs: Occurrence[], ys: Occurrence[]): Occurrence[] {
