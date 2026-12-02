@@ -652,6 +652,7 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
       ['the combining grapheme joiner', '\u{034F}', '\\u{34F}'],
       ['a Hangul filler', '\u{3164}', '\\u{3164}'],
       ['the braille blank', '\u{2800}', '\\u{2800}'],
+      ['an interlinear annotation anchor, a format character that is not default-ignorable', '\u{FFF9}', '\\u{FFF9}'],
     ])('writes %s as a visible escape, so two values that differ only in it never read alike', async (_label, char, escape) => {
       const marked = blockOf((await viewed(plain({ auth: oauth({ token_url: 'https://auth.crm.example/token', scope: `read${char}write` }) }))).out);
       expect(marked).toContain(`auth.oauth.scope: "read${escape}write"`);
@@ -703,6 +704,7 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
       ['in a preset parameter', (t: string) => oauth({ token_url: 'https://auth.crm.example/token', preset_params: { region: t } })],
       ['as a long opaque token in the scope', (_t: string) => oauth({ token_url: 'https://auth.crm.example/token', scope: 'Q'.repeat(48) })],
       ['as the token endpoint\'s user name and password, whatever their shape', (_t: string) => oauth({ token_url: 'https://crm-user:plain-pw@auth.crm.example/token' })],
+      ['as the token endpoint\'s user name alone', (_t: string) => oauth({ token_url: 'https://crm-user@auth.crm.example/token' })],
     ])('masks a value shaped like a credential %s, which saving lets through, and then does not count the view as read', async (_label, auth) => {
       const token = `ghp_${'a1'.repeat(20)}`;
       const p = plain({ auth: auth(token) });
