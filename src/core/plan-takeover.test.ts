@@ -14,6 +14,7 @@ import {
 import { TAKEOVER_DIGEST_PREFIX, takeOver, takeoverPreview, workflowsCoveredByTakeover, type TakeoverDeps, type TakeoverPrompts } from './plan-takeover.js';
 import { stampExpect } from './plan-stamp.js';
 import { COVER_FROM_MARKS } from './takeover-core.js';
+import { takeOverWorkflow, workflowTakeoverPreview, type WorkflowTakeoverDeps } from './workflow-takeover.js';
 import { creatorCovered, editorCovered, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate } from './request-principal.js';
 import { savedWorkflowSource } from '../orchestrator/run-source.js';
 import { planOfTrigger } from './plan-stamp.js';
@@ -44,6 +45,7 @@ afterEach(() => {
 
 interface Box {
   history: RunHistory;
+  engineDb: EngineDb;
   db: ReturnType<EngineDb['getDb']>;
   triggers: TriggerStore;
   workflows: WorkflowStore;
@@ -77,7 +79,7 @@ function box(): Box {
     },
   };
   return {
-    history, db: engineDb.getDb(), triggers: new TriggerStore(engineDb), workflows: new WorkflowStore(engineDb),
+    history, engineDb, db: engineDb.getDb(), triggers: new TriggerStore(engineDb), workflows: new WorkflowStore(engineDb),
     ends: new MandateEnds(engineDb.getDb()), audit: new AuditLog(engineDb.getDb()), prompts,
   };
 }
@@ -671,6 +673,134 @@ describe('after the workflow was taken over on its own, a plan takeover names no
     setup(b);
     b.db.prepare(`UPDATE workflows SET ${COVER_FROM_MARKS} WHERE id = 'w'`).run(nowS());
     expect(rolesShown(b)).toEqual([null, [['e@x.ch', ['edited']], ['c@x.ch', ['created']]]]);
+  });
+});
+
+// A pause records the roles as the marks stood then (`paused_for`). Once the owner has taken the
+// workflow over, those roles are the owner's: the plan's takeover names them no more, also when
+// another member changed the workflow since, so the workflow is in the preview again. Only the
+// product's writers set the marks, the pause, the cover and the times here.
+describe('a role the pause recorded is not named once the owner took it over', () => {
+  const as = (email: string): Extract<Parameters<WorkflowStore['upsert']>[1], { kind: 'mandate' }> =>
+    ({ kind: 'mandate', email, mandateId: `g-${email}` });
+  const save = (b: Box, by: string, n: number): void =>
+    b.workflows.upsert({ id: 'w', name: 'W', definitionJson: JSON.stringify({ id: 'w', name: 'W', steps: [], n }) }, as(by));
+  const sweep = (b: Box, atS: number): string[] => pauseEndedPlans({ db: b.db, endOf: (id) => b.ends.endRow(id), nowS: atS }).paused;
+  /** The owner takes the workflow over on its own, with the takeover's clock at `atS`. */
+  const takeWorkflow = (b: Box, atS: number): void => {
+    const d: WorkflowTakeoverDeps = {
+      db: b.db, triggers: b.triggers, isLive: (id) => b.ends.isLive(id), audit: b.audit, prompts: b.prompts,
+      workflows: b.workflows, hasher: b.engineDb, profiles: null, now: () => new Date(atS * 1000),
+    };
+    const p = workflowTakeoverPreview(d, 'w');
+    if (p.kind !== 'preview') throw new Error(`no workflow preview: ${JSON.stringify(p)}`);
+    expect(takeOverWorkflow(d, 'w', p.preview.expect).kind).toBe('taken_over');
+  };
+  const shown = (b: Box): unknown => {
+    const p = takeoverPreview(deps(b), 'p');
+    return p.kind === 'preview' && p.preview.members.map((m) => [m.name, m.roles]);
+  };
+  /** c creates the workflow; m sets up the plan on it and changes the workflow; m's access ends and the sweep pauses the plan at `atS`. */
+  const changedByTheEnded = (b: Box, atS: number): void => {
+    renewed(b, 'c@x.ch');
+    renewed(b, 'x@x.ch');
+    save(b, 'c@x.ch', 1);
+    plan(b, 'p', { by: 'm@x.ch', effect: 'run_workflow', workflow: 'w' });
+    save(b, 'm@x.ch', 2);
+    ended(b, 'm@x.ch');
+    expect(sweep(b, atS)).toEqual(['p']);
+  };
+
+  it('a change the pause recorded is not named once the workflow was taken over after it; without that takeover, it is', () => {
+    const at = nowS();
+    const b = box();
+    changedByTheEnded(b, at);
+    takeWorkflow(b, at + 1);
+    save(b, 'x@x.ch', 3);
+    expect(shown(b)).toEqual([['m@x.ch', ['created']], ['x@x.ch', ['workflow-edited']]]);
+
+    const control = box();
+    changedByTheEnded(control, at);
+    save(control, 'x@x.ch', 3);
+    expect(shown(control)).toEqual([['m@x.ch', ['created', 'workflow-edited']], ['x@x.ch', ['workflow-edited']]]);
+  });
+
+  it('a takeover in the same second as the pause leaves the recorded change named', () => {
+    const at = nowS();
+    const b = box();
+    changedByTheEnded(b, at);
+    takeWorkflow(b, at);
+    save(b, 'x@x.ch', 3);
+    expect(shown(b)).toEqual([['m@x.ch', ['created', 'workflow-edited']], ['x@x.ch', ['workflow-edited']]]);
+  });
+
+  it('a change recorded by a second pause after the workflow takeover is named: the entry keeps its own time, not the first pause’s', () => {
+    const at = nowS();
+    const b = box();
+    // c has no recorded end: no sweep pauses for it, and it cannot be told live, so the workflow
+    // takeover is not refused for a live member.
+    renewed(b, 'x@x.ch');
+    save(b, 'c@x.ch', 1);
+    plan(b, 'p', { by: 'm@x.ch', effect: 'run_workflow', workflow: 'w' });
+    ended(b, 'm@x.ch');
+    expect(sweep(b, at)).toEqual(['p']);
+    takeWorkflow(b, at + 10);
+    // After the takeover, e changes the workflow, and e's access ends: the plan, still paused for
+    // m, is paused for e too. Then x changes it, so e's mark is no longer the workflow's.
+    save(b, 'e@x.ch', 2);
+    ended(b, 'e@x.ch');
+    expect(sweep(b, at + 20)).toEqual(['p']);
+    save(b, 'x@x.ch', 3);
+    expect(row(b, 'p')['paused_at']).toBe(at);
+    expect(shown(b)).toEqual([['m@x.ch', ['created']], ['e@x.ch', ['workflow-edited']], ['x@x.ch', ['workflow-edited']]]);
+  });
+
+  it('the creation the pause recorded is not named once the creator’s mark is covered; without the takeover, it is', () => {
+    const setup = (b: Box): void => {
+      renewed(b, 'x@x.ch');
+      save(b, 'c@x.ch', 1);
+      plan(b, 'p', { by: 'c@x.ch', effect: 'run_workflow', workflow: 'w' });
+      ended(b, 'c@x.ch');
+      expect(sweep(b, nowS())).toEqual(['p']);
+    };
+    const b = box();
+    setup(b);
+    takeWorkflow(b, nowS() + 1);
+    save(b, 'x@x.ch', 2);
+    expect(shown(b)).toEqual([['c@x.ch', ['created']], ['x@x.ch', ['workflow-edited']]]);
+
+    const control = box();
+    setup(control);
+    save(control, 'x@x.ch', 2);
+    expect(shown(control)).toEqual([['c@x.ch', ['created', 'workflow-created']], ['x@x.ch', ['workflow-edited']]]);
+  });
+
+  it('a mark on the plan the owner took over before names nobody when the plan is paused again', () => {
+    const b = box();
+    plan(b, 'p', { by: 'c@x.ch' });
+    ended(b, 'c@x.ch');
+    pause(b, 'p', 'c@x.ch');
+    take(b, 'p');
+    // e changes the plan, the owner stamps it again, and e's access ends.
+    expect(b.triggers.markEditedBy('p', as('e@x.ch'), true)).toBe(true);
+    b.triggers.setConfirmedAt('p', new Date().toISOString(), 'owner');
+    ended(b, 'e@x.ch');
+    expect(sweep(b, nowS())).toEqual(['p']);
+    expect(shown(b)).toEqual([['e@x.ch', ['edited']]]);
+  });
+
+  it('a change to the plan the owner took over is not recorded when the same member is paused for a later change to the workflow', () => {
+    const b = box();
+    b.workflows.upsert({ id: 'w', name: 'W', definitionJson: JSON.stringify({ id: 'w', name: 'W', steps: [] }) }, { kind: 'owner' });
+    plan(b, 'p', { by: 'c@x.ch', effect: 'run_workflow', workflow: 'w' });
+    expect(b.triggers.markEditedBy('p', as('e@x.ch'), true)).toBe(true);
+    b.triggers.setConfirmedAt('p', new Date().toISOString(), 'owner');
+    ended(b, 'e@x.ch');
+    expect(sweep(b, nowS())).toEqual(['p']);
+    take(b, 'p');
+    save(b, 'e@x.ch', 2);
+    expect(sweep(b, nowS())).toEqual(['p']);
+    expect(shown(b)).toEqual([['e@x.ch', ['workflow-edited']]]);
   });
 });
 
