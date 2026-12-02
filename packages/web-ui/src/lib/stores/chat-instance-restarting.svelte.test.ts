@@ -19,6 +19,24 @@ const SENTENCE = {
 	de: 'Die Instanz startet gerade neu. Deine Nachricht wurde nicht ausgeführt; schick sie in einem Moment nochmal.',
 	en: 'The instance is restarting. Your message was not run; send it again in a moment.',
 } as const;
+const RESTORE_TEXT = 'A migration restore is in progress; the instance restarts in a moment.';
+const RESTORE_SENTENCE = {
+	de: 'Die Instanz spielt gerade Daten ein und startet danach neu. Deine Nachricht wurde nicht ausgeführt; schick sie nochmal, sobald das fertig ist.',
+	en: 'The instance is restoring data and will restart afterwards. Your message was not run; send it again once that is done.',
+} as const;
+const refused = (): Response => json({ error: SERVER_TEXT, code: 'instance_restarting' }, 503);
+
+/** Sends with the clock in hand and runs it on in steps; says whether the send was over within
+ *  them. The caller asserts it, so a send that never ends fails the test that it belongs to. */
+async function sendOnTheClock(stepMs: number, steps: number): Promise<boolean> {
+	let over = false;
+	const sent = store.sendMessage('hallo').finally(() => { over = true; });
+	for (let i = 0; i < steps && !over; i++) await vi.advanceTimersByTimeAsync(stepMs);
+	if (!over) return false;
+	await sent;
+	await vi.advanceTimersByTimeAsync(stepMs);
+	return true;
+}
 
 let store: Store;
 let runCalls: number;
@@ -49,7 +67,7 @@ beforeEach(async () => {
 	vi.resetModules();
 	store = await import('./chat.svelte.js');
 });
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('a send the server refuses while it restarts', () => {
 	for (const lang of ['de', 'en'] as const) {
@@ -100,5 +118,163 @@ describe('a send the server refuses while it restarts', () => {
 		await settle();
 
 		expect(store.getChatError()).toBe(t('chat.error_start'));
+	});
+});
+
+describe('a send the server refuses while it restores data', () => {
+	for (const lang of ['de', 'en'] as const) {
+		it(`${lang}: says the instance restores data and the message was not run, and leaves the message to send again`, async () => {
+			const { setLocale } = await import('../i18n.svelte.js');
+			setLocale(lang);
+			serve(() => json({ error: RESTORE_TEXT, code: 'instance_restoring' }, 503));
+
+			await store.sendMessage('hallo');
+			await settle();
+
+			expect(store.getChatError()).toBe(RESTORE_SENTENCE[lang]);
+			const mine = store.getMessages().filter((m) => m.role === 'user');
+			expect(mine.map((m) => m.failed), 'the message stays, marked for a tap to send again').toEqual([true]);
+		});
+	}
+
+	it('is not sent a second time either', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		setLocale('en');
+		serve((n) => (n === 1 ? json({ error: RESTORE_TEXT, code: 'instance_restoring' }, 503) : new Response('Bad Gateway', { status: 502 })));
+
+		await store.sendMessage('hallo');
+		await settle();
+
+		expect(runCalls, 'sent once').toBe(1);
+		expect(store.getChatError()).toBe(RESTORE_SENTENCE.en);
+	});
+});
+
+describe('the refusal reached by way of a retry', () => {
+	it('after a 429 and its one retry, the refusal says the instance is restarting', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		serve((n) => (n === 1 ? new Response('', { status: 429, headers: { 'Retry-After': '1' } }) : refused()));
+
+		expect(await sendOnTheClock(500, 20), 'the send is over within 10000 ms on the clock').toBe(true);
+
+		expect(runCalls, 'the first send and its retry, and no third').toBe(2);
+		expect(store.getChatError()).toBe(SENTENCE.en);
+	});
+
+	it('after waiting on a busy chat (409), the refusal says the instance is restarting', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		serve((n) => (n === 1 ? json({ error: 'A run is already in progress' }, 409) : refused()));
+
+		expect(await sendOnTheClock(1000, 20), 'the send is over within 20000 ms on the clock').toBe(true);
+
+		expect(runCalls, 'the first send and one poll').toBe(2);
+		expect(store.getChatError()).toBe(SENTENCE.en);
+		const mine = store.getMessages().filter((m) => m.role === 'user');
+		expect(mine.map((m) => [m.queued ?? false, m.failed]), 'no longer waiting, marked for a tap').toEqual([[false, true]]);
+	});
+});
+
+describe('which codes decide before the text', () => {
+	it('a 503 with another code the chat knows does not step in front of the sign-in check', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		serve(() => json({ error: 'authentication failed', code: 'stream_incomplete' }, 503));
+
+		expect(await sendOnTheClock(500, 20), 'the send is over within 10000 ms on the clock').toBe(true);
+
+		expect(store.getChatError()).toBe(t('chat.error_auth'));
+		expect(store.getAuthError()).toBe(true);
+	});
+
+	it('a 500 with sign-in text and the restart code is a sign-in error', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		serve(() => json({ error: 'invalid_api_key', code: 'instance_restarting' }, 500));
+
+		await store.sendMessage('hallo');
+		await settle();
+
+		expect(store.getChatError()).toBe(t('chat.error_auth'));
+		expect(store.getAuthError()).toBe(true);
+	});
+});
+
+describe('an error answer whose body never ends', () => {
+	it('does not hold the send: past the bound the status decides, and the message is marked', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		serve(() => new Response(new ReadableStream<Uint8Array>({ start() { /* never sends, never closes */ } }), { status: 502 }));
+
+		expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
+
+		expect(store.getIsStreaming(), 'the send is over').toBe(false);
+		expect(runCalls, 'the first send and its one retry').toBe(2);
+		expect(store.getChatError()).toBe(t('chat.error_start'));
+		const mine = store.getMessages().filter((m) => m.role === 'user');
+		expect(mine.map((m) => m.failed)).toEqual([true]);
+	});
+
+	it('control: the same answer with a body that ends is read as before', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		serve(() => new Response('Bad Gateway', { status: 502 }));
+
+		expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
+
+		expect(store.getIsStreaming()).toBe(false);
+		expect(store.getChatError()).toBe(t('chat.error_start'));
+		expect(store.getChatErrorDetail(), 'the body was read').toBe('Bad Gateway');
+	});
+
+	let letGo = 0;
+	const endless = (status: number): Response =>
+		new Response(new ReadableStream<Uint8Array>({ start() { /* never sends, never closes */ }, cancel() { letGo++; } }), { status });
+
+	it('lets go of each answer whose body never ends, so its connection is free again', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		letGo = 0;
+		serve(() => endless(503));
+
+		expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
+
+		expect(runCalls).toBe(2);
+		expect(letGo, 'both answers, the first and its retry').toBe(2);
+	});
+
+	it('a 503 whose body never ends does not hold the send either, and keeps the status as its detail', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		serve(() => endless(503));
+
+		expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
+
+		expect(store.getIsStreaming(), 'the send is over').toBe(false);
+		expect(runCalls, 'the first send and its one retry').toBe(2);
+		expect(store.getChatError()).toBe(t('chat.error_start'));
+		expect(store.getChatErrorDetail()).toBe('HTTP 503');
+	});
+
+	it('a 409 whose body never ends is waited on as a busy chat, and the refusal after it still reads', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		serve((n) => (n === 1 ? endless(409) : refused()));
+
+		// Its body is read once for both review checks: one bound and one poll, not a bound per check.
+		expect(await sendOnTheClock(1000, 10), 'the send is over within 10000 ms on the clock').toBe(true);
+
+		expect(store.getIsStreaming(), 'the send is over').toBe(false);
+		expect(runCalls, 'the first send and one poll').toBe(2);
+		expect(store.getChatError()).toBe(SENTENCE.en);
 	});
 });

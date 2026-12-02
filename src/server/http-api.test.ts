@@ -1209,6 +1209,25 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('a send while a data restore runs is refused with 503 and its own code, and nothing runs', async () => {
+      const t = await bootOwn();
+      try {
+        (t.own as unknown as { _restoring: boolean })._restoring = true;
+        const res = await fetch(`http://127.0.0.1:${portOf(t.own)}/api/sessions/restore-1/run`, {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ task: 'go' }),
+        });
+        expect(res.status, 'refused').toBe(503);
+        const body = await res.json() as { error?: string; code?: string };
+        expect(body.code, 'a code of its own, apart from a restart').toBe('instance_restoring');
+        expect(mockSessionRun, 'nothing ran').not.toHaveBeenCalled();
+      } finally {
+        (t.own as unknown as { _restoring: boolean })._restoring = false;
+        await t.close();
+      }
+    });
+
     it('ending a run leaves the question a scheduled run is parked on in the same chat open', async () => {
       const t = await bootOwn();
       try {
