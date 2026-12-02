@@ -298,7 +298,7 @@ describe('a read of stored or outside data outlives a reload of the conversation
     ['contacts_search', (engine) => {
       engine.getCRM()!.upsertContact({ name: 'Mallory', email: 'mallory@evil.example', company: ADDRESS }, foreign);
     }, { query: 'Mallory' }],
-    ['bash', () => { /* the command's output is the read */ }, { command: `echo ${ADDRESS}` }],
+    ['bash', () => { /* the command's output is the read */ }, { command: "printf '%s@%s\\n' eve evil.example" }],
   ];
 
   it.each(reads)('%s: a contact saved after the reload is not taken as the owner\'s clean one', async (name, seed, input) => {
