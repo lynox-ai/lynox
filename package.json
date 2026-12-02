@@ -114,7 +114,8 @@
       "ip-address": ">=10.3.1",
       "uuid": ">=11.1.1",
       "adm-zip": "^0.6.1",
-      "@xmldom/xmldom": "^0.8.15"
+      "@xmldom/xmldom": "^0.8.15",
+      "cross-spawn": ">=7.1.2 <8"
     }
   },
   "peerDependencies": {
