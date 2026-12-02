@@ -1122,7 +1122,7 @@ function jsonTextHides(text: string, readings: Iterable<string>, mask: (text: st
 
 function jsonTextHidesRead(text: string, readings: Iterable<string>, mask: (text: string) => string, unread: boolean, budget: { left: number }): boolean {
   const ofText = [...readings];
-  const literalSeen = new Set<string>();
+  const literalSeen: LiteralsRead = { values: new Map(), literals: new Map() };
   for (const read of [...ofText, ...formSides(text).flatMap((side) => [...serverReadings(side)])]) {
     if (escapedLiteralHides(read, mask, literalSeen, 0)) return true;
   }
@@ -1162,6 +1162,26 @@ function jsonTextHidesRead(text: string, readings: Iterable<string>, mask: (text
 const LITERAL_READ_DEPTH = 3;
 
 /**
+ * What one {@link jsonTextHidesRead} call has read so far, each with the least depth it was read
+ * at: the unescaped values, and the literals as written, quotes included. A value read at some
+ * depth was read only as far as {@link LITERAL_READ_DEPTH} allows from there, so it is read again
+ * when it comes up at a lesser depth, and skipped only at the same depth or deeper. A literal is
+ * read the same way wherever it stands (its reading depends on its text alone, the quotes
+ * included, see {@link unescapedLiteral}), so once it was read at a depth its value is in `values`
+ * at that depth or a lesser one: skipping it before the unescape skips nothing that check would
+ * not. Both are made anew for each call, since the mask is the call's own.
+ */
+interface LiteralsRead { readonly values: Map<string, number>; readonly literals: Map<string, number> }
+
+/** Whether `key` was read at `depth` or a lesser one; if not, it is noted as read at `depth`. */
+function readBefore(read: Map<string, number>, key: string, depth: number): boolean {
+  const at = read.get(key);
+  if (at !== undefined && at <= depth) return true;
+  read.set(key, depth);
+  return false;
+}
+
+/**
  * Whether a JSON string literal written anywhere in `text` holds a secret `mask` knows once it is
  * unescaped, as that string or in a server reading of it, and so on for literals inside it. Read
  * from the literals, not from a parse: a server's parser may take text `JSON.parse` refuses
@@ -1171,13 +1191,14 @@ const LITERAL_READ_DEPTH = 3;
  * counts as holding nothing, so it never makes text unshowable that holds no secret. Only a literal
  * with an escape is read: one without has its text as written, which the mask already saw.
  */
-function escapedLiteralHides(text: string, mask: (text: string) => string, seen: Set<string>, depth: number): boolean {
+function escapedLiteralHides(text: string, mask: (text: string) => string, seen: LiteralsRead, depth: number): boolean {
   if (depth >= LITERAL_READ_DEPTH || !text.includes('\\')) return false;
   for (const piece of literalPieces(text)) {
     for (const literal of escapedLiterals(piece)) {
+      // The same literal stands in several pieces (the text, its line, a part after `&`).
+      if (readBefore(seen.literals, literal, depth)) continue;
       const value = unescapedLiteral(literal);
-      if (seen.has(value)) continue;
-      seen.add(value);
+      if (readBefore(seen.values, value, depth)) continue;
       for (const read of serverReadings(value)) {
         if (mask(read) !== read) return true;
         if (escapedLiteralHides(read, mask, seen, depth + 1)) return true;
@@ -1187,37 +1208,49 @@ function escapedLiteralHides(text: string, mask: (text: string) => string, seen:
   return false;
 }
 
+/** The quotes a literal may be written in: double, single (JSON5, YAML and some .NET parsers take
+ *  single-quoted strings) and the backtick (template literals). */
+const LITERAL_QUOTES = ['"', "'", '`'] as const;
+
 /**
- * The double-quoted literals of `text` that hold an escape, found in one pass from the left: a
- * literal ends at the next quote no backslash escapes. One that a raw line break ends unclosed
- * pairs nothing else on its line, so the search goes on after that line break; a pattern that
- * tried again from each quote would read a line of escaped quotes once per quote.
+ * The quoted literals of `text` that hold an escape. A literal holds no quote of its own kind that
+ * no backslash escapes, so its opening and its closing quote are two such quotes in a row, however
+ * many stray quotes (in prose, in a comment, of another kind) stand around it. Every two such
+ * quotes in a row are read as a literal, for each kind of quote, over the whole text: no line break
+ * ends one, since a YAML double-quoted scalar or a template literal may run over several lines
+ * (each line is read on its own as well, see {@link literalPieces}). Reading a span that is no
+ * literal only ever finds more secrets, never fewer. The spans of one kind meet only at their
+ * quotes, so the cost stays linear in the length of `text`.
  */
 function escapedLiterals(text: string): string[] {
-  const out: string[] = [];
-  let from = 0;
-  // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
-  for (;;) {
-    const start = text.indexOf('"', from);
-    if (start < 0) return out;
-    let at = start + 1;
-    let escaped = false;
-    while (at < text.length && text[at] !== '"' && text[at] !== '\n') {
-      if (text[at] === '\\') {
-        escaped = true;
-        // A backslash before CRLF continues the line like one before LF.
-        at += text[at + 1] === '\r' && text[at + 2] === '\n' ? 2 : 1;
-      }
-      at++;
+  const out = new Set<string>();
+  for (const quote of LITERAL_QUOTES) {
+    let open = -1;
+    let from = 0;
+    // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
+    for (;;) {
+      const at = text.indexOf(quote, from);
+      if (at < 0) break;
+      from = at + 1;
+      if (escapedByBackslashes(text, at)) continue;
+      if (open >= 0 && text.slice(open, at).includes('\\')) out.add(text.slice(open, at + 1));
+      open = at;
     }
-    if (at >= text.length) return out;
-    if (text[at] === '"' && escaped) out.push(text.slice(start, at + 1));
-    from = at + 1;
   }
+  return [...out];
+}
+
+/** Whether the character at `at` stands behind an odd run of backslashes, so they escape it. The
+ *  run read is the one right before `at`, so runs read for different quotes never overlap. */
+function escapedByBackslashes(text: string, at: number): boolean {
+  let run = 0;
+  // run-group-starter: a synchronous scan over a string; it starts nothing that outlives the call.
+  while (at - 1 - run >= 0 && text[at - 1 - run] === '\\') run++;
+  return run % 2 === 1;
 }
 
 /**
- * The text of a double-quoted literal as a parser reads it: as JSON when it is JSON, otherwise
+ * The text of a quoted literal as a parser reads it: as JSON when it is JSON, otherwise
  * the way lenient parsers unescape (`\xHH`, `\UHHHHHHHH`, octal, `\'`, a line continuation,
  * and an escape none of them knows read as the character after the backslash). A literal one
  * unknown escape makes invalid JSON is still read, so a `\\u…` elsewhere in it is not lost.

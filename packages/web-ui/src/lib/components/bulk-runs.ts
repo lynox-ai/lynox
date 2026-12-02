@@ -1235,29 +1235,62 @@ export function bulkTemplateParts(template: string, slots: readonly string[], va
 	return parts;
 }
 
+// A letter, mark, digit, format character or underscore beside a name makes it part of a longer
+// name; so does a dot that a browser reads as a full stop (U+3002, U+FF0E, U+FF61) before a further
+// label, or before what joins a name on (any of HOST_JOINED, such as an escape or a hyphen, or a
+// second dot: `shop.ch.%65vil`, `shop.ch.-evil`, `shop.ch..evil`). A user, a port, an escape or the
+// page's mark for a hidden character beside it
+// (`shop.ch@other`, `other%2Eshop.ch`, `shop.ch\u27E8U+200B\u27E9other`), or a hyphen, makes it part
+// of another address too.
+const HOST_NAME_PART = /[\p{L}\p{M}\p{N}\p{Cf}_]/u;
+const HOST_DOT = /[.\u3002\uFF0E\uFF61]/u;
+const HOST_JOINED = /[@%:\u27E8\u27E9-]/u;
+
+/** Whether a character, as written or after NFKC (which turns a fullwidth hyphen into `-`, a circled
+ *  letter into a letter and the trade mark sign into `TM`, close to how a browser reads a host
+ *  name), matches `chars`. */
+function hostReads(ch: string, chars: RegExp): boolean {
+	return chars.test(ch) || chars.test(ch.normalize('NFKC'));
+}
+
+/** The character (a whole code point) that ends `text` before `at`, or `''`. */
+function charBefore(text: string, at: number): string {
+	if (at <= 0) return '';
+	const low = text.charCodeAt(at - 1);
+	return low >= 0xdc00 && low <= 0xdfff && at >= 2 ? text.slice(at - 2, at) : text.slice(at - 1, at);
+}
+
+/** The character (a whole code point) that starts `text` at `at`, or `''`. */
+function charAt(text: string, at: number): string {
+	const cp = text.codePointAt(at);
+	return cp === undefined ? '' : String.fromCodePoint(cp);
+}
+
 /** A text split at every place it names the host as a whole name, which the page boxes: for the
  *  run page's texts that name it among other words (a halt's cause, what continuing does). The host
  *  inside a longer name (`api.shop.ch`, `shop.ch.other.example`, `myshop.ch`, `shop.ch_x`, a name in
- *  another script) stays text, so a
- *  target's key or a remote's message never gets a box that vouches for part of a foreign name.
- *  Without a host, the text whole. */
+ *  another script, a neighbour a browser reads as a name's character) stays text, so a target's key
+ *  or a remote's message never gets a box that vouches for part of a foreign name. The neighbours
+ *  are read after NFKC, an approximation of how a browser reads a host name, not by listing more
+ *  characters. Without a host, the text whole. */
 export function bulkHostSplit(text: string, host: string | null): BulkSentencePart[] {
 	if (host === null || host === '') return [{ text }];
-	const name = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	// A letter, mark, digit, format character or underscore beside it, or a dot that a browser reads as
-	// a full stop (U+3002, U+FF0E, U+FF61) before a further label, makes it part of a longer name.
-	const part = '\\p{L}\\p{M}\\p{N}\\p{Cf}_';
-	const dot = '.\\u3002\\uFF0E\\uFF61';
-	// A user, a port, an escape or the page's mark for a hidden character beside it (`shop.ch@other`,
-	// `other%2Eshop.ch`, `shop.ch\u27e8U+200B\u27e9other`) makes it part of another address too.
-	const joined = '@%:\\u27E8\\u27E9';
-	const whole = new RegExp(`(?<![${part}${dot}${joined}-])${name}(?![${part}${joined}-]|[${dot}][${part}])`, 'gu');
 	const parts: BulkSentencePart[] = [];
 	let from = 0;
-	for (const m of text.matchAll(whole)) {
-		if (m.index > from) parts.push({ text: text.slice(from, m.index) });
+	for (let at = text.indexOf(host); at !== -1; at = text.indexOf(host, at + 1)) {
+		if (at < from) continue;
+		const before = charBefore(text, at);
+		const end = at + host.length;
+		const after = charAt(text, end);
+		const afterNext = after === '' ? '' : charAt(text, end + after.length);
+		const joinedBefore = before !== '' && (hostReads(before, HOST_NAME_PART) || hostReads(before, HOST_DOT) || hostReads(before, HOST_JOINED));
+		const joinedAfter = after !== '' && (hostReads(after, HOST_NAME_PART) || hostReads(after, HOST_JOINED)
+			|| (hostReads(after, HOST_DOT) && afterNext !== ''
+				&& (hostReads(afterNext, HOST_NAME_PART) || hostReads(afterNext, HOST_JOINED) || hostReads(afterNext, HOST_DOT))));
+		if (joinedBefore || joinedAfter) continue;
+		if (at > from) parts.push({ text: text.slice(from, at) });
 		parts.push({ slot: true });
-		from = m.index + host.length;
+		from = end;
 	}
 	if (from < text.length) parts.push({ text: text.slice(from) });
 	return parts;
@@ -2162,11 +2195,21 @@ export const BULK_SPREAD_UNMARKED_SHOWN = 5;
  *  this many, a host planted among throwaway ones hides by their number, not by a fold. */
 export const BULK_SPREAD_MARKED_SHOWN = 20;
 
+/** A part of a line of {@link bulkOutlierSpreadParts}: the page's own words, or one host as shown with
+ *  the punctuation right after it (`after`), which the page keeps on the box's last line. */
+export type BulkSpreadPart = { text: string } | { host: string; after: string };
+
+/** Marks a host's place in a line while it is built. Only these marks and the counts go into the
+ *  sentence; the hosts go straight into the parts, so no host can stand in for a mark. */
+const SPREAD_HOST = (i: number): string => `\u0000${String(i)}\u0000`;
+
 /** The lines for a kind of marker many verdicts add (U-387): count, kind and hosts as text,
  *  never as a link. The way out stands once below them ({@link bulkOutlierSpreadClosing}, U-417). The hosts that mark a row come first, up to twenty, the rarest
  *  first: past the first fifty flagged rows the line is the one place they show. Then up to five of the
- *  others and how many more, and how many more marking hosts there are, in a sentence of its own. */
-export function bulkOutlierSpreadTexts(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n): string[] {
+ *  others and how many more, and how many more marking hosts there are, in a sentence of its own.
+ *  Each line comes in parts, each host its own part, so the page sets it apart as a value someone
+ *  else wrote, in a box, as text and never as a link, and breaks it only after a dot (U-387, U-401). */
+export function bulkOutlierSpreadParts(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n): BulkSpreadPart[][] {
 	if (!outliers) return [];
 	return outliers.spread.map((s) => {
 		const n = String(s.count);
@@ -2174,7 +2217,8 @@ export function bulkOutlierSpreadTexts(outliers: BulkJudgeOutliers | null | unde
 		const marked = Math.min(Math.max(s.marked ?? 0, 0), s.hosts.length);
 		const others = s.hosts.slice(marked);
 		const shownMarked = Math.min(marked, BULK_SPREAD_MARKED_SHOWN);
-		const listed = [...s.hosts.slice(0, shownMarked), ...others.slice(0, BULK_SPREAD_UNMARKED_SHOWN)].map((h) => visibleText(h, { inPlace: false }));
+		const shown = [...s.hosts.slice(0, shownMarked), ...others.slice(0, BULK_SPREAD_UNMARKED_SHOWN)].map((h) => visibleText(h, { inPlace: false }));
+		const listed = shown.map((_, i) => SPREAD_HOST(i));
 		const rest = others.length - Math.min(others.length, BULK_SPREAD_UNMARKED_SHOWN);
 		const markedRest = marked - shownMarked;
 		const hosts = s.kind === 'link' || s.kind === 'email'
@@ -2183,11 +2227,23 @@ export function bulkOutlierSpreadTexts(outliers: BulkJudgeOutliers | null | unde
 				: i18n.tf(`bulk.outliers.spread.${s.kind}_hosts`, { hosts: listed.join(', ') }))
 				+ (markedRest > 0 ? i18n.tf(bulkOne(`bulk.outliers.spread.${s.kind}_marked_more`, markedRest), { m: String(markedRest) }) : '')
 			: '';
-		return i18n.tf(bulkOne(`bulk.outliers.spread.${s.kind}`, s.count), { n, hosts });
+		const line = i18n.tf(bulkOne(`bulk.outliers.spread.${s.kind}`, s.count), { n, hosts });
+		const parts: BulkSpreadPart[] = [];
+		line.split(/\u0000(\d+)\u0000/).forEach((piece, i) => {
+			const last = parts[parts.length - 1];
+			if (i % 2 === 1) parts.push({ host: shown[Number(piece)] ?? '', after: '' });
+			else if (last !== undefined && 'host' in last) {
+				// A comma or full stop right after a host stays with it, never at the start of the next line.
+				const after = /^[,.;:]/u.exec(piece)?.[0] ?? '';
+				last.after = after;
+				if (piece.length > after.length) parts.push({ text: piece.slice(after.length) });
+			} else if (piece !== '') parts.push({ text: piece });
+		});
+		return parts;
 	});
 }
 
-/** The sentence below the lines of {@link bulkOutlierSpreadTexts}, once however many there are (U-417),
+/** The sentence below the lines of {@link bulkOutlierSpreadParts}, once however many there are (U-417),
  *  or null for none. */
 export function bulkOutlierSpreadClosing(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n): string | null {
 	return outliers && outliers.spread.length > 0 ? i18n.t('bulk.outliers.spread.closing') : null;
