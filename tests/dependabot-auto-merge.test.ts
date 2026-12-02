@@ -6,6 +6,11 @@
  * refused, and so is every case where the step cannot establish the facts (fail-closed). The one
  * case that is allowed — a single non-major update, 0 commits behind main — is the positive
  * control; without it a step that refuses everything would pass.
+ *
+ * The decision runs in a job with a read-only token, because on `pull_request` the action it uses
+ * comes from the pull request. The write job's own check (`guard`) is executed the same way: it
+ * confirms the proposal, reads the changed files itself and refuses a change to this workflow.
+ * The wiring tests pin the trigger, both permission sets and every term of both job conditions.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -131,6 +136,10 @@ describe('dependabot-auto-merge — the write job\'s own check', () => {
     expect(r.code).toBe(0);
     expect(r.eligible).toBe(true);
     expect(r.ghArgs).toContain('repos/o/r/pulls/7/files');
+    // Every page, not the first 30 files: the workflow could sit on a later one.
+    expect(r.ghArgs).toContain('--paginate');
+    // A rename names the old path only as previous_filename.
+    expect(r.ghArgs).toContain('.[] | .filename, (.previous_filename // empty)');
   });
 
   it.each([
@@ -145,7 +154,7 @@ describe('dependabot-auto-merge — the write job\'s own check', () => {
     expect(r.log).toContain(why);
   });
 
-  it('runs no action at all — only the runner\'s own gh', () => {
+  it('runs no action at all', () => {
     expect(switchSteps.filter((s) => s.uses !== undefined)).toEqual([]);
   });
 });

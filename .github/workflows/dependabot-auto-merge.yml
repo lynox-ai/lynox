@@ -151,8 +151,9 @@ jobs:
           if [ "$PROPOSED" != "true" ]; then reason="the decision did not propose it"; fi
           if [ -z "$reason" ]; then
             # Read here, with the write job's own gh: a pull request that changes this file changed
-            # the code that just decided, and that code is not reviewed yet.
-            files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename' 2>/dev/null) || files=""
+            # the code that just decided, and that code is not reviewed yet. A rename lists the old
+            # path only as `previous_filename`, so both are read.
+            files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) || files=""
             if [ -z "$files" ]; then
               reason="could not read the changed files"
             elif printf '%s\n' "$files" | grep -Fqx '.github/workflows/dependabot-auto-merge.yml'; then
