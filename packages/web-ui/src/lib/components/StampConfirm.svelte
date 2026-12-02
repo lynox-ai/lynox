@@ -7,7 +7,7 @@
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf } from '../i18n.svelte.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { instructionOf, markHidden, watchOf } from '../utils/trigger-consent.js';
+	import { markedInstruction, markHidden, watchOf } from '../utils/trigger-consent.js';
 	import MarkedLine from './MarkedLine.svelte';
 	import { tierName } from '../utils/tier-words.js';
 	import { isCustomSchedule } from '../utils/cron-human.js';
@@ -156,7 +156,7 @@
 		{:else if as === 'instruction'}
 			<div data-stamp-instruction>
 				<span class="font-medium">{t('triggers.instruction')}:</span>
-				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{markHidden(instructionOf({ title: s.title, description: s.description ?? undefined }))}</p>
+				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{markedInstruction({ title: s.title, description: s.description ?? undefined })}</p>
 			</div>
 		{/if}
 		{#if s.schedule_cron}
