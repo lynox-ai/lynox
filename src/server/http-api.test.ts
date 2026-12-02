@@ -23197,7 +23197,7 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
     const refusedExchange = { ok: false, message: 'token exchange refused: no pass', unsentForPass: true };
     it.each([
       ['switched_off', 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only lynox can switch them on.'],
-      ['self_hosted', 'lynox reaches Shopify stores only on an instance run by lynox. You run this instance yourself. Nothing was stored.'],
+      ['self_hosted', 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.'],
       ['not_set_up', 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.'],
       ['unconfirmed', 'lynox could not confirm just now that this instance may reach Shopify. Nothing was stored. Try again in a few minutes.'],
       ['not_cleared', 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only lynox can clear it.'],

@@ -193,8 +193,8 @@ export const OAUTH_RESULT_TEXTS = {
     de: 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.',
   },
   shopifySelfHosted: {
-    en: 'lynox reaches Shopify stores only on an instance run by lynox. You run this instance yourself. Nothing was stored.',
-    de: 'Shopify-Shops erreicht lynox nur auf einer Instanz, die lynox betreibt. Diese Instanz betreibst du selbst. Es wurde nichts gespeichert.',
+    en: 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.',
+    de: 'Shopify-Shops erreicht lynox nur auf Instanzen, die lynox betreibt, und diese gehört nicht dazu. Es wurde nichts gespeichert.',
   },
   shopifyNotSetUp: {
     en: 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.',
