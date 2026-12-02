@@ -267,6 +267,8 @@ const NOT_A_GRANT: Readonly<Record<string, string>> = {
   'src/core/bulk-ledger.ts · deadReads · triggers.isLive': 'whether a preview trigger still fires',
   'src/core/workspace-rel.ts · workspaceBase · isLive': 'whether a workspace anchor is still open',
   'src/core/workspace-rel.ts · sidecarBase · isLive': 'whether a workspace anchor is still open',
+  // These three name a whole function: a further `ends.endRow` call in it is let through too, so a
+  // grant decision there (`#gatePause` sits right before `if (ended)`) asks through a gate, never here.
   'src/core/engine.ts · endOf · ends.endRow': 'when a member\'s grant ended, to pause its plan: a proof of an end, stricter than liveness',
   'src/core/worker-loop.ts · #gatePause · ends.endRow': 'when a member\'s grant ended, to pause its plan: a proof of an end, stricter than liveness',
   'src/core/worker-loop.ts · #pauseForStop · ends.endRow': 'when a member\'s grant ended, to pause its plan: a proof of an end, stricter than liveness',
@@ -346,12 +348,17 @@ function directLiveness(file: string, text: string): string[] {
   return found;
 }
 
+/** Whether a source text may hold a call the scan counts: a liveness name, the adapter, or an end read. */
+function mayAsk(text: string): boolean {
+  return [...LIVENESS, ADAPTER, ...END_READS].some((n) => text.includes(n));
+}
+
 function directLivenessInTree(): string[] {
   return sourceFiles(join(ROOT, 'src')).flatMap((path) => {
     const file = relative(ROOT, path);
     if (LIVENESS_HOME.has(file)) return [];
     const text = readFileSync(path, 'utf8');
-    return [...LIVENESS].some((n) => text.includes(n)) ? directLiveness(file, text) : [];
+    return mayAsk(text) ? directLiveness(file, text) : [];
   });
 }
 
@@ -618,6 +625,8 @@ describe('the scan the list is held against', () => {
       'const row = ends.endRow(id);',
       'const at = store.endOf(id);',
       'endRow();',
+      'const z = grantHasEnded(id, (m) => liveIn(ends)(m));',
+      'const mandateLive = () => liveIn(ends)(fixed);',
     ].join('\n');
     expect(directLiveness('src/z.ts', text)).toEqual([
       'src/z.ts · (top level) · liveIn(…)',
@@ -625,7 +634,13 @@ describe('the scan the list is held against', () => {
       'src/z.ts · isMandateLive · liveIn(…)',
       'src/z.ts · (top level) · ends.endRow',
       'src/z.ts · (top level) · store.endOf',
+      'src/z.ts · mandateLive · liveIn(…)',
     ]);
+    // A file that holds only the adapter, or only an end read, is read by the tree scan too.
+    expect(mayAsk(readFileSync(join(ROOT, 'src/tools/builtin/api-setup.ts'), 'utf8'))).toBe(true);
+    expect(mayAsk('const f = liveIn(ends);')).toBe(true);
+    expect(mayAsk('x.endOf(id);')).toBe(true);
+    expect(mayAsk('const y = 1;')).toBe(false);
   });
 
   it('reads a test title as the string it is, also from an it.each table, and not under a skip', () => {
