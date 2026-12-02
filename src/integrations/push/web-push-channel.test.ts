@@ -201,7 +201,7 @@ describe('WebPushNotificationChannel — a mandate\'s subscriptions', () => {
 		expect([own.sent, own.sentToOwner]).toEqual([1, 0]);
 	});
 
-	it('through the router: a push only a mandate\'s device took reads not_delivered, yet counts as sent for the inbox throttle', async () => {
+	it('through the router: a push only a mandate\'s device took reads not_delivered, and the owner\'s inbox push does not reach that device but counts for the throttle on the owner\'s', async () => {
 		const { NotificationRouter, summarizeDelivery } = await import('../../core/notification-router.js');
 		const { createInboxNotifier } = await import('../inbox/notifier.js');
 		const send = webPush.sendNotification as ReturnType<typeof vi.fn>;
@@ -212,16 +212,23 @@ describe('WebPushNotificationChannel — a mandate\'s subscriptions', () => {
 		// An escalation's summary: not delivered, which is what sends the owner the fallback mail
 		// (`managed-hook.ts` reportEscalation reports every summary but `delivered`).
 		expect(summarizeDelivery(await router.notify({ title: 'Needs you', body: 'b', priority: 'high' }))).toBe('not_delivered');
-		// The owner's subscription is gone now; only the mandate's device is left. The inbox
-		// throttle (1 a minute) counts the push that device took, so the second is held back.
+		// The owner's subscription is gone now; only the mandate's device is left. The inbox push
+		// carries the owner's mail and goes to the owner's devices only, so it reaches nobody.
 		let t = 1_000_000;
 		const notifier = createInboxNotifier({ router, now: () => t, perMinute: () => 1, perHour: () => 10 });
 		const item = (id: string) => ({ id, bucket: 'requires_user', accountId: 'acc', subject: 's', reasonDe: 'r', fromAddress: 'a@example.invalid' }) as unknown as Parameters<typeof notifier.notifyNewItem>[0];
 		send.mockClear();
-		expect(await notifier.notifyNewItem(item('i1'))).toBe(true);
+		expect(await notifier.notifyNewItem(item('i1'))).toBe(false);
+		expect(sendCalls()).toEqual([]);
+		// With an owner's device again: it takes the push, and that push counts for the inbox throttle
+		// (1 a minute), so the next one within the minute is held back.
+		send.mockImplementation(async () => undefined);
+		expect(ch.subscribe('https://push.example/abc3', 'k', 'a', OWNER_PRINCIPAL)).toBe('ok');
+		expect(await notifier.notifyNewItem(item('i2'))).toBe(true);
 		t += 1_000;
-		expect(await notifier.notifyNewItem(item('i2'))).toBe(false);
-		expect(sendCalls()).toEqual(['https://push.example/eva']);
+		expect(await notifier.notifyNewItem(item('i3'))).toBe(false);
+		expect(sendCalls()).toEqual(['https://push.example/abc3']);
+		ch.unsubscribe('https://push.example/abc3');
 		send.mockImplementation(async () => undefined);
 	});
 

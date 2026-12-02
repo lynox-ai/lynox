@@ -2717,7 +2717,7 @@ export class WorkerLoop {
         });
         const pushedMsg = reduce && !isTimeout ? errorText(err, true) : errorMsg;
         const notices = this.#notices();
-        await this.notificationRouter.notify({
+        const failure: Omit<NotificationMessage, 'audience' | 'mandateId'> = {
           title: `${stopped ? '\u23f9' : '\u2717'} ${this.#pushTitleOf(task, stopped ? 'stopped' : this.#bulkRunHalted(task) ? 'halted' : 'failed')}`,
           body: stopped ? notices.stoppedWith(pushedMsg) : notices.failed(pushedMsg),
           taskId: task.id,
@@ -2729,7 +2729,15 @@ export class WorkerLoop {
               { label: notices.chipRetry, task: stripHidden(task.description ?? task.title) },
               { label: notices.chipExplain, task: `Explain why this failed: ${stripHidden(task.title)} — Error: ${stripHidden(pushedMsg)}` },
             ],
-        });
+        };
+        // The run's title, error and task can name what the owner's mail holds: to the owner's
+        // devices, and to the mandate the run is for, whose run it is. A push skips the access
+        // trail and lands on a lock screen.
+        await this.notificationRouter.notify({ ...failure, audience: 'owner' });
+        // The captured ENTRY, not a lookup (above): a shutdown may have cleared the map, and a
+        // mandate's answer may have made the run its own since it started (`starter`).
+        const failedFor = questionMandate(entry.planOf ?? entry.starter ?? OWNER_PRINCIPAL);
+        if (failedFor !== null) await this.notificationRouter.notify({ ...failure, ...failedFor });
       }
     } finally {
       // Clear the deadline timer before dropping the entry, off the captured ENTRY: a
@@ -3146,11 +3154,15 @@ export class WorkerLoop {
    * a reminder = "tell the user something at time X".
    */
   private async executeReminder(task: TriggerRecord): Promise<void> {
+    // The title can name a correspondent and a subject: the owner's devices only, as the inbox's
+    // pushes. A push skips the access trail and lands on a lock screen. A mandate's mark on the
+    // trigger does not say who wrote the title, so it chooses no other reader.
     await this.notificationRouter.notify({
       title: this.#notices().reminderTitle,
       body: task.title,
       taskId: task.id,
       priority: 'normal',
+      audience: 'owner',
     });
     const taskManager = this.engine.getTaskManager();
     if (taskManager) {
@@ -3878,7 +3890,14 @@ export class WorkerLoop {
         : capStop !== null ? (stop?.cause === 'budget_cap' ? 'cost' : 'turns')
           : questionWentUnanswered ? 'unanswered' : 'finished';
       if (memberSaid.length > 0) await this.#notifyMemberEnd(message, notices.memberEndForMandates(memberEnd));
-      else await this.notificationRouter.notify(message);
+      else {
+        // The run's title and result can name what the owner's mail holds: to the owner's devices,
+        // and to the mandate the run is for, whose run it is. A push skips the access trail and
+        // lands on a lock screen.
+        await this.notificationRouter.notify({ ...message, audience: 'owner' });
+        const endedFor = questionMandate(runAs);
+        if (endedFor !== null) await this.notificationRouter.notify({ ...message, ...endedFor });
+      }
     }
   }
 
