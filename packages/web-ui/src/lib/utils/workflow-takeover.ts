@@ -1,6 +1,6 @@
 import { t, tf } from '../i18n.svelte.js';
 import { memberChangeLines, nameOfTag, planList, shownValue, type TakeoverMemberChange } from './plan-takeover.js';
-import { parseStampPreview, type StampPreview, type StampStep } from './workflow-stamp.js';
+import { parseStampPreview, type StampChanges, type StampPreview, type StampStep } from './workflow-stamp.js';
 
 /**
  * The owner's takeover of a workflow from the library, as the view shows it: the preview of
@@ -230,6 +230,118 @@ export function workflowTakeoverLines(p: WorkflowTakeoverPreview): WorkflowTakeo
 	else if (p.stillPaused.length > 1) lines.push({ kind: 'paused', text: tf('workflow_library.takeover.paused_many', { plans: planList(p.stillPaused.map((s) => s.title)), ...where }) });
 	lines.push({ kind: 'afterwards', text: t('workflow_library.takeover.afterwards') });
 	return lines;
+}
+
+/**
+ * A box of lines that were shown before and do not stand word for word any more, as they read then.
+ * `at`: the position of the line in the new version it stands directly under (-1: above the first).
+ */
+export interface TakeoverRemovedBox {
+	at: number;
+	texts: readonly string[];
+}
+
+/** Which lines outside the stamp part differ from the version shown before. */
+export interface TakeoverLineChanges {
+	/** The workflow's name as the heading showed it before, when it reads differently now; else null. */
+	nameBefore: string | null;
+	/** Positions in `marks` (the lines above the stamp part) that are new or read differently. */
+	marks: ReadonlySet<number>;
+	/** The boxes of lines above the stamp part that are gone, by where they stand. */
+	removedMarks: readonly TakeoverRemovedBox[];
+	/** Positions in `workflowTakeoverLines` (the lines below it) that are new or read differently. */
+	lines: ReadonlySet<number>;
+	/** The boxes of lines below it that are gone, by where they stand. */
+	removedLines: readonly TakeoverRemovedBox[];
+}
+
+/**
+ * A line as it is compared (`key`), as it is shown (`text`) and what kind of line it is (`kind`).
+ * `readsOn`: set on the one line that names no plan; it means the plan of the line before it.
+ */
+interface Compared { key: string; text: string; kind: string; readsOn?: boolean }
+
+/**
+ * The lines above and below the stamp part that are new, read differently or are gone, compared
+ * by what they say: a line that only moved is not marked, and two lines that say the same thing
+ * count twice. The one line that names no plan ("its connections allowed so far lapse") means the
+ * plan of the line before it, so it is compared together with that line, and it is marked where
+ * the line before it changed. Every other line says whom it means. The closing line says the same
+ * in every version, so it is never marked.
+ *
+ * A line that is gone stands in a box directly under the line that follows it up, where that is
+ * beyond doubt: it is the one line of its kind that is gone, and one line of its kind is new or
+ * changed. Otherwise it stands where it stood: under the last line before it that is still there.
+ * The line that names no plan never stands alone: with the line it read on from when that line
+ * still stands, and in that line's box when that line is gone too, so "its" keeps what it means.
+ */
+export function takeoverLineChanges(before: WorkflowTakeoverPreview, after: WorkflowTakeoverPreview): TakeoverLineChanges {
+	const compare = (was: readonly Compared[], now: readonly Compared[]): { changed: Set<number>; removed: TakeoverRemovedBox[] } => {
+		const free = new Map<string, number[]>();
+		was.forEach((s, j) => free.set(s.key, [...(free.get(s.key) ?? []), j]));
+		const changed = new Set<number>();
+		// Each line of the version shown that still stands, by its position now.
+		const stands = new Map<number, number>();
+		now.forEach((s, i) => {
+			const j = free.get(s.key)?.shift();
+			if (j === undefined) changed.add(i);
+			else stands.set(j, i);
+		});
+		// The line that names no plan, gone with the line it read on from, stays in that line's box.
+		const ownBox = (j: number): boolean => !(was[j]!.readsOn === true && j > 0 && !stands.has(j - 1));
+		const count = (kinds: string[]): Map<string, number> => {
+			const n = new Map<string, number>();
+			for (const k of kinds) n.set(k, (n.get(k) ?? 0) + 1);
+			return n;
+		};
+		const goneOfKind = count(was.flatMap((s, j) => (stands.has(j) || !ownBox(j) ? [] : [s.kind])));
+		const newOfKind = count([...changed].map((i) => now[i]!.kind));
+		const placed = new Map<number, number>();
+		const boxes = new Map<number, string[]>();
+		was.forEach((s, j) => {
+			if (stands.has(j)) return;
+			if (!ownBox(j)) {
+				const at = placed.get(j - 1)!;
+				boxes.get(at)!.push(s.text);
+				placed.set(j, at);
+				return;
+			}
+			// Under the line that follows it up only where that line is beyond doubt: one line of its
+			// kind gone, one of its kind new or changed. Otherwise where it stood.
+			let at = goneOfKind.get(s.kind) === 1 && newOfKind.get(s.kind) === 1 ? [...changed].find((i) => now[i]!.kind === s.kind) : undefined;
+			if (at === undefined) {
+				at = -1;
+				for (let k = j - 1; k >= 0; k--) {
+					const n = stands.get(k);
+					if (n !== undefined) { at = n; break; }
+				}
+			}
+			const box = boxes.get(at) ?? [];
+			// Here the line it read on from still stands (else it went into that line's box above).
+			if (s.readsOn === true) box.push(was[j - 1]!.text);
+			box.push(s.text);
+			boxes.set(at, box);
+			placed.set(j, at);
+		});
+		return { changed, removed: [...boxes].sort((a, b) => a[0] - b[0]).map(([at, texts]) => ({ at, texts })) };
+	};
+	const marksOf = (p: WorkflowTakeoverPreview): Compared[] => p.marks.map((m) => { const text = markLine(m); return { key: text, text, kind: m.role }; });
+	const same = t('workflow_library.takeover.lapsing_after_same');
+	const below = (p: WorkflowTakeoverPreview): Compared[] => workflowTakeoverLines(p).map((l, i, all) => {
+		const prev = i === 0 ? undefined : all[i - 1]!.text;
+		return l.kind === 'lapsing' && l.text === same && prev !== undefined
+			? { key: `${prev}\n${l.text}`, text: l.text, kind: l.kind, readsOn: true }
+			: { key: l.text, text: l.text, kind: l.kind };
+	});
+	const marks = compare(marksOf(before), marksOf(after));
+	const lines = compare(below(before), below(after));
+	return { nameBefore: shownValue(before.workflow.name) !== shownValue(after.workflow.name) ? before.workflow.name : null, marks: marks.changed, removedMarks: marks.removed, lines: lines.changed, removedLines: lines.removed };
+}
+
+/** Whether a reload after a change marks nothing anywhere: then the dialog says so in a line of its own. */
+export function marksNothing(changes: StampChanges, lines: TakeoverLineChanges): boolean {
+	return !changes.settings && changes.steps.size === 0 && changes.removed.length === 0 && lines.nameBefore === null
+		&& lines.marks.size === 0 && lines.removedMarks.length === 0 && lines.lines.size === 0 && lines.removedLines.length === 0;
 }
 
 /** What an answer of `POST /api/workflows/:id/takeover` means for the view. */
