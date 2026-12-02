@@ -664,8 +664,8 @@ describe('a secret is not shown in any form a server may read it in', () => {
     expect(bodyForQuestion('x=pass%80word', euro, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
   });
   // IIS and JavaScript's `unescape` read `%uXXXX` as the code unit it names: a server reading,
-  // so the question must not show a secret written that way, in any piece, either hex case and
-  // either case of the `u`, as the query reading takes both.
+  // so the question must not show a secret written that way, in any piece and either hex case;
+  // an upper-case `%U` as well, as the query reading takes it, since more readings only mask more.
   it('read as %uXXXX: a secret written with it is not shown, in path, query or form body', () => {
     const latin = (t: string) => t.replaceAll('café-secret', '[s]');
     for (const e of ['%u00e9', '%u00E9', '%U00e9', '%U00E9']) {
@@ -681,6 +681,7 @@ describe('a secret is not shown in any form a server may read it in', () => {
     expect(pathForQuestion('https://h.example/a/%U0068unter2secret', vault)).toBe('/a/***');
     const emoji = (t: string) => t.replaceAll('key-😀', '[s]');
     expect(pathForQuestion('https://h.example/a/key-%uD83D%uDE00', emoji)).toBe('/a/***');
+    expect(pathForQuestion('https://h.example/a/key-%uD83D%UDE00', emoji)).toBe('/a/***');
   });
   it('positive control: %uXXXX that holds no secret is shown as before', () => {
     const latin = (t: string) => t.replaceAll('café-secret', '[s]');
