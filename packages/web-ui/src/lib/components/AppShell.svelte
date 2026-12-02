@@ -21,6 +21,8 @@
 	import PublicDemoBanner from './PublicDemoBanner.svelte';
 	import ContextPanel from './ContextPanel.svelte';
 	import CommandPalette from './CommandPalette.svelte';
+	import ToastContainer from './ToastContainer.svelte';
+	import { Z_ABOVE_TOAST } from '../utils/layers.js';
 	import { isSessionExpired, clearSessionExpired, mandateMemoryBlocked, isAccessEnded } from '../stores/session.svelte.js';
 	import AccessEndedNotice from './AccessEndedNotice.svelte';
 	import { installApiFetchInterceptor } from '../utils/api-fetch-interceptor.js';
@@ -971,8 +973,9 @@
 						{#if langDropdownOpen}
 							<!-- backdrop to close -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
-							<div class="fixed inset-0 z-50" onclick={() => (langDropdownOpen = false)} onkeydown={() => {}}></div>
-							<div class="absolute right-0 top-full mt-1 z-50 min-w-[8rem] rounded-[var(--radius-md)] border border-border bg-bg shadow-lg py-1">
+							<div class="fixed inset-0 {Z_ABOVE_TOAST}" onclick={() => (langDropdownOpen = false)} onkeydown={() => {}}></div>
+							<!-- Above a standing toast, as its backdrop (see ToastContainer.svelte). -->
+							<div class="absolute right-0 top-full mt-1 {Z_ABOVE_TOAST} min-w-[8rem] rounded-[var(--radius-md)] border border-border bg-bg shadow-lg py-1">
 								<button
 									onclick={() => { setLocale('de'); langDropdownOpen = false; }}
 									class="flex items-center gap-2 w-full px-3 py-2.5 text-xs text-left transition-colors {getLocale() === 'de' ? 'text-accent-text bg-accent/10' : 'text-text-muted hover:text-text hover:bg-bg-muted'}"
@@ -1106,7 +1109,7 @@
 		{#if activeThread}
 			<button
 				type="button"
-				class="fixed inset-0 z-[60] cursor-default bg-transparent"
+				class="fixed inset-0 {Z_ABOVE_TOAST} cursor-default bg-transparent"
 				onclick={closeMenu}
 				aria-label={t('threads.menu_close')}
 			></button>
@@ -1114,7 +1117,7 @@
 				 edge doesn't overflow off-screen on narrow viewports. -->
 			<ul
 				role="menu"
-				class="fixed z-[70] min-w-[200px] rounded-[var(--radius-md)] border border-border bg-bg shadow-lg overflow-hidden"
+				class="fixed {Z_ABOVE_TOAST} min-w-[200px] rounded-[var(--radius-md)] border border-border bg-bg shadow-lg overflow-hidden"
 				style="top: {Math.min(menuAnchor.bottom + 4, window.innerHeight - 240)}px; left: {Math.max(8, Math.min(menuAnchor.right - 200, window.innerWidth - 208))}px"
 			>
 				{#if activeThread.id === getSessionId()}
@@ -1165,6 +1168,9 @@
 			</ul>
 		{/if}
 	{/if}
+
+	<!-- The toasts, last inside the shell's root (the layer rule: ToastContainer.svelte). -->
+	<ToastContainer inShell />
 </div>
 
 <style>
