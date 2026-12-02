@@ -59,7 +59,8 @@ import { ambientCrossSiteRefusal, crossSiteWriteRefusal, droppedAllowedOrigins, 
 import { ingestDocumentText, pickDocumentScope } from '../core/document-ingest.js';
 import { ensureHttpSecret } from '../core/engine-init.js';
 import { fireBeforeRunGate, reportMeteredCost } from '../core/metered-request.js';
-import { openRunGroup } from '../core/run-group.js';
+import { openRunGroup, type RunScopeHandle } from '../core/run-group.js';
+import { RUN_IDLE_GRACE_MS } from '../core/run-executor.js';
 import { backfillMetadata as inboxBackfillMetadata } from '../integrations/inbox/backfill-metadata.js';
 import type { Lang } from '../core/speak.js';
 import type { UntrustedCause } from '../core/untrusted-signals.js';
@@ -688,13 +689,20 @@ function containedFields(states: { contained: Set<string>; unknown: Set<string> 
  * The durable knowledge store a removal reaches: the engine's, or one built over engine.db while
  * durable memory is switched off. Switching it off deletes nothing, so the entries a chat seeded
  * while it was on are still there, and private mode or deleting the chat has to reach them, as
- * the person erasure does. Null only without engine.db.
+ * the person erasure does. Null only when there is no engine.db file, so nothing to reach.
+ *
+ * Throws when engine.db is on disk but did not open at boot: the entries are still in it, and a
+ * removal that skipped them would answer as done while they stay. The callers turn the throw
+ * into a failure that names the durable store.
  */
 async function durableStoreForRemoval(engine: Engine): Promise<import('../core/knowledge-store.js').KnowledgeStore | null> {
   const open = engine.getKnowledgeStore();
   if (open) return open;
   const engineDb = engine.getEngineDb();
-  if (!engineDb) return null;
+  if (!engineDb) {
+    if (existsSync(join(getLynoxDir(), 'engine.db'))) throw new Error('engine.db did not open at boot, so its entries could not be reached');
+    return null;
+  }
   const { SubjectStore } = await import('../core/subject-store.js');
   const { KnowledgeStore } = await import('../core/knowledge-store.js');
   const { makeSubjectExternalRefs } = await import('../core/subject-store.js');
@@ -5430,9 +5438,16 @@ export class LynoxHTTPApi {
       // exists; this early check is a fail-fast (a benign TOCTOU under the cap
       // is harmless on a single-tenant engine). A run already on THIS session is
       // a 409 above, so this only trips on a 6th *distinct* thread's run.
+      // This is also the only check of the hard bound on held runs (`maxHeld`, which counts
+      // runs freed while they wait on a question). Bounded, not exact: requests that pass here
+      // together and then await (a file being read, an upload being extracted) before their
+      // acquire below can each start, so the bound can be passed by the requests that were in
+      // that window at the same time.
+      // `parked` names only the requester's own runs that wait on a question: a mandate does not
+      // learn the owner's.
       const runExecutor = this.engine?.getRunExecutor();
       if (runExecutor?.atCapacity()) {
-        jsonResponse(res, 429, { error: 'run_queue_full', capacity: runExecutor.capacity });
+        jsonResponse(res, 429, { error: 'run_queue_full', capacity: runExecutor.capacity, parked: runExecutor.parkedOf(this._principalOf(req)) });
         return;
       }
 
@@ -5849,7 +5864,7 @@ export class LynoxHTTPApi {
       // Refused once shutdown began, for the same reason: shutdown ends the runs that hold a
       // slot, and a run that took one later would go on while the stores close under it.
       if (this._stopping) {
-        errorResponse(res, 503, 'The instance is restarting, so the message was not run. Send it again in a moment.');
+        errorResponse(res, 503, 'The instance is restarting, so the message was not run. Send it again in a moment.', 'instance_restarting');
         return;
       }
       if (erasedSinceEntry()) {
@@ -6369,7 +6384,20 @@ export class LynoxHTTPApi {
         // INSIDE the try so a throw from runRegistry.start (SQLite busy/disk-full)
         // still hits the finally's release() — otherwise the slot would leak and
         // after `maxConcurrent` such failures every /run would 429 forever.
-        runExecutor?.acquire(runId, sessionId, takeover, askStamp.principal);
+        // The run cap frees this run's slot while it waits on its own question and has called
+        // no model for RUN_IDLE_GRACE_MS (run-executor.ts). The scope that counts its model calls
+        // opens inside session.run, so the handle arrives through onRunScope; until it does, the
+        // run counts.
+        let runScope: RunScopeHandle | null = null;
+        runOptions.onRunScope = (handle) => { runScope = handle; };
+        runExecutor?.acquire(runId, sessionId, takeover, askStamp.principal, {
+          parked: () => hasActivePendingPrompt,
+          idle: () => {
+            if (!hasActivePendingPrompt || runScope === null) return false;
+            const quietSince = runScope.quietSince();
+            return quietSince !== null && Date.now() - quietSince >= RUN_IDLE_GRACE_MS;
+          },
+        });
         // Register the run as live (replaces any prior/interrupted row for this
         // thread). A crash before the finally leaves this row 'running' → the
         // boot-sweep marks it 'interrupted' so the client shows a banner + Retry.

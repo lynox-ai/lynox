@@ -50,6 +50,7 @@ import { googleFetch } from '../../../core/connector-egress.js';
 import { joinCallSignal } from '../../../core/call-connection.js';
 import { buildRfc2822 } from '../mime-compose.js';
 import { AUTOMATIC_MAIL_HEADERS, automaticMail } from '../automatic-mail.js';
+import { topAuthenticationResults } from '../authentication-results.js';
 
 const GMAIL_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -466,8 +467,11 @@ function buildListQuery(opts: MailListOptions): string {
 }
 
 function metadataHeaders(): string[] {
-  return ['From', 'To', 'Cc', 'Subject', 'Date', 'Message-ID', 'In-Reply-To', 'References', 'Reply-To', ...AUTOMATIC_MAIL_HEADERS, 'List-Id'];
+  return ['From', 'To', 'Cc', 'Subject', 'Date', 'Message-ID', 'In-Reply-To', 'References', 'Reply-To', ...AUTOMATIC_MAIL_HEADERS, 'List-Id', 'Authentication-Results'];
 }
+
+/** The authserv-id Gmail's receiving servers write their sender checks under. */
+const GMAIL_AUTHSERV_ID = 'mx.google.com';
 
 function wrapGmailError(err: unknown, fallback: string): MailError {
   if (err instanceof MailError) return err;
@@ -788,6 +792,14 @@ export class OAuthGmailProvider implements MailProvider {
       sizeBytes: msg.sizeEstimate,
       ...automaticMail((name) => header(headers, name)),
       listId: listIdFromHeader(header(headers, 'List-Id')),
+      // Gmail adds its own result on top of a mail its servers receive over SMTP; one the sender
+      // wrote stands below it, and only the top one is read. Headers come in the order they stand
+      // in the mail. A mail that reached the account another way (fetched, imported) may carry no
+      // result of Gmail's own on top.
+      authentication: topAuthenticationResults(
+        (headers ?? []).filter((h) => h.name.toLowerCase() === 'authentication-results').map((h) => h.value),
+        GMAIL_AUTHSERV_ID,
+      ),
     };
   }
 
