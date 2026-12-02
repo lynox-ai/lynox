@@ -24,6 +24,10 @@ const RESTORE_SENTENCE = {
 	de: 'Die Instanz spielt gerade Daten ein und startet danach neu. Deine Nachricht wurde nicht ausgeführt; schick sie nochmal, sobald das fertig ist.',
 	en: 'The instance is restoring data and will restart afterwards. Your message was not run; send it again once that is done.',
 } as const;
+const UNRESPONSIVE = {
+	de: 'Die Instanz hat nicht geantwortet, vielleicht startet sie gerade neu. Schick deine Nachricht in einem Moment nochmal.',
+	en: 'The instance did not respond; it may be restarting. Send your message again in a moment.',
+} as const;
 const refused = (): Response => json({ error: SERVER_TEXT, code: 'instance_restarting' }, 503);
 
 /** Sends with the clock in hand and runs it on in steps; says whether the send was over within
@@ -98,21 +102,63 @@ describe('a send the server refuses while it restarts', () => {
 		expect(store.getChatError()).toBe(SENTENCE.en);
 	});
 
-	it('control: a 503 without that code keeps the generic text', async () => {
-		const { setLocale, t } = await import('../i18n.svelte.js');
+	it('a 503 without that code says the instance did not respond, not the generic text', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
 		setLocale('de');
 		serve(() => json({ error: SERVER_TEXT }, 503));
 
 		await store.sendMessage('hallo');
 		await settle();
 
-		expect(store.getChatError()).toBe(t('chat.error_start'));
+		expect(store.getChatError()).toBe(UNRESPONSIVE.de);
 	});
 
 	it('reads the code only on a 503: another status carrying it keeps the generic text', async () => {
 		const { setLocale, t } = await import('../i18n.svelte.js');
 		setLocale('de');
 		serve(() => json({ error: SERVER_TEXT, code: 'instance_restarting' }, 500));
+
+		await store.sendMessage('hallo');
+		await settle();
+
+		expect(store.getChatError()).toBe(t('chat.error_start'));
+	});
+});
+
+describe('a send that a proxy answers with 502 or 503 and no code', () => {
+	for (const [lang, status] of [['en', 503], ['en', 502], ['de', 502]] as const) {
+		it(`${lang}, ${status}: after the retry, says the instance did not respond, and leaves the message to send again`, async () => {
+			const { setLocale } = await import('../i18n.svelte.js');
+			setLocale(lang);
+			vi.useFakeTimers();
+			serve(() => new Response('Bad Gateway', { status }));
+
+			expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
+
+			expect(runCalls, 'the first send and its one retry').toBe(2);
+			expect(store.getChatError()).toBe(UNRESPONSIVE[lang]);
+			const mine = store.getMessages().filter((m) => m.role === 'user');
+			expect(mine.map((m) => m.failed), 'the message stays, marked for a tap to send again').toEqual([true]);
+		});
+	}
+
+	it('a 503 with sign-in text is still a sign-in error', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		vi.useFakeTimers();
+		serve(() => json({ error: 'invalid_api_key' }, 503));
+
+		expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
+
+		expect(store.getChatError()).toBe(t('chat.error_auth'));
+		expect(store.getAuthError()).toBe(true);
+	});
+
+	it('control: a 503 read out of a reply\'s text comes from the AI service and keeps the generic text', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		const sse = '503 {"type":"error","error":{"type":"api_error","message":"upstream"}}';
+		serve(() => new Response(`event: text\ndata: ${JSON.stringify({ text: sse })}\n\nevent: done\ndata: {}\n\n`, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
 
 		await store.sendMessage('hallo');
 		await settle();
@@ -206,7 +252,7 @@ describe('which codes decide before the text', () => {
 
 describe('an error answer whose body never ends', () => {
 	it('does not hold the send: past the bound the status decides, and the message is marked', async () => {
-		const { setLocale, t } = await import('../i18n.svelte.js');
+		const { setLocale } = await import('../i18n.svelte.js');
 		setLocale('en');
 		vi.useFakeTimers();
 		serve(() => new Response(new ReadableStream<Uint8Array>({ start() { /* never sends, never closes */ } }), { status: 502 }));
@@ -215,13 +261,13 @@ describe('an error answer whose body never ends', () => {
 
 		expect(store.getIsStreaming(), 'the send is over').toBe(false);
 		expect(runCalls, 'the first send and its one retry').toBe(2);
-		expect(store.getChatError()).toBe(t('chat.error_start'));
+		expect(store.getChatError()).toBe(UNRESPONSIVE.en);
 		const mine = store.getMessages().filter((m) => m.role === 'user');
 		expect(mine.map((m) => m.failed)).toEqual([true]);
 	});
 
 	it('control: the same answer with a body that ends is read as before', async () => {
-		const { setLocale, t } = await import('../i18n.svelte.js');
+		const { setLocale } = await import('../i18n.svelte.js');
 		setLocale('en');
 		vi.useFakeTimers();
 		serve(() => new Response('Bad Gateway', { status: 502 }));
@@ -229,7 +275,7 @@ describe('an error answer whose body never ends', () => {
 		expect(await sendOnTheClock(1000, 40), 'the send is over within 40000 ms on the clock').toBe(true);
 
 		expect(store.getIsStreaming()).toBe(false);
-		expect(store.getChatError()).toBe(t('chat.error_start'));
+		expect(store.getChatError()).toBe(UNRESPONSIVE.en);
 		expect(store.getChatErrorDetail(), 'the body was read').toBe('Bad Gateway');
 	});
 
@@ -251,7 +297,7 @@ describe('an error answer whose body never ends', () => {
 	});
 
 	it('a 503 whose body never ends does not hold the send either, and keeps the status as its detail', async () => {
-		const { setLocale, t } = await import('../i18n.svelte.js');
+		const { setLocale } = await import('../i18n.svelte.js');
 		setLocale('en');
 		vi.useFakeTimers();
 		serve(() => endless(503));
@@ -260,7 +306,7 @@ describe('an error answer whose body never ends', () => {
 
 		expect(store.getIsStreaming(), 'the send is over').toBe(false);
 		expect(runCalls, 'the first send and its one retry').toBe(2);
-		expect(store.getChatError()).toBe(t('chat.error_start'));
+		expect(store.getChatError()).toBe(UNRESPONSIVE.en);
 		expect(store.getChatErrorDetail()).toBe('HTTP 503');
 	});
 
