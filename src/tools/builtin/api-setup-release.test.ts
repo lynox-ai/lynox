@@ -711,7 +711,7 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
       expect(out).not.toContain('Q'.repeat(48));
       expect(out).not.toContain('crm-user');
       expect(out).not.toContain('plain-pw');
-      expect(out).toContain('is shown masked, so this view does not count as the owner having read these settings');
+      expect(out).toContain('A value above has the shape of a credential and is shown masked, so this view does not count as the owner having read these settings, and the release question will not say they were read. Tell the owner which setting is masked.');
       expect(apiStore.ownerViewOf(p.id)).toBeUndefined();
     });
 

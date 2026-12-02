@@ -1911,7 +1911,7 @@ function releaseVersionNote(agent: IAgent, apiStore: ApiStore, profile: ApiProfi
     `Settings that a release of this connection binds, as a mandate's session saved them (view ${mark}). Each value is shown whole, as JSON, with any character that does not show written as \\u{…}. A change to any of them ends a release; no other setting is bound.`,
     block,
     ...(settings.masked
-      ? ['A value above has the shape of a credential and is shown masked, so this view does not count as the owner having read these settings.']
+      ? ['A value above has the shape of a credential and is shown masked, so this view does not count as the owner having read these settings, and the release question will not say they were read. Tell the owner which setting is masked.']
       : []),
   ].join('\n');
   // Only an owner's interactive turn counts as a read the question may name: a workflow or worker
