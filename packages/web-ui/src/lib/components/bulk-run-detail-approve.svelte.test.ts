@@ -456,13 +456,13 @@ describe('writing on a halted run', () => {
 		changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, probeConfirmed: true,
 	});
 
-	// An undo whose run was written on or taken back since it was planned: refused at its approval
+	// An undo whose run has changed since it was planned: refused at its approval
 	// and at a resume, and both say in the page's language what there is to do.
 	it.each([
-		['de', 'resume', 'Seit diese Rücknahme geplant wurde, ist am Lauf weiter geschrieben oder zurückgenommen worden. Darum führt lynox sie nicht aus. Ist der Lauf inzwischen ganz zurückgenommen, bleibt für diese Rücknahme nichts zu tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
-		['en', 'resume', 'Since this undo was planned, more was written to the run or taken back. So lynox does not carry it out. If the run has been taken back in full by now, nothing is left for this undo to do. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
-		['de', 'approve', 'Seit diese Rücknahme geplant wurde, ist am Lauf weiter geschrieben oder zurückgenommen worden. Darum führt lynox sie nicht aus. Ist der Lauf inzwischen ganz zurückgenommen, bleibt für diese Rücknahme nichts zu tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
-		['en', 'approve', 'Since this undo was planned, more was written to the run or taken back. So lynox does not carry it out. If the run has been taken back in full by now, nothing is left for this undo to do. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+		['de', 'resume', 'Der Lauf, den diese Rücknahme zurücknimmt, hat sich seit ihrer Planung geändert. Darum führt lynox sie nicht aus. Zeigt lynox ihn als zurückgenommen, kann diese Rücknahme nichts mehr tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
+		['en', 'resume', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+		['de', 'approve', 'Der Lauf, den diese Rücknahme zurücknimmt, hat sich seit ihrer Planung geändert. Darum führt lynox sie nicht aus. Zeigt lynox ihn als zurückgenommen, kann diese Rücknahme nichts mehr tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
+		['en', 'approve', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
 	] as const)('words a stale undo in %s by its code where its %s is refused, never by the engine\'s English', async (lang, act, sentence) => {
 		const before = getLocale();
 		setLocale(lang);
