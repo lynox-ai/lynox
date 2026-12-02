@@ -297,9 +297,21 @@ describe('the error of a target, in the preview', () => {
 
 		it(`says a settled failed write on a local run stands as before the run in ${lang}, not as open in the target`, async () => {
 			setLocale(lang);
-			run = { ...writeRun([{ ...field(0, 'write_failed'), written: true, applied: false, undone: true, sendUnclear: true }]), targetSystem: 'data_store' };
+			run = { ...writeRun([{ ...field(0, 'write_failed'), written: true, applied: false, undone: true, sendUnclear: false }]), targetSystem: 'data_store' };
 			await render();
 			expect(errorTexts()).toEqual([SETTLED['write_failed']![lang]]);
+		});
+
+		// Every send refused, then an undo settled the target: the settled sentence comes before
+		// the one that says the change did not arrive.
+		it(`says a settled target with no unclear send stands as before the run in ${lang}, not as not arrived`, async () => {
+			setLocale(lang);
+			run = writeRun([
+				{ ...field(0, 'write_failed'), written: true, applied: false, undone: true, sendUnclear: false },
+				{ ...unread(1, 'redirect'), applied: false, undone: true, sendUnclear: false },
+			]);
+			await render();
+			expect(errorTexts()).toEqual([SETTLED['write_failed']![lang], SETTLED['redirect']![lang]]);
 		});
 	}
 

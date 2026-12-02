@@ -563,8 +563,9 @@ export function bulkShowsTargetError(target: Pick<BulkTarget, 'error' | 'change'
  *  did not arrive only where the engine says no send to the target is unclear; an engine that
  *  does not say gets the sentence that leaves it open, which claims less. A local run (no host)
  *  has no provider to check: its open failed write points to the target itself. On a local run
- *  a failed write is always open: its writer may throw after it wrote, and the engine still counts
- *  that send as refused, so no unclear send there does not mean the change did not arrive. */
+ *  a failed write is open unless a rollback settled it: its writer may throw after it wrote, and
+ *  the engine still counts that send as refused, so no unclear send there does not mean the change
+ *  did not arrive. A target a rollback or an undo settled reads as standing before, first. */
 export function bulkTargetErrorText(target: Pick<BulkTarget, 'error' | 'sendUnclear'> & Partial<Pick<BulkTarget, 'undone' | 'applied'>>, local: boolean, i18n: Pick<BulkI18n, 't'>): string {
 	const error = target.error ?? '';
 	if (!BULK_TARGET_ERROR_CODES.has(error)) return i18n.t('bulk.target_error.other');
