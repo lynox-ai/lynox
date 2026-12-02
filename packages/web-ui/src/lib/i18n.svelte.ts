@@ -3256,7 +3256,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.stamp.mode_interactive': { de: 'Interaktiv', en: 'Interactive' },
 	'workflow_library.stamp.mode_autonomous': { de: 'Autonom', en: 'Autonomous' },
 	'workflow_library.stamp.on_failure_stop': { de: 'Keine Folgeschritte starten', en: 'Start no follow-on steps' },
-	'workflow_library.stamp.on_failure_stop_note': { de: 'Schritte, die mit dem fehlgeschlagenen an der Reihe waren, starten noch und laufen zu Ende.', en: 'Steps that were due along with the failed one still start and finish.' },
+	'workflow_library.stamp.on_failure_stop_note': { de: 'Schritte, die beim Fehlschlag schon liefen, laufen noch zu Ende. Weitere starten nicht.', en: 'Steps already running when one fails still finish. No others start.' },
 	'workflow_library.stamp.on_failure_continue': { de: 'Weitermachen', en: 'Continue' },
 	'workflow_library.stamp.step': { de: 'Schritt', en: 'Step' },
 	'workflow_library.stamp.changed_mark': { de: 'Geändert', en: 'Changed' },
