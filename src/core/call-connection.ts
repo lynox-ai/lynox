@@ -367,11 +367,12 @@ export function currentInstanceTrail(): InstanceTrail | 'exempt' | 'unnamed' | u
 }
 
 /**
- * Hand `fn` this call's result as the model reads it: after the engine masked known secrets,
- * scanned it, and cut it to the tool-result limit (`Agent`). For a handler that may only record
- * what it showed once it is known to have been shown whole. `fn` runs at most once, and not at all
- * outside a slot or for a call that ended as a failure, so it can only ever miss a showing, never
- * invent one.
+ * Hand `fn` this call's result as the agent returns it for the model: after the engine masked known
+ * secrets, scanned it, and cut it to the tool-result limit (`Agent`). For a handler that may only
+ * record what it showed once it is known to have left whole. `fn` runs at most once, and not at all
+ * outside a slot or for a call that ended as a failure. It runs when the call returns, not when a
+ * model has read the result: a batch the run then drops, or a run stopped before its next turn,
+ * still had it delivered.
  */
 export function onCallDelivered(fn: (text: string) => void): void {
   const slot = slotStorage.getStore();

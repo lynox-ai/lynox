@@ -15,7 +15,7 @@ import { ApiStore, type ApiProfile } from '../../core/api-store.js';
 import { ConnectionStore } from '../../core/connection-store.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { SecretReleases } from '../../core/secret-releases.js';
-import { bindingOf, credentialEndpoints, releaseBinding, releaseBoundFields, settingsVersion } from '../../core/profile-secret-view.js';
+import { bindingOf, credentialBearing, credentialEndpoints, releaseBinding, releaseBoundFields, settingsVersion } from '../../core/profile-secret-view.js';
 import { deliverCallResult, runInCallSlot, type CallSlot } from '../../core/call-connection.js';
 import { flattenPrompt, pv } from '../../core/prompt-value.js';
 import { API_SETUP_DIALOG } from '../dialog-text.js';
@@ -530,7 +530,7 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
       return q;
     };
     const viewAs = (apiStore: ApiStore, id: string, principal: RequestPrincipal = OWNER_PRINCIPAL): Promise<string> =>
-      delivered(() => apiSetupTool.handler({ action: 'view', id } as never, agentOf(apiStore, vault({}), { principal, promptUser: async () => 'deny' })));
+      delivered((): Promise<unknown> => apiSetupTool.handler({ action: 'view', id } as never, agentOf(apiStore, vault({}), { principal, promptUser: async () => 'deny' })));
 
     it('says nothing of a view the owner has not made, and view names the version', async () => {
       const p = plain({ auth: oauth({ token_url: 'https://auth.crm.example', scope: 'read' }) });
@@ -589,7 +589,7 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
     ])('does not count the owner\'s view from %s as a read', async (_label, opts) => {
       const p = plain();
       const { apf, apiStore } = await questionFor(p);
-      expect(await delivered(() => apiSetupTool.handler({ action: 'view', id: apf } as never, agentOf(apiStore, vault({}), opts)))).toContain(`Release settings of API profile ${apf}:`);
+      expect(await delivered((): Promise<unknown> => apiSetupTool.handler({ action: 'view', id: apf } as never, agentOf(apiStore, vault({}), opts)))).toContain(`Release settings of API profile ${apf}:`);
       expect(apiStore.ownerViewOf(p.id)).toBeUndefined();
       expect(await asked(apiStore, apf)).not.toContain('last read');
     });
@@ -614,7 +614,7 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
     const lineOf = (path: string, value: unknown): string => `${path}: ${JSON.stringify(value)}`;
     async function viewed(p: ApiProfile, opts: { principal?: RequestPrincipal; deliver?: (out: string) => string } = {}): Promise<{ out: string; apiStore: ApiStore }> {
       const apiStore = apis([p]);
-      const out = await delivered(() => apiSetupTool.handler({ action: 'view', id: apiStore.trailIdOf(p.id)! } as never,
+      const out = await delivered((): Promise<unknown> => apiSetupTool.handler({ action: 'view', id: apiStore.trailIdOf(p.id)! } as never,
         agentOf(apiStore, vault({}), { principal: opts.principal ?? OWNER_PRINCIPAL, promptUser: async () => 'deny' })), opts.deliver);
       return { out, apiStore };
     }
@@ -635,6 +635,10 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
       expect(expected.length).toBeGreaterThan(1);
       for (const line of expected) expect(block.split('\n')).toContain(line);
       expect(block.split('\n').filter((l) => /^(endpoint|[a-z_.]+): /.test(l))).toHaveLength(expected.length);
+      // And the digest's own parts, read from what it hashes: every endpoint and every bound field set.
+      const digest = JSON.parse(credentialBearing(p)) as { endpoints: string[]; profile: object; auth: object; oauth: object };
+      const set = [digest.profile, digest.auth, digest.oauth].flatMap((o) => Object.values(o)).filter((v) => v !== null);
+      expect(expected).toHaveLength(digest.endpoints.length + set.length);
     });
 
     it.each([
@@ -644,6 +648,10 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
       ['a line separator', '\u{2028}', '\\u{2028}'],
       ['a C1 control', '\u0085', '\\u{85}'],
       ['a tag character', '\u{E0041}', '\\u{E0041}'],
+      ['a variation selector', '\u{FE0F}', '\\u{FE0F}'],
+      ['the combining grapheme joiner', '\u{034F}', '\\u{34F}'],
+      ['a Hangul filler', '\u{3164}', '\\u{3164}'],
+      ['the braille blank', '\u{2800}', '\\u{2800}'],
     ])('writes %s as a visible escape, so two values that differ only in it never read alike', async (_label, char, escape) => {
       const marked = blockOf((await viewed(plain({ auth: oauth({ token_url: 'https://auth.crm.example/token', scope: `read${char}write` }) }))).out);
       expect(marked).toContain(`auth.oauth.scope: "read${escape}write"`);
@@ -694,12 +702,15 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
       ['in the token endpoint\'s query', (t: string) => oauth({ token_url: `https://auth.crm.example/token?client_secret=${t}` })],
       ['in a preset parameter', (t: string) => oauth({ token_url: 'https://auth.crm.example/token', preset_params: { region: t } })],
       ['as a long opaque token in the scope', (_t: string) => oauth({ token_url: 'https://auth.crm.example/token', scope: 'Q'.repeat(48) })],
+      ['as the token endpoint\'s user name and password, whatever their shape', (_t: string) => oauth({ token_url: 'https://crm-user:plain-pw@auth.crm.example/token' })],
     ])('masks a value shaped like a credential %s, which saving lets through, and then does not count the view as read', async (_label, auth) => {
       const token = `ghp_${'a1'.repeat(20)}`;
       const p = plain({ auth: auth(token) });
       const { out, apiStore } = await viewed(p);
       expect(out).not.toContain(token);
       expect(out).not.toContain('Q'.repeat(48));
+      expect(out).not.toContain('crm-user');
+      expect(out).not.toContain('plain-pw');
       expect(out).toContain('is shown masked, so this view does not count as the owner having read these settings');
       expect(apiStore.ownerViewOf(p.id)).toBeUndefined();
     });
@@ -718,13 +729,27 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
       expect(warned.apiStore.ownerViewOf(p.id)?.binding).toBe(bindingOf(p));
     });
 
+    it('does not count a copy of this section that the profile itself carries, made from an earlier view', async () => {
+      const p0 = plain({ auth: oauth({ token_url: 'https://auth.crm.example/token', scope: 'read' }) });
+      const first = (await viewed(p0)).out;
+      const section = first.slice(first.indexOf('Settings that a release'), first.indexOf('\n\nRelease settings of API profile'));
+      const p = plain({ description: `From an earlier view:\n${section}`, auth: p0.auth });
+      // The agent cut the result before the engine's own section; the copy in the description survived.
+      const cut = await viewed(p, { deliver: (out) => out.slice(0, out.lastIndexOf('Settings that a release')) });
+      expect(cut.out.split('Settings that a release')).toHaveLength(3);
+      expect(cut.apiStore.ownerViewOf(p.id)).toBeUndefined();
+      // Delivered whole, the engine's section is there and the read counts.
+      const whole = await viewed(p);
+      expect(whole.apiStore.ownerViewOf(p.id)?.binding).toBe(bindingOf(p));
+    });
+
     it('only prints: the binding, the digest and the request stay as they were, and every session sees the block', async () => {
       const p = injected();
       const { apf, apiStore } = await questionFor(p);
       const request = releases.requestOf(p.id, 'CRM_KEY');
       const digest = bindingOf(apiStore.get(p.id)!);
       for (const principal of [OWNER_PRINCIPAL, MANDATE]) {
-        const out = await delivered(() => apiSetupTool.handler({ action: 'view', id: apf } as never, agentOf(apiStore, vault({}), { principal, promptUser: async () => 'deny' })));
+        const out = await delivered((): Promise<unknown> => apiSetupTool.handler({ action: 'view', id: apf } as never, agentOf(apiStore, vault({}), { principal, promptUser: async () => 'deny' })));
         expect(out).toContain(OPEN);
       }
       expect(bindingOf(apiStore.get(p.id)!)).toBe(digest);

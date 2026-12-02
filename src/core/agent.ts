@@ -6103,9 +6103,6 @@ export class Agent implements IAgent {
       if (callSlot.stoppedByRun === true && !thrownSoftFailure && callSlot.ownStopSentence !== true && Agent._readsOutsideOnly(tool, tc.input)) {
         sanitizedResult += `\n\n${TOOL_STOPPED_RESULT_NOTE}`;
       }
-      // What the model reads of this result, now that nothing more is cut from it: a handler that
-      // records what it showed (`api_setup` view) learns here whether it was shown whole.
-      if (!thrownSoftFailure && softFailureReason === null) deliverCallResult(callSlot, sanitizedResult);
 
       const duration = timer.end();
       const auditInput = tool.redactInputForAudit ? tool.redactInputForAudit(tc.input as never) : tc.input;
@@ -6159,6 +6156,10 @@ export class Agent implements IAgent {
         // `catch` below and record it a second time as an error (`_emitSettledResult`).
         await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
       }
+      // What the model reads of this result, now that nothing more is cut from it and nothing
+      // between here and the return can throw it away: a handler that records what it showed
+      // (`api_setup` view) learns here whether it was shown whole.
+      if (!thrownSoftFailure && softFailureReason === null) deliverCallResult(callSlot, sanitizedResult);
       return {
         type: 'tool_result',
         tool_use_id: tc.id,

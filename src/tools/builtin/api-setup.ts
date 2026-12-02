@@ -14,6 +14,7 @@
  * Profiles are written to ~/.lynox/apis/<id>.json and hot-reloaded into ApiStore.
  */
 
+import { randomBytes } from 'node:crypto';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../core/consent-ask.js';
 import { API_SETUP_DIALOG, PRESET_NOTE, presetParamDescribe, SECURITY_CHANGE_WORDS, type DialogLanguage, type SecurityChangeWords } from '../dialog-text.js';
 import { join } from 'node:path';
@@ -1902,8 +1903,12 @@ function releaseVersionNote(agent: IAgent, apiStore: ApiStore, profile: ApiProfi
   if (!isMandateAuthored(profile)) return '';
   const settings = releaseSettingsLines(profile);
   const block = wrapUntrustedData(settings.lines.join('\n'), 'api_profile.release_settings');
+  // The engine's own mark for this one view: the stored fence above prints a mandate's text, which
+  // could hold a copy of this section made from an earlier view, and only the copy that carries this
+  // mark is the engine's.
+  const mark = randomBytes(6).toString('hex');
   const shown = [
-    'Settings that a release of this connection binds, as a mandate\'s session saved them. Each value is shown whole, as JSON, with any character that does not show written as \\u{…}. A change to any of them ends a release; no other setting is bound.',
+    `Settings that a release of this connection binds, as a mandate's session saved them (view ${mark}). Each value is shown whole, as JSON, with any character that does not show written as \\u{…}. A change to any of them ends a release; no other setting is bound.`,
     block,
     ...(settings.masked
       ? ['A value above has the shape of a credential and is shown masked, so this view does not count as the owner having read these settings.']

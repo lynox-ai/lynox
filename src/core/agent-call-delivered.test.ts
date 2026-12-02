@@ -61,6 +61,15 @@ describe('onCallDelivered', () => {
     expect(seen).toEqual(['all of it']);
   });
 
+  it('hands nothing for a call whose answer says it was not carried out', async () => {
+    const seen: string[] = [];
+    mockProcess.mockResolvedValueOnce(call('probe')).mockResolvedValueOnce(endTurn);
+    const failing: ToolEntry = { ...tool('probe', () => 'Error: not done', seen), failureOf: (r: string) => (r.startsWith('Error:') ? 'not done' : null) };
+    const agent = new Agent({ name: 't', model: 'claude-sonnet-4-6', tools: [failing] });
+    await agent.send('go');
+    expect(seen).toEqual([]);
+  });
+
   it('hands nothing for a call that ended as a failure', async () => {
     const seen: string[] = [];
     mockProcess.mockResolvedValueOnce(call('probe')).mockResolvedValueOnce(endTurn);
