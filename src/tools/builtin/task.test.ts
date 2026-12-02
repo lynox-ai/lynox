@@ -1625,7 +1625,7 @@ describe('Task Tools', () => {
         expect(de[1]).toBe(NOTE_DE('eine Person mit Zugang', 'Den Workflow dieses Triggers', 'Workflows'));
       });
 
-      it('a person with access reads a workflow another mandate last changed as a mandate\'s, without whose: fenced, no address', async () => {
+      it('a person with access reads a workflow another mandate last changed as a mandate\'s, without whose: withheld, no address', async () => {
         history.insertPlannedPipeline({ id: 'wf-edited', name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, OWNER_PRINCIPAL);
         engine.getDb().prepare("UPDATE workflows SET mandate_editor = 'mandate:eva@firm.example', mandate_editor_id = 'grant-eva', mandate_edited_at = datetime('now') WHERE id = 'wf-edited'").run();
         const id = await mkSchedule('Edited workflow check');
@@ -1634,12 +1634,12 @@ describe('Task Tools', () => {
         const reader = { kind: 'mandate', email: 'bob@firm.example', mandateId: 'grant-bob' } as RequestPrincipal;
         const out = await taskListTool.handler({}, makeAgent(undefined, reader));
         const rest = after(out, 'Edited workflow check');
-        expect(rest[1]).toBe('<other_run_text>');
-        expect(rest[2]).toMatch(/^Recorded by the last run of a trigger whose workflow was set up or changed by someone you let in\. /);
+        expect(rest[1]).toBe(NOTE_EN('Someone with access', "this trigger's workflow", 'Workflows'));
+        noByteOf(out, NOTE);
         expect(out).not.toContain('eva@firm.example');
         // Control: the owner reads which mandate changed it.
         const owners = after(await taskListTool.handler({}, makeAgent()), 'Edited workflow check');
-        expect(owners[2]).toMatch(/^Recorded by the last run of a trigger whose workflow was changed by eva@firm\.example\. /);
+        expect(owners[1]).toBe(NOTE_EN('eva@firm.example', "this trigger's workflow", 'Workflows'));
       });
 
       it('a mandate reads its own workflow with its own address', async () => {
@@ -1648,9 +1648,10 @@ describe('Task Tools', () => {
         setTrigger(id, 'target_workflow_id', 'wf-own');
         failWith(id, NOTE);
         const eva = { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal;
-        const rest = after(await taskListTool.handler({}, makeAgent(undefined, eva)), 'Own workflow check');
-        expect(rest[1]).toBe('<other_run_text>');
-        expect(rest[2]).toMatch(/^Recorded by the last run of a trigger whose workflow was set up by eva@firm\.example\. /);
+        const out = await taskListTool.handler({}, makeAgent(undefined, eva));
+        const rest = after(out, 'Own workflow check');
+        expect(rest[1]).toBe(NOTE_EN('eva@firm.example', "this trigger's workflow", 'Workflows'));
+        noByteOf(out, NOTE);
       });
 
       it('a mandate reads its own workflow another mandate last changed as a mandate\'s, without whose', async () => {
@@ -1662,7 +1663,8 @@ describe('Task Tools', () => {
         const eva = { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal;
         const out = await taskListTool.handler({}, makeAgent(undefined, eva));
         const rest = after(out, 'Mixed workflow check');
-        expect(rest[2]).toMatch(/^Recorded by the last run of a trigger whose workflow was set up or changed by someone you let in\. /);
+        expect(rest[1]).toBe(NOTE_EN('Someone with access', "this trigger's workflow", 'Workflows'));
+        noByteOf(out, NOTE);
         expect(out).not.toContain('mallory@firm.example');
       });
 
