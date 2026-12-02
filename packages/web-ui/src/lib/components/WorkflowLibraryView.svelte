@@ -680,7 +680,7 @@
 				// and spending. Discarding the key there is what lets the next click pay for
 				// the whole workflow a second time.
 				keepKey = !attemptIsOver({ httpStatus: res.status });
-				const msg = (await res.json().catch(() => null)) as { error?: string; code?: string; runs_as?: string | null } | null;
+				const msg = (await res.json().catch(() => null)) as { error?: string; code?: string; runs_as?: string | null; cap?: string } | null;
 				// The person who shaped it has left (1055, ux U-063): name them and the way out, a new
 				// workflow from the chat, rather than the engine's sentence.
 				// Named, because the message stands above the list, apart from the workflow's card.
@@ -694,6 +694,13 @@
 					error = typeof msg.runs_as === 'string' && msg.runs_as !== '' && !undetermined
 						? tf('workflow_library.takeover.author_ended', { person: shownValue(msg.runs_as), name: shownValue(name) })
 						: tf('workflow_library.takeover.author_ended_unnamed', { name: shownValue(name) });
+					return;
+				}
+				// Not started under the hold: the page's own sentence in the owner's language, with the
+				// amount the run is admitted on, never the engine's English "Run blocked: …".
+				if (msg?.code === 'hold_exhausted' && typeof msg.cap === 'string' && msg.cap !== '') {
+					error = tf('workflow_library.hold_exhausted', { cap: msg.cap });
+					notice = '';
 					return;
 				}
 				error = msg?.error ?? t('workflow_library.run_failed');

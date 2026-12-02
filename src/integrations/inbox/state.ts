@@ -30,7 +30,7 @@ import type {
   InboxRuleWithheldReason,
   InboxUserAction,
 } from '../../types/index.js';
-import { INBOX_RULE_WITHHELD_REASONS } from '../../types/index.js';
+import { INBOX_RULE_MATCHER_KINDS, INBOX_RULE_WITHHELD_REASONS } from '../../types/index.js';
 import { sanitizeHeader, stripHtmlAndInvisibles } from './classifier/sanitize.js';
 import type { PrefilterRule } from '../mail/triage/rules.js';
 import { MAX_DESCRIPTION_RULES } from './rule-text.js';
@@ -73,7 +73,7 @@ export interface InboxItemInput {
    */
   prefilterRule?: PrefilterRule | undefined;
   /** The rule that named the item but was not applied (v24). Never set with `matchedRuleId`. */
-  ruleWithheld?: { id: string; name: string | undefined; reason: InboxRuleWithheldReason } | undefined;
+  ruleWithheld?: { id: string; name: string | undefined; reason: InboxRuleWithheldReason; matcherKind: InboxRuleMatcherKind } | undefined;
 }
 
 /**
@@ -277,6 +277,8 @@ interface ItemRow {
   rule_withheld_id: string | null;
   rule_withheld_name: string | null;
   rule_withheld_reason: string | null;
+  /** v26; NULL on rows from before, which only a description rule withheld. */
+  rule_withheld_matcher?: string | null;
   // v25 — null on items whose mail met no prefilter rule
   prefilter_rule: string | null;
 }
@@ -338,7 +340,13 @@ function isRuleWithheldReason(value: string): value is InboxRuleWithheldReason {
 function rowToRuleWithheld(row: ItemRow): InboxRuleWithheld | null {
   const reason = row.rule_withheld_reason;
   if (reason === null || reason === undefined || !isRuleWithheldReason(reason)) return null;
-  return { id: row.rule_withheld_id ?? null, name: row.rule_withheld_name ?? null, reason };
+  const kind = row.rule_withheld_matcher ?? null;
+  return {
+    id: row.rule_withheld_id ?? null,
+    name: row.rule_withheld_name ?? null,
+    reason,
+    matcherKind: kind !== null && (INBOX_RULE_MATCHER_KINDS as ReadonlyArray<string>).includes(kind) ? kind as InboxRuleMatcherKind : null,
+  };
 }
 
 function rowToItem(row: ItemRow): InboxItem {
@@ -481,8 +489,8 @@ export class InboxStateDb {
            unsnooze_on_reply,
            from_address, from_name, subject, mail_date, snippet,
            message_id, in_reply_to, matched_rule_id, prefilter_rule,
-           rule_withheld_id, rule_withheld_name, rule_withheld_reason
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           rule_withheld_id, rule_withheld_name, rule_withheld_reason, rule_withheld_matcher
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (tenant_id, account_id, thread_key) DO NOTHING`,
       )
       .run(
@@ -509,6 +517,7 @@ export class InboxStateDb {
         input.ruleWithheld?.id ?? null,
         input.ruleWithheld?.name ?? null,
         input.ruleWithheld?.reason ?? null,
+        input.ruleWithheld?.matcherKind ?? null,
       ) as { changes: number };
     if (result.changes > 0) return { id, created: true };
     // The thread has its item already. Return that row's id.
