@@ -7,7 +7,7 @@ import { InboxStateDb } from './state.js';
 let mail: MailStateDb;
 let state: InboxStateDb;
 let router: NotificationRouter;
-let captured: Array<{ title: string; body: string }>;
+let captured: Array<{ title: string; body: string; audience?: string | undefined }>;
 
 beforeEach(() => {
   mail = new MailStateDb({ path: ':memory:' });
@@ -17,7 +17,7 @@ beforeEach(() => {
   const channel: NotificationChannel = {
     name: 'test',
     send: async (msg) => {
-      captured.push({ title: msg.title, body: msg.body });
+      captured.push({ title: msg.title, body: msg.body, audience: msg.audience });
       return 'delivered' as const;
     },
   };
@@ -41,6 +41,15 @@ function insertReminderItem(subject: string, snoozeUntil: Date, opts: { reasonDe
 }
 
 describe('inbox-reminder-poller', () => {
+  // The subject is the owner's mail: a push skips the access trail a read leaves, so no other device gets it.
+  it('sends the reminder to the owner\'s devices only', async () => {
+    insertReminderItem('Vertrag prüfen', new Date(Date.now() - 5000));
+    const poller = startReminderPoller({ state, router, language: () => 'de' });
+    await poller.tickNow();
+    poller.stop();
+    expect(captured.map((m) => m.audience)).toEqual(['owner']);
+  });
+
   // 966: the title follows the instance's notice language (`notice-language.ts`), read per reminder.
   it('titles the reminder in the instance\'s language', async () => {
     let language: string | undefined = 'de';
