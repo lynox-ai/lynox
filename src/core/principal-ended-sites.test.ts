@@ -27,6 +27,7 @@ const GATES: Readonly<Record<string, string>> = {
   '#stopIfStarterEnded': 'src/core/worker-loop.ts',
   sourceRefusal: 'src/orchestrator/run-source.ts',
   stopForEndedAuthor: 'src/orchestrator/runner.ts',
+  _workflowAuthorEnded: 'src/server/http-api.ts',
 };
 
 /**
@@ -161,6 +162,18 @@ const SITES: Readonly<Record<string, { ended: Witness; live: Witness }>> = {
     ended: ['src/orchestrator/workflow-author-liveness.test.ts', 'the library\'s run (runSavedWorkflow): the same end'],
     live: ['src/orchestrator/workflow-author-liveness.test.ts', 'runs it while the grant lives'],
   },
+  'src/server/http-api.ts · #stampPlanOf · _workflowAuthorEnded · plan.workflowMember': {
+    ended: ['src/server/http-api.test.ts', "says whether the workflow a schedule runs is one whose person's access ended: not where it lives, not where it was taken over"],
+    live: ['src/server/http-api.test.ts', "says whether the workflow a schedule runs is one whose person's access ended: not where it lives, not where it was taken over"],
+  },
+  'src/server/http-api.ts · #stampListShown · _workflowAuthorEnded · wf': {
+    ended: ['src/server/http-api.test.ts', 'GET /api/triggers says on which side a member whose access ended sits'],
+    live: ['src/server/http-api.test.ts', 'GET /api/triggers says on which side a member whose access ended sits'],
+  },
+  'src/server/http-api.ts · GET /api/workflows/library · _workflowAuthorEnded · runAs': {
+    ended: ['src/server/http-api.test.ts', 'lists whom each workflow runs as for the owner, and whether that person\'s access ended'],
+    live: ['src/server/http-api.test.ts', 'reads the paused plans once per list and only when a listed workflow has ended, and a failed read counts none instead of failing the list'],
+  },
 };
 
 interface Site { key: string; line: number }
@@ -205,7 +218,7 @@ function scan(file: string, text: string): { sites: Site[]; otherUses: string[] 
         // The definition.
       } else if (ts.isIdentifier(node) && ts.isCallExpression(parent) && parent.expression === node) {
         site(name, parent);
-      } else if (ts.isPrivateIdentifier(node) && ts.isPropertyAccessExpression(parent) && parent.name === node
+      } else if (ts.isPropertyAccessExpression(parent) && parent.name === node
         && parent.expression.kind === ts.SyntaxKind.ThisKeyword && ts.isCallExpression(parent.parent) && parent.parent.expression === parent) {
         site(name, parent.parent);
       } else if (ts.isImportSpecifier(parent) && parent.propertyName === undefined) {
@@ -327,7 +340,9 @@ describe('the scan the list is held against', () => {
     expect(files).toBeGreaterThan(100);
     for (const [name, file] of Object.entries(GATES)) {
       const text = readFileSync(join(ROOT, file), 'utf8');
-      expect(text, `${file} defines no ${name}`).toMatch(name.startsWith('#') ? `  ${name}(` : `export function ${name}(`);
+      // A private method (`#name`, or `private name` in a class), else an exported function.
+      const defined = name.startsWith('#') ? `  ${name}(` : new RegExp(`^(export function |  private )${name}\\(`, 'm');
+      expect(text, `${file} defines no ${name}`).toMatch(defined);
     }
   });
 
@@ -342,6 +357,8 @@ describe('the scan the list is held against', () => {
       `    const inner = () => ${PREDICATE}(\n      other,\n      live);`,
       '    this.#planHasEnded(entry);',
       '    return sourceRefusal(source, 0);',
+      '    this._workflowAuthorEnded(author);',
+      '    other._workflowAuthorEnded(author);',
       '  }',
       '}',
       `${PREDICATE}(top, live);`,
@@ -354,9 +371,11 @@ describe('the scan the list is held against', () => {
         { key: `src/x.ts · inner · ${PREDICATE} · other`, line: 7 },
         { key: 'src/x.ts · register · #planHasEnded · entry', line: 10 },
         { key: 'src/x.ts · register · sourceRefusal · source', line: 11 },
-        { key: `src/x.ts · (top level) · ${PREDICATE} · top`, line: 14 },
+        { key: 'src/x.ts · register · _workflowAuthorEnded · author', line: 12 },
+        { key: `src/x.ts · (top level) · ${PREDICATE} · top`, line: 16 },
       ],
-      otherUses: [],
+      // Only `this.<name>(…)` is a call the scan can name; on another object it is reported.
+      otherUses: ['src/x.ts:13'],
     });
   });
 
