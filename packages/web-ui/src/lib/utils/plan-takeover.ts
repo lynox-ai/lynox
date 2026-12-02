@@ -219,6 +219,8 @@ export interface TakeoverPreview {
 export interface TakeoverLine {
 	kind: 'role' | 'workflow_gone' | 'f2' | 'member_change' | 'connection' | 'runs_as_owner' | 'runs_as_member' | 'missed' | 'partial';
 	text: string;
+	/** The ids of the plans the sentence names, where it names plans. */
+	about?: readonly string[];
 }
 
 const MANDATE_TAG = 'mandate:';
@@ -238,6 +240,23 @@ export function planList(titles: readonly string[]): string {
 	if (shown.length <= 5) return shown.join(', ');
 	return `${shown.slice(0, 5).join(', ')}${MORE_OPEN}, ${shown.slice(5).join(', ')}${MORE_CLOSE}`;
 }
+
+/**
+ * A value as {@link shownValue} shows it, but not cut: for a sentence marked as changed and for the
+ * box of what stood there before, where two values that differ only past the cut must not look the
+ * same.
+ */
+export function wholeValue(text: string): string {
+	return setApart(visible(text.replace(/\s+/g, ' ').trim()));
+}
+
+/** How a sentence shows the values in it: cut, with a list folded past five; or whole and unfolded. */
+export interface ValueStyle {
+	value: (text: string) => string;
+	list: (titles: readonly string[]) => string;
+}
+export const SHOWN: ValueStyle = { value: shownValue, list: planList };
+export const WHOLE: ValueStyle = { value: wholeValue, list: (titles) => titles.map(wholeValue).join(', ') };
 
 type WorkflowRole = 'workflow-created' | 'workflow-edited';
 
@@ -286,7 +305,7 @@ function f2Line(p: TakeoverPreview): { line: TakeoverLine; by: TakeoverMember; r
  * back to that list instead of repeating it: below another sentence, "these plans" would read as
  * that sentence's. Every other line keeps its own list.
  */
-export function memberChangeLines(changes: readonly TakeoverMemberChange[], listed: ReadonlySet<string> = new Set()): TakeoverLine[] {
+export function memberChangeLines(changes: readonly TakeoverMemberChange[], listed: ReadonlySet<string> = new Set(), as: ValueStyle = SHOWN): TakeoverLine[] {
 	const groups = new Map<string, { before: string; after: string | null; titles: string[]; ids: Set<string> }>();
 	for (const c of changes) {
 		if (c.runsNoMore || c.before === null || c.before === c.after) continue;
@@ -299,14 +318,14 @@ export function memberChangeLines(changes: readonly TakeoverMemberChange[], list
 	const sameAsListed = (ids: ReadonlySet<string>): boolean => ids.size === listed.size && [...ids].every((id) => listed.has(id));
 	return [...groups.values()].map((g, i) => {
 		const one = g.titles.length === 1;
-		const before = shownValue(nameOfTag(g.before));
-		const plan = shownValue(g.titles[0]!);
+		const before = as.value(nameOfTag(g.before));
+		const plan = as.value(g.titles[0]!);
 		const text = g.after === null
 			? (one ? tf('takeover.change.owner_one', { plan, before })
 				: i === 0 && sameAsListed(g.ids) ? tf('takeover.change.owner_many_listed', { before })
-					: tf('takeover.change.owner_many', { plans: planList(g.titles), before }))
-			: (one ? tf('takeover.change.member_one', { plan, before, after: shownValue(nameOfTag(g.after)) }) : tf('takeover.change.member_many', { plans: planList(g.titles), before, after: shownValue(nameOfTag(g.after)) }));
-		return { kind: 'member_change' as const, text };
+					: tf('takeover.change.owner_many', { plans: as.list(g.titles), before }))
+			: (one ? tf('takeover.change.member_one', { plan, before, after: as.value(nameOfTag(g.after)) }) : tf('takeover.change.member_many', { plans: as.list(g.titles), before, after: as.value(nameOfTag(g.after)) }));
+		return { kind: 'member_change' as const, text, about: [...g.ids] };
 	});
 }
 
