@@ -18,8 +18,10 @@ import { parse } from 'yaml';
 const FILE = join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows/dependabot-auto-merge.yml');
 
 type Step = { id?: string; name?: string; if?: string; run?: string; uses?: string };
-const doc = parse(readFileSync(FILE, 'utf8')) as { jobs: Record<string, { steps: Step[] }> };
-const steps = doc.jobs['enable-auto-merge']?.steps ?? [];
+type Job = { if?: string; permissions?: unknown; steps: Step[] };
+const doc = parse(readFileSync(FILE, 'utf8')) as { on?: unknown; permissions?: unknown; jobs: Record<string, Job> };
+const job = doc.jobs['enable-auto-merge'];
+const steps = job?.steps ?? [];
 const decide = steps.find((s) => s.id === 'decide');
 
 let dir: string;
@@ -89,7 +91,29 @@ describe('dependabot-auto-merge — the wiring', () => {
     expect(disable?.if?.replace(/\s/g, '')).toBe("steps.decide.outputs.eligible!='true'");
   });
 
-  it('checks nothing out — it runs on pull_request_target with a write token', () => {
+  it('checks nothing out — it runs with a write token', () => {
     expect(steps.filter((s) => (s.uses ?? '').startsWith('actions/checkout'))).toEqual([]);
+  });
+});
+
+describe('dependabot-auto-merge — who gets the write token', () => {
+  it('starts on pull_request, never on pull_request_target or another event', () => {
+    expect(Object.keys(doc.on as Record<string, unknown>)).toEqual(['pull_request']);
+  });
+
+  it('grants the workflow nothing, and the one job only what switching auto-merge needs', () => {
+    expect(doc.permissions).toEqual({});
+    expect(Object.keys(doc.jobs)).toEqual(['enable-auto-merge']);
+    expect(job?.permissions).toEqual({ contents: 'write', 'pull-requests': 'write' });
+  });
+
+  it('runs the job only for a non-draft pull request dependabot opened and pushed, on a branch of this repository', () => {
+    const terms = (job?.if ?? '').split('&&').map((t) => t.replace(/\s/g, ''));
+    expect(terms).toEqual([
+      "github.event.pull_request.user.login=='dependabot[bot]'",
+      "github.actor=='dependabot[bot]'",
+      'github.event.pull_request.head.repo.full_name==github.repository',
+      'github.event.pull_request.draft==false',
+    ]);
   });
 });

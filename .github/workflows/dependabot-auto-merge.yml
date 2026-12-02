@@ -32,19 +32,41 @@ name: dependabot-auto-merge
 #     pushes to a dependabot branch should switch auto-merge off by hand.
 #
 # Branch protection still requires green CI before the merge happens; this only flips the bit.
+#
+# Trigger: `pull_request`, not `pull_request_target`. GitHub now restricts `pull_request_target`
+# in public repositories by default, and every run of this file ended in a startup failure. On
+# `pull_request` a run that dependabot starts gets a read-only token unless `permissions:` raises
+# it, which the job below does and nothing else does. A pull request from a fork still gets a
+# read-only token and no secrets, whatever this file asks for.
+# Who may run the job, all three required:
+#   · the pull request was opened by dependabot (`pull_request.user.login`) — a human cannot open
+#     one in its name;
+#   · this event was caused by dependabot (`github.actor`) — so a human push to its branch does not
+#     run it (see the known limit above);
+#   · the branch lives in this repository — a fork's branch never runs it, also not when the fork's
+#     own dependabot pushes to it and so becomes the actor.
+# On this trigger the workflow file is read from the pull request's merge ref, not from main.
+# Dependabot changes only dependency pins, and anyone who can push a branch here already holds
+# what this token grants; branch protection still guards main.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   enable-auto-merge:
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.draft == false
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    # Read the compare API and fetch-metadata, switch auto-merge on or off. Nothing else.
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3
