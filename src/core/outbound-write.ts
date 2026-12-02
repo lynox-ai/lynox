@@ -980,10 +980,11 @@ function windows1252Decode(text: string): string {
 }
 
 /** `%uXXXX` read as the UTF-16 code unit it names, the way IIS and JavaScript's `unescape` read
- *  it; a surrogate pair written as two escapes becomes the one character. Hex digits in either
- *  case. A `%u` without four hex digits after it is kept as it is. */
+ *  it; a surrogate pair written as two escapes becomes the one character. The `u` and the hex
+ *  digits in either case, as {@link queryReadings} reads them. A `%u` without four hex digits
+ *  after it is kept as it is. */
 function percentUDecode(text: string): string {
-  return text.replace(/%u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  return text.replace(/%u([0-9a-f]{4})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 }
 
 /**

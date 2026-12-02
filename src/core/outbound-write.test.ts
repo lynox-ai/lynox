@@ -664,10 +664,11 @@ describe('a secret is not shown in any form a server may read it in', () => {
     expect(bodyForQuestion('x=pass%80word', euro, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
   });
   // IIS and JavaScript's `unescape` read `%uXXXX` as the code unit it names: a server reading,
-  // so the question must not show a secret written that way, in any piece and either hex case.
+  // so the question must not show a secret written that way, in any piece, either hex case and
+  // either case of the `u`, as the query reading takes both.
   it('read as %uXXXX: a secret written with it is not shown, in path, query or form body', () => {
     const latin = (t: string) => t.replaceAll('café-secret', '[s]');
-    for (const e of ['%u00e9', '%u00E9']) {
+    for (const e of ['%u00e9', '%u00E9', '%U00e9', '%U00E9']) {
       expect(pathForQuestion(`https://h.example/a/caf${e}-secret`, latin)).toBe('/a/***');
       expect(pathForQuestion(`https://h.example/a?caf${e}-secret=1&b=2`, latin)).toBe('/a?***=…&b=…');
       expect(bodyFieldNames(`caf${e}-secret=1&b=2`, latin)).toBe('fields "***", "b"');
@@ -676,6 +677,8 @@ describe('a secret is not shown in any form a server may read it in', () => {
     }
     // An ASCII secret, one letter escaped; and a surrogate pair written as two escapes.
     expect(bodyForQuestion('x=%u0068unter2secret', vault, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+    expect(bodyForQuestion('x=%U0068unter2secret', vault, 'text/plain')).toEqual({ unshowable: 'escaped-secret' });
+    expect(pathForQuestion('https://h.example/a/%U0068unter2secret', vault)).toBe('/a/***');
     const emoji = (t: string) => t.replaceAll('key-😀', '[s]');
     expect(pathForQuestion('https://h.example/a/key-%uD83D%uDE00', emoji)).toBe('/a/***');
   });
@@ -684,6 +687,8 @@ describe('a secret is not shown in any form a server may read it in', () => {
     expect(pathForQuestion('https://h.example/a/caf%u00e9', latin)).toBe('/a/caf%u00e9');
     expect(bodyForQuestion('x=caf%u00e9', latin, 'text/plain')).toEqual({ text: 'x=caf%u00e9', escapedSecret: false });
     expect(bodyForQuestion('x=%u00zz-secret', latin, 'text/plain')).toEqual({ text: 'x=%u00zz-secret', escapedSecret: false });
+    expect(pathForQuestion('https://h.example/a/caf%U00e9', latin)).toBe('/a/caf%U00e9');
+    expect(bodyForQuestion('x=%U00zz-secret', latin, 'text/plain')).toEqual({ text: 'x=%U00zz-secret', escapedSecret: false });
   });
   it('a secret holding a `/`: masked whole before the split, and starred when only a reading across segments holds it', () => {
     const slash = (t: string) => t.replaceAll('hunter/2secret', '[s]');
