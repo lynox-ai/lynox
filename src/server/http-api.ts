@@ -9894,6 +9894,12 @@ export class LynoxHTTPApi {
         }
       }
       if (!result.ok) {
+        // A refusal the Workflows page words in the owner's language: its code and the amount
+        // the sentence names. The message stays the engine's English sentence for any other client.
+        if (result.refusal !== undefined) {
+          errorResponse(res, 400, result.error ?? 'Workflow run failed', result.refusal.code, { cap: result.refusal.cap });
+          return;
+        }
         const code = result.error?.includes('not found') ? 404 : 400;
         errorResponse(res, code, result.error ?? 'Workflow run failed');
         return;
