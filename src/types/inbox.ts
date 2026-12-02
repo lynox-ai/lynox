@@ -52,6 +52,8 @@ export type InboxAuditActor = 'classifier' | 'user' | 'rule_engine' | 'system';
  *  before the classifier; the others are checked in the hook without a model. */
 export type InboxRuleMatcherKind = 'from' | 'subject_contains' | 'list_id' | 'matches_description';
 
+export const INBOX_RULE_MATCHER_KINDS: ReadonlyArray<InboxRuleMatcherKind> = ['from', 'subject_contains', 'list_id', 'matches_description'];
+
 export type InboxRuleAction = 'archive' | 'mark_read' | 'label' | 'show';
 
 /** How a rule entered the system — proactive threshold suggestion, chat-issued, or proposed by
@@ -192,6 +194,15 @@ export interface InboxRuleWithheld {
   /** The rule's name when it was withheld; kept when the rule is renamed or deleted. Null when it had none. */
   name: string | null;
   reason: InboxRuleWithheldReason;
+  /**
+   * What the rule matched: `matches_description` for a rule on a description; `from` for a rule
+   * on a sender the receiving server did not confirm, `list_id` for a rule on a list-id, each
+   * withheld because the classifier did not agree or could not check;
+   * any kind, `subject_contains` included, for a rule withheld because the mail looked sensitive.
+   * Null on items from before it was kept: a description rule the classifier overruled or could
+   * not check, or a rule of any kind on a sensitive mail.
+   */
+  matcherKind: InboxRuleMatcherKind | null;
 }
 
 export interface InboxAuditEntry {
