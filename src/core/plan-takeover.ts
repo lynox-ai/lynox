@@ -29,7 +29,7 @@ import {
 import type { StampEntry } from './plan-run-context.js';
 import { stampExpect, stampFromRow } from './plan-stamp.js';
 import {
-  MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, isMandateTag, planAuthorshipOf, planMandate, principalHasEnded, principalTag,
+  MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, creatorCovered, editorCovered, isMandateTag, planAuthorshipOf, planMandate, principalHasEnded, principalTag,
   type RequestPrincipal,
 } from './request-principal.js';
 import {
@@ -130,9 +130,13 @@ function planOf(deps: TakeoverDeps, id: string): TakeoverPlan | TakeoverRefusal 
   const row = db.prepare(`SELECT ${PAUSE_PLAN_COLS} FROM triggers WHERE id = ?`).get(id) as PausePlanRow | undefined;
   if (row === undefined) return 'not_found';
   let wf: WorkflowRow | undefined;
+  let wfCoveredAt: number | null = null;
   let roles: ReturnType<typeof rowPlanMembers>['roles'];
   try {
     wf = trigger.effect === 'run_workflow' && row.target_workflow_id ? workflowRowOf(db, row.target_workflow_id) : undefined;
+    if (wf !== undefined) {
+      wfCoveredAt = (db.prepare('SELECT covered_at FROM workflows WHERE id = ?').get(wf.id) as { covered_at: number | null } | undefined)?.covered_at ?? null;
+    }
     const read = rowPlanMembers(row, () => wf).roles;
     // A workflow with no mandate mark left to take over (none, or every one covered) is not shown
     // (`workflowOfPreview` is null), so no member is said to have created or changed it.
@@ -163,14 +167,27 @@ function planOf(deps: TakeoverDeps, id: string): TakeoverPlan | TakeoverRefusal 
     // The workflow roles are read here, where the workflow reads — on the same grant only — and
     // added to the pause's, which stay: so F2 says the workflow moves, and a member who changed it
     // after a pause that knew only its creation is said to have changed it.
-    const kept = workflowShown(wf) ? e.roles : e.roles.filter((r) => !isWorkflowRole(r));
+    // A role the pause recorded on the workflow that the owner has taken over since is not said
+    // either: the creation when the creator's mark is covered (it never moves), a change when the
+    // workflow was taken over after the entry was written. In the same second, the change stays.
+    const takenOver = (r: PauseRole): boolean => wf !== undefined && (
+      (r === 'workflow-created' && wf.created_mandate_id === e.mandateId && creatorCovered(planAuthorshipOf(wf)))
+      || (r === 'workflow-edited' && typeof e.recordedAt === 'number' && wfCoveredAt !== null && e.recordedAt < wfCoveredAt));
+    const kept = workflowShown(wf) ? e.roles.filter((r) => !takenOver(r)) : e.roles.filter((r) => !isWorkflowRole(r));
     const added = roles(principal).filter((r) => isWorkflowRole(r) && !kept.includes(r));
     return { name: e.email, roles: [...kept, ...added], ended, reason: ended ? e.reason : null };
   });
-  const coveredMarks: Array<{ tag: string | undefined; id: string | undefined }> = [
-    { tag: trigger.created_by, id: trigger.created_mandate_id }, { tag: trigger.mandate_editor, id: trigger.mandate_editor_id },
-    ...(coverWorkflow && wf !== undefined
-      ? [{ tag: wf.created_by ?? undefined, id: wf.created_mandate_id ?? undefined }, { tag: wf.mandate_editor ?? undefined, id: wf.mandate_editor_id ?? undefined }]
+  // `already`: a mark the owner took over before (its covered copy); it names nobody.
+  const triggerCover = planAuthorshipOf(trigger);
+  const wfCover = wf === undefined ? undefined : planAuthorshipOf(wf);
+  const coveredMarks: Array<{ tag: string | undefined; id: string | undefined; already: boolean }> = [
+    { tag: trigger.created_by, id: trigger.created_mandate_id, already: creatorCovered(triggerCover) },
+    { tag: trigger.mandate_editor, id: trigger.mandate_editor_id, already: editorCovered(triggerCover) },
+    ...(coverWorkflow && wf !== undefined && wfCover !== undefined
+      ? [
+        { tag: wf.created_by ?? undefined, id: wf.created_mandate_id ?? undefined, already: creatorCovered(wfCover) },
+        { tag: wf.mandate_editor ?? undefined, id: wf.mandate_editor_id ?? undefined, already: editorCovered(wfCover) },
+      ]
       : []),
   ];
   const named = (p: Extract<RequestPrincipal, { kind: 'mandate' }>): void => {
@@ -192,7 +209,7 @@ function planOf(deps: TakeoverDeps, id: string): TakeoverPlan | TakeoverRefusal 
   };
   const candidates: Array<Extract<RequestPrincipal, { kind: 'mandate' }>> = [];
   for (const m of coveredMarks) {
-    if (!isMandateTag(m.tag)) continue;
+    if (!isMandateTag(m.tag) || m.already) continue;
     candidates.push({ kind: 'mandate', email: m.tag!.slice(MANDATE_TAG_PREFIX.length), ...(m.id ? { mandateId: m.id } : {}) });
   }
   if (runsAs.kind === 'mandate') candidates.push(runsAs);

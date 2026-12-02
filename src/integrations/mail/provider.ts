@@ -4,6 +4,8 @@
 // the MailProvider interface. The agent and the rest of the engine never see
 // which backend is in use — only this contract.
 
+import type { MailAuthentication } from './authentication-results.js';
+
 // ── Address ────────────────────────────────────────────────────────────────
 
 export interface MailAddress {
@@ -107,6 +109,15 @@ export interface MailEnvelope {
    * has none.
    */
   listId?: string | undefined;
+  /**
+   * What the receiving server found when it checked the sender (`authentication-results.ts`),
+   * read only by a provider whose receiving server is known and only from the header that server
+   * itself put on top (Gmail). Unset when the provider read no such result: on IMAP any server
+   * may have received the mail, and a header the sender wrote cannot be told from its own; a
+   * Microsoft 365 envelope from list or watch carries no headers. Unset means "not checked",
+   * never "passed".
+   */
+  authentication?: MailAuthentication | undefined;
 }
 
 /** RFC 2919 caps a list-id at 255 octets. */
