@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Engine } from '../../src/core/engine.js';
+import type { MailFollowup } from '../../src/integrations/mail/state.js';
 
 // The options each real bootstrap was called with, so a test can read what the cold boot chose
 // for the classifier's key and meter. The bootstrap itself still runs.
@@ -110,6 +111,20 @@ describe('Engine boot — unified-inbox flag', () => {
     expect(mailContext!.hooks.inboxReader).toBe(runtime!.inboxReader);
     // inbox_rule_propose files its proposals through the same wiring.
     expect(mailContext!.hooks.inboxRuleProposer).toBe(runtime!.inboxRuleProposer);
+  });
+
+  // A due follow-up names the owner's correspondent and note: its push goes to the owner's devices.
+  it('flag on: the cold boot sends a due follow-up\'s push addressed to the owner', async () => {
+    process.env['LYNOX_FEATURE_UNIFIED_INBOX'] = '1';
+    engine = new Engine({});
+    await engine.init();
+    const mailContext = engine.getMailContext();
+    expect(mailContext, 'the boot made a mail context, so the check below is not vacuous').not.toBeNull();
+    const sent: unknown[] = [];
+    engine.getNotificationRouter().register({ name: 'capture', send: async (msg) => { sent.push(msg); return 'delivered' as const; } });
+    const followup = { reason: 'Offerte nachfassen', recipient: 'anna@kunde.example' } as unknown as MailFollowup;
+    await mailContext!.hooks.onFollowupDue!(followup);
+    expect(sent).toEqual([expect.objectContaining({ audience: 'owner', body: expect.stringContaining('anna@kunde.example') })]);
   });
 
   // 801 part 1b: a Graph envelope from the watch carries no headers, so the hook asks the mail
