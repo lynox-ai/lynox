@@ -95,7 +95,7 @@ import { promoteOnboardingBasics, type OnboardingBasicAnswer } from '../core/onb
 import { deriveBusinessDomain, buildDomainSearchQuery } from '../core/onboarding-domain.js';
 import { appendCaptureTelemetry } from '../core/capture-telemetry.js';
 import { buildCaptureReport } from '../core/capture-telemetry-report.js';
-import { MANDATE_KEY_INPUT_REFUSAL, MandateKeyInputError, mandateCredentialInput, mandateDocumentCredential, maskSecretPatterns, isInfraSecret, withoutTypedCredentials } from '../core/secret-store.js';
+import { MANDATE_KEY_INPUT_REFUSAL, MandateKeyInputError, mandateCredentialInput, mandateDocumentCredential, maskSecretPatterns, GENERIC_SHAPE_MIN_TEXT, isInfraSecret, withoutTypedCredentials } from '../core/secret-store.js';
 import { promptOriginOf, parseOriginJson, originWireFields, principalOfPrompt, consentOfPayload, consentActionOfPayload, type PendingPromptRow, type PromptClosedReason, type PromptStore } from '../core/prompt-store.js';
 import { CONSENT_UNRECOGNISED } from '../contract/prompt.js';
 import { decideConsent } from '../core/consent-ask.js';
@@ -15389,8 +15389,8 @@ export class LynoxHTTPApi {
       // graph block's mask below; read before the graph, so a graph read that fails does not take
       // them with it.
       // With the subject graph on, the older store's entities and relations are carried here too.
-      // Graph rows no block carries (subjects the graph block does not list) are counted, and any
-      // marks the block too: the export says "complete" only when nothing stored is left out.
+      // Graph rows no block carries are counted, and any marks the block too: the export says
+      // "complete" only when nothing stored is left out. Subjects are carried by the subjects block.
       // Which store the graph block is read from. With a layer, the setting it started with: a
       // config reload does not rebuild it. Off as well where the block falls back to the older
       // store (the subject-graph store did not open, or engine.db is missing), so the older
@@ -15402,9 +15402,35 @@ export class LynoxHTTPApi {
       // alike: the vault's values in every form the export looks for (escaped inside a JSON text
       // as well as written as is) and the secret shapes. Built once; the values stay inside it.
       const graphExportSecrets = engine.getSecretStore();
-      const graphExportMask: (text: string) => string = graphExportSecrets
-        ? graphExportSecrets.exportGuard().mask
+      const exportGuard = graphExportSecrets ? graphExportSecrets.exportGuard() : null;
+      const graphExportMask: (text: string) => string = exportGuard
+        ? exportGuard.mask
         : (t: string) => maskSecretPatterns(t);
+      // The durable knowledge block's lists, sources and blocks: the same values and forms, and the
+      // long-token shape from the length the facts' write check reads it at (a source or a block
+      // can hold words the write check never saw).
+      const durableExportMask: (text: string) => string = exportGuard
+        ? exportGuard.maskListed
+        : (t: string) => maskSecretPatterns(t, { includeGeneric: t.length >= GENERIC_SHAPE_MIN_TEXT });
+      // Every subject engine.db stores, of every kind, archived and merged ones included, whatever
+      // the subject-graph setting: the graph block lists only the active ones of the kinds it maps.
+      // Read before the count below, which leaves subjects out of it only when this block is whole.
+      let subjectsWhole = false;
+      try {
+        const { EXPORT_SUBJECTS_NOTE, readSubjectsForExport } = await import('../core/graph-export.js');
+        // Set first, so the block has the same keys whether or not its read succeeds (the catch
+        // sets a note of its own when the import itself failed).
+        exportData['subjects_note'] = EXPORT_SUBJECTS_NOTE;
+        const read = await readSubjectsForExport({ engineDb: engine.getEngineDb(), mask: graphExportMask });
+        exportData['subjects'] = read.subjects;
+        exportData['subjects_may_be_incomplete'] = read.mayBeIncomplete;
+        subjectsWhole = !read.mayBeIncomplete;
+      } catch {
+        exportData['subjects'] = [];
+        exportData['subjects_note'] ??= 'The stored subjects could not be read.';
+        exportData['subjects_may_be_incomplete'] = true;
+        process.stderr.write('⚠ /api/export: subjects could not be read — exported empty and marked incomplete\n');
+      }
       let memoryTexts: { block: Record<string, unknown>; mayBeIncomplete: boolean };
       try {
         const { graphHoldsRowsNotExported, readMemoryTextsForExport } = await import('../core/graph-export.js');
@@ -15420,6 +15446,7 @@ export class LynoxHTTPApi {
           agentMemoryFile,
           engineDb: engine.getEngineDb(),
           subjectGraph,
+          subjectsExported: subjectsWhole,
         });
         memoryTexts = { block: { 'agent-memory.db': read['agent-memory.db'], 'engine.db': read['engine.db'] }, mayBeIncomplete: read.mayBeIncomplete || notExported };
       } catch {
@@ -15433,7 +15460,7 @@ export class LynoxHTTPApi {
           const { EXPORT_RELATIONSHIPS_NOTE, collectGraphForExport, maskGraphForExport } = await import('../core/graph-export.js');
           const collected = await collectGraphForExport(kg);
           const { truncated, relationCapHit } = collected;
-          const { entities, relationships } = maskGraphForExport(collected, graphExportMask);
+          const { entities, relationships } = await maskGraphForExport(collected, graphExportMask);
           const stats = await kg.stats();
           exportData['knowledge_graph'] = {
             entities,
@@ -15466,7 +15493,7 @@ export class LynoxHTTPApi {
             engineDb: engine.getEngineDb(),
             subjectGraph: engine.getUserConfig().subject_graph_enabled === true,
           });
-          const masked = maskGraphForExport(held, graphExportMask);
+          const masked = await maskGraphForExport(held, graphExportMask);
           exportData['knowledge_graph'] = {
             entities: masked.entities,
             relationships: masked.relationships,
@@ -15499,21 +15526,21 @@ export class LynoxHTTPApi {
       // neighbour does: a missing section is a gap; a 500 is no answer at all.
       const durableBlock = (store: KnowledgeStore): Record<string, unknown> => {
         const ENTRY_CAP = 500;
-        const active = store.listActive(ENTRY_CAP);
+        const active = store.listActive(ENTRY_CAP, durableExportMask);
         // Masked, matching the active half. The raw-text queue is for a human deciding about
         // an entry; this is a file that gets stored and forwarded.
-        const pending = store.listPendingMasked(ENTRY_CAP);
+        const pending = store.listPendingMasked(ENTRY_CAP, durableExportMask);
         // Rejected and superseded entries are still stored, so they are part of what is held: each
         // with its `status` and `supersededBy` as stored (null where no successor was recorded),
         // masked like the rest.
-        const retired = store.listRejectedOrSupersededMasked(ENTRY_CAP);
+        const retired = store.listRejectedOrSupersededMasked(ENTRY_CAP, durableExportMask);
         // The wording each conversation used for an entry, masked like the rest: a source can
         // hold words the entry itself does not carry.
-        const sources = store.listSourcesMasked(ENTRY_CAP);
+        const sources = store.listSourcesMasked(ENTRY_CAP, durableExportMask);
         // Masked as well: a block is edited without a write-side shape scan, so it can hold a
         // pasted key the entries' own check would have refused.
         const blocks: Record<string, string | null> = {};
-        for (const id of ALL_MEMORY_BLOCK_IDS) blocks[id] = store.getBlockMasked(id);
+        for (const id of ALL_MEMORY_BLOCK_IDS) blocks[id] = store.getBlockMasked(id, durableExportMask);
         return {
           entries: active,
           pending_entries: pending,
