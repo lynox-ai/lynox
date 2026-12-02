@@ -222,7 +222,8 @@ describe('a refused attempt and a revoke', () => {
 			{ kind: 'event', action: 'GET /api/vault/key', target: '/api/vault/key', phase: 'read', at: NOW, person: IDA },
 		]);
 		const [plain, vault, token, status] = items();
-		expect(text(plain)).toContain('Versuch (verweigert)');
+		// A refused read says what was tried, by the word of its route (U-306 N1).
+		expect(text(plain)).toContain('Versuch: Namen der gespeicherten Schlüssel (verweigert)');
 		expect(text(plain)).toContain('GET /api/secrets');
 		expect(text(vault)).toContain('Versuch, den Tresorschlüssel anzuzeigen (verweigert)');
 		expect(text(token)).toContain('Versuch, das Zugangstoken anzuzeigen (verweigert)');
@@ -241,7 +242,7 @@ describe('a refused attempt and a revoke', () => {
 				{ kind: 'event', action: 'mandate:revoke', target: null, phase: 'done', at: NOW, person: IDA },
 			]);
 			const [plain, vault, revoke] = items();
-			expect(text(plain)).toContain('Attempt (refused)');
+			expect(text(plain)).toContain('Attempt: Names of the stored keys (refused)');
 			expect(text(vault)).toContain('Attempt to reveal the vault key (refused)');
 			expect(text(revoke)).toContain('Access revoked');
 		} finally {

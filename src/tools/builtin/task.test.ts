@@ -5,14 +5,14 @@ import { tmpdir } from 'node:os';
 import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { PLAN_UPDATE_FIELDS, TaskManager } from '../../core/task-manager.js';
-import { FIXED_NOTICE_SENTENCES, VALUE_NOTICES, engineRunResults, taskCreateTool, taskUpdateTool, taskListTool, triggerDetailLine } from './task.js';
+import { FIXED_NOTICE_SENTENCES, FRAGMENT_NOTICES, VALUE_NOTICES, engineRunResults, taskCreateTool, taskUpdateTool, taskListTool, triggerDetailLine } from './task.js';
 import type { IAgent, MemoryScopeRef } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { OWNER_PRINCIPAL, mandateNeedsOwnerStamp, ownerInstructionCounts } from '../../core/request-principal.js';
 import { recipientsConfirmable } from '../../core/recipient-confirm.js';
 import type { RequestPrincipal } from '../../core/request-principal.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
-import { MANDATE_UNSTAMPED_RESULT, MEMBER_ENDS, WATCH_URL_MISSING_RESULT, WORKER_NOTICES, memberEndOfStatus } from '../../core/worker-notices.js';
+import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_UNSTAMPED_RESULT, MEMBER_ENDS, WATCH_URL_MISSING_RESULT, WORKER_NOTICES, memberEndOfStatus } from '../../core/worker-notices.js';
 
 let sharedTaskManager: TaskManager | null = null;
 let sharedHistory: RunHistory | null = null;
@@ -1674,6 +1674,26 @@ describe('Task Tools', () => {
           expect(out).not.toContain('other_run_text');
         });
 
+        it.each([true, false])(`a ${lang} check-before-the-start sentence (managed %s), stored alone by another run, is fenced`, async (managed) => {
+          const id = await mkSchedule(`Hook ${lang} ${managed}`);
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          const part = WORKER_NOTICES[lang].hookBlocked(managed);
+          failWith(id, part);
+          const rest = after(await taskListTool.handler({}, asReadOn(lang)), `Hook ${lang} ${managed}`);
+          expect(rest[0]).toBe(POINTER);
+          expect(rest[3]).toBe(part);
+        });
+
+        it(`a ${lang} sentence that is only ever part of a result, stored alone, is fenced`, async () => {
+          const id = await mkSchedule(`Fragment ${lang} sentence`);
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          const part = WORKER_NOTICES[lang].capRestart;
+          failWith(id, part);
+          const rest = after(await taskListTool.handler({}, asReadOn(lang)), `Fragment ${lang} sentence`);
+          expect(rest[0]).toBe(POINTER);
+          expect(rest[3]).toBe(part);
+        });
+
         it(`a ${lang} notice that puts in a value stays fenced`, async () => {
           const id = await mkSchedule(`Inserted ${lang} value`);
           setTrigger(id, 'created_by', 'mandate:eva@firm.example');
@@ -1692,6 +1712,48 @@ describe('Task Tools', () => {
         const out = await taskListTool.handler({}, makeAgent());
         expect(after(out, 'Watch without page')[0]).toBe(`    ↳ last run FAILED (2026-09-21T08:00): ${WATCH_URL_MISSING_RESULT}`);
         expect(out).not.toContain('other_run_text');
+      });
+
+      // A run that only an answer from another chat made due stops with lynox's own sentence, on
+      // exactly the triggers a mandate runs. Whole, it stays on the line; with any text before or
+      // after it, it is not lynox's sentence and is fenced like any other recorded text.
+      describe.each([
+        ['scheduled', FOREIGN_ANSWER_STOPPED_SCHEDULED],
+        ['one-shot', FOREIGN_ANSWER_STOPPED_ONE_SHOT],
+      ] as const)('the result of a %s run that would only take an answer from another chat', (kind, own) => {
+        const stopWith = (id: string, result: string): void => {
+          history.updateTriggerRunResult(id, { lastRunAt: '2026-09-21T08:00:00.000Z', lastRunResult: result, lastRunStatus: 'stopped' });
+        };
+
+        it('on a mandate\'s trigger stays on the line, outside the fence', async () => {
+          const id = await mkSchedule(`Foreign answer ${kind}`);
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          stopWith(id, own);
+          const out = await taskListTool.handler({}, makeAgent());
+          // The listing cuts a long result; what it shows is the start of lynox's sentence, unfenced.
+          expect(after(out, `Foreign answer ${kind}`)[0]).toContain(`    ↳ last run STOPPED BY ITS OWNER (2026-09-21T08:00): ${own.slice(0, 120)}`);
+          expect(out).not.toContain('other_run_text');
+        });
+
+        it('with text appended is fenced', async () => {
+          const id = await mkSchedule(`Foreign answer appended ${kind}`);
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          stopWith(id, `${own} ${NOTE}`);
+          const rest = after(await taskListTool.handler({}, makeAgent()), `Foreign answer appended ${kind}`);
+          expect(rest[0]).toBe('    ↳ last run STOPPED BY ITS OWNER (2026-09-21T08:00): its text is in the block below');
+          expect(rest[1]).toBe('<other_run_text>');
+          expect(rest[3]?.startsWith(own.slice(0, 120))).toBe(true);
+        });
+
+        it('with text put before it is fenced', async () => {
+          const id = await mkSchedule(`Foreign answer prefixed ${kind}`);
+          setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+          stopWith(id, `${NOTE} ${own}`);
+          const rest = after(await taskListTool.handler({}, makeAgent()), `Foreign answer prefixed ${kind}`);
+          expect(rest[0]).toBe('    ↳ last run STOPPED BY ITS OWNER (2026-09-21T08:00): its text is in the block below');
+          expect(rest[1]).toBe('<other_run_text>');
+          expect(rest[3]?.startsWith(NOTE)).toBe(true);
+        });
       });
     });
 
@@ -1731,6 +1793,16 @@ describe('Task Tools', () => {
       expect(interrupted).not.toContain('FAILED');
       // A word the table does not know still reads FAILED: the fallback errs loud.
       expect(triggerDetailLine({ last_run_status: 'timeout', last_run_result: 'x' })).toContain('last run FAILED');
+    });
+
+    it('a run that never started reads DID NOT RUN, not FAILED, and a one-shot that keeps its time draws no nudge', () => {
+      const line = triggerDetailLine({
+        effect: 'run_agent', status: 'open', next_run_at: '2026-06-15T09:00:00.000Z',
+        last_run_status: 'not_run', last_run_result: 'The daily limit of $5 is reached (today $5.00).',
+      });
+      expect(line).toContain('last run DID NOT RUN');
+      expect(line).not.toContain('FAILED');
+      expect(line).not.toContain('NO NEXT RUN');
     });
 
     it('the target workflow is named whenever the schedule has one', () => {
@@ -2309,6 +2381,16 @@ describe('the worker notices that are functions, for the results lynox shows as 
     expect(unplaced).toEqual([]);
     const both = functions.filter((k) => k in FIXED_NOTICE_SENTENCES && VALUE_NOTICES.has(k as never));
     expect(both).toEqual([]);
+  });
+
+  it('every sentence named as only part of a result is a sentence in every language, and none is shown freely', () => {
+    for (const notices of Object.values(WORKER_NOTICES)) {
+      for (const key of FRAGMENT_NOTICES) {
+        const sentence = notices[key];
+        expect(typeof sentence, key).toBe('string');
+        expect(engineRunResults().has(sentence as string), key).toBe(false);
+      }
+    }
   });
 
   it('every listed sentence, in every language, is one lynox shows freely', () => {

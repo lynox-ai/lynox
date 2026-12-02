@@ -10,6 +10,7 @@ import { deriveTurnUntrusted, describeTurnUntrusted } from '../../core/untrusted
 import { appendUntrustedCauseLog } from '../../core/untrusted-cause-log.js';
 import { chatThreadOf, privateThreadRefusal } from './private-thread.js';
 import { containedRefusal } from '../../core/containment.js';
+import { maskEngineEnvSecrets } from '../../core/secret-store.js';
 import { ifChanged, ifNonEmptyList, ifPositive, ifTrue, InstanceWriteUnrecorded, withInstanceWrite, withInstanceWriteAs, type InstanceActor, type InstanceTargetPairs } from '../../core/instance-trail.js';
 
 /** A memory row's target: the namespace when it is one of the fixed ones, and the scope's type
@@ -714,13 +715,21 @@ export const memoryUpdateTool: ToolEntry<MemoryUpdateInput> = {
           const actor = actorOf(agent);
           const auditLog = agent.toolContext.auditLog;
           const ref = w.correlationId;
+          // The graph holds its text masked like the flat file, so both sides of the edit are
+          // masked with the file's own mask: the old text to find what the graph stored, the new
+          // one before it is stored. A step agent can hold no store of its own while its memory
+          // masks with the engine's; the memory's mask is the one the file got.
+          const memoryMask = agent.memory?.maskText?.bind(agent.memory);
+          const maskText = memoryMask ?? maskEngineEnvSecrets;
+          const oldText = maskText(input.old_content);
+          const newText = maskText(input.new_content);
           void runOutsideCallSlot(async () => withInstanceWriteAs(actor, auditLog, {
             site: 'derived#memory_update', kind: 'change', store: 'knowledge',
             target: () => [['from', 'memory_update#exact'], ['ref', ref]], main: ['update'],
           }, async (dw) => {
             const r = await dw.run('update', () => (kg.updateMemoryTextReporting
-              ? kg.updateMemoryTextReporting(input.old_content, input.new_content, input.namespace, defaultScope)
-              : kg.updateMemoryText(input.old_content, input.new_content, input.namespace, defaultScope).then(changed => ({ changed, created: undefined }))), ifChanged);
+              ? kg.updateMemoryTextReporting(oldText, newText, input.namespace, defaultScope)
+              : kg.updateMemoryText(oldText, newText, input.namespace, defaultScope).then(changed => ({ changed, created: undefined }))), ifChanged);
             dw.counts([
               ['changed', r.changed ? 1 : 0],
               ['new_entities', r.created?.entities], ['new_relations', r.created?.relations], ['new_subjects', r.created?.subjects],

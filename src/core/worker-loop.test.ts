@@ -1315,7 +1315,7 @@ describe('WorkerLoop', () => {
       (engine as unknown as Record<string, unknown>)['getBulkLedger'] = () => null;
       await loop.tick();
       await vi.advanceTimersByTimeAsync(0);
-      expect(tm.recordTaskRun).toHaveBeenCalledWith('po-bulk', expect.stringContaining('not available'), 'failed');
+      expect(tm.recordTaskRun).toHaveBeenCalledWith('po-bulk', expect.stringContaining('not available'), 'failed', { leaseHolder: expect.any(String) });
       expect(planRows(rows)).toEqual([]);
     });
 
@@ -1799,7 +1799,9 @@ describe('WorkerLoop', () => {
       }
 
       expect(engine.createSession, 'nothing dispatched').not.toHaveBeenCalled();
-      expect(tm.recordTaskRun, 'and the schedule left intact to retry').not.toHaveBeenCalled();
+      // Told as a run that did not start (too little left for one), with the schedule intact.
+      expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[2], c[3]]), 'and the schedule left intact to retry')
+        .toEqual([['not_run', { keepSchedule: true }]]);
       const said = lines.join('');
       expect(said, 'the task is named').toContain('task-1');
       expect(said, 'the figure it was refused against').toContain('0.05');
@@ -2035,7 +2037,7 @@ describe('WorkerLoop', () => {
           await new WorkerLoop(engine, router, 60_000).tick();
           await vi.advanceTimersByTimeAsync(0);
           expect(session.run).not.toHaveBeenCalled();
-          const de = 'Der Chat dieses Laufs wurde vor deiner Antwort gelöscht; lynox konnte den neuen nicht gleich schützen. Deine Antwort blieb ungenutzt. Starte die Aufgabe neu. Wiederholt es sich, nennt das Instanz-Protokoll den Grund.';
+          const de = 'Der Chat dieses Laufs wurde vor deiner Antwort gelöscht; lynox konnte den neuen nicht gleich schützen. Deine Antwort blieb ungenutzt. Starte die Aufgabe neu. Wiederholt es sich, nennt das lynox-Server-Log den Grund.';
           expect(tm.recordTaskRun).toHaveBeenCalledWith(task.id, de, 'failed');
           expect(vi.mocked(router.notify).mock.calls.map((c) => c[0].body)).toEqual([`Aufgabe fehlgeschlagen: ${de}`]);
         } finally {
@@ -2046,7 +2048,7 @@ describe('WorkerLoop', () => {
       it('names support on a provisioned instance and the instance log elsewhere', async () => {
         const { resumedRunNotContained, RESUMED_RUN_NOT_CONTAINED } = await import('./worker-loop.js');
         expect(resumedRunNotContained(true)).toBe(`${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, write to support@lynox.ai.`);
-        expect(resumedRunNotContained(false)).toBe(`${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, the instance log names the cause.`);
+        expect(resumedRunNotContained(false)).toBe(`${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, the lynox server log names the cause.`);
       });
     });
 
@@ -2237,8 +2239,9 @@ describe('WorkerLoop', () => {
       }
 
       // Admitted, it would reach executePipeline and record SOMETHING (a skip for the
-      // null target, or the mock engine's missing getRunHistory). Deferred, nothing.
-      expect(tm.recordTaskRun, 'deferred, so the pipeline path was never entered').not.toHaveBeenCalled();
+      // null target, or the mock engine's missing getRunHistory). Deferred, only the refusal.
+      expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => c[2]), 'deferred, so the pipeline path was never entered')
+        .toEqual(['not_run']);
       expect(lines.join(''), 'and the refusal carries the cap it came from').toContain('Daily spending cap');
     });
   });
@@ -3091,6 +3094,73 @@ describe('WorkerLoop', () => {
         priority: 'high',
       }),
     );
+  });
+
+  // The run's title, result and error can name what the owner's mail holds: its end goes to the
+  // owner's devices and to the mandate the run is for, never to every device.
+  describe('a run\'s end and failure push go to the owner and to the mandate the run is for', () => {
+    const ends = async (outcome: string | Error, over?: Partial<TriggerRecord>): Promise<Array<[string | undefined, string | undefined]>> => {
+      const task = makeTask({ title: 'Inbox von Anna zusammenfassen', ...over });
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession(outcome) });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const calls = (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls.map((c) => c[0]);
+      return calls.filter((m) => m.taskId === task.id && m.title.includes(task.title)).map((m) => [m.audience, m.mandateId]);
+    };
+    const evaRun = { confirmed_at: '2026-10-08T00:00:00.000Z', created_by: 'mandate:eva@kanzlei.example' } as const;
+
+    it('sends an owner\'s run\'s end to the owner\'s devices only', async () => {
+      expect(await ends('Anna fragt nach der Offerte.')).toEqual([['owner', undefined]]);
+    });
+
+    it('sends an owner\'s run\'s failure to the owner\'s devices only', async () => {
+      expect(await ends(new Error('Connection refused'))).toEqual([['owner', undefined]]);
+    });
+
+    it('sends the end of a run a mandate\'s plan runs for to the owner and to that mandate', async () => {
+      expect(await ends('Anna fragt nach der Offerte.', evaRun)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    });
+
+    it('sends the failure of a run a mandate\'s plan runs for to the owner and to that mandate', async () => {
+      expect(await ends(new Error('Connection refused'), evaRun)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    });
+
+    const pushedFor = (router: NotificationRouter, task: TriggerRecord): Array<[string | undefined, string | undefined]> =>
+      (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls.map((c) => c[0])
+        .filter((m) => m.taskId === task.id && m.title.includes(task.title)).map((m) => [m.audience, m.mandateId]);
+
+    it('sends the failure of a run a mandate started by hand to the owner and to that mandate', async () => {
+      const task = makeTask({ id: 'hand-eva', title: 'Inbox von Anna zusammenfassen', created_by: 'mandate:eva@kanzlei.example', confirmed_at: undefined, schedule_cron: undefined, next_run_at: undefined });
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession(new Error('Connection refused')) });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      const marker = loop.claimHandRunMinter()('hand-eva', { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' });
+      expect(await loop.runTriggerNow('hand-eva', marker)).toEqual({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pushedFor(router, task)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    });
+
+    it('sends the failure of a mandate\'s plan run whose error unwinds after a shutdown to that mandate as well', async () => {
+      const task = makeTask({ id: 'plan-eva', title: 'Inbox von Anna zusammenfassen', ...evaRun });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      let markStarted!: () => void;
+      const started = new Promise<void>((r) => { markStarted = r; });
+      const session = makeSession('unused');
+      (session.run as unknown as ReturnType<typeof vi.fn>).mockImplementation(async () => { markStarted(); await gate; throw new Error('Connection refused'); });
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await loop.tick();
+      await started;
+      // The shutdown clears the running map before the run's error unwinds.
+      loop.stop();
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pushedFor(router, task)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    });
   });
 
   // ---- 5a. a contained run's success push carries a fixed sentence, not its result ----
@@ -4968,8 +5038,29 @@ describe('WorkerLoop', () => {
     expect(msg?.title).toBe('Reminder');
     expect(msg?.body).toBe('Roland anrufen');
     expect(tm.recordTaskRun).toHaveBeenCalledWith(task.id, 'reminder fired', 'success');
+    // The owner's reminder goes to the owner's devices only.
+    expect([msg?.audience, msg?.mandateId]).toEqual(['owner', undefined]);
     // No agent invocation — session.run never called.
     expect(session.run).not.toHaveBeenCalled();
+  });
+
+  // A mandate's mark on the trigger does not say who wrote the title: no other reader's device gets it.
+  it('sends a reminder to the owner\'s devices only, also when a mandate set it up or changed it', async () => {
+    const fire = async (marks: Partial<TriggerRecord>): Promise<NotificationMessage | undefined> => {
+      const task = makeTask({ effect: 'notify', title: 'Anna wegen der Offerte antworten', ...marks });
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession() });
+      const router = makeNotificationRouter();
+      await (new WorkerLoop(engine, router, 60_000) as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+      expect(router.notify).toHaveBeenCalledTimes(1);
+      return (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls[0]?.[0];
+    };
+    const setUp = await fire({ created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+    expect([setUp?.body, setUp?.audience, setUp?.mandateId]).toEqual(['Anna wegen der Offerte antworten', 'owner', undefined]);
+    const changed = await fire({
+      created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA',
+      mandate_editor: 'mandate:otto@kanzlei.example', mandate_editor_id: 'TEST-GRANT-OTTO',
+    });
+    expect([changed?.body, changed?.audience, changed?.mandateId]).toEqual(['Anna wegen der Offerte antworten', 'owner', undefined]);
   });
 
   // ---- fail-closed dispatch (RU2): an unknown effect must NOT reach a money run ----
@@ -6463,6 +6554,29 @@ describe('a test run by hand while the stamp changes underneath it', () => {
     h.loop.stop();
   });
 
+  it('a run a mandate\'s answer made its own tells its failure to that mandate too', async () => {
+    // The owner's schedule, its question asked by a mandate's run and answered: the run that picks
+    // the answer up is that mandate's (no plan of a mandate stands over it).
+    const store = new PromptStore(history.getDb());
+    const t = tm.create({ title: 'Ask once', taskType: 'scheduled', nextRunAt: '2030-01-01T00:00:00.000Z', createdBy: 'owner' }) as TriggerRecord;
+    tm.confirmTrigger(t.id, undefined, 'owner');
+    const promptId = store.insertAskUser(`ask-${t.id}`, 'Which list?', ['A', 'B'], undefined, undefined, undefined, t.id, { principal: EVA_GRANT });
+    history.updateTrigger(t.id, { status: 'waiting', waitingUntil: store.getById(promptId)!.expires_at });
+    expect(store.answerUser(promptId, 'A', OWNER_PRINCIPAL)).toBe(true);
+    const router = makeNotificationRouter();
+    const engine = Object.assign(
+      makeEngine({ taskManager: tm as unknown as TaskManager, session: makeSession(new Error('Connection refused')), promptStore: store, threadOwners: { [`ask-${t.id}`]: principalTag(EVA_GRANT) } }),
+      { getRunHistory: () => history, getMandateEnds: () => ({ isLive: (id: string) => id === 'grant-eva' }) },
+    ) as unknown as Engine;
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const exec = loop as unknown as { executeTask: (x: TriggerRecord, c: number | null) => Promise<void> };
+    await exec.executeTask(tm.getTrigger(t.id)!, null);
+    const pushed = (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls.map((c) => c[0])
+      .filter((m) => m.taskId === t.id && m.title.includes('Ask once')).map((m) => [m.audience, m.mandateId]);
+    expect(pushed).toEqual([['owner', undefined], ['mandates', 'grant-eva']]);
+    loop.stop();
+  });
+
   it('255-d twin: an owner\'s answered question on the mandate\'s stamped plan resumes for the plan, not for the asker', async () => {
     const h = parkedAfterRestart({ principal: OWNER_PRINCIPAL });
     expect(h.store.answerUser(h.promptId, 'A', OWNER_PRINCIPAL)).toBe(true);
@@ -7052,7 +7166,10 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     const executor = vi.spyOn(loop as unknown as Spyable, EXECUTOR[effect]!).mockResolvedValue(undefined);
     await (loop as unknown as Exec).executeTask(task, null);
     expect(executor).not.toHaveBeenCalled();
-    expect(recorded(engine)).toEqual([['p-plan', expect.stringContaining('whose access has ended'), 'stopped']]);
+    expect(recorded(engine).map((c) => c.slice(0, 3))).toEqual([['p-plan', expect.stringContaining('whose access has ended'), 'stopped']]);
+    // A bulk run is booked only under this loop's run lease; any other effect as before.
+    const bulk = ['bulk_apply', 'bulk_undo', 'bulk_preview', 'bulk_judge'].includes(effect);
+    expect(recorded(engine)[0]![3]).toEqual(bulk ? { leaseHolder: expect.any(String) } : undefined);
   });
 
   it.each(Object.keys(EXECUTOR) as TriggerEffect[])('control: the same %s plan while the mandate is live reaches its executor', async (effect) => {
@@ -7311,7 +7428,7 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     const { loop, engine, bodies } = await germanLoopFor(task, () => true);
     await (loop as unknown as Exec).executeTask(task, null);
     const de = 'Massenläufe sind auf dieser Instanz nicht verfügbar; übersprungen.';
-    expect(recorded(engine)).toEqual([['p-bulk', de, 'failed']]);
+    expect(recorded(engine)).toEqual([['p-bulk', de, 'failed', { leaseHolder: expect.any(String) }]]);
     expect(bodies()).toEqual([de]);
   });
 });
