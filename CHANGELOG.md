@@ -9,6 +9,10 @@
   deleting a chat marks their source as a deleted chat. Switching durable memory
   off never deleted those entries, and until now both actions left them as they
   were.
+- When `engine.db` is on disk but did not open at boot, turning a chat private
+  and deleting a chat now answer with an error that names the durable knowledge
+  store, instead of answering as done while its entries stay. The private flag
+  is still stored, and the chat is not deleted.
 - Managed instances now sign the Google connect start token in the
   provider-bound v2 format. A control plane that does not accept v2 yet answers
   every Connect with `bad_signature`, so the control plane has to be updated
