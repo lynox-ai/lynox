@@ -895,8 +895,9 @@
 			{:else if workingLine !== null}
 				<p class="text-sm text-text-muted" data-testid="bulk-working">{tf(workingLine.key, { provider, ...workingLine.params })}</p>
 			{/if}
-			{#if bulkWaitsForStart(run) && !(run.haltKey === 'listed' && ownerActs)}
-				<!-- An owner's read list says the same and more in its own sentence below; a mandate does not get that sentence. -->
+			{#if bulkWaitsForStart(run) && !run.haltReason}
+				<!-- A run waiting for its start says so in its head („Nächster Schritt“ or „Wartet“) next to
+				     the chip „geplant“, for every reader (U-437); the sentence stands only where no head row does. -->
 				<p class="text-sm text-text-muted">{t('bulk.awaiting_start')}</p>
 			{/if}
 			{#if run.phase === 'planned' && run.haltKey === 'listed'}
