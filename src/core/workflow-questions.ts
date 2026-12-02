@@ -14,6 +14,17 @@ import { stripHidden } from './hidden-text.js';
 export type UnansweredBecause = 'expired' | 'not_asked' | 'thread_deleted';
 
 /** What the runner reads off a scheduled workflow run that may ask its owner (PRD 3b-2 §4.5, G5). */
+/**
+ * A run's question goes to the owner's devices, who can answer any run's question, and, for a run a
+ * mandate's plan or hand started, to that mandate's own: this is that second address, or null. No
+ * other grant's device: the model words its question after what the run met, which can be another
+ * member's connection refused, naming that member's provider and profile and the owner's way to
+ * take it over.
+ */
+export function questionMandate(runFor: RequestPrincipal): { audience: 'mandates'; mandateId: string } | null {
+  return runFor.kind === 'mandate' && runFor.mandateId !== undefined ? { audience: 'mandates', mandateId: runFor.mandateId } : null;
+}
+
 export interface WorkflowQuestionWait {
   /** The run lacks an answer it asked for, so it halts: a question went unanswered until its TTL
    *  ran out, could not be put to the owner at all, or was withdrawn because the owner deleted
@@ -270,20 +281,26 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
     }
   }
 
-  /** The question to the owner, with whether it reached anyone written on the schedule (§4.7). */
+  /**
+   * The question to whoever can answer it (`questionMandate`), with whether it reached the owner
+   * written on the schedule (§4.7): the owner's push is the one a fallback mail stands in for.
+   */
   #notify(offBoxQuestion: string, options: string[] | undefined, promptId: string): void {
     const deps = this.#deps;
     const record = deps.recordDelivery();
-    void deps.notify({
+    const message = {
       title: `❓ ${deps.title}`,
       body: offBoxQuestion,
       taskId: deps.scheduleId,
-      priority: 'high',
+      priority: 'high' as const,
       data: { threadId: deps.runId, promptId },
       // The options leave the box too (the mail channel lists them), so they are masked like the body.
       inquiry: { question: offBoxQuestion, options: inquiryOptions(options)?.map((o) => deps.maskOffBox(o)) },
-    }).then((report) => { record(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
+    };
+    void deps.notify({ ...message, audience: 'owner' }).then((report) => { record(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
       process.stderr.write(`[lynox:worker] recording a workflow question's delivery failed: ${err instanceof Error ? err.message : String(err)}\n`);
     });
+    const mandate = questionMandate(deps.principal);
+    if (mandate !== null) void deps.notify({ ...message, ...mandate }).catch(() => { /* best effort, as every push */ });
   }
 }

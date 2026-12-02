@@ -52,7 +52,7 @@ import {
   evictImagesFrom,
 } from './tool-result-blob-store.js';
 import { isWorkspaceActive } from './workspace.js';
-import { checkPersistentBudget } from './session-budget.js';
+import { budgetNoteRef, checkPersistentBudget } from './session-budget.js';
 import {
   SYSTEM_PROMPT,
   GOOGLE_PROMPT_SUFFIX,
@@ -78,7 +78,7 @@ import type { Engine, RunContext, AccumulatedUsage, LynoxHooks } from './engine.
 import { capSecretsListing, setupHistorySubscriptions } from './engine-init.js';
 import { ReadOutsideUnrecordedError } from './thread-store.js';
 import { persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
-import { buildDisplayNoteContent } from './render-projection.js';
+import { buildDisplayNoteContent, type BudgetNoteRef } from './render-projection.js';
 import { buildPostCompactionMessages } from './compaction-messages.js';
 import { buildCompactionSummaryPrompt } from './compaction-prompt.js';
 import type { ToolContext } from './tool-context.js';
@@ -88,6 +88,7 @@ import { shopifyExchangeSwitchOn } from '../tools/builtin/http.js';
 import type { RunHistory } from './run-history.js';
 import type { LynoxContext, MemoryScopeRef } from '../types/index.js';
 import type { SecretStore } from './secret-store.js';
+import { maskEngineEnvSecrets } from './secret-store.js';
 import type { EmbeddingProvider } from './embedding.js';
 import type { KnowledgeLayer } from './knowledge-layer.js';
 import type { DataStore } from './data-store.js';
@@ -664,6 +665,10 @@ export class Session {
   /** Set when the last run ended with a sentence of lynox's own instead of a model reply; see
    *  getLastRunNotice(). */
   private _lastRunNotice: EngineNoticeCode | undefined;
+  /** For a run the spending cap blocked: which cap, with its limit and spend, for the chat to word. */
+  private _lastRunBudget: BudgetNoteRef | undefined;
+  /** Set when the last run was refused because nothing of the AI budget was free for it. */
+  private _lastRunHoldExhausted = false;
   private _systemPrompt: string | undefined;
 
   readonly usage: AccumulatedUsage = {
@@ -1013,7 +1018,7 @@ export class Session {
     if (runOptions?.internal !== true) this._stopBeforeSend = false;
     // Cleared for every run the person started, before any of its returns: only the returns
     // below that end the run with lynox's own sentence set it again.
-    if (runOptions?.internal !== true) this._lastRunNotice = undefined;
+    if (runOptions?.internal !== true) { this._lastRunNotice = undefined; this._lastRunBudget = undefined; this._lastRunHoldExhausted = false; }
     // Before anything that could rebuild the agent below, like the principal: every rebuild
     // of this run marks its agent by what this run's client said, never by an earlier run.
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
@@ -1113,8 +1118,12 @@ export class Session {
       // shows the message and the note the live chat showed. Only for a turn a person sent: a
       // scheduled task or a watch at the cap would otherwise leave a message and a note in its
       // thread on every tick (`triggerOrigin` marks those runs).
-      if (runOptions?.triggerOrigin === undefined) persistRefusedTurn(threadStore, this.sessionId, task, reason, 'run_blocked');
+      const budget = budgetNoteRef(budgetCheck);
+      if (runOptions?.triggerOrigin === undefined && persistRefusedTurn(threadStore, this.sessionId, task, reason, 'run_blocked', budget)) {
+        this._titleBlockedThread(threadStore, taskText);
+      }
       this._lastRunNotice = 'run_blocked';
+      this._lastRunBudget = budget;
       return reason;
     }
 
@@ -1166,8 +1175,11 @@ export class Session {
       });
       // Kept under the note the live chat shows for it: a run with nothing of the budget free is
       // a hold_exhausted note there, so a reload shows that note, not the plain block note.
-      if (runOptions?.triggerOrigin === undefined) persistRefusedTurn(threadStore, this.sessionId, task, reason, holdExhausted ? RUN_BLOCKED_HOLD_EXHAUSTED : 'run_blocked');
+      if (runOptions?.triggerOrigin === undefined && persistRefusedTurn(threadStore, this.sessionId, task, reason, holdExhausted ? RUN_BLOCKED_HOLD_EXHAUSTED : 'run_blocked')) {
+        this._titleBlockedThread(threadStore, taskText);
+      }
       this._lastRunNotice = 'run_blocked';
+      this._lastRunHoldExhausted = holdExhausted;
       return `Run blocked: ${reason}`;
     }
 
@@ -1948,7 +1960,7 @@ export class Session {
             status: isAbort ? 'aborted' : 'failed',
             // A loop guard's stop is an abort too; the reason tells it from a stop by the user.
             ...(guardStop !== null ? { stopReason: guardStop } : {}),
-            errorText: secretStore ? secretStore.maskSecrets(errorDetail) : errorDetail,
+            errorText: secretStore ? secretStore.maskSecrets(errorDetail) : maskEngineEnvSecrets(errorDetail),
           });
         } catch {
           // Fire-and-forget
@@ -2281,7 +2293,7 @@ export class Session {
     // source content, so masking the in-context copy costs nothing and keeps every
     // downstream copy consistent.
     const summarySecretStore = this.engine.getSecretStore();
-    if (summarySecretStore) summary = summarySecretStore.maskSecrets(summary);
+    summary = summarySecretStore ? summarySecretStore.maskSecrets(summary) : maskEngineEnvSecrets(summary);
 
     // Evict large tool results into the blob store BEFORE the reset, so the
     // verbatim payloads survive the history wipe and stay recallable via
@@ -2699,6 +2711,37 @@ export class Session {
    *  so the chat does not mark that sentence as written by the AI model. */
   getLastRunNotice(): EngineNoticeCode | undefined {
     return this._lastRunNotice;
+  }
+
+  /** For a last run the instance's own spending cap blocked: which cap, its limit and the spend
+   *  against it. The HTTP API sends it with the `done` event so the chat words the note as a
+   *  reload words it. */
+  getLastRunBudget(): BudgetNoteRef | undefined {
+    return this._lastRunBudget;
+  }
+
+  /** Whether the last run the person or a trigger started was refused because nothing of the AI
+   *  budget was free for it (the `hold_exhausted` refusal): a background run says so to its owner
+   *  rather than naming a check before the run. Set only there, cleared at every such run's start. */
+  getLastRunHoldExhausted(): boolean {
+    return this._lastRunHoldExhausted;
+  }
+
+  /**
+   * A thread whose message was blocked before the model is named from the person's words, as any
+   * thread is — without the title model: the run was blocked by a cap or a hook, and a title call
+   * would spend past it. Only a thread with no name yet: a name the person gave stays, and an
+   * accepted turn later keeps this one (it does not upgrade it either).
+   */
+  private _titleBlockedThread(threadStore: ReturnType<Engine['getThreadStore']>, taskText: string): void {
+    if (!threadStore) return;
+    try {
+      if ((threadStore.getThread(this.sessionId)?.title ?? '') !== '') return;
+      const { title } = firstThreadTitle(taskText, {
+        language: noticeLanguage(this.engine.config.language), at: new Date(), timeZone: this._userTimezone,
+      });
+      threadStore.updateThread(this.sessionId, { title });
+    } catch { /* best-effort: the thread keeps no title, as before */ }
   }
 
   setEffort(level: EffortLevel): void {

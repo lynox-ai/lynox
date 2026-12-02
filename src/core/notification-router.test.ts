@@ -229,6 +229,11 @@ describe('NotificationRouter', () => {
     expect(await router.sendTo('push', MSG)).toBe(false);
   });
 
+  it('sendTo reads a push that reached only others (a mandate\'s device) as handled (true)', async () => {
+    router.register(makeChannel('push', () => Promise.resolve('reached_others')));
+    expect(await router.sendTo('push', MSG)).toBe(true);
+  });
+
   // ---- deliveryCase: why a notice reached nobody ----
 
   const report = (...outcomes: ChannelOutcome[]) => outcomes.map((outcome, i) => ({ channel: `c${String(i)}`, outcome }));

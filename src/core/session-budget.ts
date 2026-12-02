@@ -7,6 +7,7 @@
  */
 
 import type { PersistentBudgetCheck, PersistentBudgetReservation, SessionCounters } from '../types/index.js';
+import type { BudgetNoteRef } from './render-projection.js';
 
 const DEFAULT_SESSION_COST_USD = 50;
 
@@ -189,6 +190,54 @@ function unverifiableReason(): string {
     + 'a full disk, missing file permissions or a damaged file, and restart lynox.';
 }
 
+/**
+ * Which of the instance's own spending caps a refused check reached: the cap the check says it
+ * refused on, or else the one over its spend; `unknown` when it refused without either (spend
+ * cannot be checked).
+ */
+export function reachedCap(check: PersistentBudgetCheck): 'daily' | 'monthly' | 'unknown' {
+  if (check.cap !== undefined) return check.cap;
+  if (check.dailyLimitUSD !== null && check.todayCostUSD >= check.dailyLimitUSD) return 'daily';
+  if (check.monthlyLimitUSD !== null && check.monthCostUSD >= check.monthlyLimitUSD) return 'monthly';
+  return 'unknown';
+}
+
+/** What a chat names about a refused check: the cap reached, its limit and the spend against it. */
+export function budgetNoteRef(check: PersistentBudgetCheck): BudgetNoteRef {
+  const cap = reachedCap(check);
+  if (cap === 'daily' && check.dailyLimitUSD !== null) return { cap, limitUSD: check.dailyLimitUSD, spentUSD: check.todayCostUSD };
+  if (cap === 'monthly' && check.monthlyLimitUSD !== null) return { cap, limitUSD: check.monthlyLimitUSD, spentUSD: check.monthCostUSD };
+  return { cap: 'unknown' };
+}
+
+/**
+ * Why a background admission refused a run that would reserve `estimateUSD`, read apart:
+ * - `reached`: recorded spend is at a cap, or cannot be checked ({@link checkPersistentBudget});
+ * - `too_small`: recorded spend alone, without the runs in flight, leaves less than the run's
+ *   estimate under a cap — the run cannot be admitted before the cap resets, whatever else ends;
+ * - `in_flight`: only the reservations of runs in flight stand in the way; it passes once they end.
+ * Compared as {@link reservePersistentBudget} compares: a projection over the cap refuses.
+ */
+export type AdmissionShortfall =
+  | { kind: 'reached'; check: PersistentBudgetCheck }
+  | { kind: 'too_small'; cap: 'daily' | 'monthly'; limitUSD: number; spentUSD: number }
+  | { kind: 'in_flight' };
+
+export function admissionShortfall(estimateUSD: number): AdmissionShortfall {
+  const check = checkPersistentBudget();
+  if (!check.allowed) return { kind: 'reached', check };
+  const spend = computeRecordedSpend();
+  if (spend) {
+    if (_dailyCapUSD < Infinity && spend.todayCost + estimateUSD > _dailyCapUSD) {
+      return { kind: 'too_small', cap: 'daily', limitUSD: _dailyCapUSD, spentUSD: spend.todayCost };
+    }
+    if (_monthlyCapUSD < Infinity && spend.monthCost + estimateUSD > _monthlyCapUSD) {
+      return { kind: 'too_small', cap: 'monthly', limitUSD: _monthlyCapUSD, spentUSD: spend.monthCost };
+    }
+  }
+  return { kind: 'in_flight' };
+}
+
 /** Check if persistent daily/monthly budget allows another run. */
 export function checkPersistentBudget(): PersistentBudgetCheck {
   if (spendUnverifiable()) {
@@ -196,7 +245,7 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
       allowed: false, todayCostUSD: 0, monthCostUSD: 0,
       dailyLimitUSD: _dailyCapUSD < Infinity ? _dailyCapUSD : null,
       monthlyLimitUSD: _monthlyCapUSD < Infinity ? _monthlyCapUSD : null,
-      reason: unverifiableReason(),
+      reason: unverifiableReason(), cap: 'unknown',
     };
   }
   const spend = computeRecordedSpend();
@@ -209,7 +258,7 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
     return {
       allowed: false, todayCostUSD: todayCost, monthCostUSD: monthCost,
       dailyLimitUSD: _dailyCapUSD, monthlyLimitUSD: _monthlyCapUSD < Infinity ? _monthlyCapUSD : null,
-      reason: `Daily spending cap ($${_dailyCapUSD}) reached. Today: $${todayCost.toFixed(2)}.`,
+      reason: `Daily spending cap ($${_dailyCapUSD}) reached. Today: $${todayCost.toFixed(2)}.`, cap: 'daily',
     };
   }
 
@@ -217,7 +266,7 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
     return {
       allowed: false, todayCostUSD: todayCost, monthCostUSD: monthCost,
       dailyLimitUSD: _dailyCapUSD < Infinity ? _dailyCapUSD : null, monthlyLimitUSD: _monthlyCapUSD,
-      reason: `Monthly spending cap ($${_monthlyCapUSD}) reached. This month: $${monthCost.toFixed(2)}.`,
+      reason: `Monthly spending cap ($${_monthlyCapUSD}) reached. This month: $${monthCost.toFixed(2)}.`, cap: 'monthly',
     };
   }
 

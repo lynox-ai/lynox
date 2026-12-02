@@ -16,6 +16,7 @@ import { currentWorkerRunStart } from './worker-run-start.js';
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
 import { MANDATE_TAG_PREFIX } from './request-principal.js';
 import { setPlanPauseForTests } from './plan-pause.js';
+import { configurePersistentBudget, resetPersistentBudget } from './session-budget.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
 
@@ -525,17 +526,81 @@ describe('the webhook drain', () => {
     await settled(t, id, 'done');
   });
 
+  /** Recorded spend at the daily cap, so the refusal is a cap really reached. */
+  const capReached = (): void => {
+    configurePersistentBudget({ costProvider: { getCostByDay: () => [{ day: new Date().toISOString().slice(0, 10), cost_usd: 100, run_count: 1 }] }, dailyCapUSD: 100 });
+  };
+  const notRunPushes = (): number => notify.mock.calls.filter((c) => String((c[0] as { title: string }).title).includes('Tickets did not run')).length;
+
   it('leaves an event the budget refused received, and runs it once the budget admits it', async () => {
     budget.refuse = true;
+    capReached();
+    try {
+      const t = sharedTrigger();
+      const id = deliver(t);
+      await loop.tick();
+      await loop.tick();
+      expect(runner.run).not.toHaveBeenCalled();
+      expect(eventOf(t, id).state).toBe('received');
+      expect(lease(t)).toBeNull();
+      // The owner hears of it once, not at every tick, and the trigger records that it did not run.
+      expect(notRunPushes()).toBe(1);
+      expect(tm.getTrigger(t)!.last_run_status).toBe('not_run');
+      budget.refuse = false;
+      resetPersistentBudget();
+      await loop.tick();
+      await settled(t, id, 'done');
+    } finally {
+      resetPersistentBudget();
+    }
+  });
+
+  it('says nothing of a run that did not start when only a lost run\'s report waits', async () => {
     const t = sharedTrigger();
     const id = deliver(t);
-    await loop.tick();
-    expect(runner.run).not.toHaveBeenCalled();
-    expect(eventOf(t, id).state).toBe('received');
-    expect(lease(t)).toBeNull();
-    budget.refuse = false;
-    await loop.tick();
-    await settled(t, id, 'done');
+    expect(ledger.begin(id, 'attempt-of-a-lost-process')).toBe(true);
+    budget.refuse = true;
+    capReached();
+    try {
+      await loop.tick();
+    } finally {
+      resetPersistentBudget();
+    }
+    expect(notRunPushes()).toBe(0);
+    expect(tm.getTrigger(t)!.last_run_status ?? null).not.toBe('not_run');
+  });
+
+  // The admission is checked before the lease. A refusal of the trigger's next event while its
+  // last one runs records a run that never started; it must not end the run that is going.
+  // The second drain ticks from inside the first run, where the run's own context answers for
+  // the trigger, so a record that looked up the running slot would find it.
+  it('leaves a running event its own end when the next one is refused at the admission', async () => {
+    let finish: (v: { ok: boolean; status: string; runId: string }) => void = () => undefined;
+    const other = new WorkerLoop(engine, router, 60_000, undefined, { heartbeatMs: 20, ttlMs: 60_000 });
+    try {
+      const t = sharedTrigger();
+      const first = deliver(t);
+      let second = '';
+      runner.run.mockImplementationOnce(async () => {
+        second = deliver(t);
+        budget.refuse = true;
+        capReached();
+        await other.tick();
+        resetPersistentBudget();
+        return new Promise((resolve) => { finish = resolve; });
+      });
+      await loop.tick();
+      await vi.waitFor(() => expect(second).not.toBe(''), { timeout: 5_000 });
+      expect(tm.getTrigger(t)!.last_run_status, 'the refusal was recorded').toBe('not_run');
+      finish({ ok: true, status: 'completed', runId: 'run-1' });
+      await vi.waitFor(() => expect(eventOf(t, first).state, 'the running event ends as its run did').toBe('done'), { timeout: 5_000 });
+      await settled(t, first, 'done');
+      expect(runner.run).toHaveBeenCalledTimes(1);
+      expect(tm.getTrigger(t)!.last_run_status, 'the run is recorded as it ended').toBe('success');
+      expect(eventOf(t, second).state, 'the refused event still waits').toBe('received');
+    } finally {
+      other.stop();
+    }
   });
 
   // Two engine processes on one file, the first run's lease kept alive.
@@ -612,6 +677,21 @@ describe('the webhook drain', () => {
     await settled(t, id, 'done');
     expect(seen).toHaveLength(1);
     expect(seen[0]).not.toBeNull();
+  });
+
+  // The worker reads a run's mark that only an answer made it due in `executeStandard`, which only
+  // agent triggers reach; that an event never starts one is what lets the frame leave events out
+  // of that mark. Pinned here, at the drain's own filter.
+  it.each([
+    ['an agent trigger', "UPDATE triggers SET effect = 'run_agent' WHERE id = ?"],
+    ['a trigger that is no longer a webhook', "UPDATE triggers SET source = 'cron' WHERE id = ?"],
+  ])('does not start an event of %s: only a webhook\'s workflow runs from events', async (_what, sql) => {
+    const t = sharedTrigger();
+    const id = deliver(t);
+    engineDb.getDb().prepare(sql).run(t);
+    await loop.tick();
+    expect(runner.run, 'no workflow ran').not.toHaveBeenCalled();
+    expect(eventOf(t, id), 'the event was dropped, not run').toMatchObject({ state: 'dropped', reason: EVENT_TRIGGER_NOT_LIVE });
   });
 
   it('drops the oldest event of a trigger that no longer accepts one, and reports it once', async () => {
@@ -1076,7 +1156,7 @@ describe('the ledger\'s moves', () => {
   it('gets the index on a database that ran the drain columns before it existed', () => {
     const db = engineDb.getDb();
     // Every later version goes too: the migrations run from the highest one recorded.
-    db.exec('ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; DROP INDEX idx_inbound_events_state_received; DROP INDEX idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; DELETE FROM schema_version WHERE version >= 62; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
+    db.exec('ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; DROP INDEX idx_inbound_events_state_received; DROP INDEX idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; DELETE FROM schema_version WHERE version >= 62; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
     engineDb.close();
     engineDb = new EngineDb(join(dir, 'engine.db'));
     expect(engineDb.getDb().prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_inbound_events_state_received'`).get()).toBeDefined();
