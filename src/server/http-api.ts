@@ -47,7 +47,7 @@ import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
 import { scopesBeyondAsked, scopesOfAnswer } from '../core/oauth-presets.js';
 import { builtInPresetOf } from '../core/oauth-presets.js';
 import { buildAuthorizeUrl, decideConnect, isRefusal } from './oauth-connect-decision.js';
-import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_RESULT_TEXTS, connectedText, connectedWithMoreText, engineLessPageText, exchangeRefusedText, oauthLangOf, oauthPageHtml, oauthResultHtml, type OAuthBack, type OAuthLang, type OAuthText } from './oauth-pages.js';
+import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_RESULT_TEXTS, connectedText, connectedWithMoreText, engineLessPageText, exchangeRefusedText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, type OAuthBack, type OAuthLang, type OAuthText } from './oauth-pages.js';
 import { Engine } from '../core/engine.js';
 import type { KnowledgeEntry, KnowledgeStatus } from '../types/memory.js';
 import { promptSegments, flattenPrompt } from '../core/prompt-value.js';
@@ -59,7 +59,8 @@ import { ambientCrossSiteRefusal, crossSiteWriteRefusal, droppedAllowedOrigins, 
 import { ingestDocumentText, pickDocumentScope } from '../core/document-ingest.js';
 import { ensureHttpSecret } from '../core/engine-init.js';
 import { fireBeforeRunGate, reportMeteredCost } from '../core/metered-request.js';
-import { openRunGroup } from '../core/run-group.js';
+import { openRunGroup, type RunScopeHandle } from '../core/run-group.js';
+import { RUN_IDLE_GRACE_MS } from '../core/run-executor.js';
 import { backfillMetadata as inboxBackfillMetadata } from '../integrations/inbox/backfill-metadata.js';
 import type { Lang } from '../core/speak.js';
 import type { UntrustedCause } from '../core/untrusted-signals.js';
@@ -94,7 +95,7 @@ import { promoteOnboardingBasics, type OnboardingBasicAnswer } from '../core/onb
 import { deriveBusinessDomain, buildDomainSearchQuery } from '../core/onboarding-domain.js';
 import { appendCaptureTelemetry } from '../core/capture-telemetry.js';
 import { buildCaptureReport } from '../core/capture-telemetry-report.js';
-import { MANDATE_KEY_INPUT_REFUSAL, MandateKeyInputError, mandateCredentialInput, mandateDocumentCredential, maskSecretPatterns, isInfraSecret, withoutTypedCredentials } from '../core/secret-store.js';
+import { MANDATE_KEY_INPUT_REFUSAL, MandateKeyInputError, mandateCredentialInput, mandateDocumentCredential, maskSecretPatterns, GENERIC_SHAPE_MIN_TEXT, isInfraSecret, withoutTypedCredentials } from '../core/secret-store.js';
 import { promptOriginOf, parseOriginJson, originWireFields, principalOfPrompt, consentOfPayload, consentActionOfPayload, type PendingPromptRow, type PromptClosedReason, type PromptStore } from '../core/prompt-store.js';
 import { CONSENT_UNRECOGNISED } from '../contract/prompt.js';
 import { decideConsent } from '../core/consent-ask.js';
@@ -688,13 +689,20 @@ function containedFields(states: { contained: Set<string>; unknown: Set<string> 
  * The durable knowledge store a removal reaches: the engine's, or one built over engine.db while
  * durable memory is switched off. Switching it off deletes nothing, so the entries a chat seeded
  * while it was on are still there, and private mode or deleting the chat has to reach them, as
- * the person erasure does. Null only without engine.db.
+ * the person erasure does. Null only when there is no engine.db file, so nothing to reach.
+ *
+ * Throws when engine.db is on disk but did not open at boot: the entries are still in it, and a
+ * removal that skipped them would answer as done while they stay. The callers turn the throw
+ * into a failure that names the durable store.
  */
 async function durableStoreForRemoval(engine: Engine): Promise<import('../core/knowledge-store.js').KnowledgeStore | null> {
   const open = engine.getKnowledgeStore();
   if (open) return open;
   const engineDb = engine.getEngineDb();
-  if (!engineDb) return null;
+  if (!engineDb) {
+    if (existsSync(join(getLynoxDir(), 'engine.db'))) throw new Error('engine.db did not open at boot, so its entries could not be reached');
+    return null;
+  }
   const { SubjectStore } = await import('../core/subject-store.js');
   const { KnowledgeStore } = await import('../core/knowledge-store.js');
   const { makeSubjectExternalRefs } = await import('../core/subject-store.js');
@@ -4482,7 +4490,7 @@ export class LynoxHTTPApi {
   ): Promise<void> {
     // A migration restore has closed the engine's stores; nothing is served until the restart.
     if (this._restoring) {
-      errorResponse(res, 503, 'A migration restore is in progress; the instance restarts in a moment.');
+      errorResponse(res, 503, 'A migration restore is in progress; the instance restarts in a moment.', 'instance_restoring');
       return;
     }
     const method = req.method ?? 'GET';
@@ -5430,9 +5438,16 @@ export class LynoxHTTPApi {
       // exists; this early check is a fail-fast (a benign TOCTOU under the cap
       // is harmless on a single-tenant engine). A run already on THIS session is
       // a 409 above, so this only trips on a 6th *distinct* thread's run.
+      // This is also the only check of the hard bound on held runs (`maxHeld`, which counts
+      // runs freed while they wait on a question). Bounded, not exact: requests that pass here
+      // together and then await (a file being read, an upload being extracted) before their
+      // acquire below can each start, so the bound can be passed by the requests that were in
+      // that window at the same time.
+      // `parked` names only the requester's own runs that wait on a question: a mandate does not
+      // learn the owner's.
       const runExecutor = this.engine?.getRunExecutor();
       if (runExecutor?.atCapacity()) {
-        jsonResponse(res, 429, { error: 'run_queue_full', capacity: runExecutor.capacity });
+        jsonResponse(res, 429, { error: 'run_queue_full', capacity: runExecutor.capacity, parked: runExecutor.parkedOf(this._principalOf(req)) });
         return;
       }
 
@@ -5849,7 +5864,7 @@ export class LynoxHTTPApi {
       // Refused once shutdown began, for the same reason: shutdown ends the runs that hold a
       // slot, and a run that took one later would go on while the stores close under it.
       if (this._stopping) {
-        errorResponse(res, 503, 'The instance is restarting, so the message was not run. Send it again in a moment.');
+        errorResponse(res, 503, 'The instance is restarting, so the message was not run. Send it again in a moment.', 'instance_restarting');
         return;
       }
       if (erasedSinceEntry()) {
@@ -6369,7 +6384,20 @@ export class LynoxHTTPApi {
         // INSIDE the try so a throw from runRegistry.start (SQLite busy/disk-full)
         // still hits the finally's release() — otherwise the slot would leak and
         // after `maxConcurrent` such failures every /run would 429 forever.
-        runExecutor?.acquire(runId, sessionId, takeover, askStamp.principal);
+        // The run cap frees this run's slot while it waits on its own question and has called
+        // no model for RUN_IDLE_GRACE_MS (run-executor.ts). The scope that counts its model calls
+        // opens inside session.run, so the handle arrives through onRunScope; until it does, the
+        // run counts.
+        let runScope: RunScopeHandle | null = null;
+        runOptions.onRunScope = (handle) => { runScope = handle; };
+        runExecutor?.acquire(runId, sessionId, takeover, askStamp.principal, {
+          parked: () => hasActivePendingPrompt,
+          idle: () => {
+            if (!hasActivePendingPrompt || runScope === null) return false;
+            const quietSince = runScope.quietSince();
+            return quietSince !== null && Date.now() - quietSince >= RUN_IDLE_GRACE_MS;
+          },
+        });
         // Register the run as live (replaces any prior/interrupted row for this
         // thread). A crash before the finally leaves this row 'running' → the
         // boot-sweep marks it 'interrupted' so the client shows a banner + Retry.
@@ -9866,6 +9894,12 @@ export class LynoxHTTPApi {
         }
       }
       if (!result.ok) {
+        // A refusal the Workflows page words in the owner's language: its code and the amount
+        // the sentence names. The message stays the engine's English sentence for any other client.
+        if (result.refusal !== undefined) {
+          errorResponse(res, 400, result.error ?? 'Workflow run failed', result.refusal.code, { cap: result.refusal.cap });
+          return;
+        }
         const code = result.error?.includes('not found') ? 404 : 400;
         errorResponse(res, code, result.error ?? 'Workflow run failed');
         return;
@@ -13427,7 +13461,7 @@ export class LynoxHTTPApi {
       // The client id travels in the link, to the browser and on to the provider. A name some
       // profile reads as a credential would put that credential there instead.
       if (clientIdKey && slotApis && !mayServeAsClientId(slotApis, clientIdKey)) {
-        sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.clientIdBesideCredential, 'apis');
+        sendOAuthHtml(res, 409, oauthResultText('clientIdBesideCredential', isOwnerPrincipal(principal)), 'apis');
         return;
       }
       // Through the profile's view of the vault, as every other read for a profile: one a
@@ -13451,7 +13485,7 @@ export class LynoxHTTPApi {
           && withheldFrom(rawStore, profile, connectApis, [clientIdKey], { principal, ends: engine.getMandateEnds(), releases: engine.getSecretReleases() }).length > 0);
         sendOAuthHtml(res, 409, withheld
           ? OAUTH_RESULT_TEXTS.clientIdWithheld
-          : OAUTH_RESULT_TEXTS.clientIdMissing, 'apis');
+          : oauthResultText('clientIdMissing', isOwnerPrincipal(principal)), 'apis');
         return;
       }
 
@@ -13673,7 +13707,7 @@ export class LynoxHTTPApi {
           sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.credentialsWithheld, 'apis');
           return;
         }
-        sendOAuthHtml(res, 409, OAUTH_RESULT_TEXTS.credentialsMissing, 'apis');
+        sendOAuthHtml(res, 409, oauthResultText('credentialsMissing', isOwnerPrincipal(reader)), 'apis');
         return;
       }
 
@@ -15355,8 +15389,8 @@ export class LynoxHTTPApi {
       // graph block's mask below; read before the graph, so a graph read that fails does not take
       // them with it.
       // With the subject graph on, the older store's entities and relations are carried here too.
-      // Graph rows no block carries (subjects the graph block does not list) are counted, and any
-      // marks the block too: the export says "complete" only when nothing stored is left out.
+      // Graph rows no block carries are counted, and any marks the block too: the export says
+      // "complete" only when nothing stored is left out. Subjects are carried by the subjects block.
       // Which store the graph block is read from. With a layer, the setting it started with: a
       // config reload does not rebuild it. Off as well where the block falls back to the older
       // store (the subject-graph store did not open, or engine.db is missing), so the older
@@ -15368,9 +15402,35 @@ export class LynoxHTTPApi {
       // alike: the vault's values in every form the export looks for (escaped inside a JSON text
       // as well as written as is) and the secret shapes. Built once; the values stay inside it.
       const graphExportSecrets = engine.getSecretStore();
-      const graphExportMask: (text: string) => string = graphExportSecrets
-        ? graphExportSecrets.exportGuard().mask
+      const exportGuard = graphExportSecrets ? graphExportSecrets.exportGuard() : null;
+      const graphExportMask: (text: string) => string = exportGuard
+        ? exportGuard.mask
         : (t: string) => maskSecretPatterns(t);
+      // The durable knowledge block's lists, sources and blocks: the same values and forms, and the
+      // long-token shape from the length the facts' write check reads it at (a source or a block
+      // can hold words the write check never saw).
+      const durableExportMask: (text: string) => string = exportGuard
+        ? exportGuard.maskListed
+        : (t: string) => maskSecretPatterns(t, { includeGeneric: t.length >= GENERIC_SHAPE_MIN_TEXT });
+      // Every subject engine.db stores, of every kind, archived and merged ones included, whatever
+      // the subject-graph setting: the graph block lists only the active ones of the kinds it maps.
+      // Read before the count below, which leaves subjects out of it only when this block is whole.
+      let subjectsWhole = false;
+      try {
+        const { EXPORT_SUBJECTS_NOTE, readSubjectsForExport } = await import('../core/graph-export.js');
+        // Set first, so the block has the same keys whether or not its read succeeds (the catch
+        // sets a note of its own when the import itself failed).
+        exportData['subjects_note'] = EXPORT_SUBJECTS_NOTE;
+        const read = await readSubjectsForExport({ engineDb: engine.getEngineDb(), mask: graphExportMask });
+        exportData['subjects'] = read.subjects;
+        exportData['subjects_may_be_incomplete'] = read.mayBeIncomplete;
+        subjectsWhole = !read.mayBeIncomplete;
+      } catch {
+        exportData['subjects'] = [];
+        exportData['subjects_note'] ??= 'The stored subjects could not be read.';
+        exportData['subjects_may_be_incomplete'] = true;
+        process.stderr.write('⚠ /api/export: subjects could not be read — exported empty and marked incomplete\n');
+      }
       let memoryTexts: { block: Record<string, unknown>; mayBeIncomplete: boolean };
       try {
         const { graphHoldsRowsNotExported, readMemoryTextsForExport } = await import('../core/graph-export.js');
@@ -15386,6 +15446,7 @@ export class LynoxHTTPApi {
           agentMemoryFile,
           engineDb: engine.getEngineDb(),
           subjectGraph,
+          subjectsExported: subjectsWhole,
         });
         memoryTexts = { block: { 'agent-memory.db': read['agent-memory.db'], 'engine.db': read['engine.db'] }, mayBeIncomplete: read.mayBeIncomplete || notExported };
       } catch {
@@ -15399,7 +15460,7 @@ export class LynoxHTTPApi {
           const { EXPORT_RELATIONSHIPS_NOTE, collectGraphForExport, maskGraphForExport } = await import('../core/graph-export.js');
           const collected = await collectGraphForExport(kg);
           const { truncated, relationCapHit } = collected;
-          const { entities, relationships } = maskGraphForExport(collected, graphExportMask);
+          const { entities, relationships } = await maskGraphForExport(collected, graphExportMask);
           const stats = await kg.stats();
           exportData['knowledge_graph'] = {
             entities,
@@ -15432,7 +15493,7 @@ export class LynoxHTTPApi {
             engineDb: engine.getEngineDb(),
             subjectGraph: engine.getUserConfig().subject_graph_enabled === true,
           });
-          const masked = maskGraphForExport(held, graphExportMask);
+          const masked = await maskGraphForExport(held, graphExportMask);
           exportData['knowledge_graph'] = {
             entities: masked.entities,
             relationships: masked.relationships,
@@ -15465,21 +15526,21 @@ export class LynoxHTTPApi {
       // neighbour does: a missing section is a gap; a 500 is no answer at all.
       const durableBlock = (store: KnowledgeStore): Record<string, unknown> => {
         const ENTRY_CAP = 500;
-        const active = store.listActive(ENTRY_CAP);
+        const active = store.listActive(ENTRY_CAP, durableExportMask);
         // Masked, matching the active half. The raw-text queue is for a human deciding about
         // an entry; this is a file that gets stored and forwarded.
-        const pending = store.listPendingMasked(ENTRY_CAP);
+        const pending = store.listPendingMasked(ENTRY_CAP, durableExportMask);
         // Rejected and superseded entries are still stored, so they are part of what is held: each
         // with its `status` and `supersededBy` as stored (null where no successor was recorded),
         // masked like the rest.
-        const retired = store.listRejectedOrSupersededMasked(ENTRY_CAP);
+        const retired = store.listRejectedOrSupersededMasked(ENTRY_CAP, durableExportMask);
         // The wording each conversation used for an entry, masked like the rest: a source can
         // hold words the entry itself does not carry.
-        const sources = store.listSourcesMasked(ENTRY_CAP);
+        const sources = store.listSourcesMasked(ENTRY_CAP, durableExportMask);
         // Masked as well: a block is edited without a write-side shape scan, so it can hold a
         // pasted key the entries' own check would have refused.
         const blocks: Record<string, string | null> = {};
-        for (const id of ALL_MEMORY_BLOCK_IDS) blocks[id] = store.getBlockMasked(id);
+        for (const id of ALL_MEMORY_BLOCK_IDS) blocks[id] = store.getBlockMasked(id, durableExportMask);
         return {
           entries: active,
           pending_entries: pending,

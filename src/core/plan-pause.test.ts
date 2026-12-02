@@ -165,8 +165,9 @@ describe('who pauses: a member whose end is proven', () => {
     expect(c.paused_due_at).toBe(DUE);
     expect(c.pause_noticed_at).toBeNull();
     expect(pausedForOf(c.paused_for).entries).toEqual([
-      // No warning was delivered for this end, so the entry says so (641c-2b).
-      { mandateId: 'g-h@x.ch', email: 'h@x.ch', reason: 'expired', endsAt: NOW - H, roles: ['created'], closedPrompt: false, warned: false },
+      // No warning was delivered for this end, so the entry says so (641c-2b). It carries the
+      // pause's time: a takeover after it covers the roles it recorded (plan-takeover.ts).
+      { mandateId: 'g-h@x.ch', email: 'h@x.ch', reason: 'expired', endsAt: NOW - H, roles: ['created'], closedPrompt: false, warned: false, recordedAt: NOW },
     ]);
   });
 

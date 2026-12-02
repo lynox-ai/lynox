@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll, o
 import { recipientConfirmDigest } from '../core/recipient-confirm.js';
 import { CP_ADMIN_PRINCIPAL, principalFromTag, principalTag, OWNER_PRINCIPAL, ownerInstructionCounts, type RequestPrincipal } from '../core/request-principal.js';
 import { parseBrokerStartTokenV2 } from '../contract/broker-start.js';
-import { exportMaskValues, maskSecretPatterns, maskSecretsAndPatterns } from '../core/secret-store.js';
+import { GENERIC_SHAPE_MIN_TEXT, exportMaskValues, maskSecretPatterns, maskSecretsAndPatterns } from '../core/secret-store.js';
 import { request as httpRequest, Agent as HttpAgent, ServerResponse, type Server } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -375,6 +375,7 @@ vi.mock('../core/engine.js', () => ({
       // The export's masker (`SecretStore.exportGuard`), over the same value list and its written forms.
       exportGuard: () => ({
         mask: (t: string) => maskSecretsAndPatterns(t, exportMaskValues(mockStoreValues)),
+        maskListed: (t: string) => maskSecretsAndPatterns(t, exportMaskValues(mockStoreValues), { includeGeneric: t.length >= GENERIC_SHAPE_MIN_TEXT }),
         holds: () => false,
         maxNeedle: 0,
       }),
@@ -1199,11 +1200,31 @@ describe('LynoxHTTPApi', () => {
           body: JSON.stringify({ task: 'go' }),
         });
         expect(res.status, 'refused').toBe(503);
-        const body = await res.json() as { error?: string };
+        const body = await res.json() as { error?: string; code?: string };
         expect(body.error, 'the client is told the message was not run').toBe('The instance is restarting, so the message was not run. Send it again in a moment.');
+        expect(body.code, 'a code the chat can tell from any other refusal').toBe('instance_restarting');
         expect(slotsOf(t.own).has('late-1'), 'it took no slot').toBe(false);
         expect(mockSessionRun, 'nothing ran').not.toHaveBeenCalled();
       } finally {
+        await t.close();
+      }
+    });
+
+    it('a send while a data restore runs is refused with 503 and its own code, and nothing runs', async () => {
+      const t = await bootOwn();
+      try {
+        (t.own as unknown as { _restoring: boolean })._restoring = true;
+        const res = await fetch(`http://127.0.0.1:${portOf(t.own)}/api/sessions/restore-1/run`, {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ task: 'go' }),
+        });
+        expect(res.status, 'refused').toBe(503);
+        const body = await res.json() as { error?: string; code?: string };
+        expect(body.code, 'a code of its own, apart from a restart').toBe('instance_restoring');
+        expect(mockSessionRun, 'nothing ran').not.toHaveBeenCalled();
+      } finally {
+        (t.own as unknown as { _restoring: boolean })._restoring = false;
         await t.close();
       }
     });
@@ -5156,8 +5177,10 @@ describe('LynoxHTTPApi', () => {
     });
 
     // A run waiting on its own question counts against the run cap until it is answered,
-    // stopped or expires.
-    it('counts runs waiting on their own questions against the run cap', async () => {
+    // stopped or expires, while the cap cannot see its model calls: the mocked run here hands
+    // no scope through `onRunScope`, so the cap reads it as working (fail-closed). The cases
+    // where it can see them are in 'the run cap and runs that wait on their own questions'.
+    it('counts runs waiting on their own questions against the run cap while the cap cannot see their model calls', async () => {
       const { db, store } = await promptDb();
       const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown; getRunExecutor: () => unknown } }).engine;
       const originalGetPromptStore = engineRef.getPromptStore;
@@ -5192,7 +5215,7 @@ describe('LynoxHTTPApi', () => {
           body: JSON.stringify({ task: 'something else', protocol: 1 }),
         });
         expect(sixth.status).toBe(429);
-        expect(await sixth.json()).toEqual({ error: 'run_queue_full', capacity: 5 });
+        expect(await sixth.json()).toEqual({ error: 'run_queue_full', capacity: 5, parked: 5 });
         // A stopped run gives its place back.
         const stop = await jsonFetch('/api/sessions/waiting-cap-1/abort', { method: 'POST' });
         expect(stop.status, await stop.text()).toBe(200);
@@ -5210,6 +5233,124 @@ describe('LynoxHTTPApi', () => {
         engineRef.getRunExecutor = originalGetRunExecutor;
         db.close();
       }
+    });
+
+    // A run that waits on its own question gives its place in the run cap back while nothing in
+    // it calls a model (the run scope says since when, through `onRunScope`). Each case parks
+    // runs whose scope reports `quiet`, then starts one more.
+    describe('the run cap and runs that wait on their own questions', () => {
+      type Quiet = () => number | null;
+      async function parkRuns(cap: number, sids: string[], quiet: Quiet, extra: string): Promise<{ status: number; body: unknown; held: number }> {
+        const { db, store } = await promptDb();
+        const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown; getRunExecutor: () => unknown } }).engine;
+        const originalGetPromptStore = engineRef.getPromptStore;
+        const originalGetRunExecutor = engineRef.getRunExecutor;
+        const { RunExecutor } = await import('../core/run-executor.js');
+        const ex = new RunExecutor(cap);
+        engineRef.getPromptStore = (): unknown => store;
+        engineRef.getRunExecutor = (): unknown => ex;
+        const slots = (api as unknown as { runningSessions: Map<string, unknown> }).runningSessions;
+        const all = [...sids, extra];
+        const open: Response[] = [];
+        try {
+          for (const sid of sids) {
+            repayRateWindow();
+            mockSessionRun.mockImplementationOnce(async (_task: unknown, opts?: { onRunScope?: (h: { quietSince: Quiet }) => void }) => {
+              opts?.onRunScope?.({ quietSince: quiet });
+              const promptUser = mockSessionInstance.promptUser as (q: string, o?: string[]) => Promise<string>;
+              return `settled:${await promptUser('Which repo did you mean?', ['lynox', 'other'])}`;
+            });
+            const res = await jsonFetch(`/api/sessions/${sid}/run`, { method: 'POST', body: JSON.stringify({ task: 'sort the invoices', protocol: 1 }) });
+            expect(res.status).toBe(200);
+            open.push(res);
+            for (let i = 0; i < 400 && !store.getPending(sid); i++) await new Promise<void>((r) => setTimeout(r, 5));
+            expect(store.getPending(sid), 'positive control: the run waits on its question').toBeDefined();
+          }
+          expect(ex.activeCount, 'positive control: the runs are held').toBe(sids.length);
+          repayRateWindow();
+          // The extra run takes the default mock: a queued implementation a 429 never consumes would leak into the next case.
+          const last = await jsonFetch(`/api/sessions/${extra}/run`, { method: 'POST', body: JSON.stringify({ task: 'something else', protocol: 1 }) });
+          const status = last.status;
+          const body: unknown = status === 429 ? await last.json() : (await last.text(), undefined);
+          return { status, body, held: ex.activeCount };
+        } finally {
+          for (const sid of all) {
+            await jsonFetch(`/api/sessions/${sid}/abort`, { method: 'POST' }).then((r) => r.text()).catch(() => undefined);
+          }
+          for (const sid of sids) await expectSlotReclaimed(slots, sid);
+          for (const res of open) await res.body?.cancel().catch(() => undefined);
+          engineRef.getPromptStore = originalGetPromptStore;
+          engineRef.getRunExecutor = originalGetRunExecutor;
+          db.close();
+        }
+      }
+      const five = (tag: string): string[] => [1, 2, 3, 4, 5].map((i) => `${tag}-${String(i)}`);
+
+      it('starts a sixth run when five runs wait on their own questions and have called no model for the grace period', async () => {
+        const { RUN_IDLE_GRACE_MS } = await import('../core/run-executor.js');
+        const r = await parkRuns(5, five('quiet-cap'), () => Date.now() - RUN_IDLE_GRACE_MS - 1, 'quiet-cap-6');
+        expect(r.status).toBe(200);
+      });
+
+      it('refuses a sixth run while the five called a model within the grace period', async () => {
+        const r = await parkRuns(5, five('recent-cap'), () => Date.now() - 1_000, 'recent-cap-6');
+        expect(r.status).toBe(429);
+        expect(r.body).toEqual({ error: 'run_queue_full', capacity: 5, parked: 5 });
+      });
+
+      it('refuses a sixth run while the five have a model request open or one the cap cannot count', async () => {
+        const r = await parkRuns(5, five('busy-cap'), () => null, 'busy-cap-6');
+        expect(r.status).toBe(429);
+        expect(r.body).toEqual({ error: 'run_queue_full', capacity: 5, parked: 5 });
+      });
+
+      it('counts a run that asks no question against the cap, however long it has called no model', async () => {
+        const { RUN_IDLE_GRACE_MS } = await import('../core/run-executor.js');
+        const engineRef = (api as unknown as { engine: { getRunExecutor: () => unknown } }).engine;
+        const originalGetRunExecutor = engineRef.getRunExecutor;
+        const { RunExecutor } = await import('../core/run-executor.js');
+        const ex = new RunExecutor(1);
+        engineRef.getRunExecutor = (): unknown => ex;
+        const slots = (api as unknown as { runningSessions: Map<string, unknown> }).runningSessions;
+        let release!: () => void;
+        const held = new Promise<void>((r) => { release = r; });
+        let open: Promise<Response> | undefined;
+        let first: Response | undefined;
+        try {
+          repayRateWindow();
+          // A run in a long tool call: quiet for longer than the grace period, but no question open.
+          mockSessionRun.mockImplementationOnce(async (_task: unknown, opts?: { onRunScope?: (h: { quietSince: () => number | null }) => void }) => {
+            opts?.onRunScope?.({ quietSince: () => Date.now() - RUN_IDLE_GRACE_MS - 1 });
+            await held;
+            return 'done';
+          });
+          // Not awaited: a run that writes no event yet has not flushed its response headers.
+          open = jsonFetch('/api/sessions/no-question-1/run', { method: 'POST', body: JSON.stringify({ task: 'run the long export', protocol: 1 }) });
+          for (let i = 0; i < 400 && ex.activeCount === 0; i++) await new Promise<void>((r) => setTimeout(r, 5));
+          expect(ex.activeCount, 'positive control: the run is held').toBe(1);
+          repayRateWindow();
+          const second = await jsonFetch('/api/sessions/no-question-2/run', { method: 'POST', body: JSON.stringify({ task: 'something else', protocol: 1 }) });
+          expect(second.status).toBe(429);
+          expect(await second.json()).toEqual({ error: 'run_queue_full', capacity: 1, parked: 0 });
+        } finally {
+          // Restored first, so a failure above cannot leave a cap of one to the cases after it.
+          engineRef.getRunExecutor = originalGetRunExecutor;
+          release();
+          await jsonFetch('/api/sessions/no-question-1/abort', { method: 'POST' }).then((r) => r.text()).catch(() => undefined);
+          first = await open?.catch(() => undefined);
+          await first?.body?.cancel().catch(() => undefined);
+        }
+        await expectSlotReclaimed(slots, 'no-question-1');
+        expect(first?.status, 'positive control: the first run was started').toBe(200);
+      });
+
+      it('refuses a run once the held runs reach the hard bound, even when every one of them is free', async () => {
+        const { RUN_IDLE_GRACE_MS } = await import('../core/run-executor.js');
+        // Cap 1: the bound on held runs is 2. Both parked runs are free, so the cap alone would let a third start.
+        const r = await parkRuns(1, ['bound-cap-1', 'bound-cap-2'], () => Date.now() - RUN_IDLE_GRACE_MS - 1, 'bound-cap-3');
+        expect(r.status).toBe(429);
+        expect(r.body).toEqual({ error: 'run_queue_full', capacity: 1, parked: 2 });
+      });
     });
 
     // A run that ends only releases the slot it owns.
@@ -7491,7 +7632,7 @@ describe('LynoxHTTPApi', () => {
 
     async function connect(
       author: string | undefined, asMandate: boolean, id = 'books',
-      opts: { clientIdKey?: string; others?: import('../core/api-store.js').ApiProfile[]; unreleased?: boolean; method?: 'GET' | 'POST' | 'HEAD'; query?: string; lang?: string; scope?: string; login?: typeof MANDATE_LOGIN } = {},
+      opts: { clientIdKey?: string; others?: import('../core/api-store.js').ApiProfile[]; unreleased?: boolean; noClientId?: boolean; method?: 'GET' | 'POST' | 'HEAD'; query?: string; lang?: string; scope?: string; login?: typeof MANDATE_LOGIN } = {},
     ): Promise<{ status: number; text: string; state: string | null; location: string }> {
       const { ApiStore } = await import('../core/api-store.js');
       const store = new ApiStore();
@@ -7505,7 +7646,7 @@ describe('LynoxHTTPApi', () => {
       // still stored, and the checks read stored profiles.
       for (const other of opts.others ?? []) expect(store.register(other)).toBe(false);
       mockGetApiStore.mockReturnValue(store);
-      mockSecretResolve.mockImplementation((n: string) => (n === 'BOOKS_CLIENT_ID' ? 'client-id-stored' : n === 'BOOKS_CLIENT_SECRET' ? 'client-secret-stored' : null));
+      mockSecretResolve.mockImplementation((n: string) => (n === 'BOOKS_CLIENT_ID' && !opts.noClientId ? 'client-id-stored' : n === 'BOOKS_CLIENT_SECRET' ? 'client-secret-stored' : null));
       const presets = await vi.importActual<typeof import('../core/oauth-presets.js')>('../core/oauth-presets.js');
       mockDerivePresetEndpoints.mockImplementation((pid: string, params: Record<string, unknown> | undefined) => presets.derivePresetEndpoints(pid, params));
       const priorSecret = process.env['LYNOX_HTTP_SECRET'];
@@ -7856,14 +7997,32 @@ describe('LynoxHTTPApi', () => {
       expect(r.status).toBe(302);
     });
 
+    // The way on is storing the client id under another name, which a mandate's session cannot:
+    // it is told who can.
+    const OWNER_STORES_IT = 'Only the owner of this instance can change that. Let the owner know, then ask for a new link.';
+    const STORE_IT = 'Store the client id under its own name, then ask for a new link.';
     it.each([
-      ['a mandate\'s session', TAG, true],
-      ['the owner\'s session', undefined, false],
-    ])('does not put a client secret into the link for %s', async (_label, author, asMandate) => {
+      ['a mandate\'s session', TAG, true, OWNER_STORES_IT, STORE_IT],
+      ['the owner\'s session', undefined, false, STORE_IT, OWNER_STORES_IT],
+    ])('does not put a client secret into the link for %s', async (_label, author, asMandate, says, saysNot) => {
       const r = await connect(author, asMandate, 'books', { clientIdKey: 'BOOKS_CLIENT_SECRET' });
       expect(r.status).toBe(409);
       expect(r.location).not.toContain('client-secret-stored');
-      expect(r.text).toContain('also holds a credential');
+      expect(r.text).toContain(says);
+      expect(r.text).not.toContain(saysNot);
+      expect(r.state).toBeNull();
+    });
+
+    // Missing is not withheld: the owner's session stores it again, a mandate's is told who can.
+    it.each([
+      ['a mandate\'s session', TAG, true, 'Only the owner of this instance can store it again. Let the owner know, then ask for a new link.', 'Set it again'],
+      ['the owner\'s session', undefined, false, 'Set it again, then ask for a new link.', 'Only the owner'],
+    ])('starts nothing for %s when the client id has left the vault', async (_label, author, asMandate, says, saysNot) => {
+      const r = await connect(author, asMandate, 'books', { noClientId: true });
+      expect(r.status).toBe(409);
+      expect(r.text).toContain('The client id for this profile is no longer in the vault.');
+      expect(r.text).toContain(says);
+      expect(r.text).not.toContain(saysNot);
       expect(r.state).toBeNull();
     });
   });
@@ -24120,6 +24279,23 @@ describe('GET /api/oauth/callback — the half behind the cookie check', () => {
       const res = await complete(cookie);
       expect(res.status).toBe(409);
       expect(await res.text()).toContain('has not released the credentials');
+      expect(mockSecretSet).not.toHaveBeenCalled();
+    });
+
+    // Missing is not withheld: the owner's session stores the pair again, a mandate's is told who can.
+    it.each([
+      ['a mandate\'s session', { tag: TAG, mandateId: MID }, 'Only the owner of this instance can store them again. Let the owner know, then ask for a new link.', 'Set them again'],
+      ['the owner\'s session', undefined, 'Set them again, then ask for a new link.', 'Only the owner'],
+    ])('stores nothing for %s when the client pair has left the vault', async (_label, by, says, saysNot) => {
+      const { cookie, store } = await arrange(by === undefined ? {} : { by });
+      if (by !== undefined) store.register({ ...store.get(PROFILE)!, created_by: TAG });
+      mockSecretResolve.mockImplementation(() => null);
+      const res = await complete(cookie);
+      expect(res.status).toBe(409);
+      const text = await res.text();
+      expect(text).toContain('The credentials for this connection are no longer in the vault.');
+      expect(text).toContain(says);
+      expect(text).not.toContain(saysNot);
       expect(mockSecretSet).not.toHaveBeenCalled();
     });
 
