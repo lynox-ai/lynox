@@ -128,7 +128,7 @@ describe('an undone run’s page', () => {
 		targets = [back, live, text, liveText];
 		await render();
 		const befores = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-before"]')];
-		expect(befores.map((el) => [el.tagName, el.textContent?.trim()])).toEqual([['SPAN', 'Alt 1'], ['DEL', 'Alt 2'], ['SPAN', '- Alt 3'], ['DEL', '- Alt 4']]);
+		expect(befores.map((el) => [el.tagName, el.textContent?.trim()])).toEqual([['SPAN', 'Alt 1'], ['DEL', 'Alt 2'], ['SPAN', 'Alt 3'], ['DEL', '- Alt 4']]);
 		expect(['no-underline', 'bg-danger/10', 'dark:bg-danger/20'].every((c) => befores[3]!.classList.contains(c))).toBe(true);
 		expect(befores[0]!.classList.contains('text-text')).toBe(true);
 		expect(befores[0]!.classList.contains('text-danger')).toBe(false);
@@ -136,6 +136,22 @@ describe('an undone run’s page', () => {
 		// Marked by a tint, not struck: a line through a „1“ reads as „4“.
 		expect(['no-underline', 'bg-danger/10', 'dark:bg-danger/20'].every((c) => befores[1]!.classList.contains(c))).toBe(true);
 		expect(befores[2]!.classList.contains('text-text')).toBe(true);
+	});
+
+	// A text diff on a target taken back: neither line carries a sign, the line that holds again in
+	// the normal colour, the one that no longer holds grey (as a field diff reads, U-228).
+	it('shows the lines of a text diff taken back without a sign, and keeps the signs on a live one', async () => {
+		const text = { ...written(3, true), diff: { kind: 'text', from: 0, removed: ['Alt 3'], added: ['Neu 3'] } } as BulkTarget;
+		const liveText = { ...written(4, false), diff: { kind: 'text', from: 0, removed: ['Alt 4'], added: ['Neu 4'] } } as BulkTarget;
+		targets = [text, liveText];
+		await render();
+		const befores = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-before"]')];
+		const afters = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-after"]')];
+		expect(befores.map((el) => el.textContent)).toEqual(['Alt 3', '- Alt 4']);
+		expect(afters.map((el) => el.textContent)).toEqual(['Neu 3', '+ Neu 4']);
+		expect(befores[0]!.classList.contains('text-text')).toBe(true);
+		expect(afters[0]!.classList.contains('text-text-subtle')).toBe(true);
+		expect(afters[1]!.classList.contains('text-success')).toBe(true);
 	});
 
 	it('shows a before-value with hidden characters marked, taken back or tinted, in a cell that breaks a long value', async () => {
@@ -148,7 +164,7 @@ describe('an undone run’s page', () => {
 		targets = [back, live, text, liveText];
 		await render();
 		const befores = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-before"]')];
-		expect(befores.map((el) => [el.tagName, el.textContent?.trim()])).toEqual([['SPAN', marked], ['DEL', marked], ['SPAN', `- ${marked}`], ['DEL', `- ${marked}`]]);
+		expect(befores.map((el) => [el.tagName, el.textContent?.trim()])).toEqual([['SPAN', marked], ['DEL', marked], ['SPAN', marked], ['DEL', `- ${marked}`]]);
 		// None of the hidden characters reaches the page as itself.
 		for (const el of befores) expect(/[\u202E\u200B\u0007]/.test(el.textContent ?? '')).toBe(false);
 		// The field cell and the text block both break a long value inside the cell.
