@@ -251,10 +251,10 @@ describe('a tool\'s own confirmation', () => {
 		expect([...bar.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['Review. Allow all.', 'team@example.ch']);
 	});
 
-	it('a model\'s question draws no box', async () => {
+	it('a model\'s question boxes its value too: the box says "a value, exactly so", not "a tool asks"', async () => {
 		i18n.setLocale('en');
 		const bar = await renderPrompt(['A', 'B', '\x00'], undefined, undefined, { question: 'Pick a@x.com?', segments: [{ kind: 'frame', text: 'Pick ' }, { kind: 'value', text: 'a@x.com' }] });
-		expect(bar.querySelector('bdi[data-foreign-value]')).toBeNull();
+		expect([...bar.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['a@x.com']);
 	});
 
 	it('the hint is there as soon as there is text, before any send: on a phone Enter is a new line', async () => {

@@ -3717,7 +3717,7 @@
 						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed max-h-64 overflow-y-auto scrollbar-thin [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5">
 							<!-- eslint-disable-next-line svelte/no-at-html-tags -- renderPromptSegments/renderPromptMarkdown (utils/prompt-markdown.ts): marked with escaping overrides, then DOMPurify with a pinned tag/attribute list; segment values are spliced in afterwards, HTML-escaped -->
 							{@html pendingPermission.segments
-								? renderPromptSegments(pendingPermission.segments, { box: toolConsent !== undefined })
+								? renderPromptSegments(pendingPermission.segments)
 								: renderPromptMarkdown(pendingPermission.question)}
 						</div>
 						{#if questionBelow > 0}
@@ -4176,10 +4176,26 @@
 				</div>
 
 				{#if isStreaming && !pendingPermission}
+					<!-- While a turn runs, a typed message queues behind it. On a desktop Enter does that;
+					     on a touch screen Enter is a newline, so without this button the only ways out were
+					     to wait or to stop. It stands LEFT of stop, so stop keeps its place at the right
+					     end whether or not there is text, and typing does not move it under the thumb.
+					     Hidden while recording, as in the idle row. -->
+					{#if !recording && (inputText.trim() || pendingFiles.length > 0)}
+						<button
+							onclick={handleSend}
+							disabled={inputGateDisabled || !!pendingChangeset}
+							class="shrink-0 h-11 w-11 flex items-center justify-center rounded-full bg-accent text-accent-fg hover:opacity-90 disabled:opacity-30 transition-all"
+							aria-label={t('chat.send')}
+						>
+							<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" /></svg>
+						</button>
+					{/if}
 					<button
 						onclick={() => abortRun()}
 						class="shrink-0 h-11 w-11 flex items-center justify-center rounded-full border border-danger/30 bg-danger/15 text-danger hover:bg-danger/25 transition-all"
 						aria-label={t('chat.abort')}
+						title={t('chat.abort')}
 					>
 						<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor"><rect x="5" y="5" width="10" height="10" rx="1" /></svg>
 					</button>

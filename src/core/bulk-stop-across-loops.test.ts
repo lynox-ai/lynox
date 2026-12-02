@@ -622,3 +622,32 @@ describe('the owner\'s stop as a mark in the ledger', () => {
     expect(runRow(runId).stop_requested_at).toBeNull();
   });
 });
+
+describe('a loop that lost its lease ends displaced on a refusal it reads off the run', () => {
+  const cases: [string, (runId: string) => { runId: string; effect?: 'bulk_apply' | 'bulk_undo' }][] = [
+    ['no such run', () => ({ runId: 'no-such-run' })],
+    ['the effect does not match the run', (runId) => ({ runId, effect: 'bulk_undo' })],
+    ['the run is no longer approved or writing', (runId) => {
+      engA.getDb().prepare(`UPDATE bulk_runs SET phase = 'done' WHERE id = ?`).run(runId);
+      return { runId };
+    }],
+    ['the other loop halted the run', (runId) => {
+      ledA.halt(runId, BULK_HALT_REASONS.failureRate);
+      return { runId };
+    }],
+  ];
+  it.each(cases)('%s: refused while the loop holds the lease, displaced once another loop took it over', async (_what, set) => {
+    const { runId: id, initial, tid } = approvedRun(1);
+    const lease = bTakesLease(tid);
+    const { runId, effect } = set(id);
+    const m = memory(initial);
+    const before = runId === id ? runRow(id) : undefined;
+    expect((await runB(runId, m.writer, ledB, lease, effect ? { effect } : {})).status).toBe('refused');
+    aTakesOver(tid);
+    const out = await runB(runId, m.writer, ledB, lease, effect ? { effect } : {});
+    expect(out.status).toBe('displaced');
+    expect(out.pushSummary).toBeUndefined();
+    expect(m.writes).toEqual([]);
+    if (before !== undefined) expect(runRow(id)).toEqual(before);
+  });
+});
