@@ -216,8 +216,8 @@ describe('T-2: plans that then run for someone else', () => {
 		]);
 		setLocale('en');
 		expect(takeoverLines(p, fmt).filter((l) => l.kind === 'member_change').map((l) => l.text)).toEqual([
-			"These plans then run under your name instead of ida@x.ch's: P1, P2.",
-			'The plan “P3” then runs under bo@x.ch\'s name instead of ida@x.ch\'s.',
+			'These plans then run under your name instead of the name of ida@x.ch: P1, P2.',
+			'The plan “P3” then runs under the name of bo@x.ch instead of ida@x.ch.',
 		]);
 	});
 	it('the other forms: one plan to the owner, several to another member', () => {
@@ -247,7 +247,7 @@ describe('T-2: plans that then run for someone else', () => {
 			setLocale('en');
 			expect(lines(same)).toEqual([
 				'This plan uses the workflow “Rechnungen”, which ida@x.ch changed. If you take over the plan, you also take over the workflow. These plans then run again too: P1, P2.',
-				"These plans then run under your name instead of ida@x.ch's.",
+				'These plans then run under your name instead of the name of ida@x.ch.',
 			]);
 		});
 		it('other plans than F2 lists keep their own list: one more, one other, part of it', () => {
@@ -338,7 +338,7 @@ describe('T-4 or T-5: whom the plan runs for afterwards', () => {
 		);
 		setLocale('en');
 		expect(takeoverLines(stays(['workflow-created', 'workflow-edited']), fmt).find((l) => l.kind === 'runs_as_member')?.text).toBe(
-			'bo@x.ch changed the workflow Rechnungen and still has access. So after you take over, the plan runs under bo@x.ch\'s name, not yours. If that access ends, the plan pauses again, and you can take it over once more.',
+			'bo@x.ch changed the workflow Rechnungen and still has access. So after you take over, the plan runs under the name of bo@x.ch, not under yours. If that access ends, the plan pauses again, and you can take it over once more.',
 		);
 	});
 });

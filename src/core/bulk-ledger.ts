@@ -569,8 +569,9 @@ function leaseArgs(lease: BulkLease | null): string[] {
 
 // A target the run found already holding its planned value with no send of its own that may have
 // landed ({@link BulkLedger.recordApplied}, `already`): never sent to (`found_unsent = 1`), or, on
-// an external run, every send refused by the host before the find (`found_unsent = 2`). It counts
-// as applied, but the run changed nothing there. A send after the find (a loop that lost its
+// an external run, every send refused by the host, before the find or after it
+// ({@link BulkLedger.markRefused}) (`found_unsent = 2`). It counts as applied, but the run
+// changed nothing there. A send after the find (a loop that lost its
 // claim) makes it written again in the heads and the external undo; under `found_unsent = 1` any
 // send does, as a run from before `unknown_sends` cannot tell a refused one. A run from before
 // `unsent_tracked` leaves such a target at `found_unsent = 0`, as written. A host that applies a
@@ -4211,9 +4212,26 @@ export class BulkLedger {
    *  included), or never left (a blocked address): it did not change the target. Not a
    *  redirect. Called at most once per send. */
   markRefused(runId: string, seq: number, lease: BulkLease | null = null): BulkFenced {
-    const hit = this.engineDb.getDb().prepare(`UPDATE bulk_targets SET unknown_sends = unknown_sends - 1 WHERE run_id = ? AND seq = ? AND unknown_sends > 0${leaseWhere(lease)}`)
-      .run(runId, seq, ...leaseArgs(lease)).changes === 1;
-    return this.leaseOnly(hit, lease);
+    const db = this.engineDb.getDb();
+    return db.transaction((): BulkFenced => {
+      const hit = db.prepare(`UPDATE bulk_targets SET unknown_sends = unknown_sends - 1 WHERE run_id = ? AND seq = ? AND unknown_sends > 0${leaseWhere(lease)}`)
+        .run(runId, seq, ...leaseArgs(lease)).changes === 1;
+      // A target another loop already recorded, while this send was still open, is one the run
+      // found as planned once every send to it is refused: a successful send stays counted in
+      // `unknown_sends`, so none of the run's sends landed there. The same mark the find sets
+      // ({@link recordApplied}, `already`), external runs only, as there.
+      if (hit) {
+        const system = db.prepare('SELECT target_system FROM bulk_runs WHERE id = ?').get(runId) as { target_system: string } | undefined;
+        if (system !== undefined && externalHostOf(system.target_system) !== null) {
+          db.prepare(
+            `UPDATE bulk_targets SET found_unsent = 2
+               WHERE run_id = ? AND seq = ? AND applied_at IS NOT NULL AND undone_at IS NULL AND write_sent = 1 AND unknown_sends = 0 AND found_unsent = 0
+               AND EXISTS (SELECT 1 FROM bulk_runs WHERE id = ? AND unsent_tracked = 1)`,
+          ).run(runId, seq, runId);
+        }
+      }
+      return this.leaseOnly(hit, lease);
+    })();
   }
 
   /** Give a claimed target back unwritten, for a loop that stops before writing it. With `held`
