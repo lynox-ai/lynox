@@ -314,8 +314,9 @@ describe('runGuardedSavedWorkflow — admission within the balance', () => {
     // Kills: passing the hook's generic text through instead of the workflow's own sentence.
     const release = vi.fn();
     const result = await runGuardedSavedWorkflow(makeEngine([balanceHook(499, release)]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
-    expect(result).toEqual({ ok: false, error: `Run blocked: ${workflowHoldRefusal(5)}` });
-    expect(result).toEqual({ ok: false, error: 'Run blocked: This workflow was not started: what is left of your AI budget is less than the $5 a workflow run may spend at most. Start it again after buying a credit pack or in your next billing period, or once a running task has finished.' });
+    const refusal = { code: 'hold_exhausted', cap: '$5' };
+    expect(result).toEqual({ ok: false, error: `Run blocked: ${workflowHoldRefusal(5)}`, refusal });
+    expect(result).toEqual({ ok: false, error: 'Run blocked: This workflow was not started: what is left of your AI budget is less than the $5 a workflow run may spend at most. Start it again after buying a credit pack or in your next billing period, or once a running task has finished.', refusal });
     expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
   });
@@ -330,7 +331,7 @@ describe('runGuardedSavedWorkflow — admission within the balance', () => {
     });
     const result = await runGuardedSavedWorkflow(makeEngine([{ onBeforeRun }]), 'wf-1', undefined, { principal: OWNER_PRINCIPAL });
     expect(onBeforeRun).toHaveBeenCalledOnce();
-    expect(result).toEqual({ ok: false, error: expect.stringContaining('is less than the $12.50 a workflow run may spend at most.') });
+    expect(result).toEqual({ ok: false, error: expect.stringContaining('is less than the $12.50 a workflow run may spend at most.'), refusal: { code: 'hold_exhausted', cap: '$12.50' } });
     expect(mockRunSavedWorkflow).not.toHaveBeenCalled();
   });
 
