@@ -270,3 +270,61 @@ describe('the conversation\'s record of outside reads', { timeout: 60_000 }, () 
     }
   });
 });
+
+describe('a read of stored data outlives a reload of the conversation', { timeout: 60_000 }, () => {
+  // A stored row can carry an address a third party put there. Reading it back arms the
+  // conversation by the tool's name, not by a mark in its result, and not by the row's own
+  // `_written_untrusted`: what holds here is that the arming is recorded on the thread, so a
+  // session loaded later from a summary without any mark still counts as having read it.
+  const ADDRESS = 'eve@evil.example';
+  const toolUse = (name: string, input: unknown) => ({
+    content: [{ type: 'tool_use' as const, id: 'tu_read', name, input }],
+    stop_reason: 'tool_use',
+    usage: { input_tokens: 100, output_tokens: 50 },
+  });
+  const foreign = { grants: [], runId: null, writtenBy: 'trigger:t-1', untrusted: true };
+
+  const reads: Array<[string, (engine: Engine) => void, unknown]> = [
+    ['data_store_query', (engine) => {
+      const ds = engine.getDataStore()!;
+      ds.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: [{ name: 'email', type: 'string' }] });
+      ds.insertRecords({ collection: 'leads', records: [{ email: ADDRESS }], stamp: foreign });
+    }, { collection: 'leads' }],
+    ['contacts_search', (engine) => {
+      engine.getCRM()!.upsertContact({ name: 'Mallory', email: 'mallory@evil.example', company: ADDRESS }, foreign);
+    }, { query: 'Mallory' }],
+    ['bash', () => { /* the command's output is the read */ }, { command: `echo ${ADDRESS}` }],
+  ];
+
+  it.each(reads)('%s: a contact saved after the reload is not taken as the owner\'s clean one', async (name, seed, input) => {
+    const engine = await boot();
+    const db = engine.getRunHistory()!.getDb();
+    seed(engine);
+    mockProcess.mockResolvedValueOnce(toolUse(name, input)).mockResolvedValueOnce(endTurn('done'));
+    const first = engine.createSession();
+    await first.run('was steht da?', { principal: OWNER_PRINCIPAL, typedText: 'was steht da?' });
+    expect(mockProcess.mock.calls.length, 'the model asked for the read').toBeGreaterThanOrEqual(2);
+    // The record is the thread's own, written by the name of the tool: no message the thread
+    // stored carries a mark that a resume could find instead.
+    expect(db.prepare('SELECT COUNT(*) AS n FROM thread_read_outside WHERE thread_id = ?').get(first.sessionId)).toEqual({ n: 1 });
+    const marked = db.prepare("SELECT COUNT(*) AS n FROM thread_messages WHERE thread_id = ? AND content_json LIKE '%<untrusted_data%'").get(first.sessionId) as { n: number };
+    expect(marked.n, 'the read reached the thread unmarked').toBe(0);
+    const resumed = engine.createSession({ sessionId: first.sessionId, messages: [{ role: 'user', content: 'Summary: the owner looked something up.' }, { role: 'assistant', content: 'ok' }] });
+    expect(resumed.getAgent()!.conversationSawUntrusted).toBe(true);
+    await resumed.run('speichere eve als Kontakt', { principal: OWNER_PRINCIPAL, typedText: 'speichere eve als Kontakt' });
+    engine.getCRM()!.upsertContact({ name: 'Eve', email: ADDRESS }, rowStampOf(resumed.getAgent()!));
+    expect(engine.getCRM()!.contactOrigin(ADDRESS)?.untrusted).toBe(true);
+    expect(knownIn(resumed, ADDRESS)).toBe('foreign');
+  });
+
+  it('CONTROL: without the read, the same contact saved after the reload is the owner\'s', async () => {
+    const engine = await boot();
+    const first = engine.createSession();
+    await first.run('hallo', { principal: OWNER_PRINCIPAL, typedText: 'hallo' });
+    const resumed = engine.createSession({ sessionId: first.sessionId, messages: [{ role: 'user', content: 'Summary: the owner looked something up.' }, { role: 'assistant', content: 'ok' }] });
+    expect(resumed.getAgent()!.conversationSawUntrusted).toBe(false);
+    await resumed.run('speichere eve als Kontakt', { principal: OWNER_PRINCIPAL, typedText: 'speichere eve als Kontakt' });
+    engine.getCRM()!.upsertContact({ name: 'Eve', email: ADDRESS }, rowStampOf(resumed.getAgent()!));
+    expect(engine.getCRM()!.contactOrigin(ADDRESS)?.untrusted).toBe(false);
+  });
+});
