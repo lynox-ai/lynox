@@ -241,6 +241,21 @@ const SITES: Readonly<Record<string, { ended: Witness; live: Witness }>> = {
  */
 const LIVENESS = new Set(['isLive', 'isMandateLive', 'mandateLive', '_mandateLive']);
 
+/**
+ * The store's reads of an end itself (`MandateEnds.endRow`, `endOf`). A call of them on a store
+ * (`ends.endRow(id)`) is counted like a liveness call; a bare `endRow()` is another function's own
+ * name (the CSV reader's row end), so only the method form counts.
+ */
+const END_READS = new Set(['endRow', 'endOf']);
+
+/**
+ * The adapter itself: `liveIn(ends)` is the function a gate takes; `liveIn(ends)(id)` asks on its
+ * own. That call is counted, unless it is the whole of a function named as a liveness name
+ * (`const isLive = (id) => liveIn(ends)(id)`): such a function is the adapter under another name,
+ * and its own calls are counted by that name.
+ */
+const ADAPTER = 'liveIn';
+
 /** Where the rule itself is written: the store of ends, and the predicate. */
 const LIVENESS_HOME = new Set(['src/core/mandate-ends.ts', 'src/core/request-principal.ts']);
 
@@ -252,6 +267,9 @@ const NOT_A_GRANT: Readonly<Record<string, string>> = {
   'src/core/bulk-ledger.ts · deadReads · triggers.isLive': 'whether a preview trigger still fires',
   'src/core/workspace-rel.ts · workspaceBase · isLive': 'whether a workspace anchor is still open',
   'src/core/workspace-rel.ts · sidecarBase · isLive': 'whether a workspace anchor is still open',
+  'src/core/engine.ts · endOf · ends.endRow': 'when a member\'s grant ended, to pause its plan: a proof of an end, stricter than liveness',
+  'src/core/worker-loop.ts · #gatePause · ends.endRow': 'when a member\'s grant ended, to pause its plan: a proof of an end, stricter than liveness',
+  'src/core/worker-loop.ts · #pauseForStop · ends.endRow': 'when a member\'s grant ended, to pause its plan: a proof of an end, stricter than liveness',
 };
 
 /**
@@ -288,6 +306,24 @@ function directLiveness(file: string, text: string): string[] {
     }
     return false;
   };
+  // `liveIn(ends)(id)` as the whole of a function that passes its parameters on, under a liveness name.
+  const namedAdapter = (node: ts.CallExpression): boolean => {
+    for (let a: ts.Node | undefined = node.parent; a !== undefined && !ts.isSourceFile(a); a = a.parent) {
+      if (ts.isArrowFunction(a) || ts.isFunctionExpression(a) || ts.isMethodDeclaration(a) || ts.isFunctionDeclaration(a)) {
+        const body = a.body;
+        const whole = body === node
+          || (body !== undefined && ts.isBlock(body) && body.statements.length === 1 && ts.isReturnStatement(body.statements[0]!) && body.statements[0].expression === node);
+        const params = a.parameters.map((p) => p.name.getText(sf));
+        const passes = node.arguments.length === params.length && node.arguments.every((arg, i) => ts.isIdentifier(arg) && arg.text === params[i]);
+        const holder = ts.isArrowFunction(a) || ts.isFunctionExpression(a) ? a.parent : a;
+        const named = (ts.isMethodDeclaration(holder) || ts.isFunctionDeclaration(holder) || ts.isVariableDeclaration(holder)
+          || ts.isPropertyAssignment(holder) || ts.isPropertyDeclaration(holder) || ts.isParameter(holder)) && holder.name !== undefined
+          ? holder.name.getText(sf) : undefined;
+        return whole && passes && named !== undefined && LIVENESS.has(named);
+      }
+    }
+    return false;
+  };
   const visit = (node: ts.Node, where: string | undefined): void => {
     let here = where;
     if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isGetAccessor(node)) && node.name) here = node.name.getText(sf);
@@ -296,8 +332,12 @@ function directLiveness(file: string, text: string): string[] {
     if (ts.isCallExpression(node)) {
       const e = node.expression;
       const name = ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : undefined;
-      if (name !== undefined && LIVENESS.has(name) && !handedToGate(node)) {
+      const endRead = name !== undefined && END_READS.has(name) && ts.isPropertyAccessExpression(e);
+      if (name !== undefined && (LIVENESS.has(name) || endRead) && !handedToGate(node)) {
         found.push(`${file} · ${here ?? '(top level)'} · ${e.getText(sf).replace(/\s+/g, '')}`);
+      }
+      if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === ADAPTER && !handedToGate(node) && !namedAdapter(node)) {
+        found.push(`${file} · ${here ?? '(top level)'} · ${ADAPTER}(…)`);
       }
     }
     ts.forEachChild(node, (child) => visit(child, here));
@@ -563,6 +603,28 @@ describe('the scan the list is held against', () => {
       'src/z.ts · (top level) · ends.isLive',
       'src/z.ts · (top level) · ends.isLive',
       'src/z.ts · (top level) · (ends??always).isLive',
+    ]);
+  });
+
+  it('finds the adapter called on its own and a store\'s read of an end, and lets the adapter under a liveness name be', () => {
+    const text = [
+      'if (!liveIn(ends)(id)) refuse();',
+      'const ok = grantHasEnded(id, liveIn(ends));',
+      'const isLive = (id) => liveIn(ends)(id);',
+      'const alive = (id) => liveIn(ends)(id);',
+      'const isMandateLive = (id) => liveIn(ends)(id) || owner;',
+      'class A { _mandateLive(id) { return liveIn(this.ends)(id); } }',
+      'function plan(isLive = (id) => liveIn(ends)(id)) {}',
+      'const row = ends.endRow(id);',
+      'const at = store.endOf(id);',
+      'endRow();',
+    ].join('\n');
+    expect(directLiveness('src/z.ts', text)).toEqual([
+      'src/z.ts · (top level) · liveIn(…)',
+      'src/z.ts · alive · liveIn(…)',
+      'src/z.ts · isMandateLive · liveIn(…)',
+      'src/z.ts · (top level) · ends.endRow',
+      'src/z.ts · (top level) · store.endOf',
     ]);
   });
 

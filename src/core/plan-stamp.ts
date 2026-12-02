@@ -6,7 +6,7 @@ import type { MandateEnds } from './mandate-ends.js';
 import { isPaused } from './plan-pause.js';
 import type { StampEntry } from './plan-run-context.js';
 import { bindingOf, connectionShown, connectionWaits, memberConnectionReader } from './profile-secret-view.js';
-import { isOwnerPrincipal, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate, planMembers, principalHasEnded, principalTag, type RequestPrincipal } from './request-principal.js';
+import { isOwnerPrincipal, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate, planMembers, principalHasEnded, principalTag, type PlanMandate, type RequestPrincipal } from './request-principal.js';
 import type { RunHistory } from './run-history.js';
 import type { InlinePipelineStep, PipelineMode, PlannedPipeline, TriggerRecord } from '../types/index.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
@@ -34,7 +34,7 @@ interface StoredStamp {
  * connected under. One without a grant id cannot be told from its successor, so it is not listed.
  */
 export function stampEntriesFor(
-  planOf: RequestPrincipal,
+  planOf: PlanMandate['principal'],
   apiStore: Pick<ApiStore, 'knownProfiles'>,
   ends: Pick<MandateEnds, 'isLive'> | null,
 ): StampEntry[] {
@@ -232,7 +232,7 @@ export function stampListState(
   raw: string | null,
   confirmedAt: string | null,
   workflowConfirmedAt: string | null,
-  planOf: RequestPrincipal,
+  planOf: PlanMandate['principal'],
   apiStore: Pick<ApiStore, 'knownProfiles'>,
   ends: Pick<MandateEnds, 'isLive'> | null,
 ): StampListShown | null {
