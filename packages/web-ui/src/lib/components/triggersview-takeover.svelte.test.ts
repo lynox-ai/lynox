@@ -180,7 +180,7 @@ describe('the line above a waiting row names the way the row offers (U-276)', ()
 		expect(target.querySelector('[data-trigger-held]')).toBeNull();
 	});
 	it('a waiting bulk run\'s trigger names the run\'s preview, and offers neither a confirmation nor a takeover, nor marks one', async () => {
-		rows = [{ id: 'bulk-r1', title: 'Preise anpassen', status: 'open', effect: 'bulk_apply', source: 'manual', confirmed_at: null, created_by: 'mandate:ida@treuhand-mueller-partner.ch' }];
+		rows = [{ id: 'bulk-r1', title: 'Preise anpassen', status: 'open', effect: 'bulk_apply', source: 'manual', confirmed_at: null, created_by: 'mandate:ida@example.invalid' }];
 		await render();
 		expect(hint()).toBe('Gehört zu einem Bulk-Lauf. Freigeben kannst du ihn in der Vorschau des Laufs.');
 		expect(button()).toBeNull();
