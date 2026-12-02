@@ -137,6 +137,7 @@ import {
   initEmbeddingProvider,
   initKnowledgeLayer,
   setupMemoryStoreSubscription,
+  knowledgeMask,
 } from './engine-init.js';
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
@@ -1880,6 +1881,8 @@ export class Engine {
       // The log a mandate's derived entry is recorded in (660a-3); read per write, like the
       // flag above.
       () => this._toolContext.auditLog,
+      // The flat file's mask, read per write.
+      knowledgeMask(() => this.secretStore),
     );
 
     // Durable Knowledge Substrate (DK.1): construct the KnowledgeStore + expose it to the
@@ -2541,13 +2544,8 @@ export class Engine {
           // the runtime-bound hooks. checkDueFollowups marks-reminded BEFORE the
           // hook, so a slow/failed notify can't double-remind on the next tick.
           this._mailContext.hooks.onFollowupDue = async (followup) => {
-            await this._notificationRouter.notify({
-              title: 'Follow-up fällig',
-              body: followup.reason
-                ? `${followup.reason} (an ${followup.recipient})`
-                : `Antwort ausstehend von ${followup.recipient}`,
-              priority: 'normal',
-            });
+            const { followupDuePush } = await import('../integrations/mail/context.js');
+            await this._notificationRouter.notify(followupDuePush(followup));
           };
         }
         this._inboxRuntime = runtime;
