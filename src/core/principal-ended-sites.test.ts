@@ -28,6 +28,7 @@ const GATES: Readonly<Record<string, string>> = {
   '#stopIfStarterEnded': 'src/core/worker-loop.ts',
   sourceRefusal: 'src/orchestrator/run-source.ts',
   stopForEndedAuthor: 'src/orchestrator/runner.ts',
+  _workflowAuthorEnded: 'src/server/http-api.ts',
 };
 
 /**
@@ -46,7 +47,7 @@ const SITES: Readonly<Record<string, { ended: Witness; live: Witness }>> = {
     ended: ['src/core/approval-executor.test.ts', 'a mail a mandate filed is not sent once that mandate has ended'],
     live: ['src/core/approval-executor.test.ts', 'control: the same mail of a live mandate is sent'],
   },
-  'src/core/plan-takeover.ts · holds · principalHasEnded · member': {
+  'src/core/takeover-core.ts · holds · principalHasEnded · member': {
     ended: ['src/core/plan-takeover.test.ts', 'a member whose end is proven is covered whatever its mark’s age'],
     live: ['src/core/plan-takeover.test.ts', 'a live member that changed the workflow after the pause stays, and the plan runs as that member'],
   },
@@ -86,17 +87,9 @@ const SITES: Readonly<Record<string, { ended: Witness; live: Witness }>> = {
     ended: ['src/server/http-api.test.ts', 'GET /api/triggers says on which side a member whose access ended sits'],
     live: ['src/server/http-api.test.ts', 'GET /api/triggers tells the owner what the stamp of a confirmed plan lists, and a helper nothing'],
   },
-  'src/server/http-api.ts · #stampListShown · principalHasEnded · wf': {
-    ended: ['src/server/http-api.test.ts', 'GET /api/triggers says on which side a member whose access ended sits'],
-    live: ['src/server/http-api.test.ts', 'GET /api/triggers says on which side a member whose access ended sits'],
-  },
   'src/server/http-api.ts · POST /api/sessions/:id/run · principalHasEnded · askStamp.principal': {
     ended: ['src/server/http-api.test.ts', 'does not start a mandate\'s chat run whose grant ended while the request was on its way'],
     live: ['src/server/http-api.test.ts', 'does not start a mandate\'s chat run whose grant ended while the request was on its way'],
-  },
-  'src/server/http-api.ts · GET /api/workflows/library · principalHasEnded · runAs': {
-    ended: ['src/server/http-api.test.ts', 'lists whom each workflow runs as for the owner, and whether that person\'s access ended'],
-    live: ['src/server/http-api.test.ts', 'reads the paused plans once per list and only when a listed workflow has ended, and a failed read counts none instead of failing the list'],
   },
   'src/server/http-api.ts · POST /api/workflows/:id/run · principalHasEnded · runAs': {
     ended: ['src/server/http-api.test.ts', 'refuses once that mandate\'s access ended, naming the person, and starts nothing'],
@@ -105,6 +98,30 @@ const SITES: Readonly<Record<string, { ended: Witness; live: Witness }>> = {
   'src/server/http-api.ts · POST /api/approvals/:id/decide · principalHasEnded · principalOfPrompt({ created_by: entry.createdBy, mandate_id: entry.mandateId })': {
     ended: ['src/server/http-api.test.ts', 'discards instead of approving a mail whose mandate has ended'],
     live: ['src/server/http-api.test.ts', 'control: approves a mail of a live mandate'],
+  },
+  'src/core/plan-pause.ts · pausedDoneWorkflow · principalHasEnded · member': {
+    ended: ['src/core/plan-pause.test.ts', 'names the workflow when the mark a run reads has ended now, creator or editor, with or without a grant id'],
+    live: ['src/core/plan-pause.test.ts', 'reads the mark now, not the frozen pause: a member who ended after it counts, one renewed since does not'],
+  },
+  'src/core/plan-stamp.ts · planActsForWith · principalHasEnded · m': {
+    ended: ['src/server/http-api.test.ts', 'says whom the questions of a plan and of a workflow reach besides the owner, as the run reads it'],
+    live: ['src/server/http-api.test.ts', 'says whom the questions of a plan and of a workflow reach besides the owner, as the run reads it'],
+  },
+  'src/core/plan-stamp.ts · workflowAsksWith · principalHasEnded · own': {
+    ended: ['src/server/http-api.test.ts', 'says whom the questions of a plan and of a workflow reach besides the owner, as the run reads it'],
+    live: ['src/server/http-api.test.ts', 'says whom the questions of a plan and of a workflow reach besides the owner, as the run reads it'],
+  },
+  "src/core/workflow-takeover.ts · workflowTakeoverOf · principalHasEnded · { kind: 'mandate', email, mandateId: m.id }": {
+    ended: ['src/core/workflow-takeover.test.ts', 'the preview names each mark with its role and end'],
+    live: ['src/core/workflow-takeover.test.ts', 'mixed: a live creator and an ended editor — available, and both marks are covered and recorded'],
+  },
+  'src/server/http-api.ts · _workflowAuthorEnded · principalHasEnded · author': {
+    ended: ['src/server/http-api.test.ts', "says whether the workflow a schedule runs is one whose person's access ended: not where it lives, not where it was taken over"],
+    live: ['src/server/http-api.test.ts', "says whether the workflow a schedule runs is one whose person's access ended: not where it lives, not where it was taken over"],
+  },
+  'src/server/http-api.ts · _beganMandateChange · principalHasEnded · principal': {
+    ended: ['src/server/mandate-refused-trail.test.ts', "a revoke that lands while a change's body is still arriving: the change is refused, and no row after the revoke"],
+    live: ['src/server/mandate-refused-trail.test.ts', 'a change whose outcome row cannot be written: the attempt row stands, and the failure is logged'],
   },
   'src/core/worker-loop.ts · #stopIfStarterEnded · #planHasEnded · entry': {
     ended: ['src/core/worker-loop.test.ts', 'access that ends between the dispatch and the turn stops the run before the provider'],
@@ -201,6 +218,18 @@ const SITES: Readonly<Record<string, { ended: Witness; live: Witness }>> = {
   'src/tools/builtin/api-setup.ts · releaseRequestsNote · grantHasEnded · r.mandateId': {
     ended: ['src/tools/builtin/api-setup-release.test.ts', 'the owner hears of an open request in every answer, while the mandate that asked is active'],
     live: ['src/tools/builtin/api-setup-release.test.ts', 'the owner hears of an open request in every answer, while the mandate that asked is active'],
+  },
+  'src/server/http-api.ts · #stampPlanOf · _workflowAuthorEnded · plan.workflowMember': {
+    ended: ['src/server/http-api.test.ts', "says whether the workflow a schedule runs is one whose person's access ended: not where it lives, not where it was taken over"],
+    live: ['src/server/http-api.test.ts', "says whether the workflow a schedule runs is one whose person's access ended: not where it lives, not where it was taken over"],
+  },
+  'src/server/http-api.ts · #stampListShown · _workflowAuthorEnded · wf': {
+    ended: ['src/server/http-api.test.ts', 'GET /api/triggers says on which side a member whose access ended sits'],
+    live: ['src/server/http-api.test.ts', 'GET /api/triggers says on which side a member whose access ended sits'],
+  },
+  'src/server/http-api.ts · GET /api/workflows/library · _workflowAuthorEnded · runAs': {
+    ended: ['src/server/http-api.test.ts', 'lists whom each workflow runs as for the owner, and whether that person\'s access ended'],
+    live: ['src/server/http-api.test.ts', 'reads the paused plans once per list and only when a listed workflow has ended, and a failed read counts none instead of failing the list'],
   },
 };
 
@@ -334,7 +363,7 @@ function scan(file: string, text: string): { sites: Site[]; otherUses: string[] 
         // The definition.
       } else if (ts.isIdentifier(node) && ts.isCallExpression(parent) && parent.expression === node) {
         site(name, parent);
-      } else if (ts.isPrivateIdentifier(node) && ts.isPropertyAccessExpression(parent) && parent.name === node
+      } else if (ts.isPropertyAccessExpression(parent) && parent.name === node
         && parent.expression.kind === ts.SyntaxKind.ThisKeyword && ts.isCallExpression(parent.parent) && parent.parent.expression === parent) {
         site(name, parent.parent);
       } else if (ts.isImportSpecifier(parent) && parent.propertyName === undefined) {
@@ -465,7 +494,9 @@ describe('the scan the list is held against', () => {
     expect(files).toBeGreaterThan(100);
     for (const [name, file] of Object.entries(GATES)) {
       const text = readFileSync(join(ROOT, file), 'utf8');
-      expect(text, `${file} defines no ${name}`).toMatch(name.startsWith('#') ? `  ${name}(` : `export function ${name}(`);
+      // A private method (`#name`, or `private name` in a class), else an exported function.
+      const defined = name.startsWith('#') ? `  ${name}(` : new RegExp(`^(export function |  private )${name}\\(`, 'm');
+      expect(text, `${file} defines no ${name}`).toMatch(defined);
     }
     // A file left out of the second scan holds the rule itself, and nothing else is left out.
     for (const file of LIVENESS_HOME) {
@@ -485,6 +516,8 @@ describe('the scan the list is held against', () => {
       `    const inner = () => ${PREDICATE}(\n      other,\n      live);`,
       '    this.#planHasEnded(entry);',
       '    return sourceRefusal(source, 0);',
+      '    this._workflowAuthorEnded(author);',
+      '    other._workflowAuthorEnded(author);',
       '  }',
       '}',
       `${PREDICATE}(top, live);`,
@@ -497,9 +530,11 @@ describe('the scan the list is held against', () => {
         { key: `src/x.ts · inner · ${PREDICATE} · other`, line: 7 },
         { key: 'src/x.ts · register · #planHasEnded · entry', line: 10 },
         { key: 'src/x.ts · register · sourceRefusal · source', line: 11 },
-        { key: `src/x.ts · (top level) · ${PREDICATE} · top`, line: 14 },
+        { key: 'src/x.ts · register · _workflowAuthorEnded · author', line: 12 },
+        { key: `src/x.ts · (top level) · ${PREDICATE} · top`, line: 16 },
       ],
-      otherUses: [],
+      // Only `this.<name>(…)` is a call the scan can name; on another object it is reported.
+      otherUses: ['src/x.ts:13'],
     });
   });
 
