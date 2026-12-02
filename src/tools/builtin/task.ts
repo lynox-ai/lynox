@@ -11,6 +11,8 @@ import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
 import { lastRunResultFor } from '../../core/member-connection-notes.js';
 import { noticeLanguage } from '../../core/notice-language.js';
 import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, memberEndOfStatus, type WorkerNotices } from '../../core/worker-notices.js';
+import { BULK_NOTICES } from '../../core/bulk-notices.js';
+import { BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
 import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
 import { otherRunTextBlock, setUpByPhrase, withheldRunTextNote, type OtherRun } from '../../core/other-run-text.js';
 import type { NoticeLanguage } from '../../core/notice-language.js';
@@ -73,6 +75,20 @@ const ENDED_LABEL: ReadonlyMap<string, string> = new Map([
   // Not a failure to repair: the spending cap or a check before the run kept it from starting.
   ['not_run', 'DID NOT RUN (the spending cap or a check before the run did not let it start; nothing of it happened)'],
 ]);
+/** The results of a stop lynox made, not the owner: an access that ended, an answer from another
+ *  chat it would not take. Read by the whole stored sentence, as {@link engineRunResults} reads it;
+ *  a bulk pass whose access ended before its approval is stored in the instance's language, so its
+ *  sentence is built here from the same parts, for each language and each stage it can end in. */
+const LYNOX_STOP_RESULTS: ReadonlySet<string> = new Set([
+  PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT,
+  FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT,
+  ...Object.values(BULK_NOTICES).flatMap((say) => (['preview', 'judge'] as const).map((phase) => say.halted(phase, BULK_HALT_REASONS.mandateEnded))),
+]);
+/** The label of a recorded run's end: a stop is lynox's when its stored sentence is lynox's own. */
+function endedLabel(status: string | undefined, result: string | undefined): string {
+  if (status === 'stopped' && LYNOX_STOP_RESULTS.has(result ?? '')) return 'STOPPED BY LYNOX';
+  return ENDED_LABEL.get(status ?? '') ?? 'FAILED';
+}
 
 /** How much of the stored parameter set is rendered. Shorter than the reason:
  *  it is a pointer to what was configured, not the configuration itself. */
@@ -195,7 +211,7 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefin
     withheld = foreign && otherRun !== undefined && !otherRun.fence;
     const reason = raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
     if (foreign && !withheld) fenced = reason;
-    parts.push(`last run ${ENDED_LABEL.get(t.last_run_status ?? '') ?? 'FAILED'}${when}: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below'
+    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below'
       : fenced !== undefined ? 'its text is in the block below' : reason}`);
     // …and whether that failure was the last word. `last run FAILED` alone does
     // not say: a cron row keeps its next run through a failure and tries again, a
@@ -207,7 +223,7 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefin
     // dropped before it ever fired, is not a broken one. `waiting`, `completed` and
     // `stopped` are then excluded by name, because those rows DID run: a parked one
     // comes back when its answer lands (`worker-loop.ts` re-arms it), a triaged one is
-    // finished, a stopped one ended where its owner ended it — telling the model it
+    // finished, a stopped one ended where its owner, or lynox, ended it — telling the model it
     // "will not try again" there invites the repair of a stop.
     //
     // KNOWN RESIDUAL, pinned by a test rather than left to be found: a schedule that
