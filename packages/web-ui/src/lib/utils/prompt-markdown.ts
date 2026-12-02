@@ -1,5 +1,6 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { valueSegments } from './value-breaks.js';
 
 /**
  * Markdown rendering for CONFIRMATION-PROMPT text — the prompts a human answers
@@ -324,14 +325,99 @@ export const VALUE_SLOT = '\uE000';
  * and the link override already rejects a non-allowlisted target — but a future
  * frame that did would put escaped text somewhere escaping is not sufficient.
  */
+/**
+ * The box every value of a question stands in: the same shape as `MarkedLine`'s, an isolated
+ * element with a 1 px edge, so the value cannot pass for lynox's words nor turn the direction of
+ * the text around it. It means "this is a value, exactly so", in a tool's question and in any
+ * other. A value inside a quote (a mail's text, a plan's lines) is set apart by the quote already
+ * and stays as it is.
+ *
+ * The box is one unit, as `MarkedValue`'s: it moves to the next line whole while the value
+ * fits on one, and a longer value breaks between its pieces (`valueSegments`: after a dot or a
+ * slash, never at a hyphen) or at its own white space. It stays inside the card, whose count of the
+ * lines below its edge sees only what lies below, never what lies to the right:
+ * - the box is `inline-block` only with `max-w-full`, so it is never wider than the card;
+ * - every character of the value stands in a piece that is itself `max-w-full` and `break-all`, so
+ *   a piece longer than a line breaks inside rather than running out of the box; only white space
+ *   stands between pieces;
+ * - `[overflow-wrap:anywhere]` on the box holds even a character a future change left outside a
+ *   piece.
+ * `dir="ltr"`: the pieces are boxes of their own and carry no direction, so a value led by a
+ * right-to-left letter would otherwise show its pieces in reverse (`MarkedValue`, the same reason).
+ */
+const VALUE_BOX_OPEN = '<bdi data-foreign-value dir="ltr" class="rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 box-decoration-clone font-mono inline-block max-w-full [overflow-wrap:anywhere]">';
+const VALUE_BOX_CLOSE = '</bdi>';
+const VALUE_PIECE_OPEN = '<span class="inline-block max-w-full break-all">';
+const VALUE_PIECE_CLOSE = '</span>';
+
+/**
+ * A value's text for its box: escaped, in pieces. White space stays between the pieces as it is
+ * (it collapses, as in any text, so a value's line break cannot start a line of its own); each run
+ * without white space is cut where `valueSegments` lets a URL break, with a `<wbr>` between.
+ */
+function boxedPieces(value: string): string {
+	return value
+		.split(/(\s+)/u)
+		.map((run, i) => (i % 2 === 1 ? escapeHtml(run) : run === '' ? '' : valueSegments(run, 'url')
+			.map((piece) => VALUE_PIECE_OPEN + escapeHtml(piece) + VALUE_PIECE_CLOSE)
+			.join('<wbr>')))
+		.join('');
+}
+
+/**
+ * Every character the engine escapes in a value it quotes (`escapeQuoted` in `src/tools/dialog-text.ts`):
+ * `\\` and each character that reads as a double quotation mark. Kept equal to the engine's by a test.
+ */
+const QUOTE_LIKE = /[\\"“”„‟″‶＂〝〞〟〃ˮ״❝❞❠ʺ˝˵˶⹂🙶🙷🙸‴‷⁗\u{030B}\u{030E}\u{030F}]/gu;
+const ESCAPED_QUOTE_LIKE = new RegExp(`\\\\(${QUOTE_LIKE.source})`, 'gu');
+
+/**
+ * The exact inverse of the engine's `escapeQuoted`: a `\` before a character it escapes is dropped,
+ * any other `\` stays. Only for a value shown in its box, where the box is the boundary; the
+ * question's flat text (a notification, what the model reads) keeps the escapes.
+ */
+export function unescapeQuoted(text: string): string {
+	return text.replace(ESCAPED_QUOTE_LIKE, '$1');
+}
+
+/** The opening and closing marks a dialog quotes a value in (en “…”, de „…“). */
+const QUOTE_OPEN = /[“„]$/u;
+const QUOTE_CLOSE = /^[”“]/u;
+
+/** Whether the value at `index` stands between a frame's opening mark and the next frame's closing one. */
+function quotedValue(segments: readonly RenderablePromptSegment[], index: number): boolean {
+	const before = segments[index - 1];
+	const after = segments[index + 1];
+	return before?.kind === 'frame' && QUOTE_OPEN.test(before.text) && after?.kind === 'frame' && QUOTE_CLOSE.test(after.text);
+}
+
+/** Whether `html` ends inside a quote: more blockquotes opened than closed. */
+function insideQuote(html: string): boolean {
+	return (html.match(/<blockquote[\s>]/g)?.length ?? 0) > (html.match(/<\/blockquote>/g)?.length ?? 0);
+}
+
+/** Whether `html` ends inside a code block a frame opened: there a value is shown verbatim, its own
+ *  line breaks the only ones, so it takes no box and no break points. */
+function insideCodeBlock(html: string): boolean {
+	return html.lastIndexOf('<pre') > html.lastIndexOf('</pre>');
+}
+
+/** Whether `html` ends inside a tag (a link's target or title a frame built around the value): the
+ *  box's markup there would break the tag open, so the value goes in as escaped text only. */
+function insideTag(html: string): boolean {
+	return html.lastIndexOf('<') > html.lastIndexOf('>');
+}
+
 export function renderPromptSegments(segments: readonly RenderablePromptSegment[]): string {
 	if (segments.length === 0) return renderPromptMarkdown('');
 
 	const values: string[] = [];
+	const quoted: boolean[] = [];
 	const withSlots = segments
-		.map((segment) => {
+		.map((segment, index) => {
 			if (segment.kind === 'frame') return segment.text;
 			values.push(segment.text.split(VALUE_SLOT).join(''));
+			quoted.push(quotedValue(segments, index));
 			return VALUE_SLOT;
 		})
 		.join('');
@@ -354,8 +440,15 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 	let index = 0;
 	return parts.reduce((acc, part, i) => {
 		if (i === 0) return part;
-		const value = values[index++] ?? '';
-		return acc + escapeValueText(value, lone) + part;
+		const raw = values[index] ?? '';
+		const isQuoted = quoted[index] === true;
+		index++;
+		if (insideTag(acc)) return acc + escapeHtml(raw) + part;
+		// A value that IS the whole question is the question's prose: there is no frame to set it
+		// apart from. In a quote or a code block the frame set it apart already.
+		if (lone || insideQuote(acc) || insideCodeBlock(acc)) return acc + escapeValueText(raw, lone) + part;
+		// In its box a quoted value is shown as written: the box is the boundary, not the escapes.
+		return acc + VALUE_BOX_OPEN + boxedPieces(isQuoted ? unescapeQuoted(raw) : raw) + VALUE_BOX_CLOSE + part;
 	}, '');
 }
 
