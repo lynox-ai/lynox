@@ -1638,20 +1638,24 @@ describe('WorkerLoop', () => {
     const EVA = { triggerId: 't', principal: { kind: 'mandate' as const, email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' } };
     const M = 'mandate:eva@kanzlei.example';
     it('covers the proposal its holder set up or last changed', () => {
-      expect(handRunCovers(EVA, { created_by: M })).toBe(true);
-      expect(handRunCovers(EVA, { created_by: 'owner', edited_by: M })).toBe(true);
+      expect(handRunCovers(EVA, { created_by: M, effect: 'run_agent' })).toBe(true);
+      expect(handRunCovers(EVA, { created_by: 'owner', edited_by: M, effect: 'run_agent' })).toBe(true);
     });
     it('covers nothing without a grant, whoever the last party is', () => {
-      expect(handRunCovers(null, { created_by: M })).toBe(false);
+      expect(handRunCovers(null, { created_by: M, effect: 'run_agent' })).toBe(false);
     });
     it('covers no one else\'s: another mandate, the owner, an untagged row, or a proposal the owner took over', () => {
-      expect(handRunCovers(EVA, { created_by: 'mandate:arno@kanzlei.example' })).toBe(false);
-      expect(handRunCovers(EVA, { created_by: 'owner' })).toBe(false);
-      expect(handRunCovers(EVA, {})).toBe(false);
-      expect(handRunCovers(EVA, { created_by: M, edited_by: 'owner' })).toBe(false);
+      expect(handRunCovers(EVA, { created_by: 'mandate:arno@kanzlei.example', effect: 'run_agent' })).toBe(false);
+      expect(handRunCovers(EVA, { created_by: 'owner', effect: 'run_agent' })).toBe(false);
+      expect(handRunCovers(EVA, { effect: 'run_agent' })).toBe(false);
+      expect(handRunCovers(EVA, { created_by: M, edited_by: 'owner', effect: 'run_agent' })).toBe(false);
     });
     it('never covers the owner, even for an owner grant', () => {
-      expect(handRunCovers({ triggerId: 't', principal: { kind: 'owner' } }, { created_by: 'owner' })).toBe(false);
+      expect(handRunCovers({ triggerId: 't', principal: { kind: 'owner' } }, { created_by: 'owner', effect: 'run_agent' })).toBe(false);
+    });
+    it('covers only an effect whose run can be a test: an agent run or a workflow, never a reminder, a backup, a bulk run or an effect it does not know', () => {
+      expect(['run_agent', 'run_workflow', 'notify', 'backup', 'bulk_apply', 'bulk_undo', 'bulk_preview', 'bulk_judge', '', 'future_effect'].map((effect) => handRunCovers(EVA, { created_by: M, effect })))
+        .toEqual([true, true, false, false, false, false, false, false, false, false]);
     });
   });
 

@@ -26,6 +26,14 @@ import type { RequestPrincipal } from './request-principal.js';
 declare const handRunMarkerBrand: unique symbol;
 
 /** Opaque. Its only meaning is its identity in the door that minted it. */
+/**
+ * The effects whose run can be a test by hand: an agent run or a workflow. A reminder's run is a
+ * notification on the owner's devices and a backup's run is a backup on the owner's disk, so
+ * their test would be the real result. Not listed means refused: a new effect starts closed. The
+ * HTTP route refuses before it mints a marker, and `handRunCovers` refuses at the dispatch.
+ */
+export const HAND_TEST_EFFECTS: ReadonlySet<string> = new Set(['run_agent', 'run_workflow']);
+
 export interface HandRunMarker { readonly [handRunMarkerBrand]: true }
 
 /** What the door knows about a marker it issued. */

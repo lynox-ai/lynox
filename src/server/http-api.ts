@@ -131,7 +131,7 @@ import {
 import { durableMemoryState } from '../core/memory-tool-set.js';
 import { migrationCeiling } from '../core/migration-ceiling.js';
 import { MIGRATION_STOP_RETRY, MigrationStop, type MigrationStopCode, type MigrationStopParams } from '../core/migration-stop.js';
-import type { HandRunMarker, HandRunMinter } from '../core/hand-run-door.js';
+import { HAND_TEST_EFFECTS, type HandRunMarker, type HandRunMinter } from '../core/hand-run-door.js';
 import type { WorkerLoop } from '../core/worker-loop.js';
 import type {
   AuditRetentionState,
@@ -10900,6 +10900,13 @@ export class LynoxHTTPApi {
         // by hand, the owner's schedules included, stays the owner's in this piece.
         if ((trigger.edited_by ?? trigger.created_by) !== principalTag(principal)) {
           errorResponse(res, 403, 'Only the owner of this instance can start a schedule by hand that someone else set up.');
+          return;
+        }
+        // Only a run that can be a test: a reminder would notify the owner and a backup would
+        // write one, so their "test" is the real result. Refused before a marker exists, stamped
+        // or not; the owner starts these. `handRunCovers` holds the same list for the dispatch.
+        if (!HAND_TEST_EFFECTS.has(trigger.effect)) {
+          errorResponse(res, 403, 'This schedule cannot be tested by hand: its run would be its real result, not a test. The owner of this instance starts it.', 'no_hand_test');
           return;
         }
         const mint = this.#handRunMinterFor(workerLoop);

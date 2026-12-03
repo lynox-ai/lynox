@@ -47,7 +47,7 @@ import { planOfTrigger, stampFromRow } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
-import { HandRunDoor, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
+import { HAND_TEST_EFFECTS, HandRunDoor, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fetchPinned } from './network-guard.js';
 import { RunAbortedError } from './agent.js';
@@ -756,9 +756,15 @@ export { mandateNeedsOwnerStamp };
  * it. The door lets the person who set up or last changed a proposal test it; it does not
  * let a mandate run what someone else wrote — the owner's own unstamped agent action least
  * of all, whose consent stamp the door would otherwise step over.
+ *
+ * And only an effect whose run can be a test: an agent run or a workflow. A reminder's run is a
+ * notification on the owner's devices and a backup's run is a backup on the owner's disk; their
+ * "test" is the real result, reached without the owner's stamp. An effect this list does not
+ * name is refused, so a new effect starts closed (`HAND_TEST_EFFECTS`, hand-run-door.ts).
  */
-export function handRunCovers(grant: HandRunGrant | null, t: { created_by?: string | undefined; edited_by?: string | undefined }): boolean {
+export function handRunCovers(grant: HandRunGrant | null, t: { created_by?: string | undefined; edited_by?: string | undefined; effect: string }): boolean {
   if (grant === null) return false;
+  if (!HAND_TEST_EFFECTS.has(t.effect)) return false;
   const lastParty = t.edited_by ?? t.created_by;
   return isMandateTag(lastParty) && lastParty === principalTag(grant.principal);
 }
