@@ -66,7 +66,7 @@ export class RelationshipStore {
    * deleting the memory that wrote a description hides it:
    * - a re-assert from another memory takes the edge over, its description
    *   replacing the old one even when empty;
-   * - an edge without a source (CRM, backfill) is not taken over by a memory, and
+   * - an edge without a source (CRM, a backfill without the memory pass) is not taken over by a memory, and
    *   its description stays as it was;
    * - a re-assert without a source (CRM) makes a sourced edge sourceless, with the
    *   re-assert's own description: the memory no longer decides whether it shows.
@@ -149,19 +149,23 @@ export class RelationshipStore {
   /**
    * Give a sourceless edge the memory that carries its fact, when that memory exists here: the
    * subject-graph backfill's last step, once the memory stubs are in (`source_memory_id` is a
-   * foreign key). Same match as {@link setOriginOfSourcelessEdge}: no source yet and exactly this
-   * non-empty description. The origin is left as it is. Returns whether a row changed.
+   * foreign key). Only an edge with no source yet, exactly this non-empty description and the
+   * origin of the same legacy row (`originMemoryId`): several legacy rows can share a triple, and
+   * the source must come from the row whose description and origin the edge holds, or deleting
+   * another row's memory would take an edge that row never wrote. The origin is left as it is.
+   * Returns whether a row changed.
    */
   setSourceOfSourcelessEdge(
-    fromSubjectId: string, kind: string, toSubjectId: string, description: string, sourceMemoryId: string,
+    fromSubjectId: string, kind: string, toSubjectId: string, description: string,
+    sourceMemoryId: string, originMemoryId: string,
   ): boolean {
     if (description === '') return false;
     return this.db.prepare(`
       UPDATE relationships SET source_memory_id = ?
       WHERE from_subject_id = ? AND to_subject_id = ? AND kind = ?
-        AND source_memory_id IS NULL AND description = ?
+        AND source_memory_id IS NULL AND description = ? AND origin_memory_id = ?
         AND EXISTS (SELECT 1 FROM memories WHERE id = ?)
-    `).run(sourceMemoryId, fromSubjectId, toSubjectId, kind, description, sourceMemoryId).changes > 0;
+    `).run(sourceMemoryId, fromSubjectId, toSubjectId, kind, description, originMemoryId, sourceMemoryId).changes > 0;
   }
 
   /** Whether an edge of this triple exists, whatever its source's state. */

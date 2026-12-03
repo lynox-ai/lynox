@@ -1525,8 +1525,9 @@ export class AgentMemoryDb {
   listAllRelations(opts?: { limit?: number | undefined; offset?: number | undefined }): RelationRow[] {
     const limit = Math.max(1, opts?.limit ?? 500);
     const offset = Math.max(0, opts?.offset ?? 0);
-    // A relation of a deleted source is not carried: the new store keeps no source
-    // for a backfilled edge, so it could not be hidden there afterwards.
+    // A relation of a deleted source is not carried: a backfilled edge gets its source only
+    // from the memory pass, and only where that memory exists, so it could not be hidden there
+    // afterwards.
     return this.db.prepare(`SELECT r.* FROM relations r WHERE ${sourceKeptSql('r')} ORDER BY r.id LIMIT ? OFFSET ?`)
       .all(limit, offset) as RelationRow[];
   }

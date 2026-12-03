@@ -7,6 +7,7 @@ import { AgentMemoryDb } from './agent-memory-db.js';
 import { SubjectStore } from './subject-store.js';
 import { SubjectGraphBackfill } from './subject-graph-backfill.js';
 import { MemoryGraphStore } from './memory-graph-store.js';
+import { RelationshipStore } from './relationship-store.js';
 
 /**
  * S5a memory-statement backfill (the opt-in Pass 3 of SubjectGraphBackfill): the
@@ -286,6 +287,57 @@ describe('SubjectGraphBackfill — S5a memory pass (includeMemories)', () => {
       const { engineDb, memoryDb, original } = consolidated();
       new MemoryGraphStore(engineDb).purgeMemories([original]);
       expect(edges(engineDb)).toEqual([]);
+      engineDb.close(); memoryDb.close();
+    });
+
+    it('hides the edge once its source is retired, as a legacy relation hides', () => {
+      const { engineDb, memoryDb, successor } = consolidated();
+      const relationships = new RelationshipStore(engineDb);
+      expect(relationships.listRecent(10)).toHaveLength(1);
+      engineDb.getDb().prepare('UPDATE memories SET is_active = 0 WHERE id = ?').run(successor);
+      expect(relationships.listRecent(10)).toHaveLength(0);
+      engineDb.close(); memoryDb.close();
+    });
+
+    // Two legacy rows of one triple with the same text, from two memories. Pass 2 leaves the
+    // edge with the origin of the row it read last (`ORDER BY id`); the source must be that row's.
+    for (const [label, firstId, secondId] of [['a then b', 'rel-1', 'rel-2'], ['b then a', 'rel-2', 'rel-1']] as const) {
+      it(`takes the source of the row whose origin the edge holds, over two rows of one triple (${label})`, () => {
+        const { engineDb, memoryDb } = setup();
+        const alice = entity(memoryDb, 'Alice', 'person');
+        const acme = entity(memoryDb, 'Acme', 'organization');
+        const ma = memoryDb.createMemory({ text: 'Alice leads Acme Zurich (a).', namespace: 'business', scopeType: 'global', scopeId: 'g', embedding: [0.1, 0.2, 0.3, 0.4] });
+        const mb = memoryDb.createMemory({ text: 'Alice leads Acme Zurich (b).', namespace: 'business', scopeType: 'global', scopeId: 'g', embedding: [0.1, 0.2, 0.3, 0.4] });
+        memoryDb.createRelation(alice, acme, 'works_for', 'leads the Zurich office', ma);
+        memoryDb.createRelation(alice, acme, 'works_for', 'leads the Zurich office', mb);
+        const legacy = (memoryDb as unknown as { db: { prepare(sql: string): { run(...p: unknown[]): unknown } } }).db;
+        legacy.prepare('UPDATE relations SET id = ? WHERE source_memory_id = ?').run(firstId, ma);
+        legacy.prepare('UPDATE relations SET id = ? WHERE source_memory_id = ?').run(secondId, mb);
+        const last = firstId > secondId ? ma : mb;
+
+        new SubjectGraphBackfill(engineDb, memoryDb).run({ includeMemories: true });
+
+        expect(edges(engineDb)).toEqual([{ source_memory_id: last, origin_memory_id: last }]);
+        engineDb.close(); memoryDb.close();
+      });
+    }
+
+    it('leaves an edge alone in the memory pass that holds another description', () => {
+      const { engineDb, memoryDb, subjects } = setup();
+      const alice = entity(memoryDb, 'Alice', 'person');
+      const acme = entity(memoryDb, 'Acme', 'organization');
+      const m = memoryDb.createMemory({ text: 'Alice leads Acme Zurich.', namespace: 'business', scopeType: 'global', scopeId: 'g', embedding: [0.1, 0.2, 0.3, 0.4] });
+      memoryDb.createRelation(alice, acme, 'works_for', 'leads the Zurich office', m);
+      const sid = (name: string, kind: 'person' | 'organization'): string => {
+        const r = subjects.findOrCreate({ name, kind });
+        if (r.ambiguous) throw new Error(`ambiguous subject ${name}`);
+        return r.id;
+      };
+      new RelationshipStore(engineDb).createRelationship({ fromSubjectId: sid('Alice', 'person'), toSubjectId: sid('Acme', 'organization'), kind: 'works_for', description: 'typed by hand' });
+
+      new SubjectGraphBackfill(engineDb, memoryDb).run({ includeMemories: true });
+
+      expect(edges(engineDb)).toEqual([{ source_memory_id: null, origin_memory_id: null }]);
       engineDb.close(); memoryDb.close();
     });
 
