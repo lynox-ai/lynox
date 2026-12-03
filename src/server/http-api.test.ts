@@ -15812,7 +15812,9 @@ describe('LynoxHTTPApi', () => {
     });
 
     it("the page's way on after a run's one unprobed send was answered is the engine's, served at the maximum's halt", async () => {
-      const { bulkResumeKind } = await import('../../packages/web-ui/src/lib/components/bulk-runs.js');
+      const { bulkResumeKind, bulkResumeText } = await import('../../packages/web-ui/src/lib/components/bulk-runs.js');
+      // Keys stand for the sentence: what the page says is the key it picks.
+      const i18n = { t: (k: string) => k, tf: (k: string) => k } as unknown as Parameters<typeof bulkResumeText>[2];
       const host = 'shop.example.com';
       // A run of three targets, approved for one without a probe, halted at that maximum after the
       // targets got the outcomes given; what the route serves decides what the page offers.
@@ -15828,8 +15830,9 @@ describe('LynoxHTTPApi', () => {
         bulkLedger.setPhase(id, ['approved'], 'writing');
         outcomes(id);
         bulkLedger.halt(id, BULK_HALT_REASONS.maxTargets);
-        const run = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Parameters<typeof bulkResumeKind>[0] & { probeBlock: { step: unknown } | null };
-        return { kind: bulkResumeKind(run), step: run.probeBlock?.step };
+        const run = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Parameters<typeof bulkResumeKind>[0] & Parameters<typeof bulkResumeText>[0] & { probeBlock: { step: unknown; stuck?: unknown } | null };
+        const check = bulkResumeText(run, true, i18n, true)?.check ?? null;
+        return { kind: bulkResumeKind(run), step: run.probeBlock?.step, ...(run.probeBlock?.stuck === undefined ? {} : { stuck: run.probeBlock.stuck }), check };
       };
       const refused = (id: string, seq: number): void => {
         expect(bulkLedger.claimTarget(id, seq)).toBe(true);
@@ -15838,13 +15841,13 @@ describe('LynoxHTTPApi', () => {
         bulkLedger.recordFailed(id, seq, 'write_failed');
       };
       // The provider refused the one send: writing on sends it again.
-      expect(await halted((id) => refused(id, 0))).toEqual({ kind: 'write', step: 'write_one' });
+      expect(await halted((id) => refused(id, 0))).toEqual({ kind: 'write', step: 'write_one', check: null });
       // A target found changed before any send takes no place: the refused one still goes again.
       expect(await halted((id) => {
         expect(bulkLedger.claimTarget(id, 0)).toBe(true);
         bulkLedger.recordFailed(id, 0, 'conflict');
         refused(id, 1);
-      })).toEqual({ kind: 'write', step: 'write_one' });
+      })).toEqual({ kind: 'write', step: 'write_one', check: null });
       // Refused, then found changed at the provider: the run sends it nothing more.
       expect(await halted((id) => {
         refused(id, 0);
@@ -15852,7 +15855,7 @@ describe('LynoxHTTPApi', () => {
         expect(bulkLedger.resume(id, { checksum: bulkLedger.computeChecksum(id)! }).ok).toBe(true);
         expect(bulkLedger.claimTarget(id, 0)).toBe(true);
         bulkLedger.recordFailed(id, 0, 'conflict');
-      })).toEqual({ kind: 'nothing', step: null });
+      })).toEqual({ kind: 'nothing', step: null, check: 'bulk.resume.nothing_left' });
       // Refused, then failing on what it would send: a resume does not try it, and nothing else may go.
       expect(await halted((id) => {
         refused(id, 0);
@@ -15860,7 +15863,7 @@ describe('LynoxHTTPApi', () => {
         expect(bulkLedger.resume(id, { checksum: bulkLedger.computeChecksum(id)! }).ok).toBe(true);
         expect(bulkLedger.claimTarget(id, 0)).toBe(true);
         bulkLedger.recordFailed(id, 0, 'secret');
-      })).toEqual({ kind: 'nothing', step: null });
+      })).toEqual({ kind: 'nothing', step: null, stuck: 'secret', check: 'bulk.resume.nothing_left_secret' });
     });
 
     it('offers no probe for a target found already holding its value, and names the halt and what an undo takes back', async () => {

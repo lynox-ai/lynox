@@ -916,6 +916,14 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeKind(w('maxTargets', none))).toBe('nothing');
 		expect(bulkResumeText(w('maxTargets', none), true, DE, true)!.check).toBe(DE.tf('bulk.resume.nothing_left', { provider: 'shop.example.invalid', host: 'shop.example.invalid' }));
 		expect(bulkResumeText(w('maxTargets', none), true, DE, true)!.cause).toBe(DE.t('bulk.halt.maxTargets_one'));
+		// Every target it could still send failed on what it would send: that reason, not the change at the provider (U-520 N1).
+		const stuck = { ...none, probeBlock: { ...none.probeBlock, stuck: 'secret' as const } };
+		expect(bulkResumeKind(w('maxTargets', stuck))).toBe('nothing');
+		expect(bulkResumeText(w('maxTargets', stuck), true, DE, true)!.check).toBe('Dieser Lauf schickt nichts mehr. Steht in der Regel oder einem Wert etwas wie ein Passwort oder Schlüssel, nimm es heraus und bitte lynox dann im Chat, den Lauf neu zu planen.');
+		expect(bulkResumeText(w('maxTargets', stuck), true, EN, true)!.check).toBe('This run sends nothing more. If the rule or a value contains something like a password or key, take it out, then ask lynox in the chat to plan the run again.');
+		// Only where the page follows the engine's step: elsewhere the sentence stays.
+		expect(bulkResumeText(w('maxTargets', { ...stuck, maxTargets: 2 }), true, DE, true)?.check ?? null).not.toBe(DE.t('bulk.resume.nothing_left_secret'));
+		expect(bulkResumeText(w('maxTargets', { ...stuck, kind: 'undo' }), true, DE, true)?.check ?? null).not.toBe(DE.t('bulk.resume.nothing_left_secret'));
 		// Any other step, or no answer from the engine, keeps the old answer: nothing offered.
 		for (const step of ['confirm', 'too_many', 'already_first'] as const) expect(bulkResumeKind(w('maxTargets', { ...answered, ...block(step) })), step).toBeNull();
 		expect(bulkResumeKind(w('maxTargets', { ...answered, probeBlock: null }))).toBeNull();

@@ -142,8 +142,9 @@ export interface BulkRunDetailData extends BulkRun {
 	checksum: string | null;
 	/** Why the run may not go past one target, and where it stands towards a probe (the engine's
 	 *  `step`), read now; served at a halt for want of a probe and at a halt at the maximum, null
-	 *  where its probe holds. Absent from an engine that does not send it. */
-	probeBlock?: { missing: { kind: string; cause: string }[]; step: 'write_one' | 'confirm' | 'too_many' | 'already_first' | null } | null;
+	 *  where its probe holds. Absent from an engine that does not send it. `stuck`: with `step` null,
+	 *  every target writing on could still send failed on what it would send. */
+	probeBlock?: { missing: { kind: string; cause: string }[]; step: 'write_one' | 'confirm' | 'too_many' | 'already_first' | null; stuck?: 'secret' | undefined } | null;
 	/** Targets the owner has not taken out that add hidden characters the page marks; null where
 	 *  the run is neither approved nor confirmed from this page. */
 	hiddenAddsTargets?: number | null | undefined;
@@ -514,7 +515,11 @@ export function bulkResumeText(
 	const stays = key === 'storeRequestRefused' && bulkWroteCount(run) > 0 ? i18n.t(bulkHaltKeyOf(run, 'bulk.halt.storeRequestRefused_kept')) : null;
 	if (kind === 'none') return { cause, before, check: null, after: null, kept: stays, soFar: null, allows: null };
 	// Nothing to send: no step before writing on applies, and what is left needs a new run.
-	if (kind === 'nothing') return { cause, before: null, check: i18n.tf(`bulk.resume.nothing_left${run.kind === 'undo' ? '_undo' : ''}`, vars), after: null, kept: null, soFar: null, allows: null };
+	// After the one answered send of a run without a probe, where the engine says every target it
+	// could still send failed on what it would send: the other reason (a target changed at the
+	// provider) does not hold, so the page names the one that does (U-520 N1).
+	const secret = run.probeBlock?.stuck === 'secret' && bulkFirstSendWay(run) === 'nothing';
+	if (kind === 'nothing') return { cause, before: null, check: i18n.tf(`bulk.resume.nothing_left${run.kind === 'undo' ? '_undo' : secret ? '_secret' : ''}`, vars), after: null, kept: null, soFar: null, allows: null };
 	// The next step is to check, not to continue: checking sends nothing, so the failures' "before
 	// you continue writing" does not apply. What would stop the check too (no access, a host the
 	// instance may not reach, Shopify bulk switched off) comes first and ends with checking; anything

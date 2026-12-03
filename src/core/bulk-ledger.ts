@@ -407,7 +407,14 @@ export interface BulkProbeMissing { kind: string; cause: BulkProbeCause }
  */
 export type BulkProbeStep = 'write_one' | 'confirm' | 'too_many' | 'already_first';
 /** Why a run may not go past one target, and where it stands. */
-export interface BulkProbeBlock { missing: BulkProbeMissing[]; step: BulkProbeStep | null }
+export interface BulkProbeBlock {
+  missing: BulkProbeMissing[];
+  step: BulkProbeStep | null;
+  /** With `step` null only: writing on sends nothing because every target it could still send
+   *  failed on what it would send (`secret`); the owner takes that out before planning again.
+   *  Absent where any target is held for another reason. */
+  stuck?: 'secret';
+}
 
 /** What an undo is refused with when it would put back a run taken back before its earlier
  *  phase was stored ({@link BulkLedger} `phaseNotKept`). Read by whoever calls the HTTP API. */
@@ -2419,7 +2426,23 @@ export class BulkLedger {
     const run = this.runRow(runId);
     if (!run) return null;
     const coverage = this.probeCoverage(run);
-    return coverage.holds ? null : { missing: coverage.missing, step: this.probeStep(run) };
+    if (coverage.holds) return null;
+    const step = this.probeStep(run);
+    const block: BulkProbeBlock = { missing: coverage.missing, step };
+    if (step === null && this.stuckOnSecret(run.id)) block.stuck = 'secret';
+    return block;
+  }
+
+  /** Whether every target a resume could still send has failed on what it would send: the
+   *  unwritten, not taken back targets to write, and once the run has sent, only those it sent to
+   *  (the others wait for a place the maximum does not give, they are not stuck). */
+  private stuckOnSecret(runId: string): boolean {
+    const sent = this.sentCount(runId) > 0;
+    const row = this.engineDb.getDb().prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN error = 'secret' THEN 1 ELSE 0 END), 0) AS s FROM bulk_targets
+        WHERE run_id = ? AND ${WRITING_SQL} AND applied_at IS NULL AND undone_at IS NULL${sent ? ' AND write_sent = 1' : ''}`,
+    ).get(runId) as { n: number; s: number };
+    return row.n > 0 && row.s === row.n;
   }
 
   /** {@link BulkProbeStep} for an approved run, from its applied targets. */

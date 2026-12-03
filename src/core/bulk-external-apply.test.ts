@@ -1854,6 +1854,8 @@ describe('the write verb and the one-target probe', () => {
       expect(s.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
       expect(ledger.getStatus(runId)).toMatchObject({ applied: 0, conflicts: 1, sentUnknown: 0 });
       expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+      // The target is held for the change at the host, not for what it would send.
+      expect(ledger.probeBlockFor(runId)).not.toHaveProperty('stuck');
     } finally {
       restore();
     }
@@ -1873,6 +1875,14 @@ describe('the write verb and the one-target probe', () => {
       // A resume does not try a `secret` target again, and the others find the one place taken.
       engineDb.getDb().prepare("UPDATE bulk_targets SET error = 'secret' WHERE run_id = ? AND seq = 0").run(runId);
       expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+      // The one target it could still send failed on what it would send; the never-sent ones only
+      // wait for a place the maximum does not give.
+      expect(ledger.probeBlockFor(runId)?.stuck).toBe('secret');
+      // A second sent target held for another reason: no longer that one reason.
+      ledger.markSent(runId, 1);
+      engineDb.getDb().prepare("UPDATE bulk_targets SET error = 'conflict' WHERE run_id = ? AND seq = 1").run(runId);
+      expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+      expect(ledger.probeBlockFor(runId)).not.toHaveProperty('stuck');
     } finally {
       restore();
     }
@@ -1891,6 +1901,7 @@ describe('the write verb and the one-target probe', () => {
       // writing on would send nothing.
       engineDb.getDb().prepare("UPDATE bulk_targets SET error = 'secret' WHERE run_id = ? AND seq = 0").run(runId);
       expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+      expect(ledger.probeBlockFor(runId)?.stuck).toBe('secret');
     } finally {
       restore();
     }
