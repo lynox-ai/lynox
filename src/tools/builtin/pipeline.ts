@@ -1235,6 +1235,13 @@ export const RETRY_OTHER_PRINCIPAL_ONE_SHOT_REFUSAL = 'This workflow runs only o
   + '(The last run was for someone else, and a retry would continue from what that run read.) If the user wants it done again, offer to plan it anew as a new workflow. '
   + 'That new workflow does every step from the start, so first tell the user that steps of the last run may already have changed something, such as sending mail or writing data.';
 
+/** A workflow that runs only once has run, and what its run produced is no longer held: its chat was
+ *  deleted, the process restarted, or newer runs pushed it out. A retry has nothing to continue from
+ *  and a fresh run is refused, so both say the one way that works: plan it anew (U-515). */
+export const RUN_ONCE_STATE_GONE_REFUSAL = 'This workflow runs only once and has already run, so it cannot be retried and cannot be run again from the start either; do not offer either. '
+  + '(The record of its last run is no longer kept, so a retry has nothing to continue from.) If the user wants it done again, offer to plan it anew as a new workflow. '
+  + 'That new workflow does every step from the start, so first tell the user that steps of the last run may already have changed something, such as sending mail or writing data.';
+
 /** Whom a run was for, as one string: the person's tag and, for a mandate, its grant. */
 function principalKey(p: RequestPrincipal): string {
   return `${principalTag(p)}#${mandateIdOf(p) ?? ''}`;
@@ -1350,6 +1357,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     }
     const prev = executedStates.get(planned.id);
     if (!prev) {
+      if (planned.template !== true && planned.executed) return `Error: ${RUN_ONCE_STATE_GONE_REFUSAL}`;
       return `Error: No previous execution found for pipeline "${planned.id}". Execute it first before retrying.`;
     }
     // A retry hands the earlier run's step results to this run and re-runs its snapshot of the
@@ -1479,6 +1487,9 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   const isTemplate = planned.template === true;
 
   if (!isTemplate && planned.executed) {
+    // Its run still held (or still going) can be retried; one no longer held cannot, and saying
+    // "already executed" there leaves only a retry that is refused as well.
+    if (!executedStates.has(planned.id) && !inFlightNonTemplatePipelines.has(planned.id)) return `Error: ${RUN_ONCE_STATE_GONE_REFUSAL}`;
     return `Error: Workflow "${planned.id}" has already been executed.`;
   }
 

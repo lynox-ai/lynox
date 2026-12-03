@@ -3045,7 +3045,7 @@ describe('A1: §4.5 drift fixes', () => {
     expect(manifest.context.params['client']).toBe('Acme');
   });
 
-  it('non-template reentrancy: a retry while the run is in flight is rejected, not 404', async () => {
+  it('non-template reentrancy: a retry while the run is in flight is rejected, not 404, and a fresh run as already executed', async () => {
     const id = seedStoredPipeline(); // template:false → non-template
     let resolveRun!: (v: RunState) => void;
     mockRunManifest.mockImplementationOnce(() => new Promise<RunState>(res => { resolveRun = res; }));
@@ -3055,6 +3055,8 @@ describe('A1: §4.5 drift fixes', () => {
     await Promise.resolve();
     const retry = await runWorkflowTool.handler({ workflow_id: id, retry: true }, agent);
     expect(retry).toMatch(/still running/);
+    // A fresh run in the same window is refused as already executed: the run is not gone, only not done.
+    expect(await runWorkflowTool.handler({ workflow_id: id }, agent)).toBe(`Error: Workflow "${id}" has already been executed.`);
 
     resolveRun(makeRunState());
     await inFlight;
