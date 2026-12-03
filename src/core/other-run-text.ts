@@ -41,6 +41,8 @@ export interface OtherRun {
   readonly by?: ShownMandate | undefined;
   /** The trigger runs a workflow: its text is read under Workflows, not History. */
   readonly runsWorkflow: boolean;
+  /** The person reading is the one who set it up or last changed it: the note says "you" (U-512). */
+  readonly own?: boolean | undefined;
 }
 
 /**
@@ -62,6 +64,13 @@ export function withheldRunTextNote(language: NoticeLanguage, run: OtherRun): st
     return language === 'de'
       ? `Der letzte Lauf dieses Triggers hat einen Text aufgezeichnet. lynox kann nicht feststellen, wer den Workflow dieses Triggers eingerichtet oder geändert hat, darum gibt lynox diesen Text hier nicht wieder. Du liest ihn unter ${where.de}.`
       : `The last run of this trigger recorded text. lynox cannot tell who set up or changed this trigger's workflow, so it does not repeat that text here. You can read it under ${where.en}.`;
+  }
+  // The reader's own plan: still withheld, since its run can carry text from outside as well, but
+  // said to them as theirs rather than in the third person.
+  if (run.own === true) {
+    return language === 'de'
+      ? `Der letzte Lauf dieses Triggers hat einen Text aufgezeichnet. ${run.of === 'workflow' ? 'Den Workflow dieses Triggers' : 'Den Trigger'} hast du eingerichtet oder geändert; Texte aus solchen Läufen gibt lynox hier nicht wieder. Du liest ihn unter ${where.de}.`
+      : `The last run of this trigger recorded text. You set up or changed ${run.of === 'workflow' ? "this trigger's workflow" : 'this trigger'}; lynox does not repeat text from such runs here. You can read it under ${where.en}.`;
   }
   if (language === 'de') {
     const person = run.by?.address ?? 'eine Person mit Zugang';
