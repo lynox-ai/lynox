@@ -355,9 +355,6 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; why: string 
   'integrations/push/web-push-channel.ts': [
     { marker: 'access grant could not be checked', count: 1, why: 'a SQLite SELECT of the mandate end by id' },
   ],
-  'shell-sidecar/exec-daemon.ts': [
-    { marker: '[exec-daemon] fatal', count: 1, why: 'start-up only: uid, pid and env checks in lynox literals, fs errno on fixed paths, a count of left calls; never a name a pool uid chose' },
-  ],
   'integrations/microsoft/microsoft-auth.ts': [
     { marker: 'Microsoft token-change hook failed', count: 1, why: 'reason is a MicrosoftTokenChangeReason literal; the error itself goes through processErrorText' },
   ],
@@ -381,6 +378,7 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; why: string 
     { marker: 'recordSentMail failed', count: 1, why: 'the sent-mail INSERT into the state db: SQLite with bound values' },
   ],
   'shell-sidecar/exec-daemon.ts': [
+    { marker: '[exec-daemon] fatal', count: 1, why: 'start-up only: uid, pid and env checks in lynox literals, fs errno on fixed paths, a count of left calls; never a name a pool uid chose' },
     { marker: 'QUARANTINE ', count: 1, why: 'release.ts text in lynox literals (uid, counts, residue grouped by directory) or the errno of a readdir of the fixed calls and queue dirs; the as-uid run never rejects' },
   ],
 };
