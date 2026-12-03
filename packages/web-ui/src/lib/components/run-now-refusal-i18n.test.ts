@@ -51,6 +51,21 @@ describe('the Run-now refusal reaches its owner', () => {
     expect(line![1]).toMatch(/\ben:\s*'[^']{20,}'/);
   });
 
+  it('a start refused before the owner confirms the plan has its own line, not "could not start"', () => {
+    // The refusal is on purpose: a reminder or a backup started by hand before the stamp
+    // would be its real result. The engine says so with a code on the 403; the view must
+    // read it, or the person who set the plan up is told the start failed.
+    expect(ROUTE, 'the refusal has to pass a code').toMatch(/errorResponse\(res, 403, [^)]*'no_hand_test'\)/);
+    expect(VIEW).toMatch(/res\.status === 403\)[\s\S]{0,400}?res\.json\(\)[\s\S]{0,200}?code === 'no_hand_test'\) addToast\(t\('triggers\.run_needs_stamp'\)/);
+    const line = /'triggers\.run_needs_stamp':\s*\{([\s\S]*?)\},/.exec(I18N);
+    expect(line, 'the i18n entry has to exist at all').not.toBeNull();
+    expect(line![1]).toMatch(/\bde:\s*'[^']{20,}'/);
+    expect(line![1]).toMatch(/\ben:\s*'[^']{20,}'/);
+    // The positive control: any other 403 (another person's plan) still reads as a failed
+    // start, so the branch has a second answer and does not swallow every refusal.
+    expect(VIEW).toMatch(/code === 'no_hand_test'\) addToast\([^;]*;\s*else addToast\(t\('triggers\.run_failed'\), 'error'\)/);
+  });
+
   it('and the OTHER 409 still has its own line — the branch distinguishes two answers', () => {
     // The positive control for the switch: with only one key present, a view that always
     // picked the new sentence would pass the test above and be wrong in the commoner case.

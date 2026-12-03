@@ -294,6 +294,13 @@
 					: t('triggers.run_already'), 'info');
 				// "Already running" — so show it running, and offer its stop.
 				await loadTriggers(true);
+			} else if (res.status === 403) {
+				// A proposal the owner has not confirmed yet, whose start would be its real
+				// result (a reminder, a backup): refused on purpose, so it is not a failure. Any
+				// other 403 keeps the plain line.
+				const code = await res.json().then((b: { code?: string }) => b.code).catch(() => undefined);
+				if (code === 'no_hand_test') addToast(t('triggers.run_needs_stamp'), 'info');
+				else addToast(t('triggers.run_failed'), 'error');
 			} else {
 				addToast(t('triggers.run_failed'), 'error');
 			}
