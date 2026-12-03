@@ -116,10 +116,16 @@ describe('what the preview shows', () => {
 		expect(hiddenIn(preview(wf, { effect: 'run_workflow', pipeline_id: 'wf-1', pipeline_params: JSON.stringify({ to: 'all\u0001' }) }))).toBe('plan');
 		// Windows line endings are pasted text, not a hidden clause.
 		expect(hiddenIn(preview({}, { description: 'One.\r\nTwo.' }))).toBeNull();
-		// A reminder shows and sends its title, never its description; a backup shows neither.
+		// A reminder shows and sends its title, never its description; a backup shows its title as
+		// its name (a failure pushes it to the owner), never its description.
 		expect(hiddenIn(preview({}, { effect: 'notify', title: `T${ZW}` }))).toBe('plan');
 		expect(hiddenIn(preview({}, { effect: 'notify', description: `D${ZW}` }))).toBeNull();
-		expect(hiddenIn(preview({}, { effect: 'backup', title: `T${ZW}`, description: `D${ZW}` }))).toBeNull();
+		expect(hiddenIn(preview({}, { effect: 'backup', title: `T${ZW}` }))).toBe('plan');
+		expect(hiddenIn(preview({}, { effect: 'backup', description: `D${ZW}` }))).toBeNull();
+		// No tier is shown for either, so none is checked; an agent run still checks its tier.
+		expect(hiddenIn(preview({}, { effect: 'notify', model_tier: `deep${ZW}` }))).toBeNull();
+		expect(hiddenIn(preview({}, { effect: 'backup', model_tier: `deep${ZW}` }))).toBeNull();
+		expect(hiddenIn(preview({}, { effect: 'run_agent', model_tier: `deep${ZW}` }))).toBe('plan');
 		// What every kind shows still counts for a backup.
 		expect(hiddenIn(preview({}, { effect: 'backup', schedule_cron: `0 3 * * *${ZW}` }))).toBe('plan');
 		expect(confirmable(preview({}, { effect: 'backup' }))).toBe(true);

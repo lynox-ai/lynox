@@ -261,9 +261,13 @@ export function hiddenIn(p: StampPreview): 'plan' | 'workflow' | null {
 	const ofKind = as === 'workflow' ? paramsHide(s.pipeline_params)
 		: as === 'watch' ? watchTexts(s.watch).some(hides)
 		: as === 'instruction' ? hides(s.title) || hides(s.description)
-		: as === 'reminder' ? hides(s.title)
+		// A reminder sends its title; a backup's title is its name, which a failure or an ended plan
+		// pushes to the owner. Both blocks show it.
+		: as === 'reminder' || as === 'backup' ? hides(s.title)
 		: false;
-	const always = [s.schedule_cron, s.model_tier, p.by, ...p.connections.flatMap((c) => [c.provider, c.account])];
+	// No model runs for a reminder or a backup, so the block shows no tier there and checks none.
+	const tier = as === 'reminder' || as === 'backup' ? null : s.model_tier;
+	const always = [s.schedule_cron, tier, p.by, ...p.connections.flatMap((c) => [c.provider, c.account])];
 	return ofKind || always.some(hides) ? 'plan' : null;
 }
 

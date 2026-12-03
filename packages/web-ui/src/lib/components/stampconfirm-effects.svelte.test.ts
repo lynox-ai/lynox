@@ -78,6 +78,7 @@ describe('the stamp of a reminder', () => {
 		const block = target.querySelector('[data-stamp-reminder]');
 		expect(block?.textContent).toContain('Rechnung an Meier schicken');
 		expect(block?.textContent).toContain(t('stamp.reminder_does'));
+		expect(block?.textContent).toContain(t('stamp.reminder'));
 		expect(target.querySelector('[data-stamp-instruction]')).toBeNull();
 		expect(target.textContent).not.toContain('month-end close');
 		expect(target.querySelector('[data-stamp-model]')).toBeNull();
@@ -93,13 +94,14 @@ describe('the stamp of a reminder', () => {
 });
 
 describe('the stamp of a backup', () => {
-	it('says what a backup does and shows no text of the plan and no model tier', async () => {
+	it('shows its name and what a backup does, and no description, instruction or model tier', async () => {
 		effect = 'backup';
 		await open();
-		expect(target.querySelector('[data-stamp-backup]')?.textContent).toBe(t('stamp.backup_does'));
+		expect(target.querySelector('[data-stamp-backup-name]')?.textContent).toBe('Rechnung an Meier schicken');
+		expect(target.querySelector('[data-stamp-backup-does]')?.textContent).toBe(t('stamp.backup_does'));
+		expect(target.querySelector('[data-stamp-backup]')?.textContent).toContain(t('stamp.backup_name'));
 		expect(target.querySelector('[data-stamp-instruction]')).toBeNull();
 		expect(target.querySelector('[data-stamp-reminder]')).toBeNull();
-		expect(target.textContent).not.toContain('Rechnung an Meier');
 		expect(target.textContent).not.toContain('month-end close');
 		expect(target.querySelector('[data-stamp-model]')).toBeNull();
 		expect(target.querySelector('[data-stamp-confirm-button]')).not.toBeNull();

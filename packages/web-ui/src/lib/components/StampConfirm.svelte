@@ -167,8 +167,13 @@
 				<p class="mt-0.5">{t('stamp.reminder_does')}</p>
 			</div>
 		{:else if as === 'backup'}
-			<!-- A backup runs no text at all: what it does is lynox's own sentence. -->
-			<p data-stamp-backup>{t('stamp.backup_does')}</p>
+			<!-- A backup runs no text: what it does is lynox's own sentence. Its title is the plan's
+			     name, which a failure or an ended plan pushes to the owner, so it is shown too. -->
+			<div data-stamp-backup>
+				<span class="font-medium">{t('stamp.backup_name')}:</span>
+				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5" data-stamp-backup-name>{markHidden(s.title)}</p>
+				<p class="mt-0.5" data-stamp-backup-does>{t('stamp.backup_does')}</p>
+			</div>
 		{/if}
 		{#if s.schedule_cron}
 			<!-- A schedule of its own is decided on as it is: the expression, set apart. -->
