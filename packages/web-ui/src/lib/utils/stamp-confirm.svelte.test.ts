@@ -64,6 +64,13 @@ describe('what the preview shows', () => {
 		expect(shownAs(preview({}, { source: 'watch', watch: null }))).toBe('unreadable_watch');
 		// A watch config on a run that is not a watch: the run gets the text, so the text is shown.
 		expect(shownAs(preview({}, { source: 'cron', watch: JSON.stringify({ url: 'https://a.example/p' }) }))).toBe('instruction');
+		// The dispatch switches on the effect before the source: a reminder sends its title, a backup
+		// runs no text, whatever source or watch config the row carries.
+		expect(shownAs(preview({}, { effect: 'notify' }))).toBe('reminder');
+		expect(shownAs(preview({}, { effect: 'notify', source: 'watch', watch: JSON.stringify({ url: 'https://a.example/p' }) }))).toBe('reminder');
+		expect(shownAs(preview({}, { effect: 'backup' }))).toBe('backup');
+		expect(shownAs(preview({}, { effect: 'backup', source: 'watch', watch: null }))).toBe('backup');
+		expect(shownAs(preview({}, { effect: null }))).toBe('instruction');
 	});
 
 	it('offers no confirm on a watch it cannot show, or on an unconfirmed workflow', () => {
@@ -109,6 +116,14 @@ describe('what the preview shows', () => {
 		expect(hiddenIn(preview(wf, { effect: 'run_workflow', pipeline_id: 'wf-1', pipeline_params: JSON.stringify({ to: 'all\u0001' }) }))).toBe('plan');
 		// Windows line endings are pasted text, not a hidden clause.
 		expect(hiddenIn(preview({}, { description: 'One.\r\nTwo.' }))).toBeNull();
+		// A reminder shows and sends its title, never its description; a backup shows neither.
+		expect(hiddenIn(preview({}, { effect: 'notify', title: `T${ZW}` }))).toBe('plan');
+		expect(hiddenIn(preview({}, { effect: 'notify', description: `D${ZW}` }))).toBeNull();
+		expect(hiddenIn(preview({}, { effect: 'backup', title: `T${ZW}`, description: `D${ZW}` }))).toBeNull();
+		// What every kind shows still counts for a backup.
+		expect(hiddenIn(preview({}, { effect: 'backup', schedule_cron: `0 3 * * *${ZW}` }))).toBe('plan');
+		expect(confirmable(preview({}, { effect: 'backup' }))).toBe(true);
+		expect(confirmable(preview({}, { effect: 'notify', title: `T${ZW}` }))).toBe(false);
 	});
 
 	it('says in the check that a confirmed plan still runs', () => {

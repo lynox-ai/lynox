@@ -158,12 +158,24 @@
 				<span class="font-medium">{t('triggers.instruction')}:</span>
 				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{markedInstruction({ title: s.title, description: s.description ?? undefined })}</p>
 			</div>
+		{:else if as === 'reminder'}
+			<!-- A reminder sends its title to the owner's devices and runs nothing: the title is what
+			     arrives, the description is never sent, so only the title is shown. -->
+			<div data-stamp-reminder>
+				<span class="font-medium">{t('stamp.reminder')}:</span>
+				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{markHidden(s.title)}</p>
+				<p class="mt-0.5">{t('stamp.reminder_does')}</p>
+			</div>
+		{:else if as === 'backup'}
+			<!-- A backup runs no text at all: what it does is lynox's own sentence. -->
+			<p data-stamp-backup>{t('stamp.backup_does')}</p>
 		{/if}
 		{#if s.schedule_cron}
 			<!-- A schedule of its own is decided on as it is: the expression, set apart. -->
 			<p data-stamp-schedule><span class="font-medium">{t('stamp.schedule')}:</span> {#if isCustomSchedule(s.schedule_cron)}<bdi class="font-mono" data-stamp-schedule-expr>{markHidden(s.schedule_cron)}</bdi>{:else}{markHidden(cronText(s.schedule_cron))}{/if}</p>
 		{/if}
-		{#if s.model_tier}
+		{#if s.model_tier && as !== 'reminder' && as !== 'backup'}
+			<!-- No model runs for a reminder or a backup, so a tier there would describe nothing. -->
 			<p data-stamp-model><span class="font-medium">{t('stamp.model')}:</span> {tierName(s.model_tier) ?? markHidden(s.model_tier)}</p>
 		{/if}
 		{#if preview.asks}
