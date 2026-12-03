@@ -33,7 +33,7 @@ import { isShopifyStoreHostName, mediaImageGidNumber, productGidNumber, type Sho
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
-import { isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
+import { isMeasuredShopifyWrite, isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
 import { contextFieldsOfListForm, judgeAfterBound, normalizeJudgeRule, type JudgeRule, type JudgeRuleSourceRefusal } from './bulk-judge-rule.js';
 import type { ModelTier } from '../types/index.js';
 import { containRunFromRun, containRunFromThread } from './containment.js';
@@ -1037,7 +1037,8 @@ function unmeasuredProbeKind(runId: string, kind: string): string {
 /** The `bulk_host_probes` kind a confirmation of this probe target files for `runId`: kept apart
  *  under {@link unmeasuredProbeKind} where the target's own path is an unmeasured write. */
 function probeRowKind(probe: { host: string; method: string; key: string; form: ShopifyWriteForm | null }, runId: string): string {
-  // A Shopify run's probe is filed under its write form, which no store measures yet.
+  // A Shopify run's probe is filed under its write form and widens only that run, also where the
+  // form is measured: the measurement covers Shopify, not an app or webhook in the customer's store.
   if (probe.form !== null) return unmeasuredProbeKind(runId, probe.form);
   const path = new URL(probe.key).pathname;
   const kind = resourceKindOf(path);
@@ -2318,8 +2319,9 @@ export class BulkLedger {
   private probeCoverage(run: RunRow): { holds: boolean; missing: BulkProbeMissing[] } {
     const host = externalHostOf(run.target_system);
     if (host === null) return { holds: true, missing: [] };
-    // A Shopify run writes through its form; the form is its kind, and no form of a store is
-    // measured yet, so the probe must be this run's own (PRD shopify-preset §16.3 item 4).
+    // A Shopify run writes through its form; the form is its kind, and the probe must be this
+    // run's own (PRD shopify-preset §16.3 item 4) — also where the form is measured: the
+    // measurement covers Shopify, not an app or a webhook in the customer's store.
     const form = this.shopifyFormOfRun(run);
     if (form !== null) {
       if (run.kind === 'undo') return { holds: true, missing: [] };
@@ -2583,9 +2585,29 @@ export class BulkLedger {
   private writeFormOfRun(run: RunRow): 'measured' | 'unmeasured' | null {
     const host = externalHostOf(run.target_system);
     if (host === null || run.list_state === 'pending') return null;
-    // A Shopify run writes through its form, and no store form is measured yet.
-    if (this.shopifyFormOfRun(run) !== null) return 'unmeasured';
+    const form = this.shopifyFormOfRun(run);
+    if (form !== null) return this.shopifyRunMeasured(run, form) ? 'measured' : 'unmeasured';
     return writeFormOf(host, parseContractPaths(run.contract_json), parseContractMethods(run.contract_json));
+  }
+
+  /**
+   * Whether a Shopify run writes only measured forms: it has a target to write, and every one is an
+   * update whose approved after-state is a measured write ({@link isMeasuredShopifyWrite}) — the
+   * same after-state its apply sends ({@link shopifyApplyOf}). The form knows only `productUpdate`,
+   * so a target to create leaves the run unmeasured. Its probe is not widened by this: a Shopify
+   * run still writes its own probe first ({@link probeCoverage}).
+   */
+  private shopifyRunMeasured(run: RunRow, form: ShopifyWriteForm): boolean {
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT change, after_planned FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL}`,
+    ).all(run.id) as { change: BulkChange; after_planned: string | null }[];
+    if (rows.length === 0) return false;
+    return rows.every((r) => {
+      if (r.change !== 'update' || r.after_planned === null) return false;
+      // A row that does not decrypt or parse is no measured write: unmeasured, not a throw.
+      const after = this.parsedObject(r.after_planned);
+      return after !== undefined && isMeasuredShopifyWrite(form, after);
+    });
   }
 
   /**
@@ -2671,11 +2693,20 @@ export class BulkLedger {
     return this.probeToConfirm(runId)?.key ?? null;
   }
 
+  /** Whether confirming the probe {@link probeKey} names would also cover later runs: true where
+   *  {@link confirmProbe} files it under the shared row of a measured kind (host, verb, kind), false
+   *  where it is filed for this run alone — every unmeasured kind, and every Shopify run, measured
+   *  form or not ({@link probeCoverage}). False where there is no probe to confirm. For the owner's
+   *  page: it says a confirmation reaches later runs only where it does. */
+  probeWidens(runId: string): boolean {
+    return this.probeToConfirm(runId)?.widens ?? false;
+  }
+
   /** {@link probeCandidate} while confirming it would file a row this run does not hold: once its
    *  probe is confirmed, confirming again changes nothing. Where another run's confirmation has
    *  since taken a measured row, confirming files it again; an unmeasured row is the run's own and
    *  stays so. Null for a key that is not a URL, which {@link confirmProbe} could not file either. */
-  private probeToConfirm(runId: string): { host: string; method: string; key: string; found: boolean } | null {
+  private probeToConfirm(runId: string): { host: string; method: string; key: string; found: boolean; widens: boolean } | null {
     const candidate = this.probeCandidate(runId);
     if (candidate === null || candidate === 'not_found') return null;
     let kind: string;
@@ -2692,7 +2723,7 @@ export class BulkLedger {
       ? this.unmeasuredProbeOf(candidate.host, candidate.method, unmeasured, runId, 'own')
       : db.prepare('SELECT 1 FROM bulk_host_probes WHERE host = ? AND method = ? AND kind = ? AND run_id = ?')
         .get(candidate.host, candidate.method, kind, runId) !== undefined;
-    return filed ? null : candidate;
+    return filed ? null : { ...candidate, widens: unmeasured === null };
   }
 
   /** How many of the run's targets an undo would take back now — for an external run that

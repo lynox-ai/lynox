@@ -15619,7 +15619,30 @@ describe('LynoxHTTPApi', () => {
       bulkLedger.recordApplied({ id, kind: 'apply', sourceRunId: null }, 0, 'already');
       bulkLedger.halt(id, BULK_HALT_REASONS.maxTargets);
       const probe = ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { probe: unknown }).probe;
-      expect(probe).toEqual({ key: keys[0], fields: ['price'], found: true });
+      expect(probe).toEqual({ key: keys[0], fields: ['price'], found: true, widens: false });
+    });
+
+    it('says a probe of a measured kind also covers later runs, and one of an unmeasured kind this run only', async () => {
+      const probeAt = async (host: string, keys: string[], unmeasuredConfirmed: boolean): Promise<unknown> => {
+        const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, targets: keys.map((key) => ({ key, after: { price: '1' } })), contract: mintBulkContract(host, keys) });
+        if (!planned.ok) throw new Error('not planned');
+        const id = planned.status.id;
+        bulkLedger.resumePreview(id);
+        for (const seq of [0, 1]) bulkLedger.recordRead(id, seq, { before: { price: '2' } });
+        bulkLedger.finishPreview(id);
+        expect(bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)!, maxTargets: 1, ...(unmeasuredConfirmed ? { unmeasuredConfirmed } : {}) }).ok).toBe(true);
+        bulkLedger.setPhase(id, ['approved'], 'writing');
+        expect(bulkLedger.claimTarget(id, 0)).toBe(true);
+        bulkLedger.recordApplied({ id, kind: 'apply', sourceRunId: null }, 0, 'written');
+        bulkLedger.halt(id, BULK_HALT_REASONS.maxTargets);
+        return ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { probe: unknown }).probe;
+      };
+      const woo = 'woo.example.com';
+      const wooKeys = [1, 2].map((i) => `https://${woo}/wp-json/wc/v3/products/${String(i)}`);
+      expect(await probeAt(woo, wooKeys, false)).toEqual({ key: wooKeys[0], fields: ['price'], found: false, widens: true });
+      const other = 'other.example.com';
+      const otherKeys = [1, 2].map((i) => `https://${other}/items/${String(i)}`);
+      expect(await probeAt(other, otherKeys, true)).toEqual({ key: otherKeys[0], fields: ['price'], found: false, widens: false });
     });
 
     it('names the one target a probe wrote and the fields it changed, until the probe is confirmed', async () => {
@@ -15643,7 +15666,7 @@ describe('LynoxHTTPApi', () => {
       expect(await probeOf()).toBeNull();
       bulkLedger.halt(id, BULK_HALT_REASONS.maxTargets);
       // The written target, and only the fields the write changed — not the ones sent unchanged.
-      expect(await probeOf()).toEqual({ key: keys[0], fields: ['price', 'note'], found: false });
+      expect(await probeOf()).toEqual({ key: keys[0], fields: ['price', 'note'], found: false, widens: false });
       // Writing on wider before the confirmation is refused with the engine's reason: what the kind
       // of entry lacks, and that the one written target is the probe to confirm.
       const block = { missing: [{ kind: '/products/', cause: 'own_missing' }], step: 'confirm' };
