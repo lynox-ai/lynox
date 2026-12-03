@@ -180,6 +180,11 @@
 
 ### Fixed
 
+- The openai-compatible adapter no longer takes a reply that a provider ended
+  with `finish_reason: "error"` (OpenRouter, when the upstream model fails
+  mid-stream) for a finished one: the call ends as incomplete, and the Agent
+  retries it. An empty or `false` `error` field on an otherwise normal chunk no
+  longer counts as an error, so it no longer causes a paid retry.
 - A scheduled agent task or scheduled workflow whose instruction was set up or
   changed in a chat after that chat had read outside content now records, on
   every row it writes, that its sources include an unknown one. Until now such a
@@ -233,8 +238,6 @@
 - `StreamProcessor.process` now throws `StreamIncompleteError` when a stream ends
   before any stop reason (no `message_delta` naming one, no `message_stop`), instead
   of returning the partial reply as finished. The Agent retries such a call.
-  The openai-compatible adapter now treats `finish_reason: "error"` the same way,
-  and no longer takes an empty or `false` `error` field on a chunk for an error.
 - `IAgent` has a new required member, `chargeExternalCapOnlyCost(usd)`. It books a
   spawned sub-agent's upper bounds of ended calls against the delegating run's cost
   ceiling only. An `IAgent` implementation outside this repository has to add it.
