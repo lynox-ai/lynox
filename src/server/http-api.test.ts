@@ -40,6 +40,7 @@ import { RunAbortedError } from '../core/agent.js';
 import { AuditLog } from '../core/audit-log.js';
 import { CpRefusalTally, CpTrail } from '../core/cp-trail.js';
 import { BulkLedger, BULK_HALT_REASONS, BULK_UNKEYED_CHECKSUM_NOTE, type BulkOwnership } from '../core/bulk-ledger.js';
+import { MARKUP_RULE_VERSION } from '../core/bulk-html.js';
 import { mintBulkContract } from '../core/bulk-external.js';
 import { BULK_LIST_NOTE, listReadContract, parseListSource } from '../core/bulk-list.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk-write-forms.js';
@@ -1868,9 +1869,11 @@ describe('LynoxHTTPApi', () => {
       const { createServer } = await import('node:http');
       const hits: string[] = [];
       const lan = createServer((req, res) => { hits.push(req.url ?? ''); res.writeHead(200); res.end('ok'); });
-      await new Promise<void>(r => lan.listen(0, '127.0.0.1', () => r()));
+      // Both stacks: `localhost` may resolve to ::1 or 127.0.0.1.
+      await new Promise<void>(r => lan.listen(0, () => r()));
       onTestFinished(() => new Promise<void>(r => lan.close(() => r())));
-      const lanUrl = `http://127.0.0.1:${(lan.address() as { port: number }).port}`;
+      // A hostname, as the boot asks for: a private IP written as a number is refused before this.
+      const lanUrl = `http://localhost:${(lan.address() as { port: number }).port}`;
       const owner = webUiLoginSession(TEST_SECRET, null)!.token;
       const check = async (url: string): Promise<{ status: number; body: unknown }> => {
         repayRateWindow();
@@ -8655,6 +8658,116 @@ describe('LynoxHTTPApi', () => {
     });
   });
 
+  // The settings check takes the boot's rule: a private IP written as a number answers a health
+  // check but every search to it is refused.
+  describe('POST /api/searxng/check', () => {
+    it('refuses a SearXNG URL naming a private IP and names the hostname way, before it checks', async () => {
+      repayRateWindow();
+      const res = await jsonFetch('/api/searxng/check', { method: 'POST', body: JSON.stringify({ url: 'http://127.0.0.1:18080' }) });
+      expect(res.status).toBe(400);
+      const body = await res.json() as { code?: string; error?: string };
+      expect(body.code).toBe('searxng-private-ip');
+      expect(body.error).toContain('names the IP address 127.0.0.1, and lynox sends no search to a private, loopback or reserved IP written as a number. Name the host instead: http://localhost:<port>');
+    });
+
+    it.each([
+      ['not-a-url', 'searxng-invalid'],
+      ['localhost:8888', 'searxng-protocol'],
+      ['ftp://searx.example', 'searxng-protocol'],
+      ['http://169.254.169.254', 'searxng-metadata'],
+      ['http://10.0.0.5:8080', 'searxng-private-ip'],
+    ])('refuses %s with the code %s, which the page names', async (url, code) => {
+      repayRateWindow();
+      const res = await jsonFetch('/api/searxng/check', { method: 'POST', body: JSON.stringify({ url }) });
+      expect(res.status).toBe(400);
+      expect((await res.json() as { code?: string }).code).toBe(code);
+    });
+
+    // A URL the network settings refuse for every search answers its health check but is
+    // never searched, so the check refuses it with the rule (the page shows the rule's text), read now.
+    it.each([
+      ['enforce_https', { networkPolicy: undefined, enforceHttps: true }, 'http://searxng:8080', 'searxng-policy-https'],
+      ['allow-list without it', { networkPolicy: 'allow-list', enforceHttps: false, allowedHosts: new Set(['api.example.com']) }, 'http://searxng:8080', 'searxng-policy-allowlist'],
+      ['deny-all', { networkPolicy: 'deny-all', enforceHttps: false }, 'http://searxng:8080', 'searxng-policy-deny'],
+    ] as const)('refuses a URL the network settings refuse (%s) with %s', async (_name, egress, url, code) => {
+      repayRateWindow();
+      const engineRef = (api as unknown as { engine: { getToolContext: ReturnType<typeof vi.fn> } }).engine;
+      engineRef.getToolContext.mockReturnValueOnce({ tools: [], allowedWildcards: [], ...egress });
+      const res = await jsonFetch('/api/searxng/check', { method: 'POST', body: JSON.stringify({ url }) });
+      expect(res.status).toBe(400);
+      expect((await res.json() as { code?: string }).code).toBe(code);
+    });
+
+    it('refuses a metadata host name without a code: the page\'s metadata text names the 169.254 range', async () => {
+      repayRateWindow();
+      const res = await jsonFetch('/api/searxng/check', { method: 'POST', body: JSON.stringify({ url: 'http://metadata.google.internal' }) });
+      expect(res.status).toBe(400);
+      expect((await res.json() as { code?: string }).code).toBeUndefined();
+    });
+
+    it('says whether the stored URL is the environment\'s, which the page cannot replace', async () => {
+      repayRateWindow();
+      const before = process.env['SEARXNG_URL'];
+      try {
+        for (const env of [undefined, 'http://169.254.1.1'] as const) {
+          if (env === undefined) delete process.env['SEARXNG_URL']; else process.env['SEARXNG_URL'] = env;
+          // Without the env, a stored URL of its own: the problem then comes from the config file.
+          mockGetUserConfig.mockReturnValueOnce({ searxng_url: env ?? 'http://10.0.0.1' });
+          const body = await (await jsonFetch('/api/secrets/status')).json() as { searxng_from_env: boolean; searxng_problem: string | null };
+          expect(body.searxng_from_env).toBe(env !== undefined);
+          expect(body.searxng_problem).toBe(env === undefined ? 'private-ip' : 'metadata');
+        }
+      } finally {
+        if (before === undefined) delete process.env['SEARXNG_URL']; else process.env['SEARXNG_URL'] = before;
+      }
+    });
+
+    // A URL the egress settings refuse for every search is not search set up.
+    it('names a stored URL the network settings refuse for every search', async () => {
+      repayRateWindow();
+      // The boot's decision, not a live check: the engine keeps it until a restart.
+      const engineRef = (api as unknown as { engine: { getSearxngBootRefusal?: () => { url: string; code: string } | null } }).engine;
+      const before = engineRef.getSearxngBootRefusal;
+      const shown = 'http://searxng:8080';
+      try {
+        for (const [boot, problem] of [
+          [{ url: shown, code: 'policy-allowlist' }, 'policy-allowlist'],
+          [{ url: shown, code: 'policy' }, 'policy'],
+          // Found for another URL (the one before a save): it says nothing about this one.
+          [{ url: 'http://old.example:8080', code: 'policy-https' }, null],
+          [null, null],
+        ] as const) {
+          engineRef.getSearxngBootRefusal = () => boot;
+          mockGetUserConfig.mockReturnValueOnce({ searxng_url: shown });
+          const body = await (await jsonFetch('/api/secrets/status')).json() as { configured: { search: boolean }; searxng_problem: string | null };
+          expect(body.searxng_problem).toBe(problem);
+          expect(body.configured.search).toBe(problem === null);
+        }
+      } finally {
+        engineRef.getSearxngBootRefusal = before;
+      }
+    });
+
+    // The hostname way the refusal names reaches a private address on purpose, which holds only
+    // while the search base is the operator's: env, or the owner's settings, never a mandate's.
+    it('lets only the owner set the search base', () => {
+      const stances = (api as unknown as { staticRouteStances: Map<string, { kind: string }> }).staticRouteStances;
+      expect(stances.get('PUT /api/config')?.kind).toBe('owner-only');
+    });
+
+    it('does not report a stored URL the boot refuses as search set up, and names why', async () => {
+      repayRateWindow();
+      for (const [url, search, problem] of [['http://127.0.0.1:18080', false, 'private-ip'], ['http://localhost:18080', true, null]] as const) {
+        mockGetUserConfig.mockReturnValueOnce({ searxng_url: url });
+        const res = await jsonFetch('/api/secrets/status');
+        const body = await res.json() as { configured: { search: boolean; searxng: boolean }; searxng_url: string; searxng_problem: string | null };
+        expect(body.configured).toMatchObject({ search, searxng: true });
+        expect(body.searxng_url).toBe(url);
+        expect(body.searxng_problem).toBe(problem);
+      }
+    });
+  });
+
   describe('config', () => {
     it('GET returns user config with secrets redacted', async () => {
       const res = await jsonFetch('/api/config');
@@ -14663,6 +14776,22 @@ describe('LynoxHTTPApi', () => {
         expect(await res.json()).toMatchObject({ code: 'not_discardable' });
         expect(bulkLedger.getStatus(id)!.phase).toBe('approved');
         expect((await jsonFetch('/api/bulk/runs/no-such-run/discard', { method: 'POST', body: '{}' })).status).toBe(404);
+      });
+    });
+
+    describe('the markup rule version a run was previewed under', () => {
+      it('is not taken from an approval\'s body, and the approval leaves it as the preview set it', async () => {
+        repayRateWindow();
+        const id = planRun();
+        const version = (): unknown => (bulkDb.getDb().prepare('SELECT markup_rule_version AS v FROM bulk_runs WHERE id = ?').get(id) as { v: unknown }).v;
+        bulkDb.getDb().prepare('UPDATE bulk_runs SET markup_rule_version = ? WHERE id = ?').run(MARKUP_RULE_VERSION - 1, id);
+        const res = await jsonFetch(`/api/bulk/runs/${id}/approve`, {
+          method: 'POST',
+          body: JSON.stringify({ checksum: bulkLedger.computeChecksum(id), markupRuleVersion: MARKUP_RULE_VERSION, markup_rule_version: MARKUP_RULE_VERSION }),
+        });
+        expect(res.status).toBe(200);
+        expect(bulkLedger.getStatus(id)!.phase).toBe('approved');
+        expect(version()).toBe(MARKUP_RULE_VERSION - 1);
       });
     });
 

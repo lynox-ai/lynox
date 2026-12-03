@@ -70,6 +70,12 @@ export interface BulkNotices {
    */
   productWriteNotAsked(access: 'not_asked' | 'not_granted', nothingYet: boolean): string;
   /**
+   * A Shopify product run halted because the markup check now refuses a value of it, and the run
+   * was previewed under an older check (`markupRuleChanged`, U-516), the way on included. It cannot
+   * be continued, only planned again. `nothingYet` as above.
+   */
+  markupRuleChanged(nothingYet: boolean): string;
+  /**
    * The same halt as it is pushed: lead and cause without the way, which the run page shows, so
    * that with the counts it fits the web-push cut (`REMINDER_BODY_MAX`). It goes to the owner's
    * devices; every live grant reads the owner in place of the pointer (`recordAndNotify`).
@@ -197,6 +203,8 @@ const EN: BulkNotices = Object.freeze({
     `${nothingYet ? 'lynox wrote nothing.' : 'lynox writes nothing more in this run; what it already wrote stays.'} ${access === 'not_asked'
       ? 'When this Shopify connection was set up, lynox did not ask for permission to change products. Ask lynox in the chat to connect Shopify again with permission to change products, then to plan the run again.'
       : 'Shopify did not give this connection permission to change products. Allow it in the app settings in Shopify, then ask lynox in the chat to connect Shopify again and plan the run again.'}`,
+  markupRuleChanged: (nothingYet: boolean) =>
+    `${nothingYet ? 'lynox wrote nothing.' : 'lynox writes nothing more in this run; what it already wrote stays.'} lynox now checks the HTML in product descriptions more strictly than at this run's preview, and a value of the run no longer passes. Ask lynox in the chat to plan the run again.`,
   productWriteNotAskedPush: (access: 'not_asked' | 'not_granted', nothingYet: boolean) =>
     `${nothingYet ? 'lynox wrote nothing.' : 'lynox writes nothing more; what it wrote stays.'} ${access === 'not_asked'
       ? 'When connecting, lynox did not ask Shopify for permission to change products.'
@@ -238,6 +246,8 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   unauthorized: 'The target system refused the stored access. Once it is reconnected under Settings → API connections, the run can be continued.',
   blocked: 'This instance is not allowed to reach this target system.',
   contract: 'A target is outside what the run may write.',
+  // U-516, short form for the push cut: the cause and the way; the summary (`markupRuleChanged`) says what was written.
+  markupRuleChanged: 'lynox now checks HTML in descriptions more strictly than at the preview, and a value of the run no longer passes. Ask lynox in the chat to plan the run again.',
   costCap: 'The run reached its AI spend limit.',
   spendLimit: 'The daily or monthly AI budget has been reached.',
   creditRefused: 'AI call refused: no credit, or the connection to lynox was interrupted.',
@@ -314,6 +324,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.unauthorized]: 'Das Zielsystem hat den gespeicherten Zugang abgelehnt. Ist er unter Einstellungen → API-Verbindungen neu verbunden, lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.blocked]: 'Die Instanz darf dieses Zielsystem nicht erreichen.',
     [BULK_HALT_REASONS.contract]: 'Ein Ziel liegt ausserhalb dessen, was der Lauf schreiben darf.',
+    [BULK_HALT_REASONS.markupRuleChanged]: 'lynox prüft HTML in Beschreibungen jetzt strenger als bei der Vorschau; ein Wert des Laufs fällt dabei durch. Bitte lynox im Chat, den Lauf neu zu planen.',
     [BULK_HALT_REASONS.costCap]: 'Der Lauf hat seine KI-Kostengrenze erreicht.',
     [BULK_HALT_REASONS.spendLimit]: 'Das tägliche oder monatliche KI-Budget ist erreicht.',
     [BULK_HALT_REASONS.creditRefused]: 'KI-Aufruf abgelehnt: kein Guthaben, oder die Verbindung zu lynox war unterbrochen.',
@@ -426,6 +437,8 @@ const DE: BulkNotices = Object.freeze({
     `${nothingYet ? 'lynox hat nichts geschrieben.' : 'lynox schreibt in diesem Lauf nichts mehr; was schon geschrieben ist, bleibt.'} ${access === 'not_asked'
       ? 'Beim Einrichten dieser Shopify-Verbindung hat lynox nicht um die Erlaubnis gebeten, Produkte zu ändern. Bitte lynox im Chat, Shopify mit dieser Erlaubnis neu zu verbinden und den Lauf dann neu zu planen.'
       : 'Shopify hat dieser Verbindung nicht erlaubt, Produkte zu ändern. Erlaube es in den App-Einstellungen in Shopify und bitte lynox dann im Chat, Shopify neu zu verbinden und den Lauf neu zu planen.'}`,
+  markupRuleChanged: (nothingYet: boolean) =>
+    `${nothingYet ? 'lynox hat nichts geschrieben.' : 'lynox schreibt in diesem Lauf nichts mehr; was schon geschrieben ist, bleibt.'} lynox prüft das HTML in Produktbeschreibungen inzwischen strenger als bei der Vorschau dieses Laufs, und ein Wert des Laufs besteht diese Prüfung nicht mehr. Bitte lynox im Chat, den Lauf neu zu planen.`,
   productWriteNotAskedPush: (access: 'not_asked' | 'not_granted', nothingYet: boolean) =>
     `${nothingYet ? 'lynox hat nichts geschrieben.' : 'lynox schreibt nichts mehr; Geschriebenes bleibt.'} ${access === 'not_asked'
       ? 'Beim Verbinden hat lynox Shopify nicht um das Recht gebeten, Produkte zu ändern.'

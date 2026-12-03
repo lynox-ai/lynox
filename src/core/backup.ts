@@ -12,10 +12,11 @@ import { dirname, join, relative } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
 import { computeFileChecksum, computeManifestChecksum, verifyBackup } from './backup-verify.js';
-import { canonicalMac, canonicalMacMatches, deriveBackupKey, deriveListProofKey, deriveManifestKey, encryptFile, decryptBuffer, decryptFileToBuffer, isEncryptedBackupBuffer, isEncryptedBackupFile, manifestMac, manifestMacMatches } from './backup-crypto.js';
+import { canonicalMac, canonicalMacMatches, deriveBackupKey, deriveListProofKey, deriveManifestKey, encryptFile, decryptBuffer, isEncryptedBackupBuffer, manifestMac, manifestMacMatches } from './backup-crypto.js';
 import type { BackupFileEntry, VerifyResult } from './backup-verify.js';
 import { BACKUP_LIST_PROOF_FILE, BACKUP_LIST_PROOF_TMP, BACKUP_SQLITE_DBS, BACKUP_COPY_DIRS, BACKUP_COPY_FILES } from './data-dir-inventory.js';
 import { leaseWorkspaceFor } from './workspace-access.js';
+import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
@@ -96,12 +97,27 @@ export function backupSourceProblem(backupPath: string, entry: Pick<BackupFileEn
 }
 
 /**
+ * The largest `manifest.json` a `BackupManager` writes and reads from its backups folder. One value
+ * on both sides: `createBackup`
+ * refuses by name to write a larger one, so no backup reports success that a restore would then
+ * refuse. Generous, because no backup limits how many files it holds: the largest manifest
+ * measured (937 entries, 195'189 bytes, about 210 bytes an entry) fits more than 300 times, about
+ * 320'000 entries. It bounds what a file planted in the backups folder costs in memory: the
+ * restore, the verify, the list and prune read the whole manifest.
+ */
+export const MANIFEST_MAX_BYTES = 64 * 1024 * 1024;
+
+/** What `createBackup` says when the manifest it built is over its bound; nothing is kept. */
+function manifestOverBound(bytes: number, max: number): string {
+  return `The backup's file list (manifest.json) would be ${String(bytes)} bytes, over the bound of ${String(max)} bytes — no backup was written`;
+}
+
+/**
  * A backup's `manifest.json`, read without following a link: it is read before any entry, and by
  * the list, whose answer carries its fields — a link would lead that read to a file of this machine.
  */
-const MANIFEST_READ_MAX = 2 ** 31 - 1;
-type ManifestRead = { ok: true; raw: Buffer } | { ok: false; why: 'missing' | 'link' | 'unreadable' };
-function readManifestFile(manifestPath: string): ManifestRead {
+type ManifestRead = { ok: true; raw: Buffer } | { ok: false; why: 'missing' | 'link' | 'too-large' | 'unreadable' };
+function readManifestFile(manifestPath: string, max: number): ManifestRead {
   let fd: number;
   try {
     // As the list's proof file is opened: a link fails the open (`O_NOFOLLOW`), and a FIFO is not
@@ -114,10 +130,9 @@ function readManifestFile(manifestPath: string): ManifestRead {
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) return { ok: false, why: 'unreadable' };
-    // The bound `readFileSync` holds itself (Node's `kIoMaxLength`): a larger file was never read
-    // before, and `createBackup` cannot write one, so it costs no backup. Without it a sparse file
-    // would allocate its whole size in memory.
-    if (st.size > MANIFEST_READ_MAX) return { ok: false, why: 'unreadable' };
+    // Refused by the size at the open, before a buffer of that size exists: a sparse file would
+    // otherwise allocate its whole size in memory. `createBackup` holds the same bound.
+    if (st.size > max) return { ok: false, why: 'too-large' };
     const buf = Buffer.alloc(st.size);
     let length = 0;
     for (let n = 1; n > 0 && length < buf.length; length += n) n = readSync(fd, buf, length, buf.length - length, length);
@@ -127,6 +142,13 @@ function readManifestFile(manifestPath: string): ManifestRead {
   } finally {
     closeSync(fd);
   }
+}
+
+/** What the restore and the verify say about a `manifest.json` they could not take. */
+function manifestRefusal(why: 'missing' | 'link' | 'too-large' | 'unreadable', max: number): string {
+  if (why === 'link') return 'manifest.json is a link inside the backup';
+  if (why === 'too-large') return `manifest.json is larger than ${String(max)} bytes`;
+  return 'Invalid manifest.json';
 }
 
 /** The first entry `backupSourceProblem` refuses, as its reason, or null. */
@@ -147,11 +169,20 @@ function backupSourceRefusal(backupPath: string, files: readonly BackupFileEntry
 function readEntryBytes(srcFile: string, entry: BackupFileEntry, encrypted: boolean): Buffer {
   let raw: Buffer;
   try {
-    // Not following a link set after `backupSourceProblem` ran: a link here fails the open (ELOOP).
-    // A folder fails the read; any other kind is read once and must match the entry below.
-    const fd = openSync(srcFile, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    // Opened as `readManifestFile` opens: a link set after `backupSourceProblem` ran fails the open
+    // (ELOOP), and a FIFO swapped in is not waited on (`O_NONBLOCK`) — a wait here would hold the
+    // whole process. Only a file of the entry's size is read, and only up to that size, so a larger
+    // one costs no buffer of its size; the checksum below is over exactly the bytes read. The size
+    // also turns away a FIFO or a device (size 0) for any entry that is not empty, and an empty
+    // entry reads nothing; a folder fails the read. So no separate `isFile` is asked here.
+    const fd = openSync(srcFile, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     try {
-      raw = readFileSync(fd);
+      const st = fstatSync(fd);
+      if (st.size !== entry.size_bytes) throw new Error('not the file that was verified');
+      const buf = Buffer.alloc(st.size);
+      let length = 0;
+      for (let n = 1; n > 0 && length < buf.length; length += n) n = readSync(fd, buf, length, buf.length - length, length);
+      raw = buf.subarray(0, length);
     } finally {
       closeSync(fd);
     }
@@ -308,6 +339,13 @@ export interface BackupConfig {
   /** Google Drive uploader instance (optional — set when Google auth is available). */
   gdriveUploader?: import('./backup-upload-gdrive.js').GDriveBackupUploader | undefined;
   /**
+   * The largest `manifest.json` this manager writes and reads, in bytes; `MANIFEST_MAX_BYTES` when
+   * omitted. One value for both sides, so a backup it reports as made is one it can read back.
+   * A positive whole number; anything else throws at construction. (A manifest fetched from Drive
+   * is read by the uploader, not by this bound; a restore of it reads it here again.)
+   */
+  manifestMaxBytes?: number | undefined;
+  /**
    * Asked at EVERY upload, not once at wiring: may this backup be uploaded at all?
    *
    * The engine hands in a closure over its live config, so revoking the opt-in takes effect in
@@ -339,9 +377,12 @@ const STAGING_TEMP = /\.[0-9a-f]{16}\.restore-staging$/;
  * A temp of a write in flight or a crashed one: the older restore temp, or the fd module's stage
  * (`.lynox-stage-<24 hex>`, which the artifact store and the restore both write). A backup taken
  * while one was in flight holds it; it is nobody's file, so it is neither written back nor named.
+ * So is the fold probe's file (`FOLD_PROBE_NAME`): written back, the next probe in its folder would
+ * remove it as a crash's leftover.
  */
 function isTempName(path: string): boolean {
-  return STAGING_TEMP.test(path) || isStageName(path.slice(path.lastIndexOf('/') + 1));
+  const leaf = path.slice(path.lastIndexOf('/') + 1);
+  return STAGING_TEMP.test(path) || isStageName(leaf) || FOLD_PROBE_NAME.test(leaf);
 }
 
 /**
@@ -417,6 +458,8 @@ function nearestExistingDir(root: string, relDir: string): string {
 /**
  * Whether the filesystem holding `dir` folds names: one file written under a lower-case name with an
  * accent in NFC form, then looked up in upper case and in NFD form. Either lookup that finds it folds.
+ * By name: only where the platform has no fd-relative open (Windows), and only after the restore has
+ * checked that no folder on the way is a link. Everywhere else the restore asks `namesFoldAt`.
  */
 export function filesystemFoldsNames(dir: string, exists: (path: string) => boolean = existsSync): boolean {
   const base = `.lynox-fold-probe-${randomBytes(6).toString('hex')}-\u00e9a`;
@@ -429,11 +472,6 @@ export function filesystemFoldsNames(dir: string, exists: (path: string) => bool
   }
 }
 
-/**
- * Why a live path cannot take an entry, checked before anything is staged: a symbolic link on the
- * way inside the data directory (writing through it would land outside), or a directory where the
- * backup has a file (the swap's rename would fail after earlier files were already replaced).
- */
 /**
  * Remove what a crashed restore of an earlier version left in the folder `relDir` below the anchor,
  * without following a link: files and links of exactly `STAGING_TEMP`'s or the fold probe's shape.
@@ -462,17 +500,20 @@ function removeStagingTemps(anchor: WorkspaceAnchor, relDir: string): void {
   }
 }
 
+/** A pair `foldedPairOn` found: the filesystem folds it, or it could not be asked (`error`, what was thrown). */
+type FoldPair = { readonly a: string; readonly b: string } & ({ readonly folds: true } | { readonly folds: false; readonly error: unknown });
+
 /**
  * The first pair of `paths` (relative to one root) that the filesystem takes for one name, asked in
  * the folder of each pair (a filesystem can fold per folder: ext4 `chattr +F`, per-directory case
  * sensitivity on NTFS). `folds(relDir)` answers for the nearest folder that exists; when it throws,
- * the pair comes back with the error's code. Null when no pair folds.
+ * the pair comes back with what it threw. Null when no pair folds.
  */
 function foldedPairOn(
   paths: readonly string[],
   nearest: (relDir: string) => string,
   folds: (dir: string) => boolean,
-): { a: string; b: string; code?: string | null } | null {
+): FoldPair | null {
   const seen = new Map<string, boolean>();
   for (const [a, b] of foldedPairs(paths)) {
     let foldsHere: boolean;
@@ -482,25 +523,53 @@ function foldedPairOn(
       foldsHere = known ?? folds(dir);
       seen.set(dir, foldsHere);
     } catch (err: unknown) {
-      const code = (err as { code?: unknown } | null)?.code;
-      return { a, b, code: typeof code === 'string' ? code : null };
+      return { a, b, folds: false, error: err };
     }
-    if (foldsHere) return { a, b };
+    if (foldsHere) return { a, b, folds: true };
   }
   return null;
 }
 
-/** The refusal for a pair `foldedPairOn` found: the filesystem folds them, or it could not be asked. */
-function foldRefusal(pair: { a: string; b: string; code?: string | null }): string {
-  const a = JSON.stringify(pair.a);
-  const b = JSON.stringify(pair.b);
-  if (pair.code !== undefined) {
-    return `Could not check whether this machine's filesystem tells ${a} and ${b} apart${pair.code !== null ? ` (${pair.code})` : ''}, so the restore was refused; nothing was replaced. ` +
-      `Check that lynox can create a file in the folder of ${a} (a full disk or a missing permission are the usual causes), then start the restore again.`;
+/**
+ * The refusal for a pair `foldedPairOn` found: the filesystem folds them, or it could not be asked,
+ * worded by what stopped the asking. `prefix` goes before the backup's names of the pair (`workspace/`
+ * for the workspace set, whose paths are relative to its root); `place` turns a path relative to the
+ * root that was asked into the path the user finds on this machine (absolute under the workspace
+ * root, which may live outside the data dir).
+ */
+function foldRefusal(pair: FoldPair, prefix = '', place: (rel: string) => string = rel => rel): string {
+  const a = JSON.stringify(prefix + pair.a);
+  const b = JSON.stringify(prefix + pair.b);
+  if (pair.folds) {
+    return `This backup holds ${a} and ${b}, and this machine's filesystem takes them for one name: it does not tell upper from lower case, or two ways of writing the same letter, apart. ` +
+      'Restoring would fail halfway, so the restore was refused; nothing was replaced. ' +
+      'To restore this backup, use a machine whose filesystem tells these names apart (Linux usually does), or rename one of the two where the backup was made and back up again.';
   }
-  return `This backup holds ${a} and ${b}, and this machine's filesystem takes them for one name: it does not tell upper from lower case, or two ways of writing the same letter, apart. ` +
-    'Restoring would fail halfway, so the restore was refused; nothing was replaced. ' +
-    'To restore this backup, use a machine whose filesystem tells these names apart (Linux usually does), or rename one of the two where the backup was made and back up again.';
+  const head = `Could not check whether this machine's filesystem tells ${a} and ${b} apart`;
+  const err = pair.error;
+  if (err instanceof BlockedFolderError) {
+    const p = JSON.stringify(place(err.rel));
+    return err.kind === 'link'
+      ? `${head}: ${p} is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ` +
+        `To restore this backup, remove the link ${p} (what it points to stays where it is), then start the restore again.`
+      : `${head}: ${p} is a file on this machine, where the backup has a folder. So the restore was refused; nothing was replaced. ` +
+        `To restore this backup, move or rename the file ${p}, then start the restore again.`;
+  }
+  const reason = err instanceof WorkspaceRootError ? err.reason : undefined;
+  if (reason?.kind === 'open') {
+    const root = JSON.stringify(reason.path);
+    return `${head}: the workspace folder ${root} could not be opened${reason.errno !== null ? ` (${reason.errno})` : ''}. So the restore was refused; nothing was replaced. ` +
+      `Check that ${root} exists and that lynox may open it, then start the restore again.`;
+  }
+  if (reason?.kind === 'moved') {
+    const root = JSON.stringify(reason.path);
+    return `${head}: the workspace folder ${root} is no longer the folder lynox opened at start; it was moved, replaced or removed. So the restore was refused; nothing was replaced. ` +
+      'Restart lynox, then start the restore again.';
+  }
+  const raw = (err as { code?: unknown } | null)?.code;
+  const code = typeof raw === 'string' ? raw : null;
+  return `${head}${code !== null ? ` (${code})` : ''}, so the restore was refused; nothing was replaced. ` +
+    `Check that lynox can create a file in the folder of ${a} (a full disk or a missing permission are the usual causes), then start the restore again.`;
 }
 
 /**
@@ -566,29 +635,54 @@ function withoutFdPaths(message: string): string {
   return message.replace(/\/(?:proc\/(?:self|thread-self|\d+)|dev)\/fd\/\d+(?:\/|(?=['"\s)]|$))/g, '');
 }
 
-/** The nearest folder below the anchor that exists, from `relDir` up; '' is the anchor itself. */
+/** A folder on the way to where the restore writes is a link, or a file (or another non-folder), on this machine. */
+class BlockedFolderError extends Error {
+  constructor(readonly rel: string, readonly kind: 'link' | 'file') {
+    super(`${rel} is ${kind === 'link' ? 'a link' : 'not a folder'} on this machine`);
+    this.name = 'BlockedFolderError';
+  }
+}
+
+/**
+ * The nearest folder below the anchor that exists on the way to `relDir`; '' is the anchor itself.
+ * Walked down from the anchor, one component at a time, without following a link: a link, or a
+ * file, where `relDir` needs a folder throws `BlockedFolderError` naming that component (a folder
+ * the restore would make below it, or write through it, would land elsewhere or fail).
+ */
 function nearestExistingRel(anchor: WorkspaceAnchor, relDir: string): string {
-  let rel = relDir;
-  while (rel !== '' && rel !== '.') {
+  if (relDir === '' || relDir === '.') return '';
+  const parts = relDir.split('/');
+  let nearest = '';
+  for (let i = 1; i <= parts.length; i++) {
+    const rel = parts.slice(0, i).join('/');
     let type: string | undefined;
     try {
       type = statEntry(anchor, rel)?.type;
     } catch (err) {
-      // A folder further up is missing too: one up.
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
-    if (type === 'dir') return rel;
-    const up = dirname(rel);
-    rel = up === '.' ? '' : up;
+    if (type === undefined) return nearest;
+    if (type === 'symlink') throw new BlockedFolderError(rel, 'link');
+    if (type !== 'dir') throw new BlockedFolderError(rel, 'file');
+    nearest = rel;
   }
-  return '';
+  return nearest;
 }
 
 /** The text of a restore refused because another one is running. */
 export const RESTORE_RUNNING = 'A restore is already running, so this one was not started. Wait for the running restore: when it succeeds, the instance restarts. ' +
   'If the instance does not restart, the running restore did not succeed, and you can start a restore again.';
 
-function liveTargetProblem(lynoxDir: string, entryPath: string): string | null {
+/**
+ * Why a live path cannot take an entry, checked before anything is staged: a symbolic link on the
+ * way inside the data directory (writing through it would land outside), a file where the backup
+ * has a folder, or a directory where the backup has a file (the swap's rename would fail after
+ * earlier files were already replaced). With `linksOnly`, only a link on the way (writing through it
+ * would land outside): what must be known before the fold probe writes its file there. The folder
+ * and file checks run after the fold check, since on a filesystem that folds they look up the other
+ * name of a folded pair and would give the wrong reason.
+ */
+function liveTargetProblem(lynoxDir: string, entryPath: string, linksOnly = false): string | null {
   const parts = entryPath.split('/');
   let at = lynoxDir;
   for (let i = 0; i < parts.length; i++) {
@@ -602,6 +696,10 @@ function liveTargetProblem(lynoxDir: string, entryPath: string): string | null {
     }
     const last = i === parts.length - 1;
     if (!last && st.isSymbolicLink()) return `${parts.slice(0, i + 1).join('/')} is a link on this machine; the restore does not write through it`;
+    if (linksOnly) {
+      if (!last && !st.isDirectory()) return null;
+      continue;
+    }
     if (!last && !st.isDirectory()) return `${parts.slice(0, i + 1).join('/')} is a file on this machine, the backup has a folder there`;
     if (last && st.isDirectory()) return `${entryPath} is a folder on this machine, the backup has a file there`;
   }
@@ -614,6 +712,8 @@ export class BackupManager {
   private readonly retentionDays: number;
   private readonly encrypt: boolean;
   private readonly vaultKey: string | null;
+  /** The bound on `manifest.json`, the same for writing it and for every read of it. */
+  private readonly manifestMax: number;
   private _gdriveUploader: import('./backup-upload-gdrive.js').GDriveBackupUploader | null;
   private readonly _uploadAllowed: () => boolean;
   /** Backups and restores running now; read by the Art. 17 erasure, which refuses while one is. */
@@ -657,6 +757,11 @@ export class BackupManager {
     this.vaultKey = vaultKey;
     this._gdriveUploader = config.gdriveUploader ?? null;
     this._uploadAllowed = config.uploadAllowed ?? (() => true);
+    // Checked: `NaN` or `Infinity` would lift the bound on both sides without a word, and 0 would
+    // fail every backup.
+    const max = config.manifestMaxBytes ?? MANIFEST_MAX_BYTES;
+    if (!Number.isSafeInteger(max) || max <= 0) throw new RangeError(`manifestMaxBytes must be a positive whole number of bytes, not ${String(max)}`);
+    this.manifestMax = max;
   }
 
   /** Set Google Drive uploader (can be set after construction when auth becomes available). */
@@ -819,7 +924,12 @@ export class BackupManager {
         manifest.auth = { alg: 'hmac-sha256', mac: manifestMac({ ...manifest }, deriveManifestKey(this.vaultKey)) };
       }
 
-      writeFileSync(join(tmpDir, 'manifest.json'), JSON.stringify(manifest, null, 2), { mode: 0o600 });
+      const manifestText = JSON.stringify(manifest, null, 2);
+      const manifestBytes = Buffer.byteLength(manifestText);
+      // The bound every read holds: over it, fail by name here (the catch below removes the temp)
+      // rather than report a backup that restore, verify and the list would refuse.
+      if (manifestBytes > this.manifestMax) throw new Error(manifestOverBound(manifestBytes, this.manifestMax));
+      writeFileSync(join(tmpDir, 'manifest.json'), manifestText, { mode: 0o600 });
 
       // 8. Atomic rename tmp → final
       renameSync(tmpDir, finalDir);
@@ -949,9 +1059,12 @@ export class BackupManager {
 
   // ── Restore ──
 
-  /** Whether the filesystem holding `dir` folds names (`filesystemFoldsNames`); a seam for tests on one that does not. */
-  protected namesFold(dir: string): boolean {
-    return filesystemFoldsNames(dir);
+  /**
+   * Whether the filesystem holding the data-dir folder `relDir` folds names (`namesFoldAt`, through
+   * the data dir's anchor); a seam for tests on one that does not.
+   */
+  protected namesFold(anchor: WorkspaceAnchor, relDir: string): boolean {
+    return namesFoldAt(anchor, relDir);
   }
 
   async restoreBackup(backupPath: string, options: RestoreOptions = {}): Promise<RestoreResult> {
@@ -968,9 +1081,42 @@ export class BackupManager {
     }
   }
 
+  /** A handle on the data dir as resolved now; a seam for tests on a platform without one, or an open that fails. */
+  protected openDataDirAnchor(): WorkspaceAnchor {
+    return openAnchor(realpathSync(this.lynoxDir));
+  }
+
+  /** Whether the filesystem holding the data-dir folder `dir` folds names, asked by name (`filesystemFoldsNames`); a seam for tests. */
+  protected namesFoldByName(dir: string): boolean {
+    return filesystemFoldsNames(dir);
+  }
+
   /** Whether the filesystem holding the workspace folder `relDir` folds names (`namesFoldAt`); a seam for tests. */
   protected workspaceNamesFold(anchor: WorkspaceAnchor, relDir: string): boolean {
     return namesFoldAt(anchor, relDir);
+  }
+
+  /**
+   * The first pair of the data-dir set `paths` that the filesystem folds, asked through an anchor on
+   * the data dir as resolved now (closed again here). Where the platform has no fd-relative open
+   * (Windows), asked by name, as the restore there writes by name.
+   */
+  private dataDirFoldedPair(paths: readonly string[]): FoldPair | null {
+    let anchor: WorkspaceAnchor;
+    try {
+      anchor = this.openDataDirAnchor();
+    } catch (err: unknown) {
+      if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') {
+        return foldedPairOn(paths, relDir => nearestExistingDir(this.lynoxDir, relDir), dir => this.namesFoldByName(dir));
+      }
+      const [a, b] = foldedPairs(paths)[0] as [string, string];
+      return { a, b, folds: false, error: err };
+    }
+    try {
+      return foldedPairOn(paths, relDir => nearestExistingRel(anchor, relDir), relDir => this.namesFold(anchor, relDir));
+    } finally {
+      closeAnchor(anchor);
+    }
   }
 
   private async _restoreBackup(backupPath: string, options: RestoreOptions): Promise<RestoreResult> {
@@ -982,9 +1128,9 @@ export class BackupManager {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Missing manifest.json' };
     }
 
-    const read = readManifestFile(manifestPath);
-    if (!read.ok && read.why === 'link') {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Refusing to restore: manifest.json is a link inside the backup. Nothing was replaced.' };
+    const read = readManifestFile(manifestPath, this.manifestMax);
+    if (!read.ok && (read.why === 'link' || read.why === 'too-large')) {
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Refusing to restore: ${manifestRefusal(read.why, this.manifestMax)}. Nothing was replaced.` };
     }
 
     let manifest: BackupManifest;
@@ -1075,13 +1221,19 @@ export class BackupManager {
     // live data. (checksum verify above can't detect this — the ciphertext is
     // intact; only the key is wrong.)
     if (manifest.encrypted && this.vaultKey) {
-      const probe = manifest.files.find(
-        e => e.type !== 'directory' && existsSync(join(backupPath, e.path)) && isEncryptedBackupFile(join(backupPath, e.path)),
-      );
+      const probe = manifest.files.find(e => e.type !== 'directory');
       if (probe) {
+        // Read as the restore reads every file (`readEntryBytes`): no link followed, no FIFO waited
+        // on, only the bytes the verify pass checked. A file swapped in since is refused by name.
+        let raw: Buffer;
+        try {
+          raw = readEntryBytes(join(backupPath, probe.path), probe, true);
+        } catch (err) {
+          return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: err instanceof Error ? err.message : String(err) };
+        }
         try {
           // In memory: no plaintext beside the backup, and a read-only backup is not taken for a wrong key.
-          decryptFileToBuffer(join(backupPath, probe.path), deriveBackupKey(this.vaultKey)).fill(0);
+          decryptBuffer(raw, deriveBackupKey(this.vaultKey), probe.path).fill(0);
         } catch {
           return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Backup decryption failed — the vault key does not match this backup; refusing to restore (avoids partially overwriting live data).' };
         }
@@ -1093,38 +1245,51 @@ export class BackupManager {
     // compares its paths as written.
     const dataDirEntries = written.filter(entry => !entry.path.startsWith(WORKSPACE_PREFIX));
     const workspaceEntries = written.filter(entry => entry.path.startsWith(WORKSPACE_PREFIX));
-    const dataPair = foldedPairOn(
-      dataDirEntries.map(entry => entry.path),
-      relDir => nearestExistingDir(this.lynoxDir, relDir),
-      dir => this.namesFold(dir),
-    );
-    if (dataPair !== null) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: foldRefusal(dataPair) };
+    // A link on the way first: the fold probe below writes a file in the folder of a pair.
+    for (const entry of dataDirEntries) {
+      const problem = liveTargetProblem(this.lynoxDir, entry.path, true);
+      if (problem !== null) {
+        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Refusing to restore: ${problem}. Nothing was replaced.` };
+      }
+    }
+    // After the link checks above, and through the data dir's anchor: the probe file is made
+    // without following a link, in the folder the pair would be written to.
+    const dataPaths = dataDirEntries.map(entry => entry.path);
+    if (foldedPairs(dataPaths).length > 0) {
+      const dataPair = this.dataDirFoldedPair(dataPaths);
+      if (dataPair !== null) {
+        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: foldRefusal(dataPair) };
+      }
     }
     // The workspace set is asked inside its root, through the root's anchor: the root may live
     // outside the data dir, on another filesystem. Only when a pair exists is the root made.
     const workspaceRels = workspaceEntries.map(entry => entry.path.slice(WORKSPACE_PREFIX.length));
     if (foldedPairs(workspaceRels).length > 0) {
-      let workspacePair: ReturnType<typeof foldedPairOn>;
+      let workspacePair: FoldPair | null;
+      // The folder a refusal names is found under the root the lease opened, by its absolute path.
+      let rootPath: string | null = null;
       try {
         const lease = leaseWorkspaceFor(this.lynoxDir, { create: true });
         if (lease === null) throw new Error('the workspace root could not be made');
         try {
           const anchor = lease.access.anchor;
+          rootPath = lease.access.root.path;
           workspacePair = foldedPairOn(workspaceRels, relDir => nearestExistingRel(anchor, relDir), relDir => this.workspaceNamesFold(anchor, relDir));
         } finally {
           lease.release();
         }
       } catch (err: unknown) {
         const [a, b] = foldedPairs(workspaceRels)[0] as [string, string];
-        const code = (err as { code?: unknown } | null)?.code;
-        workspacePair = { a, b, code: typeof code === 'string' ? code : null };
+        workspacePair = { a, b, folds: false, error: err };
       }
       if (workspacePair !== null) {
-        const named = { ...workspacePair, a: `${WORKSPACE_PREFIX}${workspacePair.a}`, b: `${WORKSPACE_PREFIX}${workspacePair.b}` };
-        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: foldRefusal(named) };
+        const root = rootPath;
+        const place = (rel: string): string => (root !== null ? join(root, rel) : `${WORKSPACE_PREFIX}${rel}`);
+        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: foldRefusal(workspacePair, WORKSPACE_PREFIX, place) };
       }
     }
+    // The folder and file checks after the fold checks: on a filesystem that folds, they would find
+    // the other name of a folded pair and give the wrong reason.
     for (const entry of dataDirEntries) {
       const problem = liveTargetProblem(this.lynoxDir, entry.path);
       if (problem !== null) {
@@ -1164,7 +1329,7 @@ export class BackupManager {
       let workspaceStaged: { staged: StagedWrite; release: () => void } | null = null;
       let dataAnchor: WorkspaceAnchor | null;
       try {
-        dataAnchor = openAnchor(realpathSync(this.lynoxDir));
+        dataAnchor = this.openDataDirAnchor();
       } catch (err) {
         if (!(err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED')) throw err;
         dataAnchor = null;
@@ -1343,8 +1508,12 @@ export class BackupManager {
       const manifestPath = join(this.backupDir, entry.name, 'manifest.json');
       if (!existsSync(manifestPath)) continue;
       try {
-        const read = readManifestFile(manifestPath);
-        if (!read.ok) continue;
+        const read = readManifestFile(manifestPath, this.manifestMax);
+        if (!read.ok) {
+          // Left out like any unreadable manifest, but not silently: its size is the reason.
+          if (read.why === 'too-large') process.stderr.write(`[lynox:backup] ${JSON.stringify(entry.name)}: ${manifestRefusal(read.why, this.manifestMax)} — left out of the list\n`);
+          continue;
+        }
         const raw = read.raw;
         const manifest = JSON.parse(raw.toString('utf-8')) as BackupManifest;
         seen.add(entry.name);
@@ -1397,7 +1566,7 @@ export class BackupManager {
       const manifestPath = join(this.backupDir, entry.name, 'manifest.json');
       if (!existsSync(manifestPath)) continue;
       try {
-        const read = readManifestFile(manifestPath);
+        const read = readManifestFile(manifestPath, this.manifestMax);
         if (!read.ok) continue;
         const manifest = JSON.parse(read.raw.toString('utf-8')) as BackupManifest;
         backups.push({ name: entry.name, createdAt: new Date(manifest.created_at) });
@@ -1430,8 +1599,8 @@ export class BackupManager {
     if (!existsSync(manifestPath)) {
       return { valid: false, errors: ['Missing manifest.json'], files_checked: 0 };
     }
-    const read = readManifestFile(manifestPath);
-    if (!read.ok) return { valid: false, errors: [read.why === 'link' ? 'manifest.json is a link inside the backup' : 'Invalid manifest.json'], files_checked: 0 };
+    const read = readManifestFile(manifestPath, this.manifestMax);
+    if (!read.ok) return { valid: false, errors: [manifestRefusal(read.why, this.manifestMax)], files_checked: 0 };
     try {
       const manifest = JSON.parse(read.raw.toString('utf-8')) as BackupManifest;
       const unrestorable = unrestorableEntry(manifest.files);
