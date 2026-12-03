@@ -699,7 +699,9 @@ describe('google_sheets for someone the owner let in, after content from outside
     const a = agent('sawUntrustedData', 'confirm', MANDATE);
     mockFetch.mockResolvedValueOnce(APPLIED);
     await createSheetsTool(auth).handler({ action: 'format', spreadsheet_id: 'sid', format_requests: [BORDERS] }, a);
+    expect(a.promptUser).toHaveBeenCalledTimes(1);
     expect(asked(a).options).toEqual(['confirm', 'cancel']);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(JSON.parse((mockFetch.mock.calls[0]![1] as { body: string }).body)).toEqual({ requests: [BORDERS] });
   });
 
