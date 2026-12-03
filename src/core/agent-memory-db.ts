@@ -379,6 +379,23 @@ export function listEntitiesOn(db: Database.Database, opts?: { type?: string | u
   `).all(limit, offset) as EntityRow[];
 }
 
+/** An entity row as the export walk reads it: every column but the embedding, which it never uses. */
+export type EntityExportRow = Omit<EntityRow, 'embedding'>;
+
+/**
+ * The next page of entities after the id `after` (`null` starts at the first), by primary key.
+ * The data export walks every entity with it: each page is one seek on the key, where paging by
+ * offset sorts the whole table again for every page. The embedding is not read.
+ */
+export function listEntitiesAfterOn(db: Database.Database, after: string | null, limit: number): EntityExportRow[] {
+  const safeLimit = Math.min(Math.max(limit, 1), 200);
+  const columns = 'id, canonical_name, entity_type, aliases, description, scope_type, scope_id, mention_count, metadata, first_seen_at, last_seen_at';
+  if (after === null) {
+    return db.prepare(`SELECT ${columns} FROM entities ORDER BY id LIMIT ?`).all(safeLimit) as EntityExportRow[];
+  }
+  return db.prepare(`SELECT ${columns} FROM entities WHERE id > ? ORDER BY id LIMIT ?`).all(after, safeLimit) as EntityExportRow[];
+}
+
 export function entityCountOn(db: Database.Database): number {
   return (db.prepare('SELECT COUNT(*) as cnt FROM entities').get() as { cnt: number }).cnt;
 }
@@ -602,6 +619,11 @@ export class AgentMemoryDb {
 
   listEntities(opts?: { type?: string | undefined; limit?: number | undefined; offset?: number | undefined }): EntityRow[] {
     return listEntitiesOn(this.db, opts);
+  }
+
+  /** The next page of entities after `after`, by key, without the embedding; see {@link listEntitiesAfterOn}. */
+  listEntitiesAfter(after: string | null, limit: number): EntityExportRow[] {
+    return listEntitiesAfterOn(this.db, after, limit);
   }
 
   getEntityCount(): number {

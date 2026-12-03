@@ -558,6 +558,8 @@ const BULK_TARGET_ERROR_CODES: ReadonlySet<string> = new Set([
 /** The codes that come before or after a send: their sentence says whether the change may have
  *  arrived, by whether a send to the target has no clear answer ({@link BulkTarget.sendUnclear}). */
 const BULK_TARGET_ERROR_SENT: ReadonlySet<string> = new Set(['write_failed', 'redirect']);
+/** The errors of a send left open: a target a rollback or an undo settled reads as standing before. */
+const BULK_TARGET_ERROR_SETTLES: ReadonlySet<string> = new Set(['write_failed', 'redirect', 'sent_unknown']);
 
 /** Whether a preview row shows its target's error as a sentence ({@link bulkTargetErrorText}):
  *  under the diff, or in its place where there is none. Not on a target left out at planning,
@@ -572,11 +574,19 @@ export function bulkShowsTargetError(target: Pick<BulkTarget, 'error' | 'change'
  *  did not arrive only where the engine says no send to the target is unclear; an engine that
  *  does not say gets the sentence that leaves it open, which claims less. A local run (no host)
  *  has no provider to check: its open failed write points to the target itself. On a local run
- *  a failed write is always open: its writer may throw after it wrote, and the engine still counts
- *  that send as refused, so no unclear send there does not mean the change did not arrive. */
-export function bulkTargetErrorText(target: Pick<BulkTarget, 'error' | 'sendUnclear'>, local: boolean, i18n: Pick<BulkI18n, 't'>): string {
+ *  a failed write is open unless a rollback settled it: its writer may throw after it wrote, and
+ *  the engine still counts that send as refused, so no unclear send there does not mean the change
+ *  did not arrive. A target a rollback or an undo settled reads as standing before, first. */
+export function bulkTargetErrorText(target: Pick<BulkTarget, 'error' | 'sendUnclear'> & Partial<Pick<BulkTarget, 'undone' | 'applied'>>, local: boolean, i18n: Pick<BulkI18n, 't'>): string {
 	const error = target.error ?? '';
 	if (!BULK_TARGET_ERROR_CODES.has(error)) return i18n.t('bulk.target_error.other');
+	// A send left open that a rollback or an undo settled since: it wrote the value back or found
+	// it there, so the target stands as before, whether the send arrived or not. Said as such, not
+	// as open (U-424). Only a write run's page lists its targets past the approval, so the sentence
+	// names the run.
+	if (BULK_TARGET_ERROR_SETTLES.has(error) && target.undone === true && target.applied !== true) {
+		return i18n.t(`bulk.target_error.${error}_settled`);
+	}
 	if (BULK_TARGET_ERROR_SENT.has(error) && target.sendUnclear === false && !local) return i18n.t(`bulk.target_error.${error}_not_arrived`);
 	return i18n.t(`bulk.target_error.${error}${local && error === 'write_failed' ? '_local' : ''}`);
 }
