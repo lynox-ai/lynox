@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { readable } from 'svelte/store';
-import { t } from '../i18n.svelte.js';
+import { setLocale, t } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 
@@ -64,6 +64,14 @@ async function settle(): Promise<void> {
 }
 
 describe('an act on a run\'s page', () => {
+	it('words the act\'s rate limit as not carried out, to try again', () => {
+		setLocale('de');
+		expect(t('common.rate_limited_action')).toBe('Zu viele Anfragen in kurzer Zeit. lynox hat das nicht ausgeführt. Warte einen Moment und versuch es dann noch einmal.');
+		setLocale('en');
+		expect(t('common.rate_limited_action')).toBe('Too many requests in a short time. lynox did not carry this out. Wait a moment, then try again.');
+		setLocale('de');
+	});
+
 	it('says a 429 is too many requests, not the engine\'s English', async () => {
 		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
 		component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
@@ -72,7 +80,8 @@ describe('an act on a run\'s page', () => {
 		expect(off).toBeDefined();
 		off!.click();
 		await settle();
-		expect(target.textContent).toContain(t('common.rate_limited'));
+		expect(target.textContent).toContain(t('common.rate_limited_action'));
+		expect(target.textContent).not.toContain(t('common.rate_limited'));
 		expect(target.textContent).not.toContain('Too many requests');
 	});
 });

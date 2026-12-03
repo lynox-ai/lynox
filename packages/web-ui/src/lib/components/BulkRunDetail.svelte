@@ -330,8 +330,9 @@
 	});
 	const refusalOf = (r: { ok: boolean; status: number; body: { error?: string; code?: string; title?: string } }): string | null => {
 		if (r.ok) return null;
-		// A 429 is the engine's rate limit, not a refusal of this act: its own sentence, not the engine's English.
-		if (r.status === 429) return t('common.rate_limited');
+		// A 429 is the engine's rate limit, answered before the route ran: the act was not carried out
+		// and can be tried again. Its own sentence, not the engine's English.
+		if (r.status === 429) return t('common.rate_limited_action');
 		const code = r.body.code;
 		const title = code === 'rule_source_unreadable' ? null : bulkArtifactTitle(r.body.title);
 		const ruleSourceKey = bulkRuleSourceKey(code, title !== null);
