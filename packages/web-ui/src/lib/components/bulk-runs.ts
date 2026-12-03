@@ -153,8 +153,10 @@ export interface BulkRunDetailData extends BulkRun {
 	judgeModel: string | null;
 	resumesAt: string | null;
 	/** The target the run waits on as its probe. `found`: lynox sent to it without a clear answer
-	 *  and then found it as planned, so it cannot say it wrote it; absent reads as written. */
-	probe: { key: string; fields: string[]; found?: boolean } | null;
+	 *  and then found it as planned, so it cannot say it wrote it; absent reads as written.
+	 *  `widens`: the engine files a confirmation of it for later runs too; absent reads as this run
+	 *  only, so the page never promises more than the engine does. */
+	probe: { key: string; fields: string[]; found?: boolean; widens?: boolean } | null;
 	/** A Shopify run halted because its connection does not yet cover some of its fields: those
 	 *  fields. Absent or null for every other run. */
 	consentFields?: string[] | null;

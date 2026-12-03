@@ -2475,6 +2475,15 @@ describe('approving a Shopify run', () => {
     const checksum = ledger.computeChecksum(id)!;
     expect(ledger.approve(id, { checksum, maxTargets: 2 })).toEqual({ ok: false, reason: 'probe_required', probe: { missing: [{ kind: 'shopify_product', cause: 'own_missing' }], step: null } });
     expect(ledger.approve(id, { checksum, maxTargets: 1 })).toMatchObject({ ok: true });
+    // Its probe is its own: confirming it covers this run only, measured form or not, so the
+    // owner's page does not say it reaches later runs.
+    ledger.setPhase(id, ['approved'], 'writing');
+    const seq = (engineDb.getDb().prepare("SELECT seq FROM bulk_targets WHERE run_id = ? AND change = 'update' ORDER BY seq LIMIT 1").get(id) as { seq: number }).seq;
+    expect(ledger.claimTarget(id, seq)).toBe(true);
+    ledger.recordApplied({ id, kind: 'apply', sourceRunId: null }, seq, 'written');
+    ledger.halt(id, BULK_HALT_REASONS.maxTargets);
+    expect(ledger.probeKey(id)).not.toBeNull();
+    expect(ledger.probeWidens(id)).toBe(false);
   });
 
   it('writes an unmeasured form, a target that clears the title, only when confirmed by name', async () => {

@@ -11021,10 +11021,10 @@ export class LynoxHTTPApi {
       if (!loop) return null;
       return loop.resumesAt(bulkPreviewTriggerId(runId)) ?? loop.resumesAt(`bulk-${runId}`);
     };
-    /** The target a probe wrote and the fields it changed, and whether it was found so after a
-     *  send without a clear answer (`found`) rather than written; null unless the run waits on
-     *  its probe. */
-    const bulkProbeOf = (status: import('../core/bulk-ledger.js').BulkRunStatus, ledger: import('../core/bulk-ledger.js').BulkLedger): { key: string; fields: string[]; found: boolean } | null => {
+    /** The target a probe wrote and the fields it changed, whether it was found so after a send
+     *  without a clear answer (`found`) rather than written, and whether confirming it also covers
+     *  later runs (`widens`, {@link BulkLedger.probeWidens}); null unless the run waits on its probe. */
+    const bulkProbeOf = (status: import('../core/bulk-ledger.js').BulkRunStatus, ledger: import('../core/bulk-ledger.js').BulkLedger): { key: string; fields: string[]; found: boolean; widens: boolean } | null => {
       // Offered only where confirm-probe can succeed: a target found already holding its
       // value and never sent to by this run is no probe, and a run still writing has not
       // stopped at its probe.
@@ -11037,7 +11037,7 @@ export class LynoxHTTPApi {
       const before = fieldsOf(written.expected);
       const after = fieldsOf(written.after);
       const fields = Object.keys(after).filter((f) => !(f in before) || canonicalJson(after[f]) !== canonicalJson(before[f]));
-      return { key: written.key, fields, found: ledger.probeFound(status.id) };
+      return { key: written.key, fields, found: ledger.probeFound(status.id), widens: ledger.probeWidens(status.id) };
     };
     /** The start check's refusal for a store's own cause, with the code the page says it by (U-232). */
     const storeReach = async (when: 'approve' | 'resume', cause: import('../core/bulk-notices.js').StoreReachCause): Promise<{ message: string; code: string }> => {

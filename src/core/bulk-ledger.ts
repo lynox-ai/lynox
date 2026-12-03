@@ -1037,7 +1037,8 @@ function unmeasuredProbeKind(runId: string, kind: string): string {
 /** The `bulk_host_probes` kind a confirmation of this probe target files for `runId`: kept apart
  *  under {@link unmeasuredProbeKind} where the target's own path is an unmeasured write. */
 function probeRowKind(probe: { host: string; method: string; key: string; form: ShopifyWriteForm | null }, runId: string): string {
-  // A Shopify run's probe is filed under its write form, which no store measures yet.
+  // A Shopify run's probe is filed under its write form and widens only that run, also where the
+  // form is measured: the measurement covers Shopify, not an app or webhook in the customer's store.
   if (probe.form !== null) return unmeasuredProbeKind(runId, probe.form);
   const path = new URL(probe.key).pathname;
   const kind = resourceKindOf(path);
@@ -2603,8 +2604,9 @@ export class BulkLedger {
     if (rows.length === 0) return false;
     return rows.every((r) => {
       if (r.change !== 'update' || r.after_planned === null) return false;
-      const after = JSON.parse(this.engineDb.dec(r.after_planned)) as unknown;
-      return isPlainRecord(after) && isMeasuredShopifyWrite(form, after);
+      // A row that does not decrypt or parse is no measured write: unmeasured, not a throw.
+      const after = this.parsedObject(r.after_planned);
+      return after !== undefined && isMeasuredShopifyWrite(form, after);
     });
   }
 
@@ -2691,11 +2693,20 @@ export class BulkLedger {
     return this.probeToConfirm(runId)?.key ?? null;
   }
 
+  /** Whether confirming the probe {@link probeKey} names would also cover later runs: true where
+   *  {@link confirmProbe} files it under the shared row of a measured kind (host, verb, kind), false
+   *  where it is filed for this run alone — every unmeasured kind, and every Shopify run, measured
+   *  form or not ({@link probeCoverage}). False where there is no probe to confirm. For the owner's
+   *  page: it says a confirmation reaches later runs only where it does. */
+  probeWidens(runId: string): boolean {
+    return this.probeToConfirm(runId)?.widens ?? false;
+  }
+
   /** {@link probeCandidate} while confirming it would file a row this run does not hold: once its
    *  probe is confirmed, confirming again changes nothing. Where another run's confirmation has
    *  since taken a measured row, confirming files it again; an unmeasured row is the run's own and
    *  stays so. Null for a key that is not a URL, which {@link confirmProbe} could not file either. */
-  private probeToConfirm(runId: string): { host: string; method: string; key: string; found: boolean } | null {
+  private probeToConfirm(runId: string): { host: string; method: string; key: string; found: boolean; widens: boolean } | null {
     const candidate = this.probeCandidate(runId);
     if (candidate === null || candidate === 'not_found') return null;
     let kind: string;
@@ -2712,7 +2723,7 @@ export class BulkLedger {
       ? this.unmeasuredProbeOf(candidate.host, candidate.method, unmeasured, runId, 'own')
       : db.prepare('SELECT 1 FROM bulk_host_probes WHERE host = ? AND method = ? AND kind = ? AND run_id = ?')
         .get(candidate.host, candidate.method, kind, runId) !== undefined;
-    return filed ? null : candidate;
+    return filed ? null : { ...candidate, widens: unmeasured === null };
   }
 
   /** How many of the run's targets an undo would take back now — for an external run that

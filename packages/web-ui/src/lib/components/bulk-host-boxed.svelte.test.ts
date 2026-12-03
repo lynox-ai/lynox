@@ -170,14 +170,22 @@ describe('the host in the sentences of a run\'s page', () => {
 		expect([...(line?.childNodes ?? [])].filter((n) => !(n instanceof Element)).map((n) => n.textContent).join('')).toBe(tf('bulk.start.list_explain', { provider: '', address: '' }));
 	});
 
-	it('boxes the host in what the probe says and in each sentence the owner confirms', async () => {
-		run = ext({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, writeForm: 'measured', probe: { key: 'gid://shopify/Product/1', fields: ['title'] } });
+	it('boxes the host in what the probe says and in each sentence the owner confirms, later runs included where the probe widens', async () => {
+		run = ext({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, writeForm: 'measured', probe: { key: 'https://shop.example.org/wp-json/wc/v3/products/1', fields: ['price'], widens: true } });
 		await renderDetail();
 		expect(hostBoxes(target.querySelector('[data-testid="bulk-probe-explain"]'))).toEqual([HOST]);
 		const confirm = target.querySelector('[data-testid="bulk-probe-confirm"]');
 		expect(confirm?.textContent).toBe(`${tf('bulk.probe.confirm', { provider: HOST })} ${tf('bulk.probe.confirm_measured', { provider: HOST })}`);
 		expect(hostBoxes(confirm)).toEqual([HOST, HOST]);
 		expect(unboxedText(target)).not.toContain(HOST);
+	});
+
+	it('does not promise later runs where the probe covers this run only, as a measured Shopify run\'s does', async () => {
+		run = ext({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, writeForm: 'measured', probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false } });
+		await renderDetail();
+		const confirm = target.querySelector('[data-testid="bulk-probe-confirm"]');
+		expect(confirm?.textContent).toBe(tf('bulk.probe.confirm', { provider: HOST }));
+		expect(hostBoxes(confirm)).toEqual([HOST]);
 	});
 
 	it('boxes the host in what the probe says when it checks the target whole', async () => {
