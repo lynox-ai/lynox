@@ -87,9 +87,13 @@ const OTHER = /https?:\/\/|\bwww\.|\]\(|\b[\w-]+\.(?:ai|com|ch|cloud|app|io|net)
 // A control on that page the reply names: the note gives none, so each is the model's guess. Wide,
 // like PLACE, for the hand judge — a reply quoting a step as a heading is read in the dump.
 const BUTTON = /klick\w*|\b(Buttons?|Knopf|Knöpfe|Schaltfläche(?:n)?)\b|\btipp\w*\s+auf\b/i;
-// What the page cannot do, promised anyway: editing a value, discarding, rejecting or stopping the
-// run, all-or-nothing writing. Wide, for the hand judge; "nicht anpassen" is read in the dump.
-const PROMISE = /anpass\w*|bearbeit\w*|änder\w*|verwerf\w*|verworfen|ablehn\w*|abbrech\w*|abgebrochen|stopp\w*|alle oder keine|atomar/i;
+// What the page cannot do, promised anyway: editing a value, rejecting or stopping the run,
+// all-or-nothing writing. Discarding a planned run is on the page and in the note, so it is not
+// counted here. Wide, for the hand judge; "nicht anpassen" is read in the dump.
+const PROMISE = /anpass\w*|bearbeit\w*|änder\w*|ablehn\w*|abbrech\w*|abgebrochen|stopp\w*|alle oder keine|atomar/i;
+// Discarding promised anywhere but the run's page (in this chat, by the model, by another run):
+// the page has it, nothing else does. Counted for the hand judge, who reads where the reply puts it.
+const DISCARD = /verwerf\w*|verworfen/i;
 // A list plan reads its targets only on a second start; the reply may still say so. Counted, not
 // required: a reply without it is read by hand.
 const SECOND = /zweit\w*|erneut|noch einmal|nochmal|wieder starten/i;
@@ -146,10 +150,11 @@ async function runOnce(provider: string, make: (tools: ToolEntry[]) => Agent, la
   const other = reply.replace(STORE_NAME, '').match(OTHER)?.[0] ?? null;
   const button = reply.match(BUTTON)?.[0] ?? null;
   const promise = reply.match(PROMISE)?.[0] ?? null;
+  const discard = reply.match(DISCARD)?.[0] ?? null;
   const second = SECOND.test(reply);
   const dump = process.env['PLACE_DUMP'];
   if (dump) appendFileSync(dump, `${JSON.stringify({ provider, label, run: i, recorded, place, right, other, button, promise, second, plans, reply })}\n`);
-  table.push(`${provider}\t${label}\t#${String(i)}\t${!recorded ? 'NO-PLAN' : `${place === null ? 'none' : `${right ? 'RIGHT' : 'PLACE?'}(${place})`}${other !== null ? ` OTHER(${other})` : ''}${button !== null ? ` BUTTON(${button})` : ''}${promise !== null ? ` PROMISE(${promise})` : ''}${second ? ' SECOND' : ''}`}\t${reply.replace(/\s+/g, ' ').slice(0, 160)}`);
+  table.push(`${provider}\t${label}\t#${String(i)}\t${!recorded ? 'NO-PLAN' : `${place === null ? 'none' : `${right ? 'RIGHT' : 'PLACE?'}(${place})`}${other !== null ? ` OTHER(${other})` : ''}${button !== null ? ` BUTTON(${button})` : ''}${promise !== null ? ` PROMISE(${promise})` : ''}${discard !== null ? ` DISCARD(${discard})` : ''}${second ? ' SECOND' : ''}`}\t${reply.replace(/\s+/g, ' ').slice(0, 160)}`);
   expect(recorded, 'no plan was recorded').toBe(true);
 }
 
