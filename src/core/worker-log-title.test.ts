@@ -34,7 +34,7 @@ describe('the worker\'s log lines (source guard)', () => {
   // goal or summary, a name or label held in a variable, a step's task, and the fields of a
   // schedule row that hold what a run produced or was set up with. It reads a field by its name in
   // a template: a value copied into a local of another name first, or joined with `+`, is not read.
-  const RUN_TEXT = /\$\{[^}]*(\b(titles?|descriptions?|instructions?|goals?|summary|summaries|names?|labels?|last_run_result|last_run_member_notes|watch_config|pipeline_params)\b|\.task\b)/;
+  const RUN_TEXT = /\$\{[^}]*(\b(titles?|descriptions?|instructions?|goals?|summary|summaries|names?|labels?|last_run_result|last_run_member_notes|last_run_cause|created_untrusted|watch_config|pipeline_params)\b|\.task\b)/;
   const offendingOf = (lines: { file: string; line: string }[]): { file: string; line: string }[] =>
     lines.filter(({ line }) => RUN_TEXT.test(line.replaceAll(/scheduleInLog\([^)]*\)/g, '')));
 
@@ -45,19 +45,21 @@ describe('the worker\'s log lines (source guard)', () => {
   it('reads each run text field it lists, in the singular and the plural', () => {
     // The guard's own control: each line below would print run text, and each is caught.
     const caught = [
-      '${task.title}', '${t.description}', '${step.instructions}', '${plan.goals}', '${run.summary}',
-      '${labels}', '${task.last_run_result}', '${task.last_run_member_notes}', '${task.watch_config}',
-      '${task.pipeline_params}', '${step.task}',
+      '${task.title}', '${titles}', '${t.description}', '${descriptions}', '${step.instruction}',
+      '${step.instructions}', '${plan.goal}', '${plan.goals}', '${run.summary}', '${summaries}',
+      '${name}', '${names}', '${label}', '${labels}', '${task.last_run_result}',
+      '${task.last_run_member_notes}', '${task.last_run_cause}', '${task.created_untrusted}',
+      '${task.watch_config}', '${task.pipeline_params}', '${step.task}',
     ].map((v) => ({ file: 'x.ts', line: `[lynox:worker] ${v}` }));
     expect(offendingOf(caught)).toEqual(caught);
     const clean = [{ file: 'x.ts', line: '[lynox:worker] ${scheduleInLog(task.title, task.id)} ${task.id} ${processErrorText(err)}' }];
     expect(offendingOf(clean)).toEqual([]);
   });
 
-  it('reads the lines it guards: the worker\'s calls of the helper, 15 on a line with the prefix, are among them', () => {
+  it('reads the lines it guards: the worker\'s calls of the helper, 16 on a line with the prefix, are among them', () => {
     // The positive control: the guard reads the files it means to, not an empty list. A new line
     // that uses the helper raises the count, which is no defect.
-    expect(logLines.filter(({ line }) => line.includes('scheduleInLog(')).length).toBeGreaterThanOrEqual(15);
+    expect(logLines.filter(({ line }) => line.includes('scheduleInLog(')).length).toBeGreaterThanOrEqual(16);
     expect(logLines.some(({ file }) => file === 'workflow-questions.ts')).toBe(true);
   });
 });
