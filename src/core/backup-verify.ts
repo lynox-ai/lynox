@@ -59,21 +59,16 @@ const CHECK_MAX_BYTES = 2 ** 31 - 1;
 export const CHECK_BLOCK_BYTES = 1024 * 1024;
 
 /**
- * The path that opens the file behind an open descriptor again, not a name in the backup: a file
- * swapped in after the descriptor was opened is not what this path reaches. On Linux `/proc` opens
- * the same file anew; on other systems `/dev/fd` duplicates the descriptor.
- */
-function descriptorPath(fd: number): string {
-  return process.platform === 'linux' ? `/proc/self/fd/${String(fd)}` : `/dev/fd/${String(fd)}`;
-}
-
-/**
  * One backup file, checked through a single descriptor. Opened without following a link
  * (`O_NOFOLLOW`) and without waiting on a FIFO (`O_NONBLOCK`): the backups folder may be writable
  * by someone else, and a file swapped in after the caller's link check must neither lead the
  * check to a file of this machine nor hold the whole process. Only a plain file of the entry's size
- * is read; its checksum is taken in blocks, and a database's integrity is checked through the same
- * descriptor. Every failure is a named error, never an exception.
+ * is read; its checksum is taken in blocks. Every failure is a named error, never an exception.
+ *
+ * Not through the descriptor: a database's integrity check. SQLite opens the database by its name,
+ * as it always did (it resolves a `/proc/self/fd` path back to that name), so a file swapped in after
+ * the checksum is what it checks, and a FIFO swapped in there is waited on. Unencrypted backups only:
+ * in an encrypted one a database is checked as a file.
  */
 function checkEntry(fullPath: string, entry: BackupFileEntry): string[] {
   let fd: number;
@@ -88,7 +83,7 @@ function checkEntry(fullPath: string, entry: BackupFileEntry): string[] {
   try {
     const st = fstatSync(fd);
     // Asked even where the size would turn it away: an empty entry has the size of a FIFO, and the
-    // database check below opens the descriptor's path anew, which would wait on one.
+    // database check below opens the file by name, which would wait on one.
     if (!st.isFile()) return [`Not a plain file: ${entry.path}`];
     if (st.size !== entry.size_bytes) {
       return [`Size mismatch: ${entry.path} (expected ${String(entry.size_bytes)}, got ${String(st.size)})`];
@@ -104,7 +99,7 @@ function checkEntry(fullPath: string, entry: BackupFileEntry): string[] {
       at += n;
     }
     if (hash.digest('hex') !== entry.checksum_sha256) errors.push(`Checksum mismatch: ${entry.path}`);
-    if (entry.type === 'sqlite' && !verifySqliteIntegrity(descriptorPath(fd))) {
+    if (entry.type === 'sqlite' && !verifySqliteIntegrity(fullPath)) {
       errors.push(`SQLite integrity check failed: ${entry.path}`);
     }
     return errors;

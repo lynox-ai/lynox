@@ -765,7 +765,7 @@ describe('the verify pass reads each file once, without following a link or wait
     return { path: name, size_bytes: bytes.length, checksum_sha256: sum(bytes), type };
   };
 
-  it('a database is checked through the descriptor it was read by: a sound one passes (also one in WAL mode), a damaged one of the right checksum fails', () => {
+  it('a database is checked for integrity: a sound one passes (also one in WAL mode), a damaged one of the right checksum fails', () => {
     const dir = join(tmp, 'v');
     mkdirSync(dir);
     const good = new Database(join(dir, 'good.db'));
