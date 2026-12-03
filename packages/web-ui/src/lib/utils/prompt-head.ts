@@ -55,15 +55,15 @@ function segmentLines(segments: readonly BoxedSegment[]): BoxedSegment[][] {
 		const parts: BoxedSegment[] = [];
 		s.text.split('\n').forEach((text, j) => {
 			if (j > 0) lines.push([]);
-			// An empty part stands only for an empty value, as its box.
-			if (text === '' && (s.kind === 'frame' || s.text !== '')) return;
+			// A value with no text at all gets its one empty box below.
+			if (text === '') return;
 			const part: BoxedSegment = { kind: s.kind, text, ...(s.quoted === true ? { quoted: true } : {}) };
 			lines[lines.length - 1]!.push(part);
 			parts.push(part);
 		});
 		if (s.kind !== 'value') continue;
 		if (parts.length === 0) {
-			// Only line breaks: one empty box, on the line the value began on.
+			// Empty, or only line breaks: one empty box, on the line the value began on.
 			const empty: BoxedSegment = { kind: 'value', text: '', ...(s.quoted === true ? { quoted: true } : {}) };
 			const at = lines.length - 1 - (s.text.split('\n').length - 1);
 			lines[at]!.push(empty);

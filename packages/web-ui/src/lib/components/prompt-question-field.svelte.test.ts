@@ -473,6 +473,18 @@ describe('a value in the field of a confirmation', () => {
 		expect(boxes().map((b) => [seen(b), b.textContent])).toEqual([['', '“”']]);
 	});
 
+	it('puts the empty box of a value of only line breaks on the line the value begins on', async () => {
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n\n' }, { kind: 'frame', text: '” now.' }]);
+		const lines = [...host.querySelectorAll('[data-prompt-line]')];
+		expect(lines.map((l) => l.textContent)).toEqual(['“”', '', ' now.']);
+		expect(lines[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(1);
+		const x = 'x'.repeat(90);
+		await ask([{ kind: 'frame', text: 'A “' }, { kind: 'value', text: x }, { kind: 'frame', text: '” and “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
+		const second = [...host.querySelectorAll('[data-prompt-line]')].slice(-2);
+		expect(second.map((l) => l.textContent)).toEqual([`“${x}” and “”`, ' now.']);
+		expect(second[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(2);
+	});
+
 	it('shows a value broken over lines in a box on each line, the marks on the first and the last', async () => {
 		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: 'a\nb\nc' }, { kind: 'frame', text: '” now.' }]);
 		const lines = [...host.querySelectorAll('[data-prompt-line]')];
@@ -510,7 +522,14 @@ describe('a value in the field of a confirmation', () => {
 			const field = boxes().at(-1)!;
 			const doc = new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
 			const marked = doc.querySelector('bdi[data-foreign-value]')!;
-			const shape = (el: Element): string[] => [...el.childNodes].flatMap((n) => (n.nodeType === 8 || (n.nodeType === 3 && n.textContent === '') ? [] : [n.nodeType === 3 ? `#${n.textContent}` : `${(n as Element).tagName}.${(n as Element).className}:${n.textContent}`]));
+			// Element by element, all the way down: a hidden escape in a piece is part of the shape.
+			// Text next to text is one run, whatever comment (a framework's anchor) stood between.
+			const shape = (el: Element): string[] => [...el.childNodes].reduce<string[]>((out, n) => {
+				if (n.nodeType === 8 || (n.nodeType === 3 && n.textContent === '')) return out;
+				if (n.nodeType !== 3) return [...out, `${(n as Element).tagName}.${(n as Element).className}[${shape(n as Element).join('|')}]`];
+				const last = out.at(-1);
+				return last?.startsWith('#') ? [...out.slice(0, -1), last + (n.textContent ?? '')] : [...out, `#${n.textContent}`];
+			}, []);
 			expect(shape(field), v).toEqual(shape(marked));
 			expect(field.className).toBe(marked.className);
 			expect(field.getAttribute('dir')).toBe(marked.getAttribute('dir'));

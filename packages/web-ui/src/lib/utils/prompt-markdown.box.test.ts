@@ -3,11 +3,11 @@ import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { renderPromptSegments } from './prompt-markdown.js';
-import { pieceParts } from './value-box.js';
+import { pieceParts, valueBoxRuns } from './value-box.js';
+import type { RenderablePromptSegment } from './prompt-markdown.js';
 
 /** What a quoted value's box shows of `text`, its escapes left out. */
 const shownOf = (text: string): string => pieceParts(text, true).filter((p) => !p.hidden).map((p) => p.text).join('');
-import type { RenderablePromptSegment } from './prompt-markdown.js';
 
 /** What a box shows: its text without the frame's marks it holds for a screen reader and a copy only. */
 const seen = (e: Element): string => { const c = e.cloneNode(true) as Element; for (const m of c.querySelectorAll('.sr-only')) m.remove(); return c.textContent ?? ''; };
@@ -130,7 +130,7 @@ describe('a quoted value in its box is shown as written', () => {
 	const ownQuoteLike = (): string => {
 		let root = process.cwd();
 		while (!existsSync(join(root, 'packages/web-ui/src/lib/utils/value-box.ts')) && dirname(root) !== root) root = dirname(root);
-		return /^const QUOTE_LIKE = (\/\[.*\]\/gu);$/m.exec(readFileSync(join(root, 'packages/web-ui/src/lib/utils/value-box.ts'), 'utf8'))?.[1] ?? '';
+		return /^export const QUOTE_LIKE = (\/\[.*\]\/gu);$/m.exec(readFileSync(join(root, 'packages/web-ui/src/lib/utils/value-box.ts'), 'utf8'))?.[1] ?? '';
 	};
 	/** The engine's `escapeQuoted`, from its own character class. */
 	const escapeQuoted = (text: string): string => {
@@ -152,6 +152,24 @@ describe('a quoted value in its box is shown as written', () => {
 		// A backslash escapeQuoted did not write stays in sight.
 		expect(shownOf('C:\\temp \\n')).toBe('C:\\temp \\n');
 		expect(pieceParts('a\\"b', false)).toEqual([{ hidden: false, text: 'a\\"b' }]);
+	});
+
+	it('keeps an escaped combining mark with its letter, in one run, without its escape', () => {
+		// Hidden text between a letter and its mark would set the mark on the next letter.
+		expect(pieceParts('Erdo\\\u030Bs', true)).toEqual([{ hidden: false, text: 'Erdo\u030Bs' }]);
+		expect(pieceParts('Pu\\\u030Bl \\“x', true)).toEqual([{ hidden: false, text: 'Pu\u030Bl ' }, { hidden: true, text: '\\' }, { hidden: false, text: '“x' }]);
+		const name = 'Erdo\u030Bs.pdf';
+		expect(shownOf(escapeQuoted(name))).toBe(name);
+	});
+
+	it('never cuts an escape from its character: the box\'s pieces show the value and hide only escapes', () => {
+		for (const x of ['a\\/"b', 'x./\\"y', 'ends.\\', 'a/“b”/c.d', 'C:\\a\\"b c./"d', '\\\\.\\/']) {
+			const escaped = escapeQuoted(x);
+			const parts = valueBoxRuns(escaped).flatMap((r) => (r.kind === 'space' ? [{ hidden: false, text: r.text }] : r.pieces.flatMap((p) => pieceParts(p, true))));
+			expect(parts.filter((p) => !p.hidden).map((p) => p.text).join(''), x).toBe(x);
+			expect(parts.map((p) => p.text).join(''), x).toBe(escaped);
+			expect(parts.filter((p) => p.hidden).every((p) => p.text === '\\'), x).toBe(true);
+		}
 	});
 
 	const question = (lang: 'en' | 'de', name: string): RenderablePromptSegment[] => lang === 'en'

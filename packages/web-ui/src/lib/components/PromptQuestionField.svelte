@@ -98,7 +98,7 @@
      their own field. While lines lie below the field's edge, a fade on the field and a button on its
      own row under it say how many; the button never covers a line, so the end of a command stays
      readable. -->
-<div data-prompt-question class="flex min-h-0 min-w-0 flex-1 flex-col text-sm text-text-muted font-sans leading-relaxed">
+<div data-prompt-question class="relative flex min-h-0 min-w-0 flex-1 flex-col text-sm text-text-muted font-sans leading-relaxed">
 	{#if head.length > 0}
 		<div data-prompt-head class="shrink-0 [white-space:break-spaces] [overflow-wrap:anywhere]">{#each head as seg, i (i)}{@render part(seg)}{/each}</div>
 	{/if}

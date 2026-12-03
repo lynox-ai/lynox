@@ -53,7 +53,7 @@ export function marksPair(open: string, close: string): boolean {
  * Every character the engine escapes in a value it quotes (`escapeQuoted` in `src/tools/dialog-text.ts`):
  * `\\` and each character that reads as a double quotation mark. Kept equal to the engine's by a test.
  */
-const QUOTE_LIKE = /[\\"“”„‟″‶＂〝〞〟〃ˮ״❝❞❠ʺ˝˵˶⹂🙶🙷🙸‴‷⁗\u{030B}\u{030E}\u{030F}]/gu;
+export const QUOTE_LIKE = /[\\"“”„‟″‶＂〝〞〟〃ˮ״❝❞❠ʺ˝˵˶⹂🙶🙷🙸‴‷⁗\u{030B}\u{030E}\u{030F}]/gu;
 const ESCAPED_QUOTE_LIKE = new RegExp(`\\\\(${QUOTE_LIKE.source})`, 'gu');
 
 /** A part of a piece: shown, or hidden (an escape, read only by a screen reader and in a copy). */
@@ -66,20 +66,34 @@ export interface PiecePart { hidden: boolean; text: string }
  * them: a quotation mark in the value cannot end it there, where the frame's own marks stand around
  * the box (`FRAME_MARK_BEFORE`). A piece is cut only after a dot or a slash, never between an
  * escape and its character. An unquoted value has no escapes: every `\` in it is its own.
+ *
+ * One exception: a combining mark the engine escapes (a double acute and its kin) stays with its
+ * letter, in one run of text, and its escape is dropped. Hidden text between the two would set the
+ * mark on the wrong letter ("Erdős" would read as another name), and a combining mark is read as
+ * part of its letter, never as a quotation mark that could end the value.
  */
 export function pieceParts(piece: string, quoted: boolean): PiecePart[] {
 	if (!quoted) return [{ hidden: false, text: piece }];
 	const parts: PiecePart[] = [];
+	const shown = (text: string): void => {
+		const last = parts.at(-1);
+		if (last !== undefined && !last.hidden) last.text += text;
+		else parts.push({ hidden: false, text });
+	};
 	let at = 0;
 	for (const m of piece.matchAll(ESCAPED_QUOTE_LIKE)) {
 		const i = m.index ?? 0;
-		if (i > at) parts.push({ hidden: false, text: piece.slice(at, i) });
-		parts.push({ hidden: true, text: '\\' }, { hidden: false, text: m[1] ?? '' });
+		if (i > at) shown(piece.slice(at, i));
+		const mark = m[1] ?? '';
+		if (COMBINING.test(mark)) shown(mark);
+		else { parts.push({ hidden: true, text: '\\' }); shown(mark); }
 		at = i + m[0].length;
 	}
-	if (at < piece.length || parts.length === 0) parts.push({ hidden: false, text: piece.slice(at) });
+	if (at < piece.length || parts.length === 0) shown(piece.slice(at));
 	return parts;
 }
+
+const COMBINING = /^\p{M}$/u;
 
 /** The opening and closing marks a dialog quotes a value in (en “…”, de „…“). */
 const QUOTE_OPEN = /[“„]$/u;
