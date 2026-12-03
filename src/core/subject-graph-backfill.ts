@@ -121,13 +121,11 @@ export class SubjectGraphBackfill {
           // is a REAL FK to engine.db `memories`. Even with the S5a memory pass on, an edge
           // created in pass 2 predates its memory stub (pass 3), so edge provenance is not
           // re-established (that would need a legacy-relation → engine-relationship id map
-          // pass 2 does not keep). The memory STUBS themselves land in pass 3.
-          // An ORIGIN is carried instead: `origin_memory_id` has no foreign key, and a hard
-          // deletion of the memory it names reaches the edge. It names the memory that carries the
-          // fact today (the legacy source, moved to a successor by a consolidation), and the first
-          // writer only when the row has no source: one column holds one id, and the successor is
-          // the one a user still sees and can delete; the replaced original is already retired.
-          const origin = r.source_memory_id ?? r.origin_memory_id ?? null;
+          // pass 2 does not keep). The memory STUBS themselves land in pass 3; pass 4 then sets
+          // the source where its stub exists (memory pass only).
+          // The ORIGIN is carried: `origin_memory_id` has no foreign key, and it names the memory
+          // whose text the description is, so a hard deletion of that memory reaches the edge.
+          const origin = r.origin_memory_id ?? r.source_memory_id ?? null;
           const key = `${from}\u0000${r.relation_type}\u0000${to}`;
           let before = preexisting.get(key);
           if (before === undefined) {
@@ -158,10 +156,35 @@ export class SubjectGraphBackfill {
       // map so a memory links to the exact subjects its mentions resolved to.
       if (opts?.includeMemories) {
         this._backfillMemories(pageSize, entityToSubject, subjectKind, counts);
+        // Pass 4 — the legacy SOURCE onto the edges pass 2 wrote or found, now that the memory
+        // stubs it references exist (the column is a foreign key). With it an edge holds both
+        // ids the legacy relation holds: the memory carrying the fact today (source, moved to a
+        // successor by a consolidation) and the one whose text it came from (origin, never moved),
+        // so a hard deletion of either reaches it, and a retired source hides it, as in legacy.
+        this._carrySources(pageSize, entityToSubject);
       }
     })();
 
     return counts;
+  }
+
+  /**
+   * Pass 4 — set each backfilled edge's source to its legacy relation's source, where that memory
+   * now exists in engine.db. Only an edge with no source that holds exactly the relation's
+   * (non-empty) description is touched, so an edge a memory or the CRM wrote keeps its own.
+   */
+  private _carrySources(pageSize: number, entityToSubject: Map<string, string>): void {
+    for (let offset = 0; ; offset += pageSize) {
+      const batch = this.memoryDb.listAllRelations({ limit: pageSize, offset });
+      for (const r of batch) {
+        if (r.source_memory_id === null) continue;
+        const from = entityToSubject.get(r.from_entity_id);
+        const to = entityToSubject.get(r.to_entity_id);
+        if (!from || !to || from === to) continue;
+        this.relationships.setSourceOfSourcelessEdge(from, r.relation_type, to, r.description, r.source_memory_id);
+      }
+      if (batch.length < pageSize) break;
+    }
   }
 
   /**

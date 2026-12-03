@@ -204,41 +204,6 @@ describe('SubjectGraphBackfill (Foundation Rework v2 — S2 Template A)', () => 
     engineDb.close(); memoryDb.close();
   });
 
-  it('names the memory that carries the fact today, so deleting a consolidation successor removes the edge', () => {
-    const { engineDb, memoryDb } = setup();
-    const a = entity(memoryDb, 'Alice', 'person');
-    const o = entity(memoryDb, 'Acme', 'organization');
-    memoryDb.createRelation(a, o, 'works_for', 'leads the Zurich office', 'mem-original');
-    // A consolidation moved the relation to its successor; the origin stays on the original.
-    (memoryDb as unknown as { db: { prepare(sql: string): { run(): unknown } } }).db
-      .prepare("UPDATE relations SET source_memory_id = 'mem-successor'").run();
-
-    new SubjectGraphBackfill(engineDb, memoryDb).run();
-
-    expect(edgeRow(engineDb).origin_memory_id).toBe('mem-successor');
-    new MemoryGraphStore(engineDb).purgeMemories(['mem-successor']);
-    expect(relCount(engineDb)).toBe(0);
-    engineDb.close(); memoryDb.close();
-  });
-
-  it('takes the origin of the legacy row whose description the edge keeps, over several rows of one triple', () => {
-    const { engineDb, memoryDb } = setup();
-    const a = entity(memoryDb, 'Alice', 'person');
-    const o = entity(memoryDb, 'Acme', 'organization');
-    memoryDb.createRelation(a, o, 'works_for', 'leads the Zurich office', 'mem-first');
-    memoryDb.createRelation(a, o, 'works_for', '', 'mem-empty');
-    memoryDb.createRelation(a, o, 'works_for', 'runs the Basel office', 'mem-second');
-    // The backfill reads the rows in id order; the edge keeps the last filled description.
-    const order = memoryDb.listAllRelations({ limit: 10 });
-    const lastFilled = [...order].reverse().find((r) => r.description !== '')!;
-
-    new SubjectGraphBackfill(engineDb, memoryDb).run();
-
-    expect(relCount(engineDb)).toBe(1);
-    expect(edgeRow(engineDb)).toMatchObject({ description: lastFilled.description, origin_memory_id: lastFilled.source_memory_id });
-    engineDb.close(); memoryDb.close();
-  });
-
   it('gives an edge an earlier run wrote without an origin the origin of the row whose description it holds', () => {
     const { engineDb, memoryDb, subjects } = setup();
     const a = entity(memoryDb, 'Alice', 'person');

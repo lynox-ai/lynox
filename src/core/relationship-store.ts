@@ -146,6 +146,24 @@ export class RelationshipStore {
     `).run(originMemoryId, fromSubjectId, toSubjectId, kind, description).changes > 0;
   }
 
+  /**
+   * Give a sourceless edge the memory that carries its fact, when that memory exists here: the
+   * subject-graph backfill's last step, once the memory stubs are in (`source_memory_id` is a
+   * foreign key). Same match as {@link setOriginOfSourcelessEdge}: no source yet and exactly this
+   * non-empty description. The origin is left as it is. Returns whether a row changed.
+   */
+  setSourceOfSourcelessEdge(
+    fromSubjectId: string, kind: string, toSubjectId: string, description: string, sourceMemoryId: string,
+  ): boolean {
+    if (description === '') return false;
+    return this.db.prepare(`
+      UPDATE relationships SET source_memory_id = ?
+      WHERE from_subject_id = ? AND to_subject_id = ? AND kind = ?
+        AND source_memory_id IS NULL AND description = ?
+        AND EXISTS (SELECT 1 FROM memories WHERE id = ?)
+    `).run(sourceMemoryId, fromSubjectId, toSubjectId, kind, description, sourceMemoryId).changes > 0;
+  }
+
   /** Whether an edge of this triple exists, whatever its source's state. */
   hasEdge(fromSubjectId: string, kind: string, toSubjectId: string): boolean {
     return this.db.prepare(
