@@ -114,6 +114,19 @@ describe('a planning that drops unapproved runs over the cap', () => {
     expect(namedAsDropped(answer, 'replaced-run')).toBe(true);
   });
 
+  it('drops a run the owner discarded without naming it, and names none as replaced', async () => {
+    engineDb.getDb().prepare(
+      `INSERT INTO bulk_runs (id, created_at, rule_hash, target_system, undo, phase, halt_reason)
+       VALUES ('discarded-run', '2000-01-01 00:00:00', 'h', 'data_store', 'restorable', 'aborted', ?)`,
+    ).run(BULK_HALT_REASONS.discarded);
+    for (let i = 1; i < BULK_MAX_PREVIEWED_RUNS; i++) await planWorkspace();
+    const answer = await planWorkspace();
+    expect(ledger.listRuns(50).some((r) => r.id === 'discarded-run')).toBe(false);
+    expect(answer).not.toContain('discarded-run');
+    expect(answer).not.toContain('older unapproved plan');
+    expect(answer).not.toContain('already replaced');
+  });
+
   it('names it from an external plan', async () => {
     const firstId = runIdOf(await planExternal());
     for (let i = 1; i < BULK_MAX_PREVIEWED_RUNS; i++) expect(await planExternal()).not.toContain('discarded');

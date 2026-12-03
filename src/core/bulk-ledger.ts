@@ -1488,21 +1488,22 @@ export class BulkLedger {
    * The owner's planning drops over all planners; anyone else's drops `own` runs of its own
    * planner, which {@link capRoomFor} counted before the new run was inserted (never that one).
    * Returns the dropped runs, oldest first, so the planning can name them: nothing else keeps them.
+   * A run the owner discarded is dropped too but not returned: it was already gone for the user.
    */
   private pruneUnapproved(principal: RequestPrincipal, own = 0, newRun: string | null = null): BulkDroppedRun[] {
     const db = this.engineDb.getDb();
     const [tag, mandateId] = planner(principal);
-    type Doomed = { id: string; target_system: string; created_at: string; phase: BulkPhase; targets_total: number; list_state: ListState | null };
+    type Doomed = { id: string; target_system: string; created_at: string; phase: BulkPhase; halt_reason: string | null; targets_total: number; list_state: ListState | null };
     const doomed = isOwnerPrincipal(principal)
       ? db.prepare(
-        `SELECT id, target_system, created_at, phase, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
+        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
            SELECT id FROM bulk_runs WHERE ${PRUNABLE_RUNS}
            ORDER BY created_at DESC, rowid DESC LIMIT ?)
          ORDER BY created_at ASC, rowid ASC`,
       ).all(BULK_MAX_PREVIEWED_RUNS) as Doomed[]
       : own <= 0 ? []
       : db.prepare(
-        `SELECT id, target_system, created_at, phase, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ? AND id IS NOT ?
+        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ? AND id IS NOT ?
          ORDER BY created_at ASC, rowid ASC LIMIT ?`,
       ).all(tag, mandateId, newRun, own) as Doomed[];
     const triggers = new TriggerStore(this.engineDb);
@@ -1511,10 +1512,12 @@ export class BulkLedger {
       triggers.remove(bulkPreviewTriggerId(id));
       drop.run(id);
     }
-    // The only aborted runs the set holds are superseded ones (PRUNABLE_RUNS).
-    return doomed.map((d) => ({
+    // The aborted runs the set holds (PRUNABLE_RUNS) are superseded ones and ones the owner
+    // discarded. A discarded run is deleted like the others but not named: the user threw it away,
+    // and an answer that called it gone and offered to plan it again would say the opposite.
+    return doomed.filter((d) => !(d.phase === 'aborted' && d.halt_reason === BULK_HALT_REASONS.discarded)).map((d) => ({
       id: d.id, targetSystem: d.target_system, createdAt: d.created_at, targets: d.targets_total,
-      listUnread: d.list_state === 'pending', replaced: d.phase === 'aborted',
+      listUnread: d.list_state === 'pending', replaced: d.phase === 'aborted' && d.halt_reason === BULK_HALT_REASONS.superseded,
     }));
   }
 
