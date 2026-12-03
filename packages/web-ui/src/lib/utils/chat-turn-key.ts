@@ -76,18 +76,22 @@ export function collapseKeyedRetries<T>(rows: readonly T[]): T[] {
  * The keys of the messages a transcript shows as arrived: the last user row with the key was
  * answered by more than a failure note or nothing ({@link unansweredAt}). A message whose only
  * row failed is not among them: it was not run, and a local copy waiting to send it again stays.
- * `keyOf` reads a row's key (a server row's `client_key`, a bubble's `turnKey`).
+ * While a run of the thread is live (`runLive`), the last user message is the one it runs and
+ * has no answer yet: it has arrived too. `keyOf` reads a row's key (a server row's `client_key`,
+ * a bubble's `turnKey`).
  */
-export function answeredKeys<T>(rows: readonly T[], keyOf: (row: T) => string | undefined): Set<string> {
+export function answeredKeys<T>(rows: readonly T[], keyOf: (row: T) => string | undefined, runLive = false): Set<string> {
 	const seen = new Set<string>();
 	const answered = new Set<string>();
+	let lastUser = -1;
+	for (let i = rows.length - 1; i >= 0 && lastUser < 0; i--) if (isUserText(rows[i])) lastUser = i;
 	for (let i = rows.length - 1; i >= 0; i--) {
 		const r = rows[i]!;
 		if (typeof r !== 'object' || r === null || (r as { role?: unknown }).role !== 'user') continue;
 		const key = keyOf(r);
 		if (key === undefined || seen.has(key)) continue;
 		seen.add(key);
-		if (!unansweredAt(rows, i)) answered.add(key);
+		if (!unansweredAt(rows, i) || (runLive && i === lastUser)) answered.add(key);
 	}
 	return answered;
 }

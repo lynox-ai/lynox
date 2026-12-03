@@ -33,6 +33,13 @@ function doneStream(text?: string): Response {
 	return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 }
 
+/** An SSE answer that stays open until `close`. */
+function openStream(): { response: Response; close: () => void } {
+	let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+	const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
+	return { response: new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }), close: () => { try { ctrl.close(); } catch { /* closed */ } } };
+}
+
 let store: Store;
 let i18n: I18n;
 let calls: string[];
@@ -555,10 +562,112 @@ describe('fixes around the key', () => {
 		await settle();
 		const opened = i18n.t('chat.error_open_thread');
 		expect(store.getChatError()).toBe(opened);
+		const streamingBefore = store.getIsStreaming();
 		releaseRun();
 		await settle();
 		expect(store.getChatError()).toBe(opened);
 		expect(store.getSessionId()).toBe('t2');
+		expect(store.getIsStreaming()).toBe(streamingBefore);
+		expect(store.getRetryStatus()).toBeNull();
+	});
+
+	it('an answer to the key that lands after another thread opened and started its own turn leaves that turn streaming', async () => {
+		let releaseRun!: () => void;
+		const runGate = new Promise<void>((r) => { releaseRun = r; });
+		const open = openStream();
+		serve(async (url, n) => {
+			if (url.endsWith('/sessions/t1/run') && n === 1) { await runGate; return json({ error: 'This message has already been run', code: 'turn_already_ran' }, 409); }
+			if (url.endsWith('/sessions/t2/run')) return open.response;
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.resumeThread('t2');
+		await settle();
+		void store.sendMessage('other');
+		await settle();
+		expect(store.getIsStreaming()).toBe(true);
+		releaseRun();
+		await settle();
+		expect(store.getSessionId()).toBe('t2');
+		expect(store.getIsStreaming()).toBe(true);
+		open.close();
+		await settle();
+	});
+
+	it('a wait for a key that ends after another thread opened and started its own turn leaves that turn streaming', async () => {
+		const open = openStream();
+		serve((url) => {
+			if (url.endsWith('/sessions/t1/run')) return json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 600 }, 409);
+			if (url.endsWith('/sessions/t2/run')) return open.response;
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.resumeThread('t2');
+		await settle();
+		void store.sendMessage('other');
+		await settle();
+		expect(store.getIsStreaming()).toBe(true);
+		await wait(800);
+		await settle();
+		expect(calls.filter((u) => u.endsWith('/sessions/t1/run'))).toHaveLength(1);
+		expect(store.getSessionId()).toBe('t2');
+		expect(store.getIsStreaming()).toBe(true);
+		open.close();
+		await settle();
+	});
+
+	it('a stop during a wait for a key inside the busy poll ends the wait: nothing more is sent, the message is failed', async () => {
+		serve((url, n) => {
+			if (!url.endsWith('/run')) return undefined;
+			if (n === 1) return json({ error: 'A run is already in progress for this session' }, 409);
+			return json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 2000 }, 409);
+		});
+		void store.sendMessage('go');
+		await wait(3400);
+		await settle();
+		expect(runPosts()).toBe(2);
+		await store.abortRun();
+		await settle();
+		await wait(2300);
+		await settle();
+		expect(runPosts()).toBe(2);
+		expect(users()[0]!.failed).toBe(true);
+		expect(users()[0]!.queued).toBeFalsy();
+		expect(store.getIsStreaming()).toBe(false);
+	});
+
+	it('a reopen while the message\'s run is live counts its unanswered last row as arrived: one bubble, the queue entry goes, nothing is sent after the run ends', async () => {
+		saveThread(
+			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
+			[{ id: 'q1', task: 'go', turnKey: KEY_A }],
+		);
+		const before = [{ role: 'user', content: 'one', client_key: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', client_key: KEY_A }];
+		let ended = false;
+		const live = openStream();
+		serve((url) => {
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return live.response;
+			if (url.endsWith('/threads/t1/messages')) {
+				return json(ended
+					? { messages: [...before, { role: 'assistant', content: 'the answer' }], activeRun: null }
+					: { messages: before, activeRun: { runId: RUN_ID, status: 'running', lastPersistedSeq: 0 } });
+			}
+			return undefined;
+		});
+		await store.resumeThread('t1');
+		await settle();
+		// While the run is live: its message is the server's last row, one bubble, no entry waits.
+		expect(calls.some((u) => u.includes(`/runs/${RUN_ID}/stream`))).toBe(true);
+		expect(users().filter((m) => m.content === 'go')).toHaveLength(1);
+		expect(store.getQueueLength()).toBe(0);
+		ended = true;
+		live.close();
+		await settle();
+		await wait(300);
+		await settle();
+		expect(users().filter((m) => m.content === 'go')).toHaveLength(1);
+		expect(runPosts()).toBe(0);
 	});
 
 	it('after the most waits for a key being prepared the message is failed and unconfirmed, and nothing more is sent', async () => {

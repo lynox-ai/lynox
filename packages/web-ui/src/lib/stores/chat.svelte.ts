@@ -1232,23 +1232,28 @@ function carriedOver(m: ChatMessage, serverKeys?: ReadonlySet<string>): boolean 
 /** The keys of the messages a server transcript holds as arrived: a key whose last row only a
  *  failure note (or nothing) answered is not among them (`answeredKeys`), so a local copy waiting
  *  to send that message again is kept, with its queue entry. */
-function keysIn(list: readonly ChatMessage[]): Set<string> {
-	return answeredKeys(list, (m) => m.turnKey);
+function keysIn(list: readonly ChatMessage[], runLive = false): Set<string> {
+	return answeredKeys(list, (m) => m.turnKey, runLive);
+}
+
+/** Whether a transcript's `activeRun` is a run still going (running, or waiting for an answer). */
+function isLiveRun(run: { status: string } | null | undefined): boolean {
+	return run?.status === 'running' || run?.status === 'awaiting_input';
 }
 
 /** How many messages of a local list the server can have: the ones {@link carryHeld} carries
  *  over are not counted when a server transcript is compared with it. `server` is that
  *  transcript, already folded (`collapseKeyedRetries`), so both sides count the same rows. */
-function serverLength(list: ChatMessage[], server?: readonly ChatMessage[]): number {
-	const keys = server !== undefined ? keysIn(server) : undefined;
+function serverLength(list: ChatMessage[], server?: readonly ChatMessage[], runLive = false): number {
+	const keys = server !== undefined ? keysIn(server, runLive) : undefined;
 	return list.filter((m) => !carriedOver(m, keys)).length;
 }
 
 /** After a server transcript replaced the list: the messages the server never had (held, or
  *  still waiting in the send-queue) go on at its end. One the server has by its key is not
  *  carried, and its queue entry goes: it is not sent a second time. */
-function carryHeld(from: ChatMessage[], to: ChatMessage[]): void {
-	const keys = keysIn(to);
+function carryHeld(from: ChatMessage[], to: ChatMessage[], runLive = false): void {
+	const keys = keysIn(to, runLive);
 	for (const m of from) {
 		if (m.role === 'user' && m.turnKey !== undefined && keys.has(m.turnKey) && !to.includes(m)) {
 			if (m.queueId !== undefined) messageQueue = messageQueue.filter((q) => q.id !== m.queueId);
@@ -2184,12 +2189,14 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				chatError = error;
 				chatErrorDetail = null;
 			}
+			// The streaming state is this opening's only while it is shown: another thread opened
+			// meanwhile may be running a turn of its own.
+			endStreaming(turn.assistantMsg);
+			streamingActivity = 'idle';
+			streamingToolName = null;
+			streamingToolPhase = null;
+			retryStatus = null;
 		}
-		endStreaming(turn.assistantMsg);
-		streamingActivity = 'idle';
-		streamingToolName = null;
-		streamingToolPhase = null;
-		retryStatus = null;
 	};
 	/** Clears what the bubble said went wrong, and drops the empty answer: nothing new runs here. */
 	const settleKeyedBubble = (): void => {
@@ -5380,7 +5387,8 @@ export async function resumeThread(threadId: string): Promise<void> {
 			// is a proxy over a copy of `localMessages`, so those marks are not in `localMessages`.
 			const shown = messages === _hydratedLocal ? messages : localMessages;
 			// A local message the server has by its key is not unpersisted.
-			const serverKeys = keysIn(serverMessages);
+			const runLive = isLiveRun(resumeActiveRun);
+			const serverKeys = keysIn(serverMessages, runLive);
 			const hasUnpersistedLocal = shown.some((m) => unpersistedLocal(m, serverKeys));
 			// The shorter-transcript adoption must NOT fire while a turn is streaming: the
 			// fetch above awaited a round-trip, and a turn sent in that window is in local
@@ -5388,13 +5396,13 @@ export async function resumeThread(threadId: string): Promise<void> {
 			// adopting the shorter server list would wipe the in-flight user bubble +
 			// placeholder. The `>=` path stays unguarded — a thread switch that legitimately
 			// loads an equal-or-longer transcript is unaffected.
-			if (serverMessages.length >= serverLength(shown, serverMessages)
+			if (serverMessages.length >= serverLength(shown, serverMessages, runLive)
 				|| (!isStreaming && !resumeActiveRun && !hasUnpersistedLocal)) {
 				// Server messages never carry chips — without this, adoption wipes a
 				// pending-review chip at run end (the observed end-of-run flicker) and
 				// loses it for good on a settled reload.
 				carryKnowledgeWrites(localMessages, serverMessages);
-				carryHeld(shown, serverMessages);
+				carryHeld(shown, serverMessages, runLive);
 				messages = serverMessages;
 				adoptedServer = true;
 				// The carried chips cover what LOCAL storage remembered, but a reload
@@ -5584,7 +5592,8 @@ export async function reconcileThread(): Promise<void> {
 		// too, so a thread cached with the old fragmented shape picks up the #4
 		// merged projection instead of staying stale forever.
 		// A local message the server has by its key is not unpersisted.
-		const serverKeys = keysIn(serverMessages);
+		const runLive = isLiveRun(data.activeRun);
+		const serverKeys = keysIn(serverMessages, runLive);
 		const hasUnpersistedLocal = messages.some((m) => unpersistedLocal(m, serverKeys));
 		let adopted = false;
 		// RE-CHECK isStreaming HERE, not just at entry: the fetch above awaited a full
@@ -5595,11 +5604,11 @@ export async function reconcileThread(): Promise<void> {
 		// server transcript and WIPE the just-sent user bubble + streaming placeholder.
 		// Never adopt while a turn is in flight.
 		if (tid === sessionId && !isStreaming
-			&& (serverMessages.length >= serverLength(messages, serverMessages) || (!data.activeRun && !hasUnpersistedLocal))) {
+			&& (serverMessages.length >= serverLength(messages, serverMessages, runLive) || (!data.activeRun && !hasUnpersistedLocal))) {
 			// Same carry-over as resumeThread — a reconcile on remount must not wipe
 			// a pending-review chip either.
 			carryKnowledgeWrites(messages, serverMessages);
-			carryHeld(messages, serverMessages);
+			carryHeld(messages, serverMessages, runLive);
 			messages = serverMessages;
 			adopted = true;
 			persistChatNow();
