@@ -723,12 +723,14 @@ describe('env-ABI: a note that names the emit stance agrees with the policy', ()
     ]);
   });
 
-  it('the bulk runs row allows a fleet-wide value and names what bounds it', () => {
+  it('the bulk runs row allows a fleet-wide value, names what bounds it and keeps the owner able to turn it off', () => {
     const note = ENV_REGISTRY.find((r) => r.name === 'LYNOX_FEATURE_BULK_RUNS')?.note ?? '';
-    expect(note).toMatch(/whole pool fleet/);
-    expect(note).toMatch(/not a demo/);
-    expect(note).toMatch(/finite daily and a finite monthly cost limit/);
-    expect(note).toMatch(/a demo never gets it/);
+    expect(note).toMatch(/turns it on for the whole pool fleet/);
+    expect(note).toMatch(
+      /a fleet-wide value reaches only an instance that is not a demo and has a finite LYNOX_MAX_DAILY_COST_USD and a finite LYNOX_MAX_MONTHLY_COST_USD; a demo never gets it\./,
+    );
+    expect(note).toMatch(/The engine does not check these bounds itself\./);
+    expect(note).toMatch(/The owner can still turn bulk runs off in the config\./);
     expect(ENV_REGISTRY.find((r) => r.name === 'LYNOX_FEATURE_BULK_RUNS')?.emitPolicy).toBe('when-true');
   });
 });
