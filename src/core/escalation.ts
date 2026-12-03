@@ -4,6 +4,7 @@ import { stripHidden } from './hidden-text.js';
 import { deliveryCase, summarizeDelivery, type DeliveryDetail, type DeliverySummary, type NotificationMessage, type NotificationRouter } from './notification-router.js';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 import { UNKNOWN_GRANT, type ConversationGrantSink } from './conversation-grants.js';
+import { errorText, errorTextReduced } from './error-egress.js';
 
 export interface EscalateOpts {
   /** Stable source key — one escalation thread per key, bumped on repeat
@@ -141,8 +142,7 @@ export function escalateToUser(
       if (!grants) throw new Error('no grant record');
       grants.insertConversationGrant(threadId, UNKNOWN_GRANT);
     } catch (err: unknown) {
-      const detail = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`[escalation] the report's source mark could not be recorded, sent as a push only: ${detail}\n`);
+      process.stderr.write(`[escalation] the report's source mark could not be recorded, sent as a push only: ${errorText(err, errorTextReduced(null, {}))}\n`);
       sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}) }, opts.onReported);
       return null;
     }
