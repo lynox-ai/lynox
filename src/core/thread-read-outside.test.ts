@@ -100,7 +100,7 @@ describe('migration v75: escalation threads from before the record', () => {
 
     const upgraded = new RunHistory(path);
     histories.push(upgraded);
-    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(75);
+    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(76);
     const marked = (): string[] => (upgraded.getDb().prepare('SELECT thread_id FROM thread_read_outside ORDER BY thread_id').all() as Array<{ thread_id: string }>).map((r) => r.thread_id);
     expect(marked()).toEqual(['escalation-run-7', 'escalation-watch-1', 'escalation-watch-1-2']);
     const reopened = new ThreadStore(upgraded.getDb());
@@ -113,5 +113,43 @@ describe('migration v75: escalation threads from before the record', () => {
     const again = new RunHistory(path);
     histories.push(again);
     expect((again.getDb().prepare('SELECT COUNT(*) AS n FROM thread_read_outside').get() as { n: number }).n).toBe(3);
+  });
+});
+
+describe('migration v76: escalation threads seeded before their grant set kept unknown', () => {
+  it('gives unknown to every escalation thread with a message, and to no other, and runs again without effect', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-grants-v76-'));
+    dirs.push(dir);
+    const path = join(dir, 'history.db');
+    const history = new RunHistory(path);
+    const store = new ThreadStore(history.getDb());
+    for (const id of ['escalation-watch-1', 'escalation-run-7', 'chat-owner', 'my-escalation-notes']) {
+      store.createThread(id);
+      store.appendMessages(id, [{ role: 'user', content: 'hello' }], 0);
+    }
+    store.createThread('escalation-empty');
+    // Back to v75: no member recorded with a seed, as on a store written before the report did.
+    history.getDb().exec('DELETE FROM conversation_grants; DELETE FROM schema_version WHERE version >= 76;');
+    history.close();
+
+    const upgraded = new RunHistory(path);
+    histories.push(upgraded);
+    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(76);
+    const rows = (): Array<{ thread_id: string; grant_id: string }> =>
+      upgraded.getDb().prepare('SELECT thread_id, grant_id FROM conversation_grants ORDER BY thread_id').all() as Array<{ thread_id: string; grant_id: string }>;
+    expect(rows()).toEqual([
+      { thread_id: 'escalation-run-7', grant_id: 'unknown' },
+      { thread_id: 'escalation-watch-1', grant_id: 'unknown' },
+    ]);
+    expect(upgraded.getConversationGrants('chat-owner')).toEqual([]);
+    expect(upgraded.getConversationGrants('escalation-empty')).toEqual([]);
+
+    // Again on a store that has it: no error, nothing added or changed.
+    const first = (upgraded.getDb().prepare("SELECT thread_id, first_at FROM conversation_grants ORDER BY thread_id").all());
+    upgraded.getDb().exec('DELETE FROM schema_version WHERE version >= 76;');
+    upgraded.close();
+    const again = new RunHistory(path);
+    histories.push(again);
+    expect(again.getDb().prepare("SELECT thread_id, first_at FROM conversation_grants ORDER BY thread_id").all()).toEqual(first);
   });
 });

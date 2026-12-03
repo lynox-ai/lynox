@@ -163,13 +163,13 @@ describe('the owner replies in a watch escalation\'s thread', { timeout: 45_000 
       expect(seen.grants).toEqual(['unknown']);
     });
 
-    it('control: a helper\'s watch report, in lynox\'s own sentence, leaves the row without a source mark', async () => {
+    it('control: a report without readOutside, in lynox\'s own sentence (as a helper\'s watch is sent), leaves the row without a source mark', async () => {
       const { owner } = await escalateAndResume(false, 'A watch someone you let in set up has changed.');
       await replyWritesRow(owner);
       expect(seen.grants).toEqual([]);
     });
 
-    it('control: the failed-workflow report of the owner\'s own plan, in lynox\'s own words, leaves the row without a source mark', async () => {
+    it('control: a report without readOutside, in lynox\'s own words (as a failed workflow of the owner\'s plan is sent), leaves the row without a source mark', async () => {
       const { owner } = await escalateAndResume(undefined, 'Your workflow "Prices" did not complete (failed).\n\nAffected steps:\n\n- fetch failed\n\nThe error is in the run\'s record.');
       await replyWritesRow(owner);
       expect(seen.grants).toEqual([]);
@@ -180,8 +180,12 @@ describe('the owner replies in a watch escalation\'s thread', { timeout: 45_000 
       vi.spyOn(engine.getRunHistory()!, 'insertConversationGrant').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
       const notify = vi.spyOn(engine.getNotificationRouter(), 'notify');
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-      const escalated = engine.escalateToUser({ key: 'watch-3', title: '🔍 Prices', opener: 'What happened with my automation?', body: PAGE_SUMMARY, readOutside: true });
-      stderr.mockRestore();
+      let escalated: ReturnType<typeof engine.escalateToUser>;
+      try {
+        escalated = engine.escalateToUser({ key: 'watch-3', title: '🔍 Prices', opener: 'What happened with my automation?', body: PAGE_SUMMARY, readOutside: true });
+      } finally {
+        stderr.mockRestore();
+      }
       expect(escalated).toBeNull();
       expect(engine.getThreadStore()!.getMessages('escalation-watch-3', { apiOnly: true })).toEqual([]);
       expect(notify).toHaveBeenCalledTimes(1);
