@@ -218,6 +218,7 @@ describe('the dialog', () => {
 			const d = await openDialog();
 			expect(d.textContent).toContain(t(said));
 			expect(d.textContent).not.toContain(t(notSaid));
+			expect(d.textContent).not.toContain('Too many requests');
 		});
 	}
 

@@ -32,6 +32,8 @@ const PREVIEWED: BulkRunDetailData = {
 };
 // A run that waits for its start, whose read the owner starts.
 const STARTABLE: BulkRunDetailData = { ...PREVIEWED, phase: 'planned', haltKey: 'awaitingStart', haltReason: 'awaitingStart' };
+// A run halted on a cause it can be moved on from, whose read the owner restarts.
+const RESTARTABLE: BulkRunDetailData = { ...PREVIEWED, phase: 'planned', haltKey: 'unavailable', haltReason: 'unavailable' };
 const TARGET: BulkTarget = { seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: { kind: 'fields', fields: [{ field: 'title', before: 'Alt', after: 'Neu' }] } as BulkTarget['diff'], error: null, deselected: false };
 
 let target: HTMLElement;
@@ -96,11 +98,14 @@ describe('the list of bulk runs', () => {
 
 describe('an act on a run\'s page', () => {
 	it('words the act\'s rate limit as not carried out, to try again', () => {
-		setLocale('de');
-		expect(t('common.rate_limited_action')).toBe('Zu viele Anfragen in kurzer Zeit. lynox hat das nicht ausgeführt. Warte einen Moment und versuch es dann noch einmal.');
-		setLocale('en');
-		expect(t('common.rate_limited_action')).toBe('Too many requests in a short time. lynox did not carry this out. Wait a moment, then try again.');
-		setLocale('de');
+		try {
+			setLocale('de');
+			expect(t('common.rate_limited_action')).toBe('Zu viele Anfragen in kurzer Zeit. lynox hat das nicht ausgeführt. Warte einen Moment und versuch es dann noch einmal.');
+			setLocale('en');
+			expect(t('common.rate_limited_action')).toBe('Too many requests in a short time. lynox did not carry this out. Wait a moment, then try again.');
+		} finally {
+			setLocale('de');
+		}
 	});
 
 	it('says a 429 is too many requests, not the engine\'s English', async () => {
@@ -116,12 +121,12 @@ describe('an act on a run\'s page', () => {
 		expect(target.textContent).not.toContain('Too many requests');
 	});
 
-	const startIt = async (): Promise<void> => {
-		shown = STARTABLE;
+	const startIt = async (run: BulkRunDetailData = STARTABLE, button = 'bulk.start.read'): Promise<void> => {
+		shown = run;
 		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
 		component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
 		await settle();
-		const go = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('bulk.start.read'));
+		const go = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t(button));
 		expect(go).toBeDefined();
 		go!.click();
 		await settle();
@@ -130,11 +135,22 @@ describe('an act on a run\'s page', () => {
 	it('says a start refused by the rate limit was not carried out, once the run loads again', async () => {
 		await startIt();
 		expect(target.textContent).toContain(t('common.rate_limited_action'));
+		// The run stands again: no load failure in its place.
+		expect(target.textContent).not.toContain(t('common.rate_limited'));
+		expect(target.textContent).not.toContain(t('common.load_failed'));
+		expect(target.querySelector('[data-testid="bulk-read-explain"]')).not.toBeNull();
 	});
 
 	it('in the run\'s place, when its reload gets the rate limit too, asks to reload, not to try the act again', async () => {
 		reloadLimited = true;
 		await startIt();
+		expect(target.textContent).toContain(t('common.rate_limited'));
+		expect(target.textContent).not.toContain(t('common.rate_limited_action'));
+	});
+
+	it('after a restart refused by the rate limit, in the run\'s place when its reload gets it too, asks to reload', async () => {
+		reloadLimited = true;
+		await startIt(RESTARTABLE, 'bulk.restart.read');
 		expect(target.textContent).toContain(t('common.rate_limited'));
 		expect(target.textContent).not.toContain(t('common.rate_limited_action'));
 	});
