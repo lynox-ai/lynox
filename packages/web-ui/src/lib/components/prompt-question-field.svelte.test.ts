@@ -359,10 +359,16 @@ describe('a value in the head of a confirmation', () => {
 		expect(host.querySelector('img')).toBeNull();
 	});
 
-	it('gives each value its own box and leaves the frame between them as it is', async () => {
-		await show([{ kind: 'frame', text: 'Copy "' }, { kind: 'value', text: 'a.txt' }, { kind: 'frame', text: '" to "' }, { kind: 'value', text: 'b.txt' }, { kind: 'frame', text: '" — "' }], fourteen);
-		expect(boxes().map((b) => b.textContent)).toEqual(['a.txt', 'b.txt']);
-		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Copy "a.txt" to "b.txt" — "');
+	it('gives each value its own box, with the frame\'s marks inside, and leaves the frame between them as it is', async () => {
+		// As the card renders it: through the split, which moves each pair of marks into its box.
+		const segments: Seg[] = [{ kind: 'frame', text: 'Copy “' }, { kind: 'value', text: 'a.txt' }, { kind: 'frame', text: '” to “' }, { kind: 'value', text: 'b.txt' }, { kind: 'frame', text: '” — “' }, { kind: 'value', text: 'x'.repeat(90) }, { kind: 'frame', text: '”' }];
+		const split = splitPromptHead(segments.map((g) => g.text).join(''), segments);
+		await show(split.head, split.lines);
+		expect(boxes().map((b) => b.textContent)).toEqual(['“a.txt”', '“b.txt”']);
+		const shown = host.querySelector('[data-prompt-head]')!.cloneNode(true) as Element;
+		for (const m of shown.querySelectorAll('.sr-only')) m.remove();
+		expect(shown.textContent).toBe('Copy a.txt to b.txt — ');
+		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Copy “a.txt” to “b.txt” — ');
 	});
 });
 
@@ -420,9 +426,18 @@ describe('a value in the field of a confirmation', () => {
 		expect(seen(host.querySelectorAll('[data-prompt-line]')[1]!)).toBe('Range „A1”?');
 	});
 
-	it('shows a quoted value as written: the box is the boundary, not the escapes', async () => {
-		await ask(guard('/etc/a\\"b'));
-		expect(seen(boxes()[0]!)).toBe('/etc/a"b');
+	it('shows a quoted value as written, and keeps its escapes for a screen reader and a copy', async () => {
+		// Seen, the box is the boundary. Read aloud or copied, the frame's marks around it are
+		// there too, so a mark in the value must keep its escape there, or it would end the value.
+		await ask(guard('/etc/a\\”b'));
+		expect(seen(boxes()[0]!)).toBe('/etc/a”b');
+		expect(boxes()[0]!.textContent).toBe('“/etc/a\\”b”');
+		expect([...boxes()[0]!.querySelectorAll(`.${VALUE_PIECE_CLASS.split(' ').join('.')} .sr-only`)].map((m) => m.textContent)).toEqual(['\\']);
+	});
+
+	it('keeps an unquoted value\'s backslash in sight: only a quoted value has escapes', async () => {
+		await ask([{ kind: 'frame', text: 'Open ' }, { kind: 'value', text: 'C:\\a\\"b' }, { kind: 'frame', text: '?' }]);
+		expect(seen(boxes()[0]!)).toBe('C:\\a\\"b');
 	});
 
 	it('boxes a long value on a line of its own, with the marks inside, and the frame around it on its own lines', async () => {
@@ -445,10 +460,51 @@ describe('a value in the field of a confirmation', () => {
 		expect(boxes().map(seen)).toEqual(['']);
 	});
 
+	it('keeps the frame\'s marks of a value that ends or starts with a line break', async () => {
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: 'echo hi\n' }, { kind: 'frame', text: '” now.' }]);
+		expect(host.querySelector('[data-prompt-field]')!.textContent).toContain('“echo hi”');
+		expect(boxes().map((b) => b.textContent)).toEqual(['“echo hi”']);
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\necho hi' }, { kind: 'frame', text: '” now.' }]);
+		expect(boxes().slice(-1).map((b) => b.textContent)).toEqual(['“echo hi”']);
+	});
+
+	it('shows a value of only line breaks as one empty box with its marks', async () => {
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
+		expect(boxes().map((b) => [seen(b), b.textContent])).toEqual([['', '“”']]);
+	});
+
+	it('shows a value broken over lines in a box on each line, the marks on the first and the last', async () => {
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: 'a\nb\nc' }, { kind: 'frame', text: '” now.' }]);
+		const lines = [...host.querySelectorAll('[data-prompt-line]')];
+		// A value with a line break is a long one: the frame before it is the head.
+		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Run ');
+		expect(lines.map(seen)).toEqual(['a', 'b', 'c now.']);
+		expect(boxes().map((b) => b.textContent)).toEqual(['“a', 'b', 'c”']);
+	});
+
+	it('gives two values on one line of the field a box each', async () => {
+		await ask([{ kind: 'frame', text: 'Copy “' }, { kind: 'value', text: 'a.txt' }, { kind: 'frame', text: '” to “' }, { kind: 'value', text: 'b.txt' }, { kind: 'frame', text: '”?' }]);
+		expect(host.querySelectorAll('[data-prompt-line]')).toHaveLength(1);
+		expect(boxes().map(seen)).toEqual(['a.txt', 'b.txt']);
+	});
+
+	it('keeps a space that does not break inside a piece, so it cannot hold a line past the box', async () => {
+		await ask(guard('a\u00A0b\u202Fc d'));
+		const box = boxes()[0]!;
+		const pieces = [...box.querySelectorAll(`span:not(.sr-only)`)].map((p) => p.textContent);
+		expect(pieces).toEqual(['a\u00A0b\u202Fc', 'd']);
+	});
+
+	it('shows the question as written when the engine sends no segments in its list', async () => {
+		const split = splitPromptHead('Allow this?\nIt cannot be undone.', []);
+		await show(split.head, split.lines);
+		expect([...host.querySelectorAll('[data-prompt-line]')].map((l) => l.textContent)).toEqual(['Allow this?', 'It cannot be undone.']);
+	});
+
 	it('shows each value in the same box as a question rendered as markup', async () => {
 		// An entity in a value is left out: the field shows it as written, the markup path still
 		// decodes one (see the test of markup below).
-		for (const v of ['a.b/c-d', '  x  y ', ' ', 'x', '<b>x</b>']) {
+		for (const v of ['a.b/c-d', '  x  y ', ' ', 'x', '<b>x</b>', '', 'a\\”b', 'a\u00A0b c']) {
 			const segments = guard(v);
 			await ask(segments);
 			const field = boxes().at(-1)!;

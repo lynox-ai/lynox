@@ -33,7 +33,7 @@ export interface Segment {
 }
 
 export function splitPromptHead(question: string, segments: readonly Segment[] | undefined): PromptSplit {
-	if (!segments) return { head: [], lines: question.split('\n').map((text) => (text === '' ? [] : [{ kind: 'frame', text }])) };
+	if (!segments || segments.length === 0) return { head: [], lines: question.split('\n').map((text) => (text === '' ? [] : [{ kind: 'frame', text }])) };
 	const boxed = boxedSegments(segments);
 	const firstLong = segments.findIndex((s) => s.kind === 'value' && (s.text.includes('\n') || s.text.length > LONG_VALUE));
 	if (firstLong <= 0) return { head: [], lines: segmentLines(boxed) };
@@ -46,17 +46,34 @@ export function splitPromptHead(question: string, segments: readonly Segment[] |
 }
 
 /** Segments as lines: a line break, in a frame or a value, starts a new line, and each part keeps
- *  its kind and its marks. A value broken over lines keeps its marks on its first and last part;
- *  a value with no text (an empty one) still stands, as an empty box. */
+ *  its kind. A value broken over lines stands in a box on each line it has text on, and holds its
+ *  marks on the first and the last of them, so a line break at its start or end loses neither; a
+ *  value with no text at all (empty, or only line breaks) still stands, as one empty box. */
 function segmentLines(segments: readonly BoxedSegment[]): BoxedSegment[][] {
 	const lines: BoxedSegment[][] = [[]];
 	for (const s of segments) {
-		const parts = s.text.split('\n');
-		parts.forEach((text, j) => {
+		const parts: BoxedSegment[] = [];
+		s.text.split('\n').forEach((text, j) => {
 			if (j > 0) lines.push([]);
-			const marks = s.marks === undefined || parts.length === 1 ? s.marks : j === 0 ? { open: s.marks.open, close: '' } : j === parts.length - 1 ? { open: '', close: s.marks.close } : undefined;
-			if (text !== '' || (s.kind === 'value' && parts.length === 1)) lines[lines.length - 1]!.push({ kind: s.kind, text, ...(marks === undefined ? {} : { marks }) });
+			// An empty part stands only for an empty value, as its box.
+			if (text === '' && (s.kind === 'frame' || s.text !== '')) return;
+			const part: BoxedSegment = { kind: s.kind, text, ...(s.quoted === true ? { quoted: true } : {}) };
+			lines[lines.length - 1]!.push(part);
+			parts.push(part);
 		});
+		if (s.kind !== 'value') continue;
+		if (parts.length === 0) {
+			// Only line breaks: one empty box, on the line the value began on.
+			const empty: BoxedSegment = { kind: 'value', text: '', ...(s.quoted === true ? { quoted: true } : {}) };
+			const at = lines.length - 1 - (s.text.split('\n').length - 1);
+			lines[at]!.push(empty);
+			parts.push(empty);
+		}
+		if (s.marks === undefined) continue;
+		const first = parts[0]!;
+		const last = parts[parts.length - 1]!;
+		if (first === last) first.marks = s.marks;
+		else { first.marks = { open: s.marks.open, close: '' }; last.marks = { open: '', close: s.marks.close }; }
 	}
 	return lines;
 }

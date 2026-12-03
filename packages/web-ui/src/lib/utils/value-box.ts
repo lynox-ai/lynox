@@ -16,15 +16,17 @@ export const VALUE_MARK_CLASS = 'sr-only';
 export type ValueRun = { kind: 'space'; text: string } | { kind: 'pieces'; pieces: string[] };
 
 /**
- * A value as its box shows it: white space stays between the pieces as it is, and each run without
- * white space is cut where `valueSegments` lets a URL break (after a dot or a slash, never at a
- * hyphen). Every character of the value lands in exactly one run. Whether runs of white space
- * collapse is up to the box's container: in markup they do, in a field that keeps white space they
- * do not.
+ * A value as its box shows it: white space a line may break at stays between the pieces as it is,
+ * and each run without it is cut where `valueSegments` lets a URL break (after a dot or a slash,
+ * never at a hyphen). Every character of the value lands in exactly one run. Only the white space
+ * a line breaks at stands outside a piece: a space that does not break (U+00A0, U+202F, …) stays
+ * in its piece, which breaks anywhere when it has to, so it can never hold a line past the box.
+ * Whether runs of white space collapse is up to the box's container: in markup they do, in a field
+ * that keeps white space they take room and wrap.
  */
 export function valueBoxRuns(value: string): ValueRun[] {
 	return value
-		.split(/(\s+)/u)
+		.split(/([ \t\n\r\f]+)/u)
 		.flatMap((run, i): ValueRun[] => (i % 2 === 1 ? [{ kind: 'space', text: run }] : run === '' ? [] : [{ kind: 'pieces', pieces: valueSegments(run, 'url') }]));
 }
 
@@ -54,13 +56,29 @@ export function marksPair(open: string, close: string): boolean {
 const QUOTE_LIKE = /[\\"“”„‟″‶＂〝〞〟〃ˮ״❝❞❠ʺ˝˵˶⹂🙶🙷🙸‴‷⁗\u{030B}\u{030E}\u{030F}]/gu;
 const ESCAPED_QUOTE_LIKE = new RegExp(`\\\\(${QUOTE_LIKE.source})`, 'gu');
 
+/** A part of a piece: shown, or hidden (an escape, read only by a screen reader and in a copy). */
+export interface PiecePart { hidden: boolean; text: string }
+
 /**
- * The exact inverse of the engine's `escapeQuoted`: a `\` before a character it escapes is dropped,
- * any other `\` stays. Only for a value shown in its box, where the box is the boundary; the
- * question's flat text (a notification, what the model reads) keeps the escapes.
+ * A piece of a value as its box shows it. A quoted value is shown as written: the box is the
+ * boundary, not the `\` the engine set before each character it escapes (`escapeQuoted`). The
+ * escapes stay in the box as hidden text, so what a screen reader reads and a copy takes keeps
+ * them: a quotation mark in the value cannot end it there, where the frame's own marks stand around
+ * the box (`FRAME_MARK_BEFORE`). A piece is cut only after a dot or a slash, never between an
+ * escape and its character. An unquoted value has no escapes: every `\` in it is its own.
  */
-export function unescapeQuoted(text: string): string {
-	return text.replace(ESCAPED_QUOTE_LIKE, '$1');
+export function pieceParts(piece: string, quoted: boolean): PiecePart[] {
+	if (!quoted) return [{ hidden: false, text: piece }];
+	const parts: PiecePart[] = [];
+	let at = 0;
+	for (const m of piece.matchAll(ESCAPED_QUOTE_LIKE)) {
+		const i = m.index ?? 0;
+		if (i > at) parts.push({ hidden: false, text: piece.slice(at, i) });
+		parts.push({ hidden: true, text: '\\' }, { hidden: false, text: m[1] ?? '' });
+		at = i + m[0].length;
+	}
+	if (at < piece.length || parts.length === 0) parts.push({ hidden: false, text: piece.slice(at) });
+	return parts;
 }
 
 /** The opening and closing marks a dialog quotes a value in (en “…”, de „…“). */
@@ -77,22 +95,24 @@ export function quotedValue(segments: readonly PlainSegment[], index: number): b
 	return before?.kind === 'frame' && QUOTE_OPEN.test(before.text) && after?.kind === 'frame' && QUOTE_CLOSE.test(after.text);
 }
 
-/** A segment ready for its box: a value as its box shows it, with the frame's marks it holds. */
+/** A segment ready for its box: a value with the frame's marks it holds, and whether it is quoted. */
 export interface BoxedSegment {
 	kind: 'frame' | 'value';
 	text: string;
+	/** For a value: it stands between the frame's quotation marks, so the engine escaped it (`pieceParts`). */
+	quoted?: boolean;
 	/** For a value: the pair of the frame's marks moved into its box, read only by a screen reader and in a copy. */
 	marks?: { readonly open: string; readonly close: string };
 }
 
 /**
  * A question's segments as their boxes show them, for a place that renders them as elements: each
- * value shown as written (`unescapeQuoted` where it is quoted), and a pair of the frame's marks
+ * value marked when it is quoted (`pieceParts` shows it as written), and a pair of the frame's marks
  * right around it moved from the frames into its box (see `FRAME_MARK_BEFORE`). Plain text, so a
  * mark is never `&quot;` here.
  */
 export function boxedSegments(segments: readonly PlainSegment[]): BoxedSegment[] {
-	const out: BoxedSegment[] = segments.map((s, i) => ({ kind: s.kind, text: s.kind === 'value' && quotedValue(segments, i) ? unescapeQuoted(s.text) : s.text }));
+	const out: BoxedSegment[] = segments.map((s, i) => (s.kind === 'value' && quotedValue(segments, i) ? { kind: s.kind, text: s.text, quoted: true } : { kind: s.kind, text: s.text }));
 	out.forEach((s, i) => {
 		if (s.kind !== 'value') return;
 		const before = out[i - 1];

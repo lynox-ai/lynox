@@ -3,7 +3,10 @@ import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { renderPromptSegments } from './prompt-markdown.js';
-import { unescapeQuoted } from './value-box.js';
+import { pieceParts } from './value-box.js';
+
+/** What a quoted value's box shows of `text`, its escapes left out. */
+const shownOf = (text: string): string => pieceParts(text, true).filter((p) => !p.hidden).map((p) => p.text).join('');
 import type { RenderablePromptSegment } from './prompt-markdown.js';
 
 /** What a box shows: its text without the frame's marks it holds for a screen reader and a copy only. */
@@ -141,12 +144,14 @@ describe('a quoted value in its box is shown as written', () => {
 		expect(ownQuoteLike()).toBe(engineQuoteLike());
 	});
 
-	it('undoes exactly what the engine escaped, and nothing else', () => {
+	it('hides exactly what the engine escaped, and nothing else, and keeps every character', () => {
 		for (const x of ['Keller "Anna" AG', 'Keller AG „Zürich“', 'Offer “final”', 'back\\slash', 'ends with \\', 'two\nlines "q"', '＂wide＂ ❝dingbat❞', 'a\\b \\x \\\\']) {
-			expect(unescapeQuoted(escapeQuoted(x)), x).toBe(x);
+			expect(shownOf(escapeQuoted(x)), x).toBe(x);
+			expect(pieceParts(escapeQuoted(x), true).map((p) => p.text).join(''), x).toBe(escapeQuoted(x));
 		}
-		// A backslash escapeQuoted did not write stays.
-		expect(unescapeQuoted('C:\\temp \\n')).toBe('C:\\temp \\n');
+		// A backslash escapeQuoted did not write stays in sight.
+		expect(shownOf('C:\\temp \\n')).toBe('C:\\temp \\n');
+		expect(pieceParts('a\\"b', false)).toEqual([{ hidden: false, text: 'a\\"b' }]);
 	});
 
 	const question = (lang: 'en' | 'de', name: string): RenderablePromptSegment[] => lang === 'en'

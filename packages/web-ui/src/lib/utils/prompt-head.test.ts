@@ -31,7 +31,7 @@ describe('splitPromptHead', () => {
 		const segments = [frame('⚠ File access: read sensitive path:\n“'), value(long), frame('”\nThis path contains system files.')];
 		expect(splitPromptHead(segments.map((s) => s.text).join(''), segments)).toEqual({
 			head: [frame('⚠ File access: read sensitive path:')],
-			lines: [[{ ...value(long), marks: { open: '“', close: '”' } }], [frame('This path contains system files.')]],
+			lines: [[{ ...value(long), quoted: true, marks: { open: '“', close: '”' } }], [frame('This path contains system files.')]],
 		});
 	});
 
@@ -43,9 +43,9 @@ describe('splitPromptHead', () => {
 		});
 	});
 
-	it('shows a quoted value as written: the box is the boundary, not the escapes', () => {
+	it('marks a quoted value, so its box shows it as written and keeps the escapes unseen', () => {
 		const segments = [frame('⚠ File access: read sensitive path — “'), value('/etc/a\\"b'), frame('”')];
-		expect(splitPromptHead(segments.map((s) => s.text).join(''), segments).lines).toEqual([[frame('⚠ File access: read sensitive path — '), { ...value('/etc/a"b'), marks: { open: '“', close: '”' } }]]);
+		expect(splitPromptHead(segments.map((s) => s.text).join(''), segments).lines).toEqual([[frame('⚠ File access: read sensitive path — '), { ...value('/etc/a\\"b'), quoted: true, marks: { open: '“', close: '”' } }]]);
 	});
 
 	it('keeps an external tool\'s short name in the head, so the action it names stays in view', () => {

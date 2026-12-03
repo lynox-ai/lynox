@@ -1,6 +1,6 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, marksPair, quotedValue, unescapeQuoted, valueBoxRuns } from './value-box.js';
+import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, marksPair, pieceParts, quotedValue, valueBoxRuns } from './value-box.js';
 
 /**
  * Markdown rendering for CONFIRMATION-PROMPT text — the prompts a human answers
@@ -355,12 +355,13 @@ const unseenMark = (mark: string): string => `<span class="${VALUE_MARK_CLASS}">
 /**
  * A value's text for its box: escaped, in pieces. White space stays between the pieces as it is
  * (it collapses, as in any text, so a value's line break cannot start a line of its own); each run
- * without white space is cut where `valueSegments` lets a URL break, with a `<wbr>` between.
+ * without white space is cut where `valueSegments` lets a URL break, with a `<wbr>` between. A
+ * quoted value shows as written, its escapes kept as hidden text (`pieceParts`).
  */
-function boxedPieces(value: string): string {
+function boxedPieces(value: string, quoted: boolean): string {
 	return valueBoxRuns(value)
 		.map((run) => (run.kind === 'space' ? escapeHtml(run.text) : run.pieces
-			.map((piece) => VALUE_PIECE_OPEN + escapeHtml(piece) + VALUE_PIECE_CLOSE)
+			.map((piece) => VALUE_PIECE_OPEN + pieceParts(piece, quoted).map((p) => (p.hidden ? unseenMark(p.text) : escapeHtml(p.text))).join('') + VALUE_PIECE_CLOSE)
 			.join('<wbr>')))
 		.join('');
 }
@@ -421,14 +422,13 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 		// A value that IS the whole question is the question's prose: there is no frame to set it
 		// apart from. In a quote or a code block the frame set it apart already.
 		if (lone || insideQuote(acc) || insideCodeBlock(acc)) return acc + escapeValueText(raw, lone) + part;
-		// In its box a quoted value is shown as written: the box is the boundary, not the escapes. A
-		// pair of the frame's marks right around it moves into the box, seen by no one, read by a
-		// screen reader and in a copy (`FRAME_MARK_BEFORE`).
-		const shown = isQuoted ? unescapeQuoted(raw) : raw;
+		// In its box a quoted value is shown as written: the box is the boundary, not the escapes, which
+		// stay in it hidden (`pieceParts`). A pair of the frame's marks right around it moves into the
+		// box, seen by no one, read by a screen reader and in a copy (`FRAME_MARK_BEFORE`).
 		const open = FRAME_MARK_BEFORE.exec(acc)?.[0];
 		const close = FRAME_MARK_AFTER.exec(part)?.[0];
-		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + VALUE_BOX_OPEN + boxedPieces(shown) + VALUE_BOX_CLOSE + part;
-		return acc.slice(0, acc.length - open.length) + VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(shown) + unseenMark(close) + VALUE_BOX_CLOSE + part.slice(close.length);
+		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + VALUE_BOX_OPEN + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE + part;
+		return acc.slice(0, acc.length - open.length) + VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE + part.slice(close.length);
 	}, '');
 }
 
