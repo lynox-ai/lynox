@@ -3288,7 +3288,7 @@ export class Engine {
    * docks here with no second pour.
    */
   escalateToUser(opts: EscalateOpts): { threadId: string } | null {
-    return runEscalation(this.getThreadStore(), this.getNotificationRouter(), { ...opts, onReported: this.escalationReporter(opts.onReported) });
+    return runEscalation(this.getThreadStore(), this.getNotificationRouter(), { ...opts, onReported: this.escalationReporter(opts.onReported) }, this.getRunHistory());
   }
 
   /**

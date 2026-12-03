@@ -809,6 +809,13 @@ describe('maskSecretPatterns — prefixed key forms', () => {
     expect(out).not.toContain('Hunter2Pw');
   });
 
+  it('reads the URL shape case-insensitively, as the shape list writes it', () => {
+    // The shape carries `i`. Matched case-sensitively, an upper-case scheme falls out of
+    // the match and stays in clear in front of the mask.
+    expect(maskSecretPatterns('connect failed: POSTGRES://lynox:Hunter2Pw@db.internal/app'))
+      .toBe('connect failed: ***db.internal/app');
+  });
+
   it('leaves an ordinary URL alone', () => {
     // The userinfo rule needs the `:`…`@` shape. Without this the pattern would
     // be a false-positive machine over every URL in every message.

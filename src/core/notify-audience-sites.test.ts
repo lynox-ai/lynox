@@ -43,6 +43,7 @@ const SITES: readonly Site[] = [
   { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
   { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
   { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  { file: 'core/escalation.ts', fn: 'escalateToUser', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
   { file: 'core/escalation.ts', fn: 'sendWakeup', names: 'passes through' },
   { file: 'core/notification-router.ts', fn: 'notify', names: 'passes through' },
   { file: 'core/notification-router.ts', fn: 'sendTo', names: 'passes through' },

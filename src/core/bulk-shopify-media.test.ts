@@ -425,7 +425,7 @@ describe('applying a media run', () => {
     expect(ledger.shopifyApplyOf(id)).toEqual({ form: 'shopify_media_alt', reads: [image(11), image(12)], writes: [
       { form: 'shopify_media_alt', gid: image(11), after: { alt: 'New alt' } },
       { form: 'shopify_media_alt', gid: image(12), after: { alt: 'New alt' } },
-    ] });
+    ], markupRuleChanged: false });
     // An image's alt is not compared in the form a store saves a product in: nothing of it is measured.
     expect(ledger.comparedInSavedForm(id)).toBe(false);
   });

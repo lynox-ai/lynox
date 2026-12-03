@@ -172,15 +172,31 @@ export function paramsOf(raw: string | null): string[] {
 }
 
 /**
- * What the stamp holds, as the view shows it, decided the way the run decides it: a workflow by its
- * workflow, a watch (`source`) by the page it fetches, anything else by its text. A watch whose page
- * cannot be read shows nothing, and is offered no confirm (`offersConfirmation`'s rule): there
- * would be nothing to agree to.
+ * What the stamp holds, as the view shows it, decided the way the run decides it: the engine's
+ * dispatch switches on the effect first, so a workflow by its workflow, a reminder (`notify`) by the
+ * title it sends to the owner's devices, a backup by what a backup does; then a watch (`source`) by
+ * the page it fetches, anything else by its text. A reminder or a backup never hands its text to a
+ * model, so showing it as an instruction would ask the owner to agree to something that does not
+ * run. A watch whose page cannot be read shows nothing, and is offered no confirm
+ * (`offersConfirmation`'s rule): there would be nothing to agree to.
  */
-export function shownAs(p: StampPreview): 'workflow' | 'watch' | 'unreadable_watch' | 'instruction' {
+export function shownAs(p: StampPreview): 'workflow' | 'reminder' | 'backup' | 'watch' | 'unreadable_watch' | 'instruction' {
 	if (p.subject.effect === 'run_workflow') return 'workflow';
+	if (p.subject.effect === 'notify') return 'reminder';
+	if (p.subject.effect === 'backup') return 'backup';
 	if (p.subject.source === 'watch') return watchOf({ watch_config: p.subject.watch ?? undefined }) ? 'watch' : 'unreadable_watch';
 	return 'instruction';
+}
+
+/**
+ * The sentence that says what a backup does. A backup on an instance a person runs themselves can
+ * also go to Google Drive when the owner turned that on; on a managed instance it cannot
+ * (`driveBackupAllowed`). The managed sentence, which leaves Drive out, is shown only when the
+ * engine said the instance is managed. Until it answers, or when it could not, the self-host
+ * sentence shows: it names Drive as a setting, so it is true on both.
+ */
+export function backupDoesKey(way: 'loading' | 'failed' | 'managed' | 'self'): 'stamp.backup_does_managed' | 'stamp.backup_does_selfhost' {
+	return way === 'managed' ? 'stamp.backup_does_managed' : 'stamp.backup_does_selfhost';
 }
 
 /** B3: what the owner's stamp of a confirmed plan lists (`GET /api/triggers`, owner only). */
@@ -256,8 +272,13 @@ export function hiddenIn(p: StampPreview): 'plan' | 'workflow' | null {
 	const ofKind = as === 'workflow' ? paramsHide(s.pipeline_params)
 		: as === 'watch' ? watchTexts(s.watch).some(hides)
 		: as === 'instruction' ? hides(s.title) || hides(s.description)
+		// A reminder sends its title; a backup's title is its name, which a failure or an ended plan
+		// pushes to the owner. Both blocks show it.
+		: as === 'reminder' || as === 'backup' ? hides(s.title)
 		: false;
-	const always = [s.schedule_cron, s.model_tier, p.by, ...p.connections.flatMap((c) => [c.provider, c.account])];
+	// No model runs for a reminder or a backup, so the block shows no tier there and checks none.
+	const tier = as === 'reminder' || as === 'backup' ? null : s.model_tier;
+	const always = [s.schedule_cron, tier, p.by, ...p.connections.flatMap((c) => [c.provider, c.account])];
 	return ofKind || always.some(hides) ? 'plan' : null;
 }
 

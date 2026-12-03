@@ -361,15 +361,18 @@ export function engineRunResults(): ReadonlySet<string> {
 export function otherRunOf(
   t: { created_by?: string | null | undefined; mandate_editor?: string | null | undefined; pipeline_id?: string | undefined; effect?: string | undefined },
   workflowAuthorship?: ((id: string) => { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined) | undefined,
+  // The reader's own tag: a plan they set up or last changed is their own (`own`).
+  self?: string | undefined,
 ): OtherRun | undefined {
   // Where the owner reads the text: a trigger that runs a workflow records it there. Its effect says
   // so also after the workflow was deleted, when the link to it is gone.
   const runsWorkflow = t.effect === 'run_workflow' || (t.pipeline_id !== undefined && t.pipeline_id !== '');
-  if (setUpByOther(t)) return { of: 'trigger', by: shownMandate(t), runsWorkflow };
+  if (setUpByOther(t)) return { of: 'trigger', by: shownMandate(t), runsWorkflow, own: self !== undefined && (t.mandate_editor ?? t.created_by) === self };
   if (t.pipeline_id === undefined || workflowAuthorship === undefined) return undefined;
   const id = t.pipeline_id;
-  const maker = planMakerOf(() => workflowAuthorship(id));
-  if (maker.kind === 'other') return { of: 'workflow', by: maker.by, runsWorkflow };
+  let read: { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined;
+  const maker = planMakerOf(() => (read = workflowAuthorship(id)));
+  if (maker.kind === 'other') return { of: 'workflow', by: maker.by, runsWorkflow, own: self !== undefined && (read?.mandateEditor ?? read?.createdBy) === self };
   if (maker.kind === 'unknown') return { of: 'unreadable', runsWorkflow };
   return undefined;
 }
@@ -415,7 +418,7 @@ function formatTaskLine(
 }
 
 function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_notes?: readonly string[] | undefined }, reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefined {
-  const run = ended ? otherRunOf(t, reader.workflowAuthorship) : undefined;
+  const run = ended ? otherRunOf(t, reader.workflowAuthorship, reader.self) : undefined;
   return run === undefined ? undefined : { run, language: reader.language, fence: (t.last_run_member_notes ?? []).length > 0 };
 }
 
@@ -431,6 +434,8 @@ interface TaskReader {
   readonly language: NoticeLanguage;
   /** Who made a workflow, for a trigger that runs one (`otherRunOf`); absent without a run history. */
   readonly workflowAuthorship?: ((id: string) => { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined) | undefined;
+  /** The reader's own tag (`otherRunOf`). The owner's never matches: a plan read here as another's carries a mandate's tag. */
+  readonly self?: string | undefined;
 }
 
 /** Asked only for a row whose last run has lines. */
@@ -440,6 +445,7 @@ function taskReaderOf(agent: IAgent): TaskReader {
     forMandates: (status) => WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].memberEndForMandates(memberEndOfStatus(status)),
     language: agent.noticeLanguage ?? noticeLanguage(undefined),
     workflowAuthorship: workflowAuthorshipOf(agent),
+    self: principalTag(agent.principal),
   };
 }
 
