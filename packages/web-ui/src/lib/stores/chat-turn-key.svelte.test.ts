@@ -1,0 +1,428 @@
+// Runs in the browser-compile project (vitest.config.ts): Svelte state behaves as in the browser.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { isChatRunClientKey } from '../contract/http.js';
+import { newTurnKey, collapseKeyedRetries } from '../utils/chat-turn-key.js';
+import { offlineTurnArrived, trailingTurnNote } from '../utils/active-runs.js';
+
+// Every user message gets one key when its bubble is made and sends it as `client_key` with every
+// send of it, so a send repeated after its answer was lost does not run the turn twice. The
+// server's answers to that key (running, being prepared, run already, not checked) start nothing
+// here either. A message the server holds under its key is one bubble, however often it was sent.
+
+type Store = typeof import('./chat.svelte.js');
+type I18n = typeof import('../i18n.svelte.js');
+
+vi.mock('./toast.svelte.js', () => ({ addToast: () => 1 }));
+
+const json = (body: unknown, status = 200): Response =>
+	new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const settle = async (): Promise<void> => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
+const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const offline = (): never => { throw new TypeError('Failed to fetch'); };
+
+/** An SSE answer that ends with `done`, after an optional text. */
+function doneStream(text?: string): Response {
+	const enc = new TextEncoder();
+	const body = new ReadableStream<Uint8Array>({
+		start(c) {
+			if (text !== undefined) c.enqueue(enc.encode(`event: text\ndata: ${JSON.stringify({ text })}\n\n`));
+			c.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ result: 'ok' })}\n\n`));
+			c.close();
+		},
+	});
+	return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+let store: Store;
+let i18n: I18n;
+let calls: string[];
+/** The `client_key` of every POST to `/run`, in order. */
+let runKeys: (string | undefined)[];
+let listeners: Record<string, () => void>;
+let transcript: unknown;
+
+/** Every request goes to `route` first; then sessions, the registry and transcripts as an idle thread. */
+function serve(route: (url: string, n: number, init?: RequestInit) => Response | Promise<Response> | undefined): void {
+	const seen: Record<string, number> = {};
+	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+		const url = String(input);
+		calls.push(`${init?.method ?? 'GET'} ${url}`);
+		if (url.endsWith('/run') && typeof init?.body === 'string') {
+			runKeys.push((JSON.parse(init.body) as { client_key?: string }).client_key);
+		}
+		const key = url.replace(/^.*\/api/, '');
+		seen[key] = (seen[key] ?? 0) + 1;
+		const r = await route(url, seen[key]!, init);
+		if (r) return r;
+		if (url.endsWith('/sessions')) {
+			const asked = typeof init?.body === 'string' ? (JSON.parse(init.body) as { threadId?: string }).threadId : undefined;
+			return json({ sessionId: asked ?? 't1' });
+		}
+		if (url.endsWith('/runs/active')) return json({ runs: [] });
+		if (url.endsWith('/pending-prompt')) return json({ pending: false });
+		if (url.endsWith('/changeset')) return json({ hasChanges: false, files: [] });
+		if (url.endsWith('/run')) return doneStream('answer');
+		if (/\/threads\/[^/]+$/.test(url)) return json({ thread: null });
+		return json(transcript);
+	}));
+}
+
+const runPosts = (): number => calls.filter((u) => u.startsWith('POST') && u.endsWith('/run')).length;
+const users = () => store.getMessages().filter((m) => m.role === 'user');
+
+/** A thread `t1` saved in this browser, as a reload finds it. */
+function saveThread(messages: unknown[], queue?: unknown[]): void {
+	localStorage.setItem('lynox-chat', JSON.stringify({ sessionId: 't1', threads: { t1: messages }, ...(queue ? { queues: { t1: queue } } : {}) }));
+}
+
+const KEY_A = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
+const KEY_B = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
+
+beforeEach(async () => {
+	localStorage.clear();
+	listeners = {};
+	vi.stubGlobal('navigator', { onLine: true });
+	vi.stubGlobal('window', { addEventListener: (type: string, fn: () => void) => { listeners[type] = fn; } });
+	vi.stubGlobal('document', { querySelector: () => null, addEventListener: () => {}, removeEventListener: () => {}, visibilityState: 'visible' });
+	vi.resetModules();
+	store = await import('./chat.svelte.js');
+	i18n = await import('../i18n.svelte.js');
+	calls = [];
+	runKeys = [];
+	transcript = { messages: [], activeRun: null };
+});
+afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
+
+describe('the key a message gets', () => {
+	it('a new message gets a key of the server form and sends it as client_key', async () => {
+		serve(() => undefined);
+		await store.sendMessage('hello');
+		await settle();
+		const key = users()[0]!.turnKey;
+		expect(isChatRunClientKey(key)).toBe(true);
+		expect(runKeys).toEqual([key]);
+	});
+
+	it('without crypto.randomUUID every new bubble gets a hex key the server accepts', async () => {
+		const real = globalThis.crypto;
+		vi.stubGlobal('crypto', { getRandomValues: real.getRandomValues.bind(real) });
+		expect(newTurnKey()).toMatch(/^[0-9a-f]{32}$/);
+		serve(() => undefined);
+		await store.sendMessage('one');
+		await settle();
+		await store.sendMessage('two');
+		await settle();
+		const keys = users().map((m) => m.turnKey);
+		for (const k of keys) {
+			expect(k).toMatch(/^[0-9a-f]{32}$/);
+			expect(isChatRunClientKey(k)).toBe(true);
+		}
+		expect(keys[0]).not.toBe(keys[1]);
+		expect(runKeys).toEqual(keys);
+	});
+
+	it('a new message after a failed one gets a new key, and the failed one keeps its own', async () => {
+		serve((url, n) => (url.endsWith('/run') && n === 1 ? offline() : undefined));
+		await store.sendMessage('first');
+		await settle();
+		const failed = users()[0]!;
+		expect(failed.failed).toBe(true);
+		const failedKey = failed.turnKey;
+		await store.sendMessage('second');
+		await settle();
+		const second = users().find((m) => m.content === 'second')!;
+		expect(isChatRunClientKey(second.turnKey)).toBe(true);
+		expect(second.turnKey).not.toBe(failedKey);
+		expect(failed.turnKey).toBe(failedKey);
+		expect(runKeys).toEqual([failedKey, second.turnKey]);
+	});
+});
+
+describe('every way of sending a message again sends its key', () => {
+	it('the tap on a failed message sends the key it was first sent with', async () => {
+		serve((url, n) => (url.endsWith('/run') && n === 1 ? offline() : undefined));
+		await store.sendMessage('go');
+		await settle();
+		const msg = users()[0]!;
+		const key = msg.turnKey;
+		await store.retryFailedTurn(msg, 'go');
+		await settle();
+		expect(runPosts()).toBe(2);
+		expect(runKeys).toEqual([key, key]);
+		expect(users().map((m) => m.turnKey)).toEqual([key]);
+	});
+
+	it('the reconnect re-sends a failed message (refire) with the key it was first sent with', async () => {
+		serve((url, n) => (url.endsWith('/run') && n === 1 ? offline() : undefined));
+		await store.sendMessage('go');
+		await settle();
+		const key = users()[0]!.turnKey;
+		expect(users()[0]!.sendUnconfirmed).toBe(true);
+		listeners['online']!();
+		await settle();
+		await wait(650);
+		await settle();
+		expect(runPosts()).toBe(2);
+		expect(runKeys).toEqual([key, key]);
+	});
+
+	it('the 5xx retry sends the same key again', async () => {
+		serve((url, n) => (url.endsWith('/run') && n === 1 ? new Response('bad gateway', { status: 502 }) : undefined));
+		await store.sendMessage('go');
+		await wait(2200);
+		await settle();
+		expect(runPosts()).toBe(2);
+		expect(runKeys[0]).toBe(users()[0]!.turnKey);
+		expect(runKeys[1]).toBe(runKeys[0]);
+	});
+
+	it('the busy poll sends the same key again', async () => {
+		serve((url, n) => (url.endsWith('/run') && n === 1 ? json({ error: 'A run is already in progress for this session' }, 409) : undefined));
+		await store.sendMessage('go');
+		await wait(3200);
+		await settle();
+		expect(runPosts()).toBe(2);
+		expect(runKeys[0]).toBe(users()[0]!.turnKey);
+		expect(runKeys[1]).toBe(runKeys[0]);
+	});
+
+	it('the Retry on an interrupted run sends the key of the interrupted message', async () => {
+		saveThread([]);
+		transcript = {
+			messages: [{ role: 'user', content: 'go', client_key: KEY_A, created_at: '2026-01-01T00:00:00Z' }],
+			activeRun: { runId: 'r1', status: 'interrupted', lastPersistedSeq: 0 },
+		};
+		serve(() => undefined);
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getRunInterrupted()).toEqual({ runId: 'r1' });
+		await store.retryInterruptedRun();
+		await settle();
+		expect(runKeys).toEqual([KEY_A]);
+	});
+
+	it('the tap on a held message sends the key the held bubble got', async () => {
+		saveThread([{ role: 'user', content: 'later', held: true, turnKey: KEY_A, createdAt: '2026-01-01T00:00:00Z' }]);
+		serve(() => undefined);
+		await store.resumeThread('t1');
+		await settle();
+		const held = users().find((m) => m.held)!;
+		expect(held.turnKey).toBe(KEY_A);
+		await store.sendHeldMessage(held);
+		await settle();
+		expect(runKeys).toEqual([KEY_A]);
+		expect(users().filter((m) => m.content === 'later').map((m) => m.turnKey)).toEqual([KEY_A]);
+	});
+
+	it('a queued message saved before keys existed gets one key on loading, and its bubble and its send carry it', async () => {
+		saveThread([{ role: 'user', content: 'later', queued: true, queueId: 'q1', createdAt: '2026-01-01T00:00:00Z' }], [{ id: 'q1', task: 'later' }]);
+		serve(() => undefined);
+		await store.resumeThread('t1');
+		await settle();
+		await wait(150);
+		await settle();
+		expect(runPosts()).toBe(1);
+		const bubble = users().find((m) => m.content === 'later')!;
+		expect(isChatRunClientKey(bubble.turnKey)).toBe(true);
+		expect(runKeys).toEqual([bubble.turnKey]);
+	});
+});
+
+describe('the answers to a key start nothing', () => {
+	it('turn_in_progress, then 404 on its stream: the conversation is loaded and nothing is sent again', async () => {
+		serve((url) => {
+			if (url.endsWith('/run')) return json({ error: 'This message is already running', code: 'turn_in_progress', runId: 'r9' }, 409);
+			if (url.includes('/runs/r9/stream')) return json({ error: 'not found' }, 404);
+			// The run ended before the stream was reached: the transcript holds the message and its answer.
+			if (url.endsWith('/threads/t1/messages')) return json({ messages: [{ role: 'user', content: 'go', client_key: runKeys[0] }, { role: 'assistant', content: 'the answer' }], activeRun: null });
+			return undefined;
+		});
+		await store.sendMessage('go');
+		await settle();
+		expect(runPosts()).toBe(1);
+		const streamAt = calls.findIndex((u) => u.includes('/runs/r9/stream?since=0'));
+		expect(streamAt).toBeGreaterThanOrEqual(0);
+		expect(calls.slice(streamAt).some((u) => u.endsWith('/threads/t1/messages'))).toBe(true);
+		expect(store.getMessages().map((m) => m.content)).toEqual(['go', 'the answer']);
+		expect(users()[0]!.failed).toBeFalsy();
+		expect(store.getIsStreaming()).toBe(false);
+	});
+
+	it('turn_in_progress with a runId attaches to that run\'s stream instead of sending again', async () => {
+		serve((url) => {
+			if (url.endsWith('/run')) return json({ error: 'This message is already running', code: 'turn_in_progress', runId: 'r9' }, 409);
+			if (url.includes('/runs/r9/stream')) return doneStream('from the running turn');
+			return undefined;
+		});
+		await store.sendMessage('go');
+		await settle();
+		expect(runPosts()).toBe(1);
+		expect(calls.filter((u) => u.includes('/runs/r9/stream'))).toHaveLength(1);
+	});
+
+	it('turn_in_progress without a runId sends the same request again after retryAfterMs', async () => {
+		let firstAt = 0;
+		let secondAt = 0;
+		serve((url, n) => {
+			if (!url.endsWith('/run')) return undefined;
+			if (n === 1) { firstAt = Date.now(); return json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 300 }, 409); }
+			secondAt = Date.now();
+			return undefined;
+		});
+		await store.sendMessage('go');
+		await wait(450);
+		await settle();
+		expect(runPosts()).toBe(2);
+		expect(runKeys[1]).toBe(runKeys[0]);
+		expect(secondAt - firstAt).toBeGreaterThanOrEqual(250);
+		expect(users()[0]!.failed).toBeFalsy();
+	});
+
+	it('503 turn_unknown sends the same request again after retryAfterMs', async () => {
+		serve((url, n) => (url.endsWith('/run') && n === 1
+			? json({ error: 'The message could not be checked', code: 'turn_unknown', retryAfterMs: 300 }, 503)
+			: undefined));
+		await store.sendMessage('go');
+		await wait(450);
+		await settle();
+		expect(runPosts()).toBe(2);
+		expect(runKeys[1]).toBe(runKeys[0]);
+		expect(users()[0]!.failed).toBeFalsy();
+	});
+
+	it('a tap on an unconfirmed message after its turn finished starts no second run: turn_already_ran loads the conversation and clears the failed mark', async () => {
+		serve((url, n) => (url.endsWith('/run') && n === 1 ? offline() : undefined));
+		await store.sendMessage('go');
+		await settle();
+		const msg = users()[0]!;
+		const key = msg.turnKey;
+		expect(msg.failed && msg.sendUnconfirmed).toBe(true);
+		transcript = { messages: [{ role: 'user', content: 'go', client_key: key }, { role: 'assistant', content: 'the answer' }], activeRun: null };
+		serve((url) => (url.endsWith('/run') ? json({ error: 'This message has already been run', code: 'turn_already_ran' }, 409) : undefined));
+		const before = runPosts();
+		await store.retryFailedTurn(msg, 'go');
+		await settle();
+		// The tap's one send, answered "already ran": nothing is sent after it.
+		expect(runPosts() - before).toBe(1);
+		expect(runKeys).toEqual([key, key]);
+		expect(calls.some((u) => u.includes('/stream'))).toBe(false);
+		expect(store.getMessages().map((m) => m.content)).toEqual(['go', 'the answer']);
+		expect(users()[0]!.failed).toBeFalsy();
+		expect(store.getChatError()).toBeNull();
+		expect(store.getIsStreaming()).toBe(false);
+	});
+});
+
+describe('the mark for a send the instance did not answer', () => {
+	it('a 502 without a code marks the bubble "No response — tap to retry", in German and English', async () => {
+		serve((url) => (url.endsWith('/run') ? new Response('bad gateway', { status: 502 }) : undefined));
+		await store.sendMessage('go');
+		await wait(2200);
+		await settle();
+		const msg = users()[0]!;
+		expect(msg.failed).toBe(true);
+		expect(msg.noResponse).toBe(true);
+		i18n.setLocale('de');
+		expect(i18n.t('chat.send_no_response')).toBe('Keine Antwort — tippen zum Wiederholen');
+		i18n.setLocale('en');
+		expect(i18n.t('chat.send_no_response')).toBe('No response — tap to retry');
+	});
+
+	it('a 503 with the server\'s restart code keeps the "not sent" mark', async () => {
+		serve((url) => (url.endsWith('/run') ? json({ error: 'restarting', code: 'instance_restarting' }, 503) : undefined));
+		await store.sendMessage('go');
+		await settle();
+		expect(users()[0]!.failed).toBe(true);
+		expect(users()[0]!.noResponse).toBeFalsy();
+	});
+});
+
+describe('a message the server holds under its key is one bubble', () => {
+	const FAILED_THEN_RAN = [
+		{ role: 'user', content: 'go', client_key: KEY_A },
+		{ role: 'assistant', content: '', note: { code: 'provider_error' } },
+		{ role: 'user', content: 'go', client_key: KEY_A },
+		{ role: 'assistant', content: 'the answer' },
+	];
+	const STOPPED_THEN_RAN = [
+		{ role: 'user', content: 'go', client_key: KEY_A },
+		{ role: 'assistant', content: 'part of an answer' },
+		{ role: 'assistant', content: '', note: { code: 'run_interrupted' } },
+		{ role: 'user', content: 'go', client_key: KEY_A },
+		{ role: 'assistant', content: 'the answer' },
+	];
+
+	it('a transcript with two rows of one key (failed, then run) shows one bubble, and the failure note stays in place', async () => {
+		saveThread([]);
+		transcript = { messages: FAILED_THEN_RAN, activeRun: null };
+		serve(() => undefined);
+		await store.resumeThread('t1');
+		await settle();
+		expect(users().map((m) => m.turnKey)).toEqual([KEY_A]);
+		expect(store.getMessages().map((m) => m.note?.code ?? m.content)).toEqual(['provider_error', 'go', 'the answer']);
+	});
+
+	it('after a stop that kept the question, both questions stay visible', async () => {
+		saveThread([]);
+		transcript = { messages: STOPPED_THEN_RAN, activeRun: null };
+		serve(() => undefined);
+		await store.resumeThread('t1');
+		await settle();
+		expect(users().map((m) => m.content)).toEqual(['go', 'go']);
+		expect(collapseKeyedRetries(STOPPED_THEN_RAN)).toHaveLength(5);
+	});
+
+	it('trailingTurnNote and offlineTurnArrived count a folded group of one key as one row', () => {
+		const withNote = [...FAILED_THEN_RAN.slice(0, 3), { role: 'assistant', content: '', note: { code: 'tool_loop_break' } }];
+		expect(trailingTurnNote({ messages: withNote }, 1)).toEqual({ code: 'tool_loop_break' });
+		expect(trailingTurnNote({ messages: withNote }, 2)).toBeNull();
+		expect(offlineTurnArrived({ messages: FAILED_THEN_RAN }, 0, 'go')).toBe(true);
+		expect(offlineTurnArrived({ messages: FAILED_THEN_RAN }, 1, 'go')).toBe(false);
+	});
+
+	it('offlineTurnArrived counts each key once: after a failed send and its run (two rows of one key) it says the turn arrived, by its key', () => {
+		const rows = [{ role: 'user', content: 'earlier', client_key: KEY_B }, { role: 'assistant', content: 'ok' }, ...FAILED_THEN_RAN];
+		expect(offlineTurnArrived({ messages: rows }, 1, 'go', KEY_A)).toBe(true);
+		// The key decides over the words: another message with the same words is not this one.
+		expect(offlineTurnArrived({ messages: rows }, 1, 'go', KEY_B)).toBe(false);
+	});
+
+	it('serverLength compares after the fold: a transcript longer only by a failed send\'s row does not replace a failed bubble the server never had', async () => {
+		saveThread([
+			{ role: 'user', content: 'go', turnKey: KEY_A },
+			{ role: 'assistant', content: 'the answer' },
+			{ role: 'user', content: 'lost', turnKey: KEY_B, failed: true },
+		]);
+		// Three rows, two once folded; a run is still live, so a shorter transcript is not taken.
+		transcript = { messages: FAILED_THEN_RAN.slice(0, 3), activeRun: { runId: 'r1', status: 'running', lastPersistedSeq: 0 } };
+		serve((url) => (url.includes('/runs/r1/stream') ? json({}, 404) : undefined));
+		await store.resumeThread('t1');
+		await settle();
+		expect(users().map((m) => m.content)).toEqual(['go', 'lost']);
+		expect(users()[1]!.failed).toBe(true);
+	});
+
+	it('a queued turn whose message the server has shows one bubble after a reconcile, and is not sent again', async () => {
+		saveThread(
+			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'two', queued: true, queueId: 'q1', turnKey: KEY_A }],
+			[{ id: 'q1', task: 'two', turnKey: KEY_A }],
+		);
+		transcript = { messages: [{ role: 'user', content: 'one', client_key: KEY_B }, { role: 'assistant', content: 'ok' }], activeRun: null };
+		// No answer about a review: the queue waits, as after a reload.
+		serve((url) => (url.endsWith('/changeset') ? json({}, 500) : undefined));
+		await store.resumeThread('t1');
+		await settle();
+		expect(users().filter((m) => m.content === 'two')).toHaveLength(1);
+		expect(store.getQueueLength()).toBe(1);
+		// The message reached the server meanwhile (another tab, a send whose answer was lost).
+		transcript = { messages: [...(transcript as { messages: unknown[] }).messages, { role: 'user', content: 'two', client_key: KEY_A }, { role: 'assistant', content: 'two answered' }], activeRun: null };
+		await store.reconcileThread();
+		await settle();
+		await wait(150);
+		await settle();
+		expect(users().filter((m) => m.content === 'two')).toHaveLength(1);
+		expect(users().find((m) => m.content === 'two')!.queued).toBeFalsy();
+		expect(store.getQueueLength()).toBe(0);
+		expect(runPosts()).toBe(0);
+	});
+});

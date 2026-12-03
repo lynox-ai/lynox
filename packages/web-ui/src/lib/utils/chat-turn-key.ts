@@ -1,0 +1,67 @@
+import { isChatRunClientKey } from '../contract/http.js';
+
+/**
+ * The key a user message is given once, when its bubble is made, and sent as `client_key` with
+ * every send of that message (`ChatRunIdempotency`). A UUID where the browser has one;
+ * `crypto.randomUUID` exists only in a secure context, so a self-hosted instance reached over
+ * plain http gets 16 random bytes as hex instead. Both have the form the engine accepts.
+ */
+export function newTurnKey(): string {
+	const c: Crypto | undefined = typeof crypto !== 'undefined' ? crypto : undefined;
+	if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+	const bytes = new Uint8Array(16);
+	if (c && typeof c.getRandomValues === 'function') c.getRandomValues(bytes);
+	else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+	return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** The key of a server row (`client_key` of a rendered user message), when it has a valid one. */
+export function rowKey(row: unknown): string | undefined {
+	if (typeof row !== 'object' || row === null) return undefined;
+	const { role, client_key: key } = row as { role?: unknown; client_key?: unknown };
+	return role === 'user' && isChatRunClientKey(key) ? key : undefined;
+}
+
+function isUserText(row: unknown): boolean {
+	if (typeof row !== 'object' || row === null) return false;
+	const { role, content } = row as { role?: unknown; content?: unknown };
+	return role === 'user' && typeof content === 'string' && content.trim().length > 0;
+}
+
+/** An answer row that holds nothing the reader could have read: a failure note, or empty. */
+function isEmptyAnswer(row: unknown): boolean {
+	if (typeof row !== 'object' || row === null) return false;
+	const { role, content, blocks, toolCalls } = row as { role?: unknown; content?: unknown; blocks?: unknown; toolCalls?: unknown };
+	if (role !== 'assistant') return false;
+	if (typeof content === 'string' && content.trim().length > 0) return false;
+	if (Array.isArray(blocks) && blocks.length > 0) return false;
+	if (Array.isArray(toolCalls) && toolCalls.length > 0) return false;
+	return true;
+}
+
+/**
+ * A server transcript with each failed send of a message folded into its later send: a user row
+ * whose key comes again further on, and that nothing but a failure note (or nothing) answered, is
+ * left out. Its note stays where it is. A message a stop left standing with part of an answer
+ * after it is kept, as is every row without a key. Rows are the `/threads/:id/messages` rows as
+ * they come; anything that is not such a row is kept as it is.
+ */
+export function collapseKeyedRetries<T>(rows: readonly T[]): T[] {
+	const later = new Set<string>();
+	const drop = new Set<number>();
+	for (let i = rows.length - 1; i >= 0; i--) {
+		const key = rowKey(rows[i]);
+		if (key === undefined) continue;
+		if (later.has(key)) {
+			let unanswered = true;
+			for (let j = i + 1; j < rows.length && !isUserText(rows[j]); j++) {
+				const r = rows[j];
+				if (typeof r === 'object' && r !== null && (r as { role?: unknown }).role === 'user') continue;
+				if (!isEmptyAnswer(r)) { unanswered = false; break; }
+			}
+			if (unanswered) drop.add(i);
+		}
+		later.add(key);
+	}
+	return drop.size === 0 ? [...rows] : rows.filter((_, i) => !drop.has(i));
+}

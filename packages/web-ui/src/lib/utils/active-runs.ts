@@ -13,6 +13,7 @@
  */
 
 import { stripNowMarker, stripLoadedContext } from './now-marker.js';
+import { collapseKeyedRetries, rowKey } from './chat-turn-key.js';
 
 /** The run states the UI surfaces. `awaiting_input` is derived server-side from
  * a pending prompt; `interrupted` is a run the engine restart killed. */
@@ -245,7 +246,8 @@ export function trailingTurnNote(body: unknown, localUserTurns: number): TurnNot
 	if (role !== 'assistant' || typeof note !== 'object' || note === null) return null;
 	const { code, detail } = note as { code?: unknown; detail?: unknown };
 	if (typeof code !== 'string' || code.length === 0) return null;
-	const userRows = rows.filter((r) => {
+	// A failed send folded into its later send of the same message counts once, as it shows.
+	const userRows = collapseKeyedRetries(rows).filter((r) => {
 		if (typeof r !== 'object' || r === null) return false;
 		const { role: rr, content } = r as { role?: unknown; content?: unknown };
 		return rr === 'user' && typeof content === 'string' && content.trim().length > 0;
@@ -265,20 +267,26 @@ export function trailingTurnNote(body: unknown, localUserTurns: number): TurnNot
  * does not say it: an earlier message with the same words is one of the rows the client already
  * counts, so the counts are equal. A count that is off in either direction (another tab sent
  * meanwhile, an earlier message the client never got confirmed) is not guessed either: it reads
- * as not arrived, which keeps the message failed, as before. Never throws.
+ * as not arrived, which keeps the message failed, as before. A failed send of a message folded
+ * into its later send (the same `client_key`) counts as one row, and where `key` and the last
+ * row's key are both there, they decide instead of the words. Never throws.
  */
-export function offlineTurnArrived(body: unknown, localUserTurns: number, text: string): boolean {
+export function offlineTurnArrived(body: unknown, localUserTurns: number, text: string, key?: string): boolean {
 	if (typeof body !== 'object' || body === null) return false;
 	const rows = (body as { messages?: unknown }).messages;
 	if (!Array.isArray(rows)) return false;
-	const userTexts: string[] = [];
-	for (const r of rows) {
+	// Counted as shown: a failed send of a message and its later send are one row.
+	const userRows: { content: string; key: string | undefined }[] = [];
+	for (const r of collapseKeyedRetries(rows)) {
 		if (typeof r !== 'object' || r === null) continue;
 		const { role, content } = r as { role?: unknown; content?: unknown };
-		if (role === 'user' && typeof content === 'string' && content.trim().length > 0) userTexts.push(content);
+		if (role === 'user' && typeof content === 'string' && content.trim().length > 0) userRows.push({ content, key: rowKey(r) });
 	}
-	if (userTexts.length !== localUserTurns + 1) return false;
-	const last = stripLoadedContext(stripNowMarker(userTexts[userTexts.length - 1]));
+	if (userRows.length !== localUserTurns + 1) return false;
+	const lastRow = userRows[userRows.length - 1]!;
+	// Where both sides carry the message's key, the key says it; the words are the fallback.
+	if (key !== undefined && lastRow.key !== undefined) return lastRow.key === key;
+	const last = stripLoadedContext(stripNowMarker(lastRow.content));
 	return text.trim().length > 0 && last.trim() === text.trim();
 }
 

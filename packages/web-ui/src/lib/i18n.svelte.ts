@@ -1917,6 +1917,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.scheduled_task_question': { de: 'Frage:', en: 'Question:' },
 	'chat.scheduled_task_answer': { de: 'Antwort:', en: 'Answer:' },
 	'chat.send_failed': { de: 'Nicht gesendet — tippen zum Wiederholen', en: 'Not sent — tap to retry' },
+	'chat.send_no_response': { de: 'Keine Antwort — tippen zum Wiederholen', en: 'No response — tap to retry' },
 	'chat.send_held': { de: 'Noch nicht gesendet — tippen zum Senden', en: 'Not sent yet — tap to send' },
 	'chat.remove_held': { de: 'Nachricht verwerfen', en: 'Discard message' },
 	'chat.cancel_queue': { de: 'Queue leeren', en: 'Clear queue' },
