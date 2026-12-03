@@ -1837,6 +1837,24 @@ describe('the write verb and the one-target probe', () => {
     }
   });
 
+  it('a run with nothing sent whose only target fails on what it would send is not told to write one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await previewedRun([{ target: url(1), after: { price: '15.00' } }], c);
+      const checksum = ledger.computeChecksum(runId)!;
+      expect(ledger.approve(runId, { checksum, maxTargets: 1 }).ok).toBe(true);
+      expect(ledger.probeBlockFor(runId)?.step).toBe('write_one');
+      // A target that failed on what it would send (`secret`) is not tried again by a resume, so
+      // writing on would send nothing.
+      engineDb.getDb().prepare("UPDATE bulk_targets SET error = 'secret' WHERE run_id = ? AND seq = 0").run(runId);
+      expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
   it('a run whose only send got no clear answer is not told to write one: it sends nothing more', async () => {
     const s = shop();
     const restore = serve(s);
@@ -1859,7 +1877,7 @@ describe('the write verb and the one-target probe', () => {
     }
   });
 
-  it('a run whose only send the host clearly refused is not told to write one, though writing on writes it', async () => {
+  it('a run whose only send the host clearly refused is told to write one, and writing on writes that target', async () => {
     const s = shop();
     const restore = serve(s);
     try {
@@ -1869,8 +1887,8 @@ describe('the write verb and the one-target probe', () => {
       expect(ledger.approve(runId, { checksum, maxTargets: 1 }).ok).toBe(true);
       ledger.markSent(runId, 0);
       ledger.markRefused(runId, 0);
-      // Once anything was sent, the step does not claim that writing on writes the probe; here it does.
-      expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+      // The refused target goes again under the maximum of one; the others find the place taken.
+      expect(ledger.probeBlockFor(runId)?.step).toBe('write_one');
       await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
       expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(['/products/1']);
       expect(ledger.probeKey(runId)).toBe(url(1));

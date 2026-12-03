@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
-	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
+	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkRefusedFirstSend, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
 	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
@@ -896,6 +896,31 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeKind(w('unavailable', { maxTargets: null }))).toBe('write');
 		// A changed run is past every way on, probe or not.
 		expect(bulkResumeKind(w('checksum', { probeConfirmed: false }))).toBe('none');
+	});
+
+	it('offers writing on after the one send of a run without a probe was refused, with its own sentence (U-520)', () => {
+		// Halted at its maximum of one, nothing written, nothing unclear, and writing on still sends:
+		// the provider refused the one change, and writing on sends that change again.
+		const refused = { probeConfirmed: false, maxTargets: 1, applied: 0, sentUnknown: 0, resumeOpen: 3, resumeTries: 1, resumeSends: 1 };
+		expect(bulkRefusedFirstSend(w('maxTargets', refused))).toBe(true);
+		expect(bulkResumeKind(w('maxTargets', refused))).toBe('write');
+		const de = bulkResumeText(w('maxTargets', refused), true, DE, true)!;
+		expect(de.cause).toBe('shop.example.invalid hat die eine Änderung abgelehnt, die dieser Lauf schreiben durfte. Den Grund siehst du unten beim Ziel. Liegt er bei shop.example.invalid, behebe ihn dort; Weiterschreiben schickt dieselbe Änderung dann noch einmal, ein weiteres Ziel schreibt der Lauf nicht. Liegt er am Wert, bitte lynox im Chat, den Lauf neu zu planen.');
+		// "lynox now tries the remaining targets" would contradict "no other target".
+		expect(de.kept).toBeNull();
+		expect(bulkResumeText(w('maxTargets', refused), true, EN, true)!.cause).toBe('shop.example.invalid refused the one change this run was allowed to write. You can see why below, at the target. If the cause is at shop.example.invalid, fix it there; Continue writing then sends the same change again, and the run writes no other target. If the cause is the value, ask lynox in the chat to plan the run again.');
+		// Each condition on its own keeps the old answer: nothing offered.
+		expect(bulkResumeKind(w('maxTargets', { ...refused, resumeSends: 0 }))).toBeNull();
+		expect(bulkResumeKind(w('maxTargets', { ...refused, applied: 1 }))).toBeNull();
+		expect(bulkResumeKind(w('maxTargets', { ...refused, maxTargets: 2 }))).toBeNull();
+		expect(bulkResumeKind(w('maxTargets', { ...refused, kind: 'undo' }))).toBeNull();
+		// A target found already holding its value counts as applied but was not written by the run.
+		expect(bulkResumeKind(w('maxTargets', { ...refused, applied: 1, heads: { deselected: 0, invalid: 0, unchanged: 1, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 3 } }))).toBe('write');
+		// With an unclear send the page offers the check, as before.
+		expect(bulkResumeKind(w('maxTargets', { ...refused, sentUnknown: 1, resumeSends: 0 }))).toBe('check');
+		// With a probe, the maximum's own way on stays.
+		expect(bulkResumeKind(w('maxTargets', { ...refused, probeConfirmed: true }))).toBe('max');
+		expect(bulkResumeText(w('maxTargets', { ...refused, probeConfirmed: true }), true, DE, true)!.cause).toBe(DE.t('bulk.halt.maxTargets_one'));
 	});
 
 	it('offers to check, not to write on, where the next pass would only read targets an earlier send left unclear', () => {

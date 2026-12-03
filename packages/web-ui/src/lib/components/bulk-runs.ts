@@ -408,8 +408,20 @@ export function bulkConsentFields(fields: readonly string[] | null | undefined, 
  *  maximum is refused, and so is writing on under a maximum above one. */
 export type BulkResumeKind = 'write' | 'max' | 'check' | 'nothing' | 'none';
 
+/** A write run without a confirmed probe that halted at its maximum of one with nothing written
+ *  and nothing unclear, while writing on would still send (`resumeSends`): its one send was refused
+ *  by the provider, and writing on under the same maximum sends that change again, no other target
+ *  (U-520). An undo, or a run whose written count this page cannot read, is not one. */
+export function bulkRefusedFirstSend(
+	run: Pick<BulkRunDetailData, 'haltKey' | 'probeConfirmed' | 'maxTargets' | 'changes' | 'sentUnknown' | 'resumeSends'> & Partial<Pick<BulkRunDetailData, 'applied' | 'heads' | 'kind'>>,
+): boolean {
+	if (run.kind === 'undo' || run.applied === undefined) return false;
+	return !run.probeConfirmed && run.haltKey === 'maxTargets' && (run.maxTargets ?? bulkWriting(run)) <= 1
+		&& run.sentUnknown === 0 && run.resumeSends > 0 && bulkWroteCount({ applied: run.applied, heads: run.heads }) === 0;
+}
+
 export function bulkResumeKind(
-	run: Pick<BulkRunDetailData, 'phase' | 'haltKey' | 'probe' | 'haltReason' | 'probeConfirmed' | 'maxTargets' | 'changes' | 'sentUnknown' | 'resumeSends' | 'resumeTries' | 'resumeOpen' | 'conflicts'>,
+	run: Pick<BulkRunDetailData, 'phase' | 'haltKey' | 'probe' | 'haltReason' | 'probeConfirmed' | 'maxTargets' | 'changes' | 'sentUnknown' | 'resumeSends' | 'resumeTries' | 'resumeOpen' | 'conflicts'> & Partial<Pick<BulkRunDetailData, 'applied' | 'heads' | 'kind'>>,
 ): BulkResumeKind | null {
 	if ((run.phase !== 'approved' && run.phase !== 'writing') || run.haltKey === null || bulkAtProbe(run)) return null;
 	if (BULK_RESUME_NONE.has(run.haltKey)) return 'none';
@@ -423,6 +435,7 @@ export function bulkResumeKind(
 	const narrow = (run.maxTargets ?? bulkWriting(run)) <= 1;
 	if (run.sentUnknown > 0 && run.resumeSends === 0 && (run.haltKey === 'maxTargets' || BULK_RESUME_WRITE.has(run.haltKey))
 		&& (run.probeConfirmed ? run.haltKey !== 'maxTargets' : narrow)) return 'check';
+	if (bulkRefusedFirstSend(run)) return 'write';
 	if (!run.probeConfirmed && (run.haltKey === 'maxTargets' || !narrow)) return null;
 	if (run.haltKey === 'maxTargets') return 'max';
 	return BULK_RESUME_WRITE.has(run.haltKey) ? 'write' : null;
@@ -462,6 +475,8 @@ export function bulkResumeText(
 	const cause = key === 'failureRate' ? (verb === 'write' ? bulkFailureRateCause(run, limit, i18n) : limit === 0 ? i18n.t(`bulk.halt.failureRate_${verb}0`) : i18n.tf(`bulk.halt.failureRate_${verb}`, { limit: String(limit) }))
 		: key === 'consecutiveFailures' ? i18n.t(`bulk.halt.consecutiveFailures_${verb}`)
 		: key === 'unrecorded' ? i18n.tf(`bulk.halt.unrecorded_${verb}`, vars)
+		// Not the maximum but the provider stopped this run: its one send was refused (U-520).
+		: key === 'maxTargets' && bulkRefusedFirstSend(run) ? i18n.tf('bulk.halt.maxTargets_refused', vars)
 		: key === 'maxTargets' && run.maxTargets === 1 ? i18n.t('bulk.halt.maxTargets_one')
 		// Going on by checking: the cause leaves out "continue it here", the way follows the check.
 		: key === 'shopifyWriteOff' && kind === 'check' ? i18n.t('bulk.halt.shopifyWriteOff_check')
@@ -520,7 +535,9 @@ export function bulkResumeText(
 	const capped = kind === 'max' || run.resumeTries < open;
 	// For an undo too: a target it found already back on the old value was not taken back by it.
 	const written = bulkWroteCount(run);
-	const kept = i18n.t(`bulk.resume.kept_${verb}${written === 0 ? '_none' : ''}${capped ? '_capped' : ''}`);
+	// The refused first send's sentence already says what writing on sends: that change, no other
+	// target; "lynox now tries the remaining targets" would contradict it.
+	const kept = bulkRefusedFirstSend(run) ? null : i18n.t(`bulk.resume.kept_${verb}${written === 0 ? '_none' : ''}${capped ? '_capped' : ''}`);
 	if (!failures) return { cause, before, check: null, after: null, kept, soFar: null, allows: null };
 	const f = run.failed;
 	const soFar = run.failedOnce === null

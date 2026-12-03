@@ -389,7 +389,8 @@ export type BulkProbeCause = 'none' | 'wrong_form' | 'filed_measured' | 'other_r
 export interface BulkProbeMissing { kind: string; cause: BulkProbeCause }
 /**
  * Where an approved run stands towards a probe of its own, read from its targets: `write_one`,
- * nothing applied and nothing sent yet, so writing on under a maximum of one writes the probe; `confirm`, its one
+ * nothing applied, and writing on under a maximum of one sends a target: before any send, one a
+ * resume tries again; after one, a target the host clearly refused every send to; `confirm`, its one
  * applied target is a probe the owner can confirm ({@link BulkLedger.probeKey}), and confirming it
  * would file a row this run does not hold (not confirmed yet, or another run's confirmation has
  * since taken the row); `too_many`, more
@@ -399,11 +400,10 @@ export interface BulkProbeMissing { kind: string; cause: BulkProbeCause }
  * the run has not stopped yet. One this run sent to without a clear answer and then found so is
  * `confirm` once the run stopped. Null where none of these is known:
  * a run not approved yet, one whose probe is confirmed already, one whose single applied target
- * is neither, or one that applied nothing but has sent a write ({@link sentCount}). Such a send
- * takes the one place a maximum of one allows; whether writing on sends anything then depends on
- * how it ended (one without a clear answer is never sent again, one the host clearly refused is),
- * so `write_one` is not claimed there. A fact about the run, not advice: whether a step helps also
- * depends on `missing`.
+ * is neither, or one that applied nothing and whose writing on would send nothing: no target a
+ * resume tries again (only `secret` ones left), or, after a send ({@link sentCount}), none the
+ * host clearly refused (a send without a clear answer is never sent again, and that send took the
+ * one place). A fact about the run, not advice: whether a step helps also depends on `missing`.
  */
 export type BulkProbeStep = 'write_one' | 'confirm' | 'too_many' | 'already_first';
 /** Why a run may not go past one target, and where it stands. */
@@ -2429,16 +2429,27 @@ export class BulkLedger {
       // As {@link probeCandidate}: a target found already holding its value was not written.
       'SELECT result FROM bulk_targets WHERE run_id = ? AND applied_at IS NOT NULL AND found_unsent = 0 LIMIT 2',
     ).all(run.id) as { result: string | null }[];
-    // Once anything was sent, whether writing on sends again depends on how that send ended:
-    // claim `write_one` only before any send.
+    // `write_one` only where writing on under a maximum of one sends a target: one a resume tries
+    // again (`RESUMABLE_SQL`, not a `secret` one). Before any send, any such target takes the one
+    // place. After a send, only a target already sent to goes again, and only one whose sends the
+    // host all answered (`unknown_sends = 0`): an unclear one is only read, never sent again, and
+    // a target never sent to finds the place taken.
     if (applied.length === 0) {
-      if (this.sentCount(run.id) === 0) return 'write_one';
+      const db = this.engineDb.getDb();
+      if (this.sentCount(run.id) === 0) {
+        const open = db.prepare(`SELECT 1 FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} AND ${RESUMABLE_SQL} LIMIT 1`).get(run.id);
+        return open === undefined ? null : 'write_one';
+      }
       // An applied target found holding its value after a send the host refused: counted as
       // unchanged ({@link FOUND_SQL}), and no probe either. The send took the one place.
-      const found = this.engineDb.getDb().prepare(
+      const found = db.prepare(
         `SELECT 1 FROM bulk_targets WHERE run_id = ? AND applied_at IS NOT NULL AND write_sent = 1 AND ${FOUND_SQL} LIMIT 1`,
       ).get(run.id);
-      return found === undefined ? null : 'already_first';
+      if (found !== undefined) return 'already_first';
+      const again = db.prepare(
+        `SELECT 1 FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} AND ${RESUMABLE_SQL} AND write_sent = 1 AND unknown_sends = 0 LIMIT 1`,
+      ).get(run.id);
+      return again === undefined ? null : 'write_one';
     }
     if (applied.length > 1) return 'too_many';
     const candidate = this.probeCandidate(run.id);
