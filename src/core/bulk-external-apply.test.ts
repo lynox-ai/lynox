@@ -1837,6 +1837,47 @@ describe('the write verb and the one-target probe', () => {
     }
   });
 
+  it('a run whose refused target was found changed at the host on the next pass is not told to write one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await previewedRun([1, 2, 3].map((i) => ({ target: url(i), after: { price: '15.00' } })), c);
+      const checksum = ledger.computeChecksum(runId)!;
+      expect(ledger.approve(runId, { checksum, maxTargets: 1 }).ok).toBe(true);
+      ledger.markSent(runId, 0);
+      ledger.markRefused(runId, 0);
+      expect(ledger.probeBlockFor(runId)?.step).toBe('write_one');
+      // Someone set a third value before writing on: the pass finds a conflict and sends nothing.
+      s.items.get('/products/1')!['price'] = '99.00';
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+      expect(s.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
+      expect(ledger.getStatus(runId)).toMatchObject({ applied: 0, conflicts: 1, sentUnknown: 0 });
+      expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it('a run whose refused target then fails on what it would send is not told to write one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await previewedRun([1, 2, 3].map((i) => ({ target: url(i), after: { price: '15.00' } })), c);
+      const checksum = ledger.computeChecksum(runId)!;
+      expect(ledger.approve(runId, { checksum, maxTargets: 1 }).ok).toBe(true);
+      ledger.markSent(runId, 0);
+      ledger.markRefused(runId, 0);
+      expect(ledger.probeBlockFor(runId)?.step).toBe('write_one');
+      // A resume does not try a `secret` target again, and the others find the one place taken.
+      engineDb.getDb().prepare("UPDATE bulk_targets SET error = 'secret' WHERE run_id = ? AND seq = 0").run(runId);
+      expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
   it('a run with nothing sent whose only target fails on what it would send is not told to write one', async () => {
     const s = shop();
     const restore = serve(s);

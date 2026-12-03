@@ -408,16 +408,29 @@ export function bulkConsentFields(fields: readonly string[] | null | undefined, 
  *  maximum is refused, and so is writing on under a maximum above one. */
 export type BulkResumeKind = 'write' | 'max' | 'check' | 'nothing' | 'none';
 
-/** A write run without a confirmed probe that halted at its maximum of one with nothing written
- *  and nothing unclear, while writing on would still send (`resumeSends`): its one send was refused
- *  by the provider, and writing on under the same maximum sends that change again, no other target
- *  (U-520). An undo, or a run whose written count this page cannot read, is not one. */
-export function bulkRefusedFirstSend(
-	run: Pick<BulkRunDetailData, 'haltKey' | 'probeConfirmed' | 'maxTargets' | 'changes' | 'sentUnknown' | 'resumeSends'> & Partial<Pick<BulkRunDetailData, 'applied' | 'heads' | 'kind'>>,
-): boolean {
+type BulkFirstSendRun = Pick<BulkRunDetailData, 'haltKey' | 'probeConfirmed' | 'maxTargets' | 'changes' | 'sentUnknown' | 'resumeSends' | 'resumeTries' | 'conflicts'> & Partial<Pick<BulkRunDetailData, 'applied' | 'heads' | 'kind'>>;
+
+/** A write run without a confirmed probe halted at its maximum of one with nothing written and
+ *  nothing unclear: its one send was answered. An undo, or a run whose written count this page
+ *  cannot read, is not one. */
+function bulkFirstSendAnswered(run: BulkFirstSendRun): boolean {
 	if (run.kind === 'undo' || run.applied === undefined) return false;
 	return !run.probeConfirmed && run.haltKey === 'maxTargets' && (run.maxTargets ?? bulkWriting(run)) <= 1
-		&& run.sentUnknown === 0 && run.resumeSends > 0 && bulkWroteCount({ applied: run.applied, heads: run.heads }) === 0;
+		&& run.sentUnknown === 0 && bulkWroteCount({ applied: run.applied, heads: run.heads }) === 0;
+}
+
+/** {@link bulkFirstSendAnswered}, and the provider refused that send: writing on under the same
+ *  maximum sends that change again, no other target (U-520). Not where the target has changed at
+ *  the provider since (a conflict): the run never sends to it again, though the engine still
+ *  counts it among the targets writing on tries (`resumeSends`). */
+export function bulkRefusedFirstSend(run: BulkFirstSendRun): boolean {
+	return bulkFirstSendAnswered(run) && run.conflicts === 0 && run.resumeSends > 0;
+}
+
+/** {@link bulkFirstSendAnswered}, and every target writing on would try has changed at the
+ *  provider since its send: the run sends nothing more, and a new run reads the current state. */
+function bulkFirstSendConflicted(run: BulkFirstSendRun): boolean {
+	return bulkFirstSendAnswered(run) && run.conflicts > 0 && run.conflicts === run.resumeTries;
 }
 
 export function bulkResumeKind(
@@ -436,6 +449,7 @@ export function bulkResumeKind(
 	if (run.sentUnknown > 0 && run.resumeSends === 0 && (run.haltKey === 'maxTargets' || BULK_RESUME_WRITE.has(run.haltKey))
 		&& (run.probeConfirmed ? run.haltKey !== 'maxTargets' : narrow)) return 'check';
 	if (bulkRefusedFirstSend(run)) return 'write';
+	if (bulkFirstSendConflicted(run)) return 'nothing';
 	if (!run.probeConfirmed && (run.haltKey === 'maxTargets' || !narrow)) return null;
 	if (run.haltKey === 'maxTargets') return 'max';
 	return BULK_RESUME_WRITE.has(run.haltKey) ? 'write' : null;
