@@ -122,9 +122,12 @@ export class SubjectGraphBackfill {
           // created in pass 2 predates its memory stub (pass 3), so edge provenance is not
           // re-established (that would need a legacy-relation → engine-relationship id map
           // pass 2 does not keep). The memory STUBS themselves land in pass 3.
-          // The ORIGIN is carried: `origin_memory_id` has no foreign key, and it names the memory
-          // whose text the description is, so a hard deletion of that memory reaches the edge.
-          const origin = r.origin_memory_id ?? r.source_memory_id ?? null;
+          // An ORIGIN is carried instead: `origin_memory_id` has no foreign key, and a hard
+          // deletion of the memory it names reaches the edge. It names the memory that carries the
+          // fact today (the legacy source, moved to a successor by a consolidation), and the first
+          // writer only when the row has no source: one column holds one id, and the successor is
+          // the one a user still sees and can delete; the replaced original is already retired.
+          const origin = r.source_memory_id ?? r.origin_memory_id ?? null;
           const key = `${from}\u0000${r.relation_type}\u0000${to}`;
           let before = preexisting.get(key);
           if (before === undefined) {
