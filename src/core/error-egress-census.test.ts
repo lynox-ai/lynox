@@ -346,6 +346,9 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; why: string 
   'egress-proxy/main.ts': [
     { marker: '[egress-proxy] fatal', count: 1, why: 'start-up only: env and interface checks in lynox literals (an operator-set deny entry at most) and the listen errno with the bind address' },
   ],
+  'egress-proxy/server.ts': [
+    { marker: 'deny cred=', count: 1, why: 'reason is a DenialReason literal and detail is empty or a fixed pickAddress text; the host is bounded by hostForLog or targetForLog, which still write up to two labels of a host the run chose and an IPv4 address whole' },
+  ],
   'integrations/google/google-auth.ts': [
     { marker: 'Google token-change hook failed', count: 1, why: 'the engine hook writes the google connection row: SQLite; its parse of the stored row is guarded' },
   ],
@@ -561,4 +564,9 @@ it('no sink writes raw error text beyond the frozen census', ({ task }) => {
   for (const f of JUDGED) expect(FROZEN[f], `${f} is judged but not frozen`).toBeGreaterThan(0);
   const sinksOf = (file: string): RawSink[] => rawSinks(file, readFileSync(join(SRC, file), 'utf8'));
   expect(staleJudgements(sinksOf, JUDGED_SINKS), 'a judged sink moved or changed: judge it again').toEqual([]);
+  // The egress proxy is its own process and holds no exact marker, so processErrorText cannot
+  // reduce its lines there: each of its raw sinks is judged, none is only frozen.
+  const proxyUnjudged = Object.keys(found).filter((f) => f.startsWith('egress-proxy/'))
+    .flatMap((f) => sinksOf(f).filter((s) => !(JUDGED_SINKS[f] ?? []).some((j) => s.call.includes(j.marker))).map((s) => `${f}: ${s.call.slice(0, 80)}`));
+  expect(proxyUnjudged, 'an egress proxy sink is frozen but not judged').toEqual([]);
 }, SCAN_TIMEOUT_MS);
