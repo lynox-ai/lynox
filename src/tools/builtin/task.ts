@@ -315,6 +315,8 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   // `hookBlocked` puts in nothing, but is only ever stored with its next step after it.
   'notRunTitle', 'capReached', 'periodStarts', 'notRunRetryAt', 'capTooSmall', 'hookBlocked',
   'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn',
+  // A run held by a locked tier: the tier's name, or its raw value when the name is not known.
+  'slotLocked',
 ]);
 
 /**
