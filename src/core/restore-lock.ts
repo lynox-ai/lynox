@@ -8,11 +8,9 @@
  * replaced files; in that window nothing may start a replacement of its own. A taker that failed
  * releases it.
  *
- * Scope: ONE process. Process memory, so a second engine process on the same data dir is
- * not covered, and neither is a library user that runs `BackupManager` (exported from the package)
- * in a process of its own. A restore started from any other process (a command-line restore, should
- * one ever be added) must solve the lock anew, across processes, for example with a lock file in
- * the data dir.
+ * Scope: one process (the lock lives in process memory). A restore taken from another process,
+ * including a library user running `BackupManager` in its own process, needs a cross-process lock,
+ * for example a lock file in the data dir.
  *
  * Library callers: `BackupManager` is exported from the package entry (`src/index.ts`). A caller
  * that does not end its process after a successful `restoreBackup` keeps the lock held: every later
