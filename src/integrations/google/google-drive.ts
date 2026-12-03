@@ -526,9 +526,11 @@ async function handleMove(auth: GoogleAuth, input: DriveInput, agent: IAgent): P
   if (!input.target_folder_id) return 'Error: "target_folder_id" is required for action "move".';
   // Both go into the address as written: a path in one (`./<id>`) reaches the file under a value
   // no record of this conversation matches, and a `?` adds parameters to the request. So only a
-  // bare ID is sent, before any request and before the file is forgotten.
+  // bare ID is sent, before any request and before the file is forgotten. The target may also be
+  // `root`, Drive's name for the top of My Drive: it goes only into the query (`addParents`), never
+  // into a path, and it is never a file ID of this conversation.
   if (!isFileId(input.file_id)) return 'Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.';
-  if (!isFileId(input.target_folder_id)) return 'Error: "target_folder_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.';
+  if (input.target_folder_id !== 'root' && !isFileId(input.target_folder_id)) return 'Error: "target_folder_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.';
 
   // Get current parents. A read before the write: it ends with the call, and a stopped read
   // sends no move.

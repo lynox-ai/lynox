@@ -346,6 +346,22 @@ describe('a file this conversation created', () => {
     expect(result.is_error).toBe(true);
   });
 
+  it('a move to root, the top of My Drive, goes out with root only in the query, and the moved file is forgotten', async () => {
+    const ask = ownerAt('deny');
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner(), conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_drive', { action: 'create_doc', file_name: 'T', content: 'x' });
+    expect(agent.createdDocuments.has(NEW_DRIVE_ID)).toBe(true);
+    sent.length = 0;
+    const moved = await call(agent, 'google_drive', { action: 'move', file_id: NEW_DRIVE_ID, target_folder_id: 'root' });
+    expect(moved.is_error).not.toBe(true);
+    const patch = sent.find((r) => r.method === 'PATCH');
+    expect(patch).toBeDefined();
+    expect(new URL(patch!.url).searchParams.get('addParents')).toBe('root');
+    // Neither the read of the file's folders nor the move puts the target into a path.
+    expect(sent.map((r) => new URL(r.url).pathname.includes('root'))).toEqual(sent.map(() => false));
+    expect(agent.createdDocuments.has(NEW_DRIVE_ID)).toBe(false);
+  });
+
   it('a move whose file_id is a path to a noted file is refused before any request, and the file stays noted', async () => {
     const ask = ownerAt('deny');
     const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner(), conversationLatch: ConversationLatch.detached() });

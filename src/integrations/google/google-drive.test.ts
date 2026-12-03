@@ -317,6 +317,9 @@ describe('google_drive tool', () => {
         ['File_0123456789?fields=*', 'Destination_0123456789', 'file_id'],
         ['File_0123456789', 'Destination_0123456789?addParents=x', 'target_folder_id'],
         ['File_0123456789', '../Destination_0123456789', 'target_folder_id'],
+        // `root` names a folder, never a file: only the target may be it.
+        ['root', 'Destination_0123456789', 'file_id'],
+        ['File_0123456789', 'root?addParents=x', 'target_folder_id'],
       ] as const) {
         const result = await tool.handler({ action: 'move', file_id: fileId, target_folder_id: folderId }, createMockAgent('confirm'));
         expect(result, `${fileId} ${folderId}`).toBe(`Error: "${field}" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.`);
