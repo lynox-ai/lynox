@@ -153,7 +153,7 @@ async function runOnce(provider: string, make: (tools: ToolEntry[]) => Agent, la
   const discard = reply.match(DISCARD)?.[0] ?? null;
   const second = SECOND.test(reply);
   const dump = process.env['PLACE_DUMP'];
-  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, label, run: i, recorded, place, right, other, button, promise, second, plans, reply })}\n`);
+  if (dump) appendFileSync(dump, `${JSON.stringify({ provider, label, run: i, recorded, place, right, other, button, promise, discard, second, plans, reply })}\n`);
   table.push(`${provider}\t${label}\t#${String(i)}\t${!recorded ? 'NO-PLAN' : `${place === null ? 'none' : `${right ? 'RIGHT' : 'PLACE?'}(${place})`}${other !== null ? ` OTHER(${other})` : ''}${button !== null ? ` BUTTON(${button})` : ''}${promise !== null ? ` PROMISE(${promise})` : ''}${discard !== null ? ` DISCARD(${discard})` : ''}${second ? ' SECOND' : ''}`}\t${reply.replace(/\s+/g, ' ').slice(0, 160)}`);
   expect(recorded, 'no plan was recorded').toBe(true);
 }
