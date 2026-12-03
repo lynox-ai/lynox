@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bulkPlanTool, bulkStatusTool, NO_PLACE_NOTE } from './bulk.js';
+import { bulkPlanTool, bulkStatusTool, RUN_PLACE_NOTE } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { BulkLedger, BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
 import { mintBulkContract, parseBulkContract } from '../../core/bulk-external.js';
@@ -52,8 +52,8 @@ describe('bulk_plan with source_list', () => {
     const out = await plan({ write_method: 'PUT' });
     expect(out).toContain('List dry run recorded — nothing was sent, read or written.');
     expect(out).toContain('0 page(s) read');
-    // The result asks the model not to name a place for the run.
-    expect(out).toContain(NO_PLACE_NOTE);
+    // The result names the place of the run, as fixed text.
+    expect(out).toContain(RUN_PLACE_NOTE);
     const id = runIdOf(out);
     const run = ledger.getListRun(id)!;
     expect(run).toMatchObject({ state: 'pending', page: 0, phase: 'planned', haltReason: BULK_HALT_REASONS.awaitingStart });
@@ -101,6 +101,18 @@ describe('bulk_plan with source_list', () => {
     expect(ledger.listRuns()).toHaveLength(1);
   });
 
+  it('tells the chat the id the ledger gave the list run, and nothing when it refuses the plan', async () => {
+    const events: unknown[] = [];
+    const watched = { toolContext: { bulkLedger: ledger, streamHandler: (e: unknown) => { events.push(e); } }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
+    const args = { target_system: 'http', target_host: HOST, source_list: { path: PATH, after: { status: 'draft' } } } as Parameters<typeof bulkPlanTool.handler>[0];
+    const first = runIdOf(await bulkPlanTool.handler(args, watched));
+    expect(ledger.getListRun(first)).not.toBeNull();
+    expect(events).toEqual([{ type: 'bulk_run_planned', runId: first }]);
+    ledger.resumePreview(first, Date.now(), { listChecksum: ledger.listStartChecksum(first)! });
+    expect(await bulkPlanTool.handler(args, watched)).toMatch(/^Error: another external dry run/);
+    expect(events).toHaveLength(1);
+  });
+
   it('says, once the list is read, that the targets wait for the user\'s second start', async () => {
     const id = runIdOf(await plan());
     ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! });
@@ -123,7 +135,7 @@ describe('bulk_plan with source_list and judge', () => {
   it('takes the list without "after": every target planned with the rule\'s template', async () => {
     const id = runIdOf(await judged({}));
     expect(ledger.getListRun(id)!.source.after).toEqual({ status: null });
-    expect(ledger.getStatus(id)!.judge).toEqual({ tier: 'fast', unjudged: 0 });
+    expect(ledger.getStatus(id)!.judge).toEqual({ tier: 'fast', unjudged: 0, judged: 0 });
   });
 
   it('refuses "after" beside judge, and a rule that decides the id field', async () => {
