@@ -1331,8 +1331,10 @@ function errorBodyOf(res: Response): Promise<string> {
 	return body;
 }
 
-/** Map HTTP status + error detail to a user-friendly i18n message. */
-function mapApiError(status: number, detail: string, code?: string): string {
+/** Map HTTP status + error detail to a user-friendly i18n message. `fromRun` is true only for the
+ *  answer to the send itself: there a 502 or 503 means the instance did not answer. A status read
+ *  out of a reply's text comes from the AI service and does not mean that. */
+function mapApiError(status: number, detail: string, code?: string, fromRun = false): string {
 	// A stable code from the engine decides before any text does.
 	if (code === STREAM_INCOMPLETE_CODE) return t('chat.error_incomplete');
 	// A send the server refused because it is restarting: the message was not run, and sending it
@@ -1346,6 +1348,10 @@ function mapApiError(status: number, detail: string, code?: string): string {
 		authError = true;
 		return t('chat.error_auth');
 	}
+	// A 502 or 503 without one of the codes above, after any retry: a proxy answered for an instance
+	// that did not. Whether the run began is not known, so the text says neither that it ran nor that
+	// it did not, and it does not point at the settings, where there is nothing to do.
+	if (fromRun && (status === 502 || status === 503)) return t('chat.error_instance_unresponsive');
 	if (lower.includes('insufficient_quota') || lower.includes('billing') || lower.includes('credit'))
 		return isInstanceSuppliedLlm() ? t('chat.error_llm_unavailable') : t('chat.error_insufficient_quota');
 	if (lower.includes('content_policy') || lower.includes('content policy') || lower.includes('safety'))
@@ -2278,7 +2284,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			chatErrorDetail = null;
 			return;
 		}
-		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', refusedUnrunCode(res.status, chatErrorDetail ?? ''));
+		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', refusedUnrunCode(res.status, chatErrorDetail ?? ''), true);
 		// Remove empty assistant message and mark user message as failed
 		if (messages[assistantIdx] && !messages[assistantIdx]!.content) messages.splice(assistantIdx, 1);
 		if (messages[userMsgIdx]) messages[userMsgIdx]!.failed = true;
