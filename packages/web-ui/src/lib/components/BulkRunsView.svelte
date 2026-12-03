@@ -188,8 +188,10 @@
 									     host while the list leaves the other columns their least width, and breaks after a dot as below md
 									     where it does not. 28rem with this cell's padding: measured in Chrome, the four other columns need
 									     at most 410px (DE, an undo's title, every status chip, „1500/1500“, „1234.56 USD“); the rest is room
-									     for a longer count or amount. On the box, not the cell: a browser ignores a cell's max-width. -->
-									<td class="py-2 pr-3 hidden sm:table-cell md:[&_code]:w-max md:[&_code]:max-w-[calc(100cqw-28rem)]" data-testid="bulk-run-host">{@render system(run)}</td>
+									     for a longer count or amount. Only on a list of 40rem or more, so the host keeps at least 12rem: with the
+									     side bar pinned at md the list is narrower, and the column shares as below md. On the box, not the
+									     cell: a browser ignores a cell's max-width. -->
+									<td class="py-2 pr-3 hidden sm:table-cell md:@min-[40rem]:[&_code]:w-max md:@min-[40rem]:[&_code]:max-w-[calc(100cqw-28rem)]" data-testid="bulk-run-host">{@render system(run)}</td>
 									<td class="py-2 pr-3">
 										<!-- The chip may break after its „·“ and nowhere else: below sm the status column is as wide as
 										     its longest part and the run column gets the rest (U-352); from sm to md it stays on one line;
