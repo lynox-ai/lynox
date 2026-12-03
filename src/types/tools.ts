@@ -174,6 +174,13 @@ export interface ToolEntry<TInput = unknown> {
    */
   outwardWrite?: ((input: TInput) => string | null) | undefined;
   /**
+   * What a mandate's outward write lands in, beside its label: the object and the place in it the
+   * person would name (a spreadsheet and a range), or `null` where the label says enough. Never
+   * content. Added to the trail row's target (`Agent._beginOutwardTrail`); a declaration that
+   * throws leaves the row with the label alone, since the row itself must still be written.
+   */
+  outwardWriteTarget?: ((input: TInput) => string | null) | undefined;
+  /**
    * What a call reads from OUTSIDE the instance — a provider's API, a third party, the public
    * web — as the target it reads (host and path, an action), or `null` for a call that reads
    * nothing outside. Never content, and never a query or a search text: a search can carry a

@@ -15,6 +15,7 @@ import { GOOGLE_DIALOG, SHEETS_NOTE_DIALOG, type DialogLanguage, type SheetsNote
 import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
+import { isOwnerPrincipal } from '../../core/request-principal.js';
 
 // === Types ===
 
@@ -140,11 +141,13 @@ function formulasToShow(input: SheetsInput, language: DialogLanguage): FormulaCe
 /**
  * Which question the formulas get: with every one shown, `formula` (as text, as formulas, or not
  * at all); with some only counted, `formula-text`, which has no key that writes formulas, since a
- * harmless five could stand in front of the one that fetches. Decided when asking, and stored
- * with the question, so the answer is read against the question as it was shown.
+ * harmless five could stand in front of the one that fetches. Anyone but the owner always gets
+ * `formula-text`: they answer the question themselves, so a key that writes formulas would protect
+ * nothing. Decided when asking, and stored with the question, so the answer is read against the
+ * question as it was shown.
  */
-export function formulaConsentKind(formulas: number): 'formula' | 'formula-text' {
-  return formulas > FORMULAS_SHOWN ? 'formula-text' : 'formula';
+export function formulaConsentKind(formulas: number, byOwner: boolean): 'formula' | 'formula-text' {
+  return !byOwner || formulas > FORMULAS_SHOWN ? 'formula-text' : 'formula';
 }
 
 /**
@@ -152,7 +155,7 @@ export function formulaConsentKind(formulas: number): 'formula' | 'formula-text'
  * formula is never shortened, since the address in it is what the owner decides on; a line
  * break in it is not kept, so it cannot draw another cell's line.
  */
-function formulaNote(formulas: readonly FormulaCell[], said: SheetsNoteDialog): PromptText {
+function formulaNote(formulas: readonly FormulaCell[], said: SheetsNoteDialog, byOwner: boolean): PromptText {
   const n = formulas.length;
   const head = joinPrompts([said.formulaHead(n), said.formulaFetches], ' ');
   const lines = formulas.slice(0, FORMULAS_SHOWN).map(({ cell, formula }) => pv`${cell}: ${singleLine(formula)}`);
@@ -160,7 +163,12 @@ function formulaNote(formulas: readonly FormulaCell[], said: SheetsNoteDialog): 
   // to get it: each call is asked about on its own, so a call with at most FORMULAS_SHOWN shows
   // every formula. The sentence writes that number out, so it stays the question's own words;
   // tests hold the sentence to a copy of it and the copy's number to the constant.
-  const more = n > FORMULAS_SHOWN ? [said.formulaMore(n - FORMULAS_SHOWN), said.formulaOnlyShown] : [];
+  // Someone the owner let in answers this question themselves, so a key that writes formulas would
+  // protect nothing: they get the text-only question and the sentence that says why.
+  const more = [
+    ...(n > FORMULAS_SHOWN ? [said.formulaMore(n - FORMULAS_SHOWN)] : []),
+    ...(!byOwner ? [said.formulaOnlyOwner] : n > FORMULAS_SHOWN ? [said.formulaOnlyShown] : []),
+  ];
   return joinPrompts([head, ...lines, ...more], '\n');
 }
 
@@ -345,6 +353,11 @@ function formatRequestsNote(requests: readonly unknown[], said: SheetsNoteDialog
   return { note: joinPrompts([head, ...shownLines, ...more], '\n') };
 }
 
+/** Said to the model when a format call of someone the owner let in carries a request that can
+ *  write cell content or a rule after content from outside: they would answer its question
+ *  themselves, so it is not asked. */
+export const MANDATE_FORMAT_REFUSAL = 'Error: this chat has read content from outside lynox, and in this session a "format" call may carry only pure formatting (borders, merges, sizes, bands, colours, bold): a request that can write cell content or a rule is not sent. Write cell content with "write" or "append", where a formula is written as text. Nothing was sent.';
+
 // === Tool Creation ===
 
 // Actions flagged destructive to the permission guard. `format` is included
@@ -360,6 +373,10 @@ const SHEETS_OUTWARD_ACTIONS = new Set<string>([...SHEETS_WRITE_ACTIONS, 'create
 export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<SheetsInput> {
   return {
     outwardWrite: (input) => (SHEETS_OUTWARD_ACTIONS.has(input.action) ? input.action : null),
+    // The spreadsheet and the range a write lands in, as the read row names them; never a value.
+    outwardWriteTarget: (input) => (SHEETS_WRITE_ACTIONS.has(input.action)
+      ? namedTarget([['spreadsheet', input.spreadsheet_id === undefined ? undefined : withoutAddresses(input.spreadsheet_id)], ['range', input.action === 'format' || input.range === undefined ? undefined : withoutAddresses(input.range)]]) || null
+      : null),
     outwardRead: (input) => {
       if (input.action === 'read') return `read ${namedTarget([['spreadsheet', input.spreadsheet_id === undefined ? undefined : withoutAddresses(input.spreadsheet_id)], ['range', input.range === undefined ? undefined : withoutAddresses(input.range)]])}`.trimEnd();
       if (input.action === 'list') return 'list';
@@ -459,11 +476,15 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
           // the question: Google runs it on its side, where no check on the engine's requests
           // sees the address it may fetch. Before that, the question is the plain one above.
           const tainted = deriveTurnUntrusted(agent);
+          // Read where it is used, and fail-closed: an agent that names no principal is not the owner.
+          const byOwner = agent.principal !== undefined && isOwnerPrincipal(agent.principal);
           const formulas = tainted ? formulasToShow(input, language) : [];
           // A format call is asked about as one batch: a request that can write cell content or a
           // rule is shown in full beside the question, and the answer covers every request in it.
           const requests = tainted && input.action === 'format' ? formatRequestsNote(input.format_requests ?? [], SHEETS_NOTE_DIALOG[language]) : null;
           if (requests !== null && 'refusal' in requests) return requests.refusal;
+          // Someone the owner let in would answer the question about these requests themselves.
+          if (requests !== null && !byOwner) return MANDATE_FORMAT_REFUSAL;
           if (formulas.length === 0) {
             // Only the `confirm` key goes ahead; its button names `action`, which decides nothing.
             const consent = decideConsent('google', await agent.promptUser(requests === null ? confirmMsg : joinPrompts([confirmMsg, requests.note], '\n\n'), consentOptions('google'), consentMeta('google', undefined, action)));
@@ -471,8 +492,8 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
           } else {
             // Only a key of the question's own kind counts: `as-formulas` to the question that does
             // not offer it, a label, another language's word or a number writes nothing.
-            const kind = formulaConsentKind(formulas.length);
-            const consent = decideConsent(kind, await agent.promptUser(joinPrompts([confirmMsg, formulaNote(formulas, SHEETS_NOTE_DIALOG[language])], '\n\n'), consentOptions(kind), consentMeta(kind)));
+            const kind = formulaConsentKind(formulas.length, byOwner);
+            const consent = decideConsent(kind, await agent.promptUser(joinPrompts([confirmMsg, formulaNote(formulas, SHEETS_NOTE_DIALOG[language], byOwner)], '\n\n'), consentOptions(kind), consentMeta(kind)));
             if (consent === 'as-text') {
               call = { ...input, values: formulasAsText(input.values ?? []) };
             } else if (consent !== 'as-formulas') {
