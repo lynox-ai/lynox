@@ -2,14 +2,24 @@
 //
 // Engine wiring (a separate concern, not in this commit) plugs the returned
 // function in as `MailHooks.onInboundMail`. Per inbound mail the hook runs
-// three checks before deciding what to do:
+// these checks before deciding what to do:
 //
 //   1. Already classified for this (account, thread)?  -> skip (re-classify
 //      is Phase 3+ scope).
 //   2. Matches a user-confirmed inbox_rules row?       -> write the item +
-//      audit directly with `actor: 'rule_engine'`. No LLM cost.
-//   3. Otherwise                                       -> enqueue for the
+//      audit directly with `actor: 'rule_engine'`. No LLM cost. A rule of
+//      any kind that would file sensitive content as handled gives way to
+//      step 3; one that files it as needing the user applies.
+//   3. Sensitive content (OTP, credentials)?           -> by `sensitiveMode`.
+//   3b. A newsletter domain, nothing sensitive?        -> a visible handled
+//                                                         item, no LLM cost.
+//       A delivery failure notice, nothing sensitive?  -> an item that needs
+//                                                         the user, no LLM, no push.
+//   4. Otherwise                                       -> enqueue for the
 //      classifier runner.
+//
+// Every item records which prefilter rule its mail met (`prefilterRule`), so
+// what the classifier spends on, say, no-reply mail can be counted per rule.
 //
 // Phase 1a uses `env.snippet` as the body fed to the classifier. The
 // snippet is provider-truncated (~200 chars) so the LLM gets less context
@@ -17,14 +27,18 @@
 // canary cohort, and full-body fetching can land alongside the read-pane
 // integration in Phase 2.
 
-import type { MailAuthType, MailEnvelope } from '../mail/provider.js';
-import { resolveThreadKey } from '../mail/thread-key.js';
+import type { MailEnvelope } from '../mail/provider.js';
+import { prefilter } from '../mail/triage/rules.js';
+import { senderConfirmed } from '../mail/authentication-results.js';
+import { hasProviderThread, parentMessageIds, resolveThreadKey } from '../mail/thread-key.js';
 import type { InboxChannel, InboxItem } from '../../types/index.js';
 import type { ClassifierPromptInput } from './classifier/index.js';
 import type { InboxRulesLoader } from './rules-loader.js';
 import type { InboxQueuePayload } from './runner.js';
 import { analyzeSensitiveContent, reasonForCategories, type SensitiveMode } from './sensitive-content.js';
+import { ruleReasonDe } from './rule-text.js';
 import { envelopeToItemInputFields, type InboxStateDb, type ThreadMessageInput } from './state.js';
+import { createFollowUpRecorder, type AccountResolver, type FollowUpRecorderOptions } from './thread-follow-up.js';
 
 /**
  * Channel discriminator. Currently only `email` ships — other channels
@@ -35,21 +49,7 @@ function channelFromAccountId(_accountId: string): InboxChannel {
   return 'email';
 }
 
-/**
- * Resolves an accountId to the bits the classifier prompt needs (address +
- * display name as trusted system context). Engine wiring backs this with
- * `MailStateDb.getAccount(id)`; tests pass a plain Map.
- */
-export interface AccountResolver {
-  resolve(accountId: string): { address: string; displayName: string; authType?: MailAuthType | undefined } | null;
-}
-
-/**
- * Providers whose watch envelope cannot tell an automatic reply: Graph's delta query carries no
- * headers, so `isAutoReply` is always false there (`providers/oauth-graph.ts`, ENVELOPE_FIELDS).
- * For every follow-up from someone else on such an account, the hook asks `confirmAutoReply`.
- */
-const AUTO_REPLY_NOT_IN_ENVELOPE: ReadonlySet<MailAuthType> = new Set(['oauth_microsoft']);
+export type { AccountResolver } from './thread-follow-up.js';
 
 export interface HookQueue {
   enqueue(payload: InboxQueuePayload): boolean;
@@ -108,6 +108,7 @@ export type InboxHookOutcome =
   | 'dead_lettered' // queue full/draining → surfaced as a requires_user item
   | 'rule_applied' // a user rule short-circuited the LLM
   | 'sensitive_skipped' // sensitive-content prefilter blocked the LLM
+  | 'prefilter_filed' // a newsletter (handled) or a delivery failure notice (needs the user), no LLM
   | 'duplicate' // already-classified thread (possibly auto-unsnoozed)
   | 'ignored'; // disabled account / folder blacklist / no sender / unknown account
 
@@ -124,100 +125,23 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
     : undefined;
   const disabledAccounts = opts.disabledAccounts;
 
-  /**
-   * A new message in a thread the inbox already holds (PRD inbox-user-rules E6). It is stored as a
-   * thread message after the same sensitive check a first mail gets: without its text on `skip`,
-   * masked on `mask`. A `replied` item opens again for it, unless it is an automatic reply; the
-   * bucket stays, and no rule or classifier runs. Without a Message-ID, or when the message is
-   * stored already, nothing happens. Only Gmail and Graph have threads: on IMAP the thread key is the
-   * Message-ID, so only a redelivered mail comes here, and it is stored already.
-   */
-  const recordFollowUp = async (
-    existing: InboxItem,
-    env: MailEnvelope,
-    mode: SensitiveMode,
-    account: { address: string; authType?: MailAuthType | undefined },
-  ): Promise<void> => {
-    const messageId = env.messageId;
-    if (messageId === undefined || messageId.length === 0) return;
-    if (opts.state.hasThreadMessage(existing.tenantId, existing.accountId, messageId)) return;
-    const fields = envelopeToItemInputFields(env);
-    const sensitive = analyzeSensitiveContent({ subject: env.subject, body: env.snippet });
-    let subject = fields.subject ?? '';
-    let snippet = fields.snippet;
-    if (sensitive.isSensitive && mode === 'skip') {
-      snippet = undefined;
-    } else if (sensitive.isSensitive && mode === 'mask') {
-      const masked = envelopeToItemInputFields({ ...env, subject: sensitive.masked.subject, snippet: sensitive.masked.body });
-      subject = masked.subject ?? '';
-      snippet = masked.snippet;
+  // A mail in a thread the inbox already holds: the same path the runner files a joined mail by.
+  const recorderOpts: FollowUpRecorderOptions = { state: opts.state, accounts: opts.accounts };
+  if (opts.notifier !== undefined) recorderOpts.notifier = opts.notifier;
+  if (opts.confirmAutoReply !== undefined) recorderOpts.confirmAutoReply = opts.confirmAutoReply;
+  const recordFollowUp = createFollowUpRecorder(recorderOpts);
+
+  // The item a mail without a provider thread answers: the first of its parent Message-IDs
+  // (In-Reply-To, then References from the newest) that is an item's own mail or a message of its
+  // thread. The headers come from the sender, so only this account's and tenant's messages count.
+  const itemAnswered = (accountId: string, env: MailEnvelope): InboxItem | null => {
+    // A mail without a Message-ID cannot be stored as a thread message: it stays an item of its own.
+    if (hasProviderThread(env) || !env.messageId) return null;
+    for (const id of parentMessageIds(env)) {
+      const item = opts.state.findItemByParentMessageId(accountId, id, opts.tenantId);
+      if (item) return item;
     }
-    // Our own mail coming back into the thread (a copy of the reply) is no new customer message:
-    // it is stored as sent, so neither reopening nor "Reply in chat" takes it.
-    const own = (fields.fromAddress ?? '').toLowerCase() === account.address.toLowerCase();
-    // Whether it is an automatic reply, stored with the message for "Reply in chat": true, false
-    // (checked, not one), or undefined (not known). The envelope says it, except where it carries
-    // no headers; there the message is fetched once. That fetch throwing leaves it unknown.
-    let autoReply: boolean | undefined;
-    if (!own) {
-      if (env.isAutoReply) {
-        autoReply = true;
-      } else if (account.authType !== undefined && AUTO_REPLY_NOT_IN_ENVELOPE.has(account.authType)) {
-        if (opts.confirmAutoReply) {
-          try {
-            autoReply = await opts.confirmAutoReply(existing.accountId, env);
-          } catch {
-            // Unknown: stays undefined (see `confirmAutoReply`).
-          }
-        }
-      } else {
-        autoReply = false;
-      }
-    }
-    const input: ThreadMessageInput = {
-      tenantId: existing.tenantId,
-      accountId: existing.accountId,
-      threadKey: existing.threadKey,
-      messageId,
-      fromAddress: fields.fromAddress ?? '',
-      subject,
-      direction: own ? 'outbound' : 'inbound',
-      inboxItemId: existing.id,
-    };
-    if (autoReply !== undefined) input.autoReply = autoReply;
-    if (fields.fromName !== undefined) input.fromName = fields.fromName;
-    if (fields.inReplyTo !== undefined) input.inReplyTo = fields.inReplyTo;
-    if (fields.mailDate !== undefined) input.mailDate = fields.mailDate;
-    if (snippet !== undefined) input.snippet = snippet;
-    // Only a `replied` item opens; `reopenReplied` checks that again in its UPDATE.
-    // An unknown answer reopens (see `confirmAutoReply`): only a known automatic reply does not.
-    const opens = existing.userAction === 'replied'
-      && autoReply !== true
-      && !own
-      // A message older than the reply (a backfill or a redelivery) did not come after it.
-      && !(fields.mailDate !== undefined && existing.userActionAt !== undefined
-        && fields.mailDate.getTime() <= existing.userActionAt.getTime());
-    const reopened = opts.state.runInTransaction(() => {
-      opts.state.insertThreadMessage(input);
-      if (!opens) return false;
-      if (!opts.state.reopenReplied(existing.id, existing.tenantId, fields.mailDate ?? new Date())) return false;
-      opts.state.appendAudit({
-        tenantId: existing.tenantId,
-        itemId: existing.id,
-        action: 'reopened_on_reply',
-        actor: 'system',
-        // No `sensitive_categories` here: the item's audit is what a reader withholds the item's own
-        // mail by, and this is another message. Its stored text is checked again when it is read.
-        payloadJson: JSON.stringify({ trigger: 'inbound_mail', message_id: messageId }),
-      });
-      return true;
-    });
-    if (reopened && opts.notifier && existing.bucket === 'requires_user') {
-      const item = opts.state.getItem(existing.id, existing.tenantId);
-      // A snoozed item is not in the list until it wakes; a push now would lead nowhere.
-      const snoozed = item?.snoozeUntil !== undefined && item.snoozeUntil.getTime() > Date.now();
-      if (item && !snoozed) void opts.notifier.notifyNewItem(item);
-    }
+    return null;
   };
 
   return async (accountId, env): Promise<InboxHookOutcome> => {
@@ -236,52 +160,57 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
     const subject = env.subject;
     const threadKey = resolveThreadKey(env);
 
-    // 1. Skip duplicate work — Phase 1a always inserts on miss; re-classify on
-    //    new replies is Phase 3+. Before short-circuiting, run the
-    //    auto-unsnooze-on-reply check: if the existing item is snoozed AND
-    //    the user opted into unsnooze-on-reply when snoozing, a new mail in
-    //    the same thread is the signal to wake it up. Without this the flag
-    //    that the schema, the API, and the UI all support was a dead feature
-    //    — set, stored, never read (audit K-SR-01).
-    const existing = opts.state.findItemByThread(accountId, threadKey);
+    // 1. A mail in a thread the inbox already holds is a follow-up, not a new item. If the item is
+    //    snoozed and the owner chose to wake it on a reply, `recordFollowUp` wakes it for a message
+    //    that may reopen an item.
+    //    On a server without thread ids each mail carries its own key, and the thread is the item
+    //    one of its reply headers names, in this account and tenant only (`itemAnswered`).
+    const existing = opts.state.findItemByThread(accountId, threadKey) ?? itemAnswered(accountId, env);
     if (existing) {
-      const snoozeUntilMs = existing.snoozeUntil?.getTime();
-      const stillSnoozed = snoozeUntilMs !== undefined && snoozeUntilMs > Date.now();
-      if (stillSnoozed && existing.unsnoozeOnReply) {
-        // Snooze clear + audit must commit together — if the audit insert
-        // throws the snooze should still be live, and vice versa.
-        opts.state.runInTransaction(() => {
-          opts.state.setSnooze(existing.id, null, null);
-          opts.state.appendAudit({
-            tenantId: opts.tenantId,
-            itemId: existing.id,
-            action: 'unsnoozed_on_reply',
-            actor: 'system',
-            payloadJson: JSON.stringify({ trigger: 'inbound_mail' }),
-          });
-        });
-      }
       await recordFollowUp(existing, env, sensitiveMode, account);
       return 'duplicate';
     }
 
     // 2. User-confirmed rule short-circuits the LLM.
+    // What the sensitive check finds in this mail. Run before the rule, which files the mail
+    // without it, so the rule's audit records it too: the store keeps 200 characters of what
+    // the check read, and a reader of the item (`inbox_read`) withholds the mail by this.
+    const sensitive = analyzeSensitiveContent({ subject, body: env.snippet });
     const rule = opts.rules.match({
       accountId,
       tenantId: opts.tenantId,
       from: fromAddress,
       subject,
-      // listId left undefined — full RFC 2919 List-Id requires raw headers
-      // which the watcher does not pass through. List-Id rules will start
-      // matching once the watcher hook gains header forwarding.
+      listId: env.listId,
     });
-    const envelopeFields = envelopeToItemInputFields(env);
-    // What the sensitive check finds in this mail. Run before the rule, which files the mail
-    // without it, so the rule's audit records it too: the store keeps 200 characters of what
-    // the check read, and a reader of the item (`inbox_read`) withholds the mail by this.
-    const sensitive = analyzeSensitiveContent({ subject, body: env.snippet });
+    // Only the sender the user sees decides: with several From addresses, a
+    // newsletter domain behind a contact's address must not file it as handled.
+    const pre = prefilter({ ...env, from: env.from.slice(0, 1) });
+    const filed: { bucket: 'requires_user' | 'auto_handled'; reasonDe: string } | undefined = pre.rule === 'bounce'
+      ? { bucket: 'requires_user', reasonDe: 'Meldet, dass eine deiner Mails nicht ankam. Prüf in deinen gesendeten Mails, ob das stimmt.' }
+      : (pre.rule === 'newsletter_domain' || pre.rule === 'bulk_subdomain') && pre.domain !== undefined
+        ? { bucket: 'auto_handled', reasonDe: `Newsletter-Domain: ${pre.domain}` }
+        : undefined;
+    const envelopeFields = { ...envelopeToItemInputFields(env), prefilterRule: pre.rule };
+    // A rule that would file a sensitive mail as handled does not apply:
+    // the mail goes to "requires you" as a sensitive skip, whatever the mode, so neither a rule nor
+    // the classifier silences it. The owner's own rules included, and a list-id rule too: any
+    // sender can write a `List-Id`. A rule that files it as needing the user still applies.
+    const withheldRule = rule && rule.bucket === 'auto_handled' && sensitive.isSensitive ? rule : null;
+    // A rule that files a mail as handled by its sender or its list-id: anyone can write a From or
+    // a List-Id. A rule on the sender applies at once when the receiving server confirmed the
+    // sender's domain (DMARC for the From domain). What is confirmed is the domain, not the
+    // address: anyone who may send for the domain may write any address in it. A rule on the
+    // list-id is never confirmed this way. An unconfirmed rule still applies, but only once the
+    // classifier also sees the mail as handled (the runner, as for a rule on a description);
+    // without the check the mail is shown. A rule that files a mail as needing the user applies at
+    // once, confirmed or not.
+    const unconfirmedRule = rule && !withheldRule && rule.bucket === 'auto_handled' && (
+      (rule.matcherKind === 'from' && !senderConfirmed(env.from, env.authentication))
+      || rule.matcherKind === 'list_id'
+    ) ? rule : null;
 
-    if (rule) {
+    if (rule && !withheldRule && !unconfirmedRule) {
       const itemId = opts.state.insertItemWithAudit(
         {
           tenantId: opts.tenantId,
@@ -290,9 +219,10 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
           threadKey,
           bucket: rule.bucket,
           confidence: 1,
-          reasonDe: `Regel: ${rule.matcherKind} = ${rule.matcherValue}`,
+          reasonDe: ruleReasonDe(rule),
           classifiedAt: new Date(),
           classifierVersion: `rule:${rule.id}`,
+          matchedRuleId: rule.id,
           ...envelopeFields,
         },
         {
@@ -301,25 +231,28 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
           actor: 'rule_engine',
           payloadJson: JSON.stringify({
             rule_id: rule.id,
+            // The name stays here when the rule is deleted and the item's rule id is cleared.
+            ...(rule.name !== undefined ? { rule_name: rule.name } : {}),
             matcher_kind: rule.matcherKind,
             matcher_value: rule.matcherValue,
             action: rule.action,
             ...(sensitive.isSensitive ? { sensitive_categories: sensitive.categories } : {}),
           }),
         },
-      );
+      ).id;
       writeThreadMessageFromEnvelope(opts.state, {
         tenantId: opts.tenantId,
         accountId,
         threadKey,
         env,
         envelopeFields,
-        bodyMd: env.snippet,
+        // Under `skip` a flagged mail is stored without its text, as on the sensitive-skip branch.
+        bodyMd: sensitive.isSensitive && sensitiveMode === 'skip' ? undefined : env.snippet,
         inboxItemId: itemId,
       });
       if (opts.notifier && rule.bucket === 'requires_user') {
         const inserted = opts.state.getItem(itemId);
-        if (inserted) void opts.notifier.notifyNewItem(inserted);
+        if (inserted) void opts.notifier.notifyNewItem(inserted, { flagged: sensitive.isSensitive });
       }
       return 'rule_applied';
     }
@@ -328,7 +261,7 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
     //    skip  → block, audit categories, no LLM
     //    mask  → redact matched substrings, classify the masked version
     //    allow → send raw, audit that user opted in
-    if (sensitive.isSensitive && sensitiveMode === 'skip') {
+    if (sensitive.isSensitive && (sensitiveMode === 'skip' || withheldRule)) {
       const itemId = opts.state.insertItemWithAudit(
         {
           tenantId: opts.tenantId,
@@ -340,6 +273,10 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
           reasonDe: reasonForCategories(sensitive.categories),
           classifiedAt: new Date(),
           classifierVersion: 'sensitive-prefilter',
+          // The item names the rule it was not filed by, with the rule's name as it is now.
+          ...(withheldRule
+            ? { ruleWithheld: { id: withheldRule.id, name: withheldRule.name, reason: 'rule_withheld_sensitive' as const, matcherKind: withheldRule.matcherKind } }
+            : {}),
           ...envelopeFields,
         },
         {
@@ -348,11 +285,18 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
           actor: 'rule_engine',
           payloadJson: JSON.stringify({
             sensitive_categories: sensitive.categories,
-            sensitive_mode: 'skip',
+            sensitive_mode: withheldRule ? sensitiveMode : 'skip',
             skipped_llm: true,
+            ...(withheldRule
+              ? {
+                  rule_withheld: withheldRule.id,
+                  fail_reason: 'rule_withheld_sensitive',
+                  ...(withheldRule.name !== undefined ? { rule_name: withheldRule.name } : {}),
+                }
+              : {}),
           }),
         },
-      );
+      ).id;
       // Sensitive-skip stores no body (PRD: bucket=requires_user, no LLM-readable content).
       writeThreadMessageFromEnvelope(opts.state, {
         tenantId: opts.tenantId,
@@ -365,9 +309,63 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
       });
       if (opts.notifier) {
         const inserted = opts.state.getItem(itemId);
-        if (inserted) void opts.notifier.notifyNewItem(inserted);
+        if (inserted) void opts.notifier.notifyNewItem(inserted, { flagged: true });
       }
       return 'sensitive_skipped';
+    }
+
+    // 3b. Mail from a newsletter domain (`newsletter.*`, a bulk subdomain of
+    //     three or more levels) is filed as handled, visibly, without an LLM
+    //     call; the watcher used to drop it unseen. A delivery failure notice
+    //     is filed as needing the user, also without an LLM call and without
+    //     a push: it may be the only sign that a mail the user sent did not
+    //     arrive, and such notices come in waves the classifier's daily
+    //     budget should not pay for. The reason says only what the mail
+    //     claims; its sender is written by whoever sent it. An automated sender (no-reply, notifications, alerts) is
+    //     classified like any mail: real invoices and warnings come from
+    //     there. A user's from, subject and list-id rule decides first (a rule
+    //     on a description is applied later, by the classifier's runner), and
+    //     the sensitive check comes before this.
+    // A rule the runner checks decides before this, as a rule applied here does.
+    if (filed !== undefined && !sensitive.isSensitive && !unconfirmedRule) {
+      const itemId = opts.state.insertItemWithAudit(
+        {
+          tenantId: opts.tenantId,
+          accountId,
+          channel,
+          threadKey,
+          bucket: filed.bucket,
+          confidence: 1,
+          reasonDe: filed.reasonDe,
+          classifiedAt: new Date(),
+          classifierVersion: 'prefilter',
+          ...envelopeFields,
+        },
+        {
+          tenantId: opts.tenantId,
+          action: 'classified',
+          actor: 'rule_engine',
+          payloadJson: JSON.stringify({
+            prefilter_rule: pre.rule,
+            ...(pre.domain !== undefined ? { domain: pre.domain } : {}),
+            ...(env.listId !== undefined ? { list_id: env.listId } : {}),
+            skipped_llm: true,
+          }),
+        },
+      ).id;
+      writeThreadMessageFromEnvelope(opts.state, {
+        tenantId: opts.tenantId,
+        accountId,
+        threadKey,
+        env,
+        envelopeFields,
+        bodyMd: env.snippet,
+        inboxItemId: itemId,
+      });
+      // No push, a delivery failure notice's either: one wave would use up the
+      // shared push budget that a code or an invoice needs, and anyone can
+      // write `postmaster@` in From to buy a guaranteed alert.
+      return 'prefilter_filed';
     }
 
     // 4. Enqueue for the classifier. Backpressure (queue full / draining) must
@@ -402,9 +400,17 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
         snippet: envelopeFields.snippet,
         messageId: envelopeFields.messageId,
         inReplyTo: envelopeFields.inReplyTo,
+        prefilterRule: envelopeFields.prefilterRule,
       },
+      // The envelope itself, so a mail that finds its thread's item created by the time it is
+      // classified is filed into it as a follow-up would be (`createFollowUpRecorder`).
+      mail: env,
     };
     if (opts.tenantId !== undefined) payload.tenantId = opts.tenantId;
+    // No description rule is checked for an automatic reply such as an out-of-office note (runner).
+    // On Microsoft 365 the watch envelope carries no headers, so this is false there.
+    if (env.isAutoReplied === true) payload.isAutoReplied = true;
+    if (unconfirmedRule) payload.unconfirmedRule = unconfirmedRule;
     if (sensitive.isSensitive) {
       payload.sensitive = {
         categories: sensitive.categories,
@@ -441,7 +447,7 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
           ...(sensitive.isSensitive ? { sensitive_categories: sensitive.categories, sensitive_masked: useMasked } : {}),
         }),
       },
-    );
+    ).id;
     // Store the body the classifier would have seen (masked variant under
     // mode=mask) so the user has context on the surfaced item.
     writeThreadMessageFromEnvelope(opts.state, {
@@ -455,7 +461,7 @@ export function createInboxClassifierHook(opts: InboxClassifierHookOptions): OnI
     });
     if (opts.notifier) {
       const inserted = opts.state.getItem(deadLetterId);
-      if (inserted) void opts.notifier.notifyNewItem(inserted);
+      if (inserted) void opts.notifier.notifyNewItem(inserted, { flagged: sensitive.isSensitive });
     }
     return 'dead_lettered';
   };
@@ -499,3 +505,4 @@ function writeThreadMessageFromEnvelope(
   if (args.bodyMd !== undefined) input.bodyMd = args.bodyMd;
   state.insertThreadMessage(input);
 }
+

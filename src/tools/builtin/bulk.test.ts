@@ -192,8 +192,10 @@ describe('bulk_plan over workspace files', () => {
     const raw = engineDb.getDb().prepare('SELECT target_key, before, after_planned FROM bulk_targets').all() as Record<string, string | null>[];
     expect(raw).toHaveLength(240);
     const dump = JSON.stringify(raw);
+    // Each marker holds a character base64 never yields ('-' in MARK, '.' in every key), so
+    // random ciphertext cannot contain it; a word like 'pages' alone it can.
     expect(dump).not.toContain(MARK);
-    expect(dump).not.toContain('pages');
+    expect(dump).not.toContain('.md');
   });
 
   it('marks a target outside the workspace invalid, by reason, without reading it', async () => {
@@ -482,6 +484,16 @@ describe('where the user finds a planned run', () => {
     // Measured: a model still built a URL to the run and named buttons the page does not have.
     expect(RUN_PLACE_NOTE).toContain('You do not know the run\'s address or what its page shows step by step');
     expect(RUN_PLACE_NOTE).toContain('give no URL and no button names or steps beyond this');
+  });
+
+  // The model reads the HTML bound from the constant, and the cost of a larger bound only where it
+  // applies (a list run); the eval measured this wording, so a change to it is a change to measure.
+  it('tells the model the HTML fields\' shared bound from the constant, and the list run\'s cost of a larger one', async () => {
+    const { JUDGE_MAX_HTML } = await import('../../core/bulk-judge-rule.js');
+    const judge = (bulkPlanTool.definition.input_schema as { properties: { judge: { properties: { schema: { description: string } } } } }).properties.judge;
+    const text = judge.properties.schema.description;
+    expect(text).toContain(`Set each text field's maxLength near the longest text the run writes in it: the list form's HTML fields (shopify: descriptionHtml; woocommerce: description, short_description) may take up to ${String(JUDGE_MAX_HTML)} together, and in a list run a larger maxLength makes the run hold fewer targets.`);
+    expect(JUDGE_MAX_HTML).toBe(32_000);
   });
 
   it('is not claimed to be nowhere: the description no longer says there is no screen for it', () => {
