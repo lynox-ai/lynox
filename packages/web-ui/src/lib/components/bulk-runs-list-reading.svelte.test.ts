@@ -207,6 +207,8 @@ describe('the runs list at phone width', () => {
 		runs = [
 			makeRun({ id: 'part', total: 3, applied: 1, phase: 'writing', haltReason: 'stopped', haltKey: 'stoppedByOwner', targetSystem: 'http:lynox-demo-shop.myshopify.com' }),
 			makeRun({ id: 'reading', list: { state: 'pending' } }),
+			// Its list not read yet, waiting for its start: no count anywhere, so no count, label or separator either.
+			makeRun({ id: 'waits', list: { state: 'pending' }, haltKey: 'awaitingStart', haltReason: 'awaitingStart' }),
 		];
 		const lines = await dateLines();
 		const date = /\d{2}[./]\d{2}[./]\d{4}, \d{2}:\d{2}/.exec(lines[0]!.line.textContent!)![0];
@@ -214,12 +216,14 @@ describe('the runs list at phone width', () => {
 		expect(lines.map(({ line }) => shown(line, false))).toEqual([
 			`1/3 · ${date}\nlynox-demo-shop.myshopify.com`,
 			`${date}\ndemo.myshopify.com`,
+			`${date}\ndemo.myshopify.com`,
 		]);
-		expect(lines.map(({ line }) => shown(line, true))).toEqual([date, date]);
-		const reading = lines[1]!.line;
-		expect(reading.querySelector('[data-testid="bulk-run-count-narrow"]')).toBeNull();
-		expect(reading.querySelector('[data-testid="bulk-run-count-narrow-label"]')).toBeNull();
-		expect(reading.textContent).toBe(`${date}demo.myshopify.com`);
+		expect(lines.map(({ line }) => shown(line, true))).toEqual([date, date, date]);
+		for (const { line: reading } of lines.slice(1)) {
+			expect(reading.querySelector('[data-testid="bulk-run-count-narrow"]')).toBeNull();
+			expect(reading.querySelector('[data-testid="bulk-run-count-narrow-label"]')).toBeNull();
+			expect(reading.textContent).toBe(`${date}demo.myshopify.com`);
+		}
 		for (const { line, tr } of lines) {
 			// The column still shows from sm only, „–“ while the list is read.
 			const column = tr.querySelector<HTMLElement>('[data-testid="bulk-run-count"]')!;
@@ -230,7 +234,7 @@ describe('the runs list at phone width', () => {
 			expect([...host.classList]).toEqual(expect.arrayContaining(['block', 'sm:hidden', '[overflow-wrap:anywhere]']));
 			expect(line.lastElementChild).toBe(host);
 		}
-		expect(lines.map(({ tr }) => tr.querySelector('[data-testid="bulk-run-count"]')!.textContent)).toEqual(['1/3', '–']);
+		expect(lines.map(({ tr }) => tr.querySelector('[data-testid="bulk-run-count"]')!.textContent)).toEqual(['1/3', '–', '']);
 		const { line, tr } = lines[0]!;
 		const count = line.querySelector<HTMLElement>('[data-testid="bulk-run-count-narrow"]')!;
 		// The narrow count reads as the column does.
@@ -253,6 +257,8 @@ describe('the runs list at phone width', () => {
 			makeRun({ id: 'halted', total: 3, applied: 1, phase: 'writing', haltReason: 'x', haltKey: 'unavailable' }),
 			// An aborted run's chip names the phase alone: one unbreakable part.
 			makeRun({ id: 'aborted', total: 3, applied: 1, phase: 'aborted', atomic: true, haltReason: 'x', haltKey: 'atomicRolledBack' }),
+			// Waiting for its start is no halt to name: the phase alone, one part.
+			makeRun({ id: 'waits', total: 3, phase: 'planned', haltKey: 'awaitingStart', haltReason: 'awaitingStart' }),
 			makeRun({ id: 'ready', total: 3, phase: 'previewed' }),
 		];
 		const chips = async (): Promise<{ text: string; parts: string[] }[]> => {
@@ -274,6 +280,7 @@ describe('the runs list at phone width', () => {
 			{ text: 'schreibt · gestoppt', parts: ['schreibt ·', 'gestoppt'] },
 			{ text: 'schreibt · angehalten', parts: ['schreibt ·', 'angehalten'] },
 			{ text: 'abgebrochen', parts: ['abgebrochen'] },
+			{ text: 'geplant', parts: ['geplant'] },
 			{ text: 'Vorschau bereit', parts: ['Vorschau bereit'] },
 		]);
 		expect(head().classList.contains('w-px') && head().classList.contains('sm:w-auto')).toBe(true);
@@ -284,6 +291,7 @@ describe('the runs list at phone width', () => {
 			{ text: 'writing · stopped', parts: ['writing ·', 'stopped'] },
 			{ text: 'writing · halted', parts: ['writing ·', 'halted'] },
 			{ text: 'aborted', parts: ['aborted'] },
+			{ text: 'planned', parts: ['planned'] },
 			{ text: 'preview ready', parts: ['preview ready'] },
 		]);
 	});
