@@ -16,6 +16,7 @@ import { canonicalMac, canonicalMacMatches, deriveBackupKey, deriveListProofKey,
 import type { BackupFileEntry, VerifyResult } from './backup-verify.js';
 import { BACKUP_LIST_PROOF_FILE, BACKUP_LIST_PROOF_TMP, BACKUP_SQLITE_DBS, BACKUP_COPY_DIRS, BACKUP_COPY_FILES } from './data-dir-inventory.js';
 import { leaseWorkspaceFor } from './workspace-access.js';
+import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
@@ -30,7 +31,9 @@ export function backupFailureDetail(reason: string | undefined, fallback: string
 }
 
 export { OMITTED_SIDECAR };
-import { closeAnchor, copyOut, FOLD_PROBE_NAME, isStageName, listDir, namesFoldAt, openAnchor, removeStaleStages, stageIn, statEntry, unlinkAt, WorkspaceAccessError, type StageEntry, type StagedWrite, type WorkspaceAnchor } from './workspace-fd.js';
+import { releaseRestoreLock, restoreLockCode, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
+export { IMPORT_REFUSED_FOR_RESTORE, IMPORT_RUNNING, RESTORE_REFUSED_FOR_IMPORT, RESTORE_RUNNING } from './restore-lock.js';
+import { closeAnchor, copyOut, FOLD_PROBE_NAME, isRestoreStageName, isStageName, listDir, namesFoldAt, openAnchor, removeStaleStages, stageIn, statEntry, unlinkAt, WorkspaceAccessError, type StageEntry, type StagedWrite, type WorkspaceAnchor } from './workspace-fd.js';
 
 /**
  * The inventory row the workspace root serves. The root may live outside the data dir, so it is
@@ -319,16 +322,20 @@ export interface RestoreResult {
   /**
    * `unverified_backup`: refused because the backup's origin is not shown; confirm with `allowUnverified`.
    * `workspace_sidecar_mode`: refused because the backup holds workspace files and the engine runs in shell sidecar mode.
+   * `restore_in_progress` / `import_in_progress`: refused at once because a restore or a migration import holds the restore lock.
    */
-  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | undefined;
+  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | undefined;
   provenance?: BackupProvenance | undefined;
   /**
    * Entries the restore did not write: a name outside the inventory, or one renamed since the
    * backup was made. Archive paths. Empty when every entry was restored. A restore temp that a
-   * crashed restore left in a backed-up directory (`STAGING_TEMP`) is neither written nor named
-   * here: it is nobody's file.
+   * crashed restore left in a backed-up directory (`STAGING_TEMP`, the generic stage shape) is
+   * neither written nor named here: it is nobody's file. A file whose name has the restore's own
+   * stage shape is named here, and its reason in `skipped_reasons`.
    */
   skipped?: string[] | undefined;
+  /** Why an entry in `skipped` was not written, for the entries with a reason of their own; keyed by archive path. */
+  skipped_reasons?: Record<string, string> | undefined;
 }
 
 export interface BackupConfig {
@@ -372,13 +379,31 @@ const COPY_FILES = BACKUP_COPY_FILES;
  */
 const STAGING_TEMP = /\.[0-9a-f]{16}\.restore-staging$/;
 
+/** Why an entry whose name has the restore's own stage shape is not written back (`skipped_reasons`). */
+export const RESTORE_STAGE_SKIPPED = 'its name looks like one of the restore\'s own temporary files, which a restore deletes as leftovers; it was not restored and stays in the backup';
+
 /**
- * A temp of a write in flight or a crashed one: the older restore temp, or the fd module's stage
- * (`.lynox-stage-<24 hex>`, which the artifact store and the restore both write). A backup taken
- * while one was in flight holds it; it is nobody's file, so it is neither written back nor named.
+ * Whether `path` is a data-dir entry whose name has the restore's own stage shape. Only outside the
+ * workspace: the data-dir set stages under that shape and the restore sweeps it there, while the
+ * workspace set stages under the generic shape and never sweeps this one.
+ */
+function isDataDirRestoreStage(path: string): boolean {
+  return !path.startsWith(WORKSPACE_PREFIX) && isRestoreStageName(path.slice(path.lastIndexOf('/') + 1));
+}
+
+/**
+ * A temp of a write in flight or a crashed one: the older restore temp, or the fd module's generic
+ * stage (`.lynox-stage-<24 hex>`, which the artifact store writes, and the workspace restore). A
+ * backup taken while one was in flight holds it; it is nobody's file, so it is neither written back
+ * nor named. Not the restore's own data-dir temp (`isDataDirRestoreStage`): a data-dir file of that
+ * shape is not written back either, since the next restore would sweep it, but it is named in
+ * `skipped`, so a file of the user's that happens to carry the name does not vanish without a word.
+ * So is the fold probe's file (`FOLD_PROBE_NAME`): written back, the next probe in its folder would
+ * remove it as a crash's leftover.
  */
 function isTempName(path: string): boolean {
-  return STAGING_TEMP.test(path) || isStageName(path.slice(path.lastIndexOf('/') + 1));
+  const leaf = path.slice(path.lastIndexOf('/') + 1);
+  return STAGING_TEMP.test(path) || isStageName(leaf) || FOLD_PROBE_NAME.test(leaf);
 }
 
 /**
@@ -391,7 +416,7 @@ function isTempName(path: string): boolean {
  * the temp of its neighbour.
  */
 function isBackedUpEntryPath(path: string): boolean {
-  if (isTempName(path)) return false;
+  if (isTempName(path) || isDataDirRestoreStage(path)) return false;
   const slash = path.indexOf('/');
   if (slash === -1) return SQLITE_DBS.includes(path) || COPY_FILES.includes(path);
   return COPY_DIRS.includes(path.slice(0, slash));
@@ -454,6 +479,8 @@ function nearestExistingDir(root: string, relDir: string): string {
 /**
  * Whether the filesystem holding `dir` folds names: one file written under a lower-case name with an
  * accent in NFC form, then looked up in upper case and in NFD form. Either lookup that finds it folds.
+ * By name: only where the platform has no fd-relative open (Windows), and only after the restore has
+ * checked that no folder on the way is a link. Everywhere else the restore asks `namesFoldAt`.
  */
 export function filesystemFoldsNames(dir: string, exists: (path: string) => boolean = existsSync): boolean {
   const base = `.lynox-fold-probe-${randomBytes(6).toString('hex')}-\u00e9a`;
@@ -467,16 +494,12 @@ export function filesystemFoldsNames(dir: string, exists: (path: string) => bool
 }
 
 /**
- * Why a live path cannot take an entry, checked before anything is staged: a symbolic link on the
- * way inside the data directory (writing through it would land outside), or a directory where the
- * backup has a file (the swap's rename would fail after earlier files were already replaced).
- */
-/**
- * Remove what a crashed restore of an earlier version left in the folder `relDir` below the anchor,
- * without following a link: files and links of exactly `STAGING_TEMP`'s or the fold probe's shape.
- * Not recursive. Not the fd module's `.lynox-stage-` temps: the artifact store writes those in
- * `artifacts/` while it runs, and a restore's own are removed by `stageIn` when it fails. A folder
- * that is not there yet, or whose parent is not, holds nothing to remove.
+ * Remove what a crashed restore left in the folder `relDir` below the anchor, without following a
+ * link: files and links of exactly the restore's own stage shape (`.lynox-restore-stage-<24 hex>`,
+ * which only a restore writes, and a crash between staging and the swap leaves behind), of
+ * `STAGING_TEMP`'s (an earlier version's), or of the fold probe's. Not recursive. Not the fd
+ * module's generic `.lynox-stage-` temps: the artifact store writes those in `artifacts/` while it
+ * runs. A folder that is not there yet, or whose parent is not, holds nothing to remove.
  */
 function removeStagingTemps(anchor: WorkspaceAnchor, relDir: string): void {
   if (relDir !== '') {
@@ -490,7 +513,7 @@ function removeStagingTemps(anchor: WorkspaceAnchor, relDir: string): void {
   }
   for (const e of listDir(anchor, relDir)) {
     if (e.type === 'dir') continue;
-    if (!STAGING_TEMP.test(e.name) && !FOLD_PROBE_NAME.test(e.name)) continue;
+    if (!isRestoreStageName(e.name) && !STAGING_TEMP.test(e.name) && !FOLD_PROBE_NAME.test(e.name)) continue;
     try {
       unlinkAt(anchor, relDir === '' ? e.name : `${relDir}/${e.name}`);
     } catch (err) {
@@ -499,17 +522,20 @@ function removeStagingTemps(anchor: WorkspaceAnchor, relDir: string): void {
   }
 }
 
+/** A pair `foldedPairOn` found: the filesystem folds it, or it could not be asked (`error`, what was thrown). */
+type FoldPair = { readonly a: string; readonly b: string } & ({ readonly folds: true } | { readonly folds: false; readonly error: unknown });
+
 /**
  * The first pair of `paths` (relative to one root) that the filesystem takes for one name, asked in
  * the folder of each pair (a filesystem can fold per folder: ext4 `chattr +F`, per-directory case
  * sensitivity on NTFS). `folds(relDir)` answers for the nearest folder that exists; when it throws,
- * the pair comes back with the error's code. Null when no pair folds.
+ * the pair comes back with what it threw. Null when no pair folds.
  */
 function foldedPairOn(
   paths: readonly string[],
   nearest: (relDir: string) => string,
   folds: (dir: string) => boolean,
-): { a: string; b: string; code?: string | null } | null {
+): FoldPair | null {
   const seen = new Map<string, boolean>();
   for (const [a, b] of foldedPairs(paths)) {
     let foldsHere: boolean;
@@ -519,25 +545,53 @@ function foldedPairOn(
       foldsHere = known ?? folds(dir);
       seen.set(dir, foldsHere);
     } catch (err: unknown) {
-      const code = (err as { code?: unknown } | null)?.code;
-      return { a, b, code: typeof code === 'string' ? code : null };
+      return { a, b, folds: false, error: err };
     }
-    if (foldsHere) return { a, b };
+    if (foldsHere) return { a, b, folds: true };
   }
   return null;
 }
 
-/** The refusal for a pair `foldedPairOn` found: the filesystem folds them, or it could not be asked. */
-function foldRefusal(pair: { a: string; b: string; code?: string | null }): string {
-  const a = JSON.stringify(pair.a);
-  const b = JSON.stringify(pair.b);
-  if (pair.code !== undefined) {
-    return `Could not check whether this machine's filesystem tells ${a} and ${b} apart${pair.code !== null ? ` (${pair.code})` : ''}, so the restore was refused; nothing was replaced. ` +
-      `Check that lynox can create a file in the folder of ${a} (a full disk or a missing permission are the usual causes), then start the restore again.`;
+/**
+ * The refusal for a pair `foldedPairOn` found: the filesystem folds them, or it could not be asked,
+ * worded by what stopped the asking. `prefix` goes before the backup's names of the pair (`workspace/`
+ * for the workspace set, whose paths are relative to its root); `place` turns a path relative to the
+ * root that was asked into the path the user finds on this machine (absolute under the workspace
+ * root, which may live outside the data dir).
+ */
+function foldRefusal(pair: FoldPair, prefix = '', place: (rel: string) => string = rel => rel): string {
+  const a = JSON.stringify(prefix + pair.a);
+  const b = JSON.stringify(prefix + pair.b);
+  if (pair.folds) {
+    return `This backup holds ${a} and ${b}, and this machine's filesystem takes them for one name: it does not tell upper from lower case, or two ways of writing the same letter, apart. ` +
+      'Restoring would fail halfway, so the restore was refused; nothing was replaced. ' +
+      'To restore this backup, use a machine whose filesystem tells these names apart (Linux usually does), or rename one of the two where the backup was made and back up again.';
   }
-  return `This backup holds ${a} and ${b}, and this machine's filesystem takes them for one name: it does not tell upper from lower case, or two ways of writing the same letter, apart. ` +
-    'Restoring would fail halfway, so the restore was refused; nothing was replaced. ' +
-    'To restore this backup, use a machine whose filesystem tells these names apart (Linux usually does), or rename one of the two where the backup was made and back up again.';
+  const head = `Could not check whether this machine's filesystem tells ${a} and ${b} apart`;
+  const err = pair.error;
+  if (err instanceof BlockedFolderError) {
+    const p = JSON.stringify(place(err.rel));
+    return err.kind === 'link'
+      ? `${head}: ${p} is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ` +
+        `To restore this backup, remove the link ${p} (what it points to stays where it is), then start the restore again.`
+      : `${head}: ${p} is a file on this machine, where the backup has a folder. So the restore was refused; nothing was replaced. ` +
+        `To restore this backup, move or rename the file ${p}, then start the restore again.`;
+  }
+  const reason = err instanceof WorkspaceRootError ? err.reason : undefined;
+  if (reason?.kind === 'open') {
+    const root = JSON.stringify(reason.path);
+    return `${head}: the workspace folder ${root} could not be opened${reason.errno !== null ? ` (${reason.errno})` : ''}. So the restore was refused; nothing was replaced. ` +
+      `Check that ${root} exists and that lynox may open it, then start the restore again.`;
+  }
+  if (reason?.kind === 'moved') {
+    const root = JSON.stringify(reason.path);
+    return `${head}: the workspace folder ${root} is no longer the folder lynox opened at start; it was moved, replaced or removed. So the restore was refused; nothing was replaced. ` +
+      'Restart lynox, then start the restore again.';
+  }
+  const raw = (err as { code?: unknown } | null)?.code;
+  const code = typeof raw === 'string' ? raw : null;
+  return `${head}${code !== null ? ` (${code})` : ''}, so the restore was refused; nothing was replaced. ` +
+    `Check that lynox can create a file in the folder of ${a} (a full disk or a missing permission are the usual causes), then start the restore again.`;
 }
 
 /**
@@ -603,29 +657,50 @@ function withoutFdPaths(message: string): string {
   return message.replace(/\/(?:proc\/(?:self|thread-self|\d+)|dev)\/fd\/\d+(?:\/|(?=['"\s)]|$))/g, '');
 }
 
-/** The nearest folder below the anchor that exists, from `relDir` up; '' is the anchor itself. */
+/** A folder on the way to where the restore writes is a link, or a file (or another non-folder), on this machine. */
+class BlockedFolderError extends Error {
+  constructor(readonly rel: string, readonly kind: 'link' | 'file') {
+    super(`${rel} is ${kind === 'link' ? 'a link' : 'not a folder'} on this machine`);
+    this.name = 'BlockedFolderError';
+  }
+}
+
+/**
+ * The nearest folder below the anchor that exists on the way to `relDir`; '' is the anchor itself.
+ * Walked down from the anchor, one component at a time, without following a link: a link, or a
+ * file, where `relDir` needs a folder throws `BlockedFolderError` naming that component (a folder
+ * the restore would make below it, or write through it, would land elsewhere or fail).
+ */
 function nearestExistingRel(anchor: WorkspaceAnchor, relDir: string): string {
-  let rel = relDir;
-  while (rel !== '' && rel !== '.') {
+  if (relDir === '' || relDir === '.') return '';
+  const parts = relDir.split('/');
+  let nearest = '';
+  for (let i = 1; i <= parts.length; i++) {
+    const rel = parts.slice(0, i).join('/');
     let type: string | undefined;
     try {
       type = statEntry(anchor, rel)?.type;
     } catch (err) {
-      // A folder further up is missing too: one up.
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
-    if (type === 'dir') return rel;
-    const up = dirname(rel);
-    rel = up === '.' ? '' : up;
+    if (type === undefined) return nearest;
+    if (type === 'symlink') throw new BlockedFolderError(rel, 'link');
+    if (type !== 'dir') throw new BlockedFolderError(rel, 'file');
+    nearest = rel;
   }
-  return '';
+  return nearest;
 }
 
-/** The text of a restore refused because another one is running. */
-export const RESTORE_RUNNING = 'A restore is already running, so this one was not started. Wait for the running restore: when it succeeds, the instance restarts. ' +
-  'If the instance does not restart, the running restore did not succeed, and you can start a restore again.';
-
-function liveTargetProblem(lynoxDir: string, entryPath: string): string | null {
+/**
+ * Why a live path cannot take an entry, checked before anything is staged: a symbolic link on the
+ * way inside the data directory (writing through it would land outside), a file where the backup
+ * has a folder, or a directory where the backup has a file (the swap's rename would fail after
+ * earlier files were already replaced). With `linksOnly`, only a link on the way (writing through it
+ * would land outside): what must be known before the fold probe writes its file there. The folder
+ * and file checks run after the fold check, since on a filesystem that folds they look up the other
+ * name of a folded pair and would give the wrong reason.
+ */
+function liveTargetProblem(lynoxDir: string, entryPath: string, linksOnly = false): string | null {
   const parts = entryPath.split('/');
   let at = lynoxDir;
   for (let i = 0; i < parts.length; i++) {
@@ -639,6 +714,10 @@ function liveTargetProblem(lynoxDir: string, entryPath: string): string | null {
     }
     const last = i === parts.length - 1;
     if (!last && st.isSymbolicLink()) return `${parts.slice(0, i + 1).join('/')} is a link on this machine; the restore does not write through it`;
+    if (linksOnly) {
+      if (!last && !st.isDirectory()) return null;
+      continue;
+    }
     if (!last && !st.isDirectory()) return `${parts.slice(0, i + 1).join('/')} is a file on this machine, the backup has a folder there`;
     if (last && st.isDirectory()) return `${entryPath} is a folder on this machine, the backup has a file there`;
   }
@@ -657,13 +736,6 @@ export class BackupManager {
   private readonly _uploadAllowed: () => boolean;
   /** Backups and restores running now; read by the Art. 17 erasure, which refuses while one is. */
   private _running = 0;
-  /**
-   * Whether a restore is running. A second one is refused, not queued: it would take a second safety
-   * backup of a data dir the first is about to replace, then replace it again, and the first one's
-   * restart would cut it off. (Staging and swapping run without an await, so two restores in one
-   * process do not interleave there; another process is not covered.)
-   */
-  private _restoring = false;
   /**
    * The list's provenance per backup, so `listBackups` does not canonicalize and MAC every manifest
    * on every call. Keyed by the backup's folder name; valid while the manifest's bytes hash to the
@@ -998,28 +1070,76 @@ export class BackupManager {
 
   // ── Restore ──
 
-  /** Whether the filesystem holding `dir` folds names (`filesystemFoldsNames`); a seam for tests on one that does not. */
-  protected namesFold(dir: string): boolean {
-    return filesystemFoldsNames(dir);
+  /**
+   * Whether the filesystem holding the data-dir folder `relDir` folds names (`namesFoldAt`, through
+   * the data dir's anchor); a seam for tests on one that does not.
+   */
+  protected namesFold(anchor: WorkspaceAnchor, relDir: string): boolean {
+    return namesFoldAt(anchor, relDir);
   }
 
+  /**
+   * Restore a backup over the data dir. Under the process-wide restore lock (`restore-lock.ts`),
+   * shared with the migration import: a second restore, or an import, is refused at once while it is
+   * held. A second restore would take a second safety backup of a data dir the first is about to
+   * replace, then replace it again, and the first one's restart would cut it off. After a restore
+   * that succeeded the lock stays held: the caller ends the process so the engine opens the restored
+   * files, and until then nothing may replace them again. A restore that failed releases it.
+   */
   async restoreBackup(backupPath: string, options: RestoreOptions = {}): Promise<RestoreResult> {
-    if (this._restoring) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: 'restore_in_progress', error: RESTORE_RUNNING };
+    const heldBy = takeRestoreLock('restore');
+    if (heldBy !== null) {
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: restoreLockCode(heldBy), error: restoreLockRefusal(heldBy, 'restore') };
     }
-    this._restoring = true;
+    let succeeded = false;
     this._running++;
     try {
-      return await this._restoreBackup(backupPath, options);
+      const result = await this._restoreBackup(backupPath, options);
+      succeeded = result.success;
+      return result;
     } finally {
       this._running--;
-      this._restoring = false;
+      // Held on success until the process exits; released on any failure.
+      if (!succeeded) releaseRestoreLock('restore');
     }
+  }
+
+  /** A handle on the data dir as resolved now; a seam for tests on a platform without one, or an open that fails. */
+  protected openDataDirAnchor(): WorkspaceAnchor {
+    return openAnchor(realpathSync(this.lynoxDir));
+  }
+
+  /** Whether the filesystem holding the data-dir folder `dir` folds names, asked by name (`filesystemFoldsNames`); a seam for tests. */
+  protected namesFoldByName(dir: string): boolean {
+    return filesystemFoldsNames(dir);
   }
 
   /** Whether the filesystem holding the workspace folder `relDir` folds names (`namesFoldAt`); a seam for tests. */
   protected workspaceNamesFold(anchor: WorkspaceAnchor, relDir: string): boolean {
     return namesFoldAt(anchor, relDir);
+  }
+
+  /**
+   * The first pair of the data-dir set `paths` that the filesystem folds, asked through an anchor on
+   * the data dir as resolved now (closed again here). Where the platform has no fd-relative open
+   * (Windows), asked by name, as the restore there writes by name.
+   */
+  private dataDirFoldedPair(paths: readonly string[]): FoldPair | null {
+    let anchor: WorkspaceAnchor;
+    try {
+      anchor = this.openDataDirAnchor();
+    } catch (err: unknown) {
+      if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') {
+        return foldedPairOn(paths, relDir => nearestExistingDir(this.lynoxDir, relDir), dir => this.namesFoldByName(dir));
+      }
+      const [a, b] = foldedPairs(paths)[0] as [string, string];
+      return { a, b, folds: false, error: err };
+    }
+    try {
+      return foldedPairOn(paths, relDir => nearestExistingRel(anchor, relDir), relDir => this.namesFold(anchor, relDir));
+    } finally {
+      closeAnchor(anchor);
+    }
   }
 
   private async _restoreBackup(backupPath: string, options: RestoreOptions): Promise<RestoreResult> {
@@ -1068,6 +1188,12 @@ export class BackupManager {
     const written = manifest.files.filter(isWritten);
     // A restore temp left in a backed-up directory is nobody's file: not written, not named.
     const skipped = manifest.files.filter(entry => entry.type !== 'directory' && !isWritten(entry) && !isTempName(entry.path)).map(entry => entry.path);
+    // A name of the restore's own stage shape is named with its reason: written back, the next
+    // restore would sweep it from its folder as a crashed restore's leftover.
+    const skippedReasons: Record<string, string> = {};
+    for (const path of skipped) {
+      if (isDataDirRestoreStage(path)) skippedReasons[path] = RESTORE_STAGE_SKIPPED;
+    }
     const duplicate = duplicateEntry(written.map(entry => entry.path));
     if (duplicate !== null) {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Backup manifest names a path twice — refusing to restore: ${JSON.stringify(duplicate)}` };
@@ -1148,38 +1274,51 @@ export class BackupManager {
     // compares its paths as written.
     const dataDirEntries = written.filter(entry => !entry.path.startsWith(WORKSPACE_PREFIX));
     const workspaceEntries = written.filter(entry => entry.path.startsWith(WORKSPACE_PREFIX));
-    const dataPair = foldedPairOn(
-      dataDirEntries.map(entry => entry.path),
-      relDir => nearestExistingDir(this.lynoxDir, relDir),
-      dir => this.namesFold(dir),
-    );
-    if (dataPair !== null) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: foldRefusal(dataPair) };
+    // A link on the way first: the fold probe below writes a file in the folder of a pair.
+    for (const entry of dataDirEntries) {
+      const problem = liveTargetProblem(this.lynoxDir, entry.path, true);
+      if (problem !== null) {
+        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Refusing to restore: ${problem}. Nothing was replaced.` };
+      }
+    }
+    // After the link checks above, and through the data dir's anchor: the probe file is made
+    // without following a link, in the folder the pair would be written to.
+    const dataPaths = dataDirEntries.map(entry => entry.path);
+    if (foldedPairs(dataPaths).length > 0) {
+      const dataPair = this.dataDirFoldedPair(dataPaths);
+      if (dataPair !== null) {
+        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: foldRefusal(dataPair) };
+      }
     }
     // The workspace set is asked inside its root, through the root's anchor: the root may live
     // outside the data dir, on another filesystem. Only when a pair exists is the root made.
     const workspaceRels = workspaceEntries.map(entry => entry.path.slice(WORKSPACE_PREFIX.length));
     if (foldedPairs(workspaceRels).length > 0) {
-      let workspacePair: ReturnType<typeof foldedPairOn>;
+      let workspacePair: FoldPair | null;
+      // The folder a refusal names is found under the root the lease opened, by its absolute path.
+      let rootPath: string | null = null;
       try {
         const lease = leaseWorkspaceFor(this.lynoxDir, { create: true });
         if (lease === null) throw new Error('the workspace root could not be made');
         try {
           const anchor = lease.access.anchor;
+          rootPath = lease.access.root.path;
           workspacePair = foldedPairOn(workspaceRels, relDir => nearestExistingRel(anchor, relDir), relDir => this.workspaceNamesFold(anchor, relDir));
         } finally {
           lease.release();
         }
       } catch (err: unknown) {
         const [a, b] = foldedPairs(workspaceRels)[0] as [string, string];
-        const code = (err as { code?: unknown } | null)?.code;
-        workspacePair = { a, b, code: typeof code === 'string' ? code : null };
+        workspacePair = { a, b, folds: false, error: err };
       }
       if (workspacePair !== null) {
-        const named = { ...workspacePair, a: `${WORKSPACE_PREFIX}${workspacePair.a}`, b: `${WORKSPACE_PREFIX}${workspacePair.b}` };
-        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: foldRefusal(named) };
+        const root = rootPath;
+        const place = (rel: string): string => (root !== null ? join(root, rel) : `${WORKSPACE_PREFIX}${rel}`);
+        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: foldRefusal(workspacePair, WORKSPACE_PREFIX, place) };
       }
     }
+    // The folder and file checks after the fold checks: on a filesystem that folds, they would find
+    // the other name of a folded pair and give the wrong reason.
     for (const entry of dataDirEntries) {
       const problem = liveTargetProblem(this.lynoxDir, entry.path);
       if (problem !== null) {
@@ -1219,7 +1358,7 @@ export class BackupManager {
       let workspaceStaged: { staged: StagedWrite; release: () => void } | null = null;
       let dataAnchor: WorkspaceAnchor | null;
       try {
-        dataAnchor = openAnchor(realpathSync(this.lynoxDir));
+        dataAnchor = this.openDataDirAnchor();
       } catch (err) {
         if (!(err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED')) throw err;
         dataAnchor = null;
@@ -1243,7 +1382,7 @@ export class BackupManager {
             }
           };
           dataStaged = dataAnchor !== null
-            ? stageIn(dataAnchor, '', source(), { fileMode: 0o600, dirMode: 0o700 })
+            ? stageIn(dataAnchor, '', source(), { fileMode: 0o600, dirMode: 0o700, temps: 'restore' })
             : stageByName(this.lynoxDir, source());
           // Staged only once the data-dir set is, and committed only after it is swapped: a
           // failure in staging EITHER set leaves every live file as it was.
@@ -1288,6 +1427,7 @@ export class BackupManager {
         files_restored: filesRestored,
         duration_ms: Date.now() - start,
         skipped,
+        ...(Object.keys(skippedReasons).length > 0 ? { skipped_reasons: skippedReasons } : {}),
       };
     } catch (err: unknown) {
       return {

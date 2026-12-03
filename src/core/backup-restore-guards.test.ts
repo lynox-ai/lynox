@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { _resetRestoreLockForTests } from './restore-lock.js';
 
 /**
  * A one-shot hook on reading a backup's source file: the restore reads an entry's bytes after its
@@ -125,9 +126,9 @@ describe('two restores at once', () => {
     const done = await first;
     expect(done.success, String(done.error)).toBe(true);
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('backed up');
-    // Control: once the first has finished, a restore runs again.
+    // The first succeeded, and the instance restarts after it: until then a restore stays refused.
     const third = await m.restoreBackup(created.path, { allowUnverified: true });
-    expect(third.success, String(third.error)).toBe(true);
+    expect(third.code).toBe('restore_in_progress');
   });
 
   it('lets a restore run again after one that failed', async () => {
@@ -287,16 +288,133 @@ describe('the workspace set, where its filesystem folds names', () => {
     expect(folds.mock.calls[0]?.[1]).toBe('http-api');
   });
 
-  it('is refused when the workspace root cannot be opened to ask, before any live file is replaced', async () => {
+  it('is refused word for word, naming the root and the code, when the workspace root cannot be opened to ask', async () => {
     const { m, path } = await foldingBackup();
     rmSync(join(data, 'workspace'), { recursive: true });
     writeFileSync(join(data, 'workspace'), 'not a folder');
     _resetWorkspaceAccess();
+    const folds = vi.spyOn(m as unknown as WorkspaceFoldSeam, 'workspaceNamesFold');
     const result = await m.restoreBackup(path, { allowUnverified: true });
     expect(result.success).toBe(false);
-    expect(result.error).toMatch(/^Could not check whether this machine's filesystem tells "workspace\/http-api\/A" and "workspace\/http-api\/a\/b" apart/);
+    const root = JSON.stringify(join(data, 'workspace'));
+    expect(result.error).toBe(
+      'Could not check whether this machine\'s filesystem tells "workspace/http-api/A" and "workspace/http-api/a/b" apart: ' +
+      `the workspace folder ${root} could not be opened (ENOTDIR). So the restore was refused; nothing was replaced. ` +
+      `Check that ${root} exists and that lynox may open it, then start the restore again.`,
+    );
+    expect(folds).not.toHaveBeenCalled();
     expect(result.pre_restore_backup_path).toBe('');
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('is refused word for word, naming the root without a code, when its open fails with no code', async () => {
+    const { m, path } = await foldingBackup();
+    _resetWorkspaceAccess();
+    readHook.path = join(data, 'workspace');
+    readHook.run = () => { throw new Error('refused without a code'); };
+    const result = await m.restoreBackup(path, { allowUnverified: true });
+    expect(readHook.run).toBeNull(); // the hook ran
+    expect(result.success).toBe(false);
+    const root = JSON.stringify(join(data, 'workspace'));
+    expect(result.error).toBe(
+      'Could not check whether this machine\'s filesystem tells "workspace/http-api/A" and "workspace/http-api/a/b" apart: ' +
+      `the workspace folder ${root} could not be opened. So the restore was refused; nothing was replaced. ` +
+      `Check that ${root} exists and that lynox may open it, then start the restore again.`,
+    );
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('is refused word for word when the workspace root is no longer the folder opened at start', async () => {
+    const { m, path } = await foldingBackup();
+    // The backup opened the root; it is moved away and another folder takes its name.
+    renameSync(join(data, 'workspace'), join(tmp, 'workspace-moved'));
+    mkdirSync(join(data, 'workspace'));
+    const result = await m.restoreBackup(path, { allowUnverified: true });
+    expect(result.success).toBe(false);
+    const root = JSON.stringify(join(data, 'workspace'));
+    expect(result.error).toBe(
+      'Could not check whether this machine\'s filesystem tells "workspace/http-api/A" and "workspace/http-api/a/b" apart: ' +
+      `the workspace folder ${root} is no longer the folder lynox opened at start; it was moved, replaced or removed. So the restore was refused; nothing was replaced. ` +
+      'Restart lynox, then start the restore again.',
+    );
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+    expect(readdirSync(join(data, 'workspace'))).toEqual([]);
+  });
+
+  it('is refused word for word, naming the link, when the pair\'s folder is a link', async () => {
+    const { m, path } = await foldingBackup();
+    rmSync(ws('http-api'), { recursive: true });
+    symlinkSync(outside, ws('http-api'));
+    const folds = vi.spyOn(m as unknown as WorkspaceFoldSeam, 'workspaceNamesFold');
+    const result = await m.restoreBackup(path, { allowUnverified: true });
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(
+      'Could not check whether this machine\'s filesystem tells "workspace/http-api/A" and "workspace/http-api/a/b" apart: ' +
+      `${JSON.stringify(ws('http-api'))} is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ` +
+      `To restore this backup, remove the link ${JSON.stringify(ws('http-api'))} (what it points to stays where it is), then start the restore again.`,
+    );
+    expect(folds).not.toHaveBeenCalled();
+    expect(readdirSync(outside)).toEqual([]);
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('names the link itself when it is a folder above the pair\'s, not the pair\'s folder', async () => {
+    mkdirSync(ws('http-api/new/deeper/a'), { recursive: true });
+    writeFileSync(ws('http-api/new/deeper/A'), 'a file');
+    writeFileSync(ws('http-api/new/deeper/a/b'), 'in a folder');
+    const m = manager();
+    const created = await m.createBackup();
+    rmSync(ws('http-api'), { recursive: true });
+    symlinkSync(outside, ws('http-api'));
+    const result = await m.restoreBackup(created.path, { allowUnverified: true });
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(
+      'Could not check whether this machine\'s filesystem tells "workspace/http-api/new/deeper/A" and "workspace/http-api/new/deeper/a/b" apart: ' +
+      `${JSON.stringify(ws('http-api'))} is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ` +
+      `To restore this backup, remove the link ${JSON.stringify(ws('http-api'))} (what it points to stays where it is), then start the restore again.`,
+    );
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('names the link by its absolute path under an external workspace root', async () => {
+    const ext = join(tmp, 'ext-root');
+    mkdirSync(join(ext, 'http-api', 'a'), { recursive: true });
+    writeFileSync(join(ext, 'http-api', 'A'), 'a file');
+    writeFileSync(join(ext, 'http-api', 'a', 'b'), 'in a folder');
+    process.env['LYNOX_WORKSPACE_ROOT'] = ext;
+    reloadConfig();
+    _resetWorkspaceAccess();
+    const m = manager();
+    const created = await m.createBackup();
+    expect(created.success).toBe(true);
+    expect(created.manifest.files.map(f => f.path)).toContain('workspace/http-api/A');
+    rmSync(join(ext, 'http-api'), { recursive: true });
+    symlinkSync(outside, join(ext, 'http-api'));
+    const result = await m.restoreBackup(created.path, { allowUnverified: true });
+    expect(result.success).toBe(false);
+    const link = JSON.stringify(join(ext, 'http-api'));
+    expect(result.error).toBe(
+      'Could not check whether this machine\'s filesystem tells "workspace/http-api/A" and "workspace/http-api/a/b" apart: ' +
+      `${link} is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ` +
+      `To restore this backup, remove the link ${link} (what it points to stays where it is), then start the restore again.`,
+    );
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('is refused word for word, naming the file, where the backup has a folder', async () => {
+    const { m, path } = await foldingBackup();
+    rmSync(ws('http-api'), { recursive: true });
+    writeFileSync(ws('http-api'), 'a file of the user');
+    const folds = vi.spyOn(m as unknown as WorkspaceFoldSeam, 'workspaceNamesFold');
+    const result = await m.restoreBackup(path, { allowUnverified: true });
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(
+      'Could not check whether this machine\'s filesystem tells "workspace/http-api/A" and "workspace/http-api/a/b" apart: ' +
+      `${JSON.stringify(ws('http-api'))} is a file on this machine, where the backup has a folder. So the restore was refused; nothing was replaced. ` +
+      `To restore this backup, move or rename the file ${JSON.stringify(ws('http-api'))}, then start the restore again.`,
+    );
+    expect(folds).not.toHaveBeenCalled();
+    expect(readFileSync(ws('http-api'), 'utf8')).toBe('a file of the user');
   });
 
   it('control: where the filesystem keeps the names apart, both are restored', async () => {
@@ -659,6 +777,9 @@ describe('the bound on manifest.json is the same for writing and for reading', (
 describe('the verify pass reads each file once, without following a link or waiting', () => {
   it('a backup as createBackup makes it (an empty file, a skipped link, a database, a manifest at its bound) is made, verified and restored unchanged', async () => {
     for (const encrypt of [false, true]) {
+      // A successful restore keeps the restore lock until the process exits; each pass stands for
+      // its own process.
+      _resetRestoreLockForTests();
       rmSync(backupDir, { recursive: true, force: true });
       writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
       writeFileSync(join(data, 'memory', 'empty.md'), '');

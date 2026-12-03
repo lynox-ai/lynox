@@ -6,6 +6,8 @@ import { EngineDb } from './engine-db.js';
 import { AgentMemoryDb } from './agent-memory-db.js';
 import { SubjectStore } from './subject-store.js';
 import { SubjectGraphBackfill } from './subject-graph-backfill.js';
+import { RelationshipStore } from './relationship-store.js';
+import { MemoryGraphStore } from './memory-graph-store.js';
 
 /**
  * S2 backfill (Template A) — the equivalence proof in unit form: the re-mapped
@@ -175,6 +177,87 @@ describe('SubjectGraphBackfill (Foundation Rework v2 — S2 Template A)', () => 
     const srcMem = (engineDb.getDb().prepare('SELECT source_memory_id FROM relationships').get() as { source_memory_id: string | null }).source_memory_id;
     expect(srcMem).toBeNull(); // deferred scoping locked — no engine.db memory to FK-reference yet
     expect((engineDb.getDb().prepare('SELECT COUNT(*) n FROM memories').get() as { n: number }).n).toBe(0);
+    engineDb.close(); memoryDb.close();
+  });
+
+  function subjectId(subjects: SubjectStore, name: string, kind: 'person' | 'organization'): string {
+    const r = subjects.findOrCreate({ name, kind });
+    if (r.ambiguous) throw new Error(`ambiguous subject ${name}`);
+    return r.id;
+  }
+  function edgeRow(engineDb: EngineDb): { description: string; source_memory_id: string | null; origin_memory_id: string | null } {
+    return engineDb.getDb().prepare('SELECT description, source_memory_id, origin_memory_id FROM relationships').get() as
+      { description: string; source_memory_id: string | null; origin_memory_id: string | null };
+  }
+
+  it('carries the legacy origin, so hard-deleting that memory removes the backfilled edge', () => {
+    const { engineDb, memoryDb } = setup();
+    const a = entity(memoryDb, 'Alice', 'person');
+    const o = entity(memoryDb, 'Acme', 'organization');
+    memoryDb.createRelation(a, o, 'works_for', 'leads the Zurich office', 'mem-origin-1');
+
+    new SubjectGraphBackfill(engineDb, memoryDb).run();
+
+    expect(edgeRow(engineDb)).toEqual({ description: 'leads the Zurich office', source_memory_id: null, origin_memory_id: 'mem-origin-1' });
+    new MemoryGraphStore(engineDb).purgeMemories(['mem-origin-1']);
+    expect(relCount(engineDb)).toBe(0);
+    engineDb.close(); memoryDb.close();
+  });
+
+  it('gives an edge an earlier run wrote without an origin the origin of the row whose description it holds', () => {
+    const { engineDb, memoryDb, subjects } = setup();
+    const a = entity(memoryDb, 'Alice', 'person');
+    const o = entity(memoryDb, 'Acme', 'organization');
+    memoryDb.createRelation(a, o, 'works_for', 'leads the Zurich office', 'mem-origin-2');
+    // What a run before this change left: the same edge, no source, no origin.
+    const relationships = new RelationshipStore(engineDb);
+    const aliceSid = subjectId(subjects, 'Alice', 'person');
+    const acmeSid = subjectId(subjects, 'Acme', 'organization');
+    relationships.createRelationship({ fromSubjectId: aliceSid, toSubjectId: acmeSid, kind: 'works_for', description: 'leads the Zurich office' });
+    expect(edgeRow(engineDb).origin_memory_id).toBeNull();
+
+    new SubjectGraphBackfill(engineDb, memoryDb).run();
+
+    expect(relCount(engineDb)).toBe(1);
+    expect(edgeRow(engineDb).origin_memory_id).toBe('mem-origin-2');
+    engineDb.close(); memoryDb.close();
+  });
+
+  it('leaves an edge alone that holds another description, has a source or an origin of its own, or no description', () => {
+    const { engineDb, memoryDb, subjects } = setup();
+    const a = entity(memoryDb, 'Alice', 'person');
+    const o = entity(memoryDb, 'Acme', 'organization');
+    const b = entity(memoryDb, 'Bob', 'person');
+    const c = entity(memoryDb, 'Carol', 'person');
+    const d = entity(memoryDb, 'Dave', 'person');
+    memoryDb.createRelation(a, o, 'works_for', 'leads the Zurich office', 'mem-origin-3');
+    memoryDb.createRelation(b, o, 'works_for', 'runs sales', 'mem-origin-4');
+    memoryDb.createRelation(c, o, 'works_for', 'audits the books', 'mem-origin-5');
+    memoryDb.createRelation(d, o, 'works_for', '', 'mem-origin-6');
+    const relationships = new RelationshipStore(engineDb);
+    const aliceSid = subjectId(subjects, 'Alice', 'person');
+    const bobSid = subjectId(subjects, 'Bob', 'person');
+    const carolSid = subjectId(subjects, 'Carol', 'person');
+    const daveSid = subjectId(subjects, 'Dave', 'person');
+    const acmeSid = subjectId(subjects, 'Acme', 'organization');
+    // A CRM-style edge with its own text, an edge a live memory owns, an edge whose source went
+    // (ON DELETE SET NULL) but whose origin stays, and a CRM edge without a description.
+    relationships.createRelationship({ fromSubjectId: aliceSid, toSubjectId: acmeSid, kind: 'works_for', description: 'typed by hand' });
+    const mg = new MemoryGraphStore(engineDb);
+    mg.upsertStub({ id: 'mem-live', text: 'Bob runs sales at Acme', namespace: 'knowledge', scopeType: 'context', scopeId: 'c1' });
+    relationships.createRelationship({ fromSubjectId: bobSid, toSubjectId: acmeSid, kind: 'works_for', description: 'runs sales', sourceMemoryId: 'mem-live' });
+    const carolEdge = relationships.createRelationship({ fromSubjectId: carolSid, toSubjectId: acmeSid, kind: 'works_for', description: 'audits the books' });
+    engineDb.getDb().prepare("UPDATE relationships SET origin_memory_id = 'mem-earlier' WHERE id = ?").run(carolEdge);
+    relationships.createRelationship({ fromSubjectId: daveSid, toSubjectId: acmeSid, kind: 'works_for' });
+
+    new SubjectGraphBackfill(engineDb, memoryDb).run();
+
+    const rows = engineDb.getDb().prepare('SELECT from_subject_id f, source_memory_id s, origin_memory_id o FROM relationships ORDER BY f').all() as
+      { f: string; s: string | null; o: string | null }[];
+    expect(rows.find((r) => r.f === aliceSid)).toEqual({ f: aliceSid, s: null, o: null });
+    expect(rows.find((r) => r.f === bobSid)).toEqual({ f: bobSid, s: 'mem-live', o: 'mem-live' });
+    expect(rows.find((r) => r.f === carolSid)).toEqual({ f: carolSid, s: null, o: 'mem-earlier' });
+    expect(rows.find((r) => r.f === daveSid)).toEqual({ f: daveSid, s: null, o: null });
     engineDb.close(); memoryDb.close();
   });
 

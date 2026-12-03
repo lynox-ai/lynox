@@ -262,8 +262,11 @@ describe('the pause is held to its takeover (real engine)', () => {
       const own = done('done-wf-own', 'wf-done-own');
       expect((await ask('POST', `/api/triggers/${own}/run`, ownerCookie)).json['error']).toBe(BASE);
       expect((await row(own))?.['paused_done_workflow']).toBeNull();
-      // After the owner took the workflow over, neither says it any more.
-      db().prepare("UPDATE workflows SET covered_created_by = created_by, covered_created_id = created_mandate_id, covered_created_at = created_at WHERE id = 'wf-done-a'").run();
+      // After the owner took the workflow over, neither says it any more. Taken over through its route:
+      // the takeover stamps the steps, so a new plan on it is not refused for a missing review either.
+      const preview = await ask('GET', '/api/workflows/wf-done-a/takeover-preview', ownerCookie);
+      expect([preview.status, preview.json['refusal']]).toEqual([200, null]);
+      expect((await ask('POST', '/api/workflows/wf-done-a/takeover', ownerCookie, { expect: preview.json['expect'] })).status).toBe(200);
       expect((await ask('POST', `/api/triggers/${a}/run`, ownerCookie)).json['error']).toBe(BASE);
       expect((await row(a))?.['paused_done_workflow']).toBeNull();
       // CONTROL: an open paused plan and a completed plan without a pause carry no such field.
@@ -315,13 +318,97 @@ describe('the pause is held to its takeover (real engine)', () => {
       } finally {
         spy.mockRestore();
       }
-      // CONTROL: the owner may plan on any workflow.
+      // CONTROL: the owner may plan on any workflow, once its steps are stamped: one another person set
+      // up waits for the owner's review first, which the owner reads instead (U-522).
+      expect(history.setWorkflowConfirmedAt('wf-otto', '2026-01-02T00:00:00.000Z')).toBe(true);
       expect((await row(ownerCookie))?.['paused_done_workflow']).toBeNull();
       expect((await ask('POST', '/api/triggers/done-wf-otto/run', ownerCookie)).json['error']).toBe('completed and paused because an access ended; it cannot be taken over or run again. Create a new plan to run it again.');
     } finally {
       db().prepare("DELETE FROM triggers WHERE id = 'done-wf-otto'").run();
     }
   });
+
+  it('a completed paused plan on a workflow a new plan would be refused on, for what it is, reads that way for the owner and a person with access, as POST /api/tasks refuses it (U-522)', async () => {
+    const history = engine.getRunHistory()!;
+    const nowS = Math.floor(Date.now() / 1000);
+    // A person with access of her own, live, who set up one of the workflows.
+    const eve = { kind: 'mandate' as const, email: 'eve@example.invalid', mandateId: 'TEST-MANDATE-EVE' };
+    engine.getMandateEnds()!.record({ ...eve, mandateExp: nowS + 3600 }, nowS - 60);
+    const { loginSession } = await import('../../packages/web-ui/src/lib/server/auth.js');
+    const eveCookie = loginSession(SECRET, {
+      kind: 'mandate', email: eve.email, display: 'EVE', mandate_id: eve.mandateId, mandate_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    })?.token;
+    if (eveCookie === undefined) throw new Error('fixture: no cookie');
+    const wf = (id: string, by: typeof eve | null, opts: { template?: boolean; asks?: boolean } = {}): void => {
+      history.insertPlannedPipeline({
+        id, name: `FX-${id}`, goal: 'g', steps: [opts.asks === true ? { id: 's1', task: 't', tools: ['ask_secret'] } : { id: 's1', task: 't' }],
+        reasoning: '', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', template: opts.template ?? true,
+      }, by);
+    };
+    const done = (id: string, workflow: string): string => {
+      history.insertTrigger({
+        id, title: 'Runs it', source: 'cron', effect: 'run_workflow', pipelineId: workflow, scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z',
+        confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner',
+      });
+      writePause(db(), id, [{ mandateId: 'TEST-MANDATE-GONE', email: 'gone@example.invalid', reason: 'expired', endsAt: nowS - 3600, roles: ['created'], closedPrompt: false }]);
+      db().prepare("UPDATE triggers SET status = 'completed' WHERE id = ?").run(id);
+      return id;
+    };
+    const row = async (id: string, cookie: string): Promise<Record<string, unknown> | undefined> =>
+      ((await ask('GET', '/api/triggers', cookie)).json['triggers'] as Array<Record<string, unknown>>).find((r) => r['id'] === id);
+    // What the owner reads at Run now, a person with access at a change: the refusal of the paused plan.
+    const ownerReads = async (id: string): Promise<unknown> => (await ask('POST', `/api/triggers/${id}/run`, ownerCookie)).json['error'];
+    const eveReads = async (id: string): Promise<unknown> => {
+      const res = await ask('PATCH', `/api/tasks/${id}`, eveCookie, { title: 'Renamed' });
+      expect([res.status, res.json['code']]).toEqual([409, 'paused']);
+      return res.json['error'];
+    };
+    const create = (cookie: string, pipelineId: string): Promise<{ status: number; json: Record<string, unknown> }> =>
+      ask('POST', '/api/tasks', cookie, { title: 'Again', scheduleCron: '0 9 * * 1', pipelineId });
+    const API = 'completed and paused because an access ended; it cannot be taken over or run again.';
+    const BASE = `${API} Create a new plan to run it again.`;
+    wf('wf-ns', null, { template: false });
+    wf('wf-nsa', null, { template: false, asks: true });
+    wf('wf-ask', null, { asks: true });
+    wf('wf-eve', eve);
+    wf('wf-ok', null);
+    try {
+      // Not saved in the library: for anyone, and POST /api/tasks finds no such workflow.
+      const ns = done('done-u522-ns', 'wf-ns');
+      for (const cookie of [ownerCookie, eveCookie]) expect((await row(ns, cookie))?.['paused_done_workflow']).toEqual({ name: 'FX-wf-ns', refused: 'not_saved' });
+      const NOT_SAVED = `${API} Its workflow is not saved in the workflow library, so no new plan can be created on it; to run it again, ask lynox in chat to save it to the library, then create a new plan.`;
+      expect(await ownerReads(ns)).toBe(NOT_SAVED);
+      expect(await eveReads(ns)).toBe(NOT_SAVED);
+      for (const cookie of [ownerCookie, eveCookie]) expect([(await create(cookie, 'wf-ns')).status]).toEqual([404]);
+      // Not saved and asking for more: the page finds it missing first, so it says not saved.
+      const nsa = done('done-u522-nsa', 'wf-nsa');
+      expect((await row(nsa, ownerCookie))?.['paused_done_workflow']).toEqual({ name: 'FX-wf-nsa', refused: 'not_saved' });
+      expect([(await create(ownerCookie, 'wf-nsa')).status]).toEqual([404]);
+      // Asks for more than an answer: for anyone, each with their own way; POST /api/tasks refuses it.
+      const ak = done('done-u522-ask', 'wf-ask');
+      for (const cookie of [ownerCookie, eveCookie]) expect((await row(ak, cookie))?.['paused_done_workflow']).toEqual({ name: 'FX-wf-ask', refused: 'asks_more' });
+      expect(await ownerReads(ak)).toBe(`${API} Its workflow may ask for more than an answer from you while it runs. That only works in chat, so no plan can run it on a schedule; to run it again, start it in chat when you need it, or have lynox change it in chat so a plan can run it, then create a new plan.`);
+      expect(await eveReads(ak)).toBe(`${API} Its workflow may ask for more than an answer from the owner while it runs. That only works in chat, so no plan can run it on a schedule; to run it again, start it in chat when you need it, or ask the owner to have lynox change it so a plan can run it; after that you can create a new plan.`);
+      for (const cookie of [ownerCookie, eveCookie]) expect([(await create(cookie, 'wf-ask')).status]).toEqual([400]);
+      // Waits for the owner's review of its steps: the owner reads it, and POST /api/tasks refuses it to
+      // the owner; the page creates the plan for the person with access, so she reads the new plan.
+      const ev = done('done-u522-eve', 'wf-eve');
+      expect((await row(ev, ownerCookie))?.['paused_done_workflow']).toEqual({ name: 'FX-wf-eve', refused: 'awaits_stamp' });
+      expect(await ownerReads(ev)).toBe(`${API} Its workflow is waiting for you to review its steps, so no new plan can be created on it yet; to run it again, review and confirm them under Automation → Workflows with "Review steps", then create a new plan.`);
+      const ownerCreate = await create(ownerCookie, 'wf-eve');
+      expect([ownerCreate.status, ownerCreate.json['code']]).toEqual([409, 'workflow_awaits_stamp']);
+      expect((await row(ev, eveCookie))?.['paused_done_workflow']).toBeNull();
+      expect(await eveReads(ev)).toBe(BASE);
+      expect((await create(eveCookie, 'wf-eve')).status).toBe(201);
+      // CONTROL: a saved workflow a schedule may run, its steps the owner's own: the new plan, as before.
+      const ok = done('done-u522-ok', 'wf-ok');
+      expect((await row(ok, ownerCookie))?.['paused_done_workflow']).toBeNull();
+      expect(await ownerReads(ok)).toBe(BASE);
+      expect((await create(ownerCookie, 'wf-ok')).status).toBe(201);
+    } finally {
+      db().prepare("DELETE FROM triggers WHERE id LIKE 'done-u522-%' OR target_workflow_id IN ('wf-ns', 'wf-nsa', 'wf-ask', 'wf-eve', 'wf-ok')").run();
+    }
+  }, 30_000);
 
   it("a mandate's change, completion and delete are refused before anything marks the plan", async () => {
     for (const [method, path, body] of [
