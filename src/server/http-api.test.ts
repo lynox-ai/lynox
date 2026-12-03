@@ -13315,8 +13315,9 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
-    it('GET /api/triggers names a helper that set a trigger up or changed it last, by the name a session may read, another helper to a helper as another mandate, a helper\'s own address under another grant as its own, and the owner\'s own by none', async () => {
+    it('GET /api/triggers names a helper that set a trigger up or changed it last, by the name a session may read, another helper to a helper as another mandate, a helper\'s own address under another grant as its own, a change as taken over only when the owner took over that very mark, and the owner\'s own by none', async () => {
       const AT = '2026-11-10T00:00:00.000Z';
+      const AT_EARLIER = '2026-11-09T00:00:00.000Z';
       const rows = [
         { id: 'trg-anna', title: 'Preise beobachten', created_by: 'mandate:anna@example.com', created_mandate_id: 'grant-a', created_at: AT },
         { id: 'trg-bea', title: 'Wochenbericht', created_by: 'owner', mandate_editor: 'mandate:bea@example.com', mandate_editor_id: 'grant-b', mandate_edited_at: AT },
@@ -13325,6 +13326,12 @@ describe('LynoxHTTPApi', () => {
         // The owner took over the change a helper made last: the same line, said as taken over.
         { id: 'trg-edit-taken', title: 'Geändert, übernommen', created_by: 'owner', mandate_editor: 'mandate:bea@example.com', mandate_editor_id: 'grant-b', mandate_edited_at: AT,
           covered_edited_by: 'mandate:bea@example.com', covered_edited_id: 'grant-b', covered_edited_at: AT },
+        // What the owner took over is another mark: the same address under another grant, or the
+        // same grant at another time. The change the helper made last is not taken over.
+        { id: 'trg-edit-other-grant', title: 'Anderer Grant übernommen', created_by: 'owner', mandate_editor: 'mandate:bea@example.com', mandate_editor_id: 'grant-b', mandate_edited_at: AT,
+          covered_edited_by: 'mandate:bea@example.com', covered_edited_id: 'grant-b-old', covered_edited_at: AT },
+        { id: 'trg-edit-other-time', title: 'Frühere Änderung übernommen', created_by: 'owner', mandate_editor: 'mandate:bea@example.com', mandate_editor_id: 'grant-b', mandate_edited_at: AT,
+          covered_edited_by: 'mandate:bea@example.com', covered_edited_id: 'grant-b', covered_edited_at: AT_EARLIER },
         { id: 'trg-own', title: 'Eigener', created_by: 'owner' },
         { id: 'trg-old', title: 'Alt' },
         // A helper's mark from before grant ids were stored: whose grant it was is not known.
@@ -13353,6 +13360,8 @@ describe('LynoxHTTPApi', () => {
             'trg-bea': [{ kind: 'last_changed_by', name: 'Bea B.', takenOver: false }],
             'trg-taken': [{ kind: 'set_up_by', name: 'Anna A.', takenOver: true }],
             'trg-edit-taken': [{ kind: 'last_changed_by', name: 'Bea B.', takenOver: true }],
+            'trg-edit-other-grant': [{ kind: 'last_changed_by', name: 'Bea B.', takenOver: false }],
+            'trg-edit-other-time': [{ kind: 'last_changed_by', name: 'Bea B.', takenOver: false }],
             'trg-own': [],
             'trg-old': [],
             'trg-legacy': [{ kind: 'set_up_by', name: 'anna@example.com', takenOver: false }],
@@ -13369,6 +13378,8 @@ describe('LynoxHTTPApi', () => {
           expect(bea.byId['trg-anna']).toEqual([{ kind: 'set_up_by', name: 'other mandate', takenOver: false }]);
           expect(bea.byId['trg-taken']).toEqual([{ kind: 'set_up_by', name: 'other mandate', takenOver: true }]);
           expect(bea.byId['trg-bea']).toEqual([{ kind: 'last_changed_by', name: 'Bea B.', takenOver: false }]);
+          // Her own change the owner took over: she reads it as hers, taken over.
+          expect(bea.byId['trg-edit-taken']).toEqual([{ kind: 'last_changed_by', name: 'Bea B.', takenOver: true }]);
           // Another address without a grant id: not hers, and not whose.
           expect(bea.byId['trg-legacy']).toEqual([{ kind: 'set_up_by', name: 'some mandate', takenOver: false }]);
           // Her own address under another grant or none: hers, named as her own grant.
@@ -13385,7 +13396,7 @@ describe('LynoxHTTPApi', () => {
           api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'bea@example.com' }) as RequestPrincipal);
           const readsBefore = reads.length;
           const none = await setupOf();
-          for (const id of ['trg-anna', 'trg-bea', 'trg-taken', 'trg-edit-taken', 'trg-own', 'trg-old', 'trg-legacy', 'trg-bea-old', 'trg-bea-legacy']) expect(none.byId[id]).toEqual([]);
+          for (const id of ['trg-anna', 'trg-bea', 'trg-taken', 'trg-edit-taken', 'trg-edit-other-grant', 'trg-edit-other-time', 'trg-own', 'trg-old', 'trg-legacy', 'trg-bea-old', 'trg-bea-legacy']) expect(none.byId[id]).toEqual([]);
           expect(reads.length).toBe(readsBefore);
           for (const name of Object.values(shown)) expect(none.text).not.toContain(name);
           // A trail that cannot be read costs the owner the names, not the list: the address stands in.
