@@ -111,8 +111,9 @@ export function workflowStampState(hasher: GrantHasher | null, planned: PlannedP
  * - `awaits_stamp`: it waits for the owner to review its steps (`awaits_owner_stamp`). Only where
  *   the caller refuses that (`stampRefused`): the chat refuses it to anyone, the page only to the
  *   owner. `stampState` is read only then.
- * In this order, the order the create paths refuse in. The one rule `task_create`, `POST /api/tasks`
- * and a completed, paused plan's way ask (U-275).
+ * In this order, the order `task_create` refuses in. `POST /api/tasks` finds a workflow that is not
+ * saved missing (404) before it asks this rule, so a reader for the page asks that first. The one rule
+ * `task_create`, `POST /api/tasks` and a completed, paused plan's way ask (U-522).
  */
 export type NewPlanRefusalKind = 'asks_more' | 'not_saved' | 'awaits_stamp';
 

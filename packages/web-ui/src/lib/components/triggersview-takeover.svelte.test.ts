@@ -931,6 +931,11 @@ describe('a completed plan says so, and a completed paused one its workflow case
 		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'foreign' } }];
 		await remount();
 		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('none');
+		// A refusal a newer engine names that this view does not know: the new plan, never a takeover.
+		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'from_a_newer_engine' } }];
+		await remount();
+		expect(hint()?.dataset['triggerPausedDoneHint']).toBe('none');
+		expect(text()).toBe('Ein Zugang endete. Soll der Plan wieder laufen, leg einen neuen an.');
 		setLocale('en');
 		rows = [{ ...DONE_WF, paused_done_workflow: { name: 'FX-monat', refused: 'not_saved' } }];
 		await remount();

@@ -24,7 +24,8 @@
 	import { clockTime, isCustomSchedule, localSchedule, monthDay } from '../utils/cron-human.js';
 
 	// Why a new plan on a completed, paused plan's workflow would be refused (`GET /api/triggers`).
-	type PausedDoneRefused = 'foreign' | 'unreadable' | 'not_saved' | 'asks_more' | 'awaits_stamp';
+	const PAUSED_DONE_REFUSED = ['foreign', 'unreadable', 'not_saved', 'asks_more', 'awaits_stamp'] as const;
+	type PausedDoneRefused = (typeof PAUSED_DONE_REFUSED)[number];
 
 	// An agent-trigger (cron/watch/pipeline/reminder/backup) — the `triggers`
 	// table split out of `tasks` in v42. This is the editable *home* for them:
@@ -390,7 +391,8 @@
 		if (refused === undefined) return 'workflow';
 		if ((refused === 'foreign' || refused === 'unreadable') && ownerActs) return 'none';
 		if (refused === 'awaits_stamp' && !ownerActs) return 'none';
-		return refused;
+		// A value a newer engine sends that this view does not know: no way it cannot name.
+		return PAUSED_DONE_REFUSED.includes(refused) ? refused : 'none';
 	}
 	function pausedDoneHint(trigger: Trigger): string {
 		const wf = trigger.paused_done_workflow;

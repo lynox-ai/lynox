@@ -368,6 +368,7 @@ describe('the pause is held to its takeover (real engine)', () => {
     const API = 'completed and paused because an access ended; it cannot be taken over or run again.';
     const BASE = `${API} Create a new plan to run it again.`;
     wf('wf-ns', null, { template: false });
+    wf('wf-nsa', null, { template: false, asks: true });
     wf('wf-ask', null, { asks: true });
     wf('wf-eve', eve);
     wf('wf-ok', null);
@@ -379,6 +380,10 @@ describe('the pause is held to its takeover (real engine)', () => {
       expect(await ownerReads(ns)).toBe(NOT_SAVED);
       expect(await eveReads(ns)).toBe(NOT_SAVED);
       for (const cookie of [ownerCookie, eveCookie]) expect([(await create(cookie, 'wf-ns')).status]).toEqual([404]);
+      // Not saved and asking for more: the page finds it missing first, so it says not saved.
+      const nsa = done('done-u522-nsa', 'wf-nsa');
+      expect((await row(nsa, ownerCookie))?.['paused_done_workflow']).toEqual({ name: 'FX-wf-nsa', refused: 'not_saved' });
+      expect([(await create(ownerCookie, 'wf-nsa')).status]).toEqual([404]);
       // Asks for more than an answer: for anyone, each with their own way; POST /api/tasks refuses it.
       const ak = done('done-u522-ask', 'wf-ask');
       for (const cookie of [ownerCookie, eveCookie]) expect((await row(ak, cookie))?.['paused_done_workflow']).toEqual({ name: 'FX-wf-ask', refused: 'asks_more' });
@@ -401,7 +406,7 @@ describe('the pause is held to its takeover (real engine)', () => {
       expect(await ownerReads(ok)).toBe(BASE);
       expect((await create(ownerCookie, 'wf-ok')).status).toBe(201);
     } finally {
-      db().prepare("DELETE FROM triggers WHERE id LIKE 'done-u522-%' OR target_workflow_id IN ('wf-ns', 'wf-ask', 'wf-eve', 'wf-ok')").run();
+      db().prepare("DELETE FROM triggers WHERE id LIKE 'done-u522-%' OR target_workflow_id IN ('wf-ns', 'wf-nsa', 'wf-ask', 'wf-eve', 'wf-ok')").run();
     }
   }, 30_000);
 
