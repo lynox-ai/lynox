@@ -32,7 +32,7 @@ import { maskSecretPatterns } from '../../core/secret-store.js';
 import { chatIsContained, CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained } from '../../core/containment.js';
 import { chatThreadOf } from './private-thread.js';
 import { UNGRANTED_WRITE_PREFIX, WRITE_POSSIBLY_LANDED_PREFIX } from '../../core/write-notes.js';
-import { MEMBER_CONNECTION_PREFIX, collectingMemberNotes, relayMemberNotes, runCollectingMemberNotes } from '../../core/member-connection-notes.js';
+import { MEMBER_CONNECTION_PREFIX, collectingMemberNotes, runCollectingMemberNotes } from '../../core/member-connection-notes.js';
 import { namedTarget, newCorrelationId, type AuditLog, type AuditPhase } from '../../core/audit-log.js';
 import { isOwnerPrincipal, mandateIdOf, principalTag, type RequestPrincipal } from '../../core/request-principal.js';
 import type { WorkflowAuthorship } from '../../core/workflow-store.js';
@@ -690,6 +690,9 @@ export interface RunSavedWorkflowResult {
   runId?: string | undefined;
   status?: string | undefined;
   error?: string | undefined;
+  /** A refusal the run's starter shows in the owner's own language: its code and the values
+   *  its sentence needs. `error` keeps the engine's English sentence for every other reader. */
+  refusal?: { code: 'hold_exhausted'; cap: string } | undefined;
   /** Total USD cost of the run, so a caller can report it to the managed
    *  credit hook (onAfterRun) — the pipeline path otherwise bypasses billing. */
   costUsd?: number | undefined;
@@ -869,11 +872,13 @@ function resolveInSessionLimits(stored: WorkflowLimits | undefined): WorkflowLim
  * a person who pressed Run in the library typed them; any other start — a schedule, "Run now" on
  * one (a script with a token can press it), an API token, a local start, an unknown origin — may
  * carry data from outside, and the run's set starts with `unknown` (PRD connection-attribution A5).
+ * A seed other than `none` starts it with `unknown` too: the schedule was created in a
+ * conversation that had read outside content, and that conversation's grants are not stored.
  */
 export function headlessRunTaint(seed: UntrustedCause | undefined, params: Record<string, unknown> | undefined, startedVia: string | undefined): RunTaint {
   const taint: RunTaint = { ...newRunTaint(), seeded: seed ?? 'none' };
   const typedByPerson = startedVia?.startsWith('library:cookie:') === true;
-  if (params !== undefined && Object.keys(params).length > 0 && !typedByPerson) {
+  if (taint.seeded !== 'none' || (params !== undefined && Object.keys(params).length > 0 && !typedByPerson)) {
     runGrantSet(taint)?.add(UNKNOWN_GRANT);
   }
   return taint;
@@ -1224,6 +1229,11 @@ function underWorkflowRun<T>(trail: WorkflowRunTrail | null, principal: RequestP
 export const RETRY_OTHER_PRINCIPAL_REFUSAL = 'The last run of this workflow was for someone else, so it cannot be retried here: a retry would continue from what that run read. '
   + 'Start a new run instead. A new run does every step again from the start, so first tell the user that steps of the last run may already have changed something, '
   + 'such as sending mail or writing data, and start it only if they want that done again.';
+// The same refusal for a workflow that runs only once and has run: a new run of it is refused too
+// ("already been executed"), so it may not be offered as the way out (U-278).
+export const RETRY_OTHER_PRINCIPAL_ONE_SHOT_REFUSAL = 'This workflow runs only once and has already run, so it cannot be retried and cannot be run again from the start either; do not offer either. '
+  + '(The last run was for someone else, and a retry would continue from what that run read.) If the user wants it done again, offer to plan it anew as a new workflow. '
+  + 'That new workflow does every step from the start, so first tell the user that steps of the last run may already have changed something, such as sending mail or writing data.';
 
 /** Whom a run was for, as one string: the person's tag and, for a mandate, its grant. */
 function principalKey(p: RequestPrincipal): string {
@@ -1268,11 +1278,11 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     const asPlan = (): Promise<T> => runAsPlanOf(runAs, () => underWorkflowRun(trail, runAs, fn), null, trail?.key, /* the owner started it */ true);
     // The run gets a collector of its own, so a line it repeats from an earlier run in the same
     // collecting run (the worker's) still counts, and a line of a call beside it does not. Its
-    // lines then go on to that outer collector, which ends that run with them.
-    const collected = runCollectingMemberNotes(asPlan);
+    // lines go on to that outer collector as they are noted, which ends that run with them, also
+    // when that run stops waiting for this one.
+    const collected = runCollectingMemberNotes(asPlan, undefined, { forward: true });
     try { return await collected.done; } finally {
       memberRefused = collected.notes.size > 0;
-      relayMemberNotes(collected);
     }
   };
 
@@ -1346,7 +1356,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     // steps: under anyone but whom that run was for, it would carry one person's results into
     // another's run, or re-run a mandate's steps without its lock (1100).
     if (prev.ranAs !== principalKey(runAs)) {
-      return `Error: ${RETRY_OTHER_PRINCIPAL_REFUSAL}`;
+      return `Error: ${planned.template !== true && planned.executed ? RETRY_OTHER_PRINCIPAL_ONE_SHOT_REFUSAL : RETRY_OTHER_PRINCIPAL_REFUSAL}`;
     }
     // A retry runs the previous run's steps, not the stored ones: unattended, only when those were
     // exactly the steps the owner's stamp holds over now.

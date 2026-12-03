@@ -19,6 +19,7 @@ import { MEMORY_KEPT_ON_ERASURE } from '../core/agent-memory-db.js';
 import type { PromptStore } from '../core/prompt-store.js';
 import type { TaskManager } from '../core/task-manager.js';
 import type { EngineDb } from '../core/engine-db.js';
+import { SubjectStore } from '../core/subject-store.js';
 import { acceptWorkflowGrant, prepareWorkflowGrant } from '../core/workflow-grant.js';
 import { forgetPipeline, getPipeline } from '../tools/builtin/pipeline.js';
 import { TEST_STAMP } from '../../tests/helpers/row-stamp.js';
@@ -89,6 +90,8 @@ describe('Art. 17 erasure covers every surface the Art. 15 export reads (real en
     // A REJECTED entry: still stored, so the export carries it as
     // `durable_knowledge.rejected_or_superseded_entries`, and the erasure must take it too.
     durable_rejected: 'ZZMARKER-durable-rejected-7f3a',
+    // A stored subject, carried by the export's `subjects` block of its own.
+    subject: 'ZZMARKER-subject-7f3a',
     // `config` is exported (redacted) and reset by the erasure. With nothing seeded
     // it was `{}` in both exports, so the reset was witnessed by nothing and
     // deleting it survived every test.
@@ -118,6 +121,7 @@ describe('Art. 17 erasure covers every surface the Art. 15 export reads (real en
     durable_knowledge: 'durable_knowledge',
     durable_pending: 'durable_knowledge',
     durable_rejected: 'durable_knowledge',
+    subject: 'subjects',
     memory_block: 'durable_knowledge',
     contact: 'contacts',
     deal: 'deals',
@@ -255,6 +259,7 @@ describe('Art. 17 erasure covers every surface the Art. 15 export reads (real en
     const rejected = ks.write({ text: MARK.durable_rejected, sourceChannel: 'agent', sourceUntrusted: false });
     e.getEngineDb()!.getDb().prepare("UPDATE knowledge_entries SET status = 'rejected' WHERE id = ?").run(rejected.id);
     ks.setBlockContent('profile', MARK.memory_block);
+    new SubjectStore(e.getEngineDb()!).createSubject({ kind: 'service', name: MARK.subject });
 
     const crm = e.getCRM();
     if (crm === null) throw new Error('fixture: no CRM');
@@ -345,7 +350,7 @@ describe('Art. 17 erasure covers every surface the Art. 15 export reads (real en
       'config', 'contacts', 'contacts_may_be_incomplete', 'contained_threads', 'contained_unknown_threads', 'datastore', 'datastore_may_be_incomplete',
       'deals', 'deals_may_be_incomplete', 'durable_knowledge', 'exported_at',
       'knowledge_graph', 'knowledge_graph_may_be_incomplete', 'memory', 'memory_scopes', 'memory_scopes_may_be_incomplete',
-      'secrets', 'secrets_may_be_incomplete', 'secrets_note', 'threads', 'threads_may_be_incomplete', 'version', 'workspace', 'workspace_archive',
+      'secrets', 'secrets_may_be_incomplete', 'secrets_note', 'subjects', 'subjects_may_be_incomplete', 'subjects_note', 'threads', 'threads_may_be_incomplete', 'version', 'workspace', 'workspace_archive',
     ]);
 
     const survivors = Object.entries(MARK).filter(([, v]) => after.includes(v)).map(([k]) => k);

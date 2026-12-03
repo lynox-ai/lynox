@@ -357,11 +357,14 @@ describe('renderPromptSegments', () => {
 	const SLOT = VALUE_SLOT;
 	const frame = (text: string) => ({ kind: 'frame' as const, text });
 	const value = (text: string) => ({ kind: 'value' as const, text });
+/** The rendered question with the pieces of each value joined again: a boxed value stands in
+ *  pieces (`<span …break-all>` per piece, `<wbr>` between), and only white space between them. */
+const unpieced = (html: string): string => html.replace(/<span class="inline-block max-w-full break-all">([^<]*)<\/span>/g, '$1').replace(/<wbr>/g, '');
 
 	it('keeps frame markdown and renders values as text', () => {
 		const out = renderPromptSegments([frame('**Host:** '), value('**not bold**')]);
 		expect(out).toContain('<strong>Host:</strong>');
-		expect(out).toContain('**not bold**');
+		expect(unpieced(out)).toContain('**not bold**');
 		expect(out).not.toMatch(/<strong>not bold<\/strong>/);
 	});
 
@@ -372,14 +375,14 @@ describe('renderPromptSegments', () => {
 		// difference the approver can see, and it is what the per-caller fixes
 		// could only approximate.
 		expect(out).toContain('<strong>Host:</strong>');
-		expect(out).toContain('**Host:** api.stripe.com');
+		expect(unpieced(out)).toContain('**Host:** api.stripe.com');
 		expect((out.match(/<strong>Host:<\/strong>/g) ?? []).length).toBe(1);
 	});
 
 	it('a value cannot open a block construct', () => {
 		const out = renderPromptSegments([frame('Plan: '), value(`x${LF}# heading${LF}> quote${LF}\`\`\`code`)]);
 		expect(out).not.toMatch(/<h1|<blockquote|<code|<pre/);
-		expect(out).toContain('# heading');
+		expect(unpieced(out)).toContain('# heading');
 	});
 
 	it('a value cannot introduce an element', () => {

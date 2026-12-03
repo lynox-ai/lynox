@@ -62,6 +62,7 @@ import type { DeliverySummary, NotificationMessage } from './notification-router
 import type { TriggerRecord, TriggerEffect, PlannedPipeline, PromptMeta } from '../types/index.js';
 import type { TaskManager } from './task-manager.js';
 import type { Session } from './session.js';
+import { ForeignThreadRunRefusedError, FOREIGN_THREAD_RUN_REFUSAL } from './session.js';
 import type { RunState, AgentOutput } from '../types/orchestration.js';
 import { configurePersistentBudget, resetPersistentBudget, getReservedInFlight, isHeldReservation } from './session-budget.js';
 import type { CostGuardConfig } from '../types/index.js';
@@ -393,6 +394,25 @@ describe('WorkerLoop', () => {
     expect(retry?.task).toBe('Generate the daily report');
     expect((msg.followUps ?? []).some((f) => HIDDEN.test(f.task))).toBe(false);
   });
+
+  // What the worker does with the session's refusal of a run whose conversation is not the
+  // mandate's (the refusal itself: session-foreign-thread-guard.test.ts): the run ends failed and
+  // says why, never silently.
+  for (const [what, result, status] of [
+    ['refused by the session for its conversation', new ForeignThreadRunRefusedError(), 'failed'],
+    ['CONTROL: answered', 'Report generated.', 'success'],
+  ] as const) {
+    it(`a mandate's plan whose run is ${what} is recorded ${status}, with the reason when it failed`, async () => {
+      const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+      const tm = makeTaskManager([task]);
+      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: makeSession(result) }), makeNotificationRouter(), 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      const call = vi.mocked(tm.recordTaskRun).mock.calls.at(-1);
+      expect(call?.[2], 'the run status').toBe(status);
+      if (status === 'failed') expect(String(call?.[1]), 'the run says why').toContain(FOREIGN_THREAD_RUN_REFUSAL);
+    });
+  }
 
   // ---- the approval queue: a trigger's run files a mail instead of parking on it ----
 
@@ -2515,6 +2535,17 @@ describe('WorkerLoop', () => {
     const opts = vi.mocked(session.run).mock.calls[0]![1] as Record<string, unknown>;
     expect(opts['ownerInstruction']).toBeUndefined();
     expect(opts['sendOrigin']).toEqual({ kind: 'triggerRun', name: task.title, setUpBy: { kind: 'owner' } });
+  });
+
+  it.each([['marker', true], ['conversation', true], ['a spelling it does not know', true], ['none', undefined]] as const)('a task created after outside content (%s) asks its session to seed unknown into the grant set', async (stored, expected) => {
+    const task = makeTask({ created_untrusted: stored });
+    const session = makeSession('ok');
+    const engine = makeEngine({ taskManager: makeTaskManager([task]), session });
+    await new WorkerLoop(engine, makeNotificationRouter(), 60_000).tick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.run, 'positive control: the run happened').toHaveBeenCalledTimes(1);
+    const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as Record<string, unknown>;
+    expect(opts['seedUnknownGrant']).toBe(expected);
   });
 
   it('a send the run refused is said in the recorded result, with the target, its origin and the way through the chat', async () => {
