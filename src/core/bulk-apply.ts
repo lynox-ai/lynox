@@ -716,7 +716,17 @@ async function rollBack(
       // Taken back with the stamp the row held before the run wrote it. A row the run deleted is
       // re-created, and its recorded stamp may be older than the row it removed: `unknown` beside
       // it (`recreatedGrants`).
-      await writer.write(t.key, t.expected, undefined, undefined, t.change === 'delete' ? recreatedGrants(t.beforeGrants) : t.beforeGrants);
+      let restored = true;
+      try {
+        await writer.write(t.key, t.expected, undefined, undefined, t.change === 'delete' ? recreatedGrants(t.beforeGrants) : t.beforeGrants);
+      } catch {
+        // A writer can land the write and throw after it, as forwards: read again, and book the
+        // target taken back where it holds its value from before the run; otherwise it stays one
+        // to check by hand.
+        const again = await writer.read(t.key, null);
+        restored = again !== 'path_changed' && again !== 'foreign' && sameImage(again, t.expected);
+      }
+      if (!restored) { complete = false; continue; }
       const booked = recorded ? ledger.recordRolledBack(run, t.seq, now(), lease) : ledger.recordUnrecordedSettled(run.id, t.seq, now(), lease);
       if (booked === 'lease') return displaced;
     } catch {
