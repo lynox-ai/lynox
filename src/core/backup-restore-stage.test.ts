@@ -75,6 +75,19 @@ describe('a restore temp left in a data-dir folder', () => {
     expect(readdirSync(join(data, 'memory')).filter(isRestoreStageName)).toEqual([]);
   });
 
+  it('leaves a folder of that shape alone, with what it holds', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const m = manager();
+    const created = await m.createBackup();
+    mkdirSync(join(data, 'memory', restoreTemp));
+    writeFileSync(join(data, 'memory', restoreTemp, 'inside.md'), 'kept');
+
+    const done = await m.restoreBackup(created.path, { allowUnverified: true });
+    expect(done.success, String(done.error)).toBe(true);
+    expect(lstatSync(join(data, 'memory', restoreTemp)).isDirectory()).toBe(true);
+    expect(readFileSync(join(data, 'memory', restoreTemp, 'inside.md'), 'utf8')).toBe('kept');
+  });
+
   it('leaves a generic stage temp in the same folder alone (control)', async () => {
     writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
     const m = manager();
@@ -115,6 +128,23 @@ describe('a backup file named in the restore temp shape', () => {
     const done = await m.restoreBackup(created.path, { allowUnverified: true });
     expect(done.success, String(done.error)).toBe(true);
     expect(existsSync(join(data, 'memory', genericTemp))).toBe(false);
+    expect(done.skipped).toEqual([]);
+    expect(done.skipped_reasons).toBeUndefined();
+  });
+});
+
+describe('a workspace file named in the restore temp shape', () => {
+  it('is restored like any other workspace file: the workspace set never stages or sweeps that shape', async () => {
+    mkdirSync(join(data, 'workspace', 'notes'), { recursive: true });
+    writeFileSync(join(data, 'workspace', 'notes', restoreTemp), 'workspace file');
+    const m = manager();
+    const created = await m.createBackup();
+    expect(created.success, String(created.error)).toBe(true);
+    rmSync(join(data, 'workspace', 'notes', restoreTemp));
+
+    const done = await m.restoreBackup(created.path, { allowUnverified: true });
+    expect(done.success, String(done.error)).toBe(true);
+    expect(readFileSync(join(data, 'workspace', 'notes', restoreTemp), 'utf8')).toBe('workspace file');
     expect(done.skipped).toEqual([]);
     expect(done.skipped_reasons).toBeUndefined();
   });

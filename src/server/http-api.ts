@@ -179,7 +179,7 @@ import { InputRequiredError, isInputRequired } from '../core/input-required.js';
 import { parseAcknowledged, removeBackupsOutside, removeOwedEntries, sameUnknownSet, scanDataDir, type WorkspaceErasure, type WorkspaceWalk } from '../core/data-dir-erase.js';
 import type { WorkspaceAccess } from '../core/workspace-access.js';
 import type { StagedArchive, WorkspaceManifest } from '../core/workspace-export.js';
-import { restoreLockHolder, restoreLockRefusal } from '../core/restore-lock.js';
+import { releaseRestoreLock, restoreLockCode, restoreLockHolder, restoreLockRefusal, takeRestoreLock } from '../core/restore-lock.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { quiesceBoundedJsonl } from '../core/bounded-jsonl-log.js';
 import { ArtifactFileRefusedError, ArtifactPlaceholderError } from '../core/artifact-store.js';
@@ -2347,7 +2347,9 @@ export class LynoxHTTPApi {
         error: 'An inbox backfill is running. Wait until it has finished, then erase.' + restart,
       };
     }
-    if (engine.getBackupManager()?.busy === true) {
+    // The restore lock too: after a successful restore or import it stays held until the exit,
+    // which would cut off an erasure started in between.
+    if (engine.getBackupManager()?.busy === true || restoreLockHolder() !== null) {
       return {
         code: 'backup_running',
         error: 'A backup or restore is running. Wait until it has finished, then erase.',
@@ -14945,12 +14947,14 @@ export class LynoxHTTPApi {
         // asks before it sends this.
         const allowUnverified = (body as { allow_unverified?: unknown } | null)?.allow_unverified === true;
         const result = await bm.restoreBackup(backupPath, { allowUnverified });
-        // `backup_path`: where an entry the restore left out (`skipped`) can still be taken from by hand.
-        jsonResponse(res, result.success ? 200 : result.code !== undefined ? 409 : 500, result.success ? { ...result, backup_path: backupPath } : result);
-        // Auto-restart after successful restore so restored data takes effect
+        // Auto-restart after successful restore so restored data takes effect. Scheduled before the
+        // answer is written: a successful restore holds the restore lock until the exit, so a throw
+        // while writing the answer must not skip it.
         if (result.success) {
           setTimeout(() => { process.exit(0); }, 500);
         }
+        // `backup_path`: where an entry the restore left out (`skipped`) can still be taken from by hand.
+        jsonResponse(res, result.success ? 200 : result.code !== undefined ? 409 : 500, result.success ? { ...result, backup_path: backupPath } : result);
       } catch (err: unknown) {
         errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
       }
@@ -17370,6 +17374,10 @@ export class LynoxHTTPApi {
         return;
       }
 
+      // Whether this request took the restore lock, and whether it has scheduled the exit after a
+      // success: a failure before that releases the lock, one after it leaves it to the exit.
+      let lockTaken = false;
+      let exitScheduled = false;
       try {
         const importer = this._getMigrationImporter();
         if (!importer) {
@@ -17397,20 +17405,21 @@ export class LynoxHTTPApi {
           jsonResponse(res, 409, { error: importRefusal(), code: 'workspace_sidecar_mode' });
           return;
         }
-        // A backup restore or another import holding the restore lock: refused before the shutdown
-        // below, which would end the process under the running one. `importer.restore()` takes the
-        // lock itself; this only answers early.
-        const lockHeldBy = restoreLockHolder();
+        // The restore lock is taken here, synchronously, before the shutdown: while a backup restore
+        // or another import holds it, this import is refused and nothing is shut down. The lock is
+        // handed to `importer.restore` (`lockHeld`), which does not take it again.
+        const lockHeldBy = takeRestoreLock('import');
         if (lockHeldBy !== null) {
-          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy), code: lockHeldBy === 'restore' ? 'restore_in_progress' : 'import_in_progress' });
+          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy, 'import'), code: restoreLockCode(lockHeldBy) });
           return;
         }
+        lockTaken = true;
         this._restoring = true;
         // Mails waiting for the inbox classifier are surfaced unclassified rather than classified
         // first, so a backlog does not hold the restore.
         await this.engine?.shutdown({ inboxBacklog: 'dead-letter' }); // a throw ends here, before the restore: it must not run under an open store
 
-        const verification = importer.restore();
+        const verification = importer.restore(undefined, { lockHeld: true });
 
         // Cleanup crypto material
         importer.cleanup();
@@ -17419,16 +17428,18 @@ export class LynoxHTTPApi {
         // Invalidate the migration token (one-time use)
         delete process.env['LYNOX_MIGRATION_TOKEN'];
 
-        jsonResponse(res, 200, { success: true, verification });
-
-        // Auto-restart so engine loads the imported data
+        // Auto-restart so engine loads the imported data. Scheduled before the answer is written, so
+        // a throw while writing it cannot leave the lock held without an exit.
         setTimeout(() => { process.exit(0); }, 1000);
+        exitScheduled = true;
+        jsonResponse(res, 200, { success: true, verification });
       } catch (err: unknown) {
         this._migrationImporter?.cleanup();
         this._migrationImporter = null;
+        if (lockTaken && !exitScheduled) releaseRestoreLock('import');
         errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
         // The engine is closed: a restart opens what the restore left.
-        if (this._restoring) setTimeout(() => { process.exit(1); }, 1000);
+        if (this._restoring && !exitScheduled) setTimeout(() => { process.exit(1); }, 1000);
       }
     });
 

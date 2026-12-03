@@ -13,18 +13,30 @@
  * in a process of its own. A restore started from any other process (a command-line restore, should
  * one ever be added) must solve the lock anew, across processes, for example with a lock file in
  * the data dir.
+ *
+ * Library callers: `BackupManager` is exported from the package entry (`src/index.ts`). A caller
+ * that does not end its process after a successful `restoreBackup` keeps the lock held: every later
+ * restore and import in that process is refused for the rest of its life.
  */
 
 /** Who holds the lock. */
 export type RestoreLockHolder = 'restore' | 'import';
 
-/** The text of a replacement refused because a restore is running. */
+/** A restore refused because a restore is running. */
 export const RESTORE_RUNNING = 'A restore is already running, so this one was not started. Wait for the running restore: when it succeeds, the instance restarts. ' +
   'If the instance does not restart, the running restore did not succeed, and you can start a restore again.';
 
-/** The text of a replacement refused because a migration import is running. */
-export const IMPORT_RUNNING = 'A migration import is already running, so this one was not started. Wait for the running import: when it ends, the instance restarts. ' +
-  'If the instance does not restart, the running import did not end, and you can start again.';
+/** A restore refused because a migration import is running. */
+export const RESTORE_REFUSED_FOR_IMPORT = 'A migration import is running, so this restore was not started. When the import is done, the instance restarts, whether the import succeeded or not. ' +
+  'After the restart, you can start the restore again.';
+
+/** A migration import refused because another import is running. */
+export const IMPORT_RUNNING = 'A migration import is already running, so this import was not started. When the running import is done, the instance restarts, whether it succeeded or not. ' +
+  'After the restart, you can start the import again.';
+
+/** A migration import refused because a restore is running. */
+export const IMPORT_REFUSED_FOR_RESTORE = 'A restore is running, so this import was not started. Wait for the restore: when it succeeds, the instance restarts. ' +
+  'If the instance does not restart, the restore did not succeed. Either way, you can then start the import again.';
 
 /**
  * Kept on `globalThis` under a registered symbol rather than in a module variable: a second copy of
@@ -36,9 +48,15 @@ type Slot = { holder: RestoreLockHolder | null };
 const slot: Slot = ((globalThis as Record<symbol, unknown>)[SLOT] as Slot | undefined) ?? { holder: null };
 (globalThis as Record<symbol, unknown>)[SLOT] = slot;
 
-/** The refusal text for a taker that finds the lock held by `by`. */
-export function restoreLockRefusal(by: RestoreLockHolder): string {
-  return by === 'restore' ? RESTORE_RUNNING : IMPORT_RUNNING;
+/** The refusal text for `taker`, which found the lock held by `holder`. */
+export function restoreLockRefusal(holder: RestoreLockHolder, taker: RestoreLockHolder): string {
+  if (taker === 'restore') return holder === 'restore' ? RESTORE_RUNNING : RESTORE_REFUSED_FOR_IMPORT;
+  return holder === 'import' ? IMPORT_RUNNING : IMPORT_REFUSED_FOR_RESTORE;
+}
+
+/** The result code of a refusal because `holder` holds the lock. */
+export function restoreLockCode(holder: RestoreLockHolder): 'restore_in_progress' | 'import_in_progress' {
+  return holder === 'restore' ? 'restore_in_progress' : 'import_in_progress';
 }
 
 /**

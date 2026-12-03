@@ -1,14 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BackupManager, IMPORT_RUNNING, RESTORE_RUNNING, type RestoreResult } from './backup.js';
+import { BackupManager, IMPORT_REFUSED_FOR_RESTORE, IMPORT_RUNNING, RESTORE_REFUSED_FOR_IMPORT, RESTORE_RUNNING, type RestoreResult } from './backup.js';
 import { reloadConfig } from './config.js';
 import { EngineDb } from './engine-db.js';
 import { MigrationExporter } from './migration-export.js';
 import { MigrationImporter, RestoreLockedError } from './migration-import.js';
 import { deriveTransferKey, deserializePublicKey, generateEphemeralKeypair, serializePublicKey } from './migration-crypto.js';
-import { _resetRestoreLockForTests, restoreLockHolder } from './restore-lock.js';
+import { _resetRestoreLockForTests, restoreLockHolder, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
 import { _resetWorkspaceAccess } from './workspace-access.js';
 
 // The restore and the migration import share one process-wide lock: a second taker is refused at
@@ -79,6 +79,17 @@ describe('the restore lock', { timeout: 30_000 }, () => {
     expect(restoreLockHolder()).toBeNull();
   });
 
+  it('words each refusal for who holds the lock and who was refused', () => {
+    expect(RESTORE_RUNNING).toBe('A restore is already running, so this one was not started. Wait for the running restore: when it succeeds, the instance restarts. If the instance does not restart, the running restore did not succeed, and you can start a restore again.');
+    expect(RESTORE_REFUSED_FOR_IMPORT).toBe('A migration import is running, so this restore was not started. When the import is done, the instance restarts, whether the import succeeded or not. After the restart, you can start the restore again.');
+    expect(IMPORT_RUNNING).toBe('A migration import is already running, so this import was not started. When the running import is done, the instance restarts, whether it succeeded or not. After the restart, you can start the import again.');
+    expect(IMPORT_REFUSED_FOR_RESTORE).toBe('A restore is running, so this import was not started. Wait for the restore: when it succeeds, the instance restarts. If the instance does not restart, the restore did not succeed. Either way, you can then start the import again.');
+    expect(restoreLockRefusal('restore', 'restore')).toBe(RESTORE_RUNNING);
+    expect(restoreLockRefusal('import', 'restore')).toBe(RESTORE_REFUSED_FOR_IMPORT);
+    expect(restoreLockRefusal('import', 'import')).toBe(IMPORT_RUNNING);
+    expect(restoreLockRefusal('restore', 'import')).toBe(IMPORT_REFUSED_FOR_RESTORE);
+  });
+
   it('refuses a second restore at once while the first runs, without waiting for it', async () => {
     const m = manager();
     const path = await backupThenChange(m);
@@ -93,7 +104,7 @@ describe('the restore lock', { timeout: 30_000 }, () => {
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('backed up');
   });
 
-  it('refuses an import while a restore runs, with the restore text', async () => {
+  it('refuses an import while a restore runs, with the import-refused text', async () => {
     const m = manager();
     const path = await backupThenChange(m);
     const importer = receivedImporter();
@@ -102,7 +113,7 @@ describe('the restore lock', { timeout: 30_000 }, () => {
     try { importer.restore(); } catch (err) { refused = err; }
     expect(refused).toBeInstanceOf(RestoreLockedError);
     expect((refused as RestoreLockedError).heldBy).toBe('restore');
-    expect((refused as Error).message).toBe(RESTORE_RUNNING);
+    expect((refused as Error).message).toBe(IMPORT_REFUSED_FOR_RESTORE);
     expect((await first).success).toBe(true);
   });
 
@@ -114,8 +125,7 @@ describe('the restore lock', { timeout: 30_000 }, () => {
     importer.restore(() => { during ??= m.restoreBackup(path, { allowUnverified: true }); });
     expect(during).not.toBeNull();
     const refused = await (during as unknown as Promise<RestoreResult>);
-    expect(refused).toEqual({ success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: 'import_in_progress', error: IMPORT_RUNNING });
-    expect(IMPORT_RUNNING).toBe('A migration import is already running, so this one was not started. Wait for the running import: when it ends, the instance restarts. If the instance does not restart, the running import did not end, and you can start again.');
+    expect(refused).toEqual({ success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: 'import_in_progress', error: RESTORE_REFUSED_FOR_IMPORT });
     // Nothing was replaced by the refused restore.
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
     // The import succeeded, and its route ends the process: the lock stays held until then.
@@ -131,7 +141,7 @@ describe('the restore lock', { timeout: 30_000 }, () => {
 
     const again = await manager().restoreBackup(path, { allowUnverified: true });
     expect(again).toEqual({ success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: 'restore_in_progress', error: RESTORE_RUNNING });
-    expect(() => receivedImporter().restore()).toThrow(RESTORE_RUNNING);
+    expect(() => receivedImporter().restore()).toThrow(IMPORT_REFUSED_FOR_RESTORE);
     expect(restoreLockHolder()).toBe('restore');
   });
 
@@ -154,7 +164,50 @@ describe('the restore lock', { timeout: 30_000 }, () => {
     expect(restoreLockHolder()).toBeNull();
   });
 
-  it('is free again after an import that throws', () => {
+  it('refuses an import while another import holds the lock, with the import text', () => {
+    expect(takeRestoreLock('import')).toBeNull();
+    expect(() => receivedImporter().restore()).toThrow(IMPORT_RUNNING);
+    expect(restoreLockHolder()).toBe('import');
+  });
+
+  it('takes the lock before the import runs and frees it when the import throws', () => {
+    const importer = receivedImporter();
+    let inside: unknown = 'not called';
+    vi.spyOn(importer as unknown as { restoreLocked: () => unknown }, 'restoreLocked').mockImplementation(() => {
+      inside = restoreLockHolder();
+      throw new Error('import failed');
+    });
+    expect(() => importer.restore()).toThrow('import failed');
+    expect(inside).toBe('import');
+    expect(restoreLockHolder()).toBeNull();
+  });
+
+  it('with lockHeld, runs under the lock its caller took, does not take it again, and keeps it on success', () => {
+    expect(takeRestoreLock('import')).toBeNull();
+    const importer = receivedImporter();
+    let inside: unknown = 'not called';
+    importer.restore(() => { if (inside === 'not called') inside = restoreLockHolder(); }, { lockHeld: true });
+    expect(inside).toBe('import');
+    expect(restoreLockHolder()).toBe('import');
+  });
+
+  it('with lockHeld, refuses when the caller does not hold the lock for an import, and leaves a restore\'s lock alone', () => {
+    expect(() => receivedImporter().restore(undefined, { lockHeld: true })).toThrow('does not hold the restore lock');
+    expect(restoreLockHolder()).toBeNull();
+    expect(takeRestoreLock('restore')).toBeNull();
+    expect(() => receivedImporter().restore(undefined, { lockHeld: true })).toThrow('does not hold the restore lock');
+    expect(restoreLockHolder()).toBe('restore');
+  });
+
+  it('with lockHeld, frees the lock when the import throws', () => {
+    expect(takeRestoreLock('import')).toBeNull();
+    const importer = receivedImporter();
+    vi.spyOn(importer as unknown as { restoreLocked: () => unknown }, 'restoreLocked').mockImplementation(() => { throw new Error('import failed'); });
+    expect(() => importer.restore(undefined, { lockHeld: true })).toThrow('import failed');
+    expect(restoreLockHolder()).toBeNull();
+  });
+
+  it('is free again after an import that throws on damaged data', () => {
     const importer = receivedImporter();
     // Every received chunk overwritten: the restore's checks refuse it before anything is replaced.
     const received = (importer as unknown as { session: { receivedChunks: Map<number, Buffer> } }).session.receivedChunks;

@@ -38,7 +38,7 @@ import { exactHeldInFiles, writeExactMarkerInFile } from './history-markers.js';
 import { shellIsolation } from './shell-isolation.js';
 import { importRefusal } from './sidecar-refusals.js';
 import { removeStaleStages, stageIn, statEntry, type StageEntry } from './workspace-fd.js';
-import { releaseRestoreLock, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
+import { releaseRestoreLock, restoreLockHolder, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
 import type { ExportedSecret } from './migration-export.js';
 import { deriveEngineEncKey } from './engine-db.js';
 import { deriveHistoryEncKey } from './run-history.js';
@@ -349,7 +349,7 @@ const SAFE_CONFIG_FIELDS = new Set([
 export class RestoreLockedError extends Error {
   readonly heldBy: RestoreLockHolder;
   constructor(heldBy: RestoreLockHolder) {
-    super(restoreLockRefusal(heldBy));
+    super(restoreLockRefusal(heldBy, 'import'));
     this.name = 'RestoreLockedError';
     this.heldBy = heldBy;
   }
@@ -751,22 +751,28 @@ export class MigrationImporter {
    * Restore all received data to the local data directory.
    * Must be called after all chunks are received.
    *
-   * Under the process-wide restore lock (`restore-lock.ts`), shared with the backup restore: while
-   * a restore or another import holds it, this one is refused at once with the holder's text
-   * (`RestoreLockedError`). After an import that succeeded the lock stays held: the route ends the
-   * process right after, so the engine opens the imported files, and until then nothing may
-   * replace them again. An import that throws releases it.
+   * Under the process-wide restore lock (`restore-lock.ts`), shared with the backup restore. Without
+   * `lockHeld`, it takes the lock here: while a restore or another import holds it, this one is
+   * refused at once (`RestoreLockedError`). With `lockHeld`, the caller has already taken it for an
+   * import and hands it over; the import checks that it is held for an import and does not take it
+   * again. Either way, an import that throws releases it, and one that succeeds leaves it held: its
+   * caller ends the process right after, so the engine opens the imported files.
    *
    * @param onProgress - Optional progress callback
+   * @param options.lockHeld - The caller already holds the restore lock for an import
    * @returns Verification summary
    * @throws If not all chunks received, the restore lock is held, or restoration fails
    */
-  restore(onProgress?: ImportProgressCallback | undefined): ImportVerification {
+  restore(onProgress?: ImportProgressCallback | undefined, options: { lockHeld?: boolean } = {}): ImportVerification {
     if (!this.session?.manifest || !this.isComplete()) {
       throw new Error('Cannot restore — not all chunks received.');
     }
-    const heldBy = takeRestoreLock('import');
-    if (heldBy !== null) throw new RestoreLockedError(heldBy);
+    if (options.lockHeld === true) {
+      if (restoreLockHolder() !== 'import') throw new Error('Cannot restore: the caller does not hold the restore lock for an import.');
+    } else {
+      const heldBy = takeRestoreLock('import');
+      if (heldBy !== null) throw new RestoreLockedError(heldBy);
+    }
     try {
       return this.restoreLocked(onProgress);
     } catch (err) {

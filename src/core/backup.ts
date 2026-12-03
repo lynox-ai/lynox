@@ -31,8 +31,8 @@ export function backupFailureDetail(reason: string | undefined, fallback: string
 }
 
 export { OMITTED_SIDECAR };
-import { releaseRestoreLock, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
-export { IMPORT_RUNNING, RESTORE_RUNNING } from './restore-lock.js';
+import { releaseRestoreLock, restoreLockCode, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
+export { IMPORT_REFUSED_FOR_RESTORE, IMPORT_RUNNING, RESTORE_REFUSED_FOR_IMPORT, RESTORE_RUNNING } from './restore-lock.js';
 import { closeAnchor, copyOut, FOLD_PROBE_NAME, isRestoreStageName, isStageName, listDir, namesFoldAt, openAnchor, removeStaleStages, stageIn, statEntry, unlinkAt, WorkspaceAccessError, type StageEntry, type StagedWrite, type WorkspaceAnchor } from './workspace-fd.js';
 
 /**
@@ -343,15 +343,24 @@ const COPY_FILES = BACKUP_COPY_FILES;
 const STAGING_TEMP = /\.[0-9a-f]{16}\.restore-staging$/;
 
 /** Why an entry whose name has the restore's own stage shape is not written back (`skipped_reasons`). */
-export const RESTORE_STAGE_SKIPPED = 'its name has the shape of the restore\'s own temporary files, which a restore removes from its folder as a leftover; it stays in the backup';
+export const RESTORE_STAGE_SKIPPED = 'its name looks like one of the restore\'s own temporary files, which a restore deletes as leftovers; it was not restored and stays in the backup';
+
+/**
+ * Whether `path` is a data-dir entry whose name has the restore's own stage shape. Only outside the
+ * workspace: the data-dir set stages under that shape and the restore sweeps it there, while the
+ * workspace set stages under the generic shape and never sweeps this one.
+ */
+function isDataDirRestoreStage(path: string): boolean {
+  return !path.startsWith(WORKSPACE_PREFIX) && isRestoreStageName(path.slice(path.lastIndexOf('/') + 1));
+}
 
 /**
  * A temp of a write in flight or a crashed one: the older restore temp, or the fd module's generic
  * stage (`.lynox-stage-<24 hex>`, which the artifact store writes, and the workspace restore). A
  * backup taken while one was in flight holds it; it is nobody's file, so it is neither written back
- * nor named. Not the restore's own data-dir temp (`isRestoreStageName`): a file of that shape is not
- * written back either, since the next restore would sweep it, but it is named in `skipped`, so a
- * file of the user's that happens to carry the name does not vanish without a word.
+ * nor named. Not the restore's own data-dir temp (`isDataDirRestoreStage`): a data-dir file of that
+ * shape is not written back either, since the next restore would sweep it, but it is named in
+ * `skipped`, so a file of the user's that happens to carry the name does not vanish without a word.
  * So is the fold probe's file (`FOLD_PROBE_NAME`): written back, the next probe in its folder would
  * remove it as a crash's leftover.
  */
@@ -370,7 +379,7 @@ function isTempName(path: string): boolean {
  * the temp of its neighbour.
  */
 function isBackedUpEntryPath(path: string): boolean {
-  if (isTempName(path) || isRestoreStageName(path.slice(path.lastIndexOf('/') + 1))) return false;
+  if (isTempName(path) || isDataDirRestoreStage(path)) return false;
   const slash = path.indexOf('/');
   if (slash === -1) return SQLITE_DBS.includes(path) || COPY_FILES.includes(path);
   return COPY_DIRS.includes(path.slice(0, slash));
@@ -1031,7 +1040,7 @@ export class BackupManager {
   async restoreBackup(backupPath: string, options: RestoreOptions = {}): Promise<RestoreResult> {
     const heldBy = takeRestoreLock('restore');
     if (heldBy !== null) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: heldBy === 'restore' ? 'restore_in_progress' : 'import_in_progress', error: restoreLockRefusal(heldBy) };
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: restoreLockCode(heldBy), error: restoreLockRefusal(heldBy, 'restore') };
     }
     let succeeded = false;
     this._running++;
@@ -1134,7 +1143,7 @@ export class BackupManager {
     // restore would sweep it from its folder as a crashed restore's leftover.
     const skippedReasons: Record<string, string> = {};
     for (const path of skipped) {
-      if (isRestoreStageName(path.slice(path.lastIndexOf('/') + 1))) skippedReasons[path] = RESTORE_STAGE_SKIPPED;
+      if (isDataDirRestoreStage(path)) skippedReasons[path] = RESTORE_STAGE_SKIPPED;
     }
     const duplicate = duplicateEntry(written.map(entry => entry.path));
     if (duplicate !== null) {
