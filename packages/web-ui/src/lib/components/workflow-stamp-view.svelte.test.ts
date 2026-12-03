@@ -650,7 +650,18 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		});
 		await click(q('stamp-review'));
 		expect(target.querySelectorAll('[data-stamp-changed]')).toHaveLength(0);
-		await click(q('stamp-confirm'));
+		// The line stays in sight, as a short one does in a high enough frame (jsdom holds nothing, so
+		// it is set here); one that scrolls is brought to the top instead (the next describe).
+		const realStyle = window.getComputedStyle;
+		window.getComputedStyle = ((el: Element) => {
+			const style = realStyle(el);
+			return el.hasAttribute('data-dialog-status') ? ({ ...style, position: 'sticky' } as CSSStyleDeclaration) : style;
+		}) as typeof window.getComputedStyle;
+		try {
+			await click(q('stamp-confirm'));
+		} finally {
+			window.getComputedStyle = realStyle;
+		}
 		const stepEls = [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-step"]')];
 		expect(stepEls.map((s) => s.hasAttribute('data-stamp-changed'))).toEqual([false, true]);
 		expect(stepEls.map((s) => s.querySelector('[data-testid="stamp-changed-mark"]')?.textContent?.trim() ?? null)).toEqual([null, 'Geändert']);
@@ -1126,9 +1137,14 @@ describe('the review keeps its reason and its buttons in sight', () => {
 		expect(scrolled).toContain(mark);
 	});
 
-	it('parts that scroll with the frame keep nothing clear, however high they are', async () => {
+	it('parts that scroll with the frame keep nothing clear, however high they are, and a line that scrolls is brought to the top with the mark below it', async () => {
 		await open('owner', WF, changedTwice());
 		await click(q('stamp-review'));
+		// The frame is scrolled 50 down and sits 20 below the viewport's top; the line, laid out at the
+		// viewport's top, is 30 into the frame's content.
+		let top = 50;
+		Object.defineProperty(frame(), 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+		Object.defineProperty(frame(), 'getBoundingClientRect', { configurable: true, value: () => ({ x: 0, y: 20, top: 20, left: 0, right: 0, bottom: 520, width: 0, height: 500, toJSON: () => ({}) }) });
 		const restore = layOut(64, 52, false);
 		try {
 			await click(q('stamp-confirm'));
@@ -1138,7 +1154,10 @@ describe('the review keeps its reason and its buttons in sight', () => {
 		const mark = q('stamp-dialog')!.querySelector<HTMLElement>('[data-stamp-changed]');
 		expect(frame().style.scrollPaddingTop).toBe('');
 		expect(frame().style.scrollPaddingBottom).toBe('');
-		expect(scrolled).toContain(mark);
+		// The mark is focused without scrolling it to the top, which would push the line out of sight.
+		expect(document.activeElement).toBe(mark);
+		expect(scrolled).not.toContain(mark);
+		expect(top).toBe(30);
 	});
 
 	it('a reload that marks nothing puts the focus on the heading, not on the confirm', async () => {

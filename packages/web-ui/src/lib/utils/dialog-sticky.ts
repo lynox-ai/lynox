@@ -46,8 +46,19 @@ export function holdScrollPadding(frame: HTMLElement): () => void {
 	return () => { sizes?.disconnect(); parts?.disconnect(); };
 }
 
-/** Brings a marked part of the review into sight below the status line and above the foot. */
+/**
+ * Brings a marked part of the review into sight below the status line and above the foot. A status
+ * line that does not stay in sight (longer than it may be to stay, or a low frame) is brought to the
+ * top of the frame instead, with the marked part below it as far as the frame reaches: the mark
+ * without the line that says why it is there reads as nothing, so the line's start comes first.
+ */
 export function bringIntoReview(frame: HTMLElement, el: HTMLElement): void {
 	syncScrollPadding(frame);
+	const status = frame.querySelector<HTMLElement>(':scope > [data-dialog-status]');
+	if (status !== null && typeof getComputedStyle === 'function' && getComputedStyle(status).position !== 'sticky') {
+		const top = status.getBoundingClientRect().top - frame.getBoundingClientRect().top + frame.scrollTop;
+		frame.scrollTop = Math.max(0, top);
+		return;
+	}
 	el.scrollIntoView?.({ block: 'nearest' });
 }
