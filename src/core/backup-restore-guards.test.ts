@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,7 +38,7 @@ vi.mock('node:fs', async (importOriginal) => {
   }
 });
 
-const { BackupManager, RESTORE_RUNNING } = await import('./backup.js');
+const { BackupManager, MANIFEST_MAX_BYTES, RESTORE_RUNNING } = await import('./backup.js');
 const { BACKUP_LIST_PROOF_FILE } = await import('./data-dir-inventory.js');
 const { reloadConfig } = await import('./config.js');
 const { _resetWorkspaceAccess } = await import('./workspace-access.js');
@@ -499,17 +499,43 @@ describe('a link inside the backup (the read side)', () => {
     expect(m.listBackups().map(b => b.backup_id)).toContain(id);
   });
 
-  it('a sparse manifest.json above the size readFileSync reads: unreadable, without a buffer of its size', async () => {
+  it('a sparse manifest.json past the default bound: refused by restore, verify and the list by its size, without a buffer of its size', async () => {
     writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
     const m = manager();
     const created = await m.createBackup();
-    truncateSync(join(created.path, 'manifest.json'), 2 ** 31);
+    const id = created.path.split('/').pop() as string;
+    writeFileSync(join(data, 'memory', 'x.md'), 'live');
+    // Sparse: the size is past the bound without the bytes on disk.
+    truncateSync(join(created.path, 'manifest.json'), MANIFEST_MAX_BYTES + 1);
+    const tooLarge = `manifest.json is larger than ${String(MANIFEST_MAX_BYTES)} bytes`;
     readHook.lengths = [];
-    const verify = m.verifyBackup(created.path);
-    expect(verify.valid).toBe(false);
-    expect(verify.errors).toEqual(['Invalid manifest.json']);
+
+    const result = await m.restoreBackup(created.path, { allowUnverified: true });
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(`Refusing to restore: ${tooLarge}. Nothing was replaced.`);
+    expect(m.verifyBackup(created.path)).toEqual({ valid: false, errors: [tooLarge], files_checked: 0 });
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(m.listBackups().map(b => b.backup_id)).not.toContain(id);
+      expect(stderr).toHaveBeenCalledWith(`[lynox:backup] ${JSON.stringify(id)}: ${tooLarge} — left out of the list\n`);
+    } finally {
+      stderr.mockRestore();
+    }
     // Refused by its size at the open: no read asks for the file's length.
     expect(Math.max(0, ...readHook.lengths)).toBeLessThan(1024 * 1024);
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('control: a manifest.json at the default bound is read', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const m = manager();
+    const created = await m.createBackup();
+    const at = join(created.path, 'manifest.json');
+    const text = readFileSync(at, 'utf8');
+    // JSON may end in whitespace: padded to exactly the bound, it parses as the same manifest.
+    writeFileSync(at, text + ' '.repeat(MANIFEST_MAX_BYTES - Buffer.byteLength(text)));
+    expect(statSync(at).size).toBe(MANIFEST_MAX_BYTES);
+    expect(m.verifyBackup(created.path)).toMatchObject({ valid: true, errors: [] });
   });
 
   it('control: the backups folder itself may be a link', async () => {
@@ -522,6 +548,84 @@ describe('a link inside the backup (the read side)', () => {
     const result = await m.restoreBackup(via, { allowUnverified: true });
     expect(result.success, String(result.error)).toBe(true);
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('backed up');
+  });
+});
+
+describe('the bound on manifest.json is the same for writing and for reading', () => {
+  /** The size of the manifest this data dir yields; the same for every backup of it. */
+  async function manifestSize(): Promise<number> {
+    const probeDir = join(tmp, 'probe-backups');
+    const probe = await new BackupManager(data, { backupDir: probeDir, retentionDays: 30, encrypt: false }, 'vault-key-bound').createBackup();
+    expect(probe.success, String(probe.error)).toBe(true);
+    const size = statSync(join(probe.path, 'manifest.json')).size;
+    rmSync(probeDir, { recursive: true, force: true });
+    return size;
+  }
+  const bounded = (max: number): InstanceType<typeof BackupManager> =>
+    new BackupManager(data, { backupDir, retentionDays: 30, encrypt: false, manifestMaxBytes: max }, 'vault-key-bound');
+
+  it('createBackup over the bound fails by name and leaves nothing in the backups folder', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const size = await manifestSize();
+    const result = await bounded(size - 1).createBackup();
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(`The backup's file list (manifest.json) would be ${String(size)} bytes, over the bound of ${String(size - 1)} bytes — no backup was written`);
+    expect(result.path).toBe('');
+    expect(existsSync(backupDir) ? readdirSync(backupDir) : []).toEqual([]);
+  });
+
+  it('control: a backup whose manifest is exactly at the bound is made, verified, listed and restored', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const size = await manifestSize();
+    const m = bounded(size);
+    const created = await m.createBackup();
+    expect(created.success, String(created.error)).toBe(true);
+    expect(statSync(join(created.path, 'manifest.json')).size).toBe(size);
+    expect(m.verifyBackup(created.path)).toMatchObject({ valid: true, errors: [] });
+    expect(m.listBackups().map(b => b.backup_id)).toContain(created.path.split('/').pop());
+    writeFileSync(join(data, 'memory', 'x.md'), 'live');
+    const result = await m.restoreBackup(created.path);
+    expect(result.success, String(result.error)).toBe(true);
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('backed up');
+  });
+
+  it('a manager with a smaller bound refuses a backup over it by name, on every read', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const created = await manager().createBackup();
+    const id = created.path.split('/').pop() as string;
+    const size = statSync(join(created.path, 'manifest.json')).size;
+    const m = new BackupManager(data, { backupDir, retentionDays: 30, encrypt: false, manifestMaxBytes: size - 1 }, null);
+    const tooLarge = `manifest.json is larger than ${String(size - 1)} bytes`;
+    writeFileSync(join(data, 'memory', 'x.md'), 'live');
+    const result = await m.restoreBackup(created.path, { allowUnverified: true });
+    expect(result.error).toBe(`Refusing to restore: ${tooLarge}. Nothing was replaced.`);
+    expect(m.verifyBackup(created.path)).toEqual({ valid: false, errors: [tooLarge], files_checked: 0 });
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(m.listBackups().map(b => b.backup_id)).not.toContain(id);
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('prune reads manifests within the same bound: one over it is neither counted nor removed', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const older = await manager().createBackup();
+    const newer = await manager().createBackup();
+    // Dated a year back, in a string of the same length: the manifest keeps its size.
+    const at = join(older.path, 'manifest.json');
+    const text = readFileSync(at, 'utf8');
+    const old = new Date(Date.now() - 365 * 24 * 3600 * 1000).toISOString();
+    writeFileSync(at, text.replace(older.manifest.created_at, old));
+    expect(statSync(at).size).toBe(Buffer.byteLength(text));
+    const size = Math.min(statSync(at).size, statSync(join(newer.path, 'manifest.json')).size);
+    const m = new BackupManager(data, { backupDir, retentionDays: 30, encrypt: false, manifestMaxBytes: size - 1 }, null);
+    expect(m.pruneBackups(30)).toBe(0);
+    expect(existsSync(older.path)).toBe(true);
+    // Control: within the default bound the older one is pruned.
+    expect(manager().pruneBackups(30)).toBe(1);
+    expect(existsSync(older.path)).toBe(false);
   });
 });
 
@@ -576,6 +680,48 @@ describe.skipIf(process.platform !== 'linux')('a FIFO where a backup file is rea
     } finally {
       stop();
     }
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('control (no FIFO): a larger file swapped in for an entry after the check is refused by its size, without a buffer of it', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const m = manager();
+    const created = await m.createBackup();
+    writeFileSync(join(data, 'memory', 'x.md'), 'live');
+    const entry = join(created.path, 'memory', 'x.md');
+    readHook.path = entry;
+    readHook.skip = 1; // the verify pass
+    readHook.run = () => {
+      // Sparse: the size without the bytes on disk.
+      truncateSync(entry, 64 * 1024 * 1024);
+      readHook.lengths = [];
+    };
+    const result = await m.restoreBackup(created.path, { allowUnverified: true });
+    expect(readHook.run).toBeNull(); // the hook ran
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Backup file changed after it was verified — refusing to restore: memory/x.md');
+    expect(Math.max(0, ...(readHook.lengths ?? []))).toBeLessThan(1024 * 1024);
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('swapped in for an entry after the check, right before the read: refused at once as changed', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const m = manager();
+    const created = await m.createBackup();
+    writeFileSync(join(data, 'memory', 'x.md'), 'live');
+    const entry = join(created.path, 'memory', 'x.md');
+    readHook.path = entry;
+    readHook.skip = 1; // the verify pass
+    readHook.run = () => {
+      rmSync(entry);
+      fifoAt(entry);
+    };
+    const began = Date.now();
+    const result = await m.restoreBackup(created.path, { allowUnverified: true });
+    expect(readHook.run).toBeNull(); // the hook ran
+    expect(Date.now() - began).toBeLessThan(UNBLOCK_MS / 2);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Backup file changed after it was verified — refusing to restore: memory/x.md');
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
   });
 });

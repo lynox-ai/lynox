@@ -96,12 +96,26 @@ export function backupSourceProblem(backupPath: string, entry: Pick<BackupFileEn
 }
 
 /**
+ * The largest `manifest.json` a backup writes and reads. One value on both sides: `createBackup`
+ * refuses by name to write a larger one, so no backup reports success that a restore would then
+ * refuse. Generous, because no backup limits how many files it holds: the largest manifest
+ * measured (937 entries, 195'189 bytes, about 210 bytes an entry) fits more than 300 times, about
+ * 320'000 entries. It bounds what a file planted in the backups folder costs in memory: the
+ * restore, the verify, the list and prune read the whole manifest.
+ */
+export const MANIFEST_MAX_BYTES = 64 * 1024 * 1024;
+
+/** What `createBackup` says when the manifest it built is over its bound; nothing is kept. */
+function manifestOverBound(bytes: number, max: number): string {
+  return `The backup's file list (manifest.json) would be ${String(bytes)} bytes, over the bound of ${String(max)} bytes — no backup was written`;
+}
+
+/**
  * A backup's `manifest.json`, read without following a link: it is read before any entry, and by
  * the list, whose answer carries its fields — a link would lead that read to a file of this machine.
  */
-const MANIFEST_READ_MAX = 2 ** 31 - 1;
-type ManifestRead = { ok: true; raw: Buffer } | { ok: false; why: 'missing' | 'link' | 'unreadable' };
-function readManifestFile(manifestPath: string): ManifestRead {
+type ManifestRead = { ok: true; raw: Buffer } | { ok: false; why: 'missing' | 'link' | 'too-large' | 'unreadable' };
+function readManifestFile(manifestPath: string, max: number): ManifestRead {
   let fd: number;
   try {
     // As the list's proof file is opened: a link fails the open (`O_NOFOLLOW`), and a FIFO is not
@@ -114,10 +128,9 @@ function readManifestFile(manifestPath: string): ManifestRead {
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) return { ok: false, why: 'unreadable' };
-    // The bound `readFileSync` holds itself (Node's `kIoMaxLength`): a larger file was never read
-    // before, and `createBackup` cannot write one, so it costs no backup. Without it a sparse file
-    // would allocate its whole size in memory.
-    if (st.size > MANIFEST_READ_MAX) return { ok: false, why: 'unreadable' };
+    // Refused by the size at the open, before a buffer of that size exists: a sparse file would
+    // otherwise allocate its whole size in memory. `createBackup` holds the same bound.
+    if (st.size > max) return { ok: false, why: 'too-large' };
     const buf = Buffer.alloc(st.size);
     let length = 0;
     for (let n = 1; n > 0 && length < buf.length; length += n) n = readSync(fd, buf, length, buf.length - length, length);
@@ -127,6 +140,13 @@ function readManifestFile(manifestPath: string): ManifestRead {
   } finally {
     closeSync(fd);
   }
+}
+
+/** What the restore and the verify say about a `manifest.json` they could not take. */
+function manifestRefusal(why: 'missing' | 'link' | 'too-large' | 'unreadable', max: number): string {
+  if (why === 'link') return 'manifest.json is a link inside the backup';
+  if (why === 'too-large') return `manifest.json is larger than ${String(max)} bytes`;
+  return 'Invalid manifest.json';
 }
 
 /** The first entry `backupSourceProblem` refuses, as its reason, or null. */
@@ -147,11 +167,20 @@ function backupSourceRefusal(backupPath: string, files: readonly BackupFileEntry
 function readEntryBytes(srcFile: string, entry: BackupFileEntry, encrypted: boolean): Buffer {
   let raw: Buffer;
   try {
-    // Not following a link set after `backupSourceProblem` ran: a link here fails the open (ELOOP).
-    // A folder fails the read; any other kind is read once and must match the entry below.
-    const fd = openSync(srcFile, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    // Opened as `readManifestFile` opens: a link set after `backupSourceProblem` ran fails the open
+    // (ELOOP), and a FIFO swapped in is not waited on (`O_NONBLOCK`) — a wait here would hold the
+    // whole process. Only a file of the entry's size is read, and only up to that size, so a larger
+    // one costs no buffer of its size; the checksum below is over exactly the bytes read. The size
+    // also turns away a FIFO or a device (size 0) for any entry that is not empty, and an empty
+    // entry reads nothing; a folder fails the read. So no separate `isFile` is asked here.
+    const fd = openSync(srcFile, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     try {
-      raw = readFileSync(fd);
+      const st = fstatSync(fd);
+      if (st.size !== entry.size_bytes) throw new Error('not the file that was verified');
+      const buf = Buffer.alloc(st.size);
+      let length = 0;
+      for (let n = 1; n > 0 && length < buf.length; length += n) n = readSync(fd, buf, length, buf.length - length, length);
+      raw = buf.subarray(0, length);
     } finally {
       closeSync(fd);
     }
@@ -307,6 +336,11 @@ export interface BackupConfig {
   encrypt: boolean;
   /** Google Drive uploader instance (optional — set when Google auth is available). */
   gdriveUploader?: import('./backup-upload-gdrive.js').GDriveBackupUploader | undefined;
+  /**
+   * The largest `manifest.json` this manager writes and reads, in bytes; `MANIFEST_MAX_BYTES` when
+   * omitted. One value for both sides, so a backup it reports as made is one it can read back.
+   */
+  manifestMaxBytes?: number | undefined;
   /**
    * Asked at EVERY upload, not once at wiring: may this backup be uploaded at all?
    *
@@ -614,6 +648,8 @@ export class BackupManager {
   private readonly retentionDays: number;
   private readonly encrypt: boolean;
   private readonly vaultKey: string | null;
+  /** The bound on `manifest.json`, the same for writing it and for every read of it. */
+  private readonly manifestMax: number;
   private _gdriveUploader: import('./backup-upload-gdrive.js').GDriveBackupUploader | null;
   private readonly _uploadAllowed: () => boolean;
   /** Backups and restores running now; read by the Art. 17 erasure, which refuses while one is. */
@@ -657,6 +693,7 @@ export class BackupManager {
     this.vaultKey = vaultKey;
     this._gdriveUploader = config.gdriveUploader ?? null;
     this._uploadAllowed = config.uploadAllowed ?? (() => true);
+    this.manifestMax = config.manifestMaxBytes ?? MANIFEST_MAX_BYTES;
   }
 
   /** Set Google Drive uploader (can be set after construction when auth becomes available). */
@@ -819,7 +856,12 @@ export class BackupManager {
         manifest.auth = { alg: 'hmac-sha256', mac: manifestMac({ ...manifest }, deriveManifestKey(this.vaultKey)) };
       }
 
-      writeFileSync(join(tmpDir, 'manifest.json'), JSON.stringify(manifest, null, 2), { mode: 0o600 });
+      const manifestText = JSON.stringify(manifest, null, 2);
+      const manifestBytes = Buffer.byteLength(manifestText);
+      // The bound every read holds: over it, fail by name here (the catch below removes the temp)
+      // rather than report a backup that restore, verify and the list would refuse.
+      if (manifestBytes > this.manifestMax) throw new Error(manifestOverBound(manifestBytes, this.manifestMax));
+      writeFileSync(join(tmpDir, 'manifest.json'), manifestText, { mode: 0o600 });
 
       // 8. Atomic rename tmp → final
       renameSync(tmpDir, finalDir);
@@ -982,9 +1024,9 @@ export class BackupManager {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Missing manifest.json' };
     }
 
-    const read = readManifestFile(manifestPath);
-    if (!read.ok && read.why === 'link') {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Refusing to restore: manifest.json is a link inside the backup. Nothing was replaced.' };
+    const read = readManifestFile(manifestPath, this.manifestMax);
+    if (!read.ok && (read.why === 'link' || read.why === 'too-large')) {
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Refusing to restore: ${manifestRefusal(read.why, this.manifestMax)}. Nothing was replaced.` };
     }
 
     let manifest: BackupManifest;
@@ -1343,8 +1385,12 @@ export class BackupManager {
       const manifestPath = join(this.backupDir, entry.name, 'manifest.json');
       if (!existsSync(manifestPath)) continue;
       try {
-        const read = readManifestFile(manifestPath);
-        if (!read.ok) continue;
+        const read = readManifestFile(manifestPath, this.manifestMax);
+        if (!read.ok) {
+          // Left out like any unreadable manifest, but not silently: its size is the reason.
+          if (read.why === 'too-large') process.stderr.write(`[lynox:backup] ${JSON.stringify(entry.name)}: ${manifestRefusal(read.why, this.manifestMax)} — left out of the list\n`);
+          continue;
+        }
         const raw = read.raw;
         const manifest = JSON.parse(raw.toString('utf-8')) as BackupManifest;
         seen.add(entry.name);
@@ -1397,7 +1443,7 @@ export class BackupManager {
       const manifestPath = join(this.backupDir, entry.name, 'manifest.json');
       if (!existsSync(manifestPath)) continue;
       try {
-        const read = readManifestFile(manifestPath);
+        const read = readManifestFile(manifestPath, this.manifestMax);
         if (!read.ok) continue;
         const manifest = JSON.parse(read.raw.toString('utf-8')) as BackupManifest;
         backups.push({ name: entry.name, createdAt: new Date(manifest.created_at) });
@@ -1430,8 +1476,8 @@ export class BackupManager {
     if (!existsSync(manifestPath)) {
       return { valid: false, errors: ['Missing manifest.json'], files_checked: 0 };
     }
-    const read = readManifestFile(manifestPath);
-    if (!read.ok) return { valid: false, errors: [read.why === 'link' ? 'manifest.json is a link inside the backup' : 'Invalid manifest.json'], files_checked: 0 };
+    const read = readManifestFile(manifestPath, this.manifestMax);
+    if (!read.ok) return { valid: false, errors: [manifestRefusal(read.why, this.manifestMax)], files_checked: 0 };
     try {
       const manifest = JSON.parse(read.raw.toString('utf-8')) as BackupManifest;
       const unrestorable = unrestorableEntry(manifest.files);
