@@ -189,13 +189,14 @@
 									     where it does not. 28rem with this cell's padding: measured in Chrome, the four other columns need
 									     at most 410px (DE, an undo's title, every status chip, „1500/1500“, „1234.56 USD“); the rest is room
 									     for a longer count or amount. Only on a list of 40rem or more, so the host keeps at least 12rem: with the
-									     side bar pinned at md the list is narrower, and the column shares as below md. On the box, not the
+									     side bar pinned at md the list is narrower, and the host column shares as below md (the chip still
+									     breaks after its „·“ there, which only eases the column). On the box, not the
 									     cell: a browser ignores a cell's max-width. -->
 									<td class="py-2 pr-3 hidden sm:table-cell md:@min-[40rem]:[&_code]:w-max md:@min-[40rem]:[&_code]:max-w-[calc(100cqw-28rem)]" data-testid="bulk-run-host">{@render system(run)}</td>
 									<td class="py-2 pr-3">
 										<!-- The chip may break after its „·“ and nowhere else: below sm the status column is as wide as
 										     its longest part and the run column gets the rest (U-352); from sm to md it stays on one line;
-										     from md the host keeps its width and the chip gives way (U-338). -->
+										     from md the chip gives way, so the host can keep its width (U-338). -->
 										<span class="{chipClass} sm:whitespace-nowrap md:whitespace-normal {run.phase === 'done' ? 'bg-success/15 text-success' : run.haltReason && !bulkWaitsForStart(run) ? 'bg-warning/15 text-warning' : 'bg-bg-muted text-text-muted'}" data-testid="bulk-run-phase"><span class="whitespace-nowrap">{chip.head}</span>{chip.tail !== null ? ' ' : ''}{#if chip.tail !== null}<span class="whitespace-nowrap">{chip.tail}</span>{/if}</span>
 										{#if run.writeForm === 'unmeasured'}
 											<span class="{chipClass} whitespace-nowrap bg-warning/15 text-warning">{t('bulk.unmeasured_chip')}</span>
