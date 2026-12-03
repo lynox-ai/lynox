@@ -2345,8 +2345,14 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 						const data = JSON.parse(line.slice(6)) as Record<string, unknown>;
 						if (eventType === 'done') sawTerminal = true;
 						else if (eventType === 'error' && !isRecoveredError(data)) sawErrorEvent = true;
-						handleSSEEvent(eventType, data, assistantIdx, userMsgIdx, { deferErrorDisposition: true });
-						if (eventSeq > 0) lastAppliedSeq = eventSeq;
+						// The events write into the open chat by index, and into its shared state (the
+						// card of a question). Once another thread is open, or a newer run or re-attach
+						// owns that state, they are not this run's to write; the run's end is still read
+						// above.
+						if (streamEpoch === epoch && sessionId === sid) {
+							handleSSEEvent(eventType, data, assistantIdx, userMsgIdx, { deferErrorDisposition: true });
+							if (eventSeq > 0) lastAppliedSeq = eventSeq;
+						}
 					} catch { /* skip malformed SSE events */ }
 					eventType = '';
 					eventSeq = 0;
@@ -2547,7 +2553,12 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// Skipped after a reconcile: `messages` was just replaced from the server, so
 	// `assistantIdx` no longer addresses this turn's bubble — and the reconciled
 	// messages already carry whatever the server persisted.
-	const lastMsg = reconciledAfterDrop ? undefined : messages[assistantIdx];
+	// Only on the run's own bubble: after a switch the index addresses a message of another
+	// thread, and this would strip and mark that one. The bubble is the run's own while it is the
+	// same object, or while the run's thread is open and no newer run or re-attach owns it (its
+	// copy loaded again, which the read loop above wrote into).
+	const ownBubble = messages[assistantIdx] === turn.assistantMsg || (streamEpoch === epoch && sessionId === sid);
+	const lastMsg = reconciledAfterDrop || !ownBubble ? undefined : messages[assistantIdx];
 	if (lastMsg && lastMsg.role === 'assistant' && lastMsg.content && !lastMsg.followUps) {
 		const parsed = parseFollowUps(lastMsg.content);
 		if (parsed.suggestions.length > 0) {
