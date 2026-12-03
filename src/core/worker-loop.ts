@@ -1196,7 +1196,8 @@ export class WorkerLoop {
     if (this.#slotLockedTold.size >= 1024) this.#slotLockedTold.clear();
     this.#slotLockedTold.set(task.id, tier);
     if (!this.notificationRouter.hasChannels()) return;
-    void this.notificationRouter.notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: notice, taskId: task.id, priority: RUN_END_LOOK.halted.priority });
+    // Only the owner can pick the tier's model, so only the owner's devices are told.
+    void this.notificationRouter.notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: notice, taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' });
   }
 
   /**

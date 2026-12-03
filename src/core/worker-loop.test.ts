@@ -6804,6 +6804,8 @@ describe('nothing that calls a model runs while a saved tier is locked', () => {
     await (loop as unknown as Exec).executeTask(task, null);
     expect((engine.getTaskManager()!.recordTaskRun as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBe(2);
     expect(router.notify).toHaveBeenCalledTimes(1);
+    // Only the owner can pick the model, so the push goes to the owner's devices alone.
+    expect((router.notify as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toMatchObject({ audience: 'owner' });
     // Another tier locked is news: told again.
     mockLockedTierSlots.mockReturnValue([{ tier: 'fast', model_id: 'other-model' }]);
     await (loop as unknown as Exec).executeTask(task, null);
