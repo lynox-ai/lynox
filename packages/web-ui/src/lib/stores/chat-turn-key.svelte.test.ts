@@ -785,4 +785,57 @@ describe('fixes around the key', () => {
 		live.close();
 		await settle();
 	});
+
+	it('a resend of an interrupted message that a scheduled question holds keeps the message\'s key, and the tap on the held bubble sends it', async () => {
+		saveThread([]);
+		transcript = {
+			messages: [{ role: 'user', content: 'go', client_key: KEY_A, created_at: '2026-01-01T00:00:00Z' }],
+			activeRun: { runId: 'r1', status: 'interrupted', lastPersistedSeq: 0 },
+		};
+		const SCHEDULED = { runs: [{ runId: 'sq1', threadId: 't1', status: 'awaiting_input', lastPersistedSeq: 0, attachable: false }] };
+		let activeAnswers: unknown[] = [];
+		let activeDefault: unknown = SCHEDULED;
+		serve((url) => (url.endsWith('/runs/active') ? json(activeAnswers.length > 0 ? activeAnswers.shift() : activeDefault) : undefined));
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getRunInterrupted()).toEqual({ runId: 'r1' });
+		// The nav's poll saw the question, as in the app.
+		const threads = await import('./threads.svelte.js');
+		const stopPoll = threads.startActiveRunsPoll(600_000);
+		await settle();
+		stopPoll();
+		expect(threads.getRunStatus('t1')).toBe('awaiting_input');
+		// Nothing waits when the resend asks first; the question is there when the send asks.
+		activeAnswers = [{ runs: [] }, SCHEDULED];
+		activeDefault = { runs: [] };
+		await store.retryInterruptedRun();
+		await settle();
+		expect(runPosts()).toBe(0);
+		const held = users().find((m) => m.held)!;
+		expect(held.turnKey).toBe(KEY_A);
+		await store.sendHeldMessage(held);
+		await settle();
+		expect(runKeys).toEqual([KEY_A]);
+	});
+
+	it('a stop after a wait for a key inside the busy poll ended on busy again stops the poll: nothing more is sent', async () => {
+		const busy = (): Response => json({ error: 'A run is already in progress for this session' }, 409);
+		serve((url, n) => {
+			if (!url.endsWith('/run')) return undefined;
+			if (n === 2) return json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 250 }, 409);
+			return busy();
+		});
+		void store.sendMessage('go');
+		await wait(3700);
+		await settle();
+		// The wait for the key went by and the poll sleeps again on a busy thread.
+		expect(runPosts()).toBe(3);
+		await store.abortRun();
+		await settle();
+		await wait(3400);
+		await settle();
+		expect(runPosts()).toBe(3);
+		expect(users()[0]!.failed).toBe(true);
+		expect(store.getIsStreaming()).toBe(false);
+	});
 });
