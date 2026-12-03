@@ -634,12 +634,25 @@ export const FOLD_PROBE_NAME = /^\.lynox-fold-probe-[0-9a-f]{12}-éa$/;
  * Whether the filesystem holding the directory `relDir` folds names: one file is made there under a
  * lower-case name with an accent in NFC form (O_EXCL|O_NOFOLLOW), then looked up in upper case and in
  * NFD form, each without following a link. Either lookup that finds an entry folds. The file is
- * removed again. `relDir` must exist; a link on the way to it is refused.
+ * removed again. `relDir` must exist; a link on the way to it is refused. A probe an earlier call
+ * left there (a crash between writing and removing it) is removed first: files and links of exactly
+ * `FOLD_PROBE_NAME`'s shape, through the folder's handle, never followed.
  */
 export function namesFoldAt(anchor: WorkspaceAnchor, relDir: string): boolean {
   const base = `.lynox-fold-probe-${randomBytes(6).toString('hex')}-éa`;
   const dir = walkDir(anchor, splitRel(relDir));
   try {
+    for (const left of readNames(dir)) {
+      const { text, exact } = decode(left);
+      if (!exact || !FOLD_PROBE_NAME.test(text)) continue;
+      const st = lstatOrNull(dir, left);
+      if (st === null || st.isDirectory()) continue;
+      try {
+        unlinkSync(at(dir, left));
+      } catch (err) {
+        if (errno(err) !== 'ENOENT') throw err;
+      }
+    }
     const name = Buffer.from(base, 'utf8');
     closeSync(openSync(at(dir, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, 0o600));
     try {
