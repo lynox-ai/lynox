@@ -296,7 +296,7 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
       // The options leave the box too (the mail channel lists them), so they are masked like the body.
       inquiry: { question: offBoxQuestion, options: inquiryOptions(options)?.map((o) => deps.maskOffBox(o)) },
     };
-    // A test run's question is its starter's alone (hand-run-door.ts, `inAnyHandRun`): no push to
+    // A test run's question is its starter's alone (hand-run-door.ts, `inAnyTestRun`): no push to
     // the owner and no delivery recorded, which would mail the owner that it reached nobody.
     if (!deps.handRun) {
       const record = deps.recordDelivery();

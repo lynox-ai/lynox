@@ -47,7 +47,7 @@ import { planOfTrigger, stampFromRow } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
-import { HAND_TEST_EFFECTS, HandRunDoor, inAnyHandRun, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
+import { HAND_TEST_EFFECTS, HandRunDoor, inAnyTestRun, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, runAsTestRun, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fetchPinned } from './network-guard.js';
 import { RunAbortedError } from './agent.js';
@@ -1120,7 +1120,9 @@ export class WorkerLoop {
     if (told) return;
     // Bounded, and only a new trigger can grow it: a trigger told again replaces its own key.
     if (!this.#notRunTold.has(task.id) && this.#notRunTold.size >= NOT_RUN_KEYS_MAX) this.#notRunTold.clear();
-    this.#notRunTold.set(task.id, key);
+    // Not marked told from inside a test run by hand: its push to the owner is dropped there
+    // (`#notify`), and the owner who stamps the proposal must still hear of the same refusal.
+    if (!inAnyTestRun()) this.#notRunTold.set(task.id, key);
     if (!this.notificationRouter.hasChannels()) return;
     const notice = {
       title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(task.title)}`,
@@ -2285,7 +2287,7 @@ export class WorkerLoop {
     if (!handRun || !grant) return this.#executeTask(task, capUSD, false, starter, hold);
     // One line per hand start, naming who started it. A process log, not a record.
     process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} test run by hand by ${principalTag(grant.principal)}\n`);
-    return runAsHandRun(task.id, () => this.#executeTask(task, capUSD, true, grant.principal, hold));
+    return runAsHandRun(task.id, () => runAsTestRun(task.id, () => this.#executeTask(task, capUSD, true, grant.principal, hold)));
   }
 
   async #executeTask(task: TriggerRecord, capUSD: number | null, handRun: boolean, starter?: RequestPrincipal, hold?: PersistentBudgetReservation): Promise<void> {
@@ -4273,6 +4275,10 @@ export class WorkerLoop {
     // The plan is the trigger and, for `run_workflow`, its workflow: an owner's schedule of a
     // workflow a mandate wrote runs that mandate's steps, read at dispatch (`planOf`).
     const { othersTrigger, othersPlan } = this.#othersPlan(task);
+    // A test run by hand escalates nothing: the escalation wakes the owner and every device past
+    // `#notify`, bumps the owner's chat and records a delivery (hand-run-door.ts, `inAnyTestRun`).
+    // The run's own record holds the failure, for the starter to read.
+    if (inAnyTestRun()) return;
     this.engine.escalateToUser({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
@@ -4466,6 +4472,11 @@ export class WorkerLoop {
         // Only the owner can take the way this sentence names: no other device reads it.
         ...(readers === null ? {} : { audience: 'owner' as const }),
       });
+      // A test run by hand: the push above leaves nowhere (`#notify`), so its end goes to the
+      // starter, as a run's end and failure do on the standard path.
+      const tester = inAnyTestRun() ? this.activeTasks.get(task.id)?.starter : undefined;
+      const forTester = tester === undefined ? null : questionMandate(tester);
+      if (forTester !== null) void this.#notify({ ...message, ...forTester });
       // Every live grant reads the same end in the mandates' sentence, not only the planning one:
       // a mandate gets the notices the owner gets, in the sentence that is true for it. It reads
       // the fact without the member-connection lines: they are the owner's, naming another
@@ -4490,10 +4501,10 @@ export class WorkerLoop {
    * addressed to mandates leaves (`questionMandate` adds the starter's address beside the owner's):
    * one to the owner or to every device is dropped, and its report names no channel. A test runs on
    * text the owner never confirmed; under lynox's heading on the owner's lock screen, repeatable
-   * by the test, it would read as lynox's own (hand-run-door.ts, `inAnyHandRun`).
+   * by the test, it would read as lynox's own (hand-run-door.ts, `inAnyTestRun`).
    */
   #notify(msg: NotificationMessage): Promise<NotifyReport> {
-    if (inAnyHandRun() && msg.audience !== 'mandates') return Promise.resolve([]);
+    if (inAnyTestRun() && msg.audience !== 'mandates') return Promise.resolve([]);
     return this.notificationRouter.notify(msg);
   }
 
@@ -4819,7 +4830,8 @@ export class WorkerLoop {
     // push into the void. The user opens it to see what changed + can act on it
     // in chat. Not on the first run (baseline only). escalateToUser fires its own
     // push-as-wakeup (pointing at the thread).
-    if (!isFirstRun) {
+    // Nor a test run by hand (see the workflow failure's escalation): its finding stays in its record.
+    if (!isFirstRun && !inAnyTestRun()) {
       // A watch someone the owner let in set up: the address and the analysis stay out (PRD B6).
       const othersWatch = setUpByOther(task);
       const notices = this.#notices();

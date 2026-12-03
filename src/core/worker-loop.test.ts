@@ -1287,6 +1287,22 @@ describe('WorkerLoop', () => {
       expect(other.tm.recordTaskRun).toHaveBeenCalledWith('po-1', WORKER_NOTICES.de.planOfAnother, 'failed', { noRetry: true });
     });
 
+    // COUNTER-TEST to the test-run push filter: refusing another member's start of a STAMPED plan is
+    // no test run, so the refusal still reaches the owner. It is recorded in the hand-run scope, which
+    // only keeps the schedule. Mutation: let the push filter read that scope → the owner hears nothing.
+    it('tells the owner of a refused start by hand of another member\'s stamped plan', async () => {
+      const ARNO = { kind: 'mandate' as const, email: 'arno@kanzlei.example', mandateId: 'TEST-GRANT-ARNO' };
+      const task = stamped();
+      const tm = makeTaskManager([task]);
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: makeSession('ran'), auditLog: { record: () => {} } }), router, 60_000);
+      await (loop as unknown as { executeTask: (t: TriggerRecord, c: number | null, m?: HandRunMarker) => Promise<void> })
+        .executeTask(task, null, loop.claimHandRunMinter()('po-1', ARNO));
+      await vi.advanceTimersByTimeAsync(0);
+      const told = vi.mocked(router.notify).mock.calls.map(([m]) => m).filter((m) => m.body.includes(WORKER_NOTICES.en.planOfAnother));
+      expect(told.map((m) => m.audience)).toEqual([undefined]);
+    });
+
     it('records an unwritable start as a member\'s start by hand without touching the schedule, and the schedule\'s own as before', async () => {
       const scoped = async (marker: boolean): Promise<boolean[]> => {
         const { loop, tm } = setup(stamped(), { record: () => { throw new Error('SQLITE_FULL'); } });

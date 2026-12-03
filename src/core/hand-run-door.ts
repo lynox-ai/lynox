@@ -70,13 +70,26 @@ export function isHandRunOf(triggerId: string): boolean {
 }
 
 /**
+ * A test run by hand, as decided at dispatch: set only around the run of a proposal the door let
+ * through (worker-loop.ts, `runAsTestRun` beside `runAsHandRun`). Its own scope, not the hand-run
+ * one: that one also wraps a refusal recorded for a start by another person (a mandate's start of
+ * a STAMPED plan included), whose notices still reach the owner.
+ */
+const testRunScope = new AsyncLocalStorage<string>();
+
+export function runAsTestRun<T>(triggerId: string, fn: () => Promise<T>): Promise<T> {
+  return testRunScope.run(triggerId, fn);
+}
+
+/**
  * Whether the code running now belongs to ANY test run by hand. What leaves a test is the
  * starter's only: no push reaches the owner or every device from inside it (worker-loop.ts,
- * `#notify`), and its question is put to the starter alone. The owner never confirmed the text a
- * test runs on, so the owner's lock screen is not where its words may land.
+ * `#notify`, and the escalations it skips), and its question is put to the starter alone. The
+ * owner never confirmed the text a test runs on, so the owner's lock screen is not where its
+ * words may land.
  */
-export function inAnyHandRun(): boolean {
-  return handRunScope.getStore() !== undefined;
+export function inAnyTestRun(): boolean {
+  return testRunScope.getStore() !== undefined;
 }
 
 /**

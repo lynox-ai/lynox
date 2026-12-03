@@ -55,10 +55,14 @@ const SITES: readonly Site[] = [
   { file: 'core/worker-loop.ts', fn: '#notifyMemberEnd', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#notifyMemberEnd', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'notify', names: 'passes through' },
+  // Every worker push: inside a test run by hand only what is addressed to mandates leaves.
+  { file: 'core/worker-loop.ts', fn: '#notify', names: 'passes through' },
   // A run that did not start: to the owner, and inside a run to the mandate it ran for; refused at
   // admission there is no run, so the owner alone.
   { file: 'core/worker-loop.ts', fn: '#recordNotRun', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#recordNotRun', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'audience' },
+  // A test run by hand: the end goes to its starter, as the standard path's end does.
   { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'broadcast', why: 'a run\'s end not told apart by reader and without member-connection lines: every reader reads the same end' },
   { file: 'core/worker-loop.ts', fn: '#runFramed', names: 'audience' },
