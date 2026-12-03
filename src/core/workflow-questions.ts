@@ -2,11 +2,11 @@ import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages
 import type { PromptMeta, PromptText, PromptUserFn } from '../types/index.js';
 import type { AbortScope } from '../types/config.js';
 import type { PromptStore } from './prompt-store.js';
-import { promptOriginOf } from './prompt-store.js';
+import { promptOriginOf, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import { principalTag, type RequestPrincipal } from './request-principal.js';
 import type { ThreadStore } from './thread-store.js';
-import type { NotificationMessage, NotifyReport, DeliverySummary } from './notification-router.js';
-import { inquiryOptions, summarizeDelivery } from './notification-router.js';
+import type { NotificationMessage, NotifyReport, DeliveryDetail, DeliverySummary } from './notification-router.js';
+import { deliveryCase, inquiryOptions, summarizeDelivery } from './notification-router.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
 import { stripHidden } from './hidden-text.js';
 
@@ -14,6 +14,17 @@ import { stripHidden } from './hidden-text.js';
 export type UnansweredBecause = 'expired' | 'not_asked' | 'thread_deleted';
 
 /** What the runner reads off a scheduled workflow run that may ask its owner (PRD 3b-2 §4.5, G5). */
+/**
+ * A run's question goes to the owner's devices, who can answer any run's question, and, for a run a
+ * mandate's plan or hand started, to that mandate's own: this is that second address, or null. No
+ * other grant's device: the model words its question after what the run met, which can be another
+ * member's connection refused, naming that member's provider and profile and the owner's way to
+ * take it over.
+ */
+export function questionMandate(runFor: RequestPrincipal): { audience: 'mandates'; mandateId: string } | null {
+  return runFor.kind === 'mandate' && runFor.mandateId !== undefined ? { audience: 'mandates', mandateId: runFor.mandateId } : null;
+}
+
 export interface WorkflowQuestionWait {
   /** The run lacks an answer it asked for, so it halts: a question went unanswered until its TTL
    *  ran out, could not be put to the owner at all, or was withdrawn because the owner deleted
@@ -30,8 +41,14 @@ export interface WorkflowQuestionDeps {
   runId: string;
   /** The schedule that fired the run, named on the notification. */
   scheduleId: string;
-  /** The schedule's title: the thread's title and the notification's. */
+  /** The schedule's title: the thread's title and the notification's. Not a turn of its own:
+   *  someone else may have written it. */
   title: string;
+  /** The `user` turn that opens the thread: a fixed sentence of the engine's, which the model
+   *  reads as the owner's own words. */
+  opener: string;
+  /** The line that names the schedule above each question in the thread, the title quoted. */
+  titleLine: string;
   /** Who started the run, stamped on the prompt row (tag and, for a mandate, its grant) and the thread (tag). */
   principal: RequestPrincipal;
   handRun: boolean;
@@ -43,7 +60,7 @@ export interface WorkflowQuestionDeps {
   maskOffBox: (text: string) => string;
   notify: (msg: NotificationMessage) => Promise<NotifyReport>;
   /** Starts the delivery record on the schedule and returns the writer of its outcome. */
-  recordDelivery: () => (delivery: DeliverySummary) => void;
+  recordDelivery: () => (delivery: DeliverySummary, detail?: DeliveryDetail) => void;
   /** The owner's stop. */
   ownerStop: AbortSignal;
   /** The task controller: aborted at teardown, and by the owner's stop too. */
@@ -136,8 +153,17 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
       promptId = store.insertQuestion({ blocked: meta?.blocked === true, attended: false }, deps.runId, question, options, undefined, storedSegments, promptOriginOf(meta), undefined, {
         principal: deps.principal,
         handRun: deps.handRun,
-      });
+      }, meta?.consent, meta?.consentAction);
     } catch (err: unknown) {
+      // A blocked question (where a send target comes from, a guard's hard block) is refused before
+      // it is stored. The run ends there, visibly, as a question it could not ask: a step that
+      // went on without the answer could end the run succeeded with the owner told nothing. The
+      // asker still gets the unattended answer, so a send check reports where its target came
+      // from (`onOriginRefused`), which the run's result then names.
+      if (err instanceof UnattendedBlockError) {
+        this.#endUnanswered('not_asked');
+        return UNATTENDED_BLOCK_ANSWER;
+      }
       // A database the engine already closed is the teardown, as after the wait.
       if (!store.isOpen()) return neverSettles();
       // Otherwise the question could not be put to the owner — e.g. a question of the owner's
@@ -241,10 +267,12 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
       // thread does (`escalation.ts`).
       const last = threads.getMessages(id, { apiOnly: true }).at(-1)?.role ?? null;
       // The turns the model reads when the owner answers, without the characters that render as
-      // nothing (`hidden-text.ts`): the schedule's title may have been written by someone else.
+      // nothing (`hidden-text.ts`). The schedule's title may have been written by someone else, so
+      // it is no `user` turn, which speaks with the owner's voice: that turn is the engine's
+      // opener, and the title is quoted above the question.
       const seeds: BetaMessageParam[] = [];
-      if (last === null || last === 'assistant') seeds.push({ role: 'user', content: [{ type: 'text', text: stripHidden(this.#deps.title) }] });
-      seeds.push({ role: 'assistant', content: [{ type: 'text', text: stripHidden(text) }] });
+      if (last === null || last === 'assistant') seeds.push({ role: 'user', content: [{ type: 'text', text: this.#deps.opener }] });
+      seeds.push({ role: 'assistant', content: [{ type: 'text', text: stripHidden(`${this.#deps.titleLine}\n\n${text}`) }] });
       const count = threads.getThread(id)?.message_count ?? 0;
       threads.appendMessages(id, seeds, threads.getNextSeq(id), { message_count: count + seeds.length });
       threads.updateThread(id, { is_unread: true });
@@ -253,20 +281,26 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
     }
   }
 
-  /** The question to the owner, with whether it reached anyone written on the schedule (§4.7). */
+  /**
+   * The question to whoever can answer it (`questionMandate`), with whether it reached the owner
+   * written on the schedule (§4.7): the owner's push is the one a fallback mail stands in for.
+   */
   #notify(offBoxQuestion: string, options: string[] | undefined, promptId: string): void {
     const deps = this.#deps;
     const record = deps.recordDelivery();
-    void deps.notify({
+    const message = {
       title: `❓ ${deps.title}`,
       body: offBoxQuestion,
       taskId: deps.scheduleId,
-      priority: 'high',
+      priority: 'high' as const,
       data: { threadId: deps.runId, promptId },
       // The options leave the box too (the mail channel lists them), so they are masked like the body.
       inquiry: { question: offBoxQuestion, options: inquiryOptions(options)?.map((o) => deps.maskOffBox(o)) },
-    }).then((report) => { record(summarizeDelivery(report)); }).catch((err: unknown) => {
+    };
+    void deps.notify({ ...message, audience: 'owner' }).then((report) => { record(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
       process.stderr.write(`[lynox:worker] recording a workflow question's delivery failed: ${err instanceof Error ? err.message : String(err)}\n`);
     });
+    const mandate = questionMandate(deps.principal);
+    if (mandate !== null) void deps.notify({ ...message, ...mandate }).catch(() => { /* best effort, as every push */ });
   }
 }

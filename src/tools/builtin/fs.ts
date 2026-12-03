@@ -1,6 +1,6 @@
 import { openSync, closeSync, constants, fstatSync, ftruncateSync, readSync, writeFileSync, mkdirSync, realpathSync, existsSync, lstatSync } from 'node:fs';
 import { dirname, resolve, basename, join, isAbsolute, relative } from 'node:path';
-import type { ToolEntry, IAgent } from '../../types/index.js';
+import type { ToolEntry, IAgent, ToolCallContext } from '../../types/index.js';
 import { getWorkspaceDir, isWorkspaceActive, validatePath, isPathWithin } from '../../core/workspace.js';
 import { getLynoxDir } from '../../core/config.js';
 import { getWorkspaceRoot, namesSidecarLabel } from '../../core/workspace-root.js';
@@ -131,10 +131,10 @@ export function isInArtifactsRoot(realPath: string): boolean {
 export function refuseEvictionPlaceholder(written: string, realPath: string): void {
   if (!isInArtifactsRoot(realPath) || !containsEvictionMarker(written)) return;
   throw new Error(
-    'refused: the text contains the engine\'s placeholder for a saved artifact ("[evicted after ' +
+    'refused: the text contains the engine\'s placeholder ("[evicted after ' +
     'successful save …]", "[The body of this document was removed …]" or "[The content of this ' +
-    'call was the engine\'s placeholder …]"). The engine puts it in ' +
-    'your context where an artifact it already saved used to be — it is not content. ' +
+    'call was the engine\'s placeholder …]"). The engine leaves it in your context in place ' +
+    'of text it took out of an earlier call; a copy of it is not content. ' +
     'Nothing was written. Write the actual text instead; artifact_history lists earlier versions ' +
     'of an artifact.',
   );
@@ -281,7 +281,7 @@ export function resolveWritablePath(rawPath: string): string {
     if (mapped.kind === 'inside') return mapped.shown;
   }
   if (isWorkspaceActive()) {
-    return validatePath(resolve(rawPath), 'write');
+    return validatePath(rawPath, 'write');
   }
   // CLI/headless (no isolation): artifacts live at ~/.lynox/artifacts/<id>.html,
   // NOT under the workspace dir. Honour an absolute path inside the artifacts
@@ -347,6 +347,44 @@ function writeTargetOf(rawPath: string, tool: 'write_file' | 'edit_file'): strin
   } catch {
     return null;
   }
+}
+
+/** The file write_file or edit_file writes for `rawPath`, resolved by name now (links followed),
+ *  as `writeTargetOf` resolves it for the guard. Throws the handler's refusal. */
+function resolveNow(rawPath: string, tool: 'write_file' | 'edit_file'): Target {
+  if (isWorkspaceActive()) return isolatedTarget(rawPath, 'write');
+  return { kind: 'path', path: tool === 'edit_file' ? resolveWritablePath(rawPath) : cliWriteTarget(rawPath) };
+}
+
+/** Said when the file the guard judged is not the file the path names any more. */
+function changedRefusal(rawPath: string): string {
+  return `${rawPath} changed after it was checked; nothing was written. Call again to have it checked anew.`;
+}
+
+/**
+ * The file a write of this call goes to. With the engine's resolution (`call.writeTarget`, the
+ * file the permission guard judged), exactly that file: a workspace file through the workspace's
+ * open directory, mapped from the path by name only, any other file by the resolved path, each
+ * walked with O_NOFOLLOW by the write, so a link set after the judgement is refused, never
+ * followed. The path is not resolved again: a second resolution would follow such a link to a
+ * file nobody judged. Resolved to nothing writable (`null`), the call is refused; the path is
+ * resolved again only to say why, and nothing is written either way. Without a resolution (a
+ * direct call), the path is resolved here.
+ */
+function judgedTarget(rawPath: string, call: ToolCallContext | undefined, tool: 'write_file' | 'edit_file'): Target {
+  const judged = call?.writeTarget;
+  if (judged === undefined) return resolveNow(rawPath, tool);
+  if (judged === null) {
+    resolveNow(rawPath, tool);
+    throw new Error(changedRefusal(rawPath));
+  }
+  const base = isWorkspaceActive() ? reachWorkspace(rawPath) : null;
+  if (base !== null && toWorkspaceRel(rawPath, base.ws).kind === 'inside') {
+    const target = isolatedTarget(rawPath, 'write');
+    if (target.kind !== 'anchored' || target.shown !== judged) throw new Error(changedRefusal(rawPath));
+    return target;
+  }
+  return { kind: 'path', path: judged };
 }
 
 /**
@@ -449,6 +487,76 @@ export function writeArtifactFile(path: string, data: string, create: boolean): 
 export function writeResolvedFile(path: string, data: string, create: boolean): void {
   if (!isAbsolute(path) || path === '/') throw new Error(`${path} is not a resolved file path.`);
   writeBelow('/', path.slice(1), path, data, create, { link: () => resolvedLinkRefusal(path), secondName: () => secondNameRefusal(path) });
+}
+
+/**
+ * Open a file outside the workspace, whose path was resolved when it was checked, for reading the
+ * way `writeResolvedFile` and `writeArtifactFile` write it: from the root (the artifacts directory
+ * for a file in it), every component opened again with O_NOFOLLOW. A folder on the way swapped for
+ * a link after the check is refused before anything is read, so nothing another file holds reaches
+ * the reader. As for the write, the walk holds every folder open only on Linux; elsewhere each step
+ * is opened by the path joined so far, and a platform without O_NOFOLLOW (Windows) opens by name.
+ * The caller closes the descriptor. Every refusal names the file by `path`, never by the process
+ * handle the walk went through: `link` says a link on the way, `notFile` a file that is no regular file.
+ */
+function openResolvedRead(path: string, refusal: { readonly link: () => string; readonly notFile: () => string }): number {
+  if (!isAbsolute(path) || path === '/') throw new Error(`${path} is not a resolved file path.`);
+  const inArtifacts = isInArtifactsRoot(path);
+  const root = inArtifacts ? artifactsRoot() : '/';
+  const rel = inArtifacts ? relative(root, path) : path.slice(1);
+  let anchor: WorkspaceAnchor;
+  try {
+    anchor = openAnchor(root);
+  } catch (err) {
+    if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') {
+      // O_NONBLOCK: a FIFO at the file must not hold the process until a writer comes.
+      // O_NOFOLLOW where the platform has it: a link at the file is refused, as before the walk.
+      try {
+        return openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+      } catch (openErr) {
+        if ((openErr as NodeJS.ErrnoException).code === 'ELOOP') throw new Error(refusal.link(), { cause: openErr });
+        throw openErr;
+      }
+    }
+    throw readOpenError(path, err, refusal);
+  }
+  try {
+    return openRead(anchor, rel);
+  } catch (err) {
+    throw readOpenError(path, err, refusal);
+  } finally {
+    closeAnchor(anchor);
+  }
+}
+
+/**
+ * A failed read open outside the workspace, said by the file's own path (the walk's errors name it
+ * by the process handle it went through, which the model would copy). A missing file or folder
+ * keeps its ENOENT code, so a caller can say the file does not exist.
+ */
+function readOpenError(path: string, err: unknown, refusal: { readonly link: () => string; readonly notFile: () => string }): Error {
+  if (err instanceof WorkspaceAccessError) {
+    if (err.code === 'SYMLINK') return new Error(refusal.link(), { cause: err });
+    if (err.code === 'NOT_FILE') return new Error(refusal.notFile(), { cause: err });
+    if (err.code === 'NOT_DIR') return new Error(`a folder on the way to ${path} is not a folder; nothing was read.`, { cause: err });
+    return new Error(`${path} cannot be read (${err.code}).`, { cause: err });
+  }
+  const code = (err as NodeJS.ErrnoException).code;
+  if (typeof code !== 'string') return err instanceof Error ? err : new Error(String(err));
+  const out = new Error(`${errnoText(code, err)}: ${path}`, { cause: err }) as NodeJS.ErrnoException;
+  out.code = code;
+  return out;
+}
+
+/**
+ * The refusal read_file gives for a link on the way to a file outside the workspace that turned up
+ * after the path was checked: nothing was read, and bash is no way around it.
+ */
+function resolvedReadLinkRefusal(path: string): string {
+  return `${path}: a link on the way to the file is not followed; nothing was read. ` +
+    'If the link was set while the file was being read, reading it once more checks the path anew. ' +
+    'If the same refusal comes back, do not read it again. ' +
+    'Do not read it with any other tool, bash included: bash would follow the link.';
 }
 
 
@@ -557,7 +665,12 @@ export const readFileTool: ToolEntry<ReadFileInput> = {
           }
         } else {
           filePath = target.path;
-          fd = openSync(filePath, 'r');
+          // Resolved by the check: a link on the way that turns up after it is refused, not followed.
+          const resolvedPath = target.path;
+          fd = openResolvedRead(resolvedPath, {
+            link: () => resolvedReadLinkRefusal(resolvedPath),
+            notFile: () => `${resolvedPath} is not a regular file; read_file reads only regular files.`,
+          });
         }
       } else {
         const resolved = resolve(input.path);
@@ -636,7 +749,7 @@ export const writeFileTool: ToolEntry<WriteFileInput> = {
       required: ['path', 'content'],
     },
   },
-  handler: async (input: WriteFileInput, agent: IAgent): Promise<string> => {
+  handler: async (input: WriteFileInput, agent: IAgent, call?: ToolCallContext): Promise<string> => {
     try {
       const contentBytes = Buffer.byteLength(input.content, 'utf-8');
       if (agent.sessionCounters.writeBytes + contentBytes > MAX_WRITE_BYTES_PER_SESSION) {
@@ -650,28 +763,22 @@ export const writeFileTool: ToolEntry<WriteFileInput> = {
       // basename; relative → workspace-relative but confined — a `..` must NOT
       // escape, see confineToWorkspace).
       // With active workspace: resolve normally (validatePath enforces boundaries)
-      if (isWorkspaceActive()) {
-        const target = isolatedTarget(input.path, 'write');
-        if (target.kind === 'anchored') {
-          refuseEvictionPlaceholder(input.content, target.shown);
-          writeInPlace(target, input.content, true);
-          agent.sessionCounters.writeBytes += contentBytes;
-          return `Written to ${target.shown}`;
-        }
-        refuseEvictionPlaceholder(input.content, target.path);
-        if (isInArtifactsRoot(target.path)) {
-          writeArtifactFile(target.path, input.content, true);
-        } else {
-          writeResolvedFile(target.path, input.content, true);
-        }
+      // Either way the file the guard judged, when the engine resolved it (`judgedTarget`).
+      const target = judgedTarget(input.path, call, 'write_file');
+      if (target.kind === 'anchored') {
+        refuseEvictionPlaceholder(input.content, target.shown);
+        writeInPlace(target, input.content, true);
         agent.sessionCounters.writeBytes += contentBytes;
-        return `Written to ${target.path}`;
+        return `Written to ${target.shown}`;
       }
-      const realPath = cliWriteTarget(input.path);
-      refuseEvictionPlaceholder(input.content, realPath);
-      writeResolvedFile(realPath, input.content, true);
+      refuseEvictionPlaceholder(input.content, target.path);
+      if (isInArtifactsRoot(target.path)) {
+        writeArtifactFile(target.path, input.content, true);
+      } else {
+        writeResolvedFile(target.path, input.content, true);
+      }
       agent.sessionCounters.writeBytes += contentBytes;
-      return `Written to ${realPath}`;
+      return `Written to ${target.path}`;
     } catch (err: unknown) {
       const cause = err instanceof Error ? err : new Error(String(err));
       throw new Error(`write_file: ${cause.message}`, { cause });
@@ -699,17 +806,12 @@ export const editFileTool: ToolEntry<EditFileInput> = {
       required: ['path', 'old_string', 'new_string'],
     },
   },
-  handler: async (input: EditFileInput, agent: IAgent): Promise<string> => {
+  handler: async (input: EditFileInput, agent: IAgent, call?: ToolCallContext): Promise<string> => {
     try {
       if (input.old_string === input.new_string) {
         throw new Error('old_string and new_string are identical — nothing to change.');
       }
-      let target: Target;
-      if (isWorkspaceActive()) {
-        target = isolatedTarget(input.path, 'write');
-      } else {
-        target = { kind: 'path', path: resolveWritablePath(input.path) };
-      }
+      const target = judgedTarget(input.path, call, 'edit_file');
       const realPath = target.kind === 'anchored' ? target.shown : target.path;
       // In the workspace the read and the write both go through its open directory.
       let fd: number;
@@ -724,8 +826,13 @@ export const editFileTool: ToolEntry<EditFileInput> = {
         }
       } else {
         try {
-          // O_NONBLOCK: a FIFO at the file must not hold the process until a writer comes.
-          fd = openSync(realPath, constants.O_RDONLY | constants.O_NONBLOCK);
+          // The path is resolved, so a link on the way to the file, the file's own included, was
+          // set after that. The read walks the path as the write does, every folder without links,
+          // and refuses such a link before anything is read or compared with old_string.
+          fd = openResolvedRead(realPath, {
+            link: () => isInArtifactsRoot(realPath) ? linkRefusal(realPath, relative(artifactsRoot(), realPath)) : resolvedLinkRefusal(realPath),
+            notFile: () => `${realPath} is not a regular file; edit_file edits only regular files.`,
+          });
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
             throw new Error(`file does not exist: ${realPath}. Use write_file to create it.`);

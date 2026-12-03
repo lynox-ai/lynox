@@ -26,7 +26,7 @@ import type { RunHistory } from './run-history.js';
 import { Memory } from './memory.js';
 import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys } from './llm/provider-keys.js';
 import { SecretVault } from './secret-vault.js';
-import { SecretStore } from './secret-store.js';
+import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
 import { channels, type MemoryStoreMessage } from './observability.js';
 import type { AuditLog } from './audit-log.js';
@@ -65,9 +65,9 @@ import type { Containment } from './containment.js';
  * Apply the cost, rate and egress settings to the ToolContext at boot.
  *
  * The HTTP/mail rate limits and the daily/monthly caps count against
- * RunHistory, so they need it. Without it the daily/monthly caps refuse every run
- * (fail-closed, see `configurePersistentBudget`); the HTTP/mail rate limits are not
- * applied. The session cap and the egress settings
+ * RunHistory. Without it the daily/monthly caps refuse every run (fail-closed, see
+ * `configurePersistentBudget`); the rate limits are still set, and the send paths
+ * refuse what they cannot count. The session cap and the egress settings
  * (`enforce_https`, `network_policy`, the operator host floor) do not, and are
  * applied whether or not RunHistory opened: an engine that boots without its
  * history must still enforce the limits it was configured with. Of these, the
@@ -86,7 +86,7 @@ export function configureBudgetAndRateLimits(
   if (isPersistentBudgetUnverifiable()) {
     process.stderr.write(`[lynox] Spending caps (${describeSetCaps()}) cannot be checked without the history database: the agent does not run, not even for a chat, until lynox restarts with it open.\n`);
   }
-  if (runHistory) configureHistoryBackedLimits(runHistory, userConfig, toolContext);
+  configureHistoryBackedLimits(runHistory, userConfig, toolContext);
   configureEgressPolicy(userConfig, toolContext);
 }
 
@@ -120,8 +120,13 @@ function envInt(key: string): number | undefined {
   return Number.isFinite(v) && v > 0 ? v : undefined;
 }
 
+/**
+ * The send-rate limits for HTTP and mail, counted from RunHistory's tool-call tally. Set
+ * whether or not RunHistory opened: without it a set limit cannot be counted, and the
+ * send paths refuse instead of sending uncounted.
+ */
 function configureHistoryBackedLimits(
-  runHistory: RunHistory,
+  runHistory: RunHistory | null,
   userConfig: LynoxUserConfig,
   toolContext: ToolContext,
 ): void {
@@ -137,6 +142,9 @@ function configureHistoryBackedLimits(
   const dedupSec = Number.isFinite(dedupEnvNum) && dedupEnvNum >= 0
     ? dedupEnvNum
     : userConfig.mail_dedup_window_sec;
+  if (runHistory === null) {
+    process.stderr.write('[lynox] The history database did not open, so send limits cannot be counted: no mail goes out, approved mails included, and no request through the http_request tool while an HTTP limit is set. This lasts until lynox restarts and can open the history database; approved mails go out then unless they expired, 72 hours after they were submitted.\n');
+  }
   configureMailRateLimits({
     provider: runHistory,
     hourlyLimit: envInt('LYNOX_MAX_MAIL_SENDS_PER_HOUR') ?? userConfig.max_mail_sends_per_hour,
@@ -182,8 +190,12 @@ export function applyEgressSettings(userConfig: LynoxUserConfig, toolContext: To
   // control-plane calls. Still out of scope: the LLM provider call, push
   // notifications, error reporting, IMAP/SMTP mail, voice transcribe/TTS, and
   // a shell command outside sidecar mode (in sidecar mode with the egress
-  // proxy, a shell command reaches only the exact host names this policy lets
-  // http_request reach; src/shell-sidecar/egress.ts). The same list is stated in
+  // proxy, a shell command reaches only what src/shell-sidecar/egress.ts
+  // registers: under allow-all and no policy every host, until a tool round
+  // starts after the conversation took in foreign content; then, and under
+  // guarded, exact host names this policy names plus hosts the owner typed,
+  // and under guarded before that round a connected API's host;
+  // under allow-list the list; under deny-all none). The same list is stated in
   // network-guard.ts's deny-all case and in the `network_policy` doc comment.
   // The three move together: whoever edits one and not the others leaves two
   // statements behind that claim the opposite.
@@ -819,9 +831,10 @@ export async function initMemoryInstance(
 ): Promise<Memory | null> {
   if (config.memory === false) return null;
 
+  // Without a store, the engine's own env secrets: the flat file and its recall mirror are kept.
   const maskFn = secretStore
     ? (text: string) => secretStore.maskSecrets(text)
-    : undefined;
+    : maskEngineEnvSecrets;
   const { isFeatureEnabled } = await import('./features.js');
   // Provider-aware key resolution — mirror Engine._recreateClient (engine.ts).
   // The pre-fix code passed userConfig.api_key unconditionally; that is the
@@ -961,6 +974,17 @@ function namespaceLabel(ns: unknown): string {
   return typeof ns === 'string' && (ALL_NAMESPACES as readonly string[]).includes(ns) ? ns : 'other';
 }
 
+/**
+ * The mask the flat file uses, for the graph: the store's when there is one, the engine's env
+ * secrets otherwise. Read per call, so a store set later is the one used.
+ */
+export function knowledgeMask(storeOf: () => Pick<SecretStore, 'maskSecrets'> | null | undefined): (text: string) => string {
+  return (text) => {
+    const store = storeOf();
+    return store ? store.maskSecrets(text) : maskEngineEnvSecrets(text);
+  };
+}
+
 export function setupMemoryStoreSubscription(
   knowledgeLayer: KnowledgeLayer | null,
   _embeddingProvider: EmbeddingProvider | null,
@@ -978,6 +1002,11 @@ export function setupMemoryStoreSubscription(
    * runs as before.
    */
   auditLogOf?: (() => AuditLog | null | undefined) | undefined,
+  /**
+   * Masks a published text before the graph stores it, as the flat file is masked: a publisher
+   * hands its text as given (an agent's tool input among them). Absent, the engine's env secrets.
+   */
+  mask: (text: string) => string = maskEngineEnvSecrets,
 ): void {
   if (!knowledgeLayer) return;
 
@@ -1012,7 +1041,7 @@ export function setupMemoryStoreSubscription(
         ? { type: data.scopeType as MemoryScopeType, id: data.scopeId }
         : { type: 'context', id: contextId };
       const store = (): Promise<KnowledgeStoreResult> => knowledgeLayer.store(
-        data.content,
+        mask(data.content),
         data.namespace as MemoryNamespace,
         scope,
         {

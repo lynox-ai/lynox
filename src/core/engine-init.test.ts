@@ -17,7 +17,11 @@ vi.mock('./memory.js', () => ({
 }));
 vi.mock('./features.js', () => ({ isFeatureEnabled: () => false }));
 vi.mock('./secret-vault.js', () => ({ SecretVault: vi.fn() }));
-vi.mock('./secret-store.js', () => ({ SecretStore: vi.fn() }));
+vi.mock('./secret-store.js', async (importOriginal) => ({
+  SecretStore: vi.fn(),
+  // The real one: without a store, the memory masks with it.
+  maskEngineEnvSecrets: (await importOriginal<typeof import('./secret-store.js')>()).maskEngineEnvSecrets,
+}));
 vi.mock('./config.js', () => ({
   setVaultApiKeyExists: vi.fn(),
   getLynoxDir: vi.fn().mockReturnValue('/tmp/.lynox'),
@@ -66,6 +70,7 @@ import { generateInitBriefing, initMemoryInstance, configureBudgetAndRateLimits,
 import { guardedCapableLineRegex, GUARDED_CAPABLE_MARKER } from '../contract/marker.js';
 import { resolveActiveScopes } from './scope-resolver.js';
 import { createToolContext } from './tool-context.js';
+import { checkMailRateLimit, mailSendLimitAdmits, MAIL_RATE_UNCOUNTED, resetMailRateLimits } from '../integrations/mail/tools/rate-limit.js';
 import type { LynoxContext, LynoxConfig, LynoxUserConfig } from '../types/index.js';
 import type { SecretStore } from './secret-store.js';
 
@@ -193,6 +198,20 @@ describe('initMemoryInstance — provider-resolved key', () => {
     }
   });
 
+  it('without a store, wires a masker for the engine\'s env secrets into the memory', async () => {
+    const canary = 'zQ7memfilecanaryPq9Lm2Xv4';
+    const prev = process.env['LYNOX_VAULT_KEY'];
+    process.env['LYNOX_VAULT_KEY'] = canary;
+    try {
+      await initMemoryInstance({ memory: true } as unknown as LynoxConfig, {} as LynoxUserConfig, [], 'ctx1', null);
+      const maskFn = memoryCtorSpy.mock.calls[0]![4] as ((t: string) => string) | undefined;
+      expect(typeof maskFn).toBe('function');
+      expect(maskFn!(`key ${canary}`)).not.toContain(canary);
+    } finally {
+      if (prev === undefined) delete process.env['LYNOX_VAULT_KEY']; else process.env['LYNOX_VAULT_KEY'] = prev;
+    }
+  });
+
   it('honours the legacy Anthropic config.api_key fallback on the anthropic provider', async () => {
     const prevA = process.env['ANTHROPIC_API_KEY'];
     delete process.env['ANTHROPIC_API_KEY'];
@@ -210,6 +229,41 @@ describe('initMemoryInstance — provider-resolved key', () => {
       expect(args[1]).toBe('sk-ant-legacy-config');
     } finally {
       if (prevA !== undefined) process.env['ANTHROPIC_API_KEY'] = prevA;
+    }
+  });
+});
+
+describe('configureBudgetAndRateLimits — send-rate limits without the history database', () => {
+  const counting = { getToolCallCountSince: () => 0 } as unknown as import('./run-history.js').RunHistory;
+
+  it('sets the HTTP limits on the ToolContext with no provider', () => {
+    const ctx = createToolContext({});
+    configureBudgetAndRateLimits(null, { max_http_requests_per_hour: 10, max_http_requests_per_day: 100 }, ctx);
+    expect(ctx.rateLimitProvider).toBeNull();
+    expect(ctx.hourlyRateLimit).toBe(10);
+    expect(ctx.dailyRateLimit).toBe(100);
+  });
+
+  it('configures the mail limits with no provider: a send and the approval queue are refused', () => {
+    try {
+      configureBudgetAndRateLimits(null, {}, createToolContext({}));
+      expect(checkMailRateLimit('mail_send')).toBe(MAIL_RATE_UNCOUNTED);
+      expect(checkMailRateLimit('mail_reply')).toBe(MAIL_RATE_UNCOUNTED);
+      expect(mailSendLimitAdmits('mail_send', { hour: 0, day: 0 })).toBe(false);
+    } finally {
+      resetMailRateLimits();
+    }
+  });
+
+  it('with the history database, the same defaults count and admit', () => {
+    try {
+      const ctx = createToolContext({});
+      configureBudgetAndRateLimits(counting, { max_http_requests_per_hour: 10 }, ctx);
+      expect(ctx.rateLimitProvider).toBe(counting);
+      expect(checkMailRateLimit('mail_send')).toBeNull();
+      expect(mailSendLimitAdmits('mail_send', { hour: 0, day: 0 })).toBe(true);
+    } finally {
+      resetMailRateLimits();
     }
   });
 });
