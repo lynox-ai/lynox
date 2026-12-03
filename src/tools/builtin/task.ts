@@ -16,6 +16,7 @@ import { BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
 import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
 import { otherRunTextBlock, setUpByPhrase, withheldRunTextNote, type OtherRun } from '../../core/other-run-text.js';
 import type { NoticeLanguage } from '../../core/notice-language.js';
+import type { BudgetCapName } from '../../core/session-budget.js';
 import { planMakerOf } from './diagnose-workflow.js';
 import { isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
@@ -291,6 +292,9 @@ function otherRunPhrase(run: OtherRun): string {
   return 'the last run of a trigger whose workflow\'s author cannot be read';
 }
 
+/** Every set of caps a stop's way out can name (`budgetCapsToWaitFor`): one, the other, or both. */
+const BUDGET_WAIT_CAPS: readonly (readonly BudgetCapName[])[] = [['daily'], ['monthly'], ['daily', 'monthly']];
+
 /**
  * The worker's notices that are functions. Each is either listed with every sentence it can
  * return, all fixed (out of a closed set, never a value from a run), or named as one that
@@ -300,6 +304,7 @@ function otherRunPhrase(run: OtherRun): string {
 export const FIXED_NOTICE_SENTENCES: { readonly [K in keyof WorkerNotices]?: (notices: WorkerNotices) => readonly string[] } = {
   memberEndForMandates: (notices) => MEMBER_ENDS.map((end) => notices.memberEndForMandates(end)),
   resumedRunNotContained: (notices) => [true, false].map((provisioned) => notices.resumedRunNotContained(provisioned)),
+  budgetCutWaitWayOut: (notices) => BUDGET_WAIT_CAPS.flatMap((caps) => [true, false].map((canRaise) => notices.budgetCutWaitWayOut(caps, canRaise))),
 };
 export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
   'consentManyTitle', 'consentOneBody', 'failed', 'workflowRefUnresolved',

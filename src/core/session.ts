@@ -701,6 +701,8 @@ export class Session {
   private _lastRunBudget: BudgetNoteRef | undefined;
   /** Set when the last run was refused because nothing of the AI budget was free for it. */
   private _lastRunHoldExhausted = false;
+  /** The bound an admission hook set on the last run's spend, in USD; undefined when none did. */
+  private _lastRunHookCeilingUSD: number | undefined;
   private _systemPrompt: string | undefined;
 
   readonly usage: AccumulatedUsage = {
@@ -1074,7 +1076,7 @@ export class Session {
     if (runOptions?.internal !== true) this._stopBeforeSend = false;
     // Cleared for every run the person started, before any of its returns: only the returns
     // below that end the run with lynox's own sentence set it again.
-    if (runOptions?.internal !== true) { this._lastRunNotice = undefined; this._lastRunBudget = undefined; this._lastRunHoldExhausted = false; }
+    if (runOptions?.internal !== true) { this._lastRunNotice = undefined; this._lastRunBudget = undefined; this._lastRunHoldExhausted = false; this._lastRunHookCeilingUSD = undefined; }
     // Before anything that could rebuild the agent below, like the principal: every rebuild
     // of this run marks its agent by what this run's client said, never by an earlier run.
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
@@ -1205,6 +1207,7 @@ export class Session {
         if (!(ceilingCents > 0)) throw new RunAdmissionRefusedError(RUN_CEILING_NOTHING_FREE);
         if (this.agent.hasCostGuard?.() !== true) throw new Error(RUN_CEILING_WITHOUT_GUARD);
         runCostCeilingUSD = ceilingCents / 100;
+        if (runOptions?.internal !== true) this._lastRunHookCeilingUSD = runCostCeilingUSD;
       }
     } catch (err: unknown) {
       // Refused within the balance (a hook's refusal, or a bound with nothing in it): one sentence,
@@ -2783,6 +2786,13 @@ export class Session {
    *  rather than naming a check before the run. Set only there, cleared at every such run's start. */
   getLastRunHoldExhausted(): boolean {
     return this._lastRunHoldExhausted;
+  }
+
+  /** The bound an admission hook (the control plane's balance) set on the last run the person or a
+   *  trigger started, in USD; undefined when no hook bounded it. A background run reads it to tell
+   *  which limit stopped the run: a stop under this bound is not one a new day or month lifts. */
+  getLastRunHookCeilingUSD(): number | undefined {
+    return this._lastRunHookCeilingUSD;
   }
 
   /**
