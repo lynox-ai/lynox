@@ -16,6 +16,7 @@ import { BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
 import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
 import { otherRunTextBlock, setUpByPhrase, withheldRunTextNote, type OtherRun } from '../../core/other-run-text.js';
 import type { NoticeLanguage } from '../../core/notice-language.js';
+import type { BudgetCapName } from '../../core/session-budget.js';
 import { planMakerOf } from './diagnose-workflow.js';
 import { isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
@@ -297,9 +298,12 @@ function otherRunPhrase(run: OtherRun): string {
  * puts in a value and so stays out of the results lynox shows freely. A new notice that is a
  * function must be put in one of the two; a test fails until it is.
  */
+/** Every set of caps a stop's way out can name (`budgetCapsToWaitFor`): one, the other, or both. */
+const BUDGET_WAIT_CAPS: readonly (readonly BudgetCapName[])[] = [['daily'], ['monthly'], ['daily', 'monthly']];
 export const FIXED_NOTICE_SENTENCES: { readonly [K in keyof WorkerNotices]?: (notices: WorkerNotices) => readonly string[] } = {
   memberEndForMandates: (notices) => MEMBER_ENDS.map((end) => notices.memberEndForMandates(end)),
   resumedRunNotContained: (notices) => [true, false].map((provisioned) => notices.resumedRunNotContained(provisioned)),
+  budgetCutWaitWayOut: (notices) => BUDGET_WAIT_CAPS.flatMap((caps) => [true, false].map((canRaise) => notices.budgetCutWaitWayOut(caps, canRaise))),
 };
 export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
   'consentManyTitle', 'consentOneBody', 'failed', 'workflowRefUnresolved',
