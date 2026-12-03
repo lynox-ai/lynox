@@ -49,13 +49,13 @@ export function holdScrollPadding(frame: HTMLElement): () => void {
 
 /** Room the start of a marked part needs in sight to count as seen, as the scroll padding keeps. */
 const MARK_START_ROOM = 8;
-/** The head of a marked part when it cannot be measured: frame, padding, its title, a first line. */
+/** The head of a marked part when it cannot be measured: frame, padding, its title, one line more. */
 const MARK_HEAD_FALLBACK = 48;
 
 /**
  * How high the head of a marked part is: from its top to the end of its second line of text (its
- * title with the changed mark, then the first line of what it says), so border and padding count
- * too. Read from the rendered text, as the status line's lines are, so it holds at any zoom and
+ * title with the changed mark, then the line after it: a label such as "Task", or the first line of
+ * what it says), so border and padding count too. Read from the rendered text, as the status line's lines are, so it holds at any zoom and
  * text size; null where nothing can be measured.
  */
 export function markHeadHeight(el: HTMLElement): number | null {
@@ -85,7 +85,7 @@ export function markHeadHeight(el: HTMLElement): number | null {
  * always, so the owner sees what changed before confirming it, and as much of the rest as fits.
  * A status line that does not stay in sight (longer than it may be to stay, or a low frame) is
  * brought to the top of the frame, with the marked part below it, when the part's head (its title
- * and first line) then lies in sight above the foot: the mark reads best with the line that says
+ * and the line after it) then lies in sight above the foot: the mark reads best with the line that says
  * why it is there. When it does not, the marked part comes first, and the line stays above it, one
  * scroll up.
  */

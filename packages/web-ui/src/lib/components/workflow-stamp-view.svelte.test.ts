@@ -1221,6 +1221,10 @@ describe('the review keeps its reason and its buttons in sight', () => {
 		expect((await refusedIn({ ...FOOT_STAYS, markAt: 209 })).top()).toBe(89);
 	});
 
+	it('a part lower than its measured head needs only its own height: 30 high, it fits 218 below the line', async () => {
+		expect((await refusedIn({ ...FOOT_STAYS, markH: 30, markAt: 218 })).top()).toBe(0);
+	});
+
 	it('a head that cannot be measured counts as 48: the line goes to the top for a step 200 below it', async () => {
 		expect((await refusedIn({ ...FOOT_STAYS, head: undefined, markAt: 200 })).top()).toBe(0);
 	});

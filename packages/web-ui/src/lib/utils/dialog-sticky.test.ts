@@ -39,6 +39,13 @@ describe('the head of a marked part', () => {
 		expect(markHeadHeight(el)).toBe(36);
 	});
 
+	it('a box that starts more than a pixel above the end of the line before is on that line; one starting a pixel above it begins the next', () => {
+		const same = part([{ text: 'Titel', boxes: [{ top: 100, height: 16 }] }, { text: 'Marke', boxes: [{ top: 114, height: 4 }] }, { text: 'Zeile', boxes: [{ top: 130, height: 16 }] }]);
+		expect(markHeadHeight(same)).toBe(46);
+		const next = part([{ text: 'Titel', boxes: [{ top: 100, height: 16 }] }, { text: 'Zeile', boxes: [{ top: 115, height: 16 }] }]);
+		expect(markHeadHeight(next)).toBe(31);
+	});
+
 	it('a part with one line of text has that line as its head', () => {
 		expect(markHeadHeight(part([{ text: 'Geändert', boxes: [{ top: 106, height: 20 }] }]))).toBe(26);
 	});
