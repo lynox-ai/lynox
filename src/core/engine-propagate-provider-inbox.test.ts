@@ -395,9 +395,10 @@ describe('Engine._propagateProviderSwitch — H-012 inbox classifier rebootstrap
     const engine = new Engine({ model: 'balanced' });
     const oldLookup = vi.fn(() => null);
     const oldReader = { __reader: 'us' };
-    const usRuntime = { ...makeRuntime('us-runtime'), inboxLabelOf: oldLookup, inboxReader: oldReader };
-    const euRuntime = { ...makeRuntime('eu-runtime'), inboxLabelOf: vi.fn(() => null), inboxReader: { __reader: 'eu' } };
-    const fakeMailContext = { hooks: { inboxLabelOf: oldLookup, inboxReader: oldReader } as { inboxLabelOf?: unknown; inboxReader?: unknown } };
+    const oldProposer = { __proposer: 'us' };
+    const usRuntime = { ...makeRuntime('us-runtime'), inboxLabelOf: oldLookup, inboxReader: oldReader, inboxRuleProposer: oldProposer };
+    const euRuntime = { ...makeRuntime('eu-runtime'), inboxLabelOf: vi.fn(() => null), inboxReader: { __reader: 'eu' }, inboxRuleProposer: { __proposer: 'eu' } };
+    const fakeMailContext = { hooks: { inboxLabelOf: oldLookup, inboxReader: oldReader, inboxRuleProposer: oldProposer } as { inboxLabelOf?: unknown; inboxReader?: unknown; inboxRuleProposer?: unknown } };
     const handle = engine as unknown as {
       _inboxRuntime: unknown; _mailStateDb: unknown; _inboxLlmRegion: 'us' | 'eu' | null;
       _inboxRebootstrapInflight: Promise<void> | null; _mailContext: typeof fakeMailContext | null;
@@ -416,6 +417,8 @@ describe('Engine._propagateProviderSwitch — H-012 inbox classifier rebootstrap
     expect(fakeMailContext.hooks.inboxLabelOf).toBe(euRuntime.inboxLabelOf);
     // inbox_read reads the fresh runtime's store, not the disposed one.
     expect(fakeMailContext.hooks.inboxReader).toBe(euRuntime.inboxReader);
+    // inbox_rule_propose files into the fresh runtime's store too.
+    expect(fakeMailContext.hooks.inboxRuleProposer).toBe(euRuntime.inboxRuleProposer);
     // 801 part 1b: the fresh runtime also gets the lookup that reads a message through the registry.
     const opts = mockBootstrapInbox.mock.calls.at(-1)![0] as { confirmAutoReply?: (id: string, env: unknown) => Promise<boolean> };
     expect(opts.confirmAutoReply).toBeInstanceOf(Function);
@@ -607,6 +610,21 @@ describe('Engine._propagateProviderSwitch — H-012 inbox classifier rebootstrap
       ]);
       expect(outcome, 'restore shutdown stuck behind the retiring runtime\'s plain drain').toBe('settled');
       expect(usRuntime.shutdown).toHaveBeenCalledWith({ deadLetterBacklog: true });
+    } finally {
+      releaseDrain();
+    }
+  });
+
+  it('a signal shutdown that began earlier counts its deadlines from then', async () => {
+    const { engine, usRuntime, releaseDrain } = await engineMidRebootstrap('releases');
+    try {
+      const began = Date.now() - 3_000; // the chat runs were ended first
+      await engine.shutdown({ inboxBacklog: 'bounded', deadlineFrom: began });
+      const [retiring] = usRuntime.shutdown.mock.calls.find((c) => (c[0] as { within?: unknown } | undefined)?.within !== undefined) ?? [];
+      const within = (retiring as { within: { classifyUntil: number; cutOffAt: number } } | undefined)?.within;
+      expect(within, 'positive control: drained within the deadline').toBeDefined();
+      expect(within!.classifyUntil, 'classify until counts from when the shutdown began').toBe(began + SHUTDOWN_INBOX_CLASSIFY_MS);
+      expect(within!.cutOffAt, 'the cutoff counts from then too').toBe(began + SHUTDOWN_INBOX_CUTOFF_MS);
     } finally {
       releaseDrain();
     }
