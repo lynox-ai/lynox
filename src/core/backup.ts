@@ -340,9 +340,12 @@ const STAGING_TEMP = /\.[0-9a-f]{16}\.restore-staging$/;
  * A temp of a write in flight or a crashed one: the older restore temp, or the fd module's stage
  * (`.lynox-stage-<24 hex>`, which the artifact store and the restore both write). A backup taken
  * while one was in flight holds it; it is nobody's file, so it is neither written back nor named.
+ * So is the fold probe's file (`FOLD_PROBE_NAME`): written back, the next probe in its folder would
+ * remove it as a crash's leftover.
  */
 function isTempName(path: string): boolean {
-  return STAGING_TEMP.test(path) || isStageName(path.slice(path.lastIndexOf('/') + 1));
+  const leaf = path.slice(path.lastIndexOf('/') + 1);
+  return STAGING_TEMP.test(path) || isStageName(leaf) || FOLD_PROBE_NAME.test(leaf);
 }
 
 /**
@@ -433,11 +436,6 @@ export function filesystemFoldsNames(dir: string, exists: (path: string) => bool
 }
 
 /**
- * Why a live path cannot take an entry, checked before anything is staged: a symbolic link on the
- * way inside the data directory (writing through it would land outside), or a directory where the
- * backup has a file (the swap's rename would fail after earlier files were already replaced).
- */
-/**
  * Remove what a crashed restore of an earlier version left in the folder `relDir` below the anchor,
  * without following a link: files and links of exactly `STAGING_TEMP`'s or the fold probe's shape.
  * Not recursive. Not the fd module's `.lynox-stage-` temps: the artifact store writes those in
@@ -497,10 +495,12 @@ function foldedPairOn(
 
 /**
  * The refusal for a pair `foldedPairOn` found: the filesystem folds them, or it could not be asked,
- * worded by what stopped the asking. `prefix` goes before every path the text names (`workspace/`
- * for the workspace set, whose paths are relative to its root).
+ * worded by what stopped the asking. `prefix` goes before the backup's names of the pair (`workspace/`
+ * for the workspace set, whose paths are relative to its root); `place` turns a path relative to the
+ * root that was asked into the path the user finds on this machine (absolute under the workspace
+ * root, which may live outside the data dir).
  */
-function foldRefusal(pair: FoldPair, prefix = ''): string {
+function foldRefusal(pair: FoldPair, prefix = '', place: (rel: string) => string = rel => rel): string {
   const a = JSON.stringify(prefix + pair.a);
   const b = JSON.stringify(prefix + pair.b);
   if (pair.folds) {
@@ -511,7 +511,7 @@ function foldRefusal(pair: FoldPair, prefix = ''): string {
   const head = `Could not check whether this machine's filesystem tells ${a} and ${b} apart`;
   const err = pair.error;
   if (err instanceof BlockedFolderError) {
-    const p = JSON.stringify(prefix + err.rel);
+    const p = JSON.stringify(place(err.rel));
     return err.kind === 'link'
       ? `${head}: ${p} is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ` +
         `To restore this backup, remove the link ${p} (what it points to stays where it is), then start the restore again.`
@@ -636,7 +636,16 @@ function nearestExistingRel(anchor: WorkspaceAnchor, relDir: string): string {
 export const RESTORE_RUNNING = 'A restore is already running, so this one was not started. Wait for the running restore: when it succeeds, the instance restarts. ' +
   'If the instance does not restart, the running restore did not succeed, and you can start a restore again.';
 
-function liveTargetProblem(lynoxDir: string, entryPath: string): string | null {
+/**
+ * Why a live path cannot take an entry, checked before anything is staged: a symbolic link on the
+ * way inside the data directory (writing through it would land outside), a file where the backup
+ * has a folder, or a directory where the backup has a file (the swap's rename would fail after
+ * earlier files were already replaced). With `linksOnly`, only a link on the way (writing through it
+ * would land outside): what must be known before the fold probe writes its file there. The folder
+ * and file checks run after the fold check, since on a filesystem that folds they look up the other
+ * name of a folded pair and would give the wrong reason.
+ */
+function liveTargetProblem(lynoxDir: string, entryPath: string, linksOnly = false): string | null {
   const parts = entryPath.split('/');
   let at = lynoxDir;
   for (let i = 0; i < parts.length; i++) {
@@ -650,6 +659,10 @@ function liveTargetProblem(lynoxDir: string, entryPath: string): string | null {
     }
     const last = i === parts.length - 1;
     if (!last && st.isSymbolicLink()) return `${parts.slice(0, i + 1).join('/')} is a link on this machine; the restore does not write through it`;
+    if (linksOnly) {
+      if (!last && !st.isDirectory()) return null;
+      continue;
+    }
     if (!last && !st.isDirectory()) return `${parts.slice(0, i + 1).join('/')} is a file on this machine, the backup has a folder there`;
     if (last && st.isDirectory()) return `${entryPath} is a folder on this machine, the backup has a file there`;
   }
@@ -1019,6 +1032,16 @@ export class BackupManager {
     }
   }
 
+  /** A handle on the data dir as resolved now; a seam for tests on a platform without one, or an open that fails. */
+  protected openDataDirAnchor(): WorkspaceAnchor {
+    return openAnchor(realpathSync(this.lynoxDir));
+  }
+
+  /** Whether the filesystem holding the data-dir folder `dir` folds names, asked by name (`filesystemFoldsNames`); a seam for tests. */
+  protected namesFoldByName(dir: string): boolean {
+    return filesystemFoldsNames(dir);
+  }
+
   /** Whether the filesystem holding the workspace folder `relDir` folds names (`namesFoldAt`); a seam for tests. */
   protected workspaceNamesFold(anchor: WorkspaceAnchor, relDir: string): boolean {
     return namesFoldAt(anchor, relDir);
@@ -1032,10 +1055,10 @@ export class BackupManager {
   private dataDirFoldedPair(paths: readonly string[]): FoldPair | null {
     let anchor: WorkspaceAnchor;
     try {
-      anchor = openAnchor(realpathSync(this.lynoxDir));
+      anchor = this.openDataDirAnchor();
     } catch (err: unknown) {
       if (err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED') {
-        return foldedPairOn(paths, relDir => nearestExistingDir(this.lynoxDir, relDir), dir => filesystemFoldsNames(dir));
+        return foldedPairOn(paths, relDir => nearestExistingDir(this.lynoxDir, relDir), dir => this.namesFoldByName(dir));
       }
       const [a, b] = foldedPairs(paths)[0] as [string, string];
       return { a, b, folds: false, error: err };
@@ -1167,8 +1190,9 @@ export class BackupManager {
     // compares its paths as written.
     const dataDirEntries = written.filter(entry => !entry.path.startsWith(WORKSPACE_PREFIX));
     const workspaceEntries = written.filter(entry => entry.path.startsWith(WORKSPACE_PREFIX));
+    // A link on the way first: the fold probe below writes a file in the folder of a pair.
     for (const entry of dataDirEntries) {
-      const problem = liveTargetProblem(this.lynoxDir, entry.path);
+      const problem = liveTargetProblem(this.lynoxDir, entry.path, true);
       if (problem !== null) {
         return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Refusing to restore: ${problem}. Nothing was replaced.` };
       }
@@ -1187,11 +1211,14 @@ export class BackupManager {
     const workspaceRels = workspaceEntries.map(entry => entry.path.slice(WORKSPACE_PREFIX.length));
     if (foldedPairs(workspaceRels).length > 0) {
       let workspacePair: FoldPair | null;
+      // The folder a refusal names is found under the root the lease opened, by its absolute path.
+      let rootPath: string | null = null;
       try {
         const lease = leaseWorkspaceFor(this.lynoxDir, { create: true });
         if (lease === null) throw new Error('the workspace root could not be made');
         try {
           const anchor = lease.access.anchor;
+          rootPath = lease.access.root.path;
           workspacePair = foldedPairOn(workspaceRels, relDir => nearestExistingRel(anchor, relDir), relDir => this.workspaceNamesFold(anchor, relDir));
         } finally {
           lease.release();
@@ -1201,7 +1228,17 @@ export class BackupManager {
         workspacePair = { a, b, folds: false, error: err };
       }
       if (workspacePair !== null) {
-        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: foldRefusal(workspacePair, WORKSPACE_PREFIX) };
+        const root = rootPath;
+        const place = (rel: string): string => (root !== null ? join(root, rel) : `${WORKSPACE_PREFIX}${rel}`);
+        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: foldRefusal(workspacePair, WORKSPACE_PREFIX, place) };
+      }
+    }
+    // The folder and file checks after the fold checks: on a filesystem that folds, they would find
+    // the other name of a folded pair and give the wrong reason.
+    for (const entry of dataDirEntries) {
+      const problem = liveTargetProblem(this.lynoxDir, entry.path);
+      if (problem !== null) {
+        return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Refusing to restore: ${problem}. Nothing was replaced.` };
       }
     }
 
@@ -1237,7 +1274,7 @@ export class BackupManager {
       let workspaceStaged: { staged: StagedWrite; release: () => void } | null = null;
       let dataAnchor: WorkspaceAnchor | null;
       try {
-        dataAnchor = openAnchor(realpathSync(this.lynoxDir));
+        dataAnchor = this.openDataDirAnchor();
       } catch (err) {
         if (!(err instanceof WorkspaceAccessError && err.code === 'UNSUPPORTED')) throw err;
         dataAnchor = null;

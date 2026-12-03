@@ -329,8 +329,8 @@ describe('the workspace set, where its filesystem folds names', () => {
     expect(result.success).toBe(false);
     expect(result.error).toBe(
       'Could not check whether this machine\'s filesystem tells "workspace/http-api/A" and "workspace/http-api/a/b" apart: ' +
-      '"workspace/http-api" is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ' +
-      'To restore this backup, remove the link "workspace/http-api" (what it points to stays where it is), then start the restore again.',
+      `${JSON.stringify(ws('http-api'))} is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ` +
+      `To restore this backup, remove the link ${JSON.stringify(ws('http-api'))} (what it points to stays where it is), then start the restore again.`,
     );
     expect(folds).not.toHaveBeenCalled();
     expect(readdirSync(outside)).toEqual([]);
@@ -349,8 +349,33 @@ describe('the workspace set, where its filesystem folds names', () => {
     expect(result.success).toBe(false);
     expect(result.error).toBe(
       'Could not check whether this machine\'s filesystem tells "workspace/http-api/new/deeper/A" and "workspace/http-api/new/deeper/a/b" apart: ' +
-      '"workspace/http-api" is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ' +
-      'To restore this backup, remove the link "workspace/http-api" (what it points to stays where it is), then start the restore again.',
+      `${JSON.stringify(ws('http-api'))} is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ` +
+      `To restore this backup, remove the link ${JSON.stringify(ws('http-api'))} (what it points to stays where it is), then start the restore again.`,
+    );
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('names the link by its absolute path under an external workspace root', async () => {
+    const ext = join(tmp, 'ext-root');
+    mkdirSync(join(ext, 'http-api', 'a'), { recursive: true });
+    writeFileSync(join(ext, 'http-api', 'A'), 'a file');
+    writeFileSync(join(ext, 'http-api', 'a', 'b'), 'in a folder');
+    process.env['LYNOX_WORKSPACE_ROOT'] = ext;
+    reloadConfig();
+    _resetWorkspaceAccess();
+    const m = manager();
+    const created = await m.createBackup();
+    expect(created.success).toBe(true);
+    expect(created.manifest.files.map(f => f.path)).toContain('workspace/http-api/A');
+    rmSync(join(ext, 'http-api'), { recursive: true });
+    symlinkSync(outside, join(ext, 'http-api'));
+    const result = await m.restoreBackup(created.path, { allowUnverified: true });
+    expect(result.success).toBe(false);
+    const link = JSON.stringify(join(ext, 'http-api'));
+    expect(result.error).toBe(
+      'Could not check whether this machine\'s filesystem tells "workspace/http-api/A" and "workspace/http-api/a/b" apart: ' +
+      `${link} is a link on this machine, and the restore does not write through links. So the restore was refused; nothing was replaced. ` +
+      `To restore this backup, remove the link ${link} (what it points to stays where it is), then start the restore again.`,
     );
     expect(readdirSync(outside)).toEqual([]);
   });
@@ -364,8 +389,8 @@ describe('the workspace set, where its filesystem folds names', () => {
     expect(result.success).toBe(false);
     expect(result.error).toBe(
       'Could not check whether this machine\'s filesystem tells "workspace/http-api/A" and "workspace/http-api/a/b" apart: ' +
-      '"workspace/http-api" is a file on this machine, where the backup has a folder. So the restore was refused; nothing was replaced. ' +
-      'To restore this backup, move or rename the file "workspace/http-api", then start the restore again.',
+      `${JSON.stringify(ws('http-api'))} is a file on this machine, where the backup has a folder. So the restore was refused; nothing was replaced. ` +
+      `To restore this backup, move or rename the file ${JSON.stringify(ws('http-api'))}, then start the restore again.`,
     );
     expect(folds).not.toHaveBeenCalled();
     expect(readFileSync(ws('http-api'), 'utf8')).toBe('a file of the user');

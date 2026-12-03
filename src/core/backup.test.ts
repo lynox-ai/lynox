@@ -7,6 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { BackupManager, filesystemFoldsNames, isRestorableEntryPath } from './backup.js';
+import { WorkspaceAccessError } from './workspace-fd.js';
 import { canonicalJson, deriveBackupKey, deriveManifestKey, encryptFile, decryptFile, isEncryptedBackupFile, manifestMac } from './backup-crypto.js';
 import { computeFileChecksum, verifySqliteIntegrity } from './backup-verify.js';
 
@@ -732,6 +733,8 @@ describe('restoreBackup writes only where createBackup writes', () => {
 
   /** The data dir's fold probe, asked through the data dir's anchor for a folder relative to it. */
   type FoldSeam = { namesFold: (anchor: unknown, relDir: string) => boolean };
+  /** The data dir's handle, and the by-name probe used where there is none. */
+  type DataAnchorSeam = { openDataDirAnchor: () => unknown; namesFoldByName: (dir: string) => boolean };
 
   it('refuses two names that differ only in case or Unicode form where the filesystem folds them, before replacing anything', async () => {
     for (const [a, b] of [['memory/Note.md', 'memory/note.md'], ['memory/caf\u00e9.md', 'memory/cafe\u0301.md']] as const) {
@@ -879,6 +882,84 @@ describe('restoreBackup writes only where createBackup writes', () => {
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  // On a filesystem that folds, a lookup of one name of a pair finds the other's entry: simulated
+  // here by the live entry under the other name, with the probe answering that the filesystem folds.
+  it.each([
+    ['a folder where the backup has the file', (dir: string) => mkdirSync(join(dir, 'memory', 'A'))],
+    ['a file where the backup needs the folder', (dir: string) => writeFileSync(join(dir, 'memory', 'a'), 'live')],
+  ] as const)('gives the fold refusal, not the folder or file check, when the live dir holds %s', async (_what, live) => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/A', bytes: 'a file' }, { path: 'memory/a/b.md', bytes: 'in a folder' }]);
+    live(lynoxDir);
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockReturnValue(true);
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(foldedText('memory/A', 'memory/a/b.md'));
+    expect(folds).toHaveBeenCalledWith(expect.anything(), 'memory');
+    expect(result.pre_restore_backup_path).toBe('');
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('control: where the filesystem keeps them apart, the folder check still refuses a folder where the backup has a file', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/A', bytes: 'a file' }, { path: 'memory/a/b.md', bytes: 'in a folder' }]);
+    mkdirSync(join(lynoxDir, 'memory', 'A'));
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockReturnValue(false);
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Refusing to restore: memory/A is a folder on this machine, the backup has a file there. Nothing was replaced.');
+    expect(folds).toHaveBeenCalledTimes(1);
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('asks by name where the platform has no fd-relative open', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/Note.md', bytes: 'one' }, { path: 'memory/note.md', bytes: 'two' }]);
+    vi.spyOn(manager as unknown as DataAnchorSeam, 'openDataDirAnchor').mockImplementation(() => {
+      throw new WorkspaceAccessError('UNSUPPORTED', 'fd-based workspace access is not available here');
+    });
+    const byName = vi.spyOn(manager as unknown as DataAnchorSeam, 'namesFoldByName').mockReturnValue(true);
+    const anchored = vi.spyOn(manager as unknown as FoldSeam, 'namesFold');
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(foldedText('memory/Note.md', 'memory/note.md'));
+    expect(byName).toHaveBeenCalledTimes(1);
+    expect(byName).toHaveBeenCalledWith(join(lynoxDir, 'memory'));
+    expect(anchored).not.toHaveBeenCalled();
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('refuses with the code when the data dir cannot be opened to ask', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/Note.md', bytes: 'one' }, { path: 'memory/note.md', bytes: 'two' }]);
+    vi.spyOn(manager as unknown as DataAnchorSeam, 'openDataDirAnchor').mockImplementation(() => {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    });
+    const byName = vi.spyOn(manager as unknown as DataAnchorSeam, 'namesFoldByName');
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(unaskedText('memory/Note.md', 'memory/note.md', 'EACCES'));
+    expect(byName).not.toHaveBeenCalled();
+    expect(result.pre_restore_backup_path).toBe('');
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('neither restores nor names a file of the fold probe\'s shape, and restores its neighbour', async () => {
+    const probe = 'memory/.lynox-fold-probe-0123456789ab-\u00e9a';
+    const { manager, backupPath } = await backupWith([{ path: probe, bytes: 'carried by the backup' }, { path: 'memory/b.txt', bytes: 'plain' }]);
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success, String(result.error)).toBe(true);
+    expect(existsSync(join(lynoxDir, probe))).toBe(false);
+    expect(result.skipped).toEqual([]);
+    expect(readFileSync(join(lynoxDir, 'memory', 'b.txt'), 'utf-8')).toBe('plain');
   });
 
   it('control: the same pair in a real folder is asked through the data dir\'s anchor', async () => {
