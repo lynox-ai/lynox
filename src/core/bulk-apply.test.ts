@@ -2108,7 +2108,7 @@ describe('undo — a second approval, its own run (§7 d)', () => {
 
   // The halt can come before the loop records the write it already sent: the write recorded after
   // the halt still sets the runs above, with no second halt or end to settle them.
-  it('an undo of the undo whose write is recorded after its halt puts the run back in its phase', async () => {
+  it('an undo of the undo whose write is recorded after its halt reads the run done again, with no second halt', async () => {
     const { runId, initial } = recordMemoryRun(3);
     approve(runId);
     const { writer } = memory(initial);
@@ -2131,6 +2131,33 @@ describe('undo — a second approval, its own run (§7 d)', () => {
     expect((await runBulkEffect(redo.status.id, 'bulk_undo', effectDeps(haltFirst))).status).toBe('halted');
     expect(ledger.getStatus(redo.status.id)).toMatchObject({ phase: 'writing', applied: 1 });
     expect(ledger.getStatus(runId)).toMatchObject({ phase: 'done', undone: 2 });
+  });
+
+  // An older engine recorded the writes of an undo of the undo without setting the runs above,
+  // and the loop died before its end: the end, with nothing left to write, sets them.
+  it('an undo of the undo that ends after an older engine recorded its writes sets the run above by its targets', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    const { writer } = memory(initial);
+    await runBulkEffect(runId, 'bulk_apply', effectDeps(writer));
+    const undo = ledger.planUndo(runId);
+    if (!undo.ok) throw new Error(undo.reason);
+    approve(undo.status.id);
+    await runBulkEffect(undo.status.id, 'bulk_undo', effectDeps(writer));
+    const redo = ledger.planUndo(undo.status.id);
+    if (!redo.ok) throw new Error(redo.reason);
+    approve(redo.status.id);
+    expect((await runBulkEffect(redo.status.id, 'bulk_undo', effectDeps(writer))).status).toBe('done');
+    // As the older engine left it: every write recorded, the run still taken back, the undo of
+    // the undo still writing and its source not yet closed.
+    const db = engineDb.getDb();
+    db.prepare(`UPDATE bulk_runs SET phase_before_undo = phase, phase = 'undone' WHERE id = ?`).run(runId);
+    db.prepare(`UPDATE bulk_runs SET phase = 'writing' WHERE id = ?`).run(redo.status.id);
+    db.prepare(`UPDATE bulk_runs SET phase = phase_before_undo, phase_before_undo = NULL WHERE id = ?`).run(undo.status.id);
+    expect(ledger.getStatus(runId)!.phase).toBe('undone');
+    expect(ledger.finish({ id: redo.status.id, kind: 'undo', sourceRunId: undo.status.id })).toBe(true);
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'done', undone: 0 });
+    expect(ledger.getStatus(undo.status.id)).toMatchObject({ phase: 'undone', undone: 3 });
   });
 
   // A rollback of an atomic undo of the undo takes its writes back, and the run above reads taken

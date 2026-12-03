@@ -4432,9 +4432,11 @@ export class BulkLedger {
    * transaction: taken back when nothing an undo takes back ({@link undoEligible}) is left, back
    * in the phase the undo took it from when something is. Called with every write and rollback
    * of the undo ({@link flipChain}) and at its end, so a halt, a write recorded after it, or a
-   * rollback that leaves a target standing all leave the phases as the targets stand. The source
-   * itself is set only at the end ({@link finish}): while the undo is on its way, what it has
-   * not taken back stands there, and a resume goes on from it.
+   * rollback that leaves a target standing all leave the phases as the targets stand. At the end
+   * it settles once more: an undo whose writes an older engine recorded without this reaches its
+   * end with nothing left to write. The source itself is set only at the end ({@link finish}):
+   * while the undo is on its way, what it has not taken back stands there, and a resume goes on
+   * from it.
    * Bounded like `listFormOfFamily`: a cycle or an overlong chain ends the walk, it must not
    * hang the write. Depths 2..64, the same runs `flipChain` reaches (it counts the source as
    * depth 1); past them a run keeps its phase.
@@ -4447,10 +4449,11 @@ export class BulkLedger {
       seen.add(up);
       const r = this.runRow(up);
       if (!r) return;
-      const left = (db.prepare(
-        `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND ${undoEligible(externalHostOf(r.target_system) !== null)}`,
-      ).get(r.id) as { n: number }).n;
-      if (left === 0) {
+      // Only whether anything stands decides: EXISTS stops at the first, mid-run the common case.
+      const stands = (db.prepare(
+        `SELECT EXISTS (SELECT 1 FROM bulk_targets WHERE run_id = ? AND ${undoEligible(externalHostOf(r.target_system) !== null)}) AS n`,
+      ).get(r.id) as { n: number }).n === 1;
+      if (!stands) {
         db.prepare(`UPDATE bulk_runs SET phase_before_undo = phase, phase = 'undone' WHERE id = ? AND phase IN ('done','aborted','writing')`).run(r.id);
       } else {
         // Back in the phase the undo took it from. Taken back before that was stored (v79), a run
