@@ -1,6 +1,6 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { valueSegments } from './value-breaks.js';
+import { VALUE_BOX_CLASS, VALUE_PIECE_CLASS, valueBoxRuns } from './value-box.js';
 
 /**
  * Markdown rendering for CONFIRMATION-PROMPT text — the prompts a human answers
@@ -345,9 +345,9 @@ export const VALUE_SLOT = '\uE000';
  * `dir="ltr"`: the pieces are boxes of their own and carry no direction, so a value led by a
  * right-to-left letter would otherwise show its pieces in reverse (`MarkedValue`, the same reason).
  */
-const VALUE_BOX_OPEN = '<bdi data-foreign-value dir="ltr" class="rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 box-decoration-clone font-mono inline-block max-w-full [overflow-wrap:anywhere]">';
+const VALUE_BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS}">`;
 const VALUE_BOX_CLOSE = '</bdi>';
-const VALUE_PIECE_OPEN = '<span class="inline-block max-w-full break-all">';
+const VALUE_PIECE_OPEN = `<span class="${VALUE_PIECE_CLASS}">`;
 const VALUE_PIECE_CLOSE = '</span>';
 
 /**
@@ -356,9 +356,8 @@ const VALUE_PIECE_CLOSE = '</span>';
  * without white space is cut where `valueSegments` lets a URL break, with a `<wbr>` between.
  */
 function boxedPieces(value: string): string {
-	return value
-		.split(/(\s+)/u)
-		.map((run, i) => (i % 2 === 1 ? escapeHtml(run) : run === '' ? '' : valueSegments(run, 'url')
+	return valueBoxRuns(value)
+		.map((run) => (run.kind === 'space' ? escapeHtml(run.text) : run.pieces
 			.map((piece) => VALUE_PIECE_OPEN + escapeHtml(piece) + VALUE_PIECE_CLOSE)
 			.join('<wbr>')))
 		.join('');

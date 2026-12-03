@@ -14,6 +14,7 @@ type SvelteClient = {
 const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 const { default: PromptQuestionField } = await import('./PromptQuestionField.svelte');
 const { setLocale } = await import('../i18n.svelte.js');
+const { VALUE_BOX_CLASS, VALUE_PIECE_CLASS } = await import('../utils/value-box.js');
 
 // jsdom does no layout. Each value line is LINE px high and stacked from the field's top; the field
 // shows FIELD px of it and is scrolled by its own scrollTop, as a browser would lay it out.
@@ -306,5 +307,57 @@ describe('a confirmation\'s question field at little height', () => {
 		fieldBottom = 100;
 		await show('⚠ Command: delete files (cannot be undone) — "', fourteen);
 		expect(tooLow).toBe(false);
+	});
+});
+
+describe('a value in the head of a confirmation', () => {
+	const head = (value: string): Seg[] => [{ kind: 'frame', text: '⚠ Request to "' }, { kind: 'value', text: value }, { kind: 'frame', text: '": send data (cannot be undone) — "' }];
+	const boxes = (): HTMLElement[] => [...host.querySelectorAll<HTMLElement>('[data-prompt-head] [data-prompt-value]')];
+	/** What stands in a box outside its pieces: only the value's own white space may. */
+	function outsidePieces(box: HTMLElement): string {
+		const clone = box.cloneNode(true) as HTMLElement;
+		for (const p of clone.querySelectorAll('span')) p.remove();
+		return clone.textContent ?? '';
+	}
+
+	it('stands in the value box of every question, isolated and left to right', async () => {
+		await show(head('api.example.com'), fourteen);
+		const [box, more] = boxes();
+		expect(more).toBeUndefined();
+		expect(box!.tagName).toBe('BDI');
+		expect(box!.hasAttribute('data-foreign-value')).toBe(true);
+		expect(box!.getAttribute('dir')).toBe('ltr');
+		expect(box!.className).toBe(VALUE_BOX_CLASS);
+		expect(box!.textContent).toBe('api.example.com');
+	});
+
+	it('breaks a host only after a dot, never at its hyphen', async () => {
+		await show(head('tracking-beispiel.example.ch'), fourteen);
+		const box = boxes()[0]!;
+		const pieces = [...box.querySelectorAll('span')];
+		expect(pieces.map((p) => p.textContent)).toEqual(['tracking-beispiel.', 'example.', 'ch']);
+		expect(pieces.every((p) => p.className === VALUE_PIECE_CLASS)).toBe(true);
+		expect(box.querySelectorAll('wbr')).toHaveLength(2);
+		expect(outsidePieces(box)).toBe('');
+	});
+
+	it('keeps the value\'s own white space between its pieces, and nothing else outside them', async () => {
+		await show(head('Quarterly report.pdf'), fourteen);
+		const box = boxes()[0]!;
+		expect(box.textContent).toBe('Quarterly report.pdf');
+		expect(outsidePieces(box)).toBe(' ');
+	});
+
+	it('shows markup in a value as its text, never as an element', async () => {
+		await show(head('<img src=x onerror=alert(1)>&amp;'), fourteen);
+		const box = boxes()[0]!;
+		expect(box.textContent).toBe('<img src=x onerror=alert(1)>&amp;');
+		expect(host.querySelector('img')).toBeNull();
+	});
+
+	it('gives each value its own box and leaves the frame between them as it is', async () => {
+		await show([{ kind: 'frame', text: 'Copy "' }, { kind: 'value', text: 'a.txt' }, { kind: 'frame', text: '" to "' }, { kind: 'value', text: 'b.txt' }, { kind: 'frame', text: '" — "' }], fourteen);
+		expect(boxes().map((b) => b.textContent)).toEqual(['a.txt', 'b.txt']);
+		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Copy "a.txt" to "b.txt" — "');
 	});
 });

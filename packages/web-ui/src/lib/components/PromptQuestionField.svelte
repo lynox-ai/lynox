@@ -3,6 +3,7 @@
 	import { t, tf } from '../i18n.svelte.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { linesBelow, promptFieldTooLow, type Segment } from '../utils/prompt-head.js';
+	import { VALUE_BOX_CLASS, VALUE_PIECE_CLASS, valueBoxRuns } from '../utils/value-box.js';
 
 	interface Props {
 		/** The opening, as segments; stays in view, never scrolls. A short value in it stays a value. */
@@ -87,13 +88,16 @@
 	}
 </script>
 
-<!-- The question opens with its head, which never scrolls; below it the value's lines scroll in
+<!-- A value in the head stands in the same box as every value of a question (`renderPromptSegments`):
+     set apart from the system's words, one unit that breaks only between its pieces. Rendered as
+     elements, not markup, so nothing in a value is ever read as HTML.
+     The question opens with its head, which never scrolls; below it the value's lines scroll in
      their own field. While lines lie below the field's edge, a fade on the field and a button on its
      own row under it say how many; the button never covers a line, so the end of a command stays
      readable. -->
 <div data-prompt-question class="flex min-h-0 min-w-0 flex-1 flex-col text-sm text-text-muted font-sans leading-relaxed">
 	{#if head.length > 0}
-		<div data-prompt-head class="shrink-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{#each head as seg, i (i)}{#if seg.kind === 'value'}<span data-prompt-value class="text-text">{seg.text}</span>{:else}{seg.text}{/if}{/each}</div>
+		<div data-prompt-head class="shrink-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{#each head as seg, i (i)}{#if seg.kind === 'value'}<bdi data-prompt-value data-foreign-value dir="ltr" class={VALUE_BOX_CLASS}>{#each valueBoxRuns(seg.text) as run, r (r)}{#if run.kind === 'space'}{run.text}{:else}{#each run.pieces as piece, p (p)}{#if p > 0}<wbr />{/if}<span class={VALUE_PIECE_CLASS}>{piece}</span>{/each}{/if}{/each}</bdi>{:else}{seg.text}{/if}{/each}</div>
 	{/if}
 	<div class="relative flex min-h-0 flex-1 flex-col">
 		<pre data-prompt-field bind:this={field} onscroll={schedule} class="min-h-0 flex-1 max-h-64 overflow-y-auto scrollbar-thin whitespace-pre-wrap font-sans [overflow-wrap:anywhere]">{#each lines as line, i (i)}<span data-prompt-line class="block">{#if line === ''}<br />{:else}{line}{/if}</span>{/each}</pre>
