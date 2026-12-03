@@ -829,6 +829,9 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.target_error.secret': { de: 'Die Anfrage hätte etwas enthalten, das wie ein Passwort oder Schlüssel aussieht. lynox hat sie nicht gesendet.', en: 'The request would have carried something that looks like a password or key. lynox did not send it.' },
 	'bulk.target_error.conflict': { de: 'Dieses Ziel stand beim Nachsehen anders da als erwartet. lynox hat es so gelassen.', en: 'This target looked different than expected when lynox checked it. lynox left it as it was.' },
 	'bulk.target_error.sent_unknown': { de: 'Offen, ob die Änderung angekommen ist. lynox sendet sie nicht noch einmal. Sieh beim Anbieter nach.', en: 'Unclear whether the change arrived. lynox does not send it again. Check at the provider.' },
+	'bulk.target_error.write_failed_settled': { de: 'Beim Schreiben dieses Ziels kam ein Fehler zurück. Jetzt steht es wieder wie vor dem Lauf.', en: 'Writing this target returned an error. It is now back as it was before the run.' },
+	'bulk.target_error.redirect_settled': { de: 'Der Anbieter hat mit einer Weiterleitung geantwortet, und lynox folgt keiner Weiterleitung. Jetzt steht das Ziel wieder wie vor dem Lauf.', en: 'The provider answered with a redirect, and lynox does not follow redirects. The target is now back as it was before the run.' },
+	'bulk.target_error.sent_unknown_settled': { de: 'Offen war, ob die Änderung angekommen ist. Jetzt steht das Ziel wieder wie vor dem Lauf.', en: 'It was unclear whether the change arrived. The target is now back as it was before the run.' },
 	'bulk.target_error.other': { de: 'Bei diesem Ziel ist etwas schiefgegangen.', en: 'Something went wrong with this target.' },
 	'bulk.target.shop_added_markup': { de: 'Markup im Shop dazugekommen', en: 'Markup added in the shop' },
 	// The markup a target's new value adds and removes in an HTML field (1010). Wording: ux U-151, U-092.
