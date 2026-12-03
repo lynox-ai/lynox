@@ -213,6 +213,18 @@ export class InternalRunBlockedError extends Error {
   }
 }
 
+/**
+ * A turn sent with the chat client's key whose run could not be recorded. The record is what a
+ * repeat of the message is recognised by, so the turn does not run without it: a repeat would
+ * otherwise run and be paid a second time. The message stays in the thread for a resend.
+ */
+export class RunUnrecordedError extends Error {
+  constructor(cause: unknown) {
+    super('This message could not be recorded, so it was not run. Send it again in a moment.', { cause });
+    this.name = 'RunUnrecordedError';
+  }
+}
+
 /** Per-run overrides — applied via agent setters, never mutate session state. */
 export interface RunOptions {
   effort?: EffortLevel | undefined;
@@ -278,6 +290,12 @@ export interface RunOptions {
    * internal run, which opens no scope of its own.
    */
   onRunScope?: ((handle: RunScopeHandle) => void) | undefined;
+  /** The key the chat client gave this turn's message (`ChatRunIdempotency`, checked for its form
+   *  by the HTTP layer). Recorded on the turn's run with its author, so a repeat of the message
+   *  finds the turn's status, and on the turn's user row. Ignored on an internal run. While it is
+   *  set, a run whose record cannot be written does not run: without the record a repeat could
+   *  not be recognised and would be paid twice. */
+  clientKey?: string | undefined;
 }
 
 /**
@@ -1080,6 +1098,8 @@ export class Session {
     // Before anything that could rebuild the agent below, like the principal: every rebuild
     // of this run marks its agent by what this run's client said, never by an earlier run.
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
+    // The chat client's key of this turn's message: only a turn a person sent carries one.
+    const runClientKey = runOptions?.internal === true ? undefined : runOptions?.clientKey;
 
     // Serialize user turns behind an in-flight background auto-compaction: it
     // mutates session-shared state (the message buffer + the cheap-tier
@@ -1177,7 +1197,7 @@ export class Session {
       // scheduled task or a watch at the cap would otherwise leave a message and a note in its
       // thread on every tick (`triggerOrigin` marks those runs).
       const budget = budgetNoteRef(budgetCheck);
-      if (runOptions?.triggerOrigin === undefined && persistRefusedTurn(threadStore, this.sessionId, task, reason, 'run_blocked', budget)) {
+      if (runOptions?.triggerOrigin === undefined && persistRefusedTurn(threadStore, this.sessionId, task, reason, 'run_blocked', budget, runClientKey)) {
         this._titleBlockedThread(threadStore, taskText);
       }
       this._lastRunNotice = 'run_blocked';
@@ -1234,7 +1254,7 @@ export class Session {
       });
       // Kept under the note the live chat shows for it: a run with nothing of the budget free is
       // a hold_exhausted note there, so a reload shows that note, not the plain block note.
-      if (runOptions?.triggerOrigin === undefined && persistRefusedTurn(threadStore, this.sessionId, task, reason, holdExhausted ? RUN_BLOCKED_HOLD_EXHAUSTED : 'run_blocked')) {
+      if (runOptions?.triggerOrigin === undefined && persistRefusedTurn(threadStore, this.sessionId, task, reason, holdExhausted ? RUN_BLOCKED_HOLD_EXHAUSTED : 'run_blocked', undefined, runClientKey)) {
         this._titleBlockedThread(threadStore, taskText);
       }
       this._lastRunNotice = 'run_blocked';
@@ -1250,7 +1270,7 @@ export class Session {
       if (inputCheck.action === 'block') {
         const msg = `⚠ Request blocked by content policy: ${inputCheck.reason ?? 'prohibited content'}. This request was not sent to the AI model.`;
         if (runOptions?.internal === true) throw new InternalRunBlockedError(msg);
-        persistRefusedTurn(threadStore, this.sessionId, task, msg);
+        persistRefusedTurn(threadStore, this.sessionId, task, msg, CONTENT_REFUSED_NOTE, undefined, runClientKey);
         this._lastRunNotice = CONTENT_REFUSED_NOTE;
         return msg;
       }
@@ -1271,7 +1291,7 @@ export class Session {
           if (!isInputRequired(err)) throw err;
           const msg = `⚠ Request flagged by content policy: ${inputCheck.reason ?? 'suspicious content'}. There is no one to allow it, so it was not sent to the AI model.`;
           if (runOptions?.internal === true) throw new InternalRunBlockedError(msg);
-          persistRefusedTurn(threadStore, this.sessionId, task, msg);
+          persistRefusedTurn(threadStore, this.sessionId, task, msg, CONTENT_REFUSED_NOTE, undefined, runClientKey);
           this._lastRunNotice = CONTENT_REFUSED_NOTE;
           return msg;
         }
@@ -1283,7 +1303,7 @@ export class Session {
           const why = outcome === 'unrecognised' ? 'unrecognised' : outcome === 'dismissed' ? 'unanswered' : 'declined';
           const msg = contentFlagRefusal(language, why, inputCheck.reason);
           if (runOptions?.internal === true) throw new InternalRunBlockedError(msg);
-          persistRefusedTurn(threadStore, this.sessionId, task, msg);
+          persistRefusedTurn(threadStore, this.sessionId, task, msg, CONTENT_REFUSED_NOTE, undefined, runClientKey);
           this._lastRunNotice = CONTENT_REFUSED_NOTE;
           return msg;
         }
@@ -1429,6 +1449,11 @@ export class Session {
 
     // Record run start
     const runHistory = this.engine.getRunHistory();
+    // A keyed turn whose run record could not be written. Thrown inside the run's try below, the
+    // way `readOutsideUnrecorded` is: a throw here would skip the `finally` that undoes this
+    // run's overrides, and the failure path that keeps the message for a reload. Without a key
+    // the record stays best-effort, as it always was.
+    let runUnrecorded: RunUnrecordedError | undefined;
     if (runHistory) {
       try {
         this.currentRunId = runHistory.insertRun({
@@ -1444,11 +1469,23 @@ export class Session {
           contextId: context?.id ?? '',
           ...(this._tenantId ? { tenantId: this._tenantId } : {}),
           ...(runOptions?.triggerOrigin ? { triggerOrigin: runOptions.triggerOrigin } : {}),
+          // Only the turn's own run: an internal run has no key, and a child run writes its row
+          // elsewhere (spawn), so it never carries one.
+          ...(runClientKey !== undefined ? { clientKey: runClientKey, clientAuthor: this._runAuthor ?? undefined } : {}),
         });
-        // Snapshot prompt if this hash is new
-        runHistory.insertPromptSnapshot(promptHash, 'default', sentPrompt);
-      } catch {
+      } catch (err) {
         this.currentRunId = null;
+        if (runClientKey !== undefined) runUnrecorded = new RunUnrecordedError(err);
+      }
+      // Apart from the run's record: a snapshot that fails leaves the run recorded and running,
+      // where before it took the run's id with it and left its row `running` for good.
+      if (this.currentRunId !== null) {
+        try {
+          // Snapshot prompt if this hash is new
+          runHistory.insertPromptSnapshot(promptHash, 'default', sentPrompt);
+        } catch {
+          // Best-effort, as before.
+        }
       }
     }
 
@@ -1518,7 +1555,8 @@ export class Session {
     } else {
       const { isShortClarification } = await import('./short-input-heuristic.js');
       const skipShortInputRetrieval = typeof task === 'string' && isShortClarification(task);
-      if (knowledgeLayer && !isMultimodal && !skipShortInputRetrieval) {
+      // A turn that will not run (its record failed) spends nothing: retrieval can call a model.
+      if (knowledgeLayer && !isMultimodal && !skipShortInputRetrieval && runUnrecorded === undefined) {
         try {
           // Context-Hierarchy Scoping (Slice C): thread the active thread's anchor
           // subject into retrieval so recall weights the project→customer hierarchy.
@@ -1591,6 +1629,7 @@ export class Session {
           { message_count: totalBefore + 1 },
           this._runAuthor ?? undefined,
           runOptions?.typedText,
+          runClientKey,
         );
         userTurnPrePersisted = true;
       } catch (err) {
@@ -1641,6 +1680,7 @@ export class Session {
       // through the same recording as a stop the agent heard.
       if (runOptions?.internal !== true && this._stopBeforeSend) throw new RunAbortedError();
       if (readOutsideUnrecorded !== undefined) throw readOutsideUnrecorded;
+      if (runUnrecorded !== undefined) throw runUnrecorded;
       sentToAgent = true;
       const result = await runAgent.send(
         userContent,
@@ -2128,6 +2168,7 @@ export class Session {
         // user's thread. Any rows a prior eager checkpoint wrote are flipped
         // display-only inside.
         internal: runOptions?.internal === true,
+        clientKey: runClientKey,
       });
 
       throw err;
