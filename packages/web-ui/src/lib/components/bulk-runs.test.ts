@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
-	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText,
+	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
 	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
@@ -1131,9 +1131,27 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeText(w('timeBudget', { applied: 1, heads: heads(0, 1, 0) }), true, DE, true)?.kept).toBe(STAYS);
 		// An engine without heads: applied, as before.
 		expect(bulkResumeText(w('timeBudget', { applied: 2 }), true, DE, true)?.kept).toBe(STAYS);
-		// An undo keeps reading the applied count: the same heads give its sentence that something stays.
+		// An undo counts the same way: a target it found already back on the old value was not taken
+		// back by it, so it says none is confirmed and that it undoes the remaining ones (U-364).
+		const UNDO_TAIL = ' Ausgenommen sind Ziele, deren früheren Inhalt lynox nicht senden darf, und Ziele, bei denen offen ist, ob eine frühere Sendung angekommen ist.';
 		expect(bulkResumeText(w('timeBudget', { kind: 'undo', applied: 2, heads: heads(0, 0, 2) }), true, DE, true)?.kept)
-			.toBe('Was schon zurückgenommen ist, bleibt so. lynox nimmt alle übrigen Ziele zurück. Ausgenommen sind Ziele, deren früheren Inhalt lynox nicht senden darf, und Ziele, bei denen offen ist, ob eine frühere Sendung angekommen ist.');
+			.toBe(`Bisher ist kein Ziel als zurückgenommen bestätigt. lynox nimmt jetzt die übrigen Ziele zurück.${UNDO_TAIL}`);
+		expect(bulkResumeText(w('timeBudget', { kind: 'undo', applied: 3, heads: heads(1, 0, 2) }), true, DE, true)?.kept)
+			.toBe(`Was schon zurückgenommen ist, bleibt so. lynox nimmt alle übrigen Ziele zurück.${UNDO_TAIL}`);
+	});
+
+	// The halt sentences that say what the run wrote stays count the same way (U-364): a run that
+	// only found its targets already holding their values wrote nothing.
+	it('says a run that only found its targets wrote nothing, on a refused request, an outdated consent and a missing product write', () => {
+		const found = { deselected: 0, invalid: 0, unchanged: 2, takenBack: 0, written: 0, settled: 0, conflict: 0, unclear: 0, failed: 0, open: 1 };
+		const wrote = { ...found, unchanged: 1, written: 1 };
+		const head = (key: string): string => DE.t(key).split('. ')[0]!;
+		expect(bulkResumeText(w('storeRequestRefused', { applied: 2, heads: found }), true, DE, false)?.kept ?? null).toBeNull();
+		expect(bulkResumeText(w('storeRequestRefused', { applied: 2, heads: wrote }), true, DE, false)?.kept).toBe(DE.t('bulk.halt.storeRequestRefused_kept'));
+		expect(bulkResumeText(w('consentOutdated', { applied: 2, heads: found }), true, DE, false)?.cause.startsWith(head('bulk.halt.consentOutdated'))).toBe(true);
+		expect(bulkResumeText(w('consentOutdated', { applied: 2, heads: wrote }), true, DE, false)?.cause.startsWith(head('bulk.halt.consentOutdated_more'))).toBe(true);
+		expect(bulkResumeText(w('productWriteNotAsked', { applied: 2, heads: found }), true, DE, false)?.cause.startsWith(head('bulk.halt.productWriteNotAsked'))).toBe(true);
+		expect(bulkResumeText(w('productWriteNotAsked', { applied: 2, heads: wrote }), true, DE, false)?.cause.startsWith(head('bulk.halt.productWriteNotAsked_more'))).toBe(true);
 	});
 
 	it('says all the rest is tried only when the maximum does not stop the pass first', () => {
@@ -1956,6 +1974,41 @@ describe('the singular of a count of one', () => {
 			expect(bulkSkippedHead(run, shopify, EN)).toEqual({ text: enText, nothing: true });
 		});
 	}
+});
+
+describe('the times the engine sends and the pages its list took', () => {
+	it('reads a time without a zone as UTC, and one with a zone as it says', () => {
+		expect(bulkTime('2026-11-12 07:53:09')?.getTime()).toBe(Date.UTC(2026, 10, 12, 7, 53, 9));
+		expect(bulkTime('2026-11-12T07:53:09.250')?.getTime()).toBe(Date.UTC(2026, 10, 12, 7, 53, 9, 250));
+		expect(bulkTime('2026-11-12T07:53:09Z')?.getTime()).toBe(Date.UTC(2026, 10, 12, 7, 53, 9));
+		expect(bulkTime('2026-11-12T07:53:09+01:00')?.getTime()).toBe(Date.UTC(2026, 10, 12, 6, 53, 9));
+		expect(bulkTime('soon')).toBeNull();
+	});
+
+	describe('in a zone at UTC+1', () => {
+		const tz = process.env['TZ'];
+		beforeEach(() => { process.env['TZ'] = 'Europe/Zurich'; });
+		afterEach(() => { if (tz === undefined) delete process.env['TZ']; else process.env['TZ'] = tz; });
+
+		it('shows the engine\'s 07:53 UTC as 08:53, with the year where asked for', () => {
+			expect(bulkWhen('2026-11-12 07:53:09', 'de', true)).toBe('12.11.2026, 08:53');
+			expect(bulkWhen('2026-11-12 07:53:09', 'de', false)).toBe('12.11., 08:53');
+			expect(bulkWhen('soon', 'de', true)).toBe('soon');
+		});
+
+		it('says when an undone run was taken back in the viewer\'s time', () => {
+			const i18n: BulkI18n = { t: (k) => k, tf: (k, v) => `${k} ${v['date'] ?? ''} ${v['time'] ?? ''}` };
+			expect(bulkUndoneText({ phase: 'undone', undone: 1, undoneBy: { runId: 'u1', at: '2026-11-12 07:53:09' } }, 'de', i18n))
+				.toBe('bulk.undone.sentence_one 12.11.2026 08:53');
+		});
+	});
+
+	it('keeps the page-by-page note only for a list that took more than one page, or an engine that does not say', () => {
+		expect(bulkListReadPaged({ list: { state: 'done', pagesRead: 1 } })).toBe(false);
+		expect(bulkListReadPaged({ list: { state: 'done', pagesRead: 2 } })).toBe(true);
+		expect(bulkListReadPaged({ list: undefined })).toBe(true);
+		expect(bulkListReadPaged({ list: null })).toBe(true);
+	});
 });
 
 // A Shopify run writes descriptions, so the HTML check's refusals reach its owner. Each sentence is

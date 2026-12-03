@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { claimStoreReconnectHints } from './store-token-refresh.js';
 import { recipientsConfirmable } from './recipient-confirm.js';
 import { errorText, errorTextReduced, FixedTextError, processErrorText } from './error-egress.js';
+import { liveIn } from './mandate-ends.js';
 import { containThreadFrom, threadIsContained } from './containment.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
@@ -1339,7 +1340,7 @@ export class WorkerLoop {
   }
 
   /** Whether a mandate the run's plan depends on has ended (`principalHasEnded`). */
-  #planHasEnded(entry: ActiveTask, isLive: (mandateId: string) => boolean = (id) => this.engine.getMandateEnds()?.isLive(id) ?? false): boolean {
+  #planHasEnded(entry: ActiveTask, isLive: (mandateId: string) => boolean = (id) => liveIn(this.engine.getMandateEnds())(id)): boolean {
     return entry.planMembers.some((m) => principalHasEnded(m, isLive));
   }
 
@@ -1351,7 +1352,7 @@ export class WorkerLoop {
    * and one that lands before the run's session exists has nothing to abort.
    */
   #stopIfStarterEnded(entry: ActiveTask | undefined, starter: RequestPrincipal | undefined, id?: string): void {
-    const isLive = (mid: string): boolean => this.engine.getMandateEnds()?.isLive(mid) ?? false;
+    const isLive = liveIn(this.engine.getMandateEnds());
     const starterEnded = starter !== undefined && principalHasEnded(starter, isLive);
     // A plan paused while its run went on stops too, even when an extension made its member live again.
     const planEnded = entry !== undefined && (this.#planHasEnded(entry, isLive) || (id !== undefined && this.#pausedNow(id)));
@@ -2855,9 +2856,10 @@ export class WorkerLoop {
       throw fixed;
     }
     if (outcome.status === 'displaced') {
-      // A loop of another engine process holds the run's lease now and carries the run on: this
-      // one neither books the trigger nor tells the owner, since the run's end is that loop's.
-      process.stderr.write(`[lynox:worker] "${task.title}" (${task.id}) lost its run lease to another engine process; this loop stopped writing the run\n`);
+      // The run's lease is no longer this loop's: a loop of another engine process holds it and
+      // carries the run on, or the schedule was deleted. This one neither books the trigger nor
+      // tells the owner, since the run's end is not this loop's.
+      process.stderr.write(`[lynox:worker] "${task.title}" (${task.id}) no longer holds its run lease; this loop stopped writing the run\n`);
       return;
     }
     if (outcome.status === 'stopped') {
@@ -3202,8 +3204,7 @@ export class WorkerLoop {
     // it is recorded as failed, with no retry, like any run a mandate started.
     const asker = answered !== undefined && isMandateTag(answered.created_by) ? principalOfPrompt(answered) : undefined;
     let askerStarts = true;
-    if (answered !== undefined && asker?.kind === 'mandate'
-      && !(asker.mandateId !== undefined && (this.engine.getMandateEnds()?.isLive(asker.mandateId) ?? false))) {
+    if (answered !== undefined && asker?.kind === 'mandate' && principalHasEnded(asker, liveIn(this.engine.getMandateEnds()))) {
       this.engine.getPromptStore()?.releaseTrigger(answered.id);
       // An asker who is a member of the plan pauses it once its end is proven (`plan-pause.ts`).
       const askerIsMember = this.activeTasks.get(task.id)?.planMembers.some((m) => principalTag(m) === principalTag(asker)) === true;
@@ -3282,6 +3283,10 @@ export class WorkerLoop {
       principal: runAs,
       // The tier the user chose for this trigger, held to the ceiling by the session.
       ...(triggerTier ? { model: triggerTier } : {}),
+      // Its task text was written in the conversation that created it. That conversation's grants
+      // are not stored with the task, so a task created after outside content writes under
+      // `unknown`: the same signal that marks its approvals as created untrusted.
+      ...(storedUntrustedCause(task.created_untrusted) !== 'none' ? { seedUnknownGrant: true } : {}),
     });
     // The new thread takes the question and its answer as input, and the question may quote what
     // a connected store returned: when the deleted conversation was contained, the new thread is

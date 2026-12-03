@@ -168,7 +168,9 @@ export async function runGuardedSavedWorkflow(
       maxCostCents: capUsd * 100,
     });
   } catch (err: unknown) {
-    if (err instanceof RunAdmissionRefusedError) return { ok: false, error: `Run blocked: ${workflowHoldRefusal(capUsd)}` };
+    if (err instanceof RunAdmissionRefusedError) {
+      return { ok: false, error: `Run blocked: ${workflowHoldRefusal(capUsd)}`, refusal: { code: 'hold_exhausted', cap: formatUsdAmount(capUsd) } };
+    }
     const reason = err instanceof Error ? err.message : String(err);
     return { ok: false, error: `Run blocked: ${reason}` };
   }

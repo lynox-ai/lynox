@@ -1497,15 +1497,16 @@ export class KnowledgeLayer implements IKnowledgeLayer {
 
   /**
    * The next page of entities after `after`, by key, for a walk over every entity (the data export).
-   * Only the subject graph reads this way; with it off, or when the read fails (counted as a read
-   * fallback), the answer is `null` and the caller pages with {@link listEntities} instead.
+   * With the subject graph on it reads the subjects; when that read fails (counted as a read
+   * fallback) the answer is `null` and the caller pages with {@link listEntities} instead, which
+   * keeps one walk from mixing the keys of two stores. With it off it reads agent-memory.db by key.
    */
   async listEntitiesAfter(after: string | null, limit: number): Promise<EntityRecord[] | null> {
     if (this.subjectGraphEnabled && this.subjectStore) {
       try { return listSubjectEntitiesAfterOn(this.subjectStore, after, limit); }
-      catch (err: unknown) { this._logReadFallback('listEntitiesAfter', err); }
+      catch (err: unknown) { this._logReadFallback('listEntitiesAfter', err); return null; }
     }
-    return null;
+    return this.db.listEntitiesAfter(after, limit).map(toEntityRecord);
   }
 
   async listEntities(opts?: { type?: string; limit?: number; offset?: number }): Promise<EntityRecord[]> {

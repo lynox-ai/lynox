@@ -167,6 +167,60 @@ describe('a completed plan that keeps its pause', () => {
 	});
 });
 
+describe('the line above a waiting row names the way the row offers (U-276)', () => {
+	const hint = (): string | undefined => target.querySelector('[data-trigger-awaits]')?.textContent?.trim();
+	it('a waiting paused plan names the takeover, which the row offers, and neither offers nor marks a confirmation', async () => {
+		rows = [{ ...PAUSED, confirmed_at: null }];
+		await render();
+		expect(hint()).toBe('Pausiert, weil ein Zugang endete. Übernimm den Plan, dann läuft er wieder.');
+		expect(button()).not.toBeNull();
+		expect(target.querySelector('[data-stamp-confirm]')).toBeNull();
+		// Its mark is the takeover's; "waiting for confirmation" would promise a step it does not have.
+		expect(target.querySelector('[data-trigger-paused]')).not.toBeNull();
+		expect(target.querySelector('[data-trigger-held]')).toBeNull();
+	});
+	it('a waiting bulk run\'s trigger names the run\'s preview, and offers neither a confirmation nor a takeover, nor marks one', async () => {
+		rows = [{ id: 'bulk-r1', title: 'Preise anpassen', status: 'open', effect: 'bulk_apply', source: 'manual', confirmed_at: null, created_by: 'mandate:ida@example.invalid' }];
+		await render();
+		expect(hint()).toBe('Gehört zu einem Bulk-Lauf. Freigeben kannst du ihn in der Vorschau des Laufs.');
+		expect(button()).toBeNull();
+		expect(target.querySelector('[data-stamp-confirm]')).toBeNull();
+		expect(target.querySelector('[data-trigger-held]')).toBeNull();
+	});
+	it('control: a waiting plan the owner can stamp keeps "confirm it" and its waiting mark, next to the confirmation', async () => {
+		rows = [{ ...PAUSED, paused: false, paused_who: undefined, paused_ended: undefined, confirmed_at: null }];
+		await render();
+		expect(hint()).toBe('Läuft erst, wenn du ihn bestätigst.');
+		expect(button()).toBeNull();
+		expect(target.querySelector('[data-trigger-held]')?.textContent).toBe('Wartet auf Bestätigung');
+		expect(target.querySelector('[data-stamp-confirm="held"]')).not.toBeNull();
+	});
+	it('a helper at a waiting paused plan reads one way, the owner\'s takeover, and not that the owner confirms', async () => {
+		viewer = 'mandate';
+		rows = [{ ...PAUSED, confirmed_at: null }];
+		await render();
+		expect(hint()).toBeUndefined();
+		expect(target.querySelector('[data-trigger-paused-owner]')?.textContent).toBe('Pausiert, bis der Inhaber den Plan übernimmt.');
+		expect(target.textContent).not.toContain('Läuft erst, wenn der Inhaber diesen Plan bestätigt.');
+	});
+	it('control: a helper at a waiting plan that is not paused is told the owner confirms', async () => {
+		viewer = 'mandate';
+		rows = [{ ...PAUSED, paused: false, paused_who: undefined, paused_ended: undefined, confirmed_at: null }];
+		await render();
+		expect(hint()).toBe('Läuft erst, wenn der Inhaber diesen Plan bestätigt.');
+	});
+	it.each([['owner'], ['mandate']] as const)('a completed plan that keeps its pause and waits names only its own way, a new plan (%s)', async (who) => {
+		viewer = who;
+		rows = [{ ...PAUSED, status: 'completed', confirmed_at: null }];
+		await render();
+		expect(target.querySelector('[data-trigger-paused-done-hint]')?.textContent).toContain('leg einen neuen an');
+		expect(hint()).toBeUndefined();
+		expect(target.querySelector('[data-trigger-consent]')).toBeNull();
+		expect(target.querySelector('[data-stamp-confirm]')).toBeNull();
+		expect(target.querySelector('[data-trigger-held]')).toBeNull();
+	});
+});
+
 describe('a completed plan that keeps its pause (U-275)', () => {
 	const mark = (): Element | null => target.querySelector('[data-trigger-paused-done]');
 	const hint = (): Element | null => target.querySelector('[data-trigger-paused-done-hint]');

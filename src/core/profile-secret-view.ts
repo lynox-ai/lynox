@@ -17,19 +17,20 @@
  * A profile without a mandate author gets the store itself, unchanged.
  */
 import type { SecretStoreLike } from '../types/index.js';
+import { liveIn } from './mandate-ends.js';
 import { accessTokenKey, collectVaultKeys, oneLineInBriefing, grantTokenNames, hasTokenSlotShape, isConnection, isMandateAuthored, isMandateConnection, lapsedSlots, readersRefreshSlot, refreshTokenKey, tokenSlotNames, vaultSlotBase, withoutFingerprints, writtenNames } from './api-store.js';
 import type { ApiAuth, ApiProfile, ApiStore, OAuthGrantRecord } from './api-store.js';
 import type { MandateEnds } from './mandate-ends.js';
 import { createHash } from 'node:crypto';
 import { currentPlanOf, currentPlanOwnerStarted, currentPlanStamp } from './plan-run-context.js';
 import { builtInPresetOf, derivePresetEndpoints, OAUTH_PRESETS, presetStoreHost, retiredPresetIdOf, type OAuthPreset } from './oauth-presets.js';
-import { MANDATE_TAG_PREFIX, principalTag, unhandledPrincipal, type RequestPrincipal } from './request-principal.js';
+import { MANDATE_TAG_PREFIX, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded, principalHasEnded } from './request-principal.js';
 import { singleLine } from './prompt-value.js';
 import { collapseToSingleLine } from './sanitize.js';
 import type { SecretReleases } from './secret-releases.js';
 import type { VaultNameBindings } from './vault-name-bindings.js';
 import { DERIVED_NAME_SHAPE, shapedForLog, VAULT_NAME_SHAPE } from './profile-value-shape.js';
-import { isProtectedSecretWrite } from './secret-store.js';
+import { isProtectedSecretWrite, maskSecretPatterns } from './secret-store.js';
 import { VAULT_SCOPE_ALL, vaultScopeOf } from './secret-scope.js';
 
 /**
@@ -731,7 +732,8 @@ function boundOf<T extends object>(table: Readonly<Record<string, FieldBearing>>
 
 /**
  * The `bound` fields of `profile` that are set, by their path. The release question counts them
- * (a mandate's turn wrote their values, so it prints none of them, the scope included). Read from
+ * (a mandate's turn wrote their values, so it prints none of them, the scope included), and `view`
+ * prints them ({@link releaseSettingsLines}). Read from
  * the tables above, as {@link releaseBinding} is, so a field placed there later
  * is counted without a second edit: the question accounts for every field whose change ends the
  * release.
@@ -745,6 +747,54 @@ export function releaseBoundFields(profile: ApiProfile): Array<[string, unknown]
   add('auth.', boundOf(AUTH_FIELDS, profile.auth));
   add('auth.oauth.', boundOf(OAUTH_FIELDS, profile.auth?.oauth));
   return out;
+}
+
+/**
+ * Every setting a release binds, one line each, as `view` shows a profile a mandate wrote: each
+ * endpoint of {@link credentialEndpoints} whole (path, query and all), then each field of
+ * {@link releaseBoundFields}. These are what {@link bindingOf} digests, so the owner can read in
+ * the view every setting the release question only counts. Each value is JSON, never cut, with every
+ * character that does not show — format and control characters, separators, unassigned code points —
+ * written as a visible `\u{…}` escape, so two values that differ only in such a character never read
+ * alike. (The untrusted-data block around these lines rewrites a boundary tag in a value, so such
+ * a value is not literally its JSON there, but still reads unlike any other.) A user name or
+ * password in an endpoint is masked. A value that has the shape of a credential is masked, and `masked` says so: the view then
+ * shows less than the digest covers and must not count as the owner having read it.
+ */
+export function releaseSettingsLines(profile: ApiProfile): { lines: string[]; masked: boolean } {
+  let masked = false;
+  const raw = [
+    ...credentialEndpoints(profile).map((e) => {
+      // A user name or password in the token endpoint is a credential by its place, whatever its
+      // shape, and the view is open to every session (a mandate's included).
+      const u = new URL(e);
+      if (u.username === '' && u.password === '') return `endpoint: ${visibleJson(e)}`;
+      masked = true;
+      u.username = '***';
+      u.password = '';
+      return `endpoint: ${visibleJson(u.href)}`;
+    }),
+    ...releaseBoundFields(profile).map(([path, value]) => `${path}: ${visibleJson(value)}`),
+  ];
+  const lines = raw.map((line) => {
+    // The long-token shape too: a mandate's turn wrote these values, and a value masked here
+    // costs only the record of a read, while one missed would print a credential.
+    const shown = maskSecretPatterns(line, { includeGeneric: true });
+    if (shown !== line) masked = true;
+    return shown;
+  });
+  return { lines, masked };
+}
+
+/** Characters that do not show as themselves: every control, format, surrogate, private-use and
+ *  unassigned code point, every default-ignorable one (variation selectors, the combining grapheme
+ *  joiner, the Hangul fillers), the braille blank, the line and paragraph separators, and every
+ *  space but the plain one. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|[^\P{Zs} ]/gu;
+
+/** `value` as JSON (a string quoted, so a backslash in it is doubled), with {@link UNSEEN} written as `\u{…}`. */
+function visibleJson(value: unknown): string {
+  return stableJson(value).replace(UNSEEN, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`);
 }
 
 /** `value` as JSON with every object's keys sorted, so the same configuration always spells the same. */
@@ -898,7 +948,7 @@ export function releaseState(
   const given = ctx.releases?.releaseOf(via.id, via.created_by!, name);
   if (given === undefined) return 'not-released';
   if (given.binding !== releaseBinding(via, name)) return 'lapsed';
-  if (ctx.ends === null || !ctx.ends.isLive(given.mandateId)) return 'lapsed';
+  if (grantHasEnded(given.mandateId, liveIn(ctx.ends))) return 'lapsed';
   if (ctx.principal.kind === 'mandate' && ctx.principal.mandateId !== given.mandateId) return 'lapsed';
   return 'released';
 }
@@ -1068,7 +1118,16 @@ export function unboundNameText(name: string, profileId: string): string {
  */
 export function mayServeAsClientId(apiStore: Pick<ApiStore, 'knownProfiles'>, name: string): boolean {
   if (isProtectedSecretWrite(name)) return false;
-  return !apiStore.knownProfiles().some((p) => credentialNames(p).has(name));
+  return clientIdCredentialReader(apiStore, name) === undefined;
+}
+
+/**
+ * A profile that reads `name` as a credential, which is why {@link mayServeAsClientId} refuses
+ * it as a client id; not the profile `except`, when given. Undefined when none does (the name may
+ * still be refused as a guarded key, or be read only by `except` itself).
+ */
+export function clientIdCredentialReader(apiStore: Pick<ApiStore, 'knownProfiles'>, name: string, except?: string): ApiProfile | undefined {
+  return apiStore.knownProfiles().find((p) => p.id !== except && credentialNames(p).has(name));
 }
 
 /**
@@ -1167,7 +1226,7 @@ export function resolveGuardAllows(
 export function connectionWaits(profile: ApiProfile, ends: Pick<MandateEnds, 'isLive'> | null): boolean {
   if (!isMandateConnection(profile)) return false;
   const mandateId = profile.oauth_grant?.connected_mandate_id;
-  return mandateId === undefined || ends === null || !ends.isLive(mandateId);
+  return grantHasEnded(mandateId, liveIn(ends));
 }
 
 /**
@@ -1202,7 +1261,7 @@ export function memberConnectionReader(
   if (mode === 'read') return consented;
   // Writing: the one who connected it renews it, also on a profile whose author an owner's save
   // removed before such saves were refused; the author connects it again under a later grant.
-  return (consented || profile.created_by === tag) && ends !== null && ends.isLive(reader.mandateId);
+  return (consented || profile.created_by === tag) && !principalHasEnded(reader, liveIn(ends));
 }
 
 /** A profile as the profile routes send it ({@link profileForReader}); `account_withheld` and `connected_by_reader` exist only there, never in the store. */
