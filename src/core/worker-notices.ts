@@ -55,7 +55,7 @@ export const FOREIGN_ANSWER_RESULT = 'The run did not continue: its question had
 /** Said after {@link FOREIGN_ANSWER_RESULT} for a trigger with a schedule of its own (a cron or a watch). */
 export const FOREIGN_ANSWER_NEXT_RUN = 'The next scheduled run asks again if it needs to.';
 /** Said after {@link FOREIGN_ANSWER_RESULT} for a one-shot, which ends with this run (U-484 N2). */
-export const FOREIGN_ANSWER_ONE_SHOT = 'It does not run again on its own. Starting it again runs it from the beginning, including the steps before the question; check first what it already did.';
+export const FOREIGN_ANSWER_ONE_SHOT = 'It does not run again on its own. Starting it again reruns the steps before the question too; check first what they already did.';
 /** The two results {@link FOREIGN_ANSWER_RESULT} is stored as, whole: lynox's own, shown unfenced. */
 export const FOREIGN_ANSWER_STOPPED_SCHEDULED = `${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_NEXT_RUN}`;
 export const FOREIGN_ANSWER_STOPPED_ONE_SHOT = `${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_ONE_SHOT}`;

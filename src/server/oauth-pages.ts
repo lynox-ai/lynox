@@ -193,8 +193,8 @@ export const OAUTH_RESULT_TEXTS = {
     de: 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.',
   },
   shopifySelfHosted: {
-    en: 'lynox reaches Shopify stores only on an instance run by lynox. You run this instance yourself. Nothing was stored.',
-    de: 'Shopify-Shops erreicht lynox nur auf einer Instanz, die lynox betreibt. Diese Instanz betreibst du selbst. Es wurde nichts gespeichert.',
+    en: 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.',
+    de: 'Shopify-Shops erreicht lynox nur auf Instanzen, die lynox betreibt, und diese gehört nicht dazu. Es wurde nichts gespeichert.',
   },
   shopifyNotSetUp: {
     en: 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.',
@@ -279,6 +279,21 @@ export const OAUTH_HELPER_TEXTS = {
 export function oauthResultText(key: keyof typeof OAUTH_RESULT_TEXTS, owner: boolean): OAuthText {
   if (!owner && Object.hasOwn(OAUTH_HELPER_TEXTS, key)) return OAUTH_HELPER_TEXTS[key as keyof typeof OAUTH_HELPER_TEXTS];
   return OAUTH_RESULT_TEXTS[key];
+}
+
+/**
+ * The owner's page when the client id's name is another profile's credential, on a built-in
+ * provider. There the name is fixed (the save path allows no other), so storing the client id
+ * under a name of its own is not a way on; changing the other profile is. `other` is that
+ * profile's name where the route found it; the page is the owner's, so it may name it.
+ */
+export function clientIdOnFixedNameText(other: string | undefined): OAuthText {
+  const en = other === undefined ? '' : ` "${other}"`;
+  const de = other === undefined ? '' : ` „${other}“`;
+  return {
+    en: `The client id of this profile is stored under a name that another profile${en} reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.`,
+    de: `Die Client-ID dieses Profils liegt unter einem Namen, den ein anderes Profil${de} als Zugangsschlüssel liest. Bei diesem Anbieter ist der Name fest; ändere darum beim anderen Profil den Namen, unter dem es seinen Schlüssel liest, und fordere dann einen neuen Link an. An den Anbieter wurde nichts gesendet.`,
+  };
 }
 
 /**

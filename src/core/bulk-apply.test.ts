@@ -2034,6 +2034,53 @@ describe('undo — a second approval, its own run (§7 d)', () => {
     expect(ledger.getStatus(redo.status.id)!.phase).toBe('done');
   });
 
+  // A failed write the rollback settles: it finds the target as before the run and marks it
+  // settled. The preview says so (undone, not applied), and the page reads the row as standing
+  // before the run instead of open.
+  it('an atomic local run settles its failed write in the rollback, and the preview says the target is undone, not applied', async () => {
+    const { runId, initial } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    const { writer, state } = memory(initial, new Set(['k001']));
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('aborted');
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2']);
+    expect(ledger.getPreview(runId).find((t) => t.key === 'k001')).toMatchObject({ error: 'write_failed', undone: true, applied: false });
+    expect(ledger.getStatus(runId)!.heads).toMatchObject({ settled: 1, takenBack: 1 });
+  });
+
+  // The chain walks are bounded at 64 links (flipChain and finish alike): the last undo of a
+  // chain of 66 runs reaches the run 64 links above it and not the one 65 above.
+  it('an undo at the end of a chain of 66 runs sets the run 64 links up and leaves the one 65 up', async () => {
+    const { runId, initial } = recordMemoryRun(1);
+    approve(runId);
+    const { writer, state } = memory(initial);
+    await runBulkEffect(runId, 'bulk_apply', effectDeps(writer));
+    const chain = [runId];
+    for (let i = 0; i < 65; i++) {
+      // Before the last undo the run's target is marked taken back (nothing of it stands): a walk
+      // that reached 65 links would take the run back; one bounded at 64 leaves it done.
+      if (i === 64) engineDb.getDb().prepare(`UPDATE bulk_targets SET undone_at = '2026-11-29T00:00:00.000Z' WHERE run_id = ?`).run(runId);
+      const u = ledger.planUndo(chain.at(-1)!);
+      if (!u.ok) throw new Error(`${String(i)}: ${u.reason}`);
+      approve(u.status.id);
+      expect((await runBulkEffect(u.status.id, 'bulk_undo', effectDeps(writer))).status).toBe('done');
+      chain.push(u.status.id);
+    }
+    // 65 undos: an odd number, so the run's value is taken back.
+    expect(state.get('k000')).toBe('v0');
+    const undone = (id: string): number => (engineDb.getDb().prepare('SELECT undone_at IS NOT NULL AS u FROM bulk_targets WHERE run_id = ?').get(id) as { u: number }).u;
+    // 64 links up from the last undo (index 65) is index 1, an undo: an even distance, its write
+    // stands again, so it reads done and its target is not marked taken back.
+    expect(ledger.getStatus(chain[1]!)!.phase).toBe('done');
+    expect(undone(chain[1]!)).toBe(0);
+    // 63 links up, index 2: taken back.
+    expect(ledger.getStatus(chain[2]!)!.phase).toBe('undone');
+    expect(undone(chain[2]!)).toBe(1);
+    // 65 links up is the run itself, past the bound of both walks: its phase and its target's mark
+    // are left as they were.
+    expect(ledger.getStatus(runId)!.phase).toBe('done');
+    expect((engineDb.getDb().prepare('SELECT undone_at AS at FROM bulk_targets WHERE run_id = ?').get(runId) as { at: string }).at).toBe('2026-11-29T00:00:00.000Z');
+  }, 60_000);
+
   it('an atomic undo of the undo that rolls back leaves the run taken back', async () => {
     const { runId, initial } = recordMemoryRun(3, { atomic: true });
     approve(runId);

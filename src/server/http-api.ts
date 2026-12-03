@@ -8,6 +8,7 @@
 
 import { recipientConfirmDigest, recipientsConfirmable } from '../core/recipient-confirm.js';
 import { errorText, errorTextReduced, processErrorText } from '../core/error-egress.js';
+import { liveIn } from '../core/mandate-ends.js';
 import { jsonFault } from '../core/json-fault.js';
 import { mayAnswerReview } from '../core/changeset.js';
 import { createServer } from 'node:http';
@@ -39,7 +40,7 @@ import type { StorePass } from '../core/store-pass.js';
 import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
 import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
-import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom } from '../core/profile-secret-view.js';
+import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
 import { workflowAwaitsStampResult } from '../core/workflow-stamp.js';
 import type { StampEntry } from '../core/plan-run-context.js';
@@ -47,7 +48,7 @@ import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
 import { scopesBeyondAsked, scopesOfAnswer } from '../core/oauth-presets.js';
 import { builtInPresetOf } from '../core/oauth-presets.js';
 import { buildAuthorizeUrl, decideConnect, isRefusal } from './oauth-connect-decision.js';
-import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_RESULT_TEXTS, connectedText, connectedWithMoreText, engineLessPageText, exchangeRefusedText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, type OAuthBack, type OAuthLang, type OAuthText } from './oauth-pages.js';
+import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_RESULT_TEXTS, connectedText, connectedWithMoreText, engineLessPageText, exchangeRefusedText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, type OAuthBack, type OAuthLang, type OAuthText, clientIdOnFixedNameText } from './oauth-pages.js';
 import { Engine } from '../core/engine.js';
 import type { KnowledgeEntry, KnowledgeStatus } from '../types/memory.js';
 import { promptSegments, flattenPrompt } from '../core/prompt-value.js';
@@ -113,7 +114,7 @@ import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -2740,7 +2741,7 @@ export class LynoxHTTPApi {
       const engine = this.engine!;
       // A subscription a mandate added ends with its grant; with no store of ends, every mandate counts as ended.
       this.pushChannel = new WebPushNotificationChannel(dataDir, {
-        isMandateLive: (mandateId) => engine.getMandateEnds()?.isLive(mandateId) ?? false,
+        isMandateLive: (mandateId) => liveIn(engine.getMandateEnds())(mandateId),
       });
       this.engine!.getNotificationRouter().register(this.pushChannel);
     } catch (err: unknown) {
@@ -2890,7 +2891,7 @@ export class LynoxHTTPApi {
    * and a revoked mandate. Only a mandate's cookie is asked: the owner's verifies to no principal.
    */
   private _mandateLive(mandateId: string): boolean {
-    return this.engine?.getMandateEnds()?.isLive(mandateId) ?? false;
+    return liveIn(this.engine?.getMandateEnds())(mandateId);
   }
 
   /**
@@ -2926,7 +2927,7 @@ export class LynoxHTTPApi {
     return {
       db: engineDb.getDb(),
       triggers: new TriggerStore(engineDb),
-      isLive: (mandateId) => ends.isLive(mandateId),
+      isLive: liveIn(ends),
       audit: engine.getAuditLog(),
       prompts: engine.getPromptStore(),
     };
@@ -2977,7 +2978,7 @@ export class LynoxHTTPApi {
   async #planAsksShown(trigger: TriggerRecord): Promise<string | null> {
     const history = this.engine?.getRunHistory();
     if (!history) return null;
-    const p = await planAsks(trigger, history, (id) => this._mandateLive(id));
+    const p = await planAsks(trigger, history, liveIn(this.engine?.getMandateEnds()));
     return p !== undefined && p.kind === 'mandate' ? p.email : null;
   }
 
@@ -2985,7 +2986,7 @@ export class LynoxHTTPApi {
   #planAsksShownWith(read: PipelineReader, trigger: TriggerRecord): string | null {
     const history = this.engine?.getRunHistory();
     if (!history) return null;
-    const p = planAsksWith(read, trigger, history, (id) => this._mandateLive(id));
+    const p = planAsksWith(read, trigger, history, liveIn(this.engine?.getMandateEnds()));
     return p !== undefined && p.kind === 'mandate' ? p.email : null;
   }
 
@@ -2998,14 +2999,14 @@ export class LynoxHTTPApi {
   async #workflowAsksShown(planned: PlannedPipeline): Promise<{ count: number; name: string | null } | null> {
     const history = this.engine?.getRunHistory();
     if (!history || !workflowAsksOnSchedule(planned)) return null;
-    return asksShown(await workflowAsks(planned.id, history.getPlansOfWorkflow(planned.id), history, (id) => this._mandateLive(id)));
+    return asksShown(await workflowAsks(planned.id, history.getPlansOfWorkflow(planned.id), history, liveIn(this.engine?.getMandateEnds())));
   }
 
   /** {@link #workflowAsksShown} with the reader in hand, without an await: for the confirm. */
   #workflowAsksShownWith(read: PipelineReader, planned: PlannedPipeline): { count: number; name: string | null } | null {
     const history = this.engine?.getRunHistory();
     if (!history || !workflowAsksOnSchedule(planned)) return null;
-    return asksShown(workflowAsksWith(read, planned.id, history.getPlansOfWorkflow(planned.id), history, (id) => this._mandateLive(id)));
+    return asksShown(workflowAsksWith(read, planned.id, history.getPlansOfWorkflow(planned.id), history, liveIn(this.engine?.getMandateEnds())));
   }
 
   /**
@@ -3074,7 +3075,7 @@ export class LynoxHTTPApi {
     // workflow would still run for that mandate. `workflow` when that mandate ended (its workflow
     // goes too); `workflow_other` when it is still live and another member ended — the note then
     // leaves the live member's workflow alone and does not say the ended person wrote it.
-    const isLive = (id: string): boolean => ends?.isLive(id) ?? false;
+    const isLive = liveIn(ends);
     const anyEnded = plan.members.some((m) => principalHasEnded(m, isLive));
     const wf = plan.workflowMember;
     const endedOn = !anyEnded ? null : wf === undefined ? 'plan' : this._workflowAuthorEnded(wf) ? 'workflow' : 'workflow_other';
@@ -4697,7 +4698,7 @@ export class LynoxHTTPApi {
             this._sessionPrincipal.set(req, session.principal);
             this._recordMandateEnd(session.principal, session.iat);
             // Recorded first: `record` never moves a revoked end, so a revoke stays a revoke.
-            if (!this._mandateLive(session.principal.mandateId)) {
+            if (principalHasEnded(session.principal, (id) => this._mandateLive(id))) {
               errorResponse(res, 403, 'This access has ended.', 'mandate_revoked');
               return;
             }
@@ -10985,7 +10986,7 @@ export class LynoxHTTPApi {
       undo_open: [409, 'Another run over the same targets — the run itself, an undo of it, or an undo of that — is approved or still writing. Let it finish first.'],
       source_running: [409, 'The bulk run this undo takes back is still writing. Approve the undo once that run has stopped.'],
       phase_not_kept: [409, BULK_PHASE_NOT_KEPT],
-      undo_stale: [409, 'The bulk run this undo takes back has changed since the undo was planned. If it wrote more targets, plan the undo again. If another undo already took it back, nothing is left for this one to undo.'],
+      undo_stale: [409, 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
       cost_cap: [400, 'Starting a judged run needs "costCapUsd": the most it may spend on model calls, in US dollars, a whole number of cents above zero.'],
       not_at_this_start: [400, 'This start only reads the list. Give the spend limit and "supersedes" when you start the judging, once the list is read.'],
       atomic_undo: [409, 'This undo restores all targets of the run or none of them, so you cannot take out a single target.'],
@@ -13461,7 +13462,13 @@ export class LynoxHTTPApi {
       // The client id travels in the link, to the browser and on to the provider. A name some
       // profile reads as a credential would put that credential there instead.
       if (clientIdKey && slotApis && !mayServeAsClientId(slotApis, clientIdKey)) {
-        sendOAuthHtml(res, 409, oauthResultText('clientIdBesideCredential', isOwnerPrincipal(principal)), 'apis');
+        // On a built-in provider the name is fixed, so when another profile reads it the owner is
+        // pointed at that profile. Read by this profile only, the page keeps its earlier text.
+        const reader = isOwnerPrincipal(principal) && profile !== undefined && builtInPresetOf(profile) !== undefined
+          ? clientIdCredentialReader(slotApis, clientIdKey, profile.id) : undefined;
+        sendOAuthHtml(res, 409, reader !== undefined
+          ? clientIdOnFixedNameText(reader.name)
+          : oauthResultText('clientIdBesideCredential', isOwnerPrincipal(principal)), 'apis');
         return;
       }
       // Through the profile's view of the vault, as every other read for a profile: one a
@@ -13658,8 +13665,7 @@ export class LynoxHTTPApi {
         if (by.tag === 'owner') return ownerConnectionCarries(current);
         const store = engine.getSecretStore();
         return current.created_by === by.tag
-          && by.mandateId !== undefined
-          && engine.getMandateEnds()?.isLive(by.mandateId) === true
+          && !grantHasEnded(by.mandateId, liveIn(engine.getMandateEnds()))
           && store !== null && store !== undefined
           && mandateMayConnect(store, apiStore, by.tag, current, readCtx);
       };
