@@ -2278,13 +2278,14 @@ describe('WorkerLoop', () => {
      * and by the auto-compaction it starts, so a double built around `getAgent` would
      * model a path production does not take.
      */
-    function sessionStoppedAt(stop: { cause: string; pendingToolCount: number }, result = 'Partial findings so far.'): Session {
+    function sessionStoppedAt(stop: { cause: string; pendingToolCount: number }, result = 'Partial findings so far.', hookCeilingUSD?: number): Session {
       return {
         sessionId: 'thread-worker-test',
         run: vi.fn<(task: string) => Promise<string>>().mockResolvedValue(result),
         _recreateAgent: vi.fn(),
         getAgent: () => null,
         getLastRunStop: () => ({ ...stop, pendingTools: ['web_research'], text: result }),
+        getLastRunHookCeilingUSD: () => hookCeilingUSD,
       } as unknown as Session;
     }
 
@@ -2368,11 +2369,11 @@ describe('WorkerLoop', () => {
     describe('a stop on the room left in the daily or monthly budget says to wait, not to split', () => {
       const spent = (usd: number) => ({ getCostByDay: () => [{ day: FIXED_DAY, cost_usd: usd, run_count: 1 }] });
       /** The recorded result and the push of one budget-capped run under the given caps. */
-      async function stopUnder(caps: { dailyCapUSD?: number; monthlyCapUSD?: number; sessionCapUSD?: number; setByEnv?: Array<'daily' | 'monthly'> }, spentUSD = 0.22): Promise<{ recorded: string; push: string }> {
+      async function stopUnder(caps: { dailyCapUSD?: number; monthlyCapUSD?: number; sessionCapUSD?: number; setByEnv?: Array<'daily' | 'monthly'> }, spentUSD = 0.22, hookCeilingUSD?: number): Promise<{ recorded: string; push: string }> {
         configurePersistentBudget({ costProvider: spent(spentUSD), ...caps });
         const tm = makeTaskManager([makeTask()]);
         const router = makeNotificationRouter();
-        const engine = makeEngine({ taskManager: tm, session: sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 }) });
+        const engine = makeEngine({ taskManager: tm, session: sessionStoppedAt({ cause: 'budget_cap', pendingToolCount: 2 }, undefined, hookCeilingUSD) });
         await new WorkerLoop(engine, router, 60_000).tick();
         await vi.advanceTimersByTimeAsync(0);
         const recorded = (tm.recordTaskRun as unknown as { mock: { calls: Array<[string, string, string]> } }).mock.calls[0]?.[1] ?? '';
@@ -2430,6 +2431,22 @@ describe('WorkerLoop', () => {
         // alone does not give a $15 run its room back.
         const { recorded } = await stopUnder({ dailyCapUSD: 15, monthlyCapUSD: 15.1 });
         expect(recorded).toContain(WORKER_NOTICES.en.budgetCutWaitWayOut(['daily', 'monthly'], true));
+      });
+
+      it('a smaller bound from an admission hook stopped the run: no "wait", a new day does not lift it', async () => {
+        // $14.78 of daily room set the grant, but the control plane's balance bounded the run to
+        // $1: the run stopped at $1. Tomorrow the balance is still what it is, so "start it again
+        // tomorrow" would cost a day. Kills: dropping the hook bound from the condition.
+        const { recorded } = await stopUnder({ dailyCapUSD: 15 }, 0.22, 1);
+        expect(recorded).toContain(WORKER_NOTICES.en.budgetCutWayOut);
+        expect(recorded).not.toContain('AI budget was nearly used up');
+      });
+
+      it('a hook bound larger than the daily room leaves the "wait" sentence', async () => {
+        // Control for the case above: the daily room ($14.78) was the limit in force. Kills:
+        // ignoring every run a hook bounded, and comparing the wrong way round.
+        const { recorded } = await stopUnder({ dailyCapUSD: 15 }, 0.22, 20);
+        expect(recorded).toContain(WORKER_NOTICES.en.budgetCutWaitWayOut(['daily'], true));
       });
 
       it('a cap below one run keeps "split it": a new day gives no more room than today', async () => {

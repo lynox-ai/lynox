@@ -3819,8 +3819,12 @@ export class WorkerLoop {
       : stop.cause === 'budget_cap' ? notices.budgetCut('cost', `$${(capUSD ?? WORKER_MAX_COST_USD).toFixed(2)}`)
         : stop.cause === 'iteration_cap' ? notices.budgetCut('turns', String(WORKER_MAX_ITERATIONS))
           : null;
-    // A cost stop on the room left in the daily or monthly budget is waited out, not split.
-    const wayOut = stop?.cause === 'budget_cap' && capBy.length > 0
+    // A cost stop on the room left in the daily or monthly budget is waited out, not split. Only
+    // when that room was the limit in force: a smaller bound an admission hook set (the control
+    // plane's balance) stopped the run first, and a new day or month does not lift it.
+    const hookCeilingUSD = session.getLastRunHookCeilingUSD?.();
+    const budgetBound = capUSD !== null && (hookCeilingUSD === undefined || hookCeilingUSD > capUSD);
+    const wayOut = stop?.cause === 'budget_cap' && capBy.length > 0 && budgetBound
       ? notices.budgetCutWaitWayOut(capBy, canRaiseBudget(capBy))
       : notices.budgetCutWayOut;
     const budgetCut = capStop === null ? null : `${capStop} ${wayOut}`;
