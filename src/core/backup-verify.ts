@@ -66,7 +66,7 @@ export const CHECK_BLOCK_BYTES = 1024 * 1024;
  * is read; its checksum is taken in blocks. Every failure is a named error, never an exception.
  *
  * Not through the descriptor: a database's integrity check. SQLite opens the database by its name,
- * as it always did (it resolves a `/proc/self/fd` path back to that name), so a file swapped in after
+ * as it always did (even a descriptor path under /proc is resolved back to that name), so a file swapped in after
  * the checksum is what it checks, and a FIFO swapped in there is waited on. Unencrypted backups only:
  * in an encrypted one a database is checked as a file.
  */
@@ -114,8 +114,8 @@ function checkEntry(fullPath: string, entry: BackupFileEntry): string[] {
 /**
  * Verify a complete backup against its manifest.
  * Checks: file existence, size, checksum, and SQLite integrity. Every file is checked through one
- * descriptor, by `checkEntry`; a file that cannot be read is an error in the result, never an
- * exception.
+ * descriptor, by `checkEntry`, except a database's integrity check (see there); a file that cannot
+ * be read is an error in the result, never an exception.
  */
 export function verifyBackup(backupDir: string, files: BackupFileEntry[]): VerifyResult {
   const errors: string[] = [];
