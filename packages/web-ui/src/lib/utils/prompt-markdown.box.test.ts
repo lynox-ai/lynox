@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { renderPromptSegments } from './prompt-markdown.js';
-import { pieceParts, valueBoxRuns } from './value-box.js';
+import { pieceParts, valueBoxRuns, type PiecePart } from './value-box.js';
 import type { RenderablePromptSegment } from './prompt-markdown.js';
 
 /** What a quoted value's box shows of `text`, its escapes left out. */
@@ -160,6 +160,20 @@ describe('a quoted value in its box is shown as written', () => {
 		expect(pieceParts('Pu\\\u030Bl \\“x', true)).toEqual([{ hidden: false, text: 'Pu\u030Bl ' }, { hidden: true, text: '\\' }, { hidden: false, text: '“x' }]);
 		const name = 'Erdo\u030Bs.pdf';
 		expect(shownOf(escapeQuoted(name))).toBe(name);
+	});
+
+	it('keeps the escape of a combining mark that has no letter before it', () => {
+		// Without its escape the mark would sit on a space or a dot, or stand alone, and read as a quotation mark.
+		const hiddenBefore = (mark: string): PiecePart[] => [{ hidden: true, text: '\\' }, { hidden: false, text: mark }];
+		expect(pieceParts('\\\u030Bb', true)).toEqual([...hiddenBefore('\u030Bb')]);
+		expect(pieceParts('a.\\\u030B', true)).toEqual([{ hidden: false, text: 'a.' }, ...hiddenBefore('\u030B')]);
+		expect(pieceParts('\\"\\\u030B', true)).toEqual([...hiddenBefore('"'), ...hiddenBefore('\u030B')]);
+		for (const x of ['a \u030Bb', 'a.\u030Bb', '\u030Bb', 'a/\u030B']) {
+			const escaped = escapeQuoted(x);
+			const parts = valueBoxRuns(escaped).flatMap((r) => (r.kind === 'space' ? [{ hidden: false, text: r.text }] : r.pieces.flatMap((p) => pieceParts(p, true))));
+			expect(parts.filter((p) => !p.hidden).map((p) => p.text).join(''), x).toBe(x);
+			expect(parts.map((p) => p.text).join(''), x).toBe(escaped);
+		}
 	});
 
 	it('never cuts an escape from its character: the box\'s pieces show the value and hide only escapes', () => {

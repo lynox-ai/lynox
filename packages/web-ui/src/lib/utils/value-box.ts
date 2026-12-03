@@ -67,10 +67,12 @@ export interface PiecePart { hidden: boolean; text: string }
  * the box (`FRAME_MARK_BEFORE`). A piece is cut only after a dot or a slash, never between an
  * escape and its character. An unquoted value has no escapes: every `\` in it is its own.
  *
- * One exception: a combining mark the engine escapes (a double acute and its kin) stays with its
- * letter, in one run of text, and its escape is dropped. Hidden text between the two would set the
- * mark on the wrong letter ("Erdős" would read as another name), and a combining mark is read as
- * part of its letter, never as a quotation mark that could end the value.
+ * One exception: a combining mark the engine escapes (a double acute and its kin) stays with the
+ * letter right before it in the piece, in one run of text, and its escape is dropped. Hidden text
+ * between the two would set the mark on the wrong letter ("Erdős" would read as another name), and
+ * a mark on a letter is read as part of it, never as a quotation mark that could end the value.
+ * A mark with no letter before it (at the start of a piece, after a space, a dot or a slash) keeps
+ * its escape: on its own it would read as a quotation mark.
  */
 export function pieceParts(piece: string, quoted: boolean): PiecePart[] {
 	if (!quoted) return [{ hidden: false, text: piece }];
@@ -85,7 +87,8 @@ export function pieceParts(piece: string, quoted: boolean): PiecePart[] {
 		const i = m.index ?? 0;
 		if (i > at) shown(piece.slice(at, i));
 		const mark = m[1] ?? '';
-		if (COMBINING.test(mark)) shown(mark);
+		const last = parts.at(-1);
+		if (COMBINING.test(mark) && last !== undefined && !last.hidden && AFTER_LETTER.test(last.text)) shown(mark);
 		else { parts.push({ hidden: true, text: '\\' }); shown(mark); }
 		at = i + m[0].length;
 	}
@@ -94,6 +97,8 @@ export function pieceParts(piece: string, quoted: boolean): PiecePart[] {
 }
 
 const COMBINING = /^\p{M}$/u;
+/** A letter, with any marks it already carries, at the end of the shown text before an escape. */
+const AFTER_LETTER = /\p{L}\p{M}*$/u;
 
 /** The opening and closing marks a dialog quotes a value in (en “…”, de „…“). */
 const QUOTE_OPEN = /[“„]$/u;
