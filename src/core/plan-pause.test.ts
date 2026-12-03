@@ -14,6 +14,7 @@ import {
 } from './plan-pause.js';
 import { foreignWorkflowScheduleRefusalKind } from './plan-stamp.js';
 import type { RequestPrincipal } from './request-principal.js';
+import type { NewPlanRefusalKind } from './workflow-stamp.js';
 
 /**
  * The plan pause (`plan-pause.ts`) on a real engine.db: the store's terms, the sweep, the login
@@ -1014,7 +1015,7 @@ describe('the advance warning\'s claiming transaction', () => {
 describe('the migration', () => {
   it('v57 adds the four pause columns, NULL on every existing row', () => {
     const b = box();
-    expect((b.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(83);
+    expect((b.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(84);
     const cols = (b.db.prepare('PRAGMA table_info(triggers)').all() as Array<{ name: string; dflt_value: unknown }>)
       .filter((c) => c.name.startsWith('pause'));
     // `paused_db_at` is v60's (the takeover's clock), not v57's.
@@ -1214,6 +1215,35 @@ describe('whether a completed, paused plan needs its workflow taken over first (
     expect(pausedDoneWorkflow(t, { ...base, isLive: () => { throw new Error('locked'); } })).toEqual({ kind: 'unknown' });
     // The name is read after the decision: a definition read that fails keeps the case.
     expect(pausedDoneWorkflow(t, { ...base, getWorkflowExact: () => { throw new Error('locked'); } })).toEqual({ kind: 'workflow', workflowId: 'wf', name: null });
+  });
+
+  it('asks what the workflow is after an ended mark and after the refusals of a person with access, keeps it where the marks cannot be read, and leaves the case where it cannot be read itself (U-522)', () => {
+    const b = box();
+    ended(b, 'h@x.ch');
+    named(b, 'wf-end', { email: 'h@x.ch', grant: 'g-h@x.ch' });
+    live(b, 'o@x.ch');
+    named(b, 'wf-live', { email: 'o@x.ch', grant: 'g-o@x.ch' });
+    named(b, 'wf-own');
+    const refusing = (kind: NewPlanRefusalKind | null): NonNullable<ReturnType<typeof pausedDoneReaderOf>> => pausedDoneReaderOf(b.history, b.ends, undefined, () => kind, true)!;
+    // A mark that has ended comes first: the owner takes the workflow over before anything else.
+    expect(pausedDoneWorkflow(donePlan(b, 'p-end', 'wf-end')!, refusing('asks_more')).kind).toBe('workflow');
+    // Then a person with access's own refusal of another person's workflow.
+    const helper = pausedDoneReaderOf(b.history, b.ends, () => 'foreign', () => 'asks_more', false);
+    expect(pausedDoneWorkflow(donePlan(b, 'p-live', 'wf-live')!, helper)).toEqual({ kind: 'foreign', workflowId: 'wf-live', name: 'Monatsbericht' });
+    // Then what the workflow is, named, with who reads it.
+    const own = donePlan(b, 'p-own', 'wf-own')!;
+    expect(pausedDoneWorkflow(own, refusing('not_saved'))).toEqual({ kind: 'not_saved', workflowId: 'wf-own', name: 'Monatsbericht', owner: true });
+    expect(pausedDoneWorkflow(own, pausedDoneReaderOf(b.history, b.ends, () => null, () => 'asks_more', false))).toEqual({ kind: 'asks_more', workflowId: 'wf-own', name: 'Monatsbericht', owner: false });
+    // Marks that cannot be read: what the workflow is still decides.
+    const unread = { ...refusing('awaits_stamp'), getWorkflowAuthorship: (): never => { throw new Error('locked'); } };
+    expect(pausedDoneWorkflow(own, unread).kind).toBe('awaits_stamp');
+    // A refusal that cannot be read leaves the case as it was: none where nothing is to be taken over,
+    // unknown where the marks are not there to read.
+    const broken = pausedDoneReaderOf(b.history, b.ends, undefined, () => { throw new Error('locked'); }, true)!;
+    expect(pausedDoneWorkflow(own, broken)).toEqual({ kind: 'none' });
+    expect(pausedDoneWorkflow(own, { ...broken, getWorkflowAuthorship: () => undefined })).toEqual({ kind: 'unknown' });
+    // CONTROL: no refusal, the new plan.
+    expect(pausedDoneWorkflow(own, refusing(null))).toEqual({ kind: 'none' });
   });
 });
 

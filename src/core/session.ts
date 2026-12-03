@@ -63,6 +63,8 @@ import {
   DEVELOPER_PROMPT_SUFFIX,
   NO_WEB_SEARCH_PROMPT_SUFFIX,
   WEB_SEARCH_FALLBACK_PROMPT_SUFFIX,
+  policyBlocksSearchPromptSuffix,
+  webSearchFallbackSearxngRefusedPromptSuffix,
   DURABLE_MEMORY_PROMPT_SUFFIX,
   currentDateContext,
   modelIdentityContext,
@@ -104,6 +106,8 @@ import { SearchResultAddresses } from './search-result-addresses.js';
 import { CreatedDocuments } from './created-documents.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError } from './error-egress.js';
+import { webSearchPromptCase } from './web-search-prompt.js';
+import { isProvisionedInstance } from './wire-capture.js';
 
 /** Context-usage % at which auto-compaction fires as a LAST-RESORT safety net.
  *  The primary path is user-triggered "prepare & compact" from COMPACT_PREPARE_PERCENT
@@ -699,6 +703,8 @@ export class Session {
   private _lastRunBudget: BudgetNoteRef | undefined;
   /** Set when the last run was refused because nothing of the AI budget was free for it. */
   private _lastRunHoldExhausted = false;
+  /** The bound an admission hook set on the last run's spend, in USD; undefined when none did. */
+  private _lastRunHookCeilingUSD: number | undefined;
   private _systemPrompt: string | undefined;
 
   readonly usage: AccumulatedUsage = {
@@ -1072,7 +1078,7 @@ export class Session {
     if (runOptions?.internal !== true) this._stopBeforeSend = false;
     // Cleared for every run the person started, before any of its returns: only the returns
     // below that end the run with lynox's own sentence set it again.
-    if (runOptions?.internal !== true) { this._lastRunNotice = undefined; this._lastRunBudget = undefined; this._lastRunHoldExhausted = false; }
+    if (runOptions?.internal !== true) { this._lastRunNotice = undefined; this._lastRunBudget = undefined; this._lastRunHoldExhausted = false; this._lastRunHookCeilingUSD = undefined; }
     // Before anything that could rebuild the agent below, like the principal: every rebuild
     // of this run marks its agent by what this run's client said, never by an earlier run.
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
@@ -1203,6 +1209,7 @@ export class Session {
         if (!(ceilingCents > 0)) throw new RunAdmissionRefusedError(RUN_CEILING_NOTHING_FREE);
         if (this.agent.hasCostGuard?.() !== true) throw new Error(RUN_CEILING_WITHOUT_GUARD);
         runCostCeilingUSD = ceilingCents / 100;
+        if (runOptions?.internal !== true) this._lastRunHookCeilingUSD = runCostCeilingUSD;
       }
     } catch (err: unknown) {
       // Refused within the balance (a hook's refusal, or a bound with nothing in it): one sentence,
@@ -2783,6 +2790,13 @@ export class Session {
     return this._lastRunHoldExhausted;
   }
 
+  /** The bound an admission hook (the control plane's balance) set on the last run the person or a
+   *  trigger started, in USD; undefined when no hook bounded it. A background run reads it to tell
+   *  which limit stopped the run: a stop under this bound is not one a new day or month lifts. */
+  getLastRunHookCeilingUSD(): number | undefined {
+    return this._lastRunHookCeilingUSD;
+  }
+
   /**
    * A thread whose message was blocked before the model is named from the person's words, as any
    * thread is — without the title model: the run was blocked by a cap or a hook, and a title call
@@ -3189,10 +3203,16 @@ export class Session {
     //  - 'fallback'  → DDG HTML-scrape registered. Tool works but is
     //                  best-effort; warn the agent to caveat findings.
     //  - 'configured'→ SearXNG wired. No suffix needed.
-    const webSearchStatus = engine.getWebSearchStatus();
-    if (webSearchStatus === 'none') {
+    //  Under network settings that refuse the fallback, or a SearXNG the boot refused by an egress
+    //  rule, the suffix names those settings instead of SearXNG.
+    const searchCase = webSearchPromptCase(engine.getWebSearchStatus(), engine.getSearxngBootRefusal(), engine.getToolContext());
+    if (searchCase?.kind === 'none') {
       basePrompt += NO_WEB_SEARCH_PROMPT_SUFFIX;
-    } else if (webSearchStatus === 'fallback') {
+    } else if (searchCase?.kind === 'policy-blocks-search') {
+      basePrompt += policyBlocksSearchPromptSuffix(isProvisionedInstance());
+    } else if (searchCase?.kind === 'fallback-searxng-refused') {
+      basePrompt += webSearchFallbackSearxngRefusedPromptSuffix(searchCase.rule, isProvisionedInstance());
+    } else if (searchCase?.kind === 'fallback') {
       basePrompt += WEB_SEARCH_FALLBACK_PROMPT_SUFFIX;
     }
     // DK.1: re-point the capture/recall duty onto remember/recall/memory_block_edit when the

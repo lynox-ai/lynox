@@ -4222,9 +4222,25 @@ describe('Engine + Session (Orchestrator)', () => {
       });
       await expect(session.run('go')).resolves.toBe('response');
       expect(sendOpts()?.runCostCeilingUSD).toBe(1.2);
+      // A background run reads the bound to tell which limit stopped it. Kills: not recording it.
+      expect(session.getLastRunHookCeilingUSD()).toBe(1.2);
       // Kills: a release on only one of several hooks.
       expect(a.held()).toBe(0);
       expect(b.held()).toBe(0);
+    });
+
+    it('reports no hook bound for a run no hook bounded, and clears an earlier one', async () => {
+      // Kills: a bound that outlives its run (a later run would read the earlier balance).
+      const { engine, session } = await createEngineAndSession();
+      let bound = true;
+      engine.registerHooks({ onBeforeRun: () => (bound ? { maxCostCents: 120, release: () => {} } : undefined) });
+      mockSend.mockResolvedValueOnce('response');
+      await session.run('go');
+      expect(session.getLastRunHookCeilingUSD()).toBe(1.2);
+      bound = false;
+      mockSend.mockResolvedValueOnce('response');
+      await session.run('again');
+      expect(session.getLastRunHookCeilingUSD()).toBeUndefined();
     });
 
     it('gives the reservation back when the run fails', async () => {

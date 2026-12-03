@@ -42,7 +42,7 @@ import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConn
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
-import { workflowAwaitsStampResult } from '../core/workflow-stamp.js';
+import { newPlanRefusalKind, workflowAwaitsStampResult, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
 import type { StampEntry } from '../core/plan-run-context.js';
 import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
 import { scopesBeyondAsked, scopesOfAnswer } from '../core/oauth-presets.js';
@@ -80,6 +80,7 @@ import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
 import { getRerankerCapability } from '../integrations/search/search-reranker.js';
+import { searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
 import { resolveProviderApiKey, mayFallBackToStoredKey, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
 import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, providerIdentity, type ProviderIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet } from '../core/llm/catalog.js';
 import type { LLMProvider } from '../types/models.js';
@@ -111,7 +112,7 @@ import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, Promp
 import { isTierSlot } from '../types/config.js';
 import { acquireSlot, readSlot, sweepSlot, type HeldSlot } from '../core/export-slot.js';
 import { sweepStaleExports } from '../core/export-archive.js';
-import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase } from '../types/index.js';
+import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
 import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
@@ -164,7 +165,7 @@ import { InboundEventStore } from '../core/inbound-events.js';
 import { isFeatureEnabled } from '../core/features.js';
 import { WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
 import { requestLogUrl } from './request-log-url.js';
-import { PAUSED_DONE_FOREIGN_API, PAUSED_DONE_UNREADABLE_API, isPaused, pausedDoneReaderOf, pausedDoneWorkflow, pausedDoneWorkflowText, pausedForOf, planPauseOn, type PausedDoneWorkflowReader } from '../core/plan-pause.js';
+import { isPaused, pausedDoneRefusedApi, pausedDoneReaderOf, pausedDoneWorkflow, pausedDoneWorkflowText, pausedForOf, planPauseOn, type PausedDoneWorkflowReader } from '../core/plan-pause.js';
 import { takeOver, takeoverPreview, workflowsCoveredByTakeover, type TakeoverDeps, type TakeoverRefusal } from '../core/plan-takeover.js';
 import { takeOverWorkflow, workflowTakeoverPreview, type WorkflowTakeoverDeps, type WorkflowTakeoverRefusal } from '../core/workflow-takeover.js';
 import { EngineLessRefused } from '../core/engine-less-refusal.js';
@@ -179,6 +180,7 @@ import { InputRequiredError, isInputRequired } from '../core/input-required.js';
 import { parseAcknowledged, removeBackupsOutside, removeOwedEntries, sameUnknownSet, scanDataDir, type WorkspaceErasure, type WorkspaceWalk } from '../core/data-dir-erase.js';
 import type { WorkspaceAccess } from '../core/workspace-access.js';
 import type { StagedArchive, WorkspaceManifest } from '../core/workspace-export.js';
+import { releaseRestoreLock, restoreLockCode, restoreLockHolder, restoreLockRefusal, takeRestoreLock } from '../core/restore-lock.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { quiesceBoundedJsonl } from '../core/bounded-jsonl-log.js';
 import { ArtifactFileRefusedError, ArtifactPlaceholderError } from '../core/artifact-store.js';
@@ -539,24 +541,45 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
  * be read), whatever a takeover would say (U-489). Absent for
  * any other plan, with the pause off, and when the case could not be read.
  */
-export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDoneWorkflowReader | null | undefined): { paused_done_workflow?: { name: string | null; refused?: 'foreign' | 'unreadable' } | null } {
+export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDoneWorkflowReader | null | undefined): { paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null } {
   if (trigger.status !== 'completed' || !isPaused(trigger)) return {};
   const c = pausedDoneWorkflow(trigger, reader);
-  // `refused`: for a person with access, a new plan of theirs on that workflow would be refused (U-489).
-  if (c.kind === 'foreign' || c.kind === 'unreadable') return { paused_done_workflow: { name: c.name, refused: c.kind } };
+  // `refused`: for a person with access, a new plan of theirs on that workflow would be refused (U-489);
+  // for anyone, a new plan on it would be refused for what the workflow is (U-522).
+  if (c.kind === 'foreign' || c.kind === 'unreadable' || c.kind === 'not_saved' || c.kind === 'asks_more' || c.kind === 'awaits_stamp') {
+    return { paused_done_workflow: { name: c.name, refused: c.kind } };
+  }
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
+/** Why a new plan on a completed paused plan's workflow would be refused, as the trigger list says it. */
+export type PausedDoneRefused = 'foreign' | 'unreadable' | NewPlanRefusalKind;
+
 /**
  * The reader for a completed paused plan's case, as `principal` reads it: for a person with access
- * it also asks whether a new plan of theirs on its workflow would be refused (U-489).
+ * it also asks whether a new plan of theirs on its workflow would be refused (U-489), and for anyone
+ * whether `POST /api/tasks` would refuse one for what the workflow is (U-522): a workflow that waits
+ * for the owner's stamp only to the owner, as that route does.
  */
 export function pausedDoneReaderFor(
   history: RunHistory | null | undefined,
   ends: { isLive(mandateId: string): boolean } | null | undefined,
   principal: RequestPrincipal,
 ): PausedDoneWorkflowReader | null {
-  return pausedDoneReaderOf(history, ends, isOwnerPrincipal(principal) ? undefined : (id) => foreignWorkflowScheduleRefusalKind(principal, id, history));
+  const owner = isOwnerPrincipal(principal);
+  return pausedDoneReaderOf(
+    history, ends,
+    owner ? undefined : (id) => foreignWorkflowScheduleRefusalKind(principal, id, history),
+    (id) => {
+      if (!history) return null;
+      const planned = history.getWorkflowExact(id);
+      if (planned === undefined) return null;
+      // As POST /api/tasks: a workflow not in the library is not found there before this rule is asked.
+      if (planned.template !== true) return 'not_saved';
+      return newPlanRefusalKind(planned, () => history.workflowStampState(planned), owner);
+    },
+    owner,
+  );
 }
 
 /** A trigger's setup marks from its stored columns, as an approval card and the trigger list read them. */
@@ -2189,8 +2212,9 @@ const pausedRefusal = (t: TriggerRecord | undefined, reader: PausedDoneWorkflowR
   const c = pausedDoneWorkflow(t, reader);
   // A person with access whose new plan on its workflow would be refused reads that way instead, as
   // the reader of the answer (U-489 N).
-  if (c.kind === 'foreign') return PAUSED_DONE_FOREIGN_API;
-  if (c.kind === 'unreadable') return PAUSED_DONE_UNREADABLE_API;
+  // So does anyone whose new plan would be refused for what the workflow is (U-522).
+  const refused = pausedDoneRefusedApi(c);
+  if (refused !== null) return refused;
   return `completed and paused because an access ended; it cannot be taken over or run again. Create a new plan to run it again.${pausedDoneWorkflowText(c)}`;
 };
 /**
@@ -2346,7 +2370,9 @@ export class LynoxHTTPApi {
         error: 'An inbox backfill is running. Wait until it has finished, then erase.' + restart,
       };
     }
-    if (engine.getBackupManager()?.busy === true) {
+    // The restore lock too: after a successful restore or import it stays held until the exit,
+    // which would cut off an erasure started in between.
+    if (engine.getBackupManager()?.busy === true || restoreLockHolder() !== null) {
       return {
         code: 'backup_running',
         error: 'A backup or restore is running. Wait until it has finished, then erase.',
@@ -8276,6 +8302,15 @@ export class LynoxHTTPApi {
         llmConfigured = !!anthropicKey;
       }
       const searxngUrl = userConfig.searxng_url ?? process.env['SEARXNG_URL'];
+      // The boot's two rules: the URL itself (read live, so a stored URL's own problem shows at
+      // once), then the egress settings, as the boot found them: until a
+      // restart the engine keeps that decision, and the page says what the engine does.
+      // The boot's code holds only for the URL it was found for: a URL saved since is not judged by it.
+      const bootRefusal = typeof engine.getSearxngBootRefusal === 'function' ? engine.getSearxngBootRefusal() : null;
+      const searxngProblem = searxngUrl
+        ? searxngUrlProblem(searxngUrl)
+          ?? (bootRefusal !== null && bootRefusal.url === searxngUrl && bootRefusal.code.startsWith('policy') ? { code: bootRefusal.code } : undefined)
+        : undefined;
       jsonResponse(res, 200, {
         provider,
         // Emit the CANONICAL billing tier (hosted/managed/managed_pro/managed_max). Legacy
@@ -8306,7 +8341,9 @@ export class LynoxHTTPApi {
           // when SearXNG is wired (full quality). The DDG HTML-scrape
           // fallback always provides a `web_research` tool but counts as
           // best-effort, not configured.
-          search: !!searxngUrl,
+          // A URL the boot refuses (`searxngUrlProblem`) is not search set up: the engine runs on
+          // the fallback. It is still the stored URL (`searxng`), shown with its problem.
+          search: !!searxngUrl && searxngProblem === undefined,
           searxng: !!searxngUrl,
           // A PAIR or nothing. The `||` this replaces reported configured on a
           // half-filled vault, while the resolver builds nothing from half a pair —
@@ -8316,6 +8353,9 @@ export class LynoxHTTPApi {
         },
         ...(ownerAsks ? { count: names.size } : {}),
         searxng_url: searxngUrl ?? null,
+        searxng_problem: searxngProblem?.code ?? null,
+        // The environment's URL wins at boot (config.ts), so the page cannot replace it.
+        searxng_from_env: !!process.env['SEARXNG_URL'],
       });
     }, READS);
 
@@ -8496,20 +8536,24 @@ export class LynoxHTTPApi {
       const b = body as Record<string, unknown> | null;
       const url = b && typeof b['url'] === 'string' ? b['url'].replace(/\/+$/, '') : '';
       if (!url) { errorResponse(res, 400, 'Missing url'); return; }
-      // Validate scheme (http/https only) and block cloud metadata endpoints
-      let parsed: URL;
-      try { parsed = new URL(url); } catch { errorResponse(res, 400, 'Invalid URL'); return; }
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        errorResponse(res, 400, 'URL must use http:// or https://');
+      // The boot's own rule first (`searxngUrlProblem`), each refusal with its code so the page
+      // names the reason. A private IP written as a number answers this check
+      // but every search to it is refused, so it is refused here too, with the hostname way.
+      const problem = searxngUrlProblem(url);
+      if (problem !== undefined) { errorResponse(res, 400, problem.message, `searxng-${problem.code}`); return; }
+      // Two metadata hostnames on top: a name, not an address, so the boot does not see them. No
+      // code: the page's metadata text names the 169.254 range, which these are not.
+      const hostname = new URL(url).hostname;
+      if (hostname === 'metadata.google.internal' || hostname === 'metadata.internal') {
+        errorResponse(res, 400, 'Blocked: cloud metadata endpoint');
         return;
       }
-      const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
-      // Block cloud metadata endpoints (AWS/GCP/Azure all use 169.254.169.254)
-      // Private IPs intentionally allowed — SearXNG typically runs on Docker network or LAN
-      if (hostname === '169.254.169.254' || hostname.startsWith('169.254.')
-          || hostname === 'metadata.google.internal'
-          || hostname === 'metadata.internal') {
-        errorResponse(res, 400, 'Blocked: cloud metadata endpoint');
+      // A URL this instance's network settings refuse for every search answers this check but is
+      // never searched, so the check refuses it with the rule, as the boot does (the page
+      // shows the rule's text for the code). Read against the settings as they are now.
+      const policy = searxngPolicyRefusal(url, this.engine?.getToolContext());
+      if (policy !== undefined) {
+        errorResponse(res, 400, policy.message, `searxng-${policy.rule === 'policy' ? 'policy' : `policy-${policy.rule}`}`);
         return;
       }
       // On an instance the control plane provisions, a private address is the tenant host's
@@ -8711,6 +8755,19 @@ export class LynoxHTTPApi {
             contact_cta: { href: 'mailto:support@lynox.ai?subject=Model%20preset%20availability', label: 'Contact support' },
           };
         }
+      }
+      // On an instance connected to a Shopify store Mistral is off the provider list
+      // (`contained-providers.ts`): its tile is locked, and a pick of it went back to Anthropic at
+      // boot. `provider_reset` is that change, for the line the chat and the settings show until the
+      // owner dismisses it or picks a provider (`exchange-provider-reset.ts`).
+      {
+        const { providerListApplies } = await import('../core/contained-providers.js');
+        const listApplies = providerListApplies();
+        if (listApplies) locks.mistral_provider = { reason: 'shopify-exchange' };
+        const { readProviderResetNotice } = await import('../core/exchange-provider-reset.js');
+        // Only while the exchange is on: turned off again, Mistral is available and the line would be false.
+        const notice = listApplies ? readProviderResetNotice() : null;
+        redacted['provider_reset'] = notice === null ? null : { from: notice.from };
       }
       redacted['locks'] = locks;
       // Settings v3 Item 6 (model-aware context-window radios): resolve the
@@ -9207,6 +9264,18 @@ export class LynoxHTTPApi {
           merged['accepted_custom_endpoints'] = [...prior, { host: acceptedHostToRecord, accepted_at: new Date().toISOString() }];
         }
       }
+      // On an instance connected to a Shopify store Mistral is off the provider list
+      // (`contained-providers.ts`); the page locks its tile, and this refuses the same pick sent
+      // another way. Only a request that names the provider or its endpoint: a stored Mistral pick
+      // goes back to Anthropic at the next boot and does not block saving the rest.
+      if ('provider' in update || 'api_base_url' in update) {
+        const { providerListApplies } = await import('../core/contained-providers.js');
+        const base = merged['api_base_url'];
+        if (providerListApplies() && merged['provider'] === 'openai' && typeof base === 'string' && isMistralHost(base)) {
+          errorResponse(res, 400, 'Mistral is not available on this instance. Choose Anthropic.');
+          return;
+        }
+      }
       // Checked BEFORE the write, by the loader itself: a file the loader refuses would answer
       // every later GET here with a 500 and stop the next boot, and on a managed instance every
       // PUT too (its lock gate loads the stored file above), so only a hand edit in the container
@@ -9234,6 +9303,12 @@ export class LynoxHTTPApi {
       saveUserConfig(merged);
       reloadConfig();
       await engine.reloadUserConfig();
+      // A provider the owner picks ends the line about the one the engine picked for them. The LLM
+      // page sends `provider` with every save, so only a change counts, not a resent value.
+      if (typeof update['provider'] === 'string' && update['provider'] !== existing['provider']) {
+        const { clearProviderResetNotice } = await import('../core/exchange-provider-reset.js');
+        clearProviderResetNotice();
+      }
 
       // PRD-IA-V2 P3-PR-B (Security S4) — structured audit-log per
       // saveUserConfig write. Keys-only (no values) → safe for self-host
@@ -9260,6 +9335,14 @@ export class LynoxHTTPApi {
 
       jsonResponse(res, 200, { ok: true });
     }, ownerOnly('change the configuration'));
+
+    // "Got it" on the line that says the engine put the provider back on Anthropic
+    // (`exchange-provider-reset.ts`): it ends for every page of the instance.
+    this.addStatic('user', 'POST /api/config/provider-reset/dismiss', async (_req, res) => {
+      const { clearProviderResetNotice } = await import('../core/exchange-provider-reset.js');
+      clearProviderResetNotice();
+      jsonResponse(res, 200, { ok: true });
+    }, ownerOnly('dismiss this notice'));
 
     // ── History ──
     this.addStatic('user', 'GET /api/history/runs', async (req, res) => {
@@ -10342,7 +10425,10 @@ export class LynoxHTTPApi {
           else errorResponse(res, 403, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL, 'unreadable_workflow');
           return;
         }
-        if (!isSchedulableWorkflow(planned)) {
+        // What the workflow is, by the rule every create path asks (`newPlanRefusalKind`); not saved is
+        // the 404 above. The page refuses a workflow that waits for the owner's stamp to the owner only.
+        const planRefusal = newPlanRefusalKind(planned, () => history.workflowStampState(planned), byOwner);
+        if (planRefusal === 'asks_more') {
           errorResponse(res, 400, `Workflow "${planned.id}" asks for more than an answer from its owner and cannot be scheduled — remove its ask_secret / ask_human steps first.`); return;
         }
         // A workflow that waits for the owner's stamp (a mandate shaped it, or its steps changed
@@ -10351,7 +10437,7 @@ export class LynoxHTTPApi {
         // nor a write grant is made on it, so no schedule shows a next run that never comes. The
         // client opens the stamp view of `pipelineId`. Only the owner's own never-stamped workflow
         // is stamped by scheduling, as before.
-        if (byOwner && history.workflowStampState(planned) === 'awaits_owner_stamp') {
+        if (planRefusal === 'awaits_stamp') {
           errorResponse(res, 409, workflowAwaitsStampResult(planned.id), 'workflow_awaits_stamp', { pipelineId: planned.id });
           return;
         }
@@ -14944,12 +15030,14 @@ export class LynoxHTTPApi {
         // asks before it sends this.
         const allowUnverified = (body as { allow_unverified?: unknown } | null)?.allow_unverified === true;
         const result = await bm.restoreBackup(backupPath, { allowUnverified });
-        // `backup_path`: where an entry the restore left out (`skipped`) can still be taken from by hand.
-        jsonResponse(res, result.success ? 200 : result.code !== undefined ? 409 : 500, result.success ? { ...result, backup_path: backupPath } : result);
-        // Auto-restart after successful restore so restored data takes effect
+        // Auto-restart after successful restore so restored data takes effect. Scheduled before the
+        // answer is written: a successful restore holds the restore lock until the exit, so a throw
+        // while writing the answer must not skip it.
         if (result.success) {
           setTimeout(() => { process.exit(0); }, 500);
         }
+        // `backup_path`: where an entry the restore left out (`skipped`) can still be taken from by hand.
+        jsonResponse(res, result.success ? 200 : result.code !== undefined ? 409 : 500, result.success ? { ...result, backup_path: backupPath } : result);
       } catch (err: unknown) {
         errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
       }
@@ -17369,6 +17457,10 @@ export class LynoxHTTPApi {
         return;
       }
 
+      // Whether this request took the restore lock, and whether it has scheduled the exit after a
+      // success: a failure before that releases the lock, one after it leaves it to the exit.
+      let lockTaken = false;
+      let exitScheduled = false;
       try {
         const importer = this._getMigrationImporter();
         if (!importer) {
@@ -17396,12 +17488,21 @@ export class LynoxHTTPApi {
           jsonResponse(res, 409, { error: importRefusal(), code: 'workspace_sidecar_mode' });
           return;
         }
+        // The restore lock is taken here, synchronously, before the shutdown: while a backup restore
+        // or another import holds it, this import is refused and nothing is shut down. The lock is
+        // handed to `importer.restore` (`lockHeld`), which does not take it again.
+        const lockHeldBy = takeRestoreLock('import');
+        if (lockHeldBy !== null) {
+          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy, 'import'), code: restoreLockCode(lockHeldBy) });
+          return;
+        }
+        lockTaken = true;
         this._restoring = true;
         // Mails waiting for the inbox classifier are surfaced unclassified rather than classified
         // first, so a backlog does not hold the restore.
         await this.engine?.shutdown({ inboxBacklog: 'dead-letter' }); // a throw ends here, before the restore: it must not run under an open store
 
-        const verification = importer.restore();
+        const verification = importer.restore(undefined, { lockHeld: true });
 
         // Cleanup crypto material
         importer.cleanup();
@@ -17410,16 +17511,18 @@ export class LynoxHTTPApi {
         // Invalidate the migration token (one-time use)
         delete process.env['LYNOX_MIGRATION_TOKEN'];
 
-        jsonResponse(res, 200, { success: true, verification });
-
-        // Auto-restart so engine loads the imported data
+        // Auto-restart so engine loads the imported data. Scheduled before the answer is written, so
+        // a throw while writing it cannot leave the lock held without an exit.
         setTimeout(() => { process.exit(0); }, 1000);
+        exitScheduled = true;
+        jsonResponse(res, 200, { success: true, verification });
       } catch (err: unknown) {
         this._migrationImporter?.cleanup();
         this._migrationImporter = null;
+        if (lockTaken && !exitScheduled) releaseRestoreLock('import');
         errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
         // The engine is closed: a restart opens what the restore left.
-        if (this._restoring) setTimeout(() => { process.exit(1); }, 1000);
+        if (this._restoring && !exitScheduled) setTimeout(() => { process.exit(1); }, 1000);
       }
     });
 

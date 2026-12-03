@@ -175,6 +175,31 @@ describe('the runs list names a run\'s host once', () => {
 		placesOnce(en);
 	});
 
+	// From md the target column comes before the status column (U-338): the host box is as wide as the host,
+	// capped at the list's width less 28rem, which the view's comment derives from the other columns' measured
+	// least width, so a host wider than that breaks after a dot. Below md nothing changes; below sm the column is hidden
+	// and the host on its own line breaks where it is wider than the line.
+	// jsdom does no layout, so this checks the classes that give that result, not the result.
+	it('marks the host box in the target column `w-max` from md, capped at the list\'s width less 28rem on a list of 40rem or more, and lets the one below sm break', async () => {
+		runs = [makeRun({ id: 'long', total: 2, targetSystem: 'http:lynox-demo-test-shop.myshopify.com' })];
+		const [tr] = await mountList();
+		const wide = tr!.querySelector<HTMLElement>('[data-testid="bulk-run-host"]')!;
+		expect(wide.textContent).toBe('lynox-demo-test-shop.myshopify.com');
+		// The rule sits on the cell and reaches the host box inside it, from md and on a list of 40rem or more
+		// only: `w-max`, at most the list's width less 28rem.
+		expect(wide.classList.contains('md:@min-[40rem]:[&_code]:w-max')).toBe(true);
+		expect(wide.classList.contains('md:@min-[40rem]:[&_code]:max-w-[calc(100cqw-28rem)]')).toBe(true);
+		expect(wide.querySelector('code[data-testid="bulk-host"]')).not.toBeNull();
+		expect([...wide.classList].filter((c) => /w-max|max-w-|min-w-|whitespace-nowrap/.test(c) && !c.startsWith('md:'))).toEqual([]);
+		const narrow = tr!.querySelector<HTMLElement>('[data-testid="bulk-run-host-narrow"]')!;
+		for (let el: HTMLElement | null = narrow; el !== null && el !== target; el = el.parentElement) {
+			expect([...el.classList].filter((c) => /whitespace-nowrap|w-max/.test(c))).toEqual([]);
+		}
+		expect(narrow.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+		// The cap is measured on the list: its wrapper is the container the cell's `cqw` reads.
+		expect(tr!.closest('table')!.parentElement!.classList.contains('@container')).toBe(true);
+	});
+
 	it('shows „–“ in the cost column for a run that spent nothing or sent no cost, and the amount for one that did', async () => {
 		// An older engine may send no cost at all.
 		runs = [makeRun({ id: 'none', costUsd: 0 }), makeRun({ id: 'unknown', costUsd: null as unknown as number }), makeRun({ id: 'spent', costUsd: 0.25 })];
@@ -248,10 +273,11 @@ describe('the runs list at phone width', () => {
 		expect(label.nextElementSibling).toBe(count);
 	});
 
-	// Below sm the status chip may break after its „·“ and nowhere else (U-352): each part keeps its words
-	// together, and from sm the chip stays on one line. A chip without a suffix is one unbreakable part.
+	// The status chip may break after its „·“ and nowhere else: below sm so the run column gets the rest
+	// (U-352), from md so the host keeps its width (U-338); from sm to md it stays on one line. Each part keeps
+	// its words together; a chip without a suffix is one unbreakable part.
 	// jsdom does no layout, so this checks the classes and text that give that result, not the result.
-	it('marks the status chip\'s parts `whitespace-nowrap` and the chip `sm:whitespace-nowrap` without `whitespace-nowrap`, with a plain space after its „·“ between the parts, in DE and EN', async () => {
+	it('marks the status chip\'s parts `whitespace-nowrap` and the chip `sm:whitespace-nowrap md:whitespace-normal` without `whitespace-nowrap`, with a plain space after its „·“ between the parts, in DE and EN', async () => {
 		runs = [
 			makeRun({ id: 'stopped', total: 3, applied: 1, phase: 'writing', haltReason: 'stopped', haltKey: 'stoppedByOwner' }),
 			makeRun({ id: 'halted', total: 3, applied: 1, phase: 'writing', haltReason: 'x', haltKey: 'unavailable' }),
@@ -266,11 +292,15 @@ describe('the runs list at phone width', () => {
 			return list.map(({ tr }) => {
 				const chip = tr.querySelector<HTMLElement>('[data-testid="bulk-run-phase"]')!;
 				expect(chip.classList.contains('sm:whitespace-nowrap')).toBe(true);
+				expect(chip.classList.contains('md:whitespace-normal')).toBe(true);
 				expect(chip.classList.contains('whitespace-nowrap')).toBe(false);
 				const parts = [...chip.children] as HTMLElement[];
 				for (const p of parts) expect(p.classList.contains('whitespace-nowrap')).toBe(true);
-				// No ancestor up to the mount target carries `whitespace-nowrap`.
-				for (let el = chip.parentElement; el !== null && el !== target; el = el.parentElement) expect(el.classList.contains('whitespace-nowrap')).toBe(false);
+				// No ancestor up to the mount target carries `whitespace-nowrap`, at any width.
+				for (let el = chip.parentElement; el !== null && el !== target; el = el.parentElement) {
+					expect(el.classList.contains('whitespace-nowrap')).toBe(false);
+					expect(el.classList.contains('sm:whitespace-nowrap')).toBe(false);
+				}
 				return { text: chip.textContent!, parts: parts.map((p) => p.textContent!) };
 			});
 		};

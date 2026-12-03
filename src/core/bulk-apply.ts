@@ -317,6 +317,19 @@ async function applyRunEffect(
     if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
   }
+  // A value the markup rule now refuses, in a run previewed under an older rule: halted before its
+  // writer is built, so nothing of the run is sent, on the first call and on every resume. The
+  // rule is never the older one: a run previewed before a stricter rule must not get past it.
+  if (apply !== null && apply.markupRuleChanged) {
+    if (ledger.halt(runId, BULK_HALT_REASONS.markupRuleChanged, lease) === 'lease') return displaced();
+    const nothingYet = run.applied === 0 && ledger.sentCount(runId) === 0;
+    return {
+      status: 'refused',
+      summary: summarize(ledger, runId, say.markupRuleChanged(nothingYet), say),
+      // The push takes the reason's short form, which fits the web-push cut with the counts (U-516 N1).
+      pushSummary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.markupRuleChanged), say),
+    };
+  }
   // A Shopify run that writes a field its connection was not confirmed for writes nothing: halted
   // before its writer is built, on the first call and on every resume. An undo of a run that was not
   // itself an undo restores what that run found and is not held back; an undo of an undo writes the
@@ -703,7 +716,17 @@ async function rollBack(
       // Taken back with the stamp the row held before the run wrote it. A row the run deleted is
       // re-created, and its recorded stamp may be older than the row it removed: `unknown` beside
       // it (`recreatedGrants`).
-      await writer.write(t.key, t.expected, undefined, undefined, t.change === 'delete' ? recreatedGrants(t.beforeGrants) : t.beforeGrants);
+      let restored = true;
+      try {
+        await writer.write(t.key, t.expected, undefined, undefined, t.change === 'delete' ? recreatedGrants(t.beforeGrants) : t.beforeGrants);
+      } catch {
+        // A writer can land the write and throw after it, as forwards: read again, and book the
+        // target taken back where it holds its value from before the run; otherwise it stays one
+        // to check by hand.
+        const again = await writer.read(t.key, null);
+        restored = again !== 'path_changed' && again !== 'foreign' && sameImage(again, t.expected);
+      }
+      if (!restored) { complete = false; continue; }
       const booked = recorded ? ledger.recordRolledBack(run, t.seq, now(), lease) : ledger.recordUnrecordedSettled(run.id, t.seq, now(), lease);
       if (booked === 'lease') return displaced;
     } catch {
