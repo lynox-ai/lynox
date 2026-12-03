@@ -34,14 +34,53 @@ const turn = (h: RunHistory, sessionId: string, clientKey?: string, clientAuthor
 });
 
 describe('runs.client_key (v77)', () => {
-  it('records the key and its author on the run, and NULL on a run without a key', () => {
+  it('records the key and its author\'s digest on the run, and NULL on a run without a key', () => {
     const h = history();
     const keyed = turn(h, 'thread-a', KEY, 'owner');
     const plain = turn(h, 'thread-a', undefined, 'owner');
     const row = (id: string): unknown => h.getDb().prepare('SELECT client_key, client_author FROM runs WHERE id = ?').get(id);
-    expect(row(keyed)).toEqual({ client_key: KEY, client_author: 'owner' });
+    expect(row(keyed)).toEqual({ client_key: KEY, client_author: h.chatTurnAuthorDigest('owner') });
     // An author without a key is not recorded: the column describes the key's sender.
     expect(row(plain)).toEqual({ client_key: null, client_author: null });
+  });
+
+  it('stores no author tag in clear: neither the owner\'s nor a mandate\'s address', () => {
+    const h = history();
+    turn(h, 'thread-a', KEY, 'owner');
+    turn(h, 'thread-a', KEY, MANDATE);
+    const stored = (h.getDb().prepare('SELECT client_author FROM runs').all() as Array<{ client_author: string }>).map((r) => r.client_author);
+    expect(stored).toHaveLength(2);
+    for (const value of stored) {
+      expect(value).toMatch(/^[0-9a-f]{64}$/);
+      expect(value).not.toContain('owner');
+      expect(value).not.toContain('helper');
+      expect(value).not.toContain('example');
+    }
+  });
+
+  it('keeps the owner and a mandate apart, and two mandates with different addresses', () => {
+    const h = history();
+    const other = 'mandate:other@example.invalid';
+    const digests = new Set(['owner', MANDATE, other].map((t) => h.chatTurnAuthorDigest(t)));
+    expect(digests.size).toBe(3);
+    for (const [author, status] of [['owner', 'completed'], [MANDATE, 'failed'], [other, 'aborted']] as const) {
+      h.updateRun(turn(h, 'thread-a', KEY, author), { status });
+    }
+    expect(h.getLatestRunByClientKey('thread-a', KEY, 'owner')?.status).toBe('completed');
+    expect(h.getLatestRunByClientKey('thread-a', KEY, MANDATE)?.status).toBe('failed');
+    expect(h.getLatestRunByClientKey('thread-a', KEY, other)?.status).toBe('aborted');
+  });
+
+  it('the runs this class hands out carry no client_author', () => {
+    const h = history();
+    const id = turn(h, 'thread-a', KEY, MANDATE);
+    h.updateRun(id, { status: 'completed' });
+    const outputs: unknown[] = [
+      h.getRun(id), h.getRecentRuns(10), h.getRecentRuns(10, 0, { sessionId: 'thread-a' }), h.searchRuns('hello'),
+      h.getRunsBySession('thread-a'), h.getRunWithDescendants(id), h.getBatchRuns(id),
+    ];
+    expect(JSON.stringify(h.getRun(id)), 'control: the run is read').toContain(KEY);
+    for (const out of outputs) expect(JSON.stringify(out)).not.toContain('client_author');
   });
 
   it('reads the newest run of the key in its thread, with its status', () => {
@@ -104,6 +143,29 @@ describe('runs.client_key (v77)', () => {
     expect(upgraded.getDb().prepare('SELECT client_key, client_author FROM runs WHERE id = ?').get(old)).toEqual({ client_key: null, client_author: null });
     expect(upgraded.getDb().prepare('SELECT client_key FROM thread_messages WHERE thread_id = ?').get('thread-a')).toEqual({ client_key: null });
     expect(upgraded.getLatestRunByClientKey('thread-a', KEY, null)).toBeNull();
+  });
+});
+
+describe('the key of the author digests (chat_turn_author_secret, v77)', () => {
+  it('is made once and stays the same when the database is opened again', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-turn-author-'));
+    dirs.push(dir);
+    const path = join(dir, 'history.db');
+    const first = new RunHistory(path);
+    const before = first.chatTurnAuthorDigest('owner');
+    const secret = first.getDb().prepare('SELECT secret FROM chat_turn_author_secret').all();
+    expect(secret).toHaveLength(1);
+    first.close();
+    const second = new RunHistory(path);
+    histories.push(second);
+    expect(second.chatTurnAuthorDigest('owner')).toBe(before);
+    expect(second.getDb().prepare('SELECT secret FROM chat_turn_author_secret').all()).toEqual(secret);
+  });
+
+  it('gives another digest under another secret, so a digest from one database matches nothing in another', () => {
+    const a = history();
+    const b = history();
+    expect(a.chatTurnAuthorDigest('owner')).not.toBe(b.chatTurnAuthorDigest('owner'));
   });
 });
 

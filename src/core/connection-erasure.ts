@@ -619,8 +619,11 @@ export const FALLBACK_KEPT_COLUMNS: Readonly<Record<string, readonly string[]>> 
   // v69's and v71's text columns are enumerated values and ids, never free text: kept (held
   // to their value sets by a CHECK). `is_error` and `api_cost_usd` are numbers and outside this list.
   run_tool_calls: ['id', 'run_id', 'tool_name', 'connection_id', 'connection_created_at', 'grant_id', 'tool_use_id', 'contract_state', 'contract_grant_id', 'lift_grant_id', 'lift_entry', 'filing', 'approval_id', 'api_cost_source'],
-  // v77's `client_key` is an opaque id the chat client made, and `client_author` an author tag
-  // as `pending_prompts.created_by` keeps one: kept, the turn's status stays readable by its key.
+  // v77's `client_key` is an opaque id the chat client made, and `client_author` an HMAC of the
+  // turn's author tag, not the tag: no address stands in it in clear, and once the access has
+  // ended nothing compares against it any more. Whoever holds a copy of history.db has its key
+  // too and could test a candidate address against it; the fallback does not change that, as it
+  // keeps ids. Kept, the turn's status stays readable by its key.
   runs: ['id', 'session_id', 'model_tier', 'model_id', 'stop_reason', 'status', 'run_type', 'batch_parent_id', 'spawn_parent_id', 'context_id', 'created_at', 'tenant_id', 'archetype_id', 'kind', 'provider', 'composition_json', 'trigger_origin', 'client_key', 'client_author'],
   security_events: ['event_type', 'tool_name', 'decision', 'autonomy_level', 'agent_name', 'run_id', 'source', 'created_at'],
   wire_snapshots: ['run_id', 'model', 'provider', 'system_prompt_hash', 'tool_names', 'tool_choice'],

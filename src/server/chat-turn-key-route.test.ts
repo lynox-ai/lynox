@@ -97,6 +97,9 @@ describe('a chat message sent again with its key (real engine)', () => {
 
   const run = (sid: string, body: Record<string, unknown>): ReturnType<typeof post> => post(`/api/sessions/${sid}/run`, body);
 
+  /** What `runs.client_author` holds for an author tag on this engine. */
+  const digest = (tag: string): string => engine().getRunHistory()!.chatTurnAuthorDigest(tag);
+
   function runsOf(sid: string): Array<{ status: string; client_key: string | null; client_author: string | null }> {
     return engine().getRunHistory()!.getDb()
       .prepare('SELECT status, client_key, client_author FROM runs WHERE session_id = ? ORDER BY rowid')
@@ -174,7 +177,7 @@ describe('a chat message sent again with its key (real engine)', () => {
     expect(again.json()['code']).toBe('turn_already_ran');
     expect(again.json()).not.toHaveProperty('runId');
     expect(mockProcess).toHaveBeenCalledTimes(1);
-    expect(runsOf(sid)).toEqual([{ status: 'completed', client_key: key, client_author: 'owner' }]);
+    expect(runsOf(sid)).toEqual([{ status: 'completed', client_key: key, client_author: digest('owner') }]);
   }, 60_000);
 
   it('a repeat while the turn runs gets turn_in_progress with the run\'s stream id, and takes no second slot', async () => {
@@ -342,7 +345,7 @@ describe('a chat message sent again with its key (real engine)', () => {
     const inB = await run(b, { task: 'Frage', client_key: key });
     expect(inB.status, inB.text).toBe(200);
     expect(inB.text).not.toContain('turn_already_ran');
-    expect(runsOf(b)).toEqual([{ status: 'completed', client_key: key, client_author: 'owner' }]);
+    expect(runsOf(b)).toEqual([{ status: 'completed', client_key: key, client_author: digest('owner') }]);
   }, 60_000);
 
   describe('a mandate in its own conversation', () => {
@@ -366,8 +369,8 @@ describe('a chat message sent again with its key (real engine)', () => {
       const helper = await run(sid, { task: 'Helfer fragt', client_key: key });
       expect(helper.status, helper.text).toBe(200);
       expect(runsOf(sid)).toEqual([
-        { status: 'completed', client_key: key, client_author: 'owner' },
-        { status: 'completed', client_key: key, client_author: 'mandate:helper@example.invalid' },
+        { status: 'completed', client_key: key, client_author: digest('owner') },
+        { status: 'completed', client_key: key, client_author: digest('mandate:helper@example.invalid') },
       ]);
 
       as(OWNER_PRINCIPAL);
@@ -387,6 +390,23 @@ describe('a chat message sent again with its key (real engine)', () => {
       expect(res.status).toBe(422);
       expect(res.json()['code']).toBe('mandate_key_input');
     }, 60_000);
+    it('the same key from another sender while the owner\'s turn runs: busy, never turn_in_progress', async () => {
+      const sid = await helperSession();
+      const key = randomUUID();
+      as(OWNER_PRINCIPAL);
+      const answer = heldAnswer('for the owner');
+      const owner = run(sid, { task: 'Owner fragt', client_key: key });
+      await until(() => mockProcess.mock.calls.length === 1, 'the owner\'s run reached the model');
+      try {
+        as(HELPER);
+        const helper = await run(sid, { task: 'Helfer fragt', client_key: key });
+        expect(helper.status).toBe(409);
+        expect(helper.json()).toEqual({ error: 'A run is already in progress for this session' });
+      } finally {
+        answer.open();
+      }
+      expect((await owner).status).toBe(200);
+    }, 60_000);
   });
 
   it('without a run history a repeat of a finished turn is never turn_already_ran: it runs again', async () => {
@@ -403,6 +423,111 @@ describe('a chat message sent again with its key (real engine)', () => {
       expect(mockProcess).toHaveBeenCalledTimes(2);
     } finally {
       ref['getRunHistory'] = orig;
+    }
+  }, 60_000);
+  it('a stale slot and a finished turn of the same key: turn_already_ran, and the stale run is not taken over', async () => {
+    const sid = await newSession();
+    const key = randomUUID();
+    mockProcess.mockResolvedValueOnce(endTurn('answer'));
+    expect((await run(sid, { task: 'Frage', client_key: key })).status).toBe(200);
+    let takeovers = 0;
+    internals().runningSessions.set(sid, {
+      streamAlive: false, lastEventAt: 0, runId: 'old-run',
+      takeover: () => { takeovers++; setTimeout(() => internals().runningSessions.delete(sid), 20); },
+    });
+    try {
+      const again = await run(sid, { task: 'Frage', client_key: key });
+      expect(again.status).toBe(409);
+      expect(again.json()['code']).toBe('turn_already_ran');
+      expect(takeovers).toBe(0);
+      expect(mockProcess).toHaveBeenCalledTimes(1);
+    } finally {
+      internals().runningSessions.delete(sid);
+    }
+  }, 60_000);
+
+  it('a keyed request that ends early after taking the reservation frees it: the same key then runs', async () => {
+    const sid = await newSession();
+    const key = randomUUID();
+    const empty = await run(sid, { task: '', client_key: key });
+    expect(empty.status).toBe(400);
+    expect(internals().turnReservations.has(sid)).toBe(false);
+    mockProcess.mockResolvedValueOnce(endTurn('answer'));
+    const res = await run(sid, { task: 'Jetzt mit Text', client_key: key });
+    expect(res.status, res.text).toBe(200);
+    expect(internals().turnReservations.size).toBe(0);
+  }, 60_000);
+
+  it('a client that drops its connection while its upload is read leaves the thread held: the repeat gets turn_in_progress with retryAfterMs, and one run follows', async () => {
+    const sid = await newSession();
+    const key = randomUUID();
+    let openExtract: () => void = () => undefined;
+    extract.gate = new Promise<void>((r) => { openExtract = r; });
+    const pdf = Buffer.from('%PDF-1.4 test').toString('base64');
+    const body = { task: 'Lies das', client_key: key, files: [{ name: 'rechnung.pdf', type: 'application/pdf', data: pdf }] };
+    mockProcess.mockResolvedValue(endTurn('gelesen'));
+    const controller = new AbortController();
+    const dropped = fetch(`${baseUrl}/api/sessions/${sid}/run`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    }).catch((err: unknown) => err);
+    await until(() => extract.calls === 1, 'the first request is inside the document reader');
+    controller.abort();
+    expect(await dropped).toBeInstanceOf(Error);
+    try {
+      const again = await run(sid, body);
+      expect(again.status).toBe(409);
+      expect(again.json()['code']).toBe('turn_in_progress');
+      expect(again.json()['retryAfterMs']).toBe(CHAT_TURN_RESERVED_RETRY_MS);
+    } finally {
+      openExtract();
+    }
+    await until(() => runsOf(sid).some((r) => r.status !== 'running'), 'the dropped request\'s run ended');
+    expect(mockProcess).toHaveBeenCalledTimes(1);
+    expect(runsOf(sid)).toHaveLength(1);
+    expect(extract.calls).toBe(1);
+  }, 60_000);
+
+  it('a keyed message whose run history cannot be read gets 503 turn_unknown with retryAfterMs, and nothing runs', async () => {
+    const sid = await newSession();
+    vi.spyOn(engine().getRunHistory()!, 'getLatestRunByClientKey').mockImplementation(() => { throw new Error('busy'); });
+    const res = await run(sid, { task: 'Frage', client_key: randomUUID() });
+    expect(res.status).toBe(503);
+    expect(res.json()['code']).toBe('turn_unknown');
+    expect(typeof res.json()['retryAfterMs']).toBe('number');
+    expect(mockProcess).not.toHaveBeenCalled();
+    expect(runsOf(sid)).toEqual([]);
+    expect(internals().turnReservations.has(sid)).toBe(false);
+  }, 60_000);
+
+  it('a message without a key never reads the run history by key: a lookup that throws does not stop it', async () => {
+    const sid = await newSession();
+    const lookup = vi.spyOn(engine().getRunHistory()!, 'getLatestRunByClientKey').mockImplementation(() => { throw new Error('busy'); });
+    mockProcess.mockResolvedValueOnce(endTurn('answer'));
+    const res = await run(sid, { task: 'Ohne Schlüssel' });
+    expect(res.status, res.text).toBe(200);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(mockProcess).toHaveBeenCalledTimes(1);
+  }, 60_000);
+
+  it('the run history and the debug export hand out no client_author', async () => {
+    const sid = await newSession();
+    mockProcess.mockResolvedValueOnce(endTurn('answer'));
+    expect((await run(sid, { task: 'Frage', client_key: randomUUID() })).status).toBe(200);
+    const id = (engine().getRunHistory()!.getDb().prepare('SELECT id FROM runs WHERE session_id = ?').get(sid) as { id: string }).id;
+    const stored = digest('owner');
+    const get = async (path: string): Promise<string> => {
+      const res = await fetch(`${baseUrl}${path}`, { headers: { Authorization: `Bearer ${SECRET}` } });
+      expect(res.status, path).toBe(200);
+      return res.text();
+    };
+    for (const path of [`/api/history/runs/${id}`, `/api/history/runs?sessionId=${sid}`, '/api/history/runs', `/api/threads/${sid}/debug-export`]) {
+      const text = await get(path);
+      expect(text, `control: ${path} names the run`).toContain(id);
+      expect(text, path).not.toContain('client_author');
+      expect(text, path).not.toContain(stored);
     }
   }, 60_000);
 });

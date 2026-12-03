@@ -1883,12 +1883,15 @@ export const CHAT_TURN_RESERVED_RETRY_MS = 1000;
 export type ChatTurnKeyState = {
   /** The key of the message sent with this request. */
   clientKey: string;
+  /** Who sends it, as a digest (`LynoxHTTPApi._turnAuthorOf`): a key counts only with its sender. */
+  author: string;
   /** The keyed request that holds the thread while it prepares its run, or null. */
-  reservation: { clientKey: string } | null;
+  reservation: { clientKey: string; author: string } | null;
   /** The thread's run slot, or null. `stale` is the route's own takeover condition. */
-  slot: { stale: boolean; clientKey: string | undefined; runId: string | undefined } | null;
+  slot: { stale: boolean; clientKey: string | undefined; author: string | undefined; runId: string | undefined } | null;
   /** The status of the thread's newest run with this key and this sender, null when it has none,
-   *  `'no-history'` when the engine keeps no run history. */
+   *  `'no-history'` when the engine keeps no run history. Read when no reservation holds the
+   *  thread and no live slot does (none, or a stale one). */
   latestRun: string | null | 'no-history';
 };
 
@@ -1910,46 +1913,61 @@ export type ChatTurnKeyVerdict =
  * What a keyed message gets. Pure and exported for the reason
  * {@link decideHeldRunClaim} is: every row of the table can be driven without a request.
  *
- * The reservation comes first, before any slot: while one request takes over a stale run it
- * waits for the old run to drain, and in that wait a second request must get the reservation's
- * answer, never a second takeover. A stale slot is taken over whatever key it carries: refusing
- * it would hold the thread until the old run's wall-clock ran out. Only a run that ended
- * `completed` refuses a new one; a failed or aborted turn, and a `running` row without a slot
- * (its process is gone), run again as a resend does today. Without a run history a key never
- * reads as run: it protects a running turn only.
+ * A message is the same message only under the same key AND from the same sender: the same key
+ * from another sender is read as another message (busy), never as one to wait for or attach to.
+ *
+ * In this order:
+ * 1. A reservation answers first, before any slot: while one request takes over a stale run it
+ *    waits for the old run to drain, and in that wait a second request must get the reservation's
+ *    answer, never a second takeover. Same message: reserved; any other: busy.
+ * 2. A live slot: the same message attaches to it (in progress); any other gets busy.
+ * 3. No live slot (none, or a stale one): a run of the same message that ended `completed`
+ *    refuses a new one (already ran), with no takeover of a stale slot.
+ * 4. Otherwise a stale slot is taken over whatever key it carries (refusing it would hold the
+ *    thread until the old run's wall-clock ran out), and with no slot the message runs. A failed
+ *    or aborted turn, and a `running` row without a slot (its process is gone), run again as a
+ *    resend does today.
+ * Without a run history a key never reads as run: it protects a running turn only.
  */
 export function decideChatTurnKey(state: ChatTurnKeyState): ChatTurnKeyVerdict {
-  if (state.reservation !== null) {
-    return state.reservation.clientKey === state.clientKey ? { kind: 'reserved' } : { kind: 'busy' };
-  }
-  if (state.slot !== null) {
-    if (state.slot.stale) return { kind: 'take-over' };
-    if (state.slot.clientKey === state.clientKey && state.slot.runId !== undefined) return { kind: 'in-progress', runId: state.slot.runId };
+  const same = (other: { clientKey: string | undefined; author: string | undefined }): boolean =>
+    other.clientKey === state.clientKey && other.author === state.author;
+  if (state.reservation !== null) return same(state.reservation) ? { kind: 'reserved' } : { kind: 'busy' };
+  if (state.slot !== null && !state.slot.stale) {
+    if (same(state.slot) && state.slot.runId !== undefined) return { kind: 'in-progress', runId: state.slot.runId };
     return { kind: 'busy' };
   }
   if (state.latestRun === 'completed') return { kind: 'already-ran' };
-  return { kind: 'run' };
+  return state.slot !== null ? { kind: 'take-over' } : { kind: 'run' };
 }
 
+/** How long a client waits before it sends a keyed message again whose run history could not be read. */
+export const CHAT_TURN_UNKNOWN_RETRY_MS = 2000;
+
 /**
- * The 409 a refusing {@link ChatTurnKeyVerdict} is answered with, as `errorResponse` takes it.
- * `busy` keeps the sentence and the missing code of the thread's busy answer. Exported so the
- * golden fixtures are produced from exactly what the route sends.
+ * The refusal a {@link ChatTurnKeyVerdict} that starts nothing is answered with, as
+ * `errorResponse` takes it, and `unknown` (the run history could not be read: 503). `busy` keeps
+ * the sentence and the missing code of the thread's busy answer. Exported so the golden fixtures
+ * are produced from exactly what the route sends.
  */
-export function chatTurnConflict(verdict: Extract<ChatTurnKeyVerdict, { kind: 'reserved' | 'in-progress' | 'busy' | 'already-ran' }>): {
+export function chatTurnConflict(verdict: Extract<ChatTurnKeyVerdict, { kind: 'reserved' | 'in-progress' | 'busy' | 'already-ran' }> | { kind: 'unknown' }): {
+  status: 409 | 503;
   message: string;
   code?: ChatRunConflictCode;
   extra?: { runId?: string; retryAfterMs?: number };
 } {
   switch (verdict.kind) {
     case 'reserved':
-      return { message: 'This message is already being started', code: 'turn_in_progress', extra: { retryAfterMs: CHAT_TURN_RESERVED_RETRY_MS } };
+      return { status: 409, message: 'This message is already being started', code: 'turn_in_progress', extra: { retryAfterMs: CHAT_TURN_RESERVED_RETRY_MS } };
     case 'in-progress':
-      return { message: 'This message is already running', code: 'turn_in_progress', extra: { runId: verdict.runId } };
+      return { status: 409, message: 'This message is already running', code: 'turn_in_progress', extra: { runId: verdict.runId } };
     case 'already-ran':
-      return { message: 'This message has already been run', code: 'turn_already_ran' };
+      return { status: 409, message: 'This message has already been run', code: 'turn_already_ran' };
     case 'busy':
-      return { message: CHAT_RUN_BUSY };
+      return { status: 409, message: CHAT_RUN_BUSY };
+    case 'unknown':
+      // Not knowing whether the message ran is no reason to run it again.
+      return { status: 503, message: 'The message could not be checked, so it was not run. Send it again in a moment.', code: 'turn_unknown', extra: { retryAfterMs: CHAT_TURN_UNKNOWN_RETRY_MS } };
   }
 }
 
@@ -2341,8 +2359,9 @@ export class LynoxHTTPApi {
    *  calls is still within its own limit (`ToolSilenceClock`). A slot without them is read as
    *  not parked and not working a tool, with `streamAlive` as its stream. */
   /** `clientKey` is the chat client's key of the message the run was started for, when it sent
-   *  one, and `runId` the run's stream id: a repeat of that message attaches to it. */
-  private readonly runningSessions = new Map<string, { streamAlive: boolean; takeover: (reason: PromptClosedReason) => void; lastEventAt: number; parked?: () => boolean; streamGone?: () => boolean; toolWorking?: () => boolean; clientKey?: string; runId?: string }>();
+   *  one, `author` its sender (`_turnAuthorOf`), and `runId` the run's stream id: a repeat of
+   *  that message from the same sender attaches to it. */
+  private readonly runningSessions = new Map<string, { streamAlive: boolean; takeover: (reason: PromptClosedReason) => void; lastEventAt: number; parked?: () => boolean; streamGone?: () => boolean; toolWorking?: () => boolean; clientKey?: string; author?: string; runId?: string }>();
   /**
    * The thread a keyed message holds while its request prepares its run (uploads, a takeover's
    * drain), before the run takes the slot. Set in the same tick as the decision, so a repeat of
@@ -2351,7 +2370,10 @@ export class LynoxHTTPApi {
    * the slot or when the request ends without one. A message without a key neither reads nor
    * sets it.
    */
-  private readonly turnReservations = new Map<string, { token: symbol; clientKey: string }>();
+  private readonly turnReservations = new Map<string, { token: symbol; clientKey: string; author: string }>();
+  /** The key the in-memory author digests of `turnReservations` and the slots are made with
+   *  (`_turnAuthorOf`): per process, as those entries are. */
+  private readonly turnAuthorKey = randomBytes(32);
   /** Frees the reservation a run request took, however that request ends (`_freeTurnReservation`). */
   private readonly turnReservationRelease = new WeakMap<ServerResponse, () => void>();
   /**
@@ -3448,6 +3470,15 @@ export class LynoxHTTPApi {
   private _ownerTokenWords(req: IncomingMessage): UntrustedCause | undefined {
     if (!isOwnerPrincipal(this._principalOf(req))) return undefined;
     return this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) === 'none' ? 'external-tool' : undefined;
+  }
+
+  /**
+   * Who sends a keyed chat message, as the reservation and the slot hold it: an HMAC of the
+   * request principal's tag under a key that lives only in this process, so the in-memory
+   * entries carry no address in clear. Only compared, never stored or sent.
+   */
+  private _turnAuthorOf(req: IncomingMessage): string {
+    return createHmac('sha256', this.turnAuthorKey).update(principalTag(this._principalOf(req)), 'utf8').digest('hex');
   }
 
   /**
@@ -5516,40 +5547,46 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Invalid client_key');
         return;
       }
-      if (clientKey !== undefined) {
+      // Read once: the decision below and the takeover after it act on the same reading.
+      const existingSlotStale = existingSlot !== undefined && chatSlotIsStale(existingSlot);
+      // Who sends the message, as the reservation and the slot compare it.
+      const turnAuthor = clientKey !== undefined ? this._turnAuthorOf(req) : undefined;
+      if (clientKey !== undefined && turnAuthor !== undefined) {
         const reservation = this.turnReservations.get(sessionId);
         let latestRun: string | null | 'no-history' = null;
-        // Read only when nothing in memory holds the thread: that answer comes first anyway.
-        if (reservation === undefined && existingSlot === undefined) {
+        // Read only when nothing in memory holds the thread (no reservation, no live slot): that
+        // answer comes first anyway. A stale slot is read past: its turn may have finished.
+        if (reservation === undefined && (existingSlot === undefined || existingSlotStale)) {
           const history = engine.getRunHistory();
           try {
             latestRun = history ? (history.getLatestRunByClientKey(sessionId, clientKey, principalTag(this._principalOf(req)))?.status ?? null) : 'no-history';
           } catch {
-            // Not knowing whether the message ran is no reason to run it again.
-            errorResponse(res, 503, 'The message could not be checked, so it was not run. Send it again in a moment.');
+            const unknown = chatTurnConflict({ kind: 'unknown' });
+            errorResponse(res, unknown.status, unknown.message, unknown.code, unknown.extra);
             return;
           }
         }
         const verdict = decideChatTurnKey({
           clientKey,
-          reservation: reservation !== undefined ? { clientKey: reservation.clientKey } : null,
-          slot: existingSlot !== undefined ? { stale: chatSlotIsStale(existingSlot), clientKey: existingSlot.clientKey, runId: existingSlot.runId } : null,
+          author: turnAuthor,
+          reservation: reservation !== undefined ? { clientKey: reservation.clientKey, author: reservation.author } : null,
+          slot: existingSlot !== undefined ? { stale: existingSlotStale, clientKey: existingSlot.clientKey, author: existingSlot.author, runId: existingSlot.runId } : null,
           latestRun,
         });
         if (verdict.kind !== 'run' && verdict.kind !== 'take-over') {
           const conflict = chatTurnConflict(verdict);
-          errorResponse(res, 409, conflict.message, conflict.code, conflict.extra);
+          errorResponse(res, conflict.status, conflict.message, conflict.code, conflict.extra);
           return;
         }
         // Held from here until this request's run takes the slot, or the request ends without one.
         const token = Symbol('turn-reservation');
-        this.turnReservations.set(sessionId, { token, clientKey });
+        this.turnReservations.set(sessionId, { token, clientKey, author: turnAuthor });
         this.turnReservationRelease.set(res, () => {
           if (this.turnReservations.get(sessionId)?.token === token) this.turnReservations.delete(sessionId);
         });
       }
 
-      if (existingSlot && chatSlotIsStale(existingSlot)) {
+      if (existingSlot && existingSlotStale) {
         // Taking over ends the run: only that run's principal (or the owner) may, even in the
         // mandate's own conversation (§3.13 E7).
         if (this._refuseUnlessOwns(req, res, 'take over a run of this conversation', () => [this._lastRunRow(session)])) return;
@@ -6543,7 +6580,7 @@ export class LynoxHTTPApi {
         const pending = promptStore?.getPending(sessionId);
         if (pending) promptStore?.expirePrompt(pending.id, endedBy);
       };
-      this.runningSessions.set(sessionId, { streamAlive: true, takeover, lastEventAt: Date.now(), parked: () => hasActivePendingPrompt, streamGone: () => aborted, toolWorking: () => toolClock.holds(), runId, ...(clientKey !== undefined ? { clientKey } : {}) });
+      this.runningSessions.set(sessionId, { streamAlive: true, takeover, lastEventAt: Date.now(), parked: () => hasActivePendingPrompt, streamGone: () => aborted, toolWorking: () => toolClock.holds(), runId, ...(clientKey !== undefined && turnAuthor !== undefined ? { clientKey, author: turnAuthor } : {}) });
       // The message's key passes from the reservation to the slot: a repeat now attaches to this run.
       this.turnReservationRelease.get(res)?.();
       // A client that left while this request was still being set up (a file being read, a

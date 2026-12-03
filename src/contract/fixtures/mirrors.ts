@@ -180,4 +180,9 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     error: 'TEST-ERROR',
     code: 'turn_already_ran',
   } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-unknown.json': {
+    retryAfterMs: 2000,
+    error: 'TEST-ERROR',
+    code: 'turn_unknown',
+  } satisfies ChatRunConflictBody,
 };

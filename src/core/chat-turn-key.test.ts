@@ -148,7 +148,7 @@ describe('the key on the turn\'s run and user row', { timeout: 60_000 }, () => {
     mockProcess.mockResolvedValueOnce(endTurn('hello back'));
     await session.run('hello', { clientKey: KEY });
 
-    expect(runsOf(engine, session)).toEqual([{ status: 'completed', client_key: KEY, client_author: 'owner' }]);
+    expect(runsOf(engine, session)).toEqual([{ status: 'completed', client_key: KEY, client_author: engine.getRunHistory()!.chatTurnAuthorDigest('owner') }]);
     const rows = rowsOf(engine, session);
     expect(rows.find((r) => r.role === 'user')?.client_key).toBe(KEY);
     expect(rows.filter((r) => r.role === 'assistant').every((r) => r.client_key === null)).toBe(true);
@@ -202,6 +202,22 @@ describe('a run whose record cannot be written', { timeout: 60_000 }, () => {
     expect(reload(engine, session)).toEqual([]);
   });
 
+  it('with a key: the knowledge layer is not asked, while a recorded turn asks it (control)', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const layer = engine.getKnowledgeLayer();
+    expect(layer, 'fixture: the engine has a knowledge layer').not.toBeNull();
+    const retrieve = vi.spyOn(layer!, 'retrieve');
+    mockProcess.mockResolvedValueOnce(endTurn('recorded'));
+    await session.run('which invoices are still open this month', { clientKey: KEY });
+    expect(retrieve, 'control: a recorded turn retrieves').toHaveBeenCalledTimes(1);
+
+    retrieve.mockClear();
+    vi.spyOn(engine.getRunHistory()!, 'insertRun').mockImplementationOnce(() => { throw new Error('disk full'); });
+    await expect(session.run('which invoices are still open this month', { clientKey: 'cccccccc-3333-4333-8333-cccccccccccc' })).rejects.toBeInstanceOf(RunUnrecordedError);
+    expect(retrieve).not.toHaveBeenCalled();
+  });
+
   it('without a key: the run goes on as before, unrecorded', async () => {
     const engine = await boot();
     const session = engine.createSession();
@@ -221,7 +237,7 @@ describe('a run whose record cannot be written', { timeout: 60_000 }, () => {
 
     await expect(session.run('question', { clientKey: KEY })).resolves.toBe('done');
     expect(snapshot).toHaveBeenCalledTimes(1);
-    expect(runsOf(engine, session)).toEqual([{ status: 'completed', client_key: KEY, client_author: 'owner' }]);
+    expect(runsOf(engine, session)).toEqual([{ status: 'completed', client_key: KEY, client_author: engine.getRunHistory()!.chatTurnAuthorDigest('owner') }]);
   });
 });
 

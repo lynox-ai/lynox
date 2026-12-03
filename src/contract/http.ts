@@ -1112,8 +1112,8 @@ export function isChatRunClientKey(value: unknown): value is string {
 }
 
 /**
- * The machine codes of a 409 from the chat run route, which the client tells apart by `code`
- * (a 409 without a code is "the conversation is busy"):
+ * The machine codes of a refusal from the chat run route, which the client tells apart by `code`
+ * (a 409 without a code is "the conversation is busy"). All are 409s except `turn_unknown`:
  * - `review_pending`: the last run's changes wait for a review the sender may answer.
  * - `review_pending_owner`: they wait for the owner's review, which this sender cannot answer.
  * - `turn_in_progress`: the turn of this `client_key` is being run. With `runId`, attach to
@@ -1121,8 +1121,10 @@ export function isChatRunClientKey(value: unknown): value is string {
  *   `runId`, the turn is still being prepared: send the same request again after `retryAfterMs`.
  * - `turn_already_ran`: the turn of this `client_key` has run to its end. Load the conversation;
  *   nothing was started.
+ * - `turn_unknown` (503): the engine could not read whether the turn of this `client_key` ran, so
+ *   it started nothing. Send the same request again after `retryAfterMs`.
  */
-export const CHAT_RUN_CONFLICT_CODES = ['review_pending', 'review_pending_owner', 'turn_in_progress', 'turn_already_ran'] as const;
+export const CHAT_RUN_CONFLICT_CODES = ['review_pending', 'review_pending_owner', 'turn_in_progress', 'turn_already_ran', 'turn_unknown'] as const;
 
 export type ChatRunConflictCode = (typeof CHAT_RUN_CONFLICT_CODES)[number];
 
@@ -1132,10 +1134,10 @@ export function isChatRunConflictCode(value: unknown): value is ChatRunConflictC
 }
 
 /**
- * The body of such a 409. `error` is human-readable and NOT part of the contract (it is copy).
+ * The body of such a refusal. `error` is human-readable and NOT part of the contract (it is copy).
  * `runId` is the id of the run to attach to (`turn_in_progress`) or of the run whose review waits
  * (`review_pending`); `retryAfterMs` is how long to wait before sending the same request again
- * (`turn_in_progress` without `runId`). It rides in the body because this route sets no headers on
+ * (`turn_in_progress` without `runId`, `turn_unknown`). It rides in the body because this route sets no headers on
  * a refusal.
  */
 export interface ChatRunConflictBody {

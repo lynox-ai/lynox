@@ -48,8 +48,8 @@ describe('the chat run key form (isChatRunClientKey)', () => {
 });
 
 describe('the chat run 409 codes', () => {
-  it('are exactly the four codes the run route refuses a message with', () => {
-    expect([...CHAT_RUN_CONFLICT_CODES]).toEqual(['review_pending', 'review_pending_owner', 'turn_in_progress', 'turn_already_ran']);
+  it('are exactly the five codes the run route refuses a message with', () => {
+    expect([...CHAT_RUN_CONFLICT_CODES]).toEqual(['review_pending', 'review_pending_owner', 'turn_in_progress', 'turn_already_ran', 'turn_unknown']);
   });
 
   it('isChatRunConflictCode accepts every member and nothing else', () => {
