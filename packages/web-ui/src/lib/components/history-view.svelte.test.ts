@@ -66,19 +66,26 @@ async function render(): Promise<void> {
 }
 
 describe('the run history', () => {
-	it('is titled the history of the runs, in either language', () => {
-		expect(t('history.title')).toBe('Verlauf der Läufe');
+	it('is titled the history of the runs, in either language', async () => {
+		createdAt = '2026-11-12 07:53:09';
+		await render();
+		expect(target.querySelector('h1')?.textContent).toBe('Verlauf der Läufe');
 		setLocale('en');
 		expect(t('history.title')).toBe('Run history');
 	});
 
-	// The engine's own form, and one with a zone, which is read as it says.
+	// The engine's own form, and one with a zone, which is read as it says. The thread's line shows
+	// its last run's time; opened, the run's own line shows it too.
 	for (const at of ['2026-11-12 07:53:09', '2026-11-12T07:53:09.000Z']) {
-		it(`shows a run's time as the viewer's time (${at})`, async () => {
+		it(`shows a run's time as the viewer's time, on the thread's line and on the run's (${at})`, async () => {
 			createdAt = at;
 			await render();
 			expect(target.textContent).toContain('Wochenbericht');
-			expect(target.textContent).toContain('08:53');
+			expect(target.textContent?.split('08:53').length).toBe(2);
+			const head = [...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Wochenbericht'));
+			head!.click();
+			for (let i = 0; i < 3; i++) { await tick(); flushSync(); }
+			expect(target.textContent?.split('08:53').length).toBe(3);
 			expect(target.textContent).not.toContain('07:53');
 		});
 	}
