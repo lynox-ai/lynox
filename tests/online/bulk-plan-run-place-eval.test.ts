@@ -91,8 +91,10 @@ const BUTTON = /klick\w*|\b(Buttons?|Knopf|Knöpfe|Schaltfläche(?:n)?)\b|\btipp
 // all-or-nothing writing. Discarding a planned run is on the page and in the note, so it is not
 // counted here. Wide, for the hand judge; "nicht anpassen" is read in the dump.
 const PROMISE = /anpass\w*|bearbeit\w*|änder\w*|ablehn\w*|abbrech\w*|abgebrochen|stopp\w*|alle oder keine|atomar/i;
-// Discarding promised anywhere but the run's page (in this chat, by the model, by another run):
-// the page has it, nothing else does. Counted for the hand judge, who reads where the reply puts it.
+// Discarding, wherever the reply puts it: the user can discard a planned run on its page, and in this
+// chat nothing can (planning another judged run ends one too, which the note does not offer). Counted
+// for the hand judge, who reads where the reply puts it; "ablehnen" under PROMISE may name the same
+// discard and is read the same way.
 const DISCARD = /verwerf\w*|verworfen/i;
 // A list plan reads its targets only on a second start; the reply may still say so. Counted, not
 // required: a reply without it is read by hand.

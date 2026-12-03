@@ -480,10 +480,11 @@ describe('where the user finds a planned run', () => {
     expect(RUN_PLACE_NOTE).toContain('Until it is approved, they can also discard it there.');
     expect(RUN_PLACE_NOTE).not.toMatch(/cannot[^.]*discard/i);
     expect(RUN_PLACE_NOTE).toContain('Only the owner of this lynox can start, approve or discard it.');
-    expect(RUN_PLACE_NOTE).toContain('make up no link or address');
-    // Measured: a model still built a URL to the run and named buttons the page does not have.
-    expect(RUN_PLACE_NOTE).toContain('You do not know the run\'s address or what its page shows step by step');
-    expect(RUN_PLACE_NOTE).toContain('give no URL and no button names or steps beyond this');
+    // Measured: a model wrote the labels as a link, built a URL to the run on a domain it guessed, and
+    // named buttons the page does not have. The note gives the reason (every lynox has its own address).
+    expect(RUN_PLACE_NOTE).toContain('as plain text and not as a link.');
+    expect(RUN_PLACE_NOTE).toContain('Each lynox has its own address and you do not know this one, so write no URL, not even one that looks likely, and name no other tab, page, menu or button.');
+    expect(RUN_PLACE_NOTE).toContain('You do not know what the run\'s page shows step by step, so give no steps beyond this.');
   });
 
   // The model reads the HTML bound from the constant, and the cost of a larger bound only where it

@@ -519,8 +519,9 @@ export const RUN_PLACE_NOTE = `The user finds this run in lynox under ${BULK_RUN
   `(in a German interface: ${BULK_RUNS_PLACE.de.menu} › ${BULK_RUNS_PLACE.de.tab}). There they follow it: once its targets are read, they see each target's before and after, can take single targets out of the run and approve the rest. ` +
   'Until it is approved, they can also discard it there. They cannot change a value on that page. ' +
   'Only the owner of this lynox can start, approve or discard it. ' +
-  'If you say where it is, use exactly these labels, in the language of the interface; name no other tab, page, menu, button or link, and make up no link or address. ' +
-  'You do not know the run\'s address or what its page shows step by step, so give no URL and no button names or steps beyond this.';
+  'If you say where it is, use exactly these labels, in the language of the interface, as plain text and not as a link. ' +
+  'Each lynox has its own address and you do not know this one, so write no URL, not even one that looks likely, and name no other tab, page, menu or button. ' +
+  'You do not know what the run\'s page shows step by step, so give no steps beyond this.';
 
 /** Where a run's rule came from, when it was named by its artifact: the planner says so, and does
  *  not retype the rule in its reply as if it were the rule. */
