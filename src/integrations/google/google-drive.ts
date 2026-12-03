@@ -259,8 +259,8 @@ export function createDriveTool(getAuth: () => GoogleAuth | null): ToolEntry<Dri
         switch (input.action) {
           case 'search': return withScopeNote(auth, await handleSearch(auth, input));
           case 'read': return await handleRead(auth, input);
-          case 'upload': return await handleUpload(auth, input);
-          case 'create_doc': return await handleCreateDoc(auth, input);
+          case 'upload': return await handleUpload(auth, input, agent);
+          case 'create_doc': return await handleCreateDoc(auth, input, agent);
           case 'list': return withScopeNote(auth, await handleList(auth, input));
           case 'move': return await handleMove(auth, input);
           case 'share': return await handleShare(auth, input);
@@ -376,7 +376,7 @@ async function handleRead(auth: GoogleAuth, input: DriveInput): Promise<string> 
   return `**${meta.name}** is a binary file (${meta.mimeType}, ${formatFileSize(meta.size)}). Use the Google Drive web UI to download.`;
 }
 
-async function handleUpload(auth: GoogleAuth, input: DriveInput): Promise<string> {
+async function handleUpload(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.content) return 'Error: "content" is required for action "upload".';
   // `upload` writes files. A folder made through it would be a folder lynox created, and
   // disconnecting Google deletes the user's lynox-created files in every lynox-created
@@ -435,10 +435,12 @@ async function handleUpload(auth: GoogleAuth, input: DriveInput): Promise<string
   }
 
   const result = await response.json() as DriveFile;
+  // A write to this file later in the conversation (a converted document) is to a file lynox made here.
+  agent.createdDocuments?.note(result.id);
   return `File uploaded.\nName: ${result.name}\nID: ${result.id}\nMIME: ${result.mimeType}`;
 }
 
-async function handleCreateDoc(auth: GoogleAuth, input: DriveInput): Promise<string> {
+async function handleCreateDoc(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.content) return 'Error: "content" is required for action "create_doc".';
 
   // Create the doc via Drive API with conversion
@@ -476,6 +478,8 @@ async function handleCreateDoc(auth: GoogleAuth, input: DriveInput): Promise<str
   }
 
   const result = await response.json() as DriveFile;
+  // A write to this document later in the conversation is to a file lynox made here.
+  agent.createdDocuments?.note(result.id);
   return `Google Doc created.\nName: ${result.name}\nID: ${result.id}\nURL: https://docs.google.com/document/d/${result.id}/edit`;
 }
 

@@ -82,13 +82,14 @@ import { UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { OwnerKnownReader, OwnerKnownVerdict } from './owner-known-targets.js';
 import { policyNamesHost } from './network-guard.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
+import { CreatedDocuments } from './created-documents.js';
 import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
 import {
   originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
-  heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
+  documentNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import type { CallTargetOrigin } from './call-connection.js';
 import { sanitizeToolPairs } from './tool-pair-sanitizer.js';
@@ -727,6 +728,8 @@ export class Agent implements IAgent {
   ownerKnown?: OwnerKnownReader | undefined;
   /** See `IAgent.searchResultAddresses`. The conversation's: the session and a spawning parent pass theirs. */
   readonly searchResultAddresses: SearchResultAddresses;
+  /** See `IAgent.createdDocuments`. The conversation's: the session and a spawning parent pass theirs. */
+  readonly createdDocuments: CreatedDocuments;
   /** See `IAgent.sendOrigin`. Set per run by the session. */
   sendOrigin?: SendOrigin | undefined;
   /** See `IAgent.noticeLanguage`. */
@@ -1876,6 +1879,7 @@ export class Agent implements IAgent {
     };
     this.toolResultBlobStore = config.toolResultBlobStore;
     this.searchResultAddresses = config.searchResultAddresses ?? new SearchResultAddresses();
+    this.createdDocuments = config.createdDocuments ?? new CreatedDocuments();
     this.toolCallTracker = config.toolCallTracker;
     this.userTimezone = config.userTimezone;
     this.changesetManager = config.changesetManager;
@@ -5339,6 +5343,9 @@ export class Agent implements IAgent {
     // A read only: a host the policy itself names, its baseline and the operator's floor. A send to
     // one the owner did not name keeps asking.
     if (asRead && target.kind === 'host' && this._policyNamesHost(target.value)) return 'known';
+    // A document a create call in this conversation made: no outside text chose its ID
+    // (`CreatedDocuments`). Kept apart from the owner's words, which nothing a call does adds to.
+    if (target.kind === 'document' && this.createdDocuments.has(target.value)) return 'known';
     if (target.kind === 'host') {
       // Only a reviewed contract: a person was shown the hosts and accepted them. Only while it
       // governs this call (not withheld after outside content), and only a host written out in
@@ -5407,9 +5414,14 @@ export class Agent implements IAgent {
     // It is read only when the call's own targets are none (`sendTargets` absent or `null`): a tool
     // whose writes declare targets has reads that declare none.
     const whenLatched = taintedBefore ? tool.sendTargetsWhenLatched : undefined;
-    if (tool.sendTargets === undefined && whenLatched === undefined) return {};
+    // The document a call writes to, on the same condition (`writeTargetsWhenLatched`): read before
+    // the read targets, and checked as a write, never as a read.
+    const writeWhenLatched = taintedBefore ? tool.writeTargetsWhenLatched : undefined;
+    if (tool.sendTargets === undefined && whenLatched === undefined && writeWhenLatched === undefined) return {};
     let targets: readonly SendTarget[] | null;
     let targetsUnread = false;
+    // Checked as a write to a document: its question and refusals name the document and say "write".
+    let writing = false;
     // Checked as a read: the latch made the address a target. Its question and refusals say "read".
     let asRead = false;
     let carried = false;
@@ -5420,6 +5432,12 @@ export class Agent implements IAgent {
     let saving = false;
     try {
       targets = tool.sendTargets !== undefined ? tool.sendTargets(tc.input) : null;
+      if (targets === null && writeWhenLatched !== undefined) {
+        // Set before the declaration runs: one that throws names a write whose document cannot be read.
+        writing = true;
+        targets = writeWhenLatched(tc.input);
+        if (targets === null) writing = false;
+      }
       if (targets === null && whenLatched !== undefined) {
         // A declaration that throws names a save whose address cannot be read: refused as one.
         try {
@@ -5453,7 +5471,7 @@ export class Agent implements IAgent {
     // empty one, a recipient field that yields none) refuses the whole call, in every session and
     // without a question: a yes to a target nobody can see would hold for anything.
     if (targetsUnread) {
-      const unreadNoun: TargetNoun = saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : 'mail';
+      const unreadNoun: TargetNoun = writing ? documentNoun(tc.name) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : 'mail';
       try { this.onOriginRefused?.({ targets: { values: [], unreadable: true }, noun: unreadNoun, origin: this.originOfTargets() }); } catch { /* the refusal stands */ }
       if (guardRefuses) return {};
       const text = saving ? originTokenUrlUnreadable() : originUnreadable(unreadNoun);
@@ -5469,7 +5487,10 @@ export class Agent implements IAgent {
     const lookupFailed = foreign.some((v) => v.verdict === 'unreadable');
     const shownTargets = foreign.map((v) => v.target.value);
     const shown: OriginTargets = { values: shownTargets, unreadable: false };
-    const noun: TargetNoun = saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : foreign[0]!.target.kind === 'host' ? 'host' : 'mail';
+    // A document is named by what the tool writes to (a document, a spreadsheet), never as a
+    // recipient or an address.
+    const noun: TargetNoun = writing || foreign[0]!.target.kind === 'document' ? documentNoun(tc.name)
+      : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : foreign[0]!.target.kind === 'host' ? 'host' : 'mail';
     // A source that could not be read leaves where the target comes from unchecked: every report of
     // it (the run's result, the approval card, the question, the model texts) says it is not known,
     // never the origin it would have had.

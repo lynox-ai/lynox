@@ -117,3 +117,42 @@ describe('the hosts the owner typed, for the shell', () => {
     expect(OwnerKnownTargets.none().typedHosts()).toEqual([]);
   });
 });
+
+describe('a document ID in the owner\'s words', () => {
+  const doc = (value: string): SendTarget => ({ kind: 'document', value });
+  const ID = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+
+  it('is known as a bare token, exactly: not a part of another ID, and not in another case', () => {
+    expect(typed(`schreib in ${ID}, bitte`).known(doc(ID))).toBe('known');
+    expect(typed(`schreib in ${ID}x`).known(doc(ID))).toBe('foreign');
+    expect(typed(`schreib in ${ID.slice(1)}`).known(doc(ID))).toBe('foreign');
+    expect(typed(`schreib in ${ID.toLowerCase()}`).known(doc(ID))).toBe('foreign');
+  });
+
+  it('is known from the address of a document and of a spreadsheet on docs.google.com, and the host of that address stays known', () => {
+    for (const path of ['document', 'spreadsheets']) {
+      const text = `hier: https://docs.google.com/${path}/d/${ID}/edit#gid=0.`;
+      expect(targetsInText(text).document).toEqual(new Set([ID]));
+      expect(typed(text).known(doc(ID))).toBe('known');
+      expect(typed(text).known(host('docs.google.com'))).toBe('known');
+    }
+    // With nothing after the ID, and without the scheme (then read as a bare token).
+    expect(typed(`https://docs.google.com/document/d/${ID}`).known(doc(ID))).toBe('known');
+    expect(typed(`docs.google.com/spreadsheets/d/${ID}/edit`).known(doc(ID))).toBe('known');
+  });
+
+  it('is not read from the path of another host\'s address, nor from another path on docs.google.com', () => {
+    expect(targetsInText(`https://evil.example/document/d/${ID}/edit`).document).toEqual(new Set());
+    expect(targetsInText(`https://docs.google.com/forms/d/${ID}/edit`).document).toEqual(new Set());
+    expect(targetsInText(`https://docs.google.com.evil.example/document/d/${ID}/edit`).document).toEqual(new Set());
+  });
+
+  it('a contact or an earlier send never makes a document known', () => {
+    const reader = OwnerKnownTargets.of({ contactOrigin: () => ownerContact, sentToOwnerKnown: () => true });
+    expect(reader.known(doc(ID))).toBe('foreign');
+  });
+
+  it('the trigger instruction that counts names a document too', () => {
+    expect(OwnerKnownTargets.none().withInstruction(`append the summary to ${ID}`).known(doc(ID))).toBe('known');
+  });
+});

@@ -101,6 +101,7 @@ import type { RequestPrincipal } from './request-principal.js';
 import { turnIsLocked } from './mandate-tool-lock.js';
 import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
+import { CreatedDocuments } from './created-documents.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError } from './error-egress.js';
 
@@ -633,6 +634,7 @@ export class Session {
    * (or, in the Set/Map's case, leaked) for the lifetime of the process.
    */
   private readonly _searchResultAddresses = new SearchResultAddresses();
+  private readonly _createdDocuments = new CreatedDocuments();
   private readonly _sessionCounters: import('../types/agent.js').SessionCounters = {
     httpRequests: 0,
     writeBytes: 0,
@@ -3362,6 +3364,8 @@ export class Session {
       sessionCounters: this._sessionCounters,
       // The same record of what this conversation's searches listed, for every agent built for it.
       searchResultAddresses: this._searchResultAddresses,
+      // The same record of the files this conversation's create calls made.
+      createdDocuments: this._createdDocuments,
       // Phase 2: same blob-store reference across every Agent recreation so
       // `recall_tool_result` resolves handles minted by a prior `compact()`.
       toolResultBlobStore: this._toolResultBlobStore,

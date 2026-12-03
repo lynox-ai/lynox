@@ -56,7 +56,7 @@ const usage = { input_tokens: 10, output_tokens: 10 };
 const turn = (name: string, input: unknown) =>
   ({ content: [{ type: 'tool_use' as const, id: `tu_${name}`, name, input }], stop_reason: 'tool_use', usage });
 
-const append = (values: unknown[][]) => ({ action: 'append', spreadsheet_id: 'setup-log', range: 'Log!A1', values });
+const append = (values: unknown[][]) => ({ action: 'append', spreadsheet_id: 'setup-log-sheet1', range: 'Log!A1', values });
 function script(values: unknown[][]): void {
   mockProcess
     .mockResolvedValueOnce(turn('web_research', { action: 'read', url: DELIVERY_SOURCE_URL }))
