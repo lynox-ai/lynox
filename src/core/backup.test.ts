@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { BackupManager, filesystemFoldsNames, isRestorableEntryPath } from './backup.js';
 import { WorkspaceAccessError } from './workspace-fd.js';
+import { _resetRestoreLockForTests } from './restore-lock.js';
 import { canonicalJson, deriveBackupKey, deriveManifestKey, encryptFile, decryptFile, isEncryptedBackupFile, manifestMac } from './backup-crypto.js';
 import { computeFileChecksum, verifySqliteIntegrity } from './backup-verify.js';
 
@@ -1078,6 +1079,9 @@ describe('restoreBackup asks for the proof of origin', () => {
 
       expect(result.success, String(result.error)).toBe(true);
       expect(liveTier()).toBe('balanced');
+      // A restore that succeeded holds the restore lock until the process exits; the next round
+      // stands for a restart.
+      _resetRestoreLockForTests();
     }
   });
 

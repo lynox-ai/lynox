@@ -179,6 +179,7 @@ import { InputRequiredError, isInputRequired } from '../core/input-required.js';
 import { parseAcknowledged, removeBackupsOutside, removeOwedEntries, sameUnknownSet, scanDataDir, type WorkspaceErasure, type WorkspaceWalk } from '../core/data-dir-erase.js';
 import type { WorkspaceAccess } from '../core/workspace-access.js';
 import type { StagedArchive, WorkspaceManifest } from '../core/workspace-export.js';
+import { restoreLockHolder, restoreLockRefusal } from '../core/restore-lock.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { quiesceBoundedJsonl } from '../core/bounded-jsonl-log.js';
 import { ArtifactFileRefusedError, ArtifactPlaceholderError } from '../core/artifact-store.js';
@@ -17394,6 +17395,14 @@ export class LynoxHTTPApi {
           importer.cleanup();
           this._migrationImporter = null;
           jsonResponse(res, 409, { error: importRefusal(), code: 'workspace_sidecar_mode' });
+          return;
+        }
+        // A backup restore or another import holding the restore lock: refused before the shutdown
+        // below, which would end the process under the running one. `importer.restore()` takes the
+        // lock itself; this only answers early.
+        const lockHeldBy = restoreLockHolder();
+        if (lockHeldBy !== null) {
+          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy), code: lockHeldBy === 'restore' ? 'restore_in_progress' : 'import_in_progress' });
           return;
         }
         this._restoring = true;

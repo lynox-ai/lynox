@@ -105,9 +105,9 @@ describe('two restores at once', () => {
     const done = await first;
     expect(done.success, String(done.error)).toBe(true);
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('backed up');
-    // Control: once the first has finished, a restore runs again.
+    // The first succeeded, and the instance restarts after it: until then a restore stays refused.
     const third = await m.restoreBackup(created.path, { allowUnverified: true });
-    expect(third.success, String(third.error)).toBe(true);
+    expect(third.code).toBe('restore_in_progress');
   });
 
   it('lets a restore run again after one that failed', async () => {

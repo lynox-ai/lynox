@@ -31,7 +31,9 @@ export function backupFailureDetail(reason: string | undefined, fallback: string
 }
 
 export { OMITTED_SIDECAR };
-import { closeAnchor, copyOut, FOLD_PROBE_NAME, isStageName, listDir, namesFoldAt, openAnchor, removeStaleStages, stageIn, statEntry, unlinkAt, WorkspaceAccessError, type StageEntry, type StagedWrite, type WorkspaceAnchor } from './workspace-fd.js';
+import { releaseRestoreLock, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
+export { IMPORT_RUNNING, RESTORE_RUNNING } from './restore-lock.js';
+import { closeAnchor, copyOut, FOLD_PROBE_NAME, isRestoreStageName, isStageName, listDir, namesFoldAt, openAnchor, removeStaleStages, stageIn, statEntry, unlinkAt, WorkspaceAccessError, type StageEntry, type StagedWrite, type WorkspaceAnchor } from './workspace-fd.js';
 
 /**
  * The inventory row the workspace root serves. The root may live outside the data dir, so it is
@@ -290,16 +292,20 @@ export interface RestoreResult {
   /**
    * `unverified_backup`: refused because the backup's origin is not shown; confirm with `allowUnverified`.
    * `workspace_sidecar_mode`: refused because the backup holds workspace files and the engine runs in shell sidecar mode.
+   * `restore_in_progress` / `import_in_progress`: refused at once because a restore or a migration import holds the restore lock.
    */
-  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | undefined;
+  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | undefined;
   provenance?: BackupProvenance | undefined;
   /**
    * Entries the restore did not write: a name outside the inventory, or one renamed since the
    * backup was made. Archive paths. Empty when every entry was restored. A restore temp that a
-   * crashed restore left in a backed-up directory (`STAGING_TEMP`) is neither written nor named
-   * here: it is nobody's file.
+   * crashed restore left in a backed-up directory (`STAGING_TEMP`, the generic stage shape) is
+   * neither written nor named here: it is nobody's file. A file whose name has the restore's own
+   * stage shape is named here, and its reason in `skipped_reasons`.
    */
   skipped?: string[] | undefined;
+  /** Why an entry in `skipped` was not written, for the entries with a reason of their own; keyed by archive path. */
+  skipped_reasons?: Record<string, string> | undefined;
 }
 
 export interface BackupConfig {
@@ -336,10 +342,16 @@ const COPY_FILES = BACKUP_COPY_FILES;
  */
 const STAGING_TEMP = /\.[0-9a-f]{16}\.restore-staging$/;
 
+/** Why an entry whose name has the restore's own stage shape is not written back (`skipped_reasons`). */
+export const RESTORE_STAGE_SKIPPED = 'its name has the shape of the restore\'s own temporary files, which a restore removes from its folder as a leftover; it stays in the backup';
+
 /**
- * A temp of a write in flight or a crashed one: the older restore temp, or the fd module's stage
- * (`.lynox-stage-<24 hex>`, which the artifact store and the restore both write). A backup taken
- * while one was in flight holds it; it is nobody's file, so it is neither written back nor named.
+ * A temp of a write in flight or a crashed one: the older restore temp, or the fd module's generic
+ * stage (`.lynox-stage-<24 hex>`, which the artifact store writes, and the workspace restore). A
+ * backup taken while one was in flight holds it; it is nobody's file, so it is neither written back
+ * nor named. Not the restore's own data-dir temp (`isRestoreStageName`): a file of that shape is not
+ * written back either, since the next restore would sweep it, but it is named in `skipped`, so a
+ * file of the user's that happens to carry the name does not vanish without a word.
  * So is the fold probe's file (`FOLD_PROBE_NAME`): written back, the next probe in its folder would
  * remove it as a crash's leftover.
  */
@@ -358,7 +370,7 @@ function isTempName(path: string): boolean {
  * the temp of its neighbour.
  */
 function isBackedUpEntryPath(path: string): boolean {
-  if (isTempName(path)) return false;
+  if (isTempName(path) || isRestoreStageName(path.slice(path.lastIndexOf('/') + 1))) return false;
   const slash = path.indexOf('/');
   if (slash === -1) return SQLITE_DBS.includes(path) || COPY_FILES.includes(path);
   return COPY_DIRS.includes(path.slice(0, slash));
@@ -436,11 +448,12 @@ export function filesystemFoldsNames(dir: string, exists: (path: string) => bool
 }
 
 /**
- * Remove what a crashed restore of an earlier version left in the folder `relDir` below the anchor,
- * without following a link: files and links of exactly `STAGING_TEMP`'s or the fold probe's shape.
- * Not recursive. Not the fd module's `.lynox-stage-` temps: the artifact store writes those in
- * `artifacts/` while it runs, and a restore's own are removed by `stageIn` when it fails. A folder
- * that is not there yet, or whose parent is not, holds nothing to remove.
+ * Remove what a crashed restore left in the folder `relDir` below the anchor, without following a
+ * link: files and links of exactly the restore's own stage shape (`.lynox-restore-stage-<24 hex>`,
+ * which only a restore writes, and a crash between staging and the swap leaves behind), of
+ * `STAGING_TEMP`'s (an earlier version's), or of the fold probe's. Not recursive. Not the fd
+ * module's generic `.lynox-stage-` temps: the artifact store writes those in `artifacts/` while it
+ * runs. A folder that is not there yet, or whose parent is not, holds nothing to remove.
  */
 function removeStagingTemps(anchor: WorkspaceAnchor, relDir: string): void {
   if (relDir !== '') {
@@ -454,7 +467,7 @@ function removeStagingTemps(anchor: WorkspaceAnchor, relDir: string): void {
   }
   for (const e of listDir(anchor, relDir)) {
     if (e.type === 'dir') continue;
-    if (!STAGING_TEMP.test(e.name) && !FOLD_PROBE_NAME.test(e.name)) continue;
+    if (!isRestoreStageName(e.name) && !STAGING_TEMP.test(e.name) && !FOLD_PROBE_NAME.test(e.name)) continue;
     try {
       unlinkAt(anchor, relDir === '' ? e.name : `${relDir}/${e.name}`);
     } catch (err) {
@@ -632,10 +645,6 @@ function nearestExistingRel(anchor: WorkspaceAnchor, relDir: string): string {
   return nearest;
 }
 
-/** The text of a restore refused because another one is running. */
-export const RESTORE_RUNNING = 'A restore is already running, so this one was not started. Wait for the running restore: when it succeeds, the instance restarts. ' +
-  'If the instance does not restart, the running restore did not succeed, and you can start a restore again.';
-
 /**
  * Why a live path cannot take an entry, checked before anything is staged: a symbolic link on the
  * way inside the data directory (writing through it would land outside), a file where the backup
@@ -679,13 +688,6 @@ export class BackupManager {
   private readonly _uploadAllowed: () => boolean;
   /** Backups and restores running now; read by the Art. 17 erasure, which refuses while one is. */
   private _running = 0;
-  /**
-   * Whether a restore is running. A second one is refused, not queued: it would take a second safety
-   * backup of a data dir the first is about to replace, then replace it again, and the first one's
-   * restart would cut it off. (Staging and swapping run without an await, so two restores in one
-   * process do not interleave there; another process is not covered.)
-   */
-  private _restoring = false;
   /**
    * The list's provenance per backup, so `listBackups` does not canonicalize and MAC every manifest
    * on every call. Keyed by the backup's folder name; valid while the manifest's bytes hash to the
@@ -1018,17 +1020,29 @@ export class BackupManager {
     return namesFoldAt(anchor, relDir);
   }
 
+  /**
+   * Restore a backup over the data dir. Under the process-wide restore lock (`restore-lock.ts`),
+   * shared with the migration import: a second restore, or an import, is refused at once while it is
+   * held. A second restore would take a second safety backup of a data dir the first is about to
+   * replace, then replace it again, and the first one's restart would cut it off. After a restore
+   * that succeeded the lock stays held: the caller ends the process so the engine opens the restored
+   * files, and until then nothing may replace them again. A restore that failed releases it.
+   */
   async restoreBackup(backupPath: string, options: RestoreOptions = {}): Promise<RestoreResult> {
-    if (this._restoring) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: 'restore_in_progress', error: RESTORE_RUNNING };
+    const heldBy = takeRestoreLock('restore');
+    if (heldBy !== null) {
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: heldBy === 'restore' ? 'restore_in_progress' : 'import_in_progress', error: restoreLockRefusal(heldBy) };
     }
-    this._restoring = true;
+    let succeeded = false;
     this._running++;
     try {
-      return await this._restoreBackup(backupPath, options);
+      const result = await this._restoreBackup(backupPath, options);
+      succeeded = result.success;
+      return result;
     } finally {
       this._running--;
-      this._restoring = false;
+      // Held on success until the process exits; released on any failure.
+      if (!succeeded) releaseRestoreLock('restore');
     }
   }
 
@@ -1116,6 +1130,12 @@ export class BackupManager {
     const written = manifest.files.filter(isWritten);
     // A restore temp left in a backed-up directory is nobody's file: not written, not named.
     const skipped = manifest.files.filter(entry => entry.type !== 'directory' && !isWritten(entry) && !isTempName(entry.path)).map(entry => entry.path);
+    // A name of the restore's own stage shape is named with its reason: written back, the next
+    // restore would sweep it from its folder as a crashed restore's leftover.
+    const skippedReasons: Record<string, string> = {};
+    for (const path of skipped) {
+      if (isRestoreStageName(path.slice(path.lastIndexOf('/') + 1))) skippedReasons[path] = RESTORE_STAGE_SKIPPED;
+    }
     const duplicate = duplicateEntry(written.map(entry => entry.path));
     if (duplicate !== null) {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Backup manifest names a path twice — refusing to restore: ${JSON.stringify(duplicate)}` };
@@ -1298,7 +1318,7 @@ export class BackupManager {
             }
           };
           dataStaged = dataAnchor !== null
-            ? stageIn(dataAnchor, '', source(), { fileMode: 0o600, dirMode: 0o700 })
+            ? stageIn(dataAnchor, '', source(), { fileMode: 0o600, dirMode: 0o700, temps: 'restore' })
             : stageByName(this.lynoxDir, source());
           // Staged only once the data-dir set is, and committed only after it is swapped: a
           // failure in staging EITHER set leaves every live file as it was.
@@ -1343,6 +1363,7 @@ export class BackupManager {
         files_restored: filesRestored,
         duration_ms: Date.now() - start,
         skipped,
+        ...(Object.keys(skippedReasons).length > 0 ? { skipped_reasons: skippedReasons } : {}),
       };
     } catch (err: unknown) {
       return {
