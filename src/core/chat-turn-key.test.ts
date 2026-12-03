@@ -1,0 +1,293 @@
+// The chat client's key of a message (`RunOptions.clientKey`), on a real Engine, Session, Agent,
+// RunHistory and ThreadStore; only the provider is stubbed. The key goes on the turn's run with
+// its author and on the turn's user row; a run whose record cannot be written does not run when it
+// carries one; and a turn sent again under the same key after a failure or a stop leaves the
+// history a resend without a key leaves.
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
+
+const { mockProcess, streamParams, budget } = vi.hoisted(() => ({
+  mockProcess: vi.fn(),
+  streamParams: [] as Array<{ messages: BetaMessageParam[] }>,
+  budget: { refuse: undefined as string | undefined },
+}));
+
+vi.mock('./session-budget.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./session-budget.js')>();
+  return {
+    ...actual,
+    checkPersistentBudget: () => budget.refuse === undefined
+      ? actual.checkPersistentBudget()
+      : { allowed: false, todayCostUSD: 5.12, monthCostUSD: 5.12, dailyLimitUSD: 5, monthlyLimitUSD: null, reason: budget.refuse },
+  };
+});
+
+vi.mock('@anthropic-ai/sdk', () => {
+  class MockAnthropic {
+    beta = { messages: { stream: (params: { messages: BetaMessageParam[] }) => { streamParams.push(params); return {}; } } };
+  }
+  class APIError extends Error {}
+  return { default: MockAnthropic, APIError };
+});
+
+vi.mock('./stream.js', () => ({
+  StreamProcessor: vi.fn().mockImplementation(function (this: { process: typeof mockProcess }) {
+    this.process = mockProcess;
+  }),
+}));
+
+import { Engine } from './engine.js';
+import { reloadConfig } from './config.js';
+import { SessionStore } from './session-store.js';
+import { projectMessages } from './render-projection.js';
+import { RunAbortedError } from './agent.js';
+import { RunUnrecordedError, type Session } from './session.js';
+import type { ToolEntry } from '../types/index.js';
+import type { LynoxConfig } from '../types/config.js';
+
+const KEY = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
+
+function endTurn(text: string) {
+  return { content: [{ type: 'text' as const, text }], stop_reason: 'end_turn', usage: { input_tokens: 100, output_tokens: 50 } };
+}
+
+function toolUse(id: string, input: unknown) {
+  return { content: [{ type: 'tool_use' as const, id, name: 'probe_tool', input }], stop_reason: 'tool_use', usage: { input_tokens: 100, output_tokens: 50 } };
+}
+
+const handler = vi.fn();
+const probeTool: ToolEntry = {
+  definition: { name: 'probe_tool', description: 'probe', input_schema: { type: 'object' as const, properties: {}, additionalProperties: true } },
+  handler: (input: unknown) => handler(input) as Promise<string>,
+};
+
+const ENV_KEYS = ['LYNOX_DATA_DIR', 'LYNOX_VAULT_KEY', 'ANTHROPIC_API_KEY', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_EMBEDDING_PROVIDER'] as const;
+const saved = new Map<string, string | undefined>();
+const dirs: string[] = [];
+const engines: Engine[] = [];
+
+function setEnv(key: string, value: string | undefined): void {
+  if (!saved.has(key)) saved.set(key, process.env[key]);
+  if (value === undefined) delete process.env[key]; else process.env[key] = value;
+}
+
+async function boot(): Promise<Engine> {
+  const dir = mkdtempSync(join(tmpdir(), 'lynox-ctk-'));
+  dirs.push(dir);
+  for (const k of ENV_KEYS) setEnv(k, undefined);
+  setEnv('LYNOX_DATA_DIR', dir);
+  setEnv('ANTHROPIC_API_KEY', 'test-key-not-real');
+  // Local embeddings: retrieval embeds the question before the first provider call.
+  setEnv('LYNOX_EMBEDDING_PROVIDER', 'local');
+  reloadConfig();
+  const engine = new Engine({} as LynoxConfig);
+  engines.push(engine);
+  await engine.init();
+  engine.registerTool(probeTool);
+  return engine;
+}
+
+beforeEach(() => {
+  budget.refuse = undefined;
+  mockProcess.mockReset();
+  handler.mockReset();
+  streamParams.length = 0;
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const e of engines) { try { await e.shutdown(); } catch { /* best effort */ } }
+  engines.length = 0;
+  for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  saved.clear();
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  dirs.length = 0;
+  reloadConfig();
+}, 30_000);
+
+/** The thread's runs, oldest first, with the key columns. */
+function runsOf(engine: Engine, session: Session): Array<{ status: string; client_key: string | null; client_author: string | null }> {
+  return engine.getRunHistory()!.getDb()
+    .prepare('SELECT status, client_key, client_author FROM runs WHERE session_id = ? ORDER BY rowid')
+    .all(session.sessionId) as Array<{ status: string; client_key: string | null; client_author: string | null }>;
+}
+
+/** The thread's rows as stored. */
+function rowsOf(engine: Engine, session: Session): Array<{ role: string; display_only: number; client_key: string | null | undefined; content_json: string }> {
+  return engine.getThreadStore()!.getMessages(session.sessionId);
+}
+
+/** The model's history after a resume, as `SessionStore` rebuilds it from the thread. */
+function reload(engine: Engine, session: Session): BetaMessageParam[] {
+  return new SessionStore().getOrCreate(session.sessionId, engine).getAgent()!.getMessages();
+}
+
+/** A history without its per-turn clock line, so two runs a minute apart compare equal. */
+function withoutClock(messages: BetaMessageParam[]): string {
+  return JSON.stringify(messages).replace(/\[Now:[^\]]*\]/g, '[Now]');
+}
+
+/** The text of a user message, its clock line included. */
+function userText(m: BetaMessageParam): string {
+  return typeof m.content === 'string' ? m.content : m.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+}
+
+async function untilCalls(n: number): Promise<void> {
+  for (let i = 0; i < 2000 && mockProcess.mock.calls.length < n; i++) await new Promise((r) => setTimeout(r, 5));
+  expect(mockProcess.mock.calls.length, 'the run reached the step it is stopped in').toBe(n);
+}
+
+describe('the key on the turn\'s run and user row', { timeout: 60_000 }, () => {
+  it('a keyed turn records the key with its author on its run and on its user row, and a reload shows it', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    mockProcess.mockResolvedValueOnce(endTurn('hello back'));
+    await session.run('hello', { clientKey: KEY });
+
+    expect(runsOf(engine, session)).toEqual([{ status: 'completed', client_key: KEY, client_author: 'owner' }]);
+    const rows = rowsOf(engine, session);
+    expect(rows.find((r) => r.role === 'user')?.client_key).toBe(KEY);
+    expect(rows.filter((r) => r.role === 'assistant').every((r) => r.client_key === null)).toBe(true);
+    const shown = projectMessages(rows as Parameters<typeof projectMessages>[0]);
+    expect(shown.find((m) => m.role === 'user')?.client_key).toBe(KEY);
+    expect(shown.find((m) => m.role === 'assistant')).not.toHaveProperty('client_key');
+  });
+
+  it('a turn without a key records NULL on its run and user row, and a reload shows no key', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    mockProcess.mockResolvedValueOnce(endTurn('hello back'));
+    await session.run('hello');
+
+    expect(runsOf(engine, session)).toEqual([{ status: 'completed', client_key: null, client_author: null }]);
+    expect(rowsOf(engine, session).every((r) => r.client_key === null)).toBe(true);
+    expect(projectMessages(rowsOf(engine, session) as Parameters<typeof projectMessages>[0]).some((m) => 'client_key' in m)).toBe(false);
+  });
+
+  it('an internal run ignores a key it is handed', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    mockProcess.mockResolvedValueOnce(endTurn('summary'));
+    await session.run('summarise', { internal: true, clientKey: KEY });
+    expect(runsOf(engine, session).map((r) => r.client_key)).toEqual([null]);
+  });
+});
+
+describe('a run whose record cannot be written', { timeout: 60_000 }, () => {
+  it('with a key: the turn ends with an error before the model, the question is kept for a reload, and no override stays', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const effortBefore = session.getAgent()!.getEffort();
+    vi.spyOn(engine.getRunHistory()!, 'insertRun').mockImplementationOnce(() => { throw new Error('disk full'); });
+
+    await expect(session.run('keyed question', { clientKey: KEY, effort: 'low' })).rejects.toBeInstanceOf(RunUnrecordedError);
+
+    expect(mockProcess).not.toHaveBeenCalled();
+    expect(streamParams).toHaveLength(0);
+    expect(runsOf(engine, session)).toEqual([]);
+    // The effort override of this run is undone, as after any failed run.
+    expect(session.getAgent()!.getEffort()).toBe(effortBefore);
+    // A reload shows the question (display-only, with its key) and the failure note; the model's
+    // history does not hold it.
+    const rows = rowsOf(engine, session);
+    const user = rows.find((r) => r.role === 'user');
+    expect(user?.content_json).toContain('keyed question');
+    expect(user?.client_key).toBe(KEY);
+    expect(user?.display_only).toBe(1);
+    expect(projectMessages(rows as Parameters<typeof projectMessages>[0]).some((m) => m.note !== undefined)).toBe(true);
+    expect(reload(engine, session)).toEqual([]);
+  });
+
+  it('without a key: the run goes on as before, unrecorded', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    vi.spyOn(engine.getRunHistory()!, 'insertRun').mockImplementationOnce(() => { throw new Error('disk full'); });
+    mockProcess.mockResolvedValueOnce(endTurn('answered anyway'));
+
+    await expect(session.run('plain question')).resolves.toBe('answered anyway');
+    expect(mockProcess).toHaveBeenCalledTimes(1);
+    expect(runsOf(engine, session)).toEqual([]);
+  });
+
+  it('a prompt snapshot that fails leaves the run recorded: it runs and its row ends completed', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const snapshot = vi.spyOn(engine.getRunHistory()!, 'insertPromptSnapshot').mockImplementationOnce(() => { throw new Error('disk full'); });
+    mockProcess.mockResolvedValueOnce(endTurn('done'));
+
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('done');
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(runsOf(engine, session)).toEqual([{ status: 'completed', client_key: KEY, client_author: 'owner' }]);
+  });
+});
+
+describe('a turn refused before its run', { timeout: 60_000 }, () => {
+  it('a budget refusal keeps the keyed user row and writes no run; the repeat is refused again without the model', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    budget.refuse = 'Daily budget reached.';
+
+    await session.run('over budget', { clientKey: KEY });
+    await session.run('over budget', { clientKey: KEY });
+
+    expect(mockProcess).not.toHaveBeenCalled();
+    expect(runsOf(engine, session)).toEqual([]);
+    const users = rowsOf(engine, session).filter((r) => r.role === 'user');
+    expect(users).toHaveLength(2);
+    expect(users.every((r) => r.client_key === KEY && r.display_only === 1)).toBe(true);
+  });
+});
+
+describe('a keyed turn sent again after it did not finish', { timeout: 60_000 }, () => {
+  it('after a failure: the new run hands the model the question, which the history holds once, before the answer', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    mockProcess.mockRejectedValue(new Error('boom'));
+    await expect(session.run('what is due', { clientKey: KEY })).rejects.toThrow('boom');
+
+    mockProcess.mockReset();
+    mockProcess.mockResolvedValueOnce(endTurn('the invoice'));
+    await expect(session.run('what is due', { clientKey: KEY })).resolves.toBe('the invoice');
+
+    // The model got the question in the new run.
+    expect(streamParams.at(-1)!.messages.some((m) => m.role === 'user' && userText(m).includes('what is due'))).toBe(true);
+    // The model's history after a reload: the question once, as an API row, then the answer.
+    const history = reload(engine, session);
+    expect(history.map((m) => m.role)).toEqual(['user', 'assistant']);
+    expect(history.filter((m) => m.role === 'user' && userText(m).includes('what is due'))).toHaveLength(1);
+    // Both runs carry the key; the newer one is the turn's status.
+    expect(runsOf(engine, session).map((r) => [r.status, r.client_key])).toEqual([['failed', KEY], ['completed', KEY]]);
+    expect(engine.getRunHistory()!.getLatestRunByClientKey(session.sessionId, KEY, 'owner')?.status).toBe('completed');
+  });
+
+  it('after a stop with a kept prefix: the history is the one a resend without a key leaves', async () => {
+    const stopThenResend = async (clientKey: string | undefined): Promise<string> => {
+      const engine = await boot();
+      const session = engine.createSession();
+      mockProcess.mockReset();
+      handler.mockReset();
+      handler.mockImplementation((input: { n: number }) => Promise.resolve(`result ${String(input.n)}`));
+      mockProcess
+        .mockResolvedValueOnce(toolUse('tu_1', { n: 1 }))
+        .mockImplementationOnce(() => new Promise((_res, rej) => { setTimeout(() => rej(new Error('Aborted')), 30); }));
+      const opts = clientKey !== undefined ? { clientKey } : {};
+      const turn = session.run('find the numbers', opts);
+      await untilCalls(2);
+      session.abort();
+      await expect(turn).rejects.toBeInstanceOf(RunAbortedError);
+      mockProcess.mockResolvedValueOnce(endTurn('found them'));
+      await session.run('find the numbers', opts);
+      return withoutClock(reload(engine, session));
+    };
+
+    const keyed = await stopThenResend(KEY);
+    const plain = await stopThenResend(undefined);
+    expect(keyed).toBe(plain);
+    // The question stands twice, as it does after a resend without a key.
+    expect(keyed.split('find the numbers').length - 1).toBe(2);
+  });
+});

@@ -1073,3 +1073,74 @@ export interface AdminConsentStatusRequest {
 export interface AdminConsentStatusResponse {
   reported_at: number | null;
 }
+
+// === Chat run idempotency — POST /api/sessions/:id/run (web-ui → engine) ===
+//
+// engine ↔ web-ui (browser); the control plane does not read it. The file header speaks of the
+// engine↔control-plane boundary; this section is the one exception, kept here so the browser and
+// the engine read the same names from the same vendored file.
+
+/**
+ * The key the web-ui gives one chat message and sends with every send of THAT message, so a send
+ * repeated after its answer was lost (network gone, a proxy's 502/503, a dropped stream) does not
+ * run and pay for the turn a second time. Only this field of the run request is contract; the rest
+ * of the payload is not described here.
+ *
+ * `client_key` is opaque to the engine and must match {@link isChatRunClientKey}
+ * (`^[A-Za-z0-9_-]{16,64}$`); a value of any other form is refused with 400. Absent = today's
+ * behaviour, unchanged: the engine neither looks for nor holds anything for the request.
+ *
+ * A key counts only together with its thread and the principal that sends it: the engine looks
+ * it up within the thread of the route, under the sender's own author tag, never across threads
+ * or principals. One key belongs to one message; a client must never put it on another message,
+ * because that message would be answered `turn_already_ran` and not run.
+ *
+ * The engine decides in this order: thread ownership, then the refusal of a mandate's key
+ * input (422), then this key, then the takeover of a stale run and the busy check.
+ *
+ * Without RunHistory the key protects a running turn only (reservation, slot); `turn_already_ran`
+ * is never sent.
+ */
+export interface ChatRunIdempotency {
+  client_key?: string | undefined;
+}
+
+/** The form a {@link ChatRunIdempotency} `client_key` must have: a UUID, 32 hex characters and
+ *  the like pass; it is safe in logs, exports and the UI as it stands. */
+export function isChatRunClientKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(value);
+}
+
+/**
+ * The machine codes of a 409 from the chat run route, which the client tells apart by `code`
+ * (a 409 without a code is "the conversation is busy"):
+ * - `review_pending`: the last run's changes wait for a review the sender may answer.
+ * - `review_pending_owner`: they wait for the owner's review, which this sender cannot answer.
+ * - `turn_in_progress`: the turn of this `client_key` is being run. With `runId`, attach to
+ *   `/api/runs/:runId/stream` (a 404 there means it has finished: load the conversation). Without
+ *   `runId`, the turn is still being prepared: send the same request again after `retryAfterMs`.
+ * - `turn_already_ran`: the turn of this `client_key` has run to its end. Load the conversation;
+ *   nothing was started.
+ */
+export const CHAT_RUN_CONFLICT_CODES = ['review_pending', 'review_pending_owner', 'turn_in_progress', 'turn_already_ran'] as const;
+
+export type ChatRunConflictCode = (typeof CHAT_RUN_CONFLICT_CODES)[number];
+
+/** Runtime membership test for a value parsed off the wire. */
+export function isChatRunConflictCode(value: unknown): value is ChatRunConflictCode {
+  return typeof value === 'string' && (CHAT_RUN_CONFLICT_CODES as readonly string[]).includes(value);
+}
+
+/**
+ * The body of such a 409. `error` is human-readable and NOT part of the contract (it is copy).
+ * `runId` is the id of the run to attach to (`turn_in_progress`) or of the run whose review waits
+ * (`review_pending`); `retryAfterMs` is how long to wait before sending the same request again
+ * (`turn_in_progress` without `runId`). It rides in the body because this route sets no headers on
+ * a refusal.
+ */
+export interface ChatRunConflictBody {
+  error: string;
+  code: ChatRunConflictCode;
+  runId?: string | undefined;
+  retryAfterMs?: number | undefined;
+}

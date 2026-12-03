@@ -26,6 +26,7 @@ import type {
   MandateRenewRequest,
   AuthLoginSuccessBody,
   OAuthClaimResponse,
+  ChatRunConflictBody,
 } from '../http.js';
 import type { ModelProfile } from '../shapes.js';
 
@@ -163,4 +164,20 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     context_window: 128000,
     max_tokens: 16000,
   } satisfies ModelProfile,
+  // `error` is copy, not contract: the generator passes a stand-in sentence through the real
+  // serializer, so the fixture pins the keys and the codes, never the wording.
+  'chat-run-conflict.turn-in-progress.json': {
+    runId: 'TEST-RUN-0001',
+    error: 'TEST-ERROR',
+    code: 'turn_in_progress',
+  } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-in-progress.reserved.json': {
+    retryAfterMs: 1000,
+    error: 'TEST-ERROR',
+    code: 'turn_in_progress',
+  } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-already-ran.json': {
+    error: 'TEST-ERROR',
+    code: 'turn_already_ran',
+  } satisfies ChatRunConflictBody,
 };

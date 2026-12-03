@@ -1695,6 +1695,18 @@ const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO schema_version (version) VALUES (76);
    INSERT OR IGNORE INTO conversation_grants (thread_id, grant_id)
      SELECT id, 'unknown' FROM threads WHERE id LIKE 'escalation-%' AND EXISTS (SELECT 1 FROM thread_messages m WHERE m.thread_id = threads.id);`,
+  // v77: the key a chat client gives one message (`ChatRunIdempotency`), so a send repeated after
+  // its answer was lost is recognised instead of run and paid a second time. On `runs` it gives
+  // the turn's status; it counts only with the thread (`session_id`, the chat's thread id) and the
+  // author (`client_author`, the run's `runAuthorTag`), which is why the lookup reads all three and
+  // the index starts with the thread. On `thread_messages` it only lets the client recognise its
+  // message among the thread's rows. Nullable: every older row, every run without a key and every
+  // row the engine writes itself read NULL, and NULL matches no key. No backfill.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (77);
+   ALTER TABLE runs ADD COLUMN client_key TEXT;
+   ALTER TABLE runs ADD COLUMN client_author TEXT;
+   ALTER TABLE thread_messages ADD COLUMN client_key TEXT;
+   CREATE INDEX IF NOT EXISTS idx_runs_client_key ON runs(session_id, client_key);`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */
@@ -1958,11 +1970,18 @@ export class RunHistory {
      *  legacy row. A SEPARATE dimension from `run_type` (the closed structural
      *  union) so automation is auditable without polluting the billing filters. */
     triggerOrigin?: string | undefined;
+    /** The key the chat client gave this turn's message (v77, `ChatRunIdempotency`). Only on the
+     *  turn's own run, never on a child or a spawned run: a repeat of the message asks for the
+     *  status of the turn, and a child's status is not it. */
+    clientKey?: string | undefined;
+    /** Who sent the keyed message (v77): the run's `runAuthorTag`. A key is read only together
+     *  with its author, so another principal in the same thread never sees this turn by its key. */
+    clientAuthor?: string | undefined;
   }): string {
     const id = generateId();
     this.db.prepare(`
-      INSERT INTO runs (id, session_id, task_hash, task_text, model_tier, model_id, prompt_hash, run_type, batch_parent_id, spawn_parent_id, spawn_depth, context_id, status, tenant_id, archetype_id, kind, units, provider, trigger_origin)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)
+      INSERT INTO runs (id, session_id, task_hash, task_text, model_tier, model_id, prompt_hash, run_type, batch_parent_id, spawn_parent_id, spawn_depth, context_id, status, tenant_id, archetype_id, kind, units, provider, trigger_origin, client_key, client_author)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       params.sessionId ?? '',
@@ -1982,8 +2001,24 @@ export class RunHistory {
       params.units ?? 0,
       params.provider ?? '',
       params.triggerOrigin ?? null,
+      params.clientKey ?? null,
+      params.clientKey !== undefined ? params.clientAuthor ?? null : null,
     );
     return id;
+  }
+
+  /**
+   * The newest run of a thread recorded under a chat message's key (v77), as only its sender may
+   * read it: the same thread (`session_id`), the same key and the same author. `IS` compares the
+   * author null-safely, so a run whose author is unknown matches only a lookup for an unknown
+   * author. Newest by insertion (`rowid`): a failed turn sent again leaves two rows with the key,
+   * and the second one is the turn's status. Null when the thread has no run with this key.
+   */
+  getLatestRunByClientKey(sessionId: string, clientKey: string, clientAuthor: string | null): { id: string; status: string } | null {
+    const row = this.db.prepare(
+      'SELECT id, status FROM runs WHERE session_id = ? AND client_key = ? AND client_author IS ? ORDER BY rowid DESC LIMIT 1',
+    ).get(sessionId, clientKey, clientAuthor) as { id: string; status: string } | undefined;
+    return row ?? null;
   }
 
   updateRun(id: string, params: {

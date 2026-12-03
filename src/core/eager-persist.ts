@@ -4,7 +4,7 @@
 // Extracted from `Session._persistMessages` so the contract is unit-testable.
 
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
-import type { ThreadStore } from './thread-store.js';
+import type { DisplayNoteInput, ThreadStore } from './thread-store.js';
 import { buildDisplayNoteContent, sanitizeNoteDetail, type BudgetNoteRef } from './render-projection.js';
 import { getErrorMessage } from './utils.js';
 import type { SendStopCause } from './agent.js';
@@ -94,6 +94,10 @@ export interface FailedTurnDisplayInput {
    *  one would surface the internal compaction prompt as a user message in the
    *  thread (a system prompt leaking into the visible history). */
   internal?: boolean | undefined;
+  /** The chat client's key of the turn's message (`ChatRunIdempotency`), carried by the user row
+   *  this writes when the durable write of the message had failed, so the client recognises its
+   *  message there too. */
+  clientKey?: string | undefined;
   /** A stop (`run_interrupted` / `tool_loop_break` / `thinking_loop` / `continuation_loop` / `tool_call_imitation`) whose completed prefix the
    *  agent KEPT in its context (`Agent.takeInterruptKeep`). The disk then keeps
    *  the same prefix: only the rows after it turn display-only, the kept messages
@@ -168,8 +172,8 @@ export function persistFailedTurnDisplay(input: FailedTurnDisplayInput): FailedT
       // user's thread. The caller keeps the full history and retries next turn.
       return { kind: 'persisted', appended: 0, flipped: footprint.marked };
     }
-    const notes: { role: 'user' | 'assistant'; content: unknown }[] = [];
-    if (!footprint.hadUserMessage) notes.push({ role: 'user', content: task });
+    const notes: DisplayNoteInput[] = [];
+    if (!footprint.hadUserMessage) notes.push({ role: 'user', content: task, ...(input.clientKey !== undefined ? { clientKey: input.clientKey } : {}) });
     // An intentional interruption shows a calm note with no raw provider detail;
     // a genuine failure keeps the sanitized provider-error snippet for debugging;
     // a hard loop break names the stuck call (ToolLoopBreakError.loopKey carries
@@ -253,6 +257,9 @@ export function persistRefusedTurn(
   sentence: string,
   code: RefusedTurnNoteCode = CONTENT_REFUSED_NOTE,
   budget?: BudgetNoteRef,
+  /** The chat client's key of the message (`ChatRunIdempotency`): the refused turn has no run to
+   *  carry it, so its user row does, and the client recognises the message by it. */
+  clientKey?: string | undefined,
 ): boolean {
   if (!threadStore) return false;
   try {
@@ -260,7 +267,7 @@ export function persistRefusedTurn(
     threadStore.appendDisplayNotes(
       sessionId,
       [
-        { role: 'user', content: task },
+        { role: 'user', content: task, ...(clientKey !== undefined ? { clientKey } : {}) },
         { role: 'assistant', content: withBudget(buildDisplayNoteContent(code, sanitizeNoteDetail(sentence)), budget) },
       ],
       threadStore.getNextSeq(sessionId),
