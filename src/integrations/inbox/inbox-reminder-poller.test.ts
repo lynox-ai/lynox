@@ -7,7 +7,7 @@ import { InboxStateDb } from './state.js';
 let mail: MailStateDb;
 let state: InboxStateDb;
 let router: NotificationRouter;
-let captured: Array<{ title: string; body: string }>;
+let captured: Array<{ title: string; body: string; audience?: string | undefined }>;
 
 beforeEach(() => {
   mail = new MailStateDb({ path: ':memory:' });
@@ -17,7 +17,7 @@ beforeEach(() => {
   const channel: NotificationChannel = {
     name: 'test',
     send: async (msg) => {
-      captured.push({ title: msg.title, body: msg.body });
+      captured.push({ title: msg.title, body: msg.body, audience: msg.audience });
       return 'delivered' as const;
     },
   };
@@ -35,12 +35,21 @@ function insertReminderItem(subject: string, snoozeUntil: Date, opts: { reasonDe
     classifiedAt: new Date('2026-05-01'),
     classifierVersion: 'v',
     subject,
-  });
+  }).id;
   state.setSnooze(id, snoozeUntil, null, true, opts.notify ?? true);
   return id;
 }
 
 describe('inbox-reminder-poller', () => {
+  // The subject is the owner's mail: a push skips the access trail a read leaves, so no other device gets it.
+  it('sends the reminder to the owner\'s devices only', async () => {
+    insertReminderItem('Vertrag prüfen', new Date(Date.now() - 5000));
+    const poller = startReminderPoller({ state, router, language: () => 'de' });
+    await poller.tickNow();
+    poller.stop();
+    expect(captured.map((m) => m.audience)).toEqual(['owner']);
+  });
+
   // 966: the title follows the instance's notice language (`notice-language.ts`), read per reminder.
   it('titles the reminder in the instance\'s language', async () => {
     let language: string | undefined = 'de';
@@ -52,6 +61,15 @@ describe('inbox-reminder-poller', () => {
     await poller.tickNow();
     poller.stop();
     expect(captured.map((m) => m.title)).toEqual(['Erinnerung', 'Reminder']);
+  });
+
+  it('names no subject or reason for a flagged item, in the instance\'s language, and leaves others as they were', async () => {
+    const flagged = insertReminderItem('Ihr Befund 482917', new Date(Date.now() - 5000), { reasonDe: 'Enthält Gesundheitsdaten' });
+    insertReminderItem('Vertrag prüfen', new Date(Date.now() - 5000));
+    const poller = startReminderPoller({ state, router, language: () => 'en', isFlagged: (item) => item.id === flagged });
+    await poller.tickNow();
+    poller.stop();
+    expect(captured.map((m) => m.body).sort()).toEqual(['A mail with confidential content. Sender and subject are in lynox.', 'Vertrag prüfen']);
   });
 
   it('fires a notification for each wakeable reminder + stamps notified_at', async () => {
