@@ -26,7 +26,7 @@ import { mergeConnections, type AttachedConnection } from './bulk-connection.js'
 import { SHOPIFY_MEDIA_LIST_FORM, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
-import { checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
+import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, withinReadingBounds } from './html-tree.js';
 import { isShopifyStoreHostName, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
@@ -440,6 +440,9 @@ export const BULK_HALT_REASONS = {
   unauthorized: 'the host did not accept the stored credential',
   blocked: 'the network policy does not allow this host',
   contract: 'a target lies outside the run\'s contract',
+  // A Shopify write the markup rule refuses at mint, in a run previewed under an older rule
+  // (`MARKUP_RULE_VERSION`, bulk-html.ts): an engine update changed the rule since the preview.
+  markupRuleChanged: 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again',
   stoppedByOwner: 'the owner stopped the run',
   mandateEnded: 'the access that planned this run has ended before it was approved',
   unrecorded: 'a read for this run could not be recorded in the instance\'s log, so it was not sent',
@@ -869,6 +872,8 @@ interface RunRow {
   atomic: number; kind: BulkRunKind; source_run_id: string | null; superseded_by: string | null; target_collection: string | null;
   /** The phase an undo took this run back from (v79); NULL before that or when not undone. */
   phase_before_undo: BulkPhase | null;
+  /** The markup rule's version the run was previewed under (v84); NULL before that or not previewed yet. */
+  markup_rule_version: number | null;
   rule_hash: string; approval_checksum: string | null; max_targets: number | null; expires_at: string | null;
   contract_json: string | null; created_by: string | null; principal: string | null; mandate_id: string | null;
   list_source: string | null; list_state: ListState | null; list_page: number; list_calls: number; list_bytes: number;
@@ -3288,7 +3293,7 @@ export class BulkLedger {
    * an image's). An undo's rows hold the source's before-images as their after-states, and its
    * form is its source's, so the same holds for it.
    */
-  shopifyApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[] } | null {
+  shopifyApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean } | null {
     const run = this.runRow(runId);
     const host = run === undefined ? null : externalHostOf(run.target_system);
     if (run === undefined || host === null || !isShopifyStoreHostName(host)) return null;
@@ -3301,6 +3306,7 @@ export class BulkLedger {
     const html = form === 'shopify_product' ? [...new Set([...this.htmlFieldsOf(runId), 'descriptionHtml'])] : [];
     const reads: string[] = [];
     const writes: ShopifyWrite[] = [];
+    let ruleRefused = false;
     for (const r of rows) {
       const key = this.engineDb.dec(r.target_key);
       if (gidNumber(key) === null) return null;
@@ -3312,11 +3318,22 @@ export class BulkLedger {
         // Left out, not refused: no grant is minted for it, so its request is refused before it is
         // sent and the apply halts (`contract`). Nothing else changes here — this is also what the
         // approve and resume routes ask whether a run is a Shopify run.
-        if (html.length > 0 && !this.mintsHtml(run, key, r, after, html, host)) continue;
+        if (html.length > 0) {
+          const minted = this.mintsHtml(run, key, r, after, html, host);
+          if (minted !== 'minted') {
+            if (minted === 'rule') ruleRefused = true;
+            continue;
+          }
+        }
         writes.push({ form, gid: key, after });
       }
     }
-    return { form, reads, writes };
+    // A write the current rule refused, in a run previewed under an older rule or before the
+    // version was kept: the run halts with that cause before anything is sent
+    // (`BULK_HALT_REASONS.markupRuleChanged`, bulk-apply.ts). In a run previewed under the current
+    // rule the same refusal stays `contract`: the rule did not change, the ledger did.
+    const markupRuleChanged = ruleRefused && (run.markup_rule_version === null || run.markup_rule_version < MARKUP_RULE_VERSION);
+    return { form, reads, writes, markupRuleChanged };
   }
 
   /**
@@ -3330,47 +3347,55 @@ export class BulkLedger {
    * the settle step. An undo is not checked against the rule: its after-state is its source's
    * before-image, which the rule would read as added. In its place each HTML field must be that
    * before-image byte for byte — the ledger checked against itself, not a security bound.
+   * `rule` where the rule's check is the one reason a write is left out, `refused` for any other.
    */
   private mintsHtml(
     run: RunRow, key: string, row: { before: string | null; source_seq: number | null }, after: Record<string, unknown>,
     html: readonly string[], host: string,
-  ): boolean {
+  ): 'minted' | 'rule' | 'refused' {
     const fields = html.filter((f) => Object.hasOwn(after, f));
-    if (fields.length === 0) return true;
+    if (fields.length === 0) return 'minted';
     if (run.kind === 'undo') {
-      if (run.source_run_id === null || row.source_seq === null) return false;
+      if (run.source_run_id === null || row.source_seq === null) return 'refused';
       const src = this.engineDb.getDb().prepare('SELECT before FROM bulk_targets WHERE run_id = ? AND seq = ?')
         .get(run.source_run_id, row.source_seq) as { before: string | null } | undefined;
-      if (!src || src.before === null) return false;
+      if (!src || src.before === null) return 'refused';
       const image = this.parsedImage(src.before);
-      if (image === undefined || image.absent || image.value === null || typeof image.value !== 'object') return false;
+      if (image === undefined || image.absent || image.value === null || typeof image.value !== 'object') return 'refused';
       const held = image.value as Record<string, unknown>;
-      if (!fields.every((f) => Object.hasOwn(held, f) && canonicalJson(held[f]) === canonicalJson(after[f]))) return false;
+      if (!fields.every((f) => Object.hasOwn(held, f) && canonicalJson(held[f]) === canonicalJson(after[f]))) return 'refused';
       // The planning check once more, both terms of it: the ledger may have changed since `planUndo`
       // read the chain or the marks of other families, and an after-state equal to the source's
       // before-image passes the check above.
       return !this.restoresShopAddedMarkup(run.source_run_id, row.source_seq, after, fields)
-        && this.shopMarkedWriteOf(key, after, run.source_run_id) === null;
+        && this.shopMarkedWriteOf(key, after, run.source_run_id) === null ? 'minted' : 'refused';
     }
     const image = row.before === null ? null : this.parsedImage(row.before);
     // A before-image that does not parse: the write is left out, so the apply halts
     // before it sends (`contract`), rather than this read throwing out of the grant.
-    if (image === undefined) return false;
+    if (image === undefined) return 'refused';
     const prior = image === null || image.absent || image.value === null || typeof image.value !== 'object'
       ? {} : image.value as Record<string, unknown>;
     const startDomains = this.startDomainsOfRow(run) ?? [];
-    return fields.every((f) => {
+    // `rule` only where the rule's check is the one reason: a field left out for anything else
+    // (not text, not in its canonical bytes) is the ledger's own, and stays `refused`.
+    let byRule = false;
+    for (const f of fields) {
       const value = after[f];
       const was = prior[f];
-      if (value === was) return true;
+      if (value === was) continue;
       // Canonical bytes: the parser drops what it cannot place (a `<body onload>`), so a value the
       // check passes must also be the bytes it reads.
       // The check first: it reads the value only within the reading bounds, and the canonical
       // form is parsed only for a value it passed.
-      if (typeof value !== 'string') return false;
-      if (!checkMarkup({ before: typeof was === 'string' ? was : null, after: value, storeHost: host, startDomains }).ok) return false;
-      return canonicalHtml(value) === value;
-    });
+      if (typeof value !== 'string') return 'refused';
+      if (!checkMarkup({ before: typeof was === 'string' ? was : null, after: value, storeHost: host, startDomains }).ok) {
+        byRule = true;
+        continue;
+      }
+      if (canonicalHtml(value) !== value) return 'refused';
+    }
+    return byRule ? 'rule' : 'minted';
   }
 
   /**
@@ -3588,9 +3613,10 @@ export class BulkLedger {
         // A run whose list is still being read has none of its targets yet: an empty unread set
         // says nothing about it.
         // A judged run is previewed by its verdicts (`finishJudge`), not by its reads.
-        `UPDATE bulk_runs SET phase = 'previewed', undo = ? WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL
+        // The markup rule's version is the one the owner sees the values under (`MARKUP_RULE_VERSION`).
+        `UPDATE bulk_runs SET phase = 'previewed', undo = ?, markup_rule_version = ? WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL
            AND (list_state IS NULL OR list_state = 'done') AND judge_rule IS NULL`,
-      ).run(valid.n > 0 ? 'restorable' : 'none', runId).changes === 1;
+      ).run(valid.n > 0 ? 'restorable' : 'none', MARKUP_RULE_VERSION, runId).changes === 1;
     })();
   }
 
@@ -3933,8 +3959,9 @@ export class BulkLedger {
       const scope = host ?? `data_store:${run.target_collection ?? ''}`;
       const valid = targets.some((t) => !('invalid' in t));
       return db.prepare(
-        `UPDATE bulk_runs SET phase = 'previewed', undo = ?, rule_hash = ? WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL`,
-      ).run(valid ? run.undo === 'none' ? 'restorable' : run.undo : 'none', this.engineDb.keyedHash(rulePairs(run.target_system, scope, targets)), runId).changes === 1;
+        // As at the read phase's end: the rule's version the verdicts are shown under.
+        `UPDATE bulk_runs SET phase = 'previewed', undo = ?, rule_hash = ?, markup_rule_version = ? WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL`,
+      ).run(valid ? run.undo === 'none' ? 'restorable' : run.undo : 'none', this.engineDb.keyedHash(rulePairs(run.target_system, scope, targets)), MARKUP_RULE_VERSION, runId).changes === 1;
     })();
   }
 

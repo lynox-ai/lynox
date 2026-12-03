@@ -1750,6 +1750,13 @@ const MIGRATIONS: string[] = [
   // phase stays as it is; a resume clears the mark.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (83);
    ALTER TABLE bulk_runs ADD COLUMN stop_requested_at TEXT;`,
+  // v84: the version of the markup rule (`MARKUP_RULE_VERSION`, bulk-html.ts) a bulk run's values
+  // were shown under, set by the ledger when the run reaches `previewed` and never from input.
+  // A Shopify write the rule refuses at mint then halts with its own cause when the run was
+  // previewed under an older rule. NULL on every existing run: its version is not known, and it
+  // counts as older. Not part of the checksum.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (84);
+   ALTER TABLE bulk_runs ADD COLUMN markup_rule_version INTEGER;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
