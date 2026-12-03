@@ -42,7 +42,7 @@ import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConn
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
-import { workflowAwaitsStampResult } from '../core/workflow-stamp.js';
+import { newPlanRefusalKind, workflowAwaitsStampResult, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
 import type { StampEntry } from '../core/plan-run-context.js';
 import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
 import { scopesBeyondAsked, scopesOfAnswer } from '../core/oauth-presets.js';
@@ -165,7 +165,7 @@ import { InboundEventStore } from '../core/inbound-events.js';
 import { isFeatureEnabled } from '../core/features.js';
 import { WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
 import { requestLogUrl } from './request-log-url.js';
-import { PAUSED_DONE_FOREIGN_API, PAUSED_DONE_UNREADABLE_API, isPaused, pausedDoneReaderOf, pausedDoneWorkflow, pausedDoneWorkflowText, pausedForOf, planPauseOn, type PausedDoneWorkflowReader } from '../core/plan-pause.js';
+import { isPaused, pausedDoneRefusedApi, pausedDoneReaderOf, pausedDoneWorkflow, pausedDoneWorkflowText, pausedForOf, planPauseOn, type PausedDoneWorkflowReader } from '../core/plan-pause.js';
 import { takeOver, takeoverPreview, workflowsCoveredByTakeover, type TakeoverDeps, type TakeoverRefusal } from '../core/plan-takeover.js';
 import { takeOverWorkflow, workflowTakeoverPreview, type WorkflowTakeoverDeps, type WorkflowTakeoverRefusal } from '../core/workflow-takeover.js';
 import { EngineLessRefused } from '../core/engine-less-refusal.js';
@@ -541,24 +541,45 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
  * be read), whatever a takeover would say (U-489). Absent for
  * any other plan, with the pause off, and when the case could not be read.
  */
-export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDoneWorkflowReader | null | undefined): { paused_done_workflow?: { name: string | null; refused?: 'foreign' | 'unreadable' } | null } {
+export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDoneWorkflowReader | null | undefined): { paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null } {
   if (trigger.status !== 'completed' || !isPaused(trigger)) return {};
   const c = pausedDoneWorkflow(trigger, reader);
-  // `refused`: for a person with access, a new plan of theirs on that workflow would be refused (U-489).
-  if (c.kind === 'foreign' || c.kind === 'unreadable') return { paused_done_workflow: { name: c.name, refused: c.kind } };
+  // `refused`: for a person with access, a new plan of theirs on that workflow would be refused (U-489);
+  // for anyone, a new plan on it would be refused for what the workflow is (U-522).
+  if (c.kind === 'foreign' || c.kind === 'unreadable' || c.kind === 'not_saved' || c.kind === 'asks_more' || c.kind === 'awaits_stamp') {
+    return { paused_done_workflow: { name: c.name, refused: c.kind } };
+  }
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
+/** Why a new plan on a completed paused plan's workflow would be refused, as the trigger list says it. */
+export type PausedDoneRefused = 'foreign' | 'unreadable' | NewPlanRefusalKind;
+
 /**
  * The reader for a completed paused plan's case, as `principal` reads it: for a person with access
- * it also asks whether a new plan of theirs on its workflow would be refused (U-489).
+ * it also asks whether a new plan of theirs on its workflow would be refused (U-489), and for anyone
+ * whether `POST /api/tasks` would refuse one for what the workflow is (U-522): a workflow that waits
+ * for the owner's stamp only to the owner, as that route does.
  */
 export function pausedDoneReaderFor(
   history: RunHistory | null | undefined,
   ends: { isLive(mandateId: string): boolean } | null | undefined,
   principal: RequestPrincipal,
 ): PausedDoneWorkflowReader | null {
-  return pausedDoneReaderOf(history, ends, isOwnerPrincipal(principal) ? undefined : (id) => foreignWorkflowScheduleRefusalKind(principal, id, history));
+  const owner = isOwnerPrincipal(principal);
+  return pausedDoneReaderOf(
+    history, ends,
+    owner ? undefined : (id) => foreignWorkflowScheduleRefusalKind(principal, id, history),
+    (id) => {
+      if (!history) return null;
+      const planned = history.getWorkflowExact(id);
+      if (planned === undefined) return null;
+      // As POST /api/tasks: a workflow not in the library is not found there before this rule is asked.
+      if (planned.template !== true) return 'not_saved';
+      return newPlanRefusalKind(planned, () => history.workflowStampState(planned), owner);
+    },
+    owner,
+  );
 }
 
 /** A trigger's setup marks from its stored columns, as an approval card and the trigger list read them. */
@@ -2191,8 +2212,9 @@ const pausedRefusal = (t: TriggerRecord | undefined, reader: PausedDoneWorkflowR
   const c = pausedDoneWorkflow(t, reader);
   // A person with access whose new plan on its workflow would be refused reads that way instead, as
   // the reader of the answer (U-489 N).
-  if (c.kind === 'foreign') return PAUSED_DONE_FOREIGN_API;
-  if (c.kind === 'unreadable') return PAUSED_DONE_UNREADABLE_API;
+  // So does anyone whose new plan would be refused for what the workflow is (U-522).
+  const refused = pausedDoneRefusedApi(c);
+  if (refused !== null) return refused;
   return `completed and paused because an access ended; it cannot be taken over or run again. Create a new plan to run it again.${pausedDoneWorkflowText(c)}`;
 };
 /**
@@ -10403,7 +10425,10 @@ export class LynoxHTTPApi {
           else errorResponse(res, 403, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL, 'unreadable_workflow');
           return;
         }
-        if (!isSchedulableWorkflow(planned)) {
+        // What the workflow is, by the rule every create path asks (`newPlanRefusalKind`); not saved is
+        // the 404 above. The page refuses a workflow that waits for the owner's stamp to the owner only.
+        const planRefusal = newPlanRefusalKind(planned, () => history.workflowStampState(planned), byOwner);
+        if (planRefusal === 'asks_more') {
           errorResponse(res, 400, `Workflow "${planned.id}" asks for more than an answer from its owner and cannot be scheduled — remove its ask_secret / ask_human steps first.`); return;
         }
         // A workflow that waits for the owner's stamp (a mandate shaped it, or its steps changed
@@ -10412,7 +10437,7 @@ export class LynoxHTTPApi {
         // nor a write grant is made on it, so no schedule shows a next run that never comes. The
         // client opens the stamp view of `pipelineId`. Only the owner's own never-stamped workflow
         // is stamped by scheduling, as before.
-        if (byOwner && history.workflowStampState(planned) === 'awaits_owner_stamp') {
+        if (planRefusal === 'awaits_stamp') {
           errorResponse(res, 409, workflowAwaitsStampResult(planned.id), 'workflow_awaits_stamp', { pipelineId: planned.id });
           return;
         }
