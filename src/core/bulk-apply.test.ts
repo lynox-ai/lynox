@@ -2050,14 +2050,16 @@ describe('undo — a second approval, its own run (§7 d)', () => {
   /** A writer whose write to `k001` lands and then throws, and every write after it too, the
    *  rollback's included; with `lands` false a write back (the second to a key) throws without
    *  landing. */
-  const throwsAfter = (initial: Record<string, string>, lands: boolean): { writer: TargetWriter; state: Map<string, string> } => {
+  const throwsAfter = (initial: Record<string, string>, lands: boolean): { writer: TargetWriter; state: Map<string, string>; reads: Map<string, number> } => {
     const { writer, state } = memory(initial);
     let failing = false;
     const sent = new Set<string>();
+    const reads = new Map<string, number>();
     return {
       state,
+      reads,
       writer: {
-        read: (k, f) => writer.read(k, f),
+        read: (k, f) => { reads.set(k, (reads.get(k) ?? 0) + 1); return writer.read(k, f); },
         write: async (k, a, ...rest) => {
           const back = sent.has(k);
           sent.add(k);
@@ -2075,9 +2077,12 @@ describe('undo — a second approval, its own run (§7 d)', () => {
   it('an atomic local run whose writes back land and throw reads each target again and rolls back complete', async () => {
     const { runId, initial } = recordMemoryRun(3, { atomic: true });
     approve(runId);
-    const { writer, state } = throwsAfter(initial, true);
+    const { writer, state, reads } = throwsAfter(initial, true);
     expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('aborted');
     expect([...state.values()]).toEqual(['v0', 'v1', 'v2']);
+    // Each target the rollback wrote back is read three times: forwards, before its write back,
+    // and again after that write threw.
+    expect(Object.fromEntries(reads)).toEqual({ k000: 3, k001: 3 });
     expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.atomicRolledBack, undone: 1 });
     const preview = ledger.getPreview(runId);
     expect(preview.find((t) => t.key === 'k000')).toMatchObject({ undone: true });
