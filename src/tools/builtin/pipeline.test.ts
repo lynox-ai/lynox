@@ -46,6 +46,7 @@ vi.mock('../../core/metered-request.js', async (importActual) => {
 
 import {
   runWorkflowTool,
+  workflowUnderRunCeiling,
   storePipeline,
   getPipeline,
   runSavedWorkflow,
@@ -116,6 +117,8 @@ function makePipelineAgent(opts?: {
     // child-agents as its consumers, and a stub without it cannot see which of the two lists
     // a route reads.
     getAvailableTools: () => opts?.granted ?? ctx.tools,
+    // Required on `IAgent`; a run_workflow on an agent without it is refused (fail closed).
+    hasRunCostCeiling: () => false,
   } as unknown as IAgent;
 }
 
@@ -191,13 +194,54 @@ describe('run_workflow — inline steps', () => {
   it('does not hand a calling run\'s filing context to the workflow\'s steps', async () => {
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     const filing = { source: 'task', triggerId: 'trg-1', store: {}, createdBy: 'owner', mandateId: null };
-    const agent = { ...makePipelineAgent(), autonomy: 'autonomous', approvalFiling: filing, promptUser: async () => 'Allow' } as unknown as IAgent;
+    const agent = { ...makePipelineAgent(), autonomy: 'autonomous', approvalFiling: filing, promptUser: async () => 'allow' } as unknown as IAgent;
     await runWorkflowTool.handler({ name: 'test', steps: [makeStep('s1', 'send the report by mail')] }, agent);
     expect(mockRunManifest).toHaveBeenCalledTimes(1);
     const ctx = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     const handed = ctx['parentPrompt'] as Record<string, unknown> | undefined;
     expect(handed, 'positive control: the caller\'s prompt callbacks are passed on').toBeDefined();
     expect(handed).not.toHaveProperty('approvalFiling');
+  });
+
+  it('does not start a workflow in a run admitted with a spending bound of its own', async () => {
+    // Kills: dropping the check (the steps' spend would pass the run's bound unseen).
+    // The same handler serves the first run, the retry and the continuation, so one
+    // refusal at its entry covers all three; a workflow_id call is refused the same way.
+    const bounded = { ...makePipelineAgent(), hasRunCostCeiling: () => true } as unknown as IAgent;
+    for (const input of [
+      { name: 'test', steps: [makeStep('s1', 'do thing')] },
+      { workflow_id: 'wf-1' },
+    ]) {
+      expect(await runWorkflowTool.handler(input as never, bounded)).toBe(workflowUnderRunCeiling(50));
+    }
+    expect(mockRunManifest).not.toHaveBeenCalled();
+    // An agent that cannot say whether it is bounded is treated as bounded.
+    // Kills: an optional-call check (`?.() === true`) that waves an agent without the method through.
+    const silent = { ...makePipelineAgent(), hasRunCostCeiling: undefined } as unknown as IAgent;
+    expect(await runWorkflowTool.handler({ name: 'test', steps: [makeStep('s1', 'do thing')] }, silent)).toBe(workflowUnderRunCeiling(50));
+    // Without a bound of its own the run starts as before (positive control).
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    const unbounded = { ...makePipelineAgent(), hasRunCostCeiling: () => false } as unknown as IAgent;
+    await runWorkflowTool.handler({ name: 'test', steps: [makeStep('s1', 'do thing')] }, unbounded);
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the amount a saved workflow is admitted on, read from the session ceiling', async () => {
+    // Kills: a fixed amount in the sentence instead of getSessionCostCeiling() (the $12.50 case
+    // would still read $50), and a formatter that drops the cents or pads whole dollars.
+    const { configurePersistentBudget, resetPersistentBudget } = await import('../../core/session-budget.js');
+    const bounded = { ...makePipelineAgent(), hasRunCostCeiling: () => true } as unknown as IAgent;
+    const input = { name: 'test', steps: [makeStep('s1', 'do thing')] };
+    try {
+      expect(await runWorkflowTool.handler(input, bounded)).toContain('once at least $50 of AI budget is left;');
+      configurePersistentBudget({ costProvider: null, sessionCapUSD: 12.5 });
+      expect(await runWorkflowTool.handler(input, bounded)).toBe(
+        "Not run: in this conversation lynox may spend only what is left of the AI budget, and a workflow's steps cannot be kept within that. Tell the user the workflow was not run for this reason. If it is a saved workflow, they can start it from the Workflows page once at least $12.50 of AI budget is left; otherwise they can run it here in the next billing period.",
+      );
+    } finally {
+      resetPersistentBudget();
+    }
+    expect(mockRunManifest).not.toHaveBeenCalled();
   });
 
   it('returns error when config not initialized', async () => {
@@ -312,6 +356,24 @@ describe('run_workflow — inline steps', () => {
       makePipelineAgent(),
     );
     expect(result).toBe('Error: step #3 (steps[2].id): a step id is 1 to 40 characters, lowercase a-z, digits 0-9, _ or -, for example fetch_orders. Choose an id in that form. If other steps refer to this step, use the new id there too.');
+    expect(mockRunManifest).not.toHaveBeenCalled();
+  });
+
+  it('refuses an inline step with a reserved id before anything runs', async () => {
+    const result = await runWorkflowTool.handler(
+      { name: 'test', steps: [makeStep('fetch', 'first'), makeStep('params', 'second')] },
+      makePipelineAgent(),
+    );
+    expect(result).toBe('Error: step #2 (steps[1].id): "params", "__proto__" and "constructor" cannot be step ids, because a run already uses these names ("params" holds the workflow\'s parameters). Choose another id in the allowed form, for example fetch_orders. If other steps refer to this step, use the new id there too.');
+    expect(mockRunManifest).not.toHaveBeenCalled();
+  });
+
+  it('refuses an inline step whose id is a key of the inline context, before anything runs', async () => {
+    const result = await runWorkflowTool.handler(
+      { name: 'test', steps: [makeStep('fetch', 'first'), makeStep('customer', 'second')], context: { customer: 'Acme' } },
+      makePipelineAgent(),
+    );
+    expect(result).toBe('Error: step #2 (steps[1].id): the run\'s context already holds a value under this step\'s id, and the step\'s output would take its place. Give the step another id, or the value another name.');
     expect(mockRunManifest).not.toHaveBeenCalled();
   });
 
@@ -1108,6 +1170,47 @@ describe('run_workflow — stored workflow (workflow_id)', () => {
     expect(agents[0]!['input_from']).toBeUndefined();
   });
 
+  it('a run that removes step a is refused when another step reads it only through a character that renders as nothing, with the refusal the plain reference gets', async () => {
+    // A run strips those characters from each task before it resolves a placeholder, so
+    // `{{a<ZWSP>.result}}` reads step a there. The remove check reads it the same way and refuses
+    // the edit with its own sentence, before the run's manifest is built or checked.
+    const refusal = async (task: string): Promise<unknown> => {
+      const agent = makePipelineAgent();
+      const pipelineId = seedStoredPipeline([
+        { id: 'a', task: 'step a' },
+        { id: 'a.result', task: 'step R' },
+        { id: 'send', task: 'Send it', input_from: ['a.result'] },
+      ]);
+      return runWorkflowTool.handler({
+        workflow_id: pipelineId,
+        modifications: [{ step_id: 'a', action: 'remove' }, { step_id: 'send', action: 'update_task', value: task }],
+      }, agent);
+    };
+    const plain = await refusal('Send {{a.result}}');
+    expect(String(plain)).toMatch(/^Error: /);
+    expect(String(plain)).toContain('step "send"');
+    expect(await refusal('Send {{a\u200B.result}}')).toBe(plain);
+    expect(await refusal('Send {{\u200Ba.result}}')).toBe(plain);
+    expect(mockRunManifest).not.toHaveBeenCalled();
+  });
+
+  it('CONTROL: the same remove goes to the run when no remaining step reads step a, with the task stripped', async () => {
+    const agent = makePipelineAgent();
+    const pipelineId = seedStoredPipeline([
+      { id: 'a', task: 'step a' },
+      { id: 'send', task: 'Send it' },
+    ]);
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    await runWorkflowTool.handler({
+      workflow_id: pipelineId,
+      modifications: [{ step_id: 'a', action: 'remove' }, { step_id: 'send', action: 'update_task', value: 'Send\u200B it later' }],
+    }, agent);
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
+    const agents = (mockRunManifest.mock.calls[0]![0] as Record<string, unknown>)['agents'] as Array<Record<string, unknown>>;
+    expect(agents.map(x => x['id'])).toEqual(['send']);
+    expect(agents[0]!['task']).toBe('Send it later');
+  });
+
   it('applies update_task modification', async () => {
     const agent = makePipelineAgent();
     const pipelineId = seedStoredPipeline();
@@ -1274,6 +1377,18 @@ describe('run_workflow — a step id stored before ids had a shape', () => {
     await runWorkflowTool.handler({ workflow_id: pipelineId, modifications: [{ action: 'remove', step_id: 'fetch' }] } as never, makePipelineAgent());
     const manifest = mockRunManifest.mock.calls.at(-1)![0] as Manifest;
     expect(manifest.agents.map(a => a.id)).toEqual(['step-2']);
+  });
+
+  // A workflow stored with a step `params` before a save refused it: the run hands the runner the id
+  // as stored, next to the workflow's params, never renamed, so the runner's own check refuses it
+  // before any step (`reserved-step-ids.test.ts`).
+  it('a stored step id params reaches the runner as stored, beside the workflow\'s params', async () => {
+    const pipelineId = seedStoredPipeline([{ id: 'params', task: 'Fetch' }, { id: 'b', task: 'Use {{params.result}}', input_from: ['params'] }]);
+    await runWorkflowTool.handler({ workflow_id: pipelineId }, makePipelineAgent());
+    const manifest = mockRunManifest.mock.calls.at(-1)![0] as Manifest;
+    expect(manifest.agents.map(a => a.id)).toEqual(['params', 'b']);
+    expect(manifest.agents[1]!.input_from).toEqual(['params']);
+    expect(Object.hasOwn(manifest.context, 'params')).toBe(true);
   });
 
   it('refuses a stored reference outside the shape that names no step without quoting it', async () => {
@@ -1546,6 +1661,19 @@ describe('runSavedWorkflow', () => {
     expect(mockRunManifest).not.toHaveBeenCalled();
   });
 
+  it('a stored workflow with a reserved step id is refused before the run, with the step the owner is told', async () => {
+    const id = seedSavedWorkflow({ steps: [{ id: 'params', task: 'Fetch' }, { id: 'sum', task: 'Sum {{params.result}}', input_from: ['params'] }] });
+    const result = await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('step #1 (steps[0].id): "params", "__proto__" and "constructor" cannot be step ids');
+    expect(result.error).toContain('In a saved workflow, rename the step with rename_step');
+    // Named as a step the owner renames, so the worker does not retry a run that cannot start, and
+    // not as an unresolved reference, which the owner would be told something false about.
+    expect(result.reservedIdStep).toBe(1);
+    expect(result.unresolvedRefStep).toBeUndefined();
+    expect(mockRunManifest).not.toHaveBeenCalled();
+  });
+
   it('CONTROL: runs a workflow the caller\'s check lets through', async () => {
     const id = seedSavedWorkflow();
     mockRunManifest.mockResolvedValueOnce(makeRunState({ runId: 'fresh-run-2' }));
@@ -1753,7 +1881,7 @@ describe('runSavedWorkflow', () => {
       mockRunManifest.mockResolvedValueOnce(makeRunState());
       // A caller that passed `parentPromptUser` too still hands on only the channel.
       const result = await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL,
-        parentPrompt: { ...channel, parentPromptUser: async () => 'Allow' }, questionWait: wait,
+        parentPrompt: { ...channel, parentPromptUser: async () => 'allow' }, questionWait: wait,
       });
       expect(result.ok).toBe(true);
       const ctx = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
@@ -2253,6 +2381,9 @@ const RUN_CTX_KEYS = [
   // The owner's stop of a scheduled workflow; dropped, the worker reports a stop the run
   // never reads (the value witness is the stop-seam test above).
   'stopSignal',
+  // The end of the run that started an in-session workflow; dropped, a chat's stop lets the next
+  // step start (the value witness is 'the calling chat's run reaches the run' below).
+  'endSignal',
 ] as const;
 
 /** A pipeline agent with an explicit autonomy posture, for inheritance tests. */
@@ -2264,7 +2395,7 @@ function makeAutonomyAgent(autonomy: AutonomyLevel | undefined): IAgent {
   // assert is the COMPLETENESS of the run context, and this stub was missing the accessor the
   // pool is read from — which is why they all threw rather than failed when it started being
   // read. Same list, because these tests are about autonomy and not about the grant.
-  return { toolContext: ctx, autonomy, principal: OWNER_PRINCIPAL, getAvailableTools: () => ctx.tools } as unknown as IAgent;
+  return { toolContext: ctx, autonomy, principal: OWNER_PRINCIPAL, getAvailableTools: () => ctx.tools, hasRunCostCeiling: () => false } as unknown as IAgent;
 }
 
 describe('A1: buildRunCtx — complete run-context shaping', () => {
@@ -2656,6 +2787,43 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       mockRetryManifest.mockResolvedValueOnce(makeRunState());
       await runWorkflowTool.handler({ workflow_id: id, retry: true }, agent);
       expect((mockRetryManifest.mock.calls[0]![3] as Record<string, unknown>)['abortScope']).toBe(scope);
+    });
+  });
+
+  // The chat's stop reaches the run as its `endSignal`, so a stop that lands between steps, or
+  // under `on_failure: continue`, starts no further step (`endedWithCaller` reads it). The
+  // scope above ends the step agents already running; it cannot hold back the next one.
+  describe('the calling chat\'s stop reaches the run', () => {
+    function agentWithStop(): { agent: IAgent; signal: AbortSignal } {
+      const agent = makeAutonomyAgent(undefined);
+      const signal = new AbortController().signal;
+      (agent as unknown as { runSignal: unknown }).runSignal = signal;
+      return { agent, signal };
+    }
+
+    it('inline run', async () => {
+      const { agent, signal } = agentWithStop();
+      mockRunManifest.mockResolvedValueOnce(makeRunState());
+      await runWorkflowTool.handler({ name: 'inline', steps: [makeStep('s1', 'do thing')] }, agent);
+      expect((mockRunManifest.mock.calls[0]![2] as Record<string, unknown>)['endSignal']).toBe(signal);
+    });
+
+    it('stored run', async () => {
+      const { agent, signal } = agentWithStop();
+      const id = seedStoredPipeline();
+      mockRunManifest.mockResolvedValueOnce(makeRunState());
+      await runWorkflowTool.handler({ workflow_id: id }, agent);
+      expect((mockRunManifest.mock.calls[0]![2] as Record<string, unknown>)['endSignal']).toBe(signal);
+    });
+
+    it('retry', async () => {
+      const { agent, signal } = agentWithStop();
+      const id = seedStoredPipeline();
+      mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+      await runWorkflowTool.handler({ workflow_id: id }, agent);
+      mockRetryManifest.mockResolvedValueOnce(makeRunState());
+      await runWorkflowTool.handler({ workflow_id: id, retry: true }, agent);
+      expect((mockRetryManifest.mock.calls[0]![3] as Record<string, unknown>)['endSignal']).toBe(signal);
     });
   });
 
@@ -3257,6 +3425,60 @@ describe('a stored workflow run from a chat follows its author: retry, log, ways
     mockValidateManifest.mockImplementation((m: unknown) => m);
   });
 
+  it('at a workflow that runs once and has run, the refusal offers no new run, which would be refused too', async () => {
+    const { RETRY_OTHER_PRINCIPAL_REFUSAL, RETRY_OTHER_PRINCIPAL_ONE_SHOT_REFUSAL } = await import('./pipeline.js');
+    storePipeline(WF, {
+      id: WF, name: 'wf', goal: 'g', steps: [{ id: 'one', task: 'do one thing' }], reasoning: 'r', estimatedCost: 0.01,
+      createdAt: new Date().toISOString(), executed: false, executionMode: 'orchestrated', mode: 'autonomous',
+    });
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, () => OWNER_AUTHORSHIP).agent);
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).toBe(`Error: ${RETRY_OTHER_PRINCIPAL_ONE_SHOT_REFUSAL}`);
+    // What the sentence says: a new run is refused as well.
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).toMatch(/already been executed/);
+    expect(RETRY_OTHER_PRINCIPAL_ONE_SHOT_REFUSAL).not.toMatch(/start a new run/i);
+    expect(mockRetryManifest).not.toHaveBeenCalled();
+    // A run-once workflow whose flag was reset after its run (a failure after the run was recorded)
+    // may be started again, so there the refusal keeps "start a new run" — and a new run is not refused.
+    _resetPipelineStore();
+    const reset = {
+      id: WF, name: 'wf', goal: 'g', steps: [{ id: 'one', task: 'do one thing' }], reasoning: 'r', estimatedCost: 0.01,
+      createdAt: new Date().toISOString(), executed: false, executionMode: 'orchestrated' as const, mode: 'autonomous' as const,
+    };
+    storePipeline(WF, reset);
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, () => OWNER_AUTHORSHIP).agent);
+    reset.executed = false;
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).toBe(`Error: ${RETRY_OTHER_PRINCIPAL_REFUSAL}`);
+    mockRunManifest.mockClear();
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).not.toMatch(/^Error/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
+    // CONTROL: a saved workflow, which runs again, keeps "start a new run".
+    _resetPipelineStore();
+    seed();
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, () => OWNER_AUTHORSHIP).agent);
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).toBe(`Error: ${RETRY_OTHER_PRINCIPAL_REFUSAL}`);
+    expect(RETRY_OTHER_PRINCIPAL_REFUSAL).toMatch(/Start a new run instead/);
+    // A saved workflow runs again even if its record said it ran (no write sets that today; the refusal
+    // keys on the saved kind, not on the flag): the old refusal holds.
+    _resetPipelineStore();
+    const ran = {
+      id: WF, name: 'wf', goal: 'g', steps: [{ id: 'one', task: 'do one thing' }], reasoning: 'r', estimatedCost: 0.01,
+      createdAt: new Date().toISOString(), executed: false, executionMode: 'orchestrated' as const, template: true, mode: 'autonomous' as const,
+    };
+    storePipeline(WF, ran);
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, () => OWNER_AUTHORSHIP).agent);
+    ran.executed = true;
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).toBe(`Error: ${RETRY_OTHER_PRINCIPAL_REFUSAL}`);
+    mockRunManifest.mockClear();
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).not.toMatch(/^Error/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
+  });
+
   it('a retry is refused under anyone but whom the earlier run was for, before any step', async () => {
     const id = seed();
     // The owner ran the owner's workflow; A, which may run it as itself, may not retry that run.
@@ -3343,6 +3565,34 @@ describe('a stored workflow run from a chat follows its author: retry, log, ways
     const outcome = (recs: Rec[]): unknown => runRows(recs).map((r) => targetPairs(r.target).get('outcome') ?? null)[1];
     expect([outcome(first.recs), outcome(second.recs), outcome(beside.recs)]).toEqual(['failed', 'failed', 'success']);
     // The session's collector holds the run's line, so the worker ends the session with it.
+    expect(outer.notes.has(line)).toBe(true);
+  });
+
+  it('a run\'s line reaches the session\'s collector as it is noted, before the run ends', async () => {
+    const { noteMemberConnection, runCollectingMemberNotes, MEMBER_CONNECTION_PREFIX } = await import('../../core/member-connection-notes.js');
+    const line = `${MEMBER_CONNECTION_PREFIX} a@example.invalid set up this connection`;
+    const id = seed();
+    const run = agentAs(OWNER_PRINCIPAL, () => madeBy(A));
+    let release: () => void = () => undefined;
+    let noted: () => void = () => undefined;
+    const wasNoted = new Promise<void>((r) => { noted = r; });
+    let seenMidRun: boolean | undefined;
+    const outer = runCollectingMemberNotes(async () => {
+      // The run notes its refusal and then keeps going, as one does that the session stopped waiting for.
+      mockRunManifest.mockImplementationOnce(async () => {
+        noteMemberConnection(line);
+        noted();
+        await new Promise<void>((r) => { release = r; });
+        return makeRunState();
+      });
+      const pending = runWorkflowTool.handler({ workflow_id: id }, run.agent);
+      await wasNoted;
+      seenMidRun = outer.notes.has(line);
+      release();
+      await pending;
+    });
+    await outer.done;
+    expect(seenMidRun).toBe(true);
     expect(outer.notes.has(line)).toBe(true);
   });
 
