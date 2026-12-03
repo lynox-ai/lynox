@@ -317,6 +317,19 @@ async function applyRunEffect(
     if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
   }
+  // A value the markup rule now refuses, in a run previewed under an older rule: halted before its
+  // writer is built, so nothing of the run is sent, on the first call and on every resume. The
+  // rule is never the older one: a run previewed before a stricter rule must not get past it.
+  if (apply !== null && apply.markupRuleChanged) {
+    if (ledger.halt(runId, BULK_HALT_REASONS.markupRuleChanged, lease) === 'lease') return displaced();
+    const nothingYet = run.applied === 0 && ledger.sentCount(runId) === 0;
+    return {
+      status: 'refused',
+      summary: summarize(ledger, runId, say.markupRuleChanged(nothingYet), say),
+      // The push takes the reason's short form, which fits the web-push cut with the counts (U-516 N1).
+      pushSummary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.markupRuleChanged), say),
+    };
+  }
   // A Shopify run that writes a field its connection was not confirmed for writes nothing: halted
   // before its writer is built, on the first call and on every resume. An undo of a run that was not
   // itself an undo restores what that run found and is not held back; an undo of an undo writes the

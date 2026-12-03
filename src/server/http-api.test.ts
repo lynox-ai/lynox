@@ -40,6 +40,7 @@ import { RunAbortedError } from '../core/agent.js';
 import { AuditLog } from '../core/audit-log.js';
 import { CpRefusalTally, CpTrail } from '../core/cp-trail.js';
 import { BulkLedger, BULK_HALT_REASONS, BULK_UNKEYED_CHECKSUM_NOTE, type BulkOwnership } from '../core/bulk-ledger.js';
+import { MARKUP_RULE_VERSION } from '../core/bulk-html.js';
 import { mintBulkContract } from '../core/bulk-external.js';
 import { BULK_LIST_NOTE, listReadContract, parseListSource } from '../core/bulk-list.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk-write-forms.js';
@@ -14663,6 +14664,22 @@ describe('LynoxHTTPApi', () => {
         expect(await res.json()).toMatchObject({ code: 'not_discardable' });
         expect(bulkLedger.getStatus(id)!.phase).toBe('approved');
         expect((await jsonFetch('/api/bulk/runs/no-such-run/discard', { method: 'POST', body: '{}' })).status).toBe(404);
+      });
+    });
+
+    describe('the markup rule version a run was previewed under', () => {
+      it('is not taken from an approval\'s body, and the approval leaves it as the preview set it', async () => {
+        repayRateWindow();
+        const id = planRun();
+        const version = (): unknown => (bulkDb.getDb().prepare('SELECT markup_rule_version AS v FROM bulk_runs WHERE id = ?').get(id) as { v: unknown }).v;
+        bulkDb.getDb().prepare('UPDATE bulk_runs SET markup_rule_version = ? WHERE id = ?').run(MARKUP_RULE_VERSION - 1, id);
+        const res = await jsonFetch(`/api/bulk/runs/${id}/approve`, {
+          method: 'POST',
+          body: JSON.stringify({ checksum: bulkLedger.computeChecksum(id), markupRuleVersion: MARKUP_RULE_VERSION, markup_rule_version: MARKUP_RULE_VERSION }),
+        });
+        expect(res.status).toBe(200);
+        expect(bulkLedger.getStatus(id)!.phase).toBe('approved');
+        expect(version()).toBe(MARKUP_RULE_VERSION - 1);
       });
     });
 
