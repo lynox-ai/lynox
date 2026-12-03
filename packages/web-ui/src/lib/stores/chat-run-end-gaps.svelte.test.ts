@@ -84,7 +84,8 @@ beforeEach(async () => {
 	]);
 	serve();
 });
-afterEach(() => { vi.unstubAllGlobals(); });
+// A new chat empties the queue, so the wait a let-go started in this test stops before the next.
+afterEach(() => { store.newChat(); vi.unstubAllGlobals(); });
 
 describe('a reconcile after a re-attach let go of a live run', () => {
 	it('takes the server transcript, keeps the waiting message once at its end, holds it back and re-attaches', async () => {
@@ -100,12 +101,20 @@ describe('a reconcile after a re-attach let go of a live run', () => {
 		expect(streamGets, 'positive control: the run tried to re-attach').toBe(1);
 		expect(store.getIsStreaming(), 'positive control: nothing streams after the let-go').toBe(false);
 
+		// The server has moved on while the run goes on: the reconcile below takes that transcript.
 		activeRun = { runId: 'run-a', status: 'running', lastPersistedSeq: 0 };
+		messagesIn.set('t1', [
+			{ role: 'user', content: 'edit the notes' },
+			{ role: 'assistant', content: 'Editing the notes now.' },
+			{ role: 'assistant', content: 'Two notes changed so far.' },
+		]);
 		await store.reconcileThread();
 		await settle();
+		// Longer than a queued send's delay, shorter than the wait's next ask.
+		await new Promise((r) => setTimeout(r, 300));
 
 		expect(store.getMessages().map((m) => m.content), 'the server transcript, then the waiting message once')
-			.toEqual(['edit the notes', 'Editing the notes now.', 'and the list']);
+			.toEqual(['edit the notes', 'Editing the notes now.', 'Two notes changed so far.', 'and the list']);
 		expect(store.getMessages().at(-1)?.queued, 'the waiting bubble stays marked as queued').toBe(true);
 		expect(store.getQueueLength(), 'the waiting message is held back').toBe(1);
 		expect(runPosts, 'no second run is started while the run goes on').toBe(1);
