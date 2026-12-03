@@ -18,6 +18,7 @@ import { withWorkflowDefaults, workflowAwaitsStampResult, workflowStampState } f
 import { bindWorkflowParameters } from '../../orchestrator/workflow-params.js';
 import { applyModifications, type StepModification } from '../../orchestrator/workflow-edit.js';
 import { DEFAULT_STEP_TIMEOUT_MS, undeclaredInlineStepTier, newRunTaint, runGrantSet, chatOriginOf, type RunTaint, type SubAgentPromptHandles } from '../../orchestrator/runtime-adapter.js';
+import { CreatedDocuments } from '../../core/created-documents.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import type { UntrustedCause } from '../../core/untrusted-signals.js';
 import { normalizeTier } from '../../types/index.js';
@@ -876,7 +877,10 @@ function resolveInSessionLimits(stored: WorkflowLimits | undefined): WorkflowLim
  * conversation that had read outside content, and that conversation's grants are not stored.
  */
 export function headlessRunTaint(seed: UntrustedCause | undefined, params: Record<string, unknown> | undefined, startedVia: string | undefined): RunTaint {
-  const taint: RunTaint = { ...newRunTaint(), seeded: seed ?? 'none' };
+  // The run's own record of the files its create calls make, shared by every step: a step that
+  // creates a document and a later one that writes to it pass as in a conversation. It starts
+  // empty, and only a create's answer adds to it (`CreatedDocuments`).
+  const taint: RunTaint = { ...newRunTaint(), seeded: seed ?? 'none', createdDocuments: new CreatedDocuments() };
   const typedByPerson = startedVia?.startsWith('library:cookie:') === true;
   if (taint.seeded !== 'none' || (params !== undefined && Object.keys(params).length > 0 && !typedByPerson)) {
     runGrantSet(taint)?.add(UNKNOWN_GRANT);

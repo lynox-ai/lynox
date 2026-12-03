@@ -141,6 +141,27 @@ describe('a document ID in the owner\'s words', () => {
     expect(typed(`docs.google.com/spreadsheets/d/${ID}/edit`).known(doc(ID))).toBe('known');
   });
 
+  it('is known from the other forms Google writes: an account index, a Workspace domain, and a Drive file', () => {
+    for (const url of [
+      `https://docs.google.com/document/u/0/d/${ID}/edit`,
+      `https://docs.google.com/spreadsheets/u/1/d/${ID}/edit#gid=0`,
+      `https://docs.google.com/a/firma.ch/document/d/${ID}/edit`,
+      `https://docs.google.com/a/firma.ch/spreadsheets/d/${ID}`,
+      `https://drive.google.com/file/d/${ID}/view?usp=sharing`,
+    ]) {
+      expect(targetsInText(`siehe ${url}`).document, url).toEqual(new Set([ID]));
+      expect(typed(url).known(doc(ID)), url).toBe('known');
+    }
+  });
+
+  it('each form counts only on Google\'s own host for it', () => {
+    expect(targetsInText(`https://drive.google.com/document/d/${ID}/edit`).document).toEqual(new Set());
+    expect(targetsInText(`https://docs.google.com/file/d/${ID}/view`).document).toEqual(new Set());
+    expect(targetsInText(`https://evil.example/a/firma.ch/document/d/${ID}/edit`).document).toEqual(new Set());
+    expect(targetsInText(`https://evil.example/file/d/${ID}/view`).document).toEqual(new Set());
+    expect(targetsInText(`https://docs.google.com/document/u/x/d/${ID}/edit`).document).toEqual(new Set());
+  });
+
   it('is not read from the path of another host\'s address, nor from another path on docs.google.com', () => {
     expect(targetsInText(`https://evil.example/document/d/${ID}/edit`).document).toEqual(new Set());
     expect(targetsInText(`https://docs.google.com/forms/d/${ID}/edit`).document).toEqual(new Set());

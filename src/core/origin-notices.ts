@@ -673,8 +673,10 @@ export function originRefusedMandate(targets: OriginTargets, origin: SendOrigin,
  * refused, without a question. A yes to a target nobody can see would hold for anything.
  */
 export function originUnreadable(noun: TargetNoun): string {
+  // A write's ID in another shape is the model's slip, not a hidden target: the call may come again
+  // with the bare ID (the agent does not mark this refusal as final).
   if (isWriteNoun(noun)) {
-    return `Not written: lynox could not read the ID of the ${noun} this call writes to, so it does not write and cannot ask. Do not ${WRITE_NOWHERE_ELSE}. Tell the user it was not written and that lynox could not read which ${noun} it should write to.`;
+    return `Not written: the ${noun} ID of this call is not a bare Google file ID (letters, digits, "_" and "-", at least ten), so lynox could not read which ${noun} it writes to and did not write. Pass the bare ${noun} ID, not a link or a path: in https://docs.google.com/${noun === 'document' ? 'document' : 'spreadsheets'}/d/<ID>/edit it is the <ID> part. Do not ${WRITE_NOWHERE_ELSE}.`;
   }
   return asRead(noun, `Not sent: lynox could not read the ${noun === 'mail' ? 'recipient' : 'address'} of this send, so it does not send and cannot ask. Do not try another recipient or address. Tell the user it was not sent and that lynox could not read where it should go.`);
 }
@@ -775,7 +777,7 @@ function writeRunNotice(name: string, refusal: OriginRefusal, noun: 'document' |
   if (lang === 'de') {
     const into = many ? (doc ? `in die Dokumente ${list}` : `in die Tabellen ${list}`) : (doc ? `in das Dokument ${list}` : `in die Tabelle ${list}`);
     if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
-      return `${trigger} hat nicht ${into} geschrieben: Er stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“, danach schreibt er wieder.`;
+      return `${trigger} hat nicht ${into} geschrieben: Er stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“; das bestätigt auch die ${doc ? 'Dokumente' : 'Tabellen'}, in die er schreibt. Danach schreibt er wieder.`;
     }
     const from = fromText(origin, lang);
     if (from === null) {
@@ -791,7 +793,7 @@ function writeRunNotice(name: string, refusal: OriginRefusal, noun: 'document' |
   }
   const nounEn = many ? `${noun}s` : noun;
   if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
-    return `${trigger} did not write to the ${nounEn} ${list}: it dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it writes again.`;
+    return `${trigger} did not write to the ${nounEn} ${list}: it dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients", which also confirms the ${noun}s it writes to; after that it writes again.`;
   }
   const from = fromText(origin, lang);
   if (from === null) {

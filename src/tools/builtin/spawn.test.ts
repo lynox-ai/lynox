@@ -454,6 +454,14 @@ describe('spawn_agent tool', () => {
     expect((vi.mocked(MockAgent).mock.calls[0]![0] as unknown as Record<string, unknown>)['searchResultAddresses']).toBe(searches);
   });
 
+  it('a child shares the parent\'s record of the files this conversation\'s create calls made', async () => {
+    const { Agent: MockAgent } = await import('../../core/agent.js');
+    vi.mocked(MockAgent).mockClear();
+    const created = { has: () => false, note: () => {} };
+    await spawnAgentTool.handler({ agents: [{ name: 'child', task: 'Analyze' }] }, makeAgent({ createdDocuments: created } as unknown as Partial<IAgent>));
+    expect((vi.mocked(MockAgent).mock.calls[0]![0] as unknown as Record<string, unknown>)['createdDocuments']).toBe(created);
+  });
+
   it('a child of a trigger\'s run keeps the trigger as where a target comes from', async () => {
     const { Agent: MockAgent } = await import('../../core/agent.js');
     vi.mocked(MockAgent).mockClear();

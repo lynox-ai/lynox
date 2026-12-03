@@ -58,16 +58,24 @@ const HOST_IN_TEXT = /(?<![\p{L}\p{N}@.-])[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{
 
 /** A bare token in the shape of a Google file ID; compared exactly, so a word of that shape is harmless. */
 const DOCUMENT_ID_IN_TEXT = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g;
-/** The path of a document or a spreadsheet on docs.google.com, for its ID. */
-const DOCS_PATH = /^\/(?:document|spreadsheets)\/d\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
+/**
+ * The path of a document or a spreadsheet on docs.google.com, for its ID: `/document/d/<id>`, with
+ * an account index (`/u/<n>/`) or a Workspace domain (`/a/<domain>/`) where Google puts one.
+ */
+const DOCS_PATH = /^\/(?:a\/[^/]+\/)?(?:document|spreadsheets)\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
 const DOCS_HOST = 'docs.google.com';
+/** The path of a file on drive.google.com, for its ID: `/file/d/<id>`. */
+const DRIVE_PATH = /^\/file\/d\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
+const DRIVE_HOST = 'drive.google.com';
 
-/** The ID a docs.google.com address of a document or a spreadsheet holds, or `null`. */
+/** The ID the address of a document, a spreadsheet or a Drive file holds, on Google's own host, or `null`. */
 function documentIdOfUrl(url: string): string | null {
   try {
     const parsed = new URL(url);
-    if (normalizeHostName(parsed.hostname) !== DOCS_HOST) return null;
-    return DOCS_PATH.exec(parsed.pathname)?.[1] ?? null;
+    const host = normalizeHostName(parsed.hostname);
+    if (host === DOCS_HOST) return DOCS_PATH.exec(parsed.pathname)?.[1] ?? null;
+    if (host === DRIVE_HOST) return DRIVE_PATH.exec(parsed.pathname)?.[1] ?? null;
+    return null;
   } catch {
     return null;
   }

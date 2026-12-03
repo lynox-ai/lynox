@@ -45,6 +45,7 @@ const LISTED_ID = 'SharedWithMe_0123456789abc';
 const NEW_DOC_ID = 'NewDocFromCreate_0123456789';
 const NEW_SHEET_ID = 'NewSheetFromCreate_0123456789';
 const NEW_DRIVE_ID = 'NewDriveDoc_0123456789abc';
+const NEW_UPLOAD_ID = 'NewUpload_0123456789abcd';
 
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -59,7 +60,9 @@ const mockFetch = vi.fn(async (url: string, init?: RequestInit): Promise<Respons
   }
   if (url.startsWith('https://docs.googleapis.com/')) return json({ documentId: 'x', replies: [] });
   if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files')) {
-    return json({ id: url.includes('convert=true') ? NEW_DRIVE_ID : NEW_DOC_ID, name: 'New', mimeType: 'application/vnd.google-apps.document' });
+    // A Drive upload names its own type (text/plain here); a Docs create names a Google document.
+    const id = url.includes('convert=true') ? NEW_DRIVE_ID : String(init?.body ?? '').includes('"mimeType":"text/plain"') ? NEW_UPLOAD_ID : NEW_DOC_ID;
+    return json({ id, name: 'New', mimeType: 'application/vnd.google-apps.document' });
   }
   if (url.startsWith('https://www.googleapis.com/drive/v3/files')) {
     return json({ files: [{ id: LISTED_ID, name: 'Budget', modifiedTime: '2026-12-01T00:00:00Z', webViewLink: 'https://docs.google.com/x' }] });
@@ -216,14 +219,31 @@ describe.each(WRITES)('$tool $action after foreign content', ({ tool, input, nou
     expect(text).not.toMatch(/\bsen[dt]\b|recipient/);
   });
 
-  it('is refused unasked as unreadable when the ID is in no ID\'s shape', async () => {
+  it('is refused unasked when the ID is in no ID\'s shape, and the model is told to pass the bare ID', async () => {
     const ask = ownerAt('allow');
     const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner() });
     const result = await call(agent, tool, input('../x y'));
     expect(ask.asked).toEqual([]);
     expect(sent).toEqual([]);
     expect(result.is_error).toBe(true);
-    expect(String(result.content)).toContain(`Not written: lynox could not read the ID of the ${noun} this call writes to`);
+    expect(String(result.content)).toMatch(new RegExp(`^Not written: the ${noun} ID of this call is not a bare Google file ID`));
+    expect(String(result.content)).toContain(`Pass the bare ${noun} ID, not a link or a path`);
+    expect(String(result.content)).not.toContain('NON_RETRYABLE');
+  });
+
+  it('a link in place of the ID is refused with the way to retry, and the retry with the bare ID the owner linked is written', async () => {
+    const ask = ownerAt('deny');
+    const path = noun === 'document' ? 'document' : 'spreadsheets';
+    const link = `https://docs.google.com/${path}/d/${FOREIGN_ID}/edit`;
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(`please use ${link}`) });
+    const first = await call(agent, tool, input(link));
+    expect(first.is_error).toBe(true);
+    expect(String(first.content)).toContain(`Pass the bare ${noun} ID`);
+    expect(sent).toEqual([]);
+    const retry = await call(agent, tool, input(FOREIGN_ID));
+    expect(ask.origin()).toEqual([]);
+    expect(retry.is_error).not.toBe(true);
+    expect(toFile(FOREIGN_ID).length).toBeGreaterThan(0);
   });
 });
 
@@ -239,7 +259,7 @@ describe('where nobody can be asked', () => {
     expect(refused).toEqual([{ targets: { values: [FOREIGN_ID], unreadable: false }, noun: 'spreadsheet', origin: { kind: 'readContent' } }]);
   });
 
-  it('a headless run is refused, nothing is sent, and the run learns that the document was not named', async () => {
+  it('a headless run is refused by the guard, which asks nobody; the origin check only reports to the run that the document was not named, and nothing is sent', async () => {
     const refused: OriginRefusal[] = [];
     const agent = agentOf({ autonomy: 'autonomous', sendOrigin: { kind: 'workflowRun', name: 'Abgleich' }, ownerKnown: owner(), onOriginRefused: (r: OriginRefusal) => refused.push(r) });
     agent.noteUntrustedData();
@@ -274,6 +294,34 @@ describe('a file this conversation created', () => {
     expect(ask.origin()).toEqual([]);
     expect(toFile(NEW_SHEET_ID).length).toBeGreaterThan(0);
     expect(toFile(NEW_DRIVE_ID).length).toBeGreaterThan(0);
+  });
+
+  it('a file uploaded to Drive without a folder is written to without the origin question', async () => {
+    const ask = ownerAt('deny');
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner(), conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_drive', { action: 'upload', file_name: 'notes.txt', content: 'x' });
+    expect(agent.createdDocuments.has(NEW_UPLOAD_ID)).toBe(true);
+    agent.restoreConversationTaint();
+    await call(agent, 'google_docs', { action: 'append', document_id: NEW_UPLOAD_ID, content: 'more' });
+    expect(ask.origin()).toEqual([]);
+    expect(toFile(NEW_UPLOAD_ID).length).toBeGreaterThan(0);
+  });
+
+  it('a file Drive created or uploaded into a folder is not noted, and a write to it after foreign content is asked about', async () => {
+    const ask = ownerAt('deny');
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner(), conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_drive', { action: 'create_doc', file_name: 'T', content: 'x', folder_id: 'SharedFolder_0123456789' });
+    await call(agent, 'google_drive', { action: 'upload', file_name: 'notes.txt', content: 'x', folder_id: 'SharedFolder_0123456789' });
+    expect(agent.createdDocuments.has(NEW_DRIVE_ID)).toBe(false);
+    expect(agent.createdDocuments.has(NEW_UPLOAD_ID)).toBe(false);
+    agent.restoreConversationTaint();
+    sent.length = 0;
+    const doc = await call(agent, 'google_docs', { action: 'append', document_id: NEW_DRIVE_ID, content: 'more' });
+    const upload = await call(agent, 'google_docs', { action: 'append', document_id: NEW_UPLOAD_ID, content: 'more' });
+    expect(ask.origin().map((a) => a.question.includes(NEW_DRIVE_ID) || a.question.includes(NEW_UPLOAD_ID))).toEqual([true, true]);
+    expect(doc.is_error).toBe(true);
+    expect(upload.is_error).toBe(true);
+    expect(sent).toEqual([]);
   });
 
   it('CONTROL: the same ID in another conversation is asked about', async () => {
