@@ -51,53 +51,66 @@ export function verifySqliteIntegrity(dbPath: string): boolean {
 }
 
 /**
- * Verify SQLite integrity of database bytes already read, in memory: the check runs on exactly the
- * bytes whose checksum was compared, and nothing opens the file by name again.
+ * The largest file the verify pass checks, as the restore reads each file into one buffer: a larger
+ * one could never be restored, so it is refused by name before anything is read.
  */
-export function verifySqliteBytes(bytes: Buffer): boolean {
-  let db: InstanceType<typeof Database> | null = null;
-  try {
-    db = new Database(bytes, { readonly: true });
-    const result = db.pragma('integrity_check') as Array<{ integrity_check: string }>;
-    return result.length === 1 && result[0]?.integrity_check === 'ok';
-  } catch {
-    return false;
-  } finally {
-    try { db?.close(); } catch { /* ignore */ }
-  }
+const CHECK_MAX_BYTES = 2 ** 31 - 1;
+/** The checksum is taken in blocks of this size, so a file costs no buffer of its size. */
+export const CHECK_BLOCK_BYTES = 1024 * 1024;
+
+/**
+ * The path that opens the file behind an open descriptor again, not a name in the backup: a file
+ * swapped in after the descriptor was opened is not what this path reaches. On Linux `/proc` opens
+ * the same file anew; on other systems `/dev/fd` duplicates the descriptor.
+ */
+function descriptorPath(fd: number): string {
+  return process.platform === 'linux' ? `/proc/self/fd/${String(fd)}` : `/dev/fd/${String(fd)}`;
 }
 
 /**
- * One backup file, read once for its check. Opened without following a link (`O_NOFOLLOW`) and
- * without waiting on a FIFO (`O_NONBLOCK`): the backups folder may be writable by someone else,
- * and a file swapped in after the caller's link check must neither lead the read to a file of this
- * machine nor hold the whole process. Only a file of the entry's size is read, and only up to that
- * size, so a larger one costs no buffer of its size. The size also turns away a FIFO or a device
- * (size 0) for any entry that is not empty, and an empty entry reads nothing.
+ * One backup file, checked through a single descriptor. Opened without following a link
+ * (`O_NOFOLLOW`) and without waiting on a FIFO (`O_NONBLOCK`): the backups folder may be writable
+ * by someone else, and a file swapped in after the caller's link check must neither lead the
+ * check to a file of this machine nor hold the whole process. Only a plain file of the entry's size
+ * is read; its checksum is taken in blocks, and a database's integrity is checked through the same
+ * descriptor. Every failure is a named error, never an exception.
  */
-type EntryRead = { ok: true; bytes: Buffer } | { ok: false; error: string };
-function readEntryForCheck(fullPath: string, entry: BackupFileEntry): EntryRead {
+function checkEntry(fullPath: string, entry: BackupFileEntry): string[] {
   let fd: number;
   try {
     fd = openSync(fullPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return { ok: false, error: `Missing file: ${entry.path}` };
-    if (code === 'ELOOP') return { ok: false, error: `${entry.path} is a link inside the backup` };
-    return { ok: false, error: `Unreadable file: ${entry.path}` };
+    if (code === 'ENOENT') return [`Missing file: ${entry.path}`];
+    if (code === 'ELOOP') return [`${entry.path} is a link inside the backup`];
+    return [`Unreadable file: ${entry.path}`];
   }
   try {
-    const size = fstatSync(fd).size;
-    if (size !== entry.size_bytes) {
-      return { ok: false, error: `Size mismatch: ${entry.path} (expected ${String(entry.size_bytes)}, got ${String(size)})` };
+    const st = fstatSync(fd);
+    // Asked even where the size would turn it away: an empty entry has the size of a FIFO, and the
+    // database check below opens the descriptor's path anew, which would wait on one.
+    if (!st.isFile()) return [`Not a plain file: ${entry.path}`];
+    if (st.size !== entry.size_bytes) {
+      return [`Size mismatch: ${entry.path} (expected ${String(entry.size_bytes)}, got ${String(st.size)})`];
     }
-    const buf = Buffer.alloc(size);
-    let length = 0;
-    for (let n = 1; n > 0 && length < buf.length; length += n) n = readSync(fd, buf, length, buf.length - length, length);
-    return { ok: true, bytes: buf.subarray(0, length) };
+    if (st.size > CHECK_MAX_BYTES) return [`Too large to restore: ${entry.path} (${String(st.size)} bytes)`];
+    const errors: string[] = [];
+    const hash = createHash('sha256');
+    const block = Buffer.alloc(Math.min(CHECK_BLOCK_BYTES, st.size));
+    for (let at = 0; at < st.size;) {
+      const n = readSync(fd, block, 0, Math.min(block.length, st.size - at), at);
+      if (n === 0) break; // shorter than at the open: the checksum below tells
+      hash.update(block.subarray(0, n));
+      at += n;
+    }
+    if (hash.digest('hex') !== entry.checksum_sha256) errors.push(`Checksum mismatch: ${entry.path}`);
+    if (entry.type === 'sqlite' && !verifySqliteIntegrity(descriptorPath(fd))) {
+      errors.push(`SQLite integrity check failed: ${entry.path}`);
+    }
+    return errors;
   } catch {
-    // A folder (EISDIR), a FIFO read by position (ESPIPE), an I/O error: named, never thrown.
-    return { ok: false, error: `Unreadable file: ${entry.path}` };
+    // A folder (EISDIR), an I/O error: named, never thrown.
+    return [`Unreadable file: ${entry.path}`];
   } finally {
     closeSync(fd);
   }
@@ -105,8 +118,9 @@ function readEntryForCheck(fullPath: string, entry: BackupFileEntry): EntryRead 
 
 /**
  * Verify a complete backup against its manifest.
- * Checks: file existence, size, checksum, and SQLite integrity. Every file is read once, by
- * `readEntryForCheck`; a file that cannot be read is an error in the result, never an exception.
+ * Checks: file existence, size, checksum, and SQLite integrity. Every file is checked through one
+ * descriptor, by `checkEntry`; a file that cannot be read is an error in the result, never an
+ * exception.
  */
 export function verifyBackup(backupDir: string, files: BackupFileEntry[]): VerifyResult {
   const errors: string[] = [];
@@ -123,24 +137,7 @@ export function verifyBackup(backupDir: string, files: BackupFileEntry[]): Verif
       continue;
     }
 
-    const read = readEntryForCheck(fullPath, entry);
-    if (!read.ok) {
-      errors.push(read.error);
-      filesChecked++;
-      continue;
-    }
-
-    // Check checksum, over exactly the bytes read
-    if (createHash('sha256').update(read.bytes).digest('hex') !== entry.checksum_sha256) {
-      errors.push(`Checksum mismatch: ${entry.path}`);
-    }
-
-    // SQLite integrity check, on the same bytes
-    if (entry.type === 'sqlite') {
-      if (!verifySqliteBytes(read.bytes)) {
-        errors.push(`SQLite integrity check failed: ${entry.path}`);
-      }
-    }
+    errors.push(...checkEntry(fullPath, entry));
 
     filesChecked++;
   }

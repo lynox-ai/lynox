@@ -12,7 +12,7 @@ import { dirname, join, relative } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
 import { computeFileChecksum, computeManifestChecksum, verifyBackup } from './backup-verify.js';
-import { canonicalMac, canonicalMacMatches, deriveBackupKey, deriveListProofKey, deriveManifestKey, encryptFile, decryptBuffer, decryptFileToBuffer, isEncryptedBackupBuffer, isEncryptedBackupFile, manifestMac, manifestMacMatches } from './backup-crypto.js';
+import { canonicalMac, canonicalMacMatches, deriveBackupKey, deriveListProofKey, deriveManifestKey, encryptFile, decryptBuffer, isEncryptedBackupBuffer, manifestMac, manifestMacMatches } from './backup-crypto.js';
 import type { BackupFileEntry, VerifyResult } from './backup-verify.js';
 import { BACKUP_LIST_PROOF_FILE, BACKUP_LIST_PROOF_TMP, BACKUP_SQLITE_DBS, BACKUP_COPY_DIRS, BACKUP_COPY_FILES } from './data-dir-inventory.js';
 import { leaseWorkspaceFor } from './workspace-access.js';
@@ -1124,13 +1124,19 @@ export class BackupManager {
     // live data. (checksum verify above can't detect this — the ciphertext is
     // intact; only the key is wrong.)
     if (manifest.encrypted && this.vaultKey) {
-      const probe = manifest.files.find(
-        e => e.type !== 'directory' && existsSync(join(backupPath, e.path)) && isEncryptedBackupFile(join(backupPath, e.path)),
-      );
+      const probe = manifest.files.find(e => e.type !== 'directory');
       if (probe) {
+        // Read as the restore reads every file (`readEntryBytes`): no link followed, no FIFO waited
+        // on, only the bytes the verify pass checked. A file swapped in since is refused by name.
+        let raw: Buffer;
+        try {
+          raw = readEntryBytes(join(backupPath, probe.path), probe, true);
+        } catch (err) {
+          return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: err instanceof Error ? err.message : String(err) };
+        }
         try {
           // In memory: no plaintext beside the backup, and a read-only backup is not taken for a wrong key.
-          decryptFileToBuffer(join(backupPath, probe.path), deriveBackupKey(this.vaultKey)).fill(0);
+          decryptBuffer(raw, deriveBackupKey(this.vaultKey), probe.path).fill(0);
         } catch {
           return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Backup decryption failed — the vault key does not match this backup; refusing to restore (avoids partially overwriting live data).' };
         }

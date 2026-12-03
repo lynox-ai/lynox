@@ -10,7 +10,7 @@ import { join } from 'node:path';
  * here lands in exactly that window. The verify pass reads the same file first; `skip` lets the
  * reads before the restore's own one go by.
  */
-const readHook = vi.hoisted(() => ({ path: null as string | null, skip: 0, run: null as (() => void) | null, lengths: null as number[] | null }));
+const readHook = vi.hoisted(() => ({ path: null as string | null, skip: 0, run: null as (() => void) | null, lengths: null as number[] | null, failRead: false, statSize: null as number | null }));
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
   return {
@@ -21,9 +21,24 @@ vi.mock('node:fs', async (importOriginal) => {
     }) as typeof fs.readFileSync,
     // The restore opens an entry by name (no-follow) and reads the descriptor: the open is the read.
     readSync: ((...args: Parameters<typeof fs.readSync>) => {
+      // An I/O error on the next read of a descriptor, once: what a failing disk does mid-read.
+      if (readHook.failRead) {
+        readHook.failRead = false;
+        throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+      }
       if (readHook.lengths !== null && typeof args[3] === 'number') readHook.lengths.push(args[3]);
       return fs.readSync(...args);
     }) as typeof fs.readSync,
+    // The size the next fstat reports, once: a file of 2 GiB without writing one.
+    fstatSync: ((...args: Parameters<typeof fs.fstatSync>) => {
+      const st = fs.fstatSync(...args);
+      if (readHook.statSize !== null && st !== undefined) {
+        const size = readHook.statSize;
+        readHook.statSize = null;
+        return Object.assign(Object.create(Object.getPrototypeOf(st) as object) as typeof st, st, { size });
+      }
+      return st;
+    }) as typeof fs.fstatSync,
     openSync: ((...args: Parameters<typeof fs.openSync>) => {
       fire(String(args[0]));
       return fs.openSync(...args);
@@ -40,7 +55,7 @@ vi.mock('node:fs', async (importOriginal) => {
 
 const { BackupManager, MANIFEST_MAX_BYTES, RESTORE_RUNNING } = await import('./backup.js');
 const { BACKUP_LIST_PROOF_FILE } = await import('./data-dir-inventory.js');
-const { verifyBackup: verifyFiles, verifySqliteBytes } = await import('./backup-verify.js');
+const { CHECK_BLOCK_BYTES, verifyBackup: verifyFiles } = await import('./backup-verify.js');
 const Database = (await import('better-sqlite3')).default;
 const { createHash } = await import('node:crypto');
 const { reloadConfig } = await import('./config.js');
@@ -74,6 +89,8 @@ afterEach(() => {
   readHook.skip = 0;
   readHook.run = null;
   readHook.lengths = null;
+  readHook.failRead = false;
+  readHook.statSize = null;
   _resetWorkspaceAccess();
   for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   reloadConfig();
@@ -683,14 +700,52 @@ describe('the verify pass reads each file once, without following a link or wait
     const entry = join(created.path, 'memory', 'x.md');
     chmodSync(entry, 0o000);
     try {
-      const result = await m.restoreBackup(created.path, { allowUnverified: true });
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Backup verification failed — refusing to restore: Unreadable file: memory/x.md');
       expect(m.verifyBackup(created.path)).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1 });
+      await expect(m.restoreBackup(created.path, { allowUnverified: true })).resolves.toMatchObject({
+        success: false,
+        error: 'Backup verification failed — refusing to restore: Unreadable file: memory/x.md',
+      });
     } finally {
       chmodSync(entry, 0o600);
     }
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  });
+
+  it('a file that fails mid-read: named in the result, not thrown', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const m = manager();
+    const created = await m.createBackup();
+    const entry = join(created.path, 'memory', 'x.md');
+    readHook.path = entry;
+    readHook.run = () => { readHook.failRead = true; };
+    const files = created.manifest.files.filter(f => f.path === 'memory/x.md');
+    expect(verifyFiles(created.path, files)).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1 });
+    expect(readHook.run).toBeNull(); // the hook ran
+  });
+
+  it('a file of the right size with other bytes: a checksum mismatch', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const m = manager();
+    const created = await m.createBackup();
+    writeFileSync(join(created.path, 'memory', 'x.md'), 'backed UP');
+    expect(m.verifyBackup(created.path)).toEqual({ valid: false, errors: ['Checksum mismatch: memory/x.md'], files_checked: expect.any(Number) as number });
+  });
+
+  it('a link swapped in after the link check, right before the verify opens it: refused as a link, the file it points to not read', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const m = manager();
+    const created = await m.createBackup();
+    const entry = join(created.path, 'memory', 'x.md');
+    // Of the same size, other bytes: followed, it would give a checksum mismatch instead.
+    const target = join(outside, 'host-file.txt');
+    writeFileSync(target, 'BACKED UP');
+    readHook.path = entry;
+    readHook.run = () => {
+      rmSync(entry);
+      symlinkSync(target, entry);
+    };
+    expect(m.verifyBackup(created.path)).toEqual({ valid: false, errors: ['memory/x.md is a link inside the backup'], files_checked: expect.any(Number) as number });
+    expect(readHook.run).toBeNull(); // the hook ran
   });
 
   it('a larger file in place of an entry: refused by its size, without a buffer of it, and without its checksum', async () => {
@@ -704,23 +759,55 @@ describe('the verify pass reads each file once, without following a link or wait
     expect(Math.max(0, ...readHook.lengths)).toBeLessThan(1024 * 1024);
   });
 
-  it('a database is checked on the bytes it read: a damaged one of the right checksum fails its integrity check', () => {
+  const sum = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
+  const entryOf = (dir: string, name: string, type: 'sqlite' | 'file') => {
+    const bytes = readFileSync(join(dir, name));
+    return { path: name, size_bytes: bytes.length, checksum_sha256: sum(bytes), type };
+  };
+
+  it('a database is checked through the descriptor it was read by: a sound one passes (also one in WAL mode), a damaged one of the right checksum fails', () => {
     const dir = join(tmp, 'v');
     mkdirSync(dir);
     const good = new Database(join(dir, 'good.db'));
     good.exec("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('x');");
     good.close();
-    const bytes = readFileSync(join(dir, 'good.db'));
-    expect(verifySqliteBytes(bytes)).toBe(true);
-    const damaged = Buffer.from(bytes);
+    const wal = new Database(join(dir, 'wal.db'));
+    wal.pragma('journal_mode = WAL');
+    wal.exec("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('x');");
+    wal.close();
+    expect(readFileSync(join(dir, 'wal.db'))[18]).toBe(2); // the header says WAL
+    const damaged = Buffer.from(readFileSync(join(dir, 'good.db')));
     damaged.fill(0x41, 100, 4096);
     writeFileSync(join(dir, 'bad.db'), damaged);
-    const sum = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
-    const entries = [
-      { path: 'good.db', size_bytes: bytes.length, checksum_sha256: sum(bytes), type: 'sqlite' as const },
-      { path: 'bad.db', size_bytes: damaged.length, checksum_sha256: sum(damaged), type: 'sqlite' as const },
-    ];
-    expect(verifyFiles(dir, entries)).toEqual({ valid: false, errors: ['SQLite integrity check failed: bad.db'], files_checked: 2 });
+    const entries = [entryOf(dir, 'good.db', 'sqlite'), entryOf(dir, 'wal.db', 'sqlite'), entryOf(dir, 'bad.db', 'sqlite')];
+    expect(verifyFiles(dir, entries)).toEqual({ valid: false, errors: ['SQLite integrity check failed: bad.db'], files_checked: 3 });
+  });
+
+  it('a file over several blocks is checked whole: the last, partial block counts', () => {
+    const dir = join(tmp, 'blocks');
+    mkdirSync(dir);
+    const bytes = Buffer.alloc(2 * CHECK_BLOCK_BYTES + 123);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 7) & 0xff;
+    writeFileSync(join(dir, 'f.bin'), bytes);
+    const entry = entryOf(dir, 'f.bin', 'file');
+    readHook.lengths = [];
+    expect(verifyFiles(dir, [entry])).toEqual({ valid: true, errors: [], files_checked: 1 });
+    expect(Math.max(0, ...readHook.lengths)).toBeLessThanOrEqual(CHECK_BLOCK_BYTES);
+    // One byte changed in the last block only.
+    bytes[bytes.length - 1] ^= 0xff;
+    writeFileSync(join(dir, 'f.bin'), bytes);
+    expect(verifyFiles(dir, [entry])).toEqual({ valid: false, errors: ['Checksum mismatch: f.bin'], files_checked: 1 });
+  });
+
+  it('a file over 2^31-1 bytes is refused by name before anything is read', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const created = await manager().createBackup();
+    const big = 2 ** 31;
+    const files = created.manifest.files.filter(f => f.path === 'memory/x.md').map(f => ({ ...f, size_bytes: big }));
+    readHook.statSize = big;
+    readHook.lengths = [];
+    expect(verifyFiles(created.path, files)).toEqual({ valid: false, errors: [`Too large to restore: memory/x.md (${String(big)} bytes)`], files_checked: 1 });
+    expect(readHook.lengths).toEqual([]);
   });
 });
 
@@ -837,7 +924,7 @@ describe.skipIf(process.platform !== 'linux')('a FIFO where a backup file is rea
         fifoAt(entry);
       };
       const began = Date.now();
-      const mismatch = 'Size mismatch: memory/x.md (expected 9, got 0)';
+      const mismatch = 'Not a plain file: memory/x.md';
       if (via === 'restore') {
         const result = await m.restoreBackup(created.path, { allowUnverified: true });
         expect(result.error).toBe(`Backup verification failed — refusing to restore: ${mismatch}`);
@@ -849,4 +936,38 @@ describe.skipIf(process.platform !== 'linux')('a FIFO where a backup file is rea
       expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
     }, 15_000);
   }
+
+  it('an empty database entry that is a FIFO: refused as not a plain file, the database check never opens it', () => {
+    const dir = join(tmp, 'fifo-db');
+    mkdirSync(dir);
+    fifoAt(join(dir, 'x.db'));
+    const began = Date.now();
+    const empty = { path: 'x.db', size_bytes: 0, checksum_sha256: createHash('sha256').update('').digest('hex'), type: 'sqlite' as const };
+    expect(verifyFiles(dir, [empty])).toEqual({ valid: false, errors: ['Not a plain file: x.db'], files_checked: 1 });
+    expect(Date.now() - began).toBeLessThan(UNBLOCK_MS / 2);
+  }, 15_000);
+
+  it('swapped in after the verify pass, before the key probe reads it: refused at once, by name', async () => {
+    writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
+    const m = new BackupManager(data, { backupDir, retentionDays: 30, encrypt: true }, 'vault-key-probe');
+    const created = await m.createBackup();
+    expect(created.success, String(created.error)).toBe(true);
+    writeFileSync(join(data, 'memory', 'x.md'), 'live');
+    const probe = created.manifest.files.find(f => f.type !== 'directory');
+    expect(probe).toBeDefined();
+    const entry = join(created.path, (probe as { path: string }).path);
+    readHook.path = entry;
+    readHook.skip = 1; // the verify pass
+    readHook.run = () => {
+      rmSync(entry);
+      fifoAt(entry);
+    };
+    const began = Date.now();
+    const result = await m.restoreBackup(created.path);
+    expect(readHook.run).toBeNull(); // the hook ran
+    expect(Date.now() - began).toBeLessThan(UNBLOCK_MS / 2);
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(`Backup file changed after it was verified — refusing to restore: ${(probe as { path: string }).path}`);
+    expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('live');
+  }, 15_000);
 });
