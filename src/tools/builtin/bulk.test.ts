@@ -473,17 +473,18 @@ describe('where the user finds a planned run', () => {
     expect(RUN_PLACE_NOTE).not.toMatch(/\bapprove it there\b|\bthen approve\b/i);
     // A list or external plan has read no target yet, so the before and after come only once read.
     expect(RUN_PLACE_NOTE).toContain('once its targets are read, they see each target\'s before and after, can take single targets out of the run and approve the rest.');
-    // Measured: a bare "decide" was filled with editing values, discarding or rejecting the run.
-    expect(RUN_PLACE_NOTE).toContain('They cannot change a value');
-    // True only while the run's own page has no way to discard a planned run (starting another
-    // judged run ends one from that run's page, hence "on that page"). The change that adds a way
-    // drops "or discard the run" from RUN_PLACE_NOTE and this line with it.
-    expect(RUN_PLACE_NOTE).toContain('or discard the run on that page.');
-    expect(RUN_PLACE_NOTE).toContain('Only the owner of this lynox can start or approve it.');
-    expect(RUN_PLACE_NOTE).toContain('make up no link or address');
-    // Measured: a model still built a URL to the run and named buttons the page does not have.
-    expect(RUN_PLACE_NOTE).toContain('You do not know the run\'s address or what its page shows step by step');
-    expect(RUN_PLACE_NOTE).toContain('give no URL and no button names or steps beyond this');
+    // Measured: a bare "decide" was filled with editing values.
+    expect(RUN_PLACE_NOTE).toContain('They cannot change a value on that page.');
+    // The run's page offers the owner a way to discard a planned or previewed run, before its targets
+    // are read too: the note names it on its own, and says nowhere that the run cannot be discarded.
+    expect(RUN_PLACE_NOTE).toContain('Until it is approved, they can also discard it there.');
+    expect(RUN_PLACE_NOTE).not.toMatch(/cannot[^.]*discard/i);
+    expect(RUN_PLACE_NOTE).toContain('Only the owner of this lynox can start, approve or discard it.');
+    // Measured: a model wrote the labels as a link, built a URL to the run on a domain it guessed, and
+    // named buttons the page does not have. The note gives the reason (every lynox has its own address).
+    expect(RUN_PLACE_NOTE).toContain('as plain text and not as a link.');
+    expect(RUN_PLACE_NOTE).toContain('Each lynox has its own address and you do not know this one, so write no URL, not even one that looks likely, and name no other tab, page, menu or button.');
+    expect(RUN_PLACE_NOTE).toContain('You do not know what the run\'s page shows step by step, so give no steps beyond this.');
   });
 
   // The model reads the HTML bound from the constant, and the cost of a larger bound only where it
