@@ -1623,8 +1623,6 @@ describe('what the preview says about a target lynox leaves out', () => {
 	const code = ledger.slice(ledger.indexOf('export type BulkInvalidReason =')).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 	const union = /^export type BulkInvalidReason =([^;]*);/.exec(code)![1]!;
 	const reasons = [...union.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]!);
-	// Reasons no Shopify run can record: a workspace file, a data store row, an effect field
-	// (WooCommerce and bexio only).
 	// Reasons a workspace, data-store or WooCommerce/bexio run records: worded on every run.
 	const LOCAL = ['path_outside_workspace', 'unreadable', 'target_too_large', 'after_not_text', 'not_text',
 		'unknown_column', 'subject_column', 'bad_value', 'bad_key'];

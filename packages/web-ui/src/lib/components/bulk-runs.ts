@@ -2013,8 +2013,8 @@ const BULK_INVALID_ANY_FORM: Readonly<Record<string, string>> = {
 	shortcode_changed: 'shortcode_changed',
 	new_link_domain: 'new_link_domain', url_scheme: 'url_scheme', url_control_char: 'url_control_char',
 };
-/** Reasons a workspace or data-store run records (and `target_too_large`, an external one too):
- *  a sentence of their own on every run, since no Shopify run records them (U-273). */
+/** Reasons a workspace or data-store run records: a sentence of their own on every run (U-273).
+ *  `target_too_large` is recorded by an external run and by any judged run too, a Shopify one included. */
 const BULK_INVALID_LOCAL: Readonly<Record<string, string>> = {
 	path_outside_workspace: 'path_outside_workspace', unreadable: 'unreadable', not_text: 'not_text',
 	after_not_text: 'after_not_text', target_too_large: 'target_too_large',
