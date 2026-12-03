@@ -140,7 +140,7 @@ describe('migration v76: escalation threads seeded before their grant set kept u
     histories.push(upgraded);
     expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(76);
     const rows = (): Array<{ thread_id: string; grant_id: string }> =>
-      upgraded.getDb().prepare('SELECT thread_id, grant_id FROM conversation_grants ORDER BY thread_id').all() as Array<{ thread_id: string; grant_id: string }>;
+      upgraded.getDb().prepare('SELECT thread_id, grant_id FROM conversation_grants ORDER BY thread_id, grant_id').all() as Array<{ thread_id: string; grant_id: string }>;
     expect(rows()).toEqual([
       { thread_id: 'escalation-answered', grant_id: 'g-1' },
       { thread_id: 'escalation-answered', grant_id: 'unknown' },
