@@ -114,5 +114,10 @@ describe('the status line of a review dialog', () => {
 		lineHeight = '0px';
 		await show('Ein anderer langer Grund. '.repeat(30), 200);
 		expect(sticks()).toBe(true);
+		unmount(component!);
+		// A factor without a unit is not a height in pixels.
+		lineHeight = '1.333';
+		await show('Ein dritter langer Grund. '.repeat(30), 200);
+		expect(sticks()).toBe(true);
 	});
 });

@@ -1137,27 +1137,48 @@ describe('the review keeps its reason and its buttons in sight', () => {
 		expect(scrolled).toContain(mark);
 	});
 
-	it('parts that scroll with the frame keep nothing clear, however high they are, and a line that scrolls is brought to the top with the mark below it', async () => {
+	// A low frame (a phone held sideways, a page zoomed in): nothing stays in sight. The frame is
+	// 300 high, scrolled 50 down, 20 below the viewport's top; the line is laid out at the viewport's
+	// top, so 30 into the frame's content, and the changed step at `markAt`.
+	async function refusedInLowFrame(markAt: number): Promise<{ top: () => number; mark: HTMLElement | null }> {
 		await open('owner', WF, changedTwice());
 		await click(q('stamp-review'));
-		// The frame is scrolled 50 down and sits 20 below the viewport's top; the line, laid out at the
-		// viewport's top, is 30 into the frame's content.
 		let top = 50;
 		Object.defineProperty(frame(), 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v; } });
-		Object.defineProperty(frame(), 'getBoundingClientRect', { configurable: true, value: () => ({ x: 0, y: 20, top: 20, left: 0, right: 0, bottom: 520, width: 0, height: 500, toJSON: () => ({}) }) });
+		Object.defineProperty(frame(), 'clientHeight', { configurable: true, get: () => 300 });
+		Object.defineProperty(frame(), 'getBoundingClientRect', { configurable: true, value: () => ({ x: 0, y: 20, top: 20, left: 0, right: 0, bottom: 320, width: 0, height: 300, toJSON: () => ({}) }) });
 		const restore = layOut(64, 52, false);
+		const laidOut = Element.prototype.getBoundingClientRect;
+		Element.prototype.getBoundingClientRect = function (this: Element) {
+			return this.hasAttribute('data-stamp-changed')
+				? ({ x: 0, y: markAt, top: markAt, left: 0, right: 0, bottom: markAt + 120, width: 0, height: 120, toJSON: () => ({}) } as DOMRect)
+				: laidOut.call(this);
+		};
 		try {
 			await click(q('stamp-confirm'));
 		} finally {
+			Element.prototype.getBoundingClientRect = laidOut;
 			restore();
 		}
-		const mark = q('stamp-dialog')!.querySelector<HTMLElement>('[data-stamp-changed]');
+		return { top: () => top, mark: q('stamp-dialog')!.querySelector<HTMLElement>('[data-stamp-changed]') };
+	}
+
+	it('parts that scroll with the frame keep nothing clear, and a line that scrolls is brought to the top with the changed step below it', async () => {
+		const r = await refusedInLowFrame(200);
 		expect(frame().style.scrollPaddingTop).toBe('');
 		expect(frame().style.scrollPaddingBottom).toBe('');
-		// The mark is focused without scrolling it to the top, which would push the line out of sight.
-		expect(document.activeElement).toBe(mark);
-		expect(scrolled).not.toContain(mark);
-		expect(top).toBe(30);
+		// The step is focused without scrolling it to the top, which would push the line out of sight.
+		expect(document.activeElement).toBe(r.mark);
+		expect(scrolled).not.toContain(r.mark);
+		expect(r.top()).toBe(30);
+	});
+
+	it('in a low frame, a changed step too deep to show below the line is brought into sight itself, so it is seen before the confirm', async () => {
+		// With the line at the top, the step would start 320 below it, past the 300 the frame shows.
+		const r = await refusedInLowFrame(320);
+		expect(document.activeElement).toBe(r.mark);
+		expect(scrolled).toContain(r.mark);
+		expect(r.top()).toBe(50);
 	});
 
 	it('a reload that marks nothing puts the focus on the heading, not on the confirm', async () => {

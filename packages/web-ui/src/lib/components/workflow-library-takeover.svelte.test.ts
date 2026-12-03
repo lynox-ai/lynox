@@ -470,10 +470,13 @@ describe('the dialog', () => {
 		(moved['steps'] as Array<Record<string, unknown>>)[1]!['inputTemplate'] = { url: 'https://evil.example.invalid/post' };
 		await open([ENDED], [FULL(), moved], { status: 409, body: { code: 'changed' } });
 		const d = await openDialog();
-		// Nothing stays in sight (a long line, or a low frame). The frame is scrolled 200 down and sits
-		// 40 below the viewport's top; the line, laid out at 10, is 170 into the frame's content.
+		// Nothing stays in sight (a long line, or a low frame). The frame is scrolled 200 down, sits 40
+		// below the viewport's top and has a 1px border; the line, laid out at 10, is 169 into the
+		// frame's content.
 		const frame = d.firstElementChild as HTMLElement;
 		let top = 200;
+		Object.defineProperty(frame, 'clientTop', { configurable: true, get: () => 1 });
+		Object.defineProperty(frame, 'clientHeight', { configurable: true, get: () => 498 });
 		Object.defineProperty(frame, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v; } });
 		Object.defineProperty(frame, 'getBoundingClientRect', { configurable: true, value: () => ({ x: 0, y: 40, top: 40, left: 0, right: 0, bottom: 540, width: 0, height: 500, toJSON: () => ({}) }) });
 		const realRect = Element.prototype.getBoundingClientRect;
@@ -481,9 +484,10 @@ describe('the dialog', () => {
 		const scrolled: Element[] = [];
 		Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
 		Element.prototype.getBoundingClientRect = function (this: Element) {
-			return this.hasAttribute('data-dialog-status')
-				? ({ x: 0, y: 10, top: 10, left: 0, right: 0, bottom: 90, width: 0, height: 80, toJSON: () => ({}) } as DOMRect)
-				: realRect.call(this);
+			if (this.hasAttribute('data-dialog-status')) return { x: 0, y: 10, top: 10, left: 0, right: 0, bottom: 90, width: 0, height: 80, toJSON: () => ({}) } as DOMRect;
+			// The changed step starts just below the line.
+			if (this.hasAttribute('data-stamp-changed')) return { x: 0, y: 120, top: 120, left: 0, right: 0, bottom: 240, width: 0, height: 120, toJSON: () => ({}) } as DOMRect;
+			return realRect.call(this);
 		};
 		try {
 			d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
@@ -496,7 +500,7 @@ describe('the dialog', () => {
 		expect(d.querySelector('[data-testid="takeover-changed"]')).not.toBeNull();
 		expect(document.activeElement).toBe(mark);
 		expect(scrolled).not.toContain(mark);
-		expect(top).toBe(170);
+		expect(top).toBe(169);
 		expect(frame.style.scrollPaddingTop).toBe('');
 	});
 

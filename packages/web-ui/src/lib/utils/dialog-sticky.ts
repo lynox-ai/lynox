@@ -27,7 +27,8 @@ export function syncScrollPadding(frame: HTMLElement): void {
 
 /**
  * Holds the frame's scroll padding while the dialog is open: again when the frame or one of its
- * parts changes size (the window, a status line opened), and when the status line comes or goes.
+ * parts changes size (the window, a status line that starts or stops staying in sight), and when
+ * the status line comes or goes.
  * Returns the cleanup.
  */
 export function holdScrollPadding(frame: HTMLElement): () => void {
@@ -46,19 +47,30 @@ export function holdScrollPadding(frame: HTMLElement): () => void {
 	return () => { sizes?.disconnect(); parts?.disconnect(); };
 }
 
+/** Room the start of a marked part needs in sight to count as seen, as the scroll padding keeps. */
+const MARK_START_ROOM = 8;
+
 /**
  * Brings a marked part of the review into sight below the status line and above the foot. A status
  * line that does not stay in sight (longer than it may be to stay, or a low frame) is brought to the
- * top of the frame instead, with the marked part below it as far as the frame reaches: the mark
- * without the line that says why it is there reads as nothing, so the line's start comes first.
+ * top of the frame, with the marked part below it, when the part's start then lies in sight above
+ * the foot: the mark reads best with the line that says why it is there. When it does not, the
+ * marked part is brought into sight instead: the owner sees what changed before confirming it, and
+ * the line, above it, is announced as a status.
  */
 export function bringIntoReview(frame: HTMLElement, el: HTMLElement): void {
 	syncScrollPadding(frame);
 	const status = frame.querySelector<HTMLElement>(':scope > [data-dialog-status]');
 	if (status !== null && typeof getComputedStyle === 'function' && getComputedStyle(status).position !== 'sticky') {
-		const top = status.getBoundingClientRect().top - frame.getBoundingClientRect().top + frame.scrollTop;
-		frame.scrollTop = Math.max(0, top);
-		return;
+		// Both from the frame's padding edge, inside its border: the line's top border stays in sight.
+		const origin = frame.getBoundingClientRect().top + frame.clientTop - frame.scrollTop;
+		const lineTop = status.getBoundingClientRect().top - origin;
+		const markTop = el.getBoundingClientRect().top - origin;
+		const inSight = frame.clientHeight - heldHeight(frame.querySelector<HTMLElement>(':scope > [data-dialog-foot]'));
+		if (markTop - lineTop + MARK_START_ROOM <= inSight) {
+			frame.scrollTop = Math.max(0, lineTop);
+			return;
+		}
 	}
 	el.scrollIntoView?.({ block: 'nearest' });
 }

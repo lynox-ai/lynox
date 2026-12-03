@@ -26,7 +26,9 @@
 		void text;
 		if (line === null) return;
 		const measure = (): void => {
-			const lineHeight = Number.parseFloat(getComputedStyle(line).lineHeight);
+			// Read only as pixels, as browsers resolve it; `normal` or a bare factor counts as unreadable.
+			const raw = getComputedStyle(line).lineHeight;
+			const lineHeight = raw.endsWith('px') ? Number.parseFloat(raw) : Number.NaN;
 			tall = lineHeight > 0 && line.scrollHeight > lineHeight * STAYS_UP_TO_LINES + 1;
 		};
 		measure();
