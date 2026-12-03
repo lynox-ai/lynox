@@ -323,7 +323,12 @@ async function applyRunEffect(
   if (apply !== null && apply.markupRuleChanged) {
     if (ledger.halt(runId, BULK_HALT_REASONS.markupRuleChanged, lease) === 'lease') return displaced();
     const nothingYet = run.applied === 0 && ledger.sentCount(runId) === 0;
-    return { status: 'refused', summary: summarize(ledger, runId, say.markupRuleChanged(nothingYet), say) };
+    return {
+      status: 'refused',
+      summary: summarize(ledger, runId, say.markupRuleChanged(nothingYet), say),
+      // The push takes the reason's short form, which fits the web-push cut with the counts (U-516 N1).
+      pushSummary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.markupRuleChanged), say),
+    };
   }
   // A Shopify run that writes a field its connection was not confirmed for writes nothing: halted
   // before its writer is built, on the first call and on every resume. An undo of a run that was not

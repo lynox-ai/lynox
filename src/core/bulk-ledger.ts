@@ -3300,8 +3300,8 @@ export class BulkLedger {
     const form = this.shopifyFormOfFamily(run);
     const gidNumber = form === 'shopify_media_alt' ? mediaImageGidNumber : productGidNumber;
     const rows = this.engineDb.getDb().prepare(
-      `SELECT seq, target_key, change, before, after_planned, source_seq FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
-    ).all(runId) as { seq: number; target_key: string; change: BulkChange; before: string | null; after_planned: string | null; source_seq: number | null }[];
+      `SELECT seq, target_key, change, before, after_planned, source_seq, ${RESUMABLE_SQL} AS to_send FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
+    ).all(runId) as { seq: number; target_key: string; change: BulkChange; before: string | null; after_planned: string | null; source_seq: number | null; to_send: number }[];
     // `descriptionHtml` always on the product form, whatever list form is found (fail-closed).
     const html = form === 'shopify_product' ? [...new Set([...this.htmlFieldsOf(runId), 'descriptionHtml'])] : [];
     const reads: string[] = [];
@@ -3321,7 +3321,9 @@ export class BulkLedger {
         if (html.length > 0) {
           const minted = this.mintsHtml(run, key, r, after, html, host);
           if (minted !== 'minted') {
-            if (minted === 'rule') ruleRefused = true;
+            // Only a target still to be written names the cause: one already written is not sent again,
+            // and its refusal leaves it out as before, without halting the rest of the run.
+            if (minted === 'rule' && r.to_send === 1) ruleRefused = true;
             continue;
           }
         }

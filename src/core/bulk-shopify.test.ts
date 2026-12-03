@@ -2241,8 +2241,12 @@ describe('applying a Shopify run', () => {
         setRuleVersion(id, MARKUP_RULE_VERSION - 1);
         approvedOne(id);
         s.requests.length = 0;
-        expect((await apply(id)).status).toBe('refused');
+        const first = await apply(id) as { status: string; summary?: string; pushSummary?: string };
+        expect(first.status).toBe('refused');
         expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.markupRuleChanged, applied: 0 });
+        // The summary says nothing was written and the way on; the push takes the short form.
+        expect(first.summary).toContain(BULK_NOTICES.en.markupRuleChanged(true));
+        expect(first.pushSummary).toContain(BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS.markupRuleChanged));
         // Halted before the writer is built: not even the read leaves.
         expect(s.requests).toEqual([]);
         expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
@@ -2253,6 +2257,23 @@ describe('applying a Shopify run', () => {
         expect((await apply(id)).status).toBe('refused');
         expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.markupRuleChanged);
         expect(s.requests).toEqual([]);
+        // Where an earlier pass of the run wrote a target, the summary says what was written stays.
+        engineDb.getDb().prepare('UPDATE bulk_runs SET targets_applied = 1 WHERE id = ?').run(id);
+        expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 1 })).toMatchObject({ ok: true });
+        const later = await apply(id) as { status: string; summary?: string };
+        expect(later.summary).toContain(BULK_NOTICES.en.markupRuleChanged(false));
+        expect(s.requests).toEqual([]);
+      });
+
+      it('does not halt on a value the run already wrote, which is not sent again', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: `<p>x</p>${SCRIPT}` });
+        setRuleVersion(id, null);
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: true });
+        // Written in an earlier pass: left out as before, and not the cause of a halt.
+        engineDb.getDb().prepare("UPDATE bulk_targets SET applied_at = '2026-12-03T10:00:00.000Z' WHERE run_id = ?").run(id);
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
       });
 
       it('halts a run from before the version was kept only where the current rule refuses a value, with the same cause', async () => {
