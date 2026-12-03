@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Server } from 'node:http';
+import { ServerResponse, type Server } from 'node:http';
 import type Anthropic from '@anthropic-ai/sdk';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
@@ -350,6 +350,32 @@ describe('the shutdown before a migration restore', () => {
       const health = await fetch(`${baseUrl}/api/health`);
       expect(health.status).not.toBe(503);
       expect(exit).not.toHaveBeenCalled();
+    } finally {
+      exit.mockRestore();
+      spy.mockRestore();
+    }
+  }, 120_000);
+
+  it('keeps the lock held and the exit(0) scheduled when writing the success answer throws, and schedules no exit(1)', async () => {
+    await session();
+    const writeHead = ServerResponse.prototype.writeHead;
+    let thrown = 0;
+    const spy = vi.spyOn(ServerResponse.prototype, 'writeHead').mockImplementation(function (this: ServerResponse, ...args: Parameters<ServerResponse['writeHead']>) {
+      if (args[0] === 200 && thrown === 0) {
+        thrown++;
+        throw new Error('the answer could not be written');
+      }
+      return (writeHead as (...a: Parameters<ServerResponse['writeHead']>) => ServerResponse).apply(this, args);
+    } as ServerResponse['writeHead']);
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
+      expect(thrown, 'the success answer threw').toBe(1);
+      expect(res.status).toBe(500);
+      expect(restoreLockHolder()).toBe('import');
+      await new Promise((r) => setTimeout(r, 1100));
+      expect(exit).toHaveBeenCalledWith(0);
+      expect(exit).not.toHaveBeenCalledWith(1);
     } finally {
       exit.mockRestore();
       spy.mockRestore();
