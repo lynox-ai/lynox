@@ -162,6 +162,21 @@ describe('the key of the author digests (chat_turn_author_secret, v77)', () => {
     expect(second.getDb().prepare('SELECT secret FROM chat_turn_author_secret').all()).toEqual(secret);
   });
 
+  it('after an erasure, a turn recorded then is still found by its key when the database is opened again', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-turn-author-erase-'));
+    dirs.push(dir);
+    const path = join(dir, 'history.db');
+    const first = new RunHistory(path);
+    first.chatTurnAuthorDigest('owner');
+    first.deleteAllData();
+    expect(first.getDb().prepare('SELECT secret FROM chat_turn_author_secret').all(), 'control: the erasure took the secret').toHaveLength(0);
+    first.updateRun(turn(first, 'thread-a', KEY, 'owner'), { status: 'completed' });
+    first.close();
+    const second = new RunHistory(path);
+    histories.push(second);
+    expect(second.getLatestRunByClientKey('thread-a', KEY, 'owner')?.status).toBe('completed');
+  });
+
   it('gives another digest under another secret, so a digest from one database matches nothing in another', () => {
     const a = history();
     const b = history();

@@ -4275,6 +4275,10 @@ export class RunHistory {
       }
       this.db.prepare("INSERT OR IGNORE INTO scopes (id, type, name) VALUES ('global', 'global', 'Global')").run();
     })();
+    // The wipe took the secret of the author digests with the runs. A key kept from before it
+    // would sign the next turns under a secret no table holds any more, and the secret made at
+    // the next start would not find them again by their key: a finished turn would run twice.
+    this._chatTurnAuthorKey = null;
   }
 
   close(): void {
