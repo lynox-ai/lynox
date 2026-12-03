@@ -4,6 +4,7 @@
 	// what the owner reads is what the engine stamps, or it answers 409 `changed` and this shows the
 	// new state for a second look. `mode`: `held` for a schedule waiting for its stamp, `check` for a
 	// confirmed one whose connections the owner opened ("Check connections").
+	import { untrack } from 'svelte';
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf } from '../i18n.svelte.js';
 	import { addToast } from '../stores/toast.svelte.js';
@@ -83,8 +84,10 @@
 		}
 	}
 
-	// Whether this is a managed instance decides the backup sentence (`backupDoesKey`).
-	$effect(() => { void loadManagedStatus(); /* never rejects; until it answers the self-host sentence shows */ });
+	// Whether this is a managed instance decides the backup sentence (`backupDoesKey`). Asked only
+	// for a backup: the schedules page mounts one block per waiting plan, and no other kind needs it.
+	const isBackup = $derived(preview !== null && shownAs(preview) === 'backup');
+	$effect(() => { if (isBackup) untrack(() => { void loadManagedStatus(); /* never rejects; until it answers the self-host sentence shows */ }); });
 
 	$effect(() => {
 		void id;

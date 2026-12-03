@@ -117,6 +117,15 @@ describe('the stamp of a backup', () => {
 });
 
 describe('the backup sentence by kind of instance', () => {
+	// The schedules page mounts one block per waiting plan: only a backup asks which kind of instance this is.
+	it.each(['notify', 'run_agent'])('does not ask for a %s', async (kind) => {
+		effect = kind;
+		await open();
+		const calls = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0]));
+		expect(calls.some((u) => u.endsWith('/tasks/r1/stamp-preview'))).toBe(true);
+		expect(calls.some((u) => u.endsWith('/config'))).toBe(false);
+	});
+
 	// A backup on a self-hosted instance can also go to Google Drive, on a managed one it cannot.
 	// The sentence the owner stamps has to be true for the instance it is shown on.
 	it.each(['de', 'en'] as const)('on a managed instance it leaves Google Drive out (%s)', async (locale) => {
