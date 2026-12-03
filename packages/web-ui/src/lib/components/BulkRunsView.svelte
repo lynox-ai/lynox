@@ -12,17 +12,20 @@
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import { getApiBase } from '../config.svelte.js';
-	import { formatCost } from '../format.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import BulkRunDetail from './BulkRunDetail.svelte';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
-	import { bulkHaltSuffixKey, bulkListLabel, bulkReadsList, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkVisibleText, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
+	import BulkHost from './BulkHost.svelte';
+	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkWhen, bulkUsd, bulkVisibleText, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
 
 	let runs = $state<BulkRun[]>([]);
 	let merges = $state<BulkMerge[]>([]);
 	let loading = $state(true);
 	let error = $state('');
+	// Whether the last load read the run list. Only then does an empty list mean "no runs": a list
+	// that could not be read shows its error alone.
+	let runsRead = $state(false);
 	let mergeAnswer = $state<{ text: string; ok: boolean; goTo: string | null } | null>(null);
 	// The merge a refusal sent the owner to, marked in the list until the next action.
 	let markedMerge = $state<string | null>(null);
@@ -36,9 +39,10 @@
 	const mandate = $derived(isMandateSession());
 	void loadSettingsViewer();
 
-	/** How far a run is, as „applied/total“, or „–“ while it reads its list; the same in the column and in the narrow date line. */
+	/** How far a run is, as „applied/total“, „–“ while it reads its list, and nothing for a list not read yet;
+	 *  the same in the column and in the narrow date line. */
 	function countText(run: BulkRun): string {
-		return bulkReadsList(run) ? t('bulk.head.counts_pending') : `${run.applied}/${run.total}`;
+		return bulkReadsList(run) ? t('bulk.head.counts_pending') : bulkListUnread(run) !== null ? '' : `${run.applied}/${run.total}`;
 	}
 
 	/** The narrow line's separator. An expression keeps its spaces on the client and in server output alike;
@@ -48,8 +52,8 @@
 	/** The status chip in its two unbreakable parts: the phase with the suffix's „·“, and the suffix's word.
 	 *  „schreibt · gestoppt“ → „schreibt ·“ + „gestoppt“; without a suffix the phase alone. */
 	function chipParts(run: BulkRun): { head: string; tail: string | null } {
-		const phase = t(`bulk.phase.${run.phase}`);
-		if (!run.haltReason || bulkWaitsForStart(run)) return { head: phase, tail: null };
+		const phase = t(bulkPhaseKey(run));
+		if (!bulkPhaseHasSuffix(run) || bulkWaitsForStart(run)) return { head: phase, tail: null };
 		const suffix = t(bulkHaltSuffixKey(run));
 		const dot = /^·\s*/.exec(suffix);
 		return dot === null ? { head: phase, tail: suffix } : { head: `${phase} ·`, tail: suffix.slice(dot[0].length) };
@@ -65,21 +69,32 @@
 	async function load(): Promise<void> {
 		loading = true;
 		error = '';
+		// Whether this load read the run list; written once, after its answers, like the rest.
+		let read = false;
 		try {
 			const [runRes, mergeRes] = await Promise.all([
 				fetch(`${getApiBase()}/bulk/runs`),
 				fetch(`${getApiBase()}/merges`),
 			]);
-			// Bulk runs ship off; a 404 here means the feature is off, not a failure.
-			runs = runRes.ok ? ((await runRes.json()) as { runs: BulkRun[] }).runs : [];
+			// Bulk runs ship off; a 404 here means the feature is off, not a failure. Any other
+			// failure keeps the list as it was, as for the merges below.
+			if (runRes.ok) {
+				runs = ((await runRes.json()) as { runs: BulkRun[] }).runs;
+				read = true;
+			} else if (runRes.status === 404) {
+				runs = [];
+				read = true;
+			}
 			// No subject store answers 404: no merges. Any other failure keeps the list as it was
 			// and says so, so an answer read against it is not read against an empty list.
 			if (mergeRes.ok) merges = ((await mergeRes.json()) as { merges: BulkMerge[] }).merges;
 			else if (mergeRes.status === 404) merges = [];
-			if ((!runRes.ok && runRes.status !== 404) || (!mergeRes.ok && mergeRes.status !== 404)) error = t('common.load_failed');
+			const failed = [runRes, mergeRes].filter((r) => !r.ok && r.status !== 404).map((r) => r.status);
+			if (failed.length > 0) error = t(bulkLoadErrorKey(failed));
 		} catch {
-			error = t('common.load_failed');
+			error = t(bulkLoadErrorKey([null]));
 		}
+		runsRead = read;
 		loading = false;
 	}
 
@@ -110,9 +125,7 @@
 	}
 
 	function when(iso: string): string {
-		const d = new Date(iso);
-		if (Number.isNaN(d.getTime())) return iso;
-		return d.toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+		return bulkWhen(iso, getLocale(), true);
 	}
 
 	$effect(() => {
@@ -123,6 +136,9 @@
 	const i18n = { t, tf };
 	const chipClass = 'inline-block rounded-full px-2 py-0.5 text-[11px]';
 </script>
+
+<!-- Where a run writes: the host of an external run boxed as code, a system lynox names as text. -->
+{#snippet system(run: BulkRun)}{#if bulkHostOf(run.targetSystem)}<BulkHost value={bulkHostOf(run.targetSystem) ?? ''} />{:else}{bulkSystemName(run.targetSystem, i18n)}{/if}{/snippet}
 
 {#if selectedRun !== null}
 	<BulkRunDetail runId={selectedRun} onBack={() => openRun(null)} onOpen={(id) => openRun(id)} />
@@ -139,8 +155,10 @@
 
 			{#if loading}
 				<p class="text-text-subtle text-sm">{t('common.loading')}</p>
-			{:else if runs.length === 0}
+			{:else if runs.length === 0 && runsRead}
 				<p class="text-sm text-text-subtle py-6 text-center">{t('bulk.empty')}</p>
+			{:else if runs.length === 0}
+				<!-- The list could not be read: the error above stands alone. -->
 			{:else}
 				<div class="overflow-x-auto">
 					<table class="w-full text-sm">
@@ -159,14 +177,14 @@
 								{@const chip = chipParts(run)}
 								<tr class="border-b border-border hover:bg-bg-muted cursor-pointer" onclick={() => openRun(run.id)}>
 									<td class="py-2 pr-3">
-										<button type="button" class="text-left hover:underline" onclick={(e) => { e.stopPropagation(); openRun(run.id); }}>{bulkListLabel(run, i18n, bulkReadsList(run))}</button>
+										<button type="button" class="text-left hover:underline" onclick={(e) => { e.stopPropagation(); openRun(run.id); }}>{bulkListLabel(run, i18n, bulkReadsList(run), bulkListUnread(run))}</button>
 										<!-- Below sm the count and target columns are hidden: the count leads the date line, and the
 										     host stands on a line of its own, broken only where it is wider than the line alone (U-352).
 										     The column's header is hidden too, so a screen reader hears the count with its name. While
 										     the run reads its list the title already says „– Ziele“: the line is the date alone. -->
-										<div class="text-xs text-text-subtle">{#if !bulkReadsList(run)}<span class="sr-only sm:hidden" data-testid="bulk-run-count-narrow-label">{`${t('bulk.col.targets')}: `}</span><span class="sm:hidden font-mono" data-testid="bulk-run-count-narrow">{countText(run)}</span><span class="sm:hidden">{NARROW_SEP}</span>{/if}{when(run.createdAt)}<span class="block sm:hidden [overflow-wrap:anywhere]" data-testid="bulk-run-host-narrow">{bulkSystemName(run.targetSystem, i18n)}</span></div>
+										<div class="text-xs text-text-subtle">{#if countText(run) !== '' && !bulkReadsList(run)}<span class="sr-only sm:hidden" data-testid="bulk-run-count-narrow-label">{`${t('bulk.col.targets')}: `}</span><span class="sm:hidden font-mono" data-testid="bulk-run-count-narrow">{countText(run)}</span><span class="sm:hidden">{NARROW_SEP}</span>{/if}{when(run.createdAt)}<span class="block sm:hidden [overflow-wrap:anywhere]" data-testid="bulk-run-host-narrow">{@render system(run)}</span></div>
 									</td>
-									<td class="py-2 pr-3 hidden sm:table-cell" data-testid="bulk-run-host">{bulkSystemName(run.targetSystem, i18n)}</td>
+									<td class="py-2 pr-3 hidden sm:table-cell" data-testid="bulk-run-host">{@render system(run)}</td>
 									<td class="py-2 pr-3">
 										<!-- Below sm the chip may break after its „·“ and nowhere else, so the status column is as wide as
 										     its longest part and the run column gets the rest; from sm it stays on one line (U-352). -->
@@ -176,8 +194,8 @@
 										{/if}
 									</td>
 									<td class="py-2 pr-3 hidden sm:table-cell font-mono text-xs" data-testid="bulk-run-count">{countText(run)}</td>
-									<!-- Nothing spent reads as a dash, the same as an empty cell elsewhere in the list (U-338). -->
-									<td class="py-2 hidden sm:table-cell font-mono text-xs" data-testid="bulk-run-cost">{run.costUsd > 0 ? formatCost(run.costUsd) : '–'}</td>
+									<!-- Amounts read as on the run's own page, „0.25 USD“; nothing spent reads as a dash (U-339). -->
+									<td class="py-2 hidden sm:table-cell font-mono text-xs whitespace-nowrap" data-testid="bulk-run-cost">{run.costUsd > 0 ? `${bulkUsd(run.costUsd)}\u00a0USD` : '–'}</td>
 								</tr>
 							{/each}
 						</tbody>

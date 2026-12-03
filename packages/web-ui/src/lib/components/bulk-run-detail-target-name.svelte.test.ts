@@ -52,8 +52,9 @@ beforeEach(() => {
 		const u = String(url);
 		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 		if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
-		const page = /\/targets\?offset=(\d+)&limit=(\d+)$/.exec(u);
-		if (page) return reply({ targets: targets.slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
+		// `changed=1`: as the engine serves it, the changed targets, the written ones first.
+		const page = /\/targets\?offset=(\d+)&limit=(\d+)(&changed=1)?$/.exec(u);
+		if (page) return reply({ targets: (page[3] ? targets.filter((x) => x.change !== 'unchanged').sort((a, b) => Number(b.written === true) - Number(a.written === true) || a.seq - b.seq) : targets).slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
 		return reply(run);
 	}));
 });
@@ -125,6 +126,15 @@ describe('a Shopify run\'s page', () => {
 		expect(target.textContent).not.toContain('gid://shopify/Product/1');
 	});
 
+	it('names the changed field by its label, not its raw name, as the sent-unchanged line does', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
+		targets = [seoTarget(1)];
+		await render();
+		const names = [...target.querySelectorAll('[data-testid="bulk-field-name"]')].map((e) => e.textContent?.trim());
+		expect(names).toEqual([`${t('bulk.field.shopify.seo_title')}:`]);
+		expect(target.textContent).not.toContain('seo_title:');
+	});
+
 	it('shows no old title on a run that rewrites the title', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
 		targets = [titleTarget(1, 'Alte Teekanne')];
@@ -163,11 +173,196 @@ describe('a Shopify run\'s page', () => {
 		expect(target.textContent).not.toContain('gid://shopify/Product/9');
 	});
 
-	it('a local run keeps showing its keys', async () => {
+	it('a local run keeps showing its keys and its field names as written', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: 'workspace' });
 		targets = [written(1, false)];
 		await render();
 		expect(target.querySelector('[data-testid="bulk-target-admin"]')).toBeNull();
 		expect(target.textContent).toContain('gid://shopify/Product/1');
+		expect(target.querySelector('[data-testid="bulk-field-name"]')?.textContent?.trim()).toBe('seo_title:');
+		// The name the planner set stands in a value box, so it does not read as a word of lynox's (U-333).
+		const box = target.querySelector('[data-testid="bulk-field-name"] [data-testid="bulk-field-own-name"]');
+		expect(box?.textContent).toBe('seo_title');
+		// A name to check is not paler than the row it stands in: the box sets its own text colour.
+		expect(box?.classList.contains('text-text')).toBe(true);
+	});
+
+	it('a Shopify field\'s readable name stands as lynox\'s own word, without the value box (U-333)', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null });
+		targets = [written(1, false)];
+		await render();
+		expect(target.querySelector('[data-testid="bulk-field-name"]')?.textContent?.trim()).toBe(`${t('bulk.field.shopify.seo_title')}:`);
+		expect(target.querySelector('[data-testid="bulk-field-own-name"]')).toBeNull();
+	});
+});
+
+// A field name the planner set stands in its value box also where the page names it inside a
+// sentence (U-333): the head of the markup list, the sent-unchanged line, the probe sentence and the
+// sentence of a target refused for a credential in a field it reads. A Shopify field keeps its
+// readable name, without a box. The words around the name stay lynox's, in their order.
+describe('a field name inside a sentence (U-333)', () => {
+	const boxes = (el: Element | null): (string | null)[] => [...(el?.querySelectorAll('[data-testid="bulk-field-own-name"]') ?? [])].map((b) => b.textContent);
+	const link = { kind: 'element' as const, namespace: 'html', element: 'a', attributes: [['href', 'https://x.example/']] as [string, string][], text: null, inTemplate: false };
+	const withMarkup = (field: string): BulkTarget =>
+		({ ...written(1, false), markupChanges: [{ field, added: [link], removed: [], addsOutsideAllowlist: true }] }) as unknown as BulkTarget;
+
+	it('boxes a planner-set name in the head of the markup list, and not a Shopify label', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: 'workspace', total: 1 });
+		targets = [withMarkup('body_html')];
+		await render();
+		const head = target.querySelector('[data-testid="bulk-markup-head"]');
+		expect(boxes(head)).toEqual(['body_html']);
+		expect(head?.textContent).toBe(tf('bulk.markup.head', { field: 'body_html' }));
+		unmount(component!); component = undefined; target.replaceChildren();
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
+		targets = [withMarkup('descriptionHtml')];
+		await render();
+		const shopHead = target.querySelector('[data-testid="bulk-markup-head"]');
+		expect(boxes(shopHead)).toEqual([]);
+		expect(shopHead?.textContent).toBe(tf('bulk.markup.head', { field: t('bulk.field.shopify.descriptionHtml') }));
+	});
+
+	it('boxes each planner-set name in the sent-unchanged line, a Shopify label stays a word', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
+		targets = [{ ...written(1, false), sentUnchanged: ['seo_description', 'custom_note'] } as BulkTarget];
+		await render();
+		const line = target.querySelector('[data-testid="bulk-sent-unchanged"]');
+		expect(boxes(line)).toEqual(['custom_note']);
+		expect(line?.textContent).toBe(tf('bulk.preview.sent_unchanged', { fields: `${t('bulk.field.shopify.seo_description')}, custom_note` }));
+	});
+
+	it('boxes a planner-set name in the probe sentence, isolated, next to a Shopify label without one', async () => {
+		run = makeRun({ phase: 'writing', undone: 0, undoneBy: null, targetSystem: SHOP, total: 17, applied: 1,
+			haltKey: 'probeRequired', haltReason: 'probeRequired', probe: { key: 'gid://shopify/Product/77', fields: ['seo_title', 'custom_note'] } });
+		targets = [seoTarget(1)];
+		await render();
+		const sentence = target.querySelector('[data-testid="bulk-probe-explain"]');
+		expect(boxes(sentence)).toEqual(['custom_note']);
+		// The whole sentence, so the target and the provider around the name are filled in too.
+		expect(sentence?.textContent).toBe(tf('bulk.probe.explain', { target: tf('bulk.target.product', { n: '77' }), provider: 'demo.myshopify.com', field: `${t('bulk.field.shopify.seo_title')}, custom_note` }));
+		// The box isolates its text, so a name written right to left cannot move the quotes around it.
+		expect(sentence?.querySelector('[data-testid="bulk-field-own-name"]')?.tagName).toBe('BDI');
+	});
+
+	it('boxes the field that held a credential at each place the refusal names it', async () => {
+		run = makeRun({ phase: 'previewed', undone: 0, undoneBy: null, targetSystem: 'workspace', total: 1, applied: 0,
+			changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 1 } });
+		targets = [{ seq: 1, key: 'k1', change: 'invalid', diff: { kind: 'none' }, error: 'secret_in_context', contextField: 'api_notes', deselected: false } as unknown as BulkTarget];
+		await render();
+		const text = target.querySelector('[data-testid="bulk-invalid-text"]');
+		expect(boxes(text)).toEqual(['api_notes', 'api_notes']);
+		expect(text?.textContent).toBe(tf('bulk.invalid.secret_in_context_field', { field: 'api_notes' }));
+	});
+
+	it('names the field and the limit an answer broke on the run page, word for word in German and English', async () => {
+		const refused = (key: string, field: string): BulkTarget =>
+			({ seq: 1, key, change: 'invalid', diff: { kind: 'none' }, error: 'verdict_invalid', refusalDetail: { field, kind: 'maxLength', limit: 60 }, deselected: false }) as unknown as BulkTarget;
+		const invalidOne = { phase: 'previewed' as const, undone: 0, undoneBy: null, total: 1, applied: 0, changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 1 } };
+		const before = getLocale();
+		try {
+			setLocale('de');
+			run = makeRun({ ...invalidOne, targetSystem: SHOP });
+			targets = [refused('gid://shopify/Product/1', 'seo_title')];
+			await render();
+			const shop = target.querySelector('[data-testid="bulk-invalid-text"]');
+			expect(boxes(shop)).toEqual([]);
+			expect(shop?.textContent).toBe('Das Modell hat für dieses Produkt keine verwertbare Antwort gegeben. Feld SEO-Titel: Der Text ist länger als 60 Zeichen. lynox schreibt nichts. Bitte lynox im Chat, den Lauf neu zu planen; hilft das nicht, pass die Regel für dieses Feld an.');
+			unmount(component!); component = undefined; target.replaceChildren();
+			setLocale('en');
+			await render();
+			expect(target.querySelector('[data-testid="bulk-invalid-text"]')?.textContent).toBe('The model gave no usable answer for this product. Field SEO title: the text is longer than 60 characters. lynox writes nothing. Ask lynox in the chat to plan the run again; if that does not help, change the rule for this field.');
+			unmount(component!); component = undefined; target.replaceChildren();
+			// Any other list: the rule's own name for the field, set apart in its box.
+			run = makeRun({ ...invalidOne, targetSystem: 'workspace' });
+			targets = [refused('k1', 'summary')];
+			await render();
+			const own = target.querySelector('[data-testid="bulk-invalid-text"]');
+			expect(boxes(own)).toEqual(['summary']);
+			expect(own?.textContent).toBe('The model gave no usable answer for this target. Field summary: the text is longer than 60 characters. lynox writes nothing. Ask lynox in the chat to plan the run again; if that does not help, change the rule for this field.');
+		} finally {
+			setLocale(before);
+		}
+	});
+
+	it('names a Shopify field that held a credential by its label, without a box', async () => {
+		run = makeRun({ phase: 'previewed', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1, applied: 0,
+			changes: { update: 0, create: 0, delete: 0, unchanged: 0, invalid: 1 } });
+		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'invalid', diff: { kind: 'none' }, error: 'secret_in_context', contextField: 'vendor', deselected: false } as unknown as BulkTarget];
+		await render();
+		const text = target.querySelector('[data-testid="bulk-invalid-text"]');
+		expect(boxes(text)).toEqual([]);
+		expect(text?.textContent).toBe(tf('bulk.invalid.secret_in_context', { field: t('bulk.field.shopify.vendor') }));
+	});
+});
+
+// A key such as `tee-abendruhe` read „tee / -ab / end / ruh / e“ in a narrow column: the key broke
+// anywhere. It now breaks only after a hyphen, a dot or an underscore, and the target column keeps a minimum width
+// (U-341).
+describe('a target key in the preview', () => {
+	const handle = 'tee-abendruhe.sommer_2026';
+	it('breaks only after a hyphen, a dot or an underscore, never inside a word, and keeps the key whole as text', async () => {
+		run = makeRun({ phase: 'previewed', undone: 0, undoneBy: null, targetSystem: 'workspace', total: 1, applied: 0,
+			changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		targets = [{ seq: 1, key: handle, change: 'update', diff: fieldsDiff('', 'Neu'), error: null, deselected: false } as BulkTarget];
+		await render();
+		const key = target.querySelector('table [data-testid="bulk-target-key"]');
+		expect(key?.textContent).toBe(handle);
+		expect(key?.classList.contains('break-all')).toBe(false);
+		expect(key?.classList.contains('break-normal')).toBe(true);
+		// Each place it may break, and only those: the text before every <wbr> ends in „-“, „.“ or „_“.
+		const before = [...(key?.childNodes ?? [])].flatMap((n, i, all) => (n.nodeName === 'WBR' ? [all[i - 1]?.textContent ?? ''] : []));
+		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
+	});
+
+	// In the list of what an undo deletes, which does not scroll, a key with no hyphen, dot or underscore gets
+	// no break point of its own but `break-words`, so the browser may cut it where it would leave its
+	// box. Where a browser then breaks the key needs a layout and is not checked here.
+	it('gives a key with no hyphen, dot or underscore in the list of what an undo deletes no break point of its own and the break-words class', async () => {
+		run = makeRun({ kind: 'undo', phase: 'previewed', undone: 0, undoneBy: null, sourceRunId: 'r0', targetSystem: 'workspace', total: 1, applied: 0,
+			changes: { update: 0, create: 0, delete: 1, unchanged: 0, invalid: 0 } });
+		targets = [{ seq: 1, key: handle.replace(/[-._]/g, ''), change: 'delete', diff: { kind: 'none' }, error: null, deselected: false } as unknown as BulkTarget];
+		await render();
+		const key = target.querySelector('[data-testid="bulk-undo-creates"]')?.parentElement?.querySelector('[data-testid="bulk-target-key"]');
+		expect(key?.textContent).toBe('teeabendruhesommer2026');
+		expect(key?.querySelectorAll('wbr').length).toBe(0);
+		expect(key?.classList.contains('break-words')).toBe(true);
+	});
+
+	// A key wraps after its separators only where the page shows the key; a product with a title the
+	// store answered stands by that title, as text, with its link below, and no key part at all.
+	it('shows a product with a title by its title and link, with no key and no break point of the key', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1 });
+		targets = [{ ...seoTarget(1), title: handle } as unknown as BulkTarget];
+		await render();
+		const title = target.querySelector('[data-testid="bulk-target-title"]');
+		expect(title?.textContent).toBe(handle);
+		expect(title?.querySelectorAll('wbr').length).toBe(0);
+		expect(target.querySelector('[data-testid="bulk-target-key"]')).toBeNull();
+		expect(adminLinks().map((x) => x.getAttribute('href'))).toEqual(['https://demo.myshopify.com/admin/products/1']);
+	});
+
+	// An undo's approval lists its targets in the same table, as blocks on a narrow screen (U-466).
+	it('breaks a key in an undo\'s approval table only after a hyphen, a dot or an underscore', async () => {
+		run = makeRun({ kind: 'undo', phase: 'previewed', undone: 0, undoneBy: null, sourceRunId: 'r0', targetSystem: 'workspace', total: 1, applied: 0,
+			changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		targets = [{ seq: 1, key: handle, change: 'update', diff: fieldsDiff('', 'Neu'), error: null, deselected: false } as BulkTarget];
+		await render();
+		expect(target.querySelector('[data-testid="bulk-target-row"]')?.classList.contains('block')).toBe(true);
+		const key = target.querySelector('[data-testid="bulk-target-row"] [data-testid="bulk-target-key"]');
+		expect(key?.textContent).toBe(handle);
+		expect(key?.classList.contains('break-all')).toBe(false);
+		expect(key?.classList.contains('break-normal')).toBe(true);
+		const before = [...(key?.childNodes ?? [])].flatMap((n, i, all) => (n.nodeName === 'WBR' ? [all[i - 1]?.textContent ?? ''] : []));
+		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
+	});
+
+	it('gives the target column a minimum width', async () => {
+		run = makeRun({ phase: 'previewed', undone: 0, undoneBy: null, targetSystem: 'workspace', total: 1, applied: 0,
+			changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		targets = [{ seq: 1, key: handle, change: 'update', diff: fieldsDiff('', 'Neu'), error: null, deselected: false } as BulkTarget];
+		await render();
+		const column = target.querySelector('table th[data-testid="bulk-target-column"]');
+		expect(column?.textContent).toBe(t('bulk.head.target'));
+		expect(column?.classList.contains('min-w-[8rem]')).toBe(true);
 	});
 });
