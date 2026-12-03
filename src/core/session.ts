@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { consentMeta, consentOptions, decideConsent } from './consent-ask.js';
 import { runTaskTitle } from './run-task-turn.js';
+import { CONTENT_FLAG_DIALOG, contentFlagFound, contentFlagRefusal } from '../tools/dialog-text.js';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 import { getErrorMessage } from './utils.js';
 import { extractErrorDetail } from './error-detail.js';
@@ -17,7 +19,6 @@ import type {
   EffortLevel,
   ThinkingMode,
   TabQuestion,
-  IAgent,
   PromptUserFn,
   PromptTabsFn,
   PromptSecretFn,
@@ -31,14 +32,16 @@ import { effectiveContextWindow, profileNamed } from '../types/index.js';
 import { resolveRunModel, resolveTierModel, resolveAgentModel, hybridSlotClientConfig, effectiveProviderForRun } from './tier-resolver.js';
 import { getActiveProvider, clientForTierSnapshot } from './llm-client.js';
 import { resolveProviderApiKey } from './llm/provider-keys.js';
-import { Agent, RunAbortedError, ToolLoopBreakError, ContinuationLoopError, ThinkingOnlyLoopError, ToolCallImitationError } from './agent.js';
+import { Agent, RunAbortedError, ToolLoopBreakError, ContinuationLoopError, ThinkingOnlyLoopError, ToolCallImitationError, raceRunAbort } from './agent.js';
+import { currentCallSignal } from './call-connection.js';
 import { isInputRequired } from './input-required.js';
 import { loopGuardStopReason } from './loop-guard-stop.js';
 import type { SendStop } from './agent.js';
 import { hashPrompt } from './prompt-hash.js';
 import { calculateCost } from './pricing.js';
 import { fireBeforeRunGate, reportMeteredCost } from './metered-request.js';
-import { openPendingRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup } from './run-group.js';
+import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
+import { currentRunScopeHandle, openPendingRunGroup, RUN_GROUP_ID_FORMAT, settleRunGroup, type RunScopeHandle } from './run-group.js';
 import { channels } from './observability.js';
 import { containsUntrustedMarker, detectInjectionAttempt } from './data-boundary.js';
 import { ToolCallTracker } from './output-guard.js';
@@ -49,7 +52,7 @@ import {
   evictImagesFrom,
 } from './tool-result-blob-store.js';
 import { isWorkspaceActive } from './workspace.js';
-import { checkPersistentBudget } from './session-budget.js';
+import { budgetNoteRef, checkPersistentBudget } from './session-budget.js';
 import {
   SYSTEM_PROMPT,
   GOOGLE_PROMPT_SUFFIX,
@@ -74,8 +77,8 @@ import { noticeLanguage, type NoticeLanguage } from './notice-language.js';
 import type { Engine, RunContext, AccumulatedUsage, LynoxHooks } from './engine.js';
 import { capSecretsListing, setupHistorySubscriptions } from './engine-init.js';
 import { ReadOutsideUnrecordedError } from './thread-store.js';
-import { persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, capStopNote } from './eager-persist.js';
-import { buildDisplayNoteContent } from './render-projection.js';
+import { persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
+import { buildDisplayNoteContent, type BudgetNoteRef } from './render-projection.js';
 import { buildPostCompactionMessages } from './compaction-messages.js';
 import { buildCompactionSummaryPrompt } from './compaction-prompt.js';
 import type { ToolContext } from './tool-context.js';
@@ -85,18 +88,21 @@ import { shopifyExchangeSwitchOn } from '../tools/builtin/http.js';
 import type { RunHistory } from './run-history.js';
 import type { LynoxContext, MemoryScopeRef } from '../types/index.js';
 import type { SecretStore } from './secret-store.js';
+import { maskEngineEnvSecrets } from './secret-store.js';
 import type { EmbeddingProvider } from './embedding.js';
 import type { KnowledgeLayer } from './knowledge-layer.js';
 import type { DataStore } from './data-store.js';
-import { pv } from './prompt-value.js';
 import type { BatchIndex } from './batch-index.js';
 import type { PluginManager } from './plugins.js';
-import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, principalTag, runAuthorTag } from './request-principal.js';
+import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, ownedBy, principalTag, runAuthorTag } from './request-principal.js';
 import { OwnerKnownTargets } from './owner-known-targets.js';
 import { ConversationLatch } from './conversation-latch.js';
 import type { RequestPrincipal } from './request-principal.js';
 import { turnIsLocked } from './mandate-tool-lock.js';
-import { ConversationGrants } from './conversation-grants.js';
+import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
+import { SearchResultAddresses } from './search-result-addresses.js';
+import { wrapHandler } from '../tools/wrap-handler.js';
+import { FixedTextError } from './error-egress.js';
 
 /** Context-usage % at which auto-compaction fires as a LAST-RESORT safety net.
  *  The primary path is user-triggered "prepare & compact" from COMPACT_PREPARE_PERCENT
@@ -145,6 +151,13 @@ export interface CompactionResult {
 
 const DEFAULT_COMPACTION_MODEL: ModelTier = 'fast';
 
+/** A run refused because the bound an admission hook set leaves nothing to spend. */
+const RUN_CEILING_NOTHING_FREE = 'Nothing is left of the AI budget for this run right now. If another task is running, you can continue once it has finished; otherwise buy a credit pack or wait for your next billing period.';
+/** The `reason` a `run_blocked` warning carries when the run was refused within the balance. */
+export const RUN_BLOCKED_HOLD_EXHAUSTED = 'hold_exhausted';
+/** A run refused because its spending bound cannot be enforced: the agent has no cost guard. */
+const RUN_CEILING_WITHOUT_GUARD = 'This run has a spending bound, but nothing in this session can hold it to it.';
+
 /** Thrown by `run()` when an `internal: true` run (only compaction, today) is
  *  stopped by a pre-run GUARD (persistent budget, a tenant/budget `onBeforeRun`
  *  hook, or content policy) rather than genuinely executing. For a user run
@@ -170,6 +183,23 @@ export function classifyRunFailure(err: unknown): { noteCode: string; report: bo
   if (err instanceof ToolCallImitationError) return { noteCode: 'tool_call_imitation', report: true };
   if (err instanceof RunAbortedError) return { noteCode: 'run_interrupted', report: true };
   return { noteCode: 'provider_error', report: true };
+}
+
+/** The fixed text of {@link ForeignThreadRunRefusedError}. */
+export const FOREIGN_THREAD_RUN_REFUSAL = 'This run did not start: someone other than the owner can only run in a conversation of their own, and this one is not theirs or could not be checked.';
+
+/**
+ * Thrown by `run()`, before anything is appended, when the run's principal is not the owner and
+ * the conversation it would write into is not theirs: another's row, no row at all, or no thread
+ * store to ask. The routes and the worker refuse such a run before it gets here; this is the
+ * second layer, so that a path which one day does not turns into a refusal instead of a write.
+ */
+export class ForeignThreadRunRefusedError extends FixedTextError {
+  constructor() {
+    // Fixed text, so a contained conversation's notice still says why and not only the class.
+    super(FOREIGN_THREAD_RUN_REFUSAL, FOREIGN_THREAD_RUN_REFUSAL);
+    this.name = 'ForeignThreadRunRefusedError';
+  }
 }
 
 export class InternalRunBlockedError extends Error {
@@ -204,7 +234,9 @@ export interface RunOptions {
    *  (`cron`/`watch`/`webhook`/`inbox_event`/`manual`) so a scheduled
    *  automation turn is distinguishable from a user chat turn (which leaves
    *  this undefined → `runs.trigger_origin` NULL). A SEPARATE dimension from
-   *  `run_type`; observability only, never gates money. */
+   *  `run_type`. Never gates money. It does decide one thing: a run the budget or a run hook
+   *  blocks is kept in the thread (message + note) only without it — a scheduled task or a watch
+   *  at the cap would otherwise add both on every tick. */
   triggerOrigin?: string | undefined;
   /** The trigger this run is a run of, for the author its typed turn is recorded with
    *  (`runAuthorTag`): a trigger's turn is never recorded as the owner's. */
@@ -236,6 +268,12 @@ export interface RunOptions {
    *  the group of the run that started it. Must match `RUN_GROUP_ID_FORMAT`; a run passed any
    *  other form is refused before it starts. */
   runGroupId?: string | undefined;
+  /**
+   * Handed the new run's scope, once, before the run does anything else. The run cap reads
+   * from it whether the run has a model request open (`run-executor.ts`). Not called for an
+   * internal run, which opens no scope of its own.
+   */
+  onRunScope?: ((handle: RunScopeHandle) => void) | undefined;
 }
 
 /**
@@ -335,6 +373,10 @@ export interface SessionOptions {
   costGuard?: import('../types/index.js').CostGuardConfig | undefined;
   /** Who the session's first agent is built for — see `RunOptions.principal`. Absent = owner. */
   principal?: RequestPrincipal | undefined;
+  /** The run is built from input written in another conversation that had read outside content
+   *  (a task created untrusted). Its grants are not carried over, so this conversation's set
+   *  starts with `unknown`: a row it writes is found by every erasure, never by none. */
+  seedUnknownGrant?: boolean | undefined;
 }
 
 /**
@@ -376,6 +418,11 @@ export interface RunUsageSummary {
   durationMs?: number;
 }
 
+/** How long a plugin's tool gate may take before the call is refused. The gate sits in front of
+ *  every tool, also the ones without the per-tool time limit (`ask_user`, `run_workflow`, …), so
+ *  without its own bound a gate that never answers would hold the call, and a stopped run, open. */
+export const PLUGIN_GATE_TIMEOUT_MS = 30_000;
+
 /**
  * Wrap each tool's handler with the plugin tool-gate, preserving the REST of the
  * ToolEntry via a spread. Spreading `...entry` — not cherry-picking a field subset —
@@ -386,15 +433,26 @@ export interface RunUsageSummary {
  * plugin-enabled instance. The spread keeps those, and any field added to ToolEntry later.
  */
 export function applyPluginToolGate(entries: ToolEntry[], pluginManager: PluginManager): ToolEntry[] {
-  return entries.map(entry => ({
-    ...entry,
-    handler: async (input: unknown, agent: IAgent): Promise<string> => {
-      const gate = await pluginManager.fireToolGate(entry.definition.name, input);
-      if (gate === false) {
-        throw new Error(`Tool "${entry.definition.name}" blocked by plugin gate`);
-      }
-      return entry.handler(input, agent);
-    },
+  return entries.map(entry => wrapHandler(entry, async (input, _agent, run): Promise<string> => {
+    // The gate is plugin code and gets no signal, so the wait on it hears the run's stop here
+    // and ends at its own bound; a gate that gives no answer in time refuses the call.
+    const call = currentCallSignal();
+    const bound = new AbortController();
+    // run-group-starter: cleared in this handler's `finally`; it only ends the wait on this gate and reports no spend.
+    const timer = setTimeout(() => { bound.abort(); }, PLUGIN_GATE_TIMEOUT_MS);
+    let gate: boolean | undefined;
+    try {
+      gate = await raceRunAbort(pluginManager.fireToolGate(entry.definition.name, input), call ? AbortSignal.any([call, bound.signal]) : bound.signal);
+    } catch (err: unknown) {
+      if (call?.aborted === true) throw err;
+      throw new Error(`Tool "${entry.definition.name}" blocked: the plugin gate gave no answer within ${String(PLUGIN_GATE_TIMEOUT_MS / 1000)} s; the call was not made.`);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (gate === false) {
+      throw new Error(`Tool "${entry.definition.name}" blocked by plugin gate`);
+    }
+    return run();
   }));
 }
 
@@ -535,6 +593,14 @@ export class Session {
    *  compaction's session-shared mutations — the cheap-tier `_model`/agent swap
    *  AND the buffer reset+reload. Cleared when the compaction settles. */
   private _compactionInFlight: Promise<void> | null = null;
+  /** Runs of this session whose admission is held (set aside, not yet given back). */
+  private _admissionsHeld = 0;
+  /**
+   * Work refused only because a run of this session held the balance (an LLM title, a memory
+   * extraction): each runs once when the last held admission is given back. A retry that is
+   * refused again is not queued again.
+   */
+  private _afterRelease: Array<() => void> = [];
   /**
    * A stop that arrived while this turn had not yet reached the agent. `Agent.send` starts
    * each run on a fresh controller, so an `abort()` landing in the awaits before it (a
@@ -566,6 +632,7 @@ export class Session {
    * state in tools/builtin/http.ts and tools/builtin/fs.ts and grew
    * (or, in the Set/Map's case, leaked) for the lifetime of the process.
    */
+  private readonly _searchResultAddresses = new SearchResultAddresses();
   private readonly _sessionCounters: import('../types/agent.js').SessionCounters = {
     httpRequests: 0,
     writeBytes: 0,
@@ -623,6 +690,13 @@ export class Session {
   /** Token/cost totals of the most recently completed run; null until the
    *  first run finishes. Echoed in the `done` SSE event — see getLastRunUsage(). */
   private _lastRunUsage: RunUsageSummary | null = null;
+  /** Set when the last run ended with a sentence of lynox's own instead of a model reply; see
+   *  getLastRunNotice(). */
+  private _lastRunNotice: EngineNoticeCode | undefined;
+  /** For a run the spending cap blocked: which cap, with its limit and spend, for the chat to word. */
+  private _lastRunBudget: BudgetNoteRef | undefined;
+  /** Set when the last run was refused because nothing of the AI budget was free for it. */
+  private _lastRunHoldExhausted = false;
   private _systemPrompt: string | undefined;
 
   readonly usage: AccumulatedUsage = {
@@ -786,6 +860,8 @@ export class Session {
       // session opened before keeps the helper's turns in memory, and `_run` would find no row.
       if (threadHoldsForeignTurns(threadStore, this.sessionId)) this._foreignRunHere = true;
     }
+    // After the thread row exists, so the member is recorded for it. The agent holds this set.
+    if (opts?.seedUnknownGrant === true) this._grantSet().add(UNKNOWN_GRANT);
 
     if (opts?.messages) {
       this.loadMessages(opts.messages);
@@ -907,20 +983,79 @@ export class Session {
    * managed hosting does not take it as a group, so every report of the run would count alone.
    */
   run(task: string | unknown[], runOptions?: RunOptions): Promise<string> {
+    // Checked for every run, `internal` ones included: the flag is the caller's to set, so it
+    // cannot be what lets a run past. The compaction summary run passes because the run it
+    // serves did: the same principal, in the same conversation.
+    if (!this._mayWriteHere(runOptions?.principal ?? this._principal)) return Promise.reject(new ForeignThreadRunRefusedError());
     if (runOptions?.internal === true) return this._run(task, runOptions);
     if (runOptions?.runGroupId !== undefined && !RUN_GROUP_ID_FORMAT.test(runOptions.runGroupId)) {
       return Promise.reject(new Error('Session.run: `runGroupId` must match RUN_GROUP_ID_FORMAT when supplied.'));
     }
-    return openPendingRunGroup(() => this._run(task, runOptions));
+    return openPendingRunGroup(() => {
+      const handle = currentRunScopeHandle();
+      if (handle !== null) runOptions?.onRunScope?.(handle);
+      return this._run(task, runOptions);
+    });
   }
 
+  /**
+   * Whether `principal` may write into this session's conversation: the owner always; anyone else
+   * only into a row of their own. No row, or no store to ask, is not theirs (fail closed).
+   */
+  private _mayWriteHere(principal: RequestPrincipal): boolean {
+    if (principal.kind === 'owner') return true;
+    try {
+      return ownedBy(this.engine.getThreadStore()?.getThread(this.sessionId) ?? undefined, principal);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * What the admission hooks set aside for a run is given back however the run ends — a
+   * result, an early return before the model is asked (a content-policy block, a denied
+   * flag), a refusal or a throw — and only after the run's own cost was reported.
+   */
   private async _run(task: string | unknown[], runOptions?: RunOptions): Promise<string> {
+    const admission: { current: CombinedAdmission | null } = { current: null };
+    try {
+      return await this._runAdmitted(task, runOptions, admission);
+    } finally {
+      if (admission.current !== null) {
+        admission.current.release();
+        this._admissionsHeld--;
+        if (this._admissionsHeld === 0) this._runAfterRelease();
+      }
+    }
+  }
+
+  /** Runs `retry` once no run of this session holds the balance: now, or at the release. */
+  private _whenBalanceFree(retry: () => void): void {
+    this._afterRelease.push(retry);
+    if (this._admissionsHeld === 0) this._runAfterRelease();
+  }
+
+  /** Runs what waited for the release, each once; see {@link _afterRelease}. */
+  private _runAfterRelease(): void {
+    for (const retry of this._afterRelease.splice(0)) {
+      try {
+        retry();
+      } catch { /* best-effort enrichment: a failed retry stays skipped */ }
+    }
+  }
+
+  private async _runAdmitted(
+    task: string | unknown[],
+    runOptions: RunOptions | undefined,
+    admission: { current: CombinedAdmission | null },
+  ): Promise<string> {
     if (!this.agent) throw new Error('Session not initialized — agent missing');
     // Before anything that could rebuild the agent below, so every rebuild of this run is
     // built for this run's principal. Absent = keep the one before (see `RunOptions`).
     if (runOptions?.principal !== undefined) this._principal = runOptions.principal;
-    // Sticky for this session: someone other than the owner has run here (B6 below). Not left to
-    // the thread row alone, which depends on the route refusing a mandate on another's thread.
+    // Sticky for this session: someone other than the owner has run here (B6 below). `run()` lets
+    // a non-owner run only in a row of their own, which the constructor has usually read already;
+    // this covers a row written after the session opened, and a row gone by the owner's next turn.
     if (this._principal.kind !== 'owner') this._foreignRunHere = true;
     // Who this run writes as, set before any rebuild like the principal. An internal run
     // (compaction) keeps the author of the run it serves.
@@ -933,6 +1068,9 @@ export class Session {
       this._originRefusals.length = 0;
     }
     if (runOptions?.internal !== true) this._stopBeforeSend = false;
+    // Cleared for every run the person started, before any of its returns: only the returns
+    // below that end the run with lynox's own sentence set it again.
+    if (runOptions?.internal !== true) { this._lastRunNotice = undefined; this._lastRunBudget = undefined; this._lastRunHoldExhausted = false; }
     // Before anything that could rebuild the agent below, like the principal: every rebuild
     // of this run marks its agent by what this run's client said, never by an earlier run.
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
@@ -1004,7 +1142,10 @@ export class Session {
         const runId = randomUUID();
         // Relative to the workspace the files live in, not to the process: in the image the
         // process runs in /app and every workspace path would start with `../`.
-        runChangeset = workspaceChangeset(runId);
+        // Who made this review and whether this run's client shows it travel with the manager:
+        // the principal set above is this run's, and a later run that fails before it gets
+        // here must not change who may answer this one.
+        runChangeset = workspaceChangeset(runId, { createdBy: principalTag(this._principal), shownForReview: this._runShowsReview });
         this._changesetManager = runChangeset;
         this._recreateAgent();
       } else {
@@ -1025,6 +1166,16 @@ export class Session {
       // An internal (compaction) run must NOT return the block string — it would
       // be injected as the thread's authoritative summary. Throw instead.
       if (runOptions?.internal === true) throw new InternalRunBlockedError(reason);
+      // Kept for the person, not for the model, as the content check's refusals are: a reload
+      // shows the message and the note the live chat showed. Only for a turn a person sent: a
+      // scheduled task or a watch at the cap would otherwise leave a message and a note in its
+      // thread on every tick (`triggerOrigin` marks those runs).
+      const budget = budgetNoteRef(budgetCheck);
+      if (runOptions?.triggerOrigin === undefined && persistRefusedTurn(threadStore, this.sessionId, task, reason, 'run_blocked', budget)) {
+        this._titleBlockedThread(threadStore, taskText);
+      }
+      this._lastRunNotice = 'run_blocked';
+      this._lastRunBudget = budget;
       return reason;
     }
 
@@ -1038,30 +1189,50 @@ export class Session {
       source: context?.source ?? 'cli',
       tenantId: this._tenantId ?? undefined,
     };
-    for (const hook of this.engine.getHooks()) {
-      if (hook.onBeforeRun) {
-        try {
-          await hook.onBeforeRun(preRunContext.runId, preRunContext);
-        } catch (err: unknown) {
-          const reason = err instanceof Error ? err.message : String(err);
-          // An internal (compaction) run blocked by a tenant/budget hook: do NOT
-          // emit a user-facing `run_blocked` warning (no user turn was blocked)
-          // and do NOT return the block string (compaction would inject it as an
-          // authoritative summary and wipe the thread). Throw so compact() keeps
-          // the history and simply retries next turn.
-          if (runOptions?.internal === true) throw new InternalRunBlockedError(`Run blocked: ${reason}`);
-          // Surface the block as a `warning` SSE event so the web-UI shows a
-          // distinct, localized banner/toast instead of letting the reason
-          // string slip through as a `done.result` that the chat used to
-          // render as total silence (2026-05-29, first-session
-          // fail-closed credit check). The returned string is still the
-          // single source for non-SSE callers (CLI) and the `done.result`
-          // inline render fallback. `warning` (not `error`) keeps the failed
-          // user turn intact — the block is transient (credit re-syncs).
-          await this.onStream?.({ type: 'warning', code: 'run_blocked', detail: reason, agent: this.agent?.name ?? 'lynox' });
-          return `Run blocked: ${reason}`;
-        }
+    // A hook may bound what this run may spend (the smallest bound wins); the bound is
+    // applied to this run's cost guard below. Without a cost guard nothing would hold the
+    // run to it, so the run is refused, like a refusal by the hook itself.
+    let runCostCeilingUSD: number | undefined;
+    try {
+      admission.current = await fireAdmissionHooks(this.engine.getHooks(), preRunContext.runId, preRunContext);
+      this._admissionsHeld++;
+      const ceilingCents = admission.current.maxCostCents;
+      if (ceilingCents !== undefined) {
+        if (!(ceilingCents > 0)) throw new RunAdmissionRefusedError(RUN_CEILING_NOTHING_FREE);
+        if (this.agent.hasCostGuard?.() !== true) throw new Error(RUN_CEILING_WITHOUT_GUARD);
+        runCostCeilingUSD = ceilingCents / 100;
       }
+    } catch (err: unknown) {
+      // Refused within the balance (a hook's refusal, or a bound with nothing in it): one sentence,
+      // the same for both, and a reason code the chat shows in the owner's language.
+      const holdExhausted = err instanceof RunAdmissionRefusedError;
+      const reason = holdExhausted ? RUN_CEILING_NOTHING_FREE : err instanceof Error ? err.message : String(err);
+      // An internal (compaction) run blocked by a tenant/budget hook: do NOT
+      // emit a user-facing `run_blocked` warning (no user turn was blocked)
+      // and do NOT return the block string (compaction would inject it as an
+      // authoritative summary and wipe the thread). Throw so compact() keeps
+      // the history and simply retries next turn.
+      if (runOptions?.internal === true) throw new InternalRunBlockedError(`Run blocked: ${reason}`);
+      // Surface the block as a `warning` SSE event so the web-UI shows a
+      // distinct, localized banner/toast instead of letting the reason
+      // string slip through as a `done.result` that the chat used to
+      // render as total silence (2026-05-29, first-session
+      // fail-closed credit check). The returned string is still the
+      // single source for non-SSE callers (CLI) and the `done.result`
+      // inline render fallback. `warning` (not `error`) keeps the failed
+      // user turn intact — the block is transient (credit re-syncs).
+      await this.onStream?.({
+        type: 'warning', code: 'run_blocked', detail: reason, agent: this.agent?.name ?? 'lynox',
+        ...(holdExhausted ? { reason: RUN_BLOCKED_HOLD_EXHAUSTED } : {}),
+      });
+      // Kept under the note the live chat shows for it: a run with nothing of the budget free is
+      // a hold_exhausted note there, so a reload shows that note, not the plain block note.
+      if (runOptions?.triggerOrigin === undefined && persistRefusedTurn(threadStore, this.sessionId, task, reason, holdExhausted ? RUN_BLOCKED_HOLD_EXHAUSTED : 'run_blocked')) {
+        this._titleBlockedThread(threadStore, taskText);
+      }
+      this._lastRunNotice = 'run_blocked';
+      this._lastRunHoldExhausted = holdExhausted;
+      return `Run blocked: ${reason}`;
     }
 
     // Content policy: check user input for malware/exploit/phishing intent BEFORE sending to LLM
@@ -1072,14 +1243,18 @@ export class Session {
       if (inputCheck.action === 'block') {
         const msg = `⚠ Request blocked by content policy: ${inputCheck.reason ?? 'prohibited content'}. This request was not sent to the AI model.`;
         if (runOptions?.internal === true) throw new InternalRunBlockedError(msg);
+        persistRefusedTurn(threadStore, this.sessionId, task, msg);
+        this._lastRunNotice = CONTENT_REFUSED_NOTE;
         return msg;
       }
       if (inputCheck.action === 'flag' && this.agent.promptUser) {
+        const language = noticeLanguage(this.engine.config.language);
         let answer: string;
         try {
           answer = await this.agent.promptUser(
-            pv`⚠ Content policy flag: ${inputCheck.reason ?? 'suspicious content'} — Allow this request?`,
-            ['Allow', 'Deny', '\x00'],
+            CONTENT_FLAG_DIALOG[language].question(contentFlagFound(language, inputCheck.reason)),
+            consentOptions('guard'),
+            consentMeta('guard'),
           );
         } catch (err: unknown) {
           // A prompt path that cannot reach anyone (an HTTP engine without its prompt store)
@@ -1089,11 +1264,20 @@ export class Session {
           if (!isInputRequired(err)) throw err;
           const msg = `⚠ Request flagged by content policy: ${inputCheck.reason ?? 'suspicious content'}. There is no one to allow it, so it was not sent to the AI model.`;
           if (runOptions?.internal === true) throw new InternalRunBlockedError(msg);
+          persistRefusedTurn(threadStore, this.sessionId, task, msg);
+          this._lastRunNotice = CONTENT_REFUSED_NOTE;
           return msg;
         }
-        if (!['y', 'yes', 'allow'].includes(answer.toLowerCase())) {
-          const msg = `Request denied by user after content policy flag: ${inputCheck.reason ?? 'suspicious content'}.`;
+        const outcome = decideConsent('guard', answer);
+        if (outcome !== 'allow') {
+          // The run's result, read by the person in the instance's language: the run ends here,
+          // before the model is called. The message and this sentence are kept as display-only
+          // rows, so a reload shows both and the model never reads either.
+          const why = outcome === 'unrecognised' ? 'unrecognised' : outcome === 'dismissed' ? 'unanswered' : 'declined';
+          const msg = contentFlagRefusal(language, why, inputCheck.reason);
           if (runOptions?.internal === true) throw new InternalRunBlockedError(msg);
+          persistRefusedTurn(threadStore, this.sessionId, task, msg);
+          this._lastRunNotice = CONTENT_REFUSED_NOTE;
           return msg;
         }
       }
@@ -1206,6 +1390,10 @@ export class Session {
     // (without this, eager checkpoints during the run inflate existingCount
     // and the first-run title generation never fires).
     const startMessageCount = this.engine.getThreadStore()?.getMessageCount(this.sessionId) ?? 0;
+    // "First run" for the title counts only the rows the model reads. A refused message or a
+    // failed turn leaves display-only rows behind; counted, they made the next accepted turn
+    // look like a later one, and the thread kept no title.
+    const startApiMessageCount = this.engine.getThreadStore()?.getApiMessageCount(this.sessionId) ?? 0;
 
     // Compute prompt hash from the system prompt the agent uses
     let basePrompt = this._systemPrompt ?? SYSTEM_PROMPT;
@@ -1336,7 +1524,10 @@ export class Session {
           const result = await knowledgeLayer.retrieve(task, this.engine.getActiveScopes(), {
             topK: 8,
             threshold: 0.55,
-            useHyDE: true,
+            // Not for a run with a bound of its own: the HyDE call is spent before the run's guard
+            // is reset for the run, so no ceiling of the run could count it. Retrieval runs on the
+            // question alone then.
+            useHyDE: runCostCeilingUSD === undefined,
             useGraphExpansion: true,
             threadAnchorSubjectId,
             // Wave 0 shadow mode records this (plaintext) to correlate the admission
@@ -1449,6 +1640,7 @@ export class Session {
           // Tell the agent its first pushed user message is already on disk, so
           // the identity-based eager-persist delta won't write it a second time.
           userMessagePrePersisted: userTurnPrePersisted,
+          ...(runCostCeilingUSD !== undefined ? { runCostCeilingUSD } : {}),
         },
       );
       // Why and how THIS run ended, kept where the caller can still reach it. The
@@ -1566,7 +1758,7 @@ export class Session {
       // still ALWAYS write the cost / token rollup (eager-persist doesn't
       // know token counts; those are only computed here at run-end) plus
       // the first-run title — both gated on the START count, not the now
-      // (`startMessageCount === 0` = "thread was empty when this run began").
+      // (`startApiMessageCount === 0` = "the model had read nothing in this thread when this run began").
       if (threadStore && this.agent) {
         try {
           const agent = this.agent;
@@ -1612,7 +1804,11 @@ export class Session {
           }
           // An internal run (a summary in a session of its own) has no user words to title, and
           // its prompt is another thread's history: it would go to a second model call.
-          if (startMessageCount === 0 && !agent.isInternalRun) {
+          // After a refused or failed first turn the thread is already listed, and the person may
+          // have named it; that name stays. A thread with no rows before this run is titled as before.
+          const namedAfterDisplayRows = startMessageCount > startApiMessageCount
+            && (threadStore.getThread(this.sessionId)?.title ?? '') !== '';
+          if (startApiMessageCount === 0 && !agent.isInternalRun && !namedAfterDisplayRows) {
             // Derive the title from the user's OWN words, not the engine framing:
             // a context-opened chat (💬 mail-reply / fix / workflow-edit) carries a
             // `[Loaded …]\n[/loaded-context]\n\n` preamble on its first message that
@@ -1816,7 +2012,7 @@ export class Session {
             status: isAbort ? 'aborted' : 'failed',
             // A loop guard's stop is an abort too; the reason tells it from a stop by the user.
             ...(guardStop !== null ? { stopReason: guardStop } : {}),
-            errorText: secretStore ? secretStore.maskSecrets(errorDetail) : errorDetail,
+            errorText: secretStore ? secretStore.maskSecrets(errorDetail) : maskEngineEnvSecrets(errorDetail),
           });
         } catch {
           // Fire-and-forget
@@ -2149,7 +2345,7 @@ export class Session {
     // source content, so masking the in-context copy costs nothing and keeps every
     // downstream copy consistent.
     const summarySecretStore = this.engine.getSecretStore();
-    if (summarySecretStore) summary = summarySecretStore.maskSecrets(summary);
+    summary = summarySecretStore ? summarySecretStore.maskSecrets(summary) : maskEngineEnvSecrets(summary);
 
     // Evict large tool results into the blob store BEFORE the reset, so the
     // verbatim payloads survive the history wipe and stay recallable via
@@ -2561,6 +2757,45 @@ export class Session {
     return this._lastRunUsage;
   }
 
+  /** Whether the last run the person started ended with a sentence of lynox's own — a request
+   *  the content check refused, or one the budget or a run hook blocked — rather than with a model reply, and
+   *  which. Set only by the engine at those returns; the HTTP API echoes it in the `done` event
+   *  so the chat does not mark that sentence as written by the AI model. */
+  getLastRunNotice(): EngineNoticeCode | undefined {
+    return this._lastRunNotice;
+  }
+
+  /** For a last run the instance's own spending cap blocked: which cap, its limit and the spend
+   *  against it. The HTTP API sends it with the `done` event so the chat words the note as a
+   *  reload words it. */
+  getLastRunBudget(): BudgetNoteRef | undefined {
+    return this._lastRunBudget;
+  }
+
+  /** Whether the last run the person or a trigger started was refused because nothing of the AI
+   *  budget was free for it (the `hold_exhausted` refusal): a background run says so to its owner
+   *  rather than naming a check before the run. Set only there, cleared at every such run's start. */
+  getLastRunHoldExhausted(): boolean {
+    return this._lastRunHoldExhausted;
+  }
+
+  /**
+   * A thread whose message was blocked before the model is named from the person's words, as any
+   * thread is — without the title model: the run was blocked by a cap or a hook, and a title call
+   * would spend past it. Only a thread with no name yet: a name the person gave stays, and an
+   * accepted turn later keeps this one (it does not upgrade it either).
+   */
+  private _titleBlockedThread(threadStore: ReturnType<Engine['getThreadStore']>, taskText: string): void {
+    if (!threadStore) return;
+    try {
+      if ((threadStore.getThread(this.sessionId)?.title ?? '') !== '') return;
+      const { title } = firstThreadTitle(taskText, {
+        language: noticeLanguage(this.engine.config.language), at: new Date(), timeZone: this._userTimezone,
+      });
+      threadStore.updateThread(this.sessionId, { title });
+    } catch { /* best-effort: the thread keeps no title, as before */ }
+  }
+
   setEffort(level: EffortLevel): void {
     this._effort = level;
     this._rebuildAgentKeepingConversation();
@@ -2595,7 +2830,7 @@ export class Session {
    * caller. `fast` resolves against the active provider, so under hybrid it
    * follows the configured fast-tier model.
    */
-  private async _generateLLMTitle(firstMessage: string, placeholder: string): Promise<void> {
+  private async _generateLLMTitle(firstMessage: string, placeholder: string, isRetry = false): Promise<void> {
     try {
       const provider = getActiveProvider();
       // `fast` may map to a different provider under a hybrid tier_set — build
@@ -2612,7 +2847,19 @@ export class Session {
       // worth spending against an empty balance. The gate also checks the
       // instance's spending caps, which this run already passed at its start.
       const titleGate = await fireBeforeRunGate(this.engine, 'fast');
-      if (titleGate.blockedReason !== null) return;
+      if (titleGate.blockedReason !== null) {
+        // Refused only because the balance is held by a run of this session (the run that
+        // asked for the title holds all of it while it runs): wait for that run to give it
+        // back and try ONCE more, through the same gate. Refused again, it stays silent.
+        if (titleGate.refusedWithinBalance && !isRetry) {
+          this._whenBalanceFree(() => {
+            // Only while the thread still carries the placeholder: a rename or a later title wins.
+            if (this.engine.getThreadStore()?.getThread(this.sessionId)?.title !== placeholder) return;
+            void this._generateLLMTitle(firstMessage, placeholder, true);
+          });
+        }
+        return;
+      }
       const prompt = LLM_TITLE_PROMPT;
       const stream = titleClient.beta.messages.stream({
         model: fastSnap.modelId,
@@ -2733,9 +2980,13 @@ export class Session {
   private _rebuildAgentKeepingConversation(): void {
     const messages = this.saveMessages();
     const tainted = this.agent?.conversationSawUntrusted ?? false;
+    const searched = this.agent?.heldProviderSearch() ?? false;
     this._createAgent();
     this.loadMessages(messages);
     if (tainted) this.agent?.restoreConversationTaint();
+    // Likewise a server tool the provider ran (its web search), whose blocks the context window
+    // may have dropped.
+    if (searched) this.agent?.restoreProviderSearch();
   }
 
   /**
@@ -2994,6 +3245,7 @@ export class Session {
       // the reason the plain read replaced a conditional spread that was doing nothing.
       abortScope: this.agent?.abortScope,
       name: 'lynox',
+      language: this.engine.config.language,
       model,
       // A background slot on another endpoint pins the pair the same way a profile does.
       modelPinnedByProfile: this._profileOverride !== null || (this._backgroundSlot !== null && slotCfg.crossProviderSlot),
@@ -3106,6 +3358,8 @@ export class Session {
       changesetReviewedAfterRun: this._changesetManager !== null && this._runShowsReview,
       toolContext,
       sessionCounters: this._sessionCounters,
+      // The same record of what this conversation's searches listed, for every agent built for it.
+      searchResultAddresses: this._searchResultAddresses,
       // Phase 2: same blob-store reference across every Agent recreation so
       // `recall_tool_result` resolves handles minted by a prior `compact()`.
       toolResultBlobStore: this._toolResultBlobStore,
@@ -3115,6 +3369,7 @@ export class Session {
       userTimezone: this._userTimezone ?? undefined,
     });
     this._agentChangeset = this._changesetManager;
+    this.agent.deferUntilBalanceFree = (retry) => { this._whenBalanceFree(retry); };
 
     // Respect memory_extraction config (default: true)
     if (userConfig.memory_extraction === false) {
