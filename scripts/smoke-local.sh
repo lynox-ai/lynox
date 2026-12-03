@@ -177,6 +177,22 @@ step "Install Playwright browsers (if missing)"
 if ! pnpm exec playwright --version >/dev/null 2>&1; then
   die "@playwright/test is not installed. Run: pnpm install"
 fi
+# Playwright does not list Ubuntu 26.04 yet and refuses to install there ("does not support
+# chromium on ubuntu26.04-x64"); its Ubuntu 24.04 build runs on 26.04. An override set from
+# outside always wins.
+if [[ -z "${PLAYWRIGHT_HOST_PLATFORM_OVERRIDE:-}" && -r /etc/os-release ]]; then
+  os_id=$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')
+  os_version=$(sed -n 's/^VERSION_ID=//p' /etc/os-release | tr -d '"')
+  case "$(uname -m)" in
+    x86_64)  os_arch=x64 ;;
+    aarch64) os_arch=arm64 ;;
+    *)       os_arch= ;;
+  esac
+  if [[ "$os_id" == ubuntu && "$os_version" == 26.04 && -n "$os_arch" ]]; then
+    export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE="ubuntu24.04-$os_arch"
+    c_yellow "Ubuntu 26.04: PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=$PLAYWRIGHT_HOST_PLATFORM_OVERRIDE" >&2
+  fi
+fi
 pnpm exec playwright install chromium 2>&1 | tail -3
 
 step "Run smoke tests"
