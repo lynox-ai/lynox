@@ -42,7 +42,7 @@ let listeners: Record<string, () => void>;
 let transcript: unknown;
 
 /** Every request goes to `route` first; then sessions, the registry and transcripts as an idle thread. */
-function serve(route: (url: string, n: number, init?: RequestInit) => Response | Promise<Response> | undefined): void {
+function serve(route: (url: string, n: number, init?: RequestInit) => Response | Promise<Response | undefined> | undefined): void {
 	const seen: Record<string, number> = {};
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
 		const url = String(input);
@@ -77,6 +77,7 @@ function saveThread(messages: unknown[], queue?: unknown[]): void {
 
 const KEY_A = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
 const KEY_B = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
+const RUN_ID = 'cccccccc-3333-4333-8333-cccccccccccc';
 
 beforeEach(async () => {
 	localStorage.clear();
@@ -231,8 +232,8 @@ describe('every way of sending a message again sends its key', () => {
 describe('the answers to a key start nothing', () => {
 	it('turn_in_progress, then 404 on its stream: the conversation is loaded and nothing is sent again', async () => {
 		serve((url) => {
-			if (url.endsWith('/run')) return json({ error: 'This message is already running', code: 'turn_in_progress', runId: 'r9' }, 409);
-			if (url.includes('/runs/r9/stream')) return json({ error: 'not found' }, 404);
+			if (url.endsWith('/run')) return json({ error: 'This message is already running', code: 'turn_in_progress', runId: RUN_ID }, 409);
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return json({ error: 'not found' }, 404);
 			// The run ended before the stream was reached: the transcript holds the message and its answer.
 			if (url.endsWith('/threads/t1/messages')) return json({ messages: [{ role: 'user', content: 'go', client_key: runKeys[0] }, { role: 'assistant', content: 'the answer' }], activeRun: null });
 			return undefined;
@@ -240,7 +241,7 @@ describe('the answers to a key start nothing', () => {
 		await store.sendMessage('go');
 		await settle();
 		expect(runPosts()).toBe(1);
-		const streamAt = calls.findIndex((u) => u.includes('/runs/r9/stream?since=0'));
+		const streamAt = calls.findIndex((u) => u.includes(`/runs/${RUN_ID}/stream?since=0`));
 		expect(streamAt).toBeGreaterThanOrEqual(0);
 		expect(calls.slice(streamAt).some((u) => u.endsWith('/threads/t1/messages'))).toBe(true);
 		expect(store.getMessages().map((m) => m.content)).toEqual(['go', 'the answer']);
@@ -250,14 +251,14 @@ describe('the answers to a key start nothing', () => {
 
 	it('turn_in_progress with a runId attaches to that run\'s stream instead of sending again', async () => {
 		serve((url) => {
-			if (url.endsWith('/run')) return json({ error: 'This message is already running', code: 'turn_in_progress', runId: 'r9' }, 409);
-			if (url.includes('/runs/r9/stream')) return doneStream('from the running turn');
+			if (url.endsWith('/run')) return json({ error: 'This message is already running', code: 'turn_in_progress', runId: RUN_ID }, 409);
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return doneStream('from the running turn');
 			return undefined;
 		});
 		await store.sendMessage('go');
 		await settle();
 		expect(runPosts()).toBe(1);
-		expect(calls.filter((u) => u.includes('/runs/r9/stream'))).toHaveLength(1);
+		expect(calls.filter((u) => u.includes(`/runs/${RUN_ID}/stream`))).toHaveLength(1);
 	});
 
 	it('turn_in_progress without a runId sends the same request again after retryAfterMs', async () => {
@@ -265,16 +266,18 @@ describe('the answers to a key start nothing', () => {
 		let secondAt = 0;
 		serve((url, n) => {
 			if (!url.endsWith('/run')) return undefined;
-			if (n === 1) { firstAt = Date.now(); return json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 300 }, 409); }
+			if (n === 1) { firstAt = Date.now(); return json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 600 }, 409); }
 			secondAt = Date.now();
 			return undefined;
 		});
 		await store.sendMessage('go');
-		await wait(450);
+		await wait(800);
 		await settle();
 		expect(runPosts()).toBe(2);
 		expect(runKeys[1]).toBe(runKeys[0]);
-		expect(secondAt - firstAt).toBeGreaterThanOrEqual(250);
+		// The named wait, not the floor (250 ms) nor the default (1000 ms).
+		expect(secondAt - firstAt).toBeGreaterThanOrEqual(550);
+		expect(secondAt - firstAt).toBeLessThan(950);
 		expect(users()[0]!.failed).toBeFalsy();
 	});
 
@@ -424,5 +427,191 @@ describe('a message the server holds under its key is one bubble', () => {
 		expect(users().find((m) => m.content === 'two')!.queued).toBeFalsy();
 		expect(store.getQueueLength()).toBe(0);
 		expect(runPosts()).toBe(0);
+	});
+});
+
+describe('fixes around the key', () => {
+	it('a new message whose bubble a reopen dropped while it was sent is put back with the key its send carried, and the tap sends that key', async () => {
+		saveThread([]);
+		let releaseRun!: () => void;
+		const runGate = new Promise<void>((r) => { releaseRun = r; });
+		let releaseResume!: () => void;
+		const resumeGate = new Promise<void>((r) => { releaseResume = r; });
+		serve(async (url, n, init) => {
+			if (url.endsWith('/run') && n === 1) { await runGate; return offline(); }
+			if (url.endsWith('/sessions') && typeof init?.body === 'string' && init.body.includes('threadId')) { await resumeGate; }
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		const sentKey = runKeys[0];
+		expect(isChatRunClientKey(sentKey)).toBe(true);
+		// Reopened from the saved copy, which does not hold the message yet.
+		void store.resumeThread('t1');
+		await settle();
+		expect(users()).toHaveLength(0);
+		releaseRun();
+		await settle();
+		const back = users().find((m) => m.content === 'go')!;
+		expect(back.failed).toBe(true);
+		expect(back.turnKey).toBe(sentKey);
+		releaseResume();
+		await settle();
+		const shown = users().find((m) => m.content === 'go')!;
+		await store.retryFailedTurn(shown, 'go');
+		await settle();
+		expect(runKeys).toEqual([sentKey, sentKey]);
+	});
+
+	it('the tap on a failed message no longer on screen sends it as a new bubble with its own key', async () => {
+		serve((url, n) => (url.endsWith('/run') && n === 1 ? offline() : undefined));
+		await store.sendMessage('go');
+		await settle();
+		const key = users()[0]!.turnKey;
+		const offScreen = { ...users()[0]! };
+		await store.retryFailedTurn(offScreen, 'go');
+		await settle();
+		expect(runKeys).toEqual([key, key]);
+		expect(users().filter((m) => m.turnKey === key && !m.failed)).toHaveLength(1);
+	});
+
+	it('a message whose only server row failed stays queued with its entry after a reopen', async () => {
+		saveThread(
+			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
+			[{ id: 'q1', task: 'go', turnKey: KEY_A }],
+		);
+		transcript = {
+			messages: [
+				{ role: 'user', content: 'one', client_key: KEY_B }, { role: 'assistant', content: 'ok' },
+				{ role: 'user', content: 'go', client_key: KEY_A }, { role: 'assistant', content: '', note: { code: 'provider_error' } },
+			],
+			activeRun: null,
+		};
+		// No answer about a review: the queue waits, as after a reload.
+		serve((url) => (url.endsWith('/changeset') ? json({}, 500) : undefined));
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getQueueLength()).toBe(1);
+		expect(users().filter((m) => m.content === 'go' && m.queued && m.queueId === 'q1' && m.turnKey === KEY_A)).toHaveLength(1);
+		expect(runPosts()).toBe(0);
+	});
+
+	it('a failed bubble the server holds as answered under its key does not keep a shorter settled transcript from being taken', async () => {
+		saveThread([
+			{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' },
+			{ role: 'user', content: 'go', turnKey: KEY_A, failed: true },
+		]);
+		transcript = { messages: [{ role: 'user', content: 'go', client_key: KEY_A }, { role: 'assistant', content: 'the answer' }], activeRun: null };
+		serve(() => undefined);
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getMessages().map((m) => m.content)).toEqual(['go', 'the answer']);
+		expect(users()[0]!.failed).toBeFalsy();
+	});
+
+	it('the busy poll keeps polling when an answer to the key ends on a busy 409, and the turn then runs', async () => {
+		const busy = (): Response => json({ error: 'A run is already in progress for this session' }, 409);
+		serve((url, n) => {
+			if (!url.endsWith('/run')) return undefined;
+			if (n === 1 || n === 3) return busy();
+			if (n === 2) return json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 250 }, 409);
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await wait(6700);
+		await settle();
+		expect(runPosts()).toBe(4);
+		expect(new Set(runKeys).size).toBe(1);
+		expect(users()[0]!.failed).toBeFalsy();
+		expect(store.getMessages().some((m) => m.role === 'assistant' && m.content === 'answer')).toBe(true);
+	});
+
+	it('an answer to the key inside the busy poll ends the poll: turn_already_ran loads the conversation', async () => {
+		serve((url, n) => {
+			if (url.endsWith('/run')) return n === 1 ? json({ error: 'A run is already in progress for this session' }, 409) : json({ error: 'This message has already been run', code: 'turn_already_ran' }, 409);
+			if (url.endsWith('/threads/t1/messages')) return json({ messages: [{ role: 'user', content: 'go', client_key: runKeys[0] }, { role: 'assistant', content: 'the answer' }], activeRun: null });
+			return undefined;
+		});
+		await store.sendMessage('go');
+		await wait(3400);
+		await settle();
+		expect(runPosts()).toBe(2);
+		expect(store.getIsStreaming()).toBe(false);
+		expect(store.getMessages().map((m) => m.content)).toEqual(['go', 'the answer']);
+		expect(users()[0]!.queued).toBeFalsy();
+	});
+
+	it('an answer to the key that lands after another thread opened leaves that thread\'s error and state', async () => {
+		let releaseRun!: () => void;
+		const runGate = new Promise<void>((r) => { releaseRun = r; });
+		serve(async (url, n, init) => {
+			if (url.endsWith('/run') && n === 1) { await runGate; return json({ error: 'This message has already been run', code: 'turn_already_ran' }, 409); }
+			if (url.endsWith('/sessions') && typeof init?.body === 'string' && init.body.includes('"t2"')) return json({ error: 'boom' }, 500);
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.resumeThread('t2');
+		await settle();
+		const opened = i18n.t('chat.error_open_thread');
+		expect(store.getChatError()).toBe(opened);
+		releaseRun();
+		await settle();
+		expect(store.getChatError()).toBe(opened);
+		expect(store.getSessionId()).toBe('t2');
+	});
+
+	it('after the most waits for a key being prepared the message is failed and unconfirmed, and nothing more is sent', async () => {
+		serve((url) => (url.endsWith('/run') ? json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 1 }, 409) : undefined));
+		void store.sendMessage('go');
+		await wait(8200);
+		await settle();
+		expect(runPosts()).toBe(31);
+		const msg = users()[0]!;
+		expect(msg.failed).toBe(true);
+		expect(msg.sendUnconfirmed).toBe(true);
+		expect(store.getIsStreaming()).toBe(false);
+		await wait(600);
+		expect(runPosts()).toBe(31);
+	});
+
+	it('after the most waits for a key that could not be checked the message is failed but not unconfirmed: nothing was started', async () => {
+		serve((url) => (url.endsWith('/run') ? json({ error: 'The message could not be checked', code: 'turn_unknown', retryAfterMs: 1 }, 503) : undefined));
+		void store.sendMessage('go');
+		await wait(8200);
+		await settle();
+		expect(runPosts()).toBe(31);
+		expect(users()[0]!.failed).toBe(true);
+		expect(users()[0]!.sendUnconfirmed).toBeFalsy();
+	});
+
+	it('a stop during the wait for a key ends it: the message is failed and unconfirmed, nothing more is sent', async () => {
+		serve((url) => (url.endsWith('/run') ? json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 600 }, 409) : undefined));
+		void store.sendMessage('go');
+		await settle();
+		await store.abortRun();
+		await settle();
+		await wait(800);
+		await settle();
+		expect(runPosts()).toBe(1);
+		expect(users()[0]!.failed).toBe(true);
+		expect(users()[0]!.sendUnconfirmed).toBe(true);
+		expect(store.getIsStreaming()).toBe(false);
+	});
+
+	it('a runId not of the stream id form is not attached to: the same request goes again', async () => {
+		for (const bad of ['../x', 'a/b']) {
+			calls = [];
+			runKeys = [];
+			serve((url, n) => (url.endsWith('/run') && n === 1
+				? json({ error: 'This message is already running', code: 'turn_in_progress', runId: bad, retryAfterMs: 250 }, 409)
+				: undefined));
+			await store.sendMessage(`go ${bad}`);
+			await wait(400);
+			await settle();
+			expect(calls.some((u) => u.includes('/runs/') && u.includes('/stream'))).toBe(false);
+			expect(runPosts()).toBe(2);
+			expect(runKeys[1]).toBe(runKeys[0]);
+		}
 	});
 });

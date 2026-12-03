@@ -40,6 +40,20 @@ function isEmptyAnswer(row: unknown): boolean {
 }
 
 /**
+ * Whether the user row at `i` was answered by nothing but a failure note, or by nothing: the rows
+ * after it, up to the next user row with words, hold nothing the reader could have read. The one
+ * notion of "this send did not run" both the fold below and {@link answeredKeys} read.
+ */
+export function unansweredAt(rows: readonly unknown[], i: number): boolean {
+	for (let j = i + 1; j < rows.length && !isUserText(rows[j]); j++) {
+		const r = rows[j];
+		if (typeof r === 'object' && r !== null && (r as { role?: unknown }).role === 'user') continue;
+		if (!isEmptyAnswer(r)) return false;
+	}
+	return true;
+}
+
+/**
  * A server transcript with each failed send of a message folded into its later send: a user row
  * whose key comes again further on, and that nothing but a failure note (or nothing) answered, is
  * left out. Its note stays where it is. A message a stop left standing with part of an answer
@@ -52,16 +66,28 @@ export function collapseKeyedRetries<T>(rows: readonly T[]): T[] {
 	for (let i = rows.length - 1; i >= 0; i--) {
 		const key = rowKey(rows[i]);
 		if (key === undefined) continue;
-		if (later.has(key)) {
-			let unanswered = true;
-			for (let j = i + 1; j < rows.length && !isUserText(rows[j]); j++) {
-				const r = rows[j];
-				if (typeof r === 'object' && r !== null && (r as { role?: unknown }).role === 'user') continue;
-				if (!isEmptyAnswer(r)) { unanswered = false; break; }
-			}
-			if (unanswered) drop.add(i);
-		}
+		if (later.has(key) && unansweredAt(rows, i)) drop.add(i);
 		later.add(key);
 	}
 	return drop.size === 0 ? [...rows] : rows.filter((_, i) => !drop.has(i));
+}
+
+/**
+ * The keys of the messages a transcript shows as arrived: the last user row with the key was
+ * answered by more than a failure note or nothing ({@link unansweredAt}). A message whose only
+ * row failed is not among them: it was not run, and a local copy waiting to send it again stays.
+ * `keyOf` reads a row's key (a server row's `client_key`, a bubble's `turnKey`).
+ */
+export function answeredKeys<T>(rows: readonly T[], keyOf: (row: T) => string | undefined): Set<string> {
+	const seen = new Set<string>();
+	const answered = new Set<string>();
+	for (let i = rows.length - 1; i >= 0; i--) {
+		const r = rows[i]!;
+		if (typeof r !== 'object' || r === null || (r as { role?: unknown }).role !== 'user') continue;
+		const key = keyOf(r);
+		if (key === undefined || seen.has(key)) continue;
+		seen.add(key);
+		if (!unansweredAt(rows, i)) answered.add(key);
+	}
+	return answered;
 }

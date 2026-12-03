@@ -37,7 +37,7 @@ import { selectPendingPromptHead } from '../utils/pipeline-status.js';
 import { selectReattachTarget, scheduledQuestionWaits, offlineTurnArrived, shouldRefireOfflineTurn, shouldProbeServerAfterStream, trailingTurnNote, appendNoteOnce, type ReattachTarget, type ReattachOutcome } from '../utils/active-runs.js';
 import { originFromEvent, originFromPending, type PromptOrigin } from '../utils/prompt-origin.js';
 import { containedTextKeys, readContainedUnknown, type ContainedUnknown } from './contained-text.js';
-import { newTurnKey, collapseKeyedRetries } from '../utils/chat-turn-key.js';
+import { newTurnKey, collapseKeyedRetries, answeredKeys } from '../utils/chat-turn-key.js';
 import { isChatRunClientKey, isChatRunConflictCode, type ChatRunConflictCode } from '../contract/http.js';
 
 // Re-export the canonical UsageInfo + helpers from the pure module so existing
@@ -1229,11 +1229,11 @@ function carriedOver(m: ChatMessage, serverKeys?: ReadonlySet<string>): boolean 
 	return m.held === true || (m.queued === true && m.queueId !== undefined && messageQueue.some((q) => q.id === m.queueId));
 }
 
-/** The keys of the user messages in a server transcript. */
+/** The keys of the messages a server transcript holds as arrived: a key whose last row only a
+ *  failure note (or nothing) answered is not among them (`answeredKeys`), so a local copy waiting
+ *  to send that message again is kept, with its queue entry. */
 function keysIn(list: readonly ChatMessage[]): Set<string> {
-	const keys = new Set<string>();
-	for (const m of list) if (m.role === 'user' && m.turnKey !== undefined) keys.add(m.turnKey);
-	return keys;
+	return answeredKeys(list, (m) => m.turnKey);
 }
 
 /** How many messages of a local list the server can have: the ones {@link carryHeld} carries
@@ -1603,6 +1603,9 @@ interface TurnStart {
 	epoch: number;
 	/** The run's stream was reached: from here the run's own handling owns the turn. */
 	streaming: boolean;
+	/** The key the turn's requests carry (`client_key`), once its message has one. A bubble put
+	 *  back after a failure takes it: the server may hold the turn under it. */
+	sentKey?: string;
 }
 
 /** Run one turn. Never rejects: a turn that cannot be started is marked failed and reported. */
@@ -1651,7 +1654,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			// It failed before the message was added, or the thread's saved copy predates it: add it,
 			// so the user's text is not lost.
 			const fileNames = files?.map((f) => f.name).join(', ');
-			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, turnKey: turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
+			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, turnKey: turn.sentKey ?? turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 			userMsg = messages[messages.length - 1];
 		}
 		if (userMsg) {
@@ -1961,6 +1964,9 @@ function turnKeyWaitMs(retryAfterMs: number | undefined): number {
 	return Math.min(Math.max(retryAfterMs, 250), 10_000);
 }
 
+/** The form of a run's stream id: the engine makes it with `randomUUID()`. */
+const STREAM_RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** The answer of `/run` to this message's key (`ChatRunConflictBody`): `turn_in_progress` or
  *  `turn_already_ran` on a 409, `turn_unknown` on a 503; null for any other answer. Reads the body
  *  once, through {@link errorBodyOf}. */
@@ -1975,7 +1981,9 @@ async function turnKeyAnswerIn(res: Response): Promise<{ code: ChatRunConflictCo
 	if (!keyed) return null;
 	return {
 		code,
-		...(typeof runId === 'string' && runId !== '' ? { runId } : {}),
+		// Only an id of the form the engine gives a run's stream (a UUID) is attached to; any other
+		// is read as no id, and the same request goes again after the wait.
+		...(typeof runId === 'string' && STREAM_RUN_ID.test(runId) ? { runId } : {}),
 		...(typeof retryAfterMs === 'number' ? { retryAfterMs } : {}),
 	};
 }
@@ -2045,6 +2053,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	turn.userMsg = messages[userMsgIdx] ?? null;
 	// Read once: every send of this turn below (the 404 recovery, the waits, the busy poll) carries it.
 	const turnKey = turn.userMsg ? turnKeyOf(turn.userMsg) : (runOptions?.turnKey ?? newTurnKey());
+	turn.sentKey = turnKey;
 
 	const assistantIdx = messages.length;
 	messages.push({ role: 'assistant', content: '', toolCalls: [] });
@@ -2159,10 +2168,16 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// is followed by a send of anything but this same request.
 	let keyedWaits = 0;
 	/** The wait ran out, or was cut (a stop, another thread): the message is failed, for a tap.
-	 *  `error` is said only when the wait ran out. */
-	const failKeyedTurn = (error: string | null): void => {
+	 *  `error` is said only when the wait ran out. `mayRun`: the server may start or have started
+	 *  the turn (it was being prepared, or a send was cut off on its way), so the message is also
+	 *  unconfirmed and nothing sends it again without asking first. */
+	const failKeyedTurn = (error: string | null, mayRun: boolean): void => {
 		if (sessionId === sid && _resumeGeneration === turnGen) {
-			if (turn.userMsg) { turn.userMsg.queued = false; turn.userMsg.failed = true; }
+			if (turn.userMsg) {
+				turn.userMsg.queued = false;
+				turn.userMsg.failed = true;
+				if (mayRun) turn.userMsg.sendUnconfirmed = true;
+			}
 			const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 			if (a >= 0 && !messages[a]!.content) messages.splice(a, 1);
 			if (error !== null) {
@@ -2186,6 +2201,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			own.sendUnconfirmed = false;
 			own.noResponse = false;
 		}
+		// The list, the streaming state and the error belong to this opening of this thread; after a
+		// switch (or a reopen) they are another chat's, and are left as it has them.
+		if (sessionId !== sid || _resumeGeneration !== turnGen) return;
 		const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 		if (a >= 0 && !messages[a]!.content && !messages[a]!.blocks?.length && !messages[a]!.toolCalls?.length) messages.splice(a, 1);
 		endStreaming(turn.assistantMsg);
@@ -2196,8 +2214,10 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		chatError = null;
 		chatErrorDetail = null;
 	};
-	/** Whether `res` was such an answer, which this then saw through. */
-	const answerTurnKey = async (): Promise<boolean> => {
+	/** Whether `res` was such an answer, which this then saw through. False when it was not, or
+	 *  when a send again got another answer, which is then in `res`. `shared`: the busy poll's own
+	 *  controller, which a stop cuts; without it the waits here get one of their own. */
+	const answerTurnKey = async (shared?: AbortController): Promise<boolean> => {
 		for (;;) {
 			const answer = await turnKeyAnswerIn(res);
 			if (answer === null) return false;
@@ -2222,12 +2242,12 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			}
 			// Still being prepared, or not checked: the same request again after the named wait.
 			if (keyedWaits >= TURN_KEY_MAX_WAITS) {
-				failKeyedTurn(answer.code === 'turn_unknown' ? mapApiError(503, '', undefined, true) : t('chat.error_busy'));
+				failKeyedTurn(answer.code === 'turn_unknown' ? mapApiError(503, '', undefined, true) : t('chat.error_busy'), answer.code === 'turn_in_progress');
 				return true;
 			}
 			keyedWaits++;
-			const controller = new AbortController();
-			_queuePollController = controller;
+			const controller = shared ?? new AbortController();
+			if (!shared) _queuePollController = controller;
 			try {
 				// run-group-starter: the wait the server names before the same message is sent again.
 				await new Promise<void>((resolve) => {
@@ -2235,7 +2255,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 				});
 				if (controller.signal.aborted || sessionId !== sid) {
-					failKeyedTurn(null);
+					failKeyedTurn(null, answer.code === 'turn_in_progress');
 					return true;
 				}
 				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
@@ -2245,10 +2265,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					signal: controller.signal,
 				});
 			} catch (err) {
-				if (controller.signal.aborted) { failKeyedTurn(null); return true; }
+				// Cut on its way: it may have reached the server.
+				if (controller.signal.aborted) { failKeyedTurn(null, true); return true; }
 				throw err;
 			} finally {
-				if (_queuePollController === controller) _queuePollController = null;
+				if (!shared && _queuePollController === controller) _queuePollController = null;
 			}
 		}
 	};
@@ -2386,8 +2407,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		}
 		const POLL_MS = 3000;
 		const MAX_POLLS = 120; // 6 min of polls — long enough to cover heavy research runs (an answer whose body never ends adds up to ERROR_BODY_MS to its poll)
-		_queuePollController = new AbortController();
-		const signal = _queuePollController.signal;
+		const pollController = new AbortController();
+		_queuePollController = pollController;
+		const signal = pollController.signal;
 		let bailedOut = false;
 		let heldForReview = false;
 		let heldByOwnerReview = false;
@@ -2419,7 +2441,13 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				}
 				if (res.status === 409 && await reviewPendingIn(res)) { heldForReview = true; break; }
 				if (res.status === 409 && await ownerReviewPendingIn(res)) { heldByOwnerReview = true; break; }
-				if (await turnKeyAnswerIn(res) !== null) { answeredForKey = true; break; }
+				// An answer to this message's key is seen through; one that ends on another answer
+				// (busy again, a review) is read as any poll's answer, and the poll goes on.
+				if (await turnKeyAnswerIn(res) !== null) {
+					if (await answerTurnKey(pollController)) { answeredForKey = true; break; }
+					if (res.status === 409 && await reviewPendingIn(res)) { heldForReview = true; break; }
+					if (res.status === 409 && await ownerReviewPendingIn(res)) { heldByOwnerReview = true; break; }
+				}
 			}
 		} finally {
 			retryStatus = null;
@@ -2434,7 +2462,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			refusedForOwnerReview();
 			return;
 		}
-		if (answeredForKey && await answerTurnKey()) return;
+		if (answeredForKey) return;
 
 		if (bailedOut) {
 			// Only mutate the reactive messages[] if we're still on the same
@@ -4984,7 +5012,7 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 
 	let res: Response;
 	try {
-		res = await fetch(`${getApiBase()}/runs/${runId}/stream?since=${since}`);
+		res = await fetch(`${getApiBase()}/runs/${encodeURIComponent(runId)}/stream?since=${since}`);
 	} catch {
 		// Network drop — nav poll still reflects the run; user can reload. A turn queued here
 		// waits for the run's end.
@@ -5183,14 +5211,6 @@ export async function resumeThread(threadId: string): Promise<void> {
 				m.queued = false;
 				m.failed = true;
 			}
-		}
-		// A queued bubble and its entry name the same message by one key: a bubble saved before
-		// messages had keys takes the one its entry got on loading.
-		for (const q of messageQueue) {
-			const m = messages.find((x) => x.role === 'user' && x.queueId === q.id);
-			if (!m) continue;
-			if (isChatRunClientKey(m.turnKey)) q.turnKey = m.turnKey;
-			else if (q.turnKey !== undefined) m.turnKey = q.turnKey;
 		}
 	}
 	contextBudget = null;
