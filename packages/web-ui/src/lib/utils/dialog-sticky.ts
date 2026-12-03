@@ -55,8 +55,8 @@ const MARK_HEAD_FALLBACK = 48;
 /**
  * How high the head of a marked part is: from its top to the end of its second line of text (its
  * title with the changed mark, then the line after it: a label such as "Task", or the first line of
- * what it says), so border and padding count too. Read from the rendered text, as the status line's lines are, so it holds at any zoom and
- * text size; null where nothing can be measured.
+ * what it says), so border and padding count too. Read from the rendered text, as the status
+ * line's lines are, so it holds at any zoom and text size; null where nothing can be measured.
  */
 export function markHeadHeight(el: HTMLElement): number | null {
 	if (typeof document === 'undefined' || typeof document.createRange !== 'function') return null;

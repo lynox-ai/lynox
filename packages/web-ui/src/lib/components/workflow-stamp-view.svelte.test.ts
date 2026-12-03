@@ -1108,7 +1108,7 @@ describe('the review keeps its reason and its buttons in sight', () => {
 	// high, scrolled `scrollTop` down. The line is the first thing in its content (at 0), `lineH`
 	// high; the foot `footH`; each stays in sight or not. The changed step starts `markAt` into the
 	// content and is `markH` high. Returns the frame's scroll position after the refusal.
-	// `head`: the measured head of the step (its title and first line); absent, nothing is measured.
+	// `head`: the measured head of the step (its title, then the line after it); absent, nothing is measured.
 	type Geometry = { frameH: number; scrollTop: number; lineH: number; lineStays: boolean; footH: number; footStays: boolean; markAt: number; markH: number; head?: number };
 	async function refusedIn(g: Geometry): Promise<{ top: () => number; mark: HTMLElement | null }> {
 		await open('owner', WF, changedTwice());
@@ -1121,7 +1121,7 @@ describe('the review keeps its reason and its buttons in sight', () => {
 		const realStyle = window.getComputedStyle;
 		const realRect = Element.prototype.getBoundingClientRect;
 		const realRange = document.createRange;
-		// The step's text as laid out: its title line (20), then its first line, ending at `head`.
+		// The step's text as laid out: its title line (20), then the line after it, ending at `head`.
 		document.createRange = (() => ({
 			selectNodeContents: () => undefined,
 			getClientRects: () => (g.head === undefined ? [] : [box(20 + g.markAt - top, 20), box(20 + g.markAt - top + 22, g.head - 22)]),
