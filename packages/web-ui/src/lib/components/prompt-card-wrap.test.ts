@@ -2,6 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PROMPT_EMITTED_TAGS, renderPromptSegments } from '../utils/prompt-markdown.js';
+import { QUOTE_LIKE } from '../utils/value-box.js';
+
+/** A hidden escape, `\\` right before a character the engine escapes (its `&quot;` in markup). */
+const HIDDEN_ESCAPE = new RegExp(`<span class="sr-only">\\\\</span>(?=&quot;|${QUOTE_LIKE.source})`, 'gu');
 
 /** A class that keeps a line from wrapping, scrolls sideways, or sets a width the box cannot hold. */
 const HOLDS_SIDEWAYS = /overflow-x-(auto|scroll|hidden|clip)|overflow-(auto|scroll|hidden|clip)!?$|\[overflow(-x)?:|whitespace-(nowrap|pre|pre-wrap)!?$|text-nowrap|\[white-space:(pre|pre-wrap|nowrap)\]|truncate|break-(keep|normal)|wrap-(normal|break-word)|overflow-wrap:normal|\[word-break:|_table\]:block|table-auto|\[table-layout:auto\]|(^|:)!?(min-)?w-(max|screen|[1-9]|\[)/;
@@ -53,7 +57,12 @@ function valueBoxProblems(html: string): string[] {
 		if (display.includes('inline-block') && !cls.includes('max-w-full')) problems.push('inline-block box without max-w-full');
 		if (!cls.includes('[overflow-wrap:anywhere]')) problems.push('box without [overflow-wrap:anywhere]');
 		for (const c of cls.filter((x) => HOLDS_SIDEWAYS.test(x) || HIDES.test(x))) problems.push(`box class ${c}`);
-		const inner = m[2]!;
+		// The one hidden thing a box may hold: a frame's quotation mark, first or last, for a screen
+		// reader and a copy (a pair the box replaces on the page). Nothing of the value is hidden.
+		// And in a quoted value an escape the engine set, `\` right before the character it escapes:
+		// the value is shown as written, and what a screen reader reads and a copy takes keeps it.
+		const inner = m[2]!.replace(/^<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>/u, '').replace(/<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>$/u, '')
+			.replace(HIDDEN_ESCAPE, '');
 		for (const p of inner.matchAll(/<span\b([^>]*)>/g)) {
 			// A piece without a class attribute is a finding too, not a piece the removal below swallows.
 			const pc = (/\bclass="([^"]*)"/.exec(p[1]!)?.[1] ?? '').split(/\s+/).filter(Boolean);
@@ -122,6 +131,31 @@ describe('a question in the question card hides nothing sideways', () => {
 		expect(valueBoxProblems(html)).toEqual([]);
 	});
 
+	it('a box that holds the frame\'s marks passes, and hides nothing but them', () => {
+		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to “' }, { kind: 'value', text: 'tracking-beispiel.ch/a_b' }, { kind: 'frame', text: '”?' }]);
+		expect(html).toContain('<span class="sr-only">“</span>');
+		expect(valueBoxProblems(html)).toEqual([]);
+		const box = (inner: string): string => `<p><bdi data-foreign-value dir="ltr" class="inline-block max-w-full [overflow-wrap:anywhere]">${inner}</bdi></p>`;
+		const ok = '<span class="inline-block max-w-full break-all">abc</span>';
+		expect(valueBoxProblems(box(`<span class="sr-only">“</span>${ok}<span class="sr-only">”</span>`))).toEqual([]);
+		expect(valueBoxProblems(box(`<span class="sr-only">abc</span>${ok}`)), 'a hidden part of the value').not.toEqual([]);
+		expect(valueBoxProblems(box(`${ok}<span class="sr-only">“</span>${ok}`)), 'a hidden mark in the middle').not.toEqual([]);
+	});
+
+	it('a quoted value\'s box passes with its escapes hidden, and only with an escape', () => {
+		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to “' }, { kind: 'value', text: 'a\\”b\\\\c' }, { kind: 'frame', text: '”?' }]);
+		expect(html).toContain('<span class="sr-only">\\</span>”');
+		expect(valueBoxProblems(html)).toEqual([]);
+		const box = (inner: string): string => `<p><bdi data-foreign-value dir="ltr" class="inline-block max-w-full [overflow-wrap:anywhere]">${inner}</bdi></p>`;
+		const piece = (inner: string): string => `<span class="inline-block max-w-full break-all">${inner}</span>`;
+		expect(valueBoxProblems(box(piece('a<span class="sr-only">\\</span>”b')))).toEqual([]);
+		expect(valueBoxProblems(box(piece('a<span class="sr-only">\\</span>b'))), 'a hidden backslash before a letter').not.toEqual([]);
+		for (const c of ['é', '$', '(', "'", '*'])
+			expect(valueBoxProblems(box(piece(`a<span class="sr-only">\\</span>${c}b`))), `a hidden backslash before ${c}`).not.toEqual([]);
+		expect(valueBoxProblems(box(piece('a<span class="sr-only">\\</span>&quot;b'))), 'before an escaped straight mark').toEqual([]);
+		expect(valueBoxProblems(box(piece('a<span class="sr-only">x</span>”b'))), 'a hidden letter').not.toEqual([]);
+	});
+
 	it('the check of the value box refuses what would hold a line sideways or hide a value', () => {
 		const piece = (cls: string, text: string): string => `<span class="${cls}">${text}</span>`;
 		const box = (cls: string, inner: string): string => `<p>a <bdi data-foreign-value dir="ltr" class="${cls}">${inner}</bdi> b</p>`;
@@ -139,6 +173,23 @@ describe('a question in the question card hides nothing sideways', () => {
 		for (const hides of ['hidden', 'invisible', 'sr-only', 'opacity-0']) {
 			expect(valueBoxProblems(box(`border inline-block max-w-full [overflow-wrap:anywhere] ${hides}`, ok)), `the box ${hides}`).not.toEqual([]);
 			expect(valueBoxProblems(box('border inline-block max-w-full [overflow-wrap:anywhere]', piece(`inline-block max-w-full break-all ${hides}`, 'abc'))), `a piece ${hides}`).not.toEqual([]);
+		}
+	});
+
+	it('the Allow/Deny question\'s head and field wrap every line, runs of spaces included', () => {
+		// The engine's own question renders in its field, not in the markup box: the same rule holds
+		// there. Under `pre-wrap` a run of spaces in a value hangs unseen at a line's end, and what
+		// follows it starts a line that reads as the frame's own.
+		const field = readFileSync(fileURLToPath(new URL('./PromptQuestionField.svelte', import.meta.url)), 'utf-8');
+		for (const marker of ['data-prompt-question', 'data-prompt-head', 'data-prompt-field', 'data-prompt-line']) {
+			const tags = [...field.matchAll(/<(?:div|pre|span)\b[^>]*>/g)].map((m) => m[0]).filter((tag) => new RegExp(`\\b${marker}\\b`).test(tag));
+			expect(tags, marker).toHaveLength(1);
+			const cls = (/\bclass="([^"]*)"/.exec(tags[0]!)?.[1] ?? '').split(/\s+/).filter(Boolean);
+			expect(cls.filter((c) => HOLDS_SIDEWAYS.test(c)), marker).toEqual([]);
+			if (marker === 'data-prompt-head' || marker === 'data-prompt-field') {
+				expect(cls, marker).toContain('[white-space:break-spaces]');
+				expect(cls, marker).toContain('[overflow-wrap:anywhere]');
+			}
 		}
 	});
 
