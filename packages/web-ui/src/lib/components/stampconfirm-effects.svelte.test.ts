@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
+import { _resetManagedStatus } from '../stores/integrations/managed.svelte.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
 // for the client, so it is mounted with the client entry, loaded by path.
@@ -23,11 +24,14 @@ let component: Record<string, unknown> | undefined;
 const before = getLocale();
 let effect = 'notify';
 let posted: unknown[] = [];
+/** What `GET /api/config` says: managed, self-host, or no answer. */
+let instance: 'managed' | 'self' | 'fail' = 'managed';
+let title = 'Rechnung an Meier schicken';
 
 const preview = () => ({
 	expect: 'digest-1', by: 'mandate@kanzlei.example', workflow: null, connections: [],
 	subject: {
-		id: 'r1', effect, source: 'cron', title: 'Rechnung an Meier schicken', description: 'Run the full month-end close and mail it out',
+		id: 'r1', effect, source: 'cron', title, description: 'Run the full month-end close and mail it out',
 		schedule_cron: '0 9 * * 1', watch: null, pipeline_id: null, pipeline_params: null, model_tier: 'opus', wf: null,
 	},
 });
@@ -36,9 +40,13 @@ const json = (status: number, body: unknown): Response => new Response(JSON.stri
 beforeEach(() => {
 	effect = 'notify';
 	posted = [];
+	instance = 'managed';
+	title = 'Rechnung an Meier schicken';
+	_resetManagedStatus();
 	setLocale('de');
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		if (String(url).endsWith('/tasks/r1/stamp-preview')) return json(200, preview());
+		if (String(url).endsWith('/config')) return instance === 'fail' ? json(500, {}) : json(200, { billing_tier_set: instance === 'managed' });
 		if (String(url).endsWith('/tasks/r1/confirm')) { posted.push(JSON.parse(String(init?.body))); return json(200, {}); }
 		return json(404, {});
 	}));
@@ -98,13 +106,57 @@ describe('the stamp of a backup', () => {
 		effect = 'backup';
 		await open();
 		expect(target.querySelector('[data-stamp-backup-name]')?.textContent).toBe('Rechnung an Meier schicken');
-		expect(target.querySelector('[data-stamp-backup-does]')?.textContent).toBe(t('stamp.backup_does'));
+		expect(target.querySelector('[data-stamp-backup-does]')?.textContent).toBe(t('stamp.backup_does_managed'));
 		expect(target.querySelector('[data-stamp-backup]')?.textContent).toContain(t('stamp.backup_name'));
 		expect(target.querySelector('[data-stamp-instruction]')).toBeNull();
 		expect(target.querySelector('[data-stamp-reminder]')).toBeNull();
 		expect(target.textContent).not.toContain('month-end close');
 		expect(target.querySelector('[data-stamp-model]')).toBeNull();
 		expect(target.querySelector('[data-stamp-confirm-button]')).not.toBeNull();
+	});
+});
+
+describe('the backup sentence by kind of instance', () => {
+	// A backup on a self-hosted instance can also go to Google Drive, on a managed one it cannot.
+	// The sentence the owner stamps has to be true for the instance it is shown on.
+	it.each(['de', 'en'] as const)('on a managed instance it leaves Google Drive out (%s)', async (locale) => {
+		effect = 'backup';
+		setLocale(locale);
+		await open();
+		const does = target.querySelector('[data-stamp-backup-does]')?.textContent ?? '';
+		expect(does).toBe(t('stamp.backup_does_managed'));
+		expect(does).not.toContain('Google Drive');
+	});
+
+	it.each(['de', 'en'] as const)('on a self-hosted instance it names the Drive upload as a setting (%s)', async (locale) => {
+		effect = 'backup';
+		instance = 'self';
+		setLocale(locale);
+		await open();
+		const does = target.querySelector('[data-stamp-backup-does]')?.textContent ?? '';
+		expect(does).toBe(t('stamp.backup_does_selfhost'));
+		expect(does).toContain('Google Drive');
+	});
+
+	it('names the Drive upload when it cannot tell which kind of instance this is', async () => {
+		effect = 'backup';
+		instance = 'fail';
+		await open();
+		expect(target.querySelector('[data-stamp-backup-does]')?.textContent).toBe(t('stamp.backup_does_selfhost'));
+	});
+});
+
+describe('a backup whose name hides characters', () => {
+	it('marks them in the name, says so, and offers no confirm', async () => {
+		effect = 'backup';
+		title = 'Backup\u202Enacht';
+		await open();
+		const name = target.querySelector('[data-stamp-backup-name]')?.textContent ?? '';
+		expect(name).not.toBe(title);
+		expect(name).not.toContain('\u202E');
+		expect(name).toContain('nacht');
+		expect(target.querySelector('[data-stamp-hidden-text]')).not.toBeNull();
+		expect(target.querySelector('[data-stamp-confirm-button]')).toBeNull();
 	});
 });
 

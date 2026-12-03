@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { mandateNeedsOwnerStamp } from '../../../../../src/core/request-principal.js';
 import { setLocale, getLocale } from '../i18n.svelte.js';
 import { segments, VALUE_CLOSE, VALUE_OPEN } from './plan-takeover.js';
-import { awaitsOwnerStamp, confirmable, connectionsParts, connectionsSentence, hiddenIn, hiddenNote, hidesText, listedLine, listedNote, paramsOf, readPreview, shownAs, stampable, usesConnections, type StampPreview } from './stamp-confirm.js';
+import { awaitsOwnerStamp, backupDoesKey, confirmable, connectionsParts, connectionsSentence, hiddenIn, hiddenNote, hidesText, listedLine, listedNote, paramsOf, readPreview, shownAs, stampable, usesConnections, type StampPreview } from './stamp-confirm.js';
 
 /** A value someone else wrote, between the marks `shownValue` sets. */
 const v = (x: string): string => `${VALUE_OPEN}${x}${VALUE_CLOSE}`;
@@ -53,6 +53,12 @@ describe('stampable and usesConnections', () => {
 	});
 	it('offers the check only where a run can use a connection', () => {
 		expect(['run_agent', 'run_workflow', 'backup', 'notify', 'bulk_apply', undefined].map((effect) => usesConnections({ effect }))).toEqual([true, true, false, false, false, false]);
+	});
+});
+
+describe('backupDoesKey', () => {
+	it('says the managed sentence only when the engine said the instance is managed', () => {
+		expect((['managed', 'self', 'loading', 'failed'] as const).map(backupDoesKey)).toEqual(['stamp.backup_does_managed', 'stamp.backup_does_selfhost', 'stamp.backup_does_selfhost', 'stamp.backup_does_selfhost']);
 	});
 });
 

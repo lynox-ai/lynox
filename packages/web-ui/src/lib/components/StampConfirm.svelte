@@ -14,7 +14,8 @@
 	import WatchAddress from './WatchAddress.svelte';
 	import WholeValue from './WholeValue.svelte';
 	import { setApart, shownWhole } from '../utils/plan-takeover.js';
-	import { confirmable, connectionsParts, hiddenIn, hiddenNote, hidesText, paramsOf, readPreview, shownAs, type StampPreview } from '../utils/stamp-confirm.js';
+	import { backupDoesKey, confirmable, connectionsParts, hiddenIn, hiddenNote, hidesText, paramsOf, readPreview, shownAs, type StampPreview } from '../utils/stamp-confirm.js';
+	import { loadManagedStatus, managedWayOut } from '../stores/integrations/managed.svelte.js';
 
 	interface Props {
 		id: string;
@@ -81,6 +82,9 @@
 			busy = false;
 		}
 	}
+
+	// Whether this is a managed instance decides the backup sentence (`backupDoesKey`).
+	$effect(() => { void loadManagedStatus(); /* never rejects; until it answers the self-host sentence shows */ });
 
 	$effect(() => {
 		void id;
@@ -172,7 +176,7 @@
 			<div data-stamp-backup>
 				<span class="font-medium">{t('stamp.backup_name')}:</span>
 				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5" data-stamp-backup-name>{markHidden(s.title)}</p>
-				<p class="mt-0.5" data-stamp-backup-does>{t('stamp.backup_does')}</p>
+				<p class="mt-0.5" data-stamp-backup-does>{t(backupDoesKey(managedWayOut()))}</p>
 			</div>
 		{/if}
 		{#if s.schedule_cron}

@@ -188,6 +188,17 @@ export function shownAs(p: StampPreview): 'workflow' | 'reminder' | 'backup' | '
 	return 'instruction';
 }
 
+/**
+ * The sentence that says what a backup does. A backup on an instance a person runs themselves can
+ * also go to Google Drive when the owner turned that on; on a managed instance it cannot
+ * (`driveBackupAllowed`). The managed sentence, which leaves Drive out, is shown only when the
+ * engine said the instance is managed. Until it answers, or when it could not, the self-host
+ * sentence shows: it names Drive as a setting, so it is true on both.
+ */
+export function backupDoesKey(way: 'loading' | 'failed' | 'managed' | 'self'): 'stamp.backup_does_managed' | 'stamp.backup_does_selfhost' {
+	return way === 'managed' ? 'stamp.backup_does_managed' : 'stamp.backup_does_selfhost';
+}
+
 /** B3: what the owner's stamp of a confirmed plan lists (`GET /api/triggers`, owner only). */
 export interface StampListed {
 	lapsed: boolean;
