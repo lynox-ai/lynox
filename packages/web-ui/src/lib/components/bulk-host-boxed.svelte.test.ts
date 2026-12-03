@@ -102,20 +102,22 @@ const hostBoxes = (within: Element | null): string[] => [...(within?.querySelect
 const ownWords = (e: Element | null): string => [...(e?.childNodes ?? [])].filter((n) => !(n instanceof Element && n.matches('code[data-testid="bulk-host"]'))).map((n) => n.textContent ?? '').join('');
 
 describe('the host of a bulk run, boxed where it meets the page\'s words', () => {
-	it('boxes the host in a run\'s label in the list, beside its date and in its column, the label\'s words staying text', async () => {
+	it('boxes the host beside a run\'s date and in its column in the list, and keeps it out of the label', async () => {
 		run = makeRun({ targetSystem: `http:${HOST}`, total: 3 });
 		await renderList();
 		const label = target.querySelector('tbody button');
-		expect(label?.textContent).toBe(tf('bulk.label', { n: '3', target: HOST }));
-		expect(hostBoxes(label)).toEqual([HOST]);
-		expect(ownWords(label)).toBe(tf('bulk.label', { n: '3', target: '' }));
-		expect(hostBoxes(target.querySelector('tbody'))).toEqual([HOST, HOST, HOST]);
+		expect(label?.textContent).toBe(tf('bulk.list_label', { n: '3' }));
+		expect(hostBoxes(label)).toEqual([]);
+		expect(hostBoxes(target.querySelector('[data-testid="bulk-run-host-narrow"]'))).toEqual([HOST]);
+		expect(hostBoxes(target.querySelector('[data-testid="bulk-run-host"]'))).toEqual([HOST]);
+		expect(hostBoxes(target.querySelector('tbody'))).toEqual([HOST, HOST]);
 	});
 
 	it('names a system lynox names itself as text in the list, with no box', async () => {
 		run = makeRun({ targetSystem: 'data_store', total: 1 });
 		await renderList();
-		expect(target.querySelector('tbody button')?.textContent).toBe(tf('bulk.label_one', { n: '1', target: t('bulk.system.data_store') }));
+		expect(target.querySelector('tbody button')?.textContent).toBe(tf('bulk.list_label_one', { n: '1' }));
+		expect(target.querySelector('[data-testid="bulk-run-host"]')?.textContent).toBe(t('bulk.system.data_store'));
 		expect(hostBoxes(target.querySelector('tbody'))).toEqual([]);
 	});
 

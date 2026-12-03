@@ -1339,6 +1339,16 @@ export function bulkLabel(run: Pick<BulkRun, 'kind' | 'total' | 'targetSystem'>,
 	return i18n.tf(run.kind === 'undo' ? `bulk.label_undo${one}` : `bulk.label${one}`, { n, target: bulkSystemName(run.targetSystem, i18n) });
 }
 
+/** A run's label in the list: the same as `bulkLabel` without the host, which the row names once
+ *  on its own (below sm in the date line, from sm in the target column). A run whose list was not
+ *  read (see bulkListUnread) is named by that, as in `bulkLabel`. */
+export function bulkListLabel(run: Pick<BulkRun, 'kind' | 'total'>, i18n: BulkI18n, countsPending = false, listUnread: BulkListUnread | null = null): string {
+	if (listUnread !== null) return i18n.t(BULK_LIST_LABEL_UNREAD_KEY[listUnread]);
+	const one = !countsPending && run.total === 1 ? '_one' : '';
+	const n = countsPending ? i18n.t('bulk.head.counts_pending') : String(run.total);
+	return i18n.tf(run.kind === 'undo' ? `bulk.list_label_undo${one}` : `bulk.list_label${one}`, { n });
+}
+
 /** The undo offer's sentence: written targets only, written plus targets of which it is open
  *  whether the change arrived, or only those. The open ones are named apart from the written ones
  *  (the head's count), because the undo reads them first and resets only where the run's value is. */
@@ -1432,6 +1442,7 @@ export function bulkReadsList(run: Pick<BulkRun, 'phase' | 'haltKey' | 'haltReas
 export type BulkListUnread = 'later' | 'never';
 
 const BULK_LIST_UNREAD_KEY: Record<BulkListUnread, string> = { later: 'bulk.label_list_unread', never: 'bulk.label_list_not_read' };
+const BULK_LIST_LABEL_UNREAD_KEY: Record<BulkListUnread, string> = { later: 'bulk.list_label_list_unread', never: 'bulk.list_label_list_not_read' };
 
 /** Where a run planned from a list stands while it has not read the list and knows no target (see
  *  BulkListUnread), or null. Its size of 0 would read as an empty list, and the dash as a list being
