@@ -3,6 +3,7 @@ import { isMandateTag } from './request-principal.js';
 import { stripHidden } from './hidden-text.js';
 import { deliveryCase, summarizeDelivery, type DeliveryDetail, type DeliverySummary, type NotificationMessage, type NotificationRouter } from './notification-router.js';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
+import { UNKNOWN_GRANT, type ConversationGrantSink } from './conversation-grants.js';
 
 export interface EscalateOpts {
   /** Stable source key — one escalation thread per key, bumped on repeat
@@ -25,8 +26,9 @@ export interface EscalateOpts {
    * The body carries text that came from outside: a model's summary of a page someone else
    * controls. The thread then keeps the record of outside reads (`ConversationLatch`), written
    * with the seed, so the owner's reply there counts as having read outside content and a durable
-   * write it talks the model into is not stored as the owner's. Leave it out only where the body is
-   * lynox's own words.
+   * write it talks the model into is not stored as the owner's. Its grant set gets `unknown` before
+   * the seed, so rows written from the reply carry a source mark: the page belongs to no
+   * connection. Leave it out only where the body is lynox's own words.
    */
   readOutside?: boolean | undefined;
   /** Channel passthrough merged into the push (`threadId` is always added). */
@@ -89,6 +91,7 @@ export function escalateToUser(
   threadStore: ThreadStore | null,
   router: NotificationRouter,
   opts: EscalateOpts,
+  grants?: ConversationGrantSink | null,
 ): { threadId: string } | null {
   if (!threadStore) {
     sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}) }, opts.onReported);
@@ -130,8 +133,22 @@ export function escalateToUser(
     seeds.push({ role: 'user', content: [{ type: 'text', text: opts.opener }] });
   }
   seeds.push({ role: 'assistant', content: [{ type: 'text', text: stripHidden(opts.body) }] });
-  // Armed before the write: the record goes in the seed's transaction, or the seed is not stored.
-  if (opts.readOutside === true) threadStore.armReadOutside(threadId);
+  if (opts.readOutside === true) {
+    // The reply's grant set is rebuilt from the thread's recorded members, and the seed is an
+    // assistant turn the resume does not read for marks: `unknown` goes in before the seed, or
+    // the seed is not stored and only the bare push goes out.
+    try {
+      if (!grants) throw new Error('no grant record');
+      grants.insertConversationGrant(threadId, UNKNOWN_GRANT);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`[escalation] the report's source mark could not be recorded, sent as a push only: ${detail}\n`);
+      sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}) }, opts.onReported);
+      return null;
+    }
+    // Armed before the write: the record goes in the seed's transaction, or the seed is not stored.
+    threadStore.armReadOutside(threadId);
+  }
   threadStore.appendMessages(threadId, seeds, startSeq, { message_count: currentCount + seeds.length });
   // Re-mark unread + bump updated_at → floats to the top of the thread list.
   threadStore.updateThread(threadId, { is_unread: true });
