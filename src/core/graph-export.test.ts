@@ -4,12 +4,12 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, 
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentMemoryDb, AGENT_MEMORY_SCHEMA_VERSION } from './agent-memory-db.js';
+import { AgentMemoryDb, AGENT_MEMORY_SCHEMA_VERSION, listEntitiesAfterOn } from './agent-memory-db.js';
 import { EngineDb } from './engine-db.js';
 import { SubjectStore } from './subject-store.js';
 import { RelationshipStore } from './relationship-store.js';
 import { EXPORT_TABLES } from './export-tables.js';
-import { MASK_TURN, MEMORY_TEXTS_RELATIONSHIPS_NOTE, MEMORY_TEXT_EXPORT_CAP, UNREADABLE_MEMORY_TEXT, graphHoldsRowsNotExported, maskGraphForExport, readHeldGraph, readMemoryTextsForExport, readSubjectsForExport } from './graph-export.js';
+import { MASK_TURN, MEMORY_TEXTS_RELATIONSHIPS_NOTE, collectGraphForExport, MEMORY_TEXT_EXPORT_CAP, UNREADABLE_MEMORY_TEXT, graphHoldsRowsNotExported, maskGraphForExport, readHeldGraph, readMemoryTextsForExport, readSubjectsForExport } from './graph-export.js';
 import type { EntityRecord } from '../types/memory.js';
 import { EXPORT_RELATIONS_PER_ENTITY } from './knowledge-layer.js';
 
@@ -64,6 +64,37 @@ describe('readHeldGraph', () => {
   afterEach(() => {
     engineDb.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('walks a graph past one page by key: every entity once, in key order, not in mention order', async () => {
+    const db = new AgentMemoryDb(file);
+    const ids = Array.from({ length: 450 }, (_, i) => `e${String(i).padStart(3, '0')}`);
+    for (const id of ids) db.createEntity({ id, canonicalName: `Name ${id}`, entityType: 'person', scopeType: 'global', scopeId: 'global', embedding: [0.1, 0.2, 0.3] });
+    db.close();
+    // Mention counts rise with the key, so an offset walk by mention count reads them backwards.
+    const raw = new Database(file);
+    raw.prepare("UPDATE entities SET mention_count = CAST(substr(id, 2) AS INTEGER) + 1").run();
+    raw.close();
+
+    const held = await readHeldGraph({ agentMemoryFile: file, engineDb, subjectGraph: false });
+
+    expect(held.entities.map(e => e.id), 'by key, each once').toEqual(ids);
+    expect(held.mayBeIncomplete).toBe(false);
+  });
+
+  it('reads an entity page by key without the embedding', () => {
+    const db = new AgentMemoryDb(file);
+    for (const id of ['a', 'b', 'c']) db.createEntity({ id, canonicalName: id, entityType: 'person', scopeType: 'global', scopeId: 'global', embedding: [0.5, 0.5] });
+    db.close();
+    const raw = new Database(file, { readonly: true });
+    try {
+      const first = listEntitiesAfterOn(raw, null, 2);
+      expect(first.map(r => r.id), 'first page').toEqual(['a', 'b']);
+      expect(listEntitiesAfterOn(raw, 'b', 2).map(r => r.id), 'the page after the last id').toEqual(['c']);
+      expect(Object.keys(first[0]!), 'the embedding is not read').not.toContain('embedding');
+    } finally {
+      raw.close();
+    }
   });
 
   it('reads the entities and relations a switched-off graph still holds, as complete, without changing the file', async () => {
@@ -833,6 +864,45 @@ describe('readSubjectsForExport', () => {
     } finally {
       SubjectStore.prototype.listEverySubjectAfter = real;
     }
+  });
+});
+
+describe('collectGraphForExport', () => {
+  const entity = (i: number): EntityRecord => ({ id: `e${String(i).padStart(5, '0')}`, canonicalName: `Name ${String(i)}` } as unknown as EntityRecord);
+
+  it('gives the event loop back between the pages of the walk', async () => {
+    const all = Array.from({ length: 200 * 5 }, (_, i) => entity(i));
+    let turned = false;
+    setImmediate(() => { turned = true; });
+    let turnedDuringWalk = false;
+    await collectGraphForExport({
+      listEntities: () => [],
+      listEntitiesAfter: (after, limit) => {
+        if (turned) turnedDuringWalk = true;
+        const from = after === null ? 0 : all.findIndex(e => e.id === after) + 1;
+        return all.slice(from, from + limit);
+      },
+      getEntityRelationsForExport: () => [],
+    });
+    expect(turnedDuringWalk, 'another task ran while the entities were walked').toBe(true);
+  });
+
+  it('gives the event loop back while it reads each entity\'s relations', async () => {
+    const all = Array.from({ length: MASK_TURN * 5 }, (_, i) => entity(i));
+    let turned: boolean | null = null;
+    let turnedDuringRelations = false;
+    const collected = await collectGraphForExport({
+      listEntities: () => [],
+      // The flag is armed from the first relation read, so only a turn inside the relation loop raises it.
+      listEntitiesAfter: (after) => (after === null ? all : []),
+      getEntityRelationsForExport: () => {
+        if (turned === null) { turned = false; setImmediate(() => { turned = true; }); }
+        else if (turned) turnedDuringRelations = true;
+        return [];
+      },
+    });
+    expect(turnedDuringRelations, 'another task ran while the relations were read').toBe(true);
+    expect(collected.entities).toHaveLength(MASK_TURN * 5);
   });
 });
 

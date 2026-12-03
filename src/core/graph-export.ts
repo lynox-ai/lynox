@@ -4,7 +4,7 @@ import type { EntityRecord, KnowledgeGraphStats, RelationRecord } from '../types
 import type { EngineDb } from './engine-db.js';
 import {
   AGENT_MEMORY_SCHEMA_VERSION, activeMemoryCountOn, agentMemoryVersionOn, entityCountOn,
-  entityRelationsForExportOn, listEntitiesOn, relationCountOn,
+  entityRelationsForExportOn, listEntitiesAfterOn, listEntitiesOn, relationCountOn,
 } from './agent-memory-db.js';
 import { toEntityRecord } from './entity-resolver.js';
 import { EXPORT_TABLES } from './export-tables.js';
@@ -61,6 +61,7 @@ export async function collectGraphForExport(source: GraphExportSource): Promise<
     for (let page = 0; page < MAX_PAGES; page++) {
       const batch = await source.listEntities({ limit: PAGE, offset: page * PAGE });
       entities.push(...batch);
+      // No turn here: offset pages are only consistent while nothing else can write between them.
       if (batch.length < PAGE) { truncated = false; break; }
     }
   }
@@ -70,7 +71,10 @@ export async function collectGraphForExport(source: GraphExportSource): Promise<
   }
   const relationSet = new Map<string, ExportRelation>();
   let relationCapHit = false;
+  let read = 0;
   for (const entity of entities) {
+    // One synchronous read per entity: the loop is given back every MASK_TURN entities.
+    if (++read % MASK_TURN === 0) await turn();
     const relations = await source.getEntityRelationsForExport(entity.id);
     if (relations.length >= EXPORT_RELATIONS_PER_ENTITY) relationCapHit = true;
     for (const rel of relations) {
@@ -150,6 +154,9 @@ async function walkByKey(
     entities.push(...batch);
     if (batch.length < PAGE) return entities;
     after = batch[batch.length - 1]!.id;
+    // A store read is synchronous: give the event loop back between pages, so a walk over the
+    // whole cap does not hold every other request.
+    await turn();
   }
   return entities;
 }
@@ -316,6 +323,7 @@ export async function readHeldGraph(opts: {
       if (db) {
         source = {
           listEntities: (o) => listEntitiesOn(db, o).map(toEntityRecord),
+          listEntitiesAfter: (after, limit) => listEntitiesAfterOn(db, after, limit).map(toEntityRecord),
           getEntityRelationsForExport: (id) => entityRelationsForExportOn(db, id, EXPORT_RELATIONS_PER_ENTITY).map(legacyRelationForExport),
         };
         stats = { memoryCount, entityCount: entityCountOn(db), relationCount: relationCountOn(db), communityCount: 0 };
