@@ -346,6 +346,44 @@ describe('a file this conversation created', () => {
     expect(result.is_error).toBe(true);
   });
 
+  it('a move whose file_id is a path to a noted file is refused before any request, and the file stays noted', async () => {
+    const ask = ownerAt('deny');
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner(), conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_drive', { action: 'create_doc', file_name: 'T', content: 'x' });
+    expect(agent.createdDocuments.has(NEW_DRIVE_ID)).toBe(true);
+    sent.length = 0;
+    const result = await call(agent, 'google_drive', { action: 'move', file_id: `./${NEW_DRIVE_ID}`, target_folder_id: 'SharedFolder_0123456789' });
+    expect(String(result.content)).toContain('Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.');
+    // Not even the read of the file's folders.
+    expect(sent).toEqual([]);
+    expect(agent.createdDocuments.has(NEW_DRIVE_ID)).toBe(true);
+  });
+
+  it('a move whose target_folder_id carries a query is refused before any request', async () => {
+    const ask = ownerAt('deny');
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner(), conversationLatch: ConversationLatch.detached() });
+    const result = await call(agent, 'google_drive', { action: 'move', file_id: NEW_DRIVE_ID, target_folder_id: 'SharedFolder_0123456789?addParents=x' });
+    expect(String(result.content)).toContain('Error: "target_folder_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.');
+    expect(sent).toEqual([]);
+  });
+
+  it('a write to a path that leads to a noted file does not count as that file: it is refused as unreadable, and nothing goes to Google', async () => {
+    const ask = ownerAt('allow');
+    const created = new CreatedDocuments();
+    created.note(NEW_DOC_ID);
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(), createdDocuments: created });
+    for (const [tool, input] of [
+      ['google_docs', { action: 'append', document_id: `./${NEW_DOC_ID}`, content: 'x' }],
+      ['google_sheets', { action: 'write', spreadsheet_id: `x/../${NEW_DOC_ID}`, range: 'A1', values: [['x']] }],
+    ] as const) {
+      const result = await call(agent, tool, input);
+      expect(result.is_error, tool).toBe(true);
+      expect(String(result.content), tool).toMatch(/^Not written: the (document|spreadsheet) ID of this call is not a bare Google file ID/);
+    }
+    expect(ask.asked).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
   it('CONTROL: the same ID in another conversation is asked about', async () => {
     const created = new CreatedDocuments();
     created.note(NEW_DOC_ID);

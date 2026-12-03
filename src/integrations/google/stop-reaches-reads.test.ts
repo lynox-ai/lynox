@@ -111,7 +111,7 @@ describe('a stop of the run reaches Google reads', () => {
   });
 
   const readsBeforeWrites: Array<[string, () => Promise<unknown>, string]> = [
-    ['drive move', () => createDriveTool(() => auth()).handler({ action: 'move', file_id: 'f1', target_folder_id: 'folder2' } as never, agent()), 'PATCH'],
+    ['drive move', () => createDriveTool(() => auth()).handler({ action: 'move', file_id: 'File_0123456789', target_folder_id: 'Folder2_0123456789' } as never, agent()), 'PATCH'],
     ['docs append', () => createDocsTool(() => auth()).handler({ action: 'append', document_id: 'd1', content: 'more' } as never, agent()), 'POST'],
   ];
 

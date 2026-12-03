@@ -18,17 +18,26 @@
 /** The shape of a Google file ID; anything else is never noted. */
 const FILE_ID = /^[A-Za-z0-9_-]{10,}$/;
 
+/**
+ * Whether a value is a bare Google file ID: letters, digits, `_` and `-`, at least ten. A path
+ * (`./<id>`, `x/../<id>`) or a query (`<id>?x=1`) is none: put into an address it reaches the same
+ * file, or another request, under a value no exact comparison matches.
+ */
+export function isFileId(v: unknown): v is string {
+  return typeof v === 'string' && FILE_ID.test(v);
+}
+
 export class CreatedDocuments {
   private readonly _ids = new Set<string>();
 
   /** Notes the ID a create call's answer gave. A value in another shape is left out. */
   note(id: unknown): void {
-    if (typeof id === 'string' && FILE_ID.test(id)) this._ids.add(id);
+    if (isFileId(id)) this._ids.add(id);
   }
 
   /** Forgets a file a move took elsewhere; any value, the call's input as the model wrote it. */
   forget(id: unknown): void {
-    if (typeof id === 'string') this._ids.delete(id);
+    if (isFileId(id)) this._ids.delete(id);
   }
 
   /** Whether a create call in this conversation made the file with exactly this ID. */

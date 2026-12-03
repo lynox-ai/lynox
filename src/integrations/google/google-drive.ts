@@ -1,4 +1,5 @@
 import type { ToolEntry, IAgent, PromptText } from '../../types/index.js';
+import { isFileId } from '../../core/created-documents.js';
 import { currentCallSignal } from '../../core/call-connection.js';
 import type { GoogleAuth } from './google-auth.js';
 import { SCOPES } from './google-auth.js';
@@ -523,6 +524,11 @@ async function handleList(auth: GoogleAuth, input: DriveInput): Promise<string> 
 async function handleMove(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.file_id) return 'Error: "file_id" is required for action "move".';
   if (!input.target_folder_id) return 'Error: "target_folder_id" is required for action "move".';
+  // Both go into the address as written: a path in one (`./<id>`) reaches the file under a value
+  // no record of this conversation matches, and a `?` adds parameters to the request. So only a
+  // bare ID is sent, before any request and before the file is forgotten.
+  if (!isFileId(input.file_id)) return 'Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.';
+  if (!isFileId(input.target_folder_id)) return 'Error: "target_folder_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.';
 
   // Get current parents. A read before the write: it ends with the call, and a stopped read
   // sends no move.
