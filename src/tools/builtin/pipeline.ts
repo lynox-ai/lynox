@@ -1236,7 +1236,7 @@ export const RETRY_OTHER_PRINCIPAL_ONE_SHOT_REFUSAL = 'This workflow runs only o
   + 'That new workflow does every step from the start, so first tell the user that steps of the last run may already have changed something, such as sending mail or writing data.';
 
 /** A workflow that runs only once has run, and what its run produced is no longer held: its chat was
- *  deleted, the process restarted, or newer runs pushed it out. A retry has nothing to continue from
+ *  deleted, or newer runs pushed its state out while the plan itself is still held. A retry has nothing to continue from
  *  and a fresh run is refused, so both say the one way that works: plan it anew (U-515). */
 export const RUN_ONCE_STATE_GONE_REFUSAL = 'This workflow runs only once and has already run, so it cannot be retried and cannot be run again from the start either; do not offer either. '
   + '(The record of its last run is no longer kept, so a retry has nothing to continue from.) If the user wants it done again, offer to plan it anew as a new workflow. '

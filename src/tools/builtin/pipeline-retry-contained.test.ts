@@ -200,7 +200,7 @@ describe('a retry after the chat that ran the workflow was deleted', () => {
 
   it('refuses a retry and a fresh run alike with the way that works, and a new workflow then runs', async () => {
     await firstRun('chat-gone-3');
-    // Its run still held, a fresh run is refused as already executed, and a retry would go.
+    // Its run still held, a fresh run is refused as already executed.
     expect(await runWorkflowTool.handler({ workflow_id: ID }, chat('chat-other'))).toBe(`Error: Workflow "${ID}" has already been executed.`);
     forgetExecutedStatesOfChat('chat-gone-3', [ID]);
     expect(await retry(chat('chat-other'))).toBe(GONE);
