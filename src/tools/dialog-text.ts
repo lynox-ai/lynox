@@ -988,7 +988,8 @@ export interface SheetsNoteDialog {
    * question's own words, not as a value; a test holds the two equal. The number is written out too.
    */
   readonly formulaOnlyShown: PromptText;
-  /** Why the button that writes formulas is not offered to someone the owner let in. */
+  /** Why the button that writes formulas is not offered to someone the owner let in, and what they
+   *  can do instead. Names the button by its label, as `formulaOnlyShown` does. */
   readonly formulaOnlyOwner: PromptText;
   /** A cell named by its place in the values given, when the range names no first cell. */
   readonly cellPlace: (row: number, value: number, appended: boolean) => string;
@@ -1008,7 +1009,7 @@ export const SHEETS_NOTE_DIALOG: Readonly<Record<DialogLanguage, SheetsNoteDialo
     formulaFetches: pv`A formula can make Google fetch an address and send data from the sheet with it. IMPORTXML, IMPORTHTML, IMPORTDATA, IMPORTFEED, IMPORTRANGE and IMAGE are examples; other functions can do it too. The address need not be written out: a formula can build it from other cells.`,
     formulaMore: (n) => pv`and ${n} more`,
     formulaOnlyShown: pv`Writing as formulas is offered only when every formula is shown here. To write them as formulas, ask in the chat to write at most 5 at a time.`,
-    formulaOnlyOwner: pv`In this session, cells are written as text only: only the owner of this instance can write formulas after content from outside.`,
+    formulaOnlyOwner: pv`“Write as formulas” is not offered here: after content from outside, only the owner of this instance can have formulas written. If they should be formulas, ask the owner.`,
     cellPlace: (row, value, appended) => `${ordinal(row)} ${appended ? 'new row' : 'row'}, ${ordinal(value)} value`,
     formatHead: (n) => n === 1
       ? pv`This chat has read content from outside lynox, such as a web page, an email or a file. 1 of these requests can write cell content or a rule, or change what a reader sees in a cell or sheet, such as a number pattern, a link, the text direction or hidden rows. Content and rules can hold a formula, which Google runs on its side.`
@@ -1024,7 +1025,7 @@ export const SHEETS_NOTE_DIALOG: Readonly<Record<DialogLanguage, SheetsNoteDialo
     formulaFetches: pv`Eine Formel kann Google eine Adresse abrufen lassen und dabei Daten aus der Tabelle mitschicken. IMPORTXML, IMPORTHTML, IMPORTDATA, IMPORTFEED, IMPORTRANGE und IMAGE sind Beispiele; andere Funktionen können das auch. Die Adresse muss nicht ausgeschrieben sein: Eine Formel kann sie aus anderen Zellen zusammensetzen.`,
     formulaMore: (n) => pv`und ${n} weitere`,
     formulaOnlyShown: pv`„Als Formeln schreiben“ steht nur zur Wahl, wenn hier jede Formel gezeigt wird. Willst du sie als Formeln schreiben, bitte im Chat darum, höchstens 5 auf einmal zu schreiben.`,
-    formulaOnlyOwner: pv`In dieser Sitzung werden Zellen nur als Text geschrieben: Formeln nach Inhalt von aussen kann nur der Inhaber dieser Instanz schreiben.`,
+    formulaOnlyOwner: pv`„Als Formeln schreiben“ steht hier nicht zur Wahl: Nach Inhalt von aussen kann nur der Inhaber dieser Instanz Formeln schreiben lassen. Sollen es Formeln sein, bitte ihn darum.`,
     cellPlace: (row, value, appended) => `${row}. ${appended ? 'neue Zeile' : 'Zeile'}, ${value}. Wert`,
     formatHead: (n) => n === 1
       ? pv`Dieser Chat hat Inhalt von aussen gelesen, etwa eine Webseite, eine E-Mail oder eine Datei. 1 dieser Anfragen kann Zellinhalt oder eine Regel schreiben oder ändern, was jemand in einer Zelle oder einem Blatt sieht, etwa ein Zahlenformat, einen Link, die Schreibrichtung oder ausgeblendete Zeilen. Inhalt und Regeln können eine Formel enthalten, die Google bei sich ausführt.`

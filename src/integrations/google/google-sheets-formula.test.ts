@@ -627,7 +627,7 @@ describe('google_sheets for someone the owner let in, after content from outside
   beforeEach(() => { vi.clearAllMocks(); });
 
   const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'helper@example.org', mandateId: 'TEST-MANDATE-1' };
-  const ONLY_OWNER = 'In this session, cells are written as text only: only the owner of this instance can write formulas after content from outside.';
+  const ONLY_OWNER = '“Write as formulas” is not offered here: after content from outside, only the owner of this instance can have formulas written. If they should be formulas, ask the owner.';
   const write = { action: 'write' as const, spreadsheet_id: 'sid', range: 'Sheet1!B2:C3', values: [['Name', FETCHING], ['=B2', 'Bob']] };
   const append = { action: 'append' as const, spreadsheet_id: 'sid', range: 'Sheet1!A:B', values: [['Carol', FETCHING]] };
   const RANGE = { sheetId: 0, startRowIndex: 0, endRowIndex: 1 };
@@ -667,6 +667,7 @@ describe('google_sheets for someone the owner let in, after content from outside
     const a = agent('sawUntrustedData', 'cancel', MANDATE);
     await createSheetsTool(auth).handler({ ...write, values: Array.from({ length: FORMULAS_SHOWN + 1 }, () => ['=A1']) }, a);
     expect(flattenPrompt(asked(a).prompt).split('\n').slice(-2)).toEqual(['and 1 more', ONLY_OWNER]);
+    expect(flattenPrompt(asked(a).prompt)).not.toContain(HIDDEN);
     expect(asked(a).options).toEqual(['as-text', 'cancel']);
   });
 
@@ -681,6 +682,14 @@ describe('google_sheets for someone the owner let in, after content from outside
   it('refuses a format call with a request that writes cell content, without asking or sending', async () => {
     const a = agent('sawUntrustedData', 'confirm', MANDATE);
     const result = await createSheetsTool(auth).handler({ action: 'format', spreadsheet_id: 'sid', format_requests: [BORDERS, FORMULA_CELLS] }, a);
+    expect(result).toBe(MANDATE_FORMAT_REFUSAL);
+    expect(a.promptUser).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses more content-writing requests than a question shows with its own text, not with advice to split', async () => {
+    const a = agent('sawUntrustedData', 'confirm', MANDATE);
+    const result = await createSheetsTool(auth).handler({ action: 'format', spreadsheet_id: 'sid', format_requests: Array.from({ length: FORMAT_REQUESTS_SHOWN + 1 }, () => FORMULA_CELLS) }, a);
     expect(result).toBe(MANDATE_FORMAT_REFUSAL);
     expect(a.promptUser).not.toHaveBeenCalled();
     expect(mockFetch).not.toHaveBeenCalled();
@@ -705,7 +714,7 @@ describe('google_sheets for someone the owner let in, after content from outside
   it('says why in German', async () => {
     const a = { ...agent('sawUntrustedData', 'cancel', MANDATE), dialogLanguage: 'de' } as IAgent;
     await createSheetsTool(auth).handler(write, a);
-    expect(flattenPrompt(asked(a).prompt).split('\n').at(-1)).toBe('In dieser Sitzung werden Zellen nur als Text geschrieben: Formeln nach Inhalt von aussen kann nur der Inhaber dieser Instanz schreiben.');
+    expect(flattenPrompt(asked(a).prompt).split('\n').at(-1)).toBe('„Als Formeln schreiben“ steht hier nicht zur Wahl: Nach Inhalt von aussen kann nur der Inhaber dieser Instanz Formeln schreiben lassen. Sollen es Formeln sein, bitte ihn darum.');
   });
 });
 

@@ -356,7 +356,7 @@ function formatRequestsNote(requests: readonly unknown[], said: SheetsNoteDialog
 /** Said to the model when a format call of someone the owner let in carries a request that can
  *  write cell content or a rule after content from outside: they would answer its question
  *  themselves, so it is not asked. */
-export const MANDATE_FORMAT_REFUSAL = 'Error: this chat has read content from outside lynox, and in this session a "format" call may carry only pure formatting (borders, merges, sizes, bands, colours, bold): a request that can write cell content or a rule is not sent. Write cell content with "write" or "append", where a formula is written as text. Nothing was sent.';
+export const MANDATE_FORMAT_REFUSAL = 'Error: this chat has read content from outside lynox, and in this chat a "format" call may carry only pure formatting (borders, merges, sizes, bands, colours, bold): a request that can write cell content or a rule is not sent. Write cell content with "write" or "append", where a formula is written as text. Nothing was sent.';
 
 // === Tool Creation ===
 
@@ -482,9 +482,10 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
           // A format call is asked about as one batch: a request that can write cell content or a
           // rule is shown in full beside the question, and the answer covers every request in it.
           const requests = tainted && input.action === 'format' ? formatRequestsNote(input.format_requests ?? [], SHEETS_NOTE_DIALOG[language]) : null;
-          if (requests !== null && 'refusal' in requests) return requests.refusal;
           // Someone the owner let in would answer the question about these requests themselves.
+          // Before the advice to split, which would not help them.
           if (requests !== null && !byOwner) return MANDATE_FORMAT_REFUSAL;
+          if (requests !== null && 'refusal' in requests) return requests.refusal;
           if (formulas.length === 0) {
             // Only the `confirm` key goes ahead; its button names `action`, which decides nothing.
             const consent = decideConsent('google', await agent.promptUser(requests === null ? confirmMsg : joinPrompts([confirmMsg, requests.note], '\n\n'), consentOptions('google'), consentMeta('google', undefined, action)));
