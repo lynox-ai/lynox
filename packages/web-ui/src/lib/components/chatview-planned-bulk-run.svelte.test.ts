@@ -137,7 +137,7 @@ describe('the button that opens a bulk run bulk_plan recorded', () => {
 	it('is not shown for an answer whose plan was refused, which streams no run', async () => {
 		await turnThenRender('Hallo', [
 			['tool_call', { name: 'bulk_plan', input: { target_system: 'workspace' } }],
-			['tool_result', { name: 'bulk_plan', result: 'Error: Give exactly one of source_file, source_collection or source_list.' }],
+			['tool_result', { name: 'bulk_plan', result: 'Error: Give exactly one of source_file, source_collection or source_list.', isError: true }],
 		]);
 		expect(links()).toEqual([]);
 	});
