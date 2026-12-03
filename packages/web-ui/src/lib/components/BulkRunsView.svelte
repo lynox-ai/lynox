@@ -160,7 +160,7 @@
 			{:else if runs.length === 0}
 				<!-- The list could not be read: the error above stands alone. -->
 			{:else}
-				<div class="overflow-x-auto">
+				<div class="overflow-x-auto @container">
 					<table class="w-full text-sm">
 						<thead>
 							<tr class="text-left text-xs text-text-subtle border-b border-border">
@@ -184,11 +184,17 @@
 										     the run reads its list the title already says „– Ziele“: the line is the date alone. -->
 										<div class="text-xs text-text-subtle">{#if countText(run) !== '' && !bulkReadsList(run)}<span class="sr-only sm:hidden" data-testid="bulk-run-count-narrow-label">{`${t('bulk.col.targets')}: `}</span><span class="sm:hidden font-mono" data-testid="bulk-run-count-narrow">{countText(run)}</span><span class="sm:hidden">{NARROW_SEP}</span>{/if}{when(run.createdAt)}<span class="block sm:hidden [overflow-wrap:anywhere]" data-testid="bulk-run-host-narrow">{@render system(run)}</span></div>
 									</td>
-									<td class="py-2 pr-3 hidden sm:table-cell" data-testid="bulk-run-host">{@render system(run)}</td>
+									<!-- From md the target column comes before the status column (U-338): the host box is as wide as the
+									     host while the list leaves the other columns their least width (24rem with this cell's padding),
+									     and breaks after a dot as below md where it does not. The list never scrolls sideways for it.
+									     On the box, not the cell: a browser ignores a cell's width rules, and the box's <wbr> breaks even
+									     under nowrap. A max-width caps the box's own width, so the table sees the capped width too. -->
+									<td class="py-2 pr-3 hidden sm:table-cell md:[&_code]:w-max md:[&_code]:max-w-[calc(100cqw-24rem)]" data-testid="bulk-run-host">{@render system(run)}</td>
 									<td class="py-2 pr-3">
-										<!-- Below sm the chip may break after its „·“ and nowhere else, so the status column is as wide as
-										     its longest part and the run column gets the rest; from sm it stays on one line (U-352). -->
-										<span class="{chipClass} sm:whitespace-nowrap {run.phase === 'done' ? 'bg-success/15 text-success' : run.haltReason && !bulkWaitsForStart(run) ? 'bg-warning/15 text-warning' : 'bg-bg-muted text-text-muted'}" data-testid="bulk-run-phase"><span class="whitespace-nowrap">{chip.head}</span>{chip.tail !== null ? ' ' : ''}{#if chip.tail !== null}<span class="whitespace-nowrap">{chip.tail}</span>{/if}</span>
+										<!-- The chip may break after its „·“ and nowhere else: below sm the status column is as wide as
+										     its longest part and the run column gets the rest (U-352); from sm to md it stays on one line;
+										     from md the host keeps its width and the chip gives way (U-338). -->
+										<span class="{chipClass} sm:whitespace-nowrap md:whitespace-normal {run.phase === 'done' ? 'bg-success/15 text-success' : run.haltReason && !bulkWaitsForStart(run) ? 'bg-warning/15 text-warning' : 'bg-bg-muted text-text-muted'}" data-testid="bulk-run-phase"><span class="whitespace-nowrap">{chip.head}</span>{chip.tail !== null ? ' ' : ''}{#if chip.tail !== null}<span class="whitespace-nowrap">{chip.tail}</span>{/if}</span>
 										{#if run.writeForm === 'unmeasured'}
 											<span class="{chipClass} whitespace-nowrap bg-warning/15 text-warning">{t('bulk.unmeasured_chip')}</span>
 										{/if}
