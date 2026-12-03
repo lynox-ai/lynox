@@ -292,14 +292,15 @@ function otherRunPhrase(run: OtherRun): string {
   return 'the last run of a trigger whose workflow\'s author cannot be read';
 }
 
+/** Every set of caps a stop's way out can name (`budgetCapsToWaitFor`): one, the other, or both. */
+const BUDGET_WAIT_CAPS: readonly (readonly BudgetCapName[])[] = [['daily'], ['monthly'], ['daily', 'monthly']];
+
 /**
  * The worker's notices that are functions. Each is either listed with every sentence it can
  * return, all fixed (out of a closed set, never a value from a run), or named as one that
  * puts in a value and so stays out of the results lynox shows freely. A new notice that is a
  * function must be put in one of the two; a test fails until it is.
  */
-/** Every set of caps a stop's way out can name (`budgetCapsToWaitFor`): one, the other, or both. */
-const BUDGET_WAIT_CAPS: readonly (readonly BudgetCapName[])[] = [['daily'], ['monthly'], ['daily', 'monthly']];
 export const FIXED_NOTICE_SENTENCES: { readonly [K in keyof WorkerNotices]?: (notices: WorkerNotices) => readonly string[] } = {
   memberEndForMandates: (notices) => MEMBER_ENDS.map((end) => notices.memberEndForMandates(end)),
   resumedRunNotContained: (notices) => [true, false].map((provisioned) => notices.resumedRunNotContained(provisioned)),
