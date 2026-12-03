@@ -61,8 +61,8 @@ export async function collectGraphForExport(source: GraphExportSource): Promise<
     for (let page = 0; page < MAX_PAGES; page++) {
       const batch = await source.listEntities({ limit: PAGE, offset: page * PAGE });
       entities.push(...batch);
+      // No turn here: offset pages are only consistent while nothing else can write between them.
       if (batch.length < PAGE) { truncated = false; break; }
-      await turn();
     }
   }
   if (truncated) {
