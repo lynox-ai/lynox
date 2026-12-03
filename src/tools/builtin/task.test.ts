@@ -1519,6 +1519,11 @@ describe('Task Tools', () => {
         `    The last run of this trigger recorded text. ${person} set up or changed ${what}, so lynox does not repeat that text here. You can read it under Activity & Cost → ${where}.`;
       const NOTE_DE = (person: string, what = 'Den Trigger', where = 'Verlauf'): string =>
         `    Der letzte Lauf dieses Triggers hat einen Text aufgezeichnet. ${what} hat ${person} eingerichtet oder geändert, darum gibt lynox diesen Text hier nicht wieder. Du liest ihn unter Aktivität & Kosten → ${where}.`;
+      // A person with access reading the run of their own plan: told it is theirs, word for word (U-512).
+      const OWN_EN = (what: 'trigger' | 'workflow', where = 'History'): string =>
+        `    The last run of this trigger recorded text. You set up or changed ${what === 'workflow' ? "this trigger's workflow" : 'this trigger'}; lynox does not repeat text from such runs here. You can read it under Activity & Cost → ${where}.`;
+      const OWN_DE = (what: 'trigger' | 'workflow', where = 'Verlauf'): string =>
+        `    Der letzte Lauf dieses Triggers hat einen Text aufgezeichnet. ${what === 'workflow' ? 'Den Workflow dieses Triggers' : 'Den Trigger'} hast du eingerichtet oder geändert; Texte aus solchen Läufen gibt lynox hier nicht wieder. Du liest ihn unter Aktivität & Kosten → ${where}.`;
       /** No byte of the recorded text reaches the result: not the whole, not a piece of it. */
       const noByteOf = (out: string, recorded: string): void => {
         expect(out).not.toContain(recorded);
@@ -1645,7 +1650,7 @@ describe('Task Tools', () => {
         expect(owners[1]).toBe(NOTE_EN('eva@firm.example', "this trigger's workflow", 'Workflows'));
       });
 
-      it('a mandate reads its own workflow with its own address', async () => {
+      it('a mandate reads its own workflow as its own, in either language: withheld, not in the third person', async () => {
         history.insertPlannedPipeline({ id: 'wf-own', name: 'Export', goal: '', steps: [{ id: 'export', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-11-01T00:00:00.000Z', template: true }, { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal);
         const id = await mkSchedule('Own workflow check');
         setTrigger(id, 'target_workflow_id', 'wf-own');
@@ -1653,8 +1658,33 @@ describe('Task Tools', () => {
         const eva = { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal;
         const out = await taskListTool.handler({}, makeAgent(undefined, eva));
         const rest = after(out, 'Own workflow check');
-        expect(rest[1]).toBe(NOTE_EN('eva@firm.example', "this trigger's workflow", 'Workflows'));
+        expect(rest[1]).toBe(OWN_EN('workflow', 'Workflows'));
         noByteOf(out, NOTE);
+        const de = after(await taskListTool.handler({}, { ...makeAgent(undefined, eva), noticeLanguage: 'de' } as IAgent), 'Own workflow check');
+        expect(de[1]).toBe(OWN_DE('workflow', 'Workflows'));
+        // Control: the owner reads who made it.
+        expect(after(await taskListTool.handler({}, makeAgent()), 'Own workflow check')[1]).toBe(NOTE_EN('eva@firm.example', "this trigger's workflow", 'Workflows'));
+      });
+
+      it('a mandate reads its own trigger, and one it last changed, as its own in either language; another mandate reads them in the third person', async () => {
+        const id = await mkSchedule('Own trigger check');
+        setTrigger(id, 'created_by', 'mandate:eva@firm.example');
+        failWith(id, NOTE);
+        const eva = { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' } as RequestPrincipal;
+        const bob = { kind: 'mandate', email: 'bob@firm.example', mandateId: 'grant-bob' } as RequestPrincipal;
+        const out = await taskListTool.handler({}, makeAgent(undefined, eva));
+        expect(after(out, 'Own trigger check')[1]).toBe(OWN_EN('trigger'));
+        noByteOf(out, NOTE);
+        expect(after(await taskListTool.handler({}, { ...makeAgent(undefined, eva), noticeLanguage: 'de' } as IAgent), 'Own trigger check')[1]).toBe(OWN_DE('trigger'));
+        expect(after(await taskListTool.handler({}, makeAgent(undefined, bob)), 'Own trigger check')[1]).toBe(NOTE_EN('Someone with access'));
+        // The owner's trigger that eva last changed is hers to read as her own; created by her and
+        // last changed by bob, it is not.
+        const changed = await mkSchedule('Changed trigger check');
+        setTrigger(changed, 'mandate_editor', 'mandate:eva@firm.example');
+        failWith(changed, NOTE);
+        expect(after(await taskListTool.handler({}, makeAgent(undefined, eva)), 'Changed trigger check')[1]).toBe(OWN_EN('trigger'));
+        setTrigger(id, 'mandate_editor', 'mandate:bob@firm.example');
+        expect(after(await taskListTool.handler({}, makeAgent(undefined, eva)), 'Own trigger check')[1]).toBe(NOTE_EN('Someone with access'));
       });
 
       it('a mandate reads its own workflow another mandate last changed as a mandate\'s, without whose', async () => {
