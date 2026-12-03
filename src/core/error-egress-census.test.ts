@@ -238,7 +238,6 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; why: string 
     { marker: 'prompt drain failed for', count: 1, why: 'a prompt expiry UPDATE by id' },
     { marker: 'prompt detach failed for', count: 1, why: 'a trigger release UPDATE by id' },
     { marker: 'un-park failed for', count: 1, why: 'the end of a trigger wait: SQLite' },
-    { marker: 'recording an escalation start failed', count: 1, why: 'a SQLite write of the trigger id and a timestamp' },
   ],
   'core/wire-capture.ts': [
     { marker: 'wire capture sink refused', count: 1, why: 'reason is built from the env-configured sink path and its file mode' },
@@ -294,8 +293,6 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; why: string 
   'core/engine.ts': [
     { marker: '[engine] LLM client init failed', count: 1, why: 'the SDK client constructors run offline; their errors are lynox or SDK text about the provider setup' },
     { marker: 'could not get its source columns and refuses writes until a restart migrates it', count: 1, why: 'the SQLite text of a failed table-info read or ALTER TABLE ADD COLUMN on the store: it names the table, column or constraint, never a row value; the table name in it is the one the same line already prints' },
-    { marker: '[escalation] recording the delivery failed', count: 1, why: 'a SQLite UPDATE binding a fixed delivery summary' },
-    { marker: '[escalation] a hook failed on the delivery', count: 1, why: 'the engine own hook posts a fixed body and swallows its fetch; an embedder hook is its own code' },
     { marker: 'Grant backfill failed', count: 1, why: 'backfillGrants and checkFingerprints read the ledger and the vault, no provider' },
     { marker: 'Grant host recompute failed', count: 1, why: 'recomputeGrantHosts, the same ledger write as above' },
     { marker: '[lynox:vault-bindings] Migration failed', count: 1, why: 'binds vault names to the hosts of stored profiles' },
@@ -334,6 +331,7 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; why: string 
     { marker: 'data dir scan failed', count: 1, why: 'fs errno naming entries of the configured data directory, an operator path, not workspace content' },
     { marker: 'Grant for the credential write to', count: 1, why: 'secretWritten mints a grant locally after the vault write' },
     { marker: 'TLS setup failed', count: 1, why: 'fs errno on the env-set cert and key paths, or the TLS code for a PEM it cannot load; no key material is quoted' },
+    { marker: 'migration: a request to the target', count: 1, why: 'unsent is a boolean from startsWith; the line prints only the error name' },
   ],
   'tools/builtin/http.ts': [
     { marker: 'api_setup did not load', count: 1, why: 'a failed dynamic import of a lynox module; a store connection never renews here' },
@@ -402,12 +400,12 @@ it('names a judgement whose sink moved away or multiplied', () => {
 /** Raw sinks per file as of this change. A rise fails (a new sink); a drop asks to lower it here. */
 const FROZEN: Record<string, number> = {
   'core/api-store.ts': 6,
-  'core/config.ts': 2,
+  'core/config.ts': 1,
   'core/cp-trail.ts': 2,
   'core/crm.ts': 1,
   'core/engine-db.ts': 1,
   'core/engine-init.ts': 1,
-  'core/engine.ts': 32,
+  'core/engine.ts': 30,
   'core/escalation.ts': 1,
   'core/knowledge-layer.ts': 8,
   'core/knowledge-store.ts': 2,
@@ -421,7 +419,7 @@ const FROZEN: Record<string, number> = {
   'core/speak/mistral-voxtral-tts.ts': 1,
   'core/transcribe/mistral-voxtral.ts': 2,
   'core/wire-capture.ts': 2,
-  'core/worker-loop.ts': 11,
+  'core/worker-loop.ts': 10,
   'core/workflow-questions.ts': 4,
   'egress-proxy/main.ts': 1,
   'egress-proxy/server.ts': 1,
@@ -431,7 +429,7 @@ const FROZEN: Record<string, number> = {
   'integrations/microsoft/microsoft-auth.ts': 1,
   'integrations/push/web-push-channel.ts': 1,
   'scripts/subject-sweep.ts': 3,
-  'server/http-api.ts': 8,
+  'server/http-api.ts': 9,
   'shell-sidecar/exec-daemon.ts': 2,
   'tools/builtin/http.ts': 1,
 };
