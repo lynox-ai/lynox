@@ -185,11 +185,11 @@
 										<div class="text-xs text-text-subtle">{#if countText(run) !== '' && !bulkReadsList(run)}<span class="sr-only sm:hidden" data-testid="bulk-run-count-narrow-label">{`${t('bulk.col.targets')}: `}</span><span class="sm:hidden font-mono" data-testid="bulk-run-count-narrow">{countText(run)}</span><span class="sm:hidden">{NARROW_SEP}</span>{/if}{when(run.createdAt)}<span class="block sm:hidden [overflow-wrap:anywhere]" data-testid="bulk-run-host-narrow">{@render system(run)}</span></div>
 									</td>
 									<!-- From md the target column comes before the status column (U-338): the host box is as wide as the
-									     host while the list leaves the other columns their least width (24rem with this cell's padding),
-									     and breaks after a dot as below md where it does not. The list never scrolls sideways for it.
-									     On the box, not the cell: a browser ignores a cell's width rules, and the box's <wbr> breaks even
-									     under nowrap. A max-width caps the box's own width, so the table sees the capped width too. -->
-									<td class="py-2 pr-3 hidden sm:table-cell md:[&_code]:w-max md:[&_code]:max-w-[calc(100cqw-24rem)]" data-testid="bulk-run-host">{@render system(run)}</td>
+									     host while the list leaves the other columns their least width, and breaks after a dot as below md
+									     where it does not. 28rem with this cell's padding: measured in Chrome, the four other columns need
+									     at most 410px (DE, an undo's title, every status chip, „1500/1500“, „1234.56 USD“); the rest is room
+									     for a longer count or amount. On the box, not the cell: a browser ignores a cell's max-width. -->
+									<td class="py-2 pr-3 hidden sm:table-cell md:[&_code]:w-max md:[&_code]:max-w-[calc(100cqw-28rem)]" data-testid="bulk-run-host">{@render system(run)}</td>
 									<td class="py-2 pr-3">
 										<!-- The chip may break after its „·“ and nowhere else: below sm the status column is as wide as
 										     its longest part and the run column gets the rest (U-352); from sm to md it stays on one line;

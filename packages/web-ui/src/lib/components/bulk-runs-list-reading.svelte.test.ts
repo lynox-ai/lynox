@@ -176,19 +176,19 @@ describe('the runs list names a run\'s host once', () => {
 	});
 
 	// From md the target column comes before the status column (U-338): the host box is as wide as the host,
-	// capped at the list's width less the other columns' least width, so the list never scrolls sideways for
-	// it and a host wider than that breaks after a dot. Below md nothing changes; below sm the column is hidden
+	// capped at the list's width less 28rem, which the view's comment derives from the other columns' measured
+	// least width, so a host wider than that breaks after a dot. Below md nothing changes; below sm the column is hidden
 	// and the host on its own line breaks where it is wider than the line.
 	// jsdom does no layout, so this checks the classes that give that result, not the result.
-	it('makes the host box in the target column as wide as the host from md, capped by the list\'s width less the other columns, and lets the one below sm break', async () => {
+	it('marks the host box in the target column `w-max` from md, capped at the list\'s width less 28rem measured on the list, and lets the one below sm break', async () => {
 		runs = [makeRun({ id: 'long', total: 2, targetSystem: 'http:lynox-demo-test-shop.myshopify.com' })];
 		const [tr] = await mountList();
 		const wide = tr!.querySelector<HTMLElement>('[data-testid="bulk-run-host"]')!;
 		expect(wide.textContent).toBe('lynox-demo-test-shop.myshopify.com');
-		// The rule sits on the cell and reaches the host box inside it, from md only: as wide as the host, at most
-		// the list's width less 24rem.
+		// The rule sits on the cell and reaches the host box inside it, from md only: `w-max`, at most the list's
+		// width less 28rem.
 		expect(wide.classList.contains('md:[&_code]:w-max')).toBe(true);
-		expect(wide.classList.contains('md:[&_code]:max-w-[calc(100cqw-24rem)]')).toBe(true);
+		expect(wide.classList.contains('md:[&_code]:max-w-[calc(100cqw-28rem)]')).toBe(true);
 		expect(wide.querySelector('code[data-testid="bulk-host"]')).not.toBeNull();
 		expect([...wide.classList].filter((c) => /w-max|max-w-|min-w-|whitespace-nowrap/.test(c) && !c.startsWith('md:'))).toEqual([]);
 		const narrow = tr!.querySelector<HTMLElement>('[data-testid="bulk-run-host-narrow"]')!;
