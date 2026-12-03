@@ -2505,6 +2505,13 @@ describe('approving a Shopify run', () => {
     expect(ledger.getStatus(id)!.writeForm).toBe('measured');
   });
 
+  it('counts a stored after-state that does not parse as unmeasured, rather than failing the status', async () => {
+    const id = await previewed();
+    const seq = (engineDb.getDb().prepare("SELECT seq FROM bulk_targets WHERE run_id = ? AND change = 'update' ORDER BY seq LIMIT 1").get(id) as { seq: number }).seq;
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ? WHERE run_id = ? AND seq = ?').run(engineDb.enc('{not json'), id, seq);
+    expect(ledger.getStatus(id)!.writeForm).toBe('unmeasured');
+  });
+
   it('counts a target to create as unmeasured: the form only updates', async () => {
     const id = await previewed();
     plantTarget(id, 'create', { seo_title: 'Neu', seo_description: 'D1' });
