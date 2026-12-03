@@ -2108,7 +2108,7 @@ describe('undo — a second approval, its own run (§7 d)', () => {
 
   // The halt can come before the loop records the write it already sent: the write recorded after
   // the halt still sets the runs above, with no second halt or end to settle them.
-  it('an undo of the undo whose write is recorded after its halt reads the run done again, with no second halt', async () => {
+  it('an undo of the undo whose write is recorded after its halt reads the run done again', async () => {
     const { runId, initial } = recordMemoryRun(3);
     approve(runId);
     const { writer } = memory(initial);
