@@ -6,6 +6,7 @@
 	import { getApiBase } from '../config.svelte.js';
 	import { keepSettingsItem } from '../utils/billing-tier.js';
 	import Icon from '../primitives/Icon.svelte';
+	import { Z_ABOVE_TOAST } from '../utils/layers.js';
 	import { getApprovalsEnabled } from '../stores/approvals.svelte.js';
 	import { isMandateSession, viewerNote } from '../stores/settings-viewer.svelte.js';
 
@@ -150,9 +151,23 @@
 		item.action();
 	}
 
+	/** A modal stands open: a dialog marked modal, or a dialog inside a window-wide overlay with a
+	 *  layer of its own (the app's own root is window-wide too, but has none). The palette does not
+	 *  open over one: a modal asks to be finished first, and navigation does not belong into a
+	 *  decision or the entry of a secret. */
+	function modalOpen(): boolean {
+		if (document.querySelector('[aria-modal="true"]')) return true;
+		for (const dialog of document.querySelectorAll('[role="dialog"]')) {
+			const overlay = dialog.closest('.fixed.inset-0');
+			if (overlay && getComputedStyle(overlay).zIndex !== 'auto') return true;
+		}
+		return false;
+	}
+
 	function handleGlobalKeydown(e: KeyboardEvent) {
 		if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
 			e.preventDefault();
+			if (!open && modalOpen()) return;
 			open = !open;
 			if (open) {
 				query = '';
@@ -177,11 +192,11 @@
 </script>
 
 {#if open}
-	<!-- Backdrop -->
-	<button class="fixed inset-0 z-50 bg-bg-overlay/60" onclick={() => (open = false)} aria-label="Close"></button>
+	<!-- Backdrop. Both layers stand above a standing toast (see ToastContainer.svelte). -->
+	<button class="fixed inset-0 {Z_ABOVE_TOAST} bg-bg-overlay/60" onclick={() => (open = false)} aria-label="Close"></button>
 
 	<!-- Palette -->
-	<div class="fixed inset-x-2 md:inset-x-4 z-50 mx-auto max-w-lg rounded-[var(--radius-lg)] border border-border bg-bg shadow-2xl overflow-hidden" style="top: calc(1rem + env(safe-area-inset-top, 0px));">
+	<div class="fixed inset-x-2 md:inset-x-4 {Z_ABOVE_TOAST} mx-auto max-w-lg rounded-[var(--radius-lg)] border border-border bg-bg shadow-2xl overflow-hidden" style="top: calc(1rem + env(safe-area-inset-top, 0px));">
 		<!-- Input -->
 		<div class="flex items-center gap-3 border-b border-border px-4 py-3">
 			<Icon name="search" size="sm" class="text-text-subtle" />

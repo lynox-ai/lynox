@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { projectMessages, stripSafetyMarkers, buildDisplayNoteContent, buildApprovalNoteContent, sanitizeNoteDetail, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
+import { projectMessages, stripSafetyMarkers, buildDisplayNoteContent, buildApprovalNoteContent, sanitizeNoteDetail, parseBudgetRef, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
 import type { ThreadMessageRecord } from './thread-store.js';
 
 function rec(seq: number, role: string, content: unknown): ThreadMessageRecord {
@@ -148,6 +148,37 @@ describe('projectMessages', () => {
     ]);
     expect(out[0]?.toolCalls?.[0]?.status).toBe('error');
     expect(out[0]?.toolCalls?.[0]?.result).toBe('boom');
+  });
+
+  it('marks a done call the ledger records as failed as unsuccessful, and only that one', () => {
+    const assistant = [
+      { type: 'tool_use', id: 'tu_1', name: 'api_setup', input: {} },
+      { type: 'tool_use', id: 'tu_2', name: 'api_setup', input: {} },
+    ];
+    const carrier = [
+      { type: 'tool_result', tool_use_id: 'tu_1', content: 'Error: nothing was saved.' },
+      { type: 'tool_result', tool_use_id: 'tu_2', content: 'Saved.' },
+    ];
+    const out = projectMessages([rec(0, 'assistant', assistant), rec(1, 'user', carrier)], { unsuccessfulToolUseIds: new Set(['tu_1']) });
+    expect(out[0]?.toolCalls?.[0]).toEqual(expect.objectContaining({ status: 'done', unsuccessful: true }));
+    expect(out[0]?.toolCalls?.[1]?.status).toBe('done');
+    expect(out[0]?.toolCalls?.[1]?.unsuccessful).toBeUndefined();
+  });
+
+  it('keeps a call stored with is_error an error, not unsuccessful, when the ledger has it too', () => {
+    const assistant = [{ type: 'tool_use', id: 'tu_1', name: 'bash', input: {} }];
+    const carrier = [{ type: 'tool_result', tool_use_id: 'tu_1', content: 'boom', is_error: true }];
+    const out = projectMessages([rec(0, 'assistant', assistant), rec(1, 'user', carrier)], { unsuccessfulToolUseIds: new Set(['tu_1']) });
+    expect(out[0]?.toolCalls?.[0]?.status).toBe('error');
+    expect(out[0]?.toolCalls?.[0]?.unsuccessful).toBeUndefined();
+  });
+
+  it('control: without the ledger set no call is unsuccessful', () => {
+    const assistant = [{ type: 'tool_use', id: 'tu_1', name: 'api_setup', input: {} }];
+    const carrier = [{ type: 'tool_result', tool_use_id: 'tu_1', content: 'Error: nothing was saved.' }];
+    const out = projectMessages([rec(0, 'assistant', assistant), rec(1, 'user', carrier)]);
+    expect(out[0]?.toolCalls?.[0]?.status).toBe('done');
+    expect(out[0]?.toolCalls?.[0]?.unsuccessful).toBeUndefined();
   });
 
   it('builds interleaved blocks[] with text + tool_call placeholders', () => {
@@ -718,5 +749,34 @@ describe('max_tokens continuation prompt', () => {
       rec(4, 'assistant', [{ type: 'text', text: 'Answer.' }]),
     ], { mergeTurns: false });
     expect(out.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['go']);
+  });
+});
+
+describe('a blocked run\'s budget on its note', () => {
+  it('keeps a cap with its amounts as the engine wrote it', () => {
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 })).toEqual({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 });
+    expect(parseBudgetRef({ cap: 'monthly', limitUSD: 150, spentUSD: 150 })).toEqual({ cap: 'monthly', limitUSD: 150, spentUSD: 150 });
+    expect(parseBudgetRef({ cap: 'unknown' })).toEqual({ cap: 'unknown' });
+  });
+
+  it('drops anything else, field by field', () => {
+    expect(parseBudgetRef(null)).toBeNull();
+    expect(parseBudgetRef('daily')).toBeNull();
+    expect(parseBudgetRef({ cap: 'weekly', limitUSD: 5 })).toBeNull();
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: -1, spentUSD: '5' })).toEqual({ cap: 'daily' });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: Number.NaN, spentUSD: Infinity })).toEqual({ cap: 'daily' });
+    expect(parseBudgetRef({ cap: 'daily', limitUSD: 0, spentUSD: 0, extra: '<b>' })).toEqual({ cap: 'daily', limitUSD: 0, spentUSD: 0 });
+  });
+
+  it('a note row carries the budget through a reload; a foreign one is dropped', () => {
+    const note = (budget: unknown): unknown => {
+      const content = buildDisplayNoteContent('run_blocked', 'x') as unknown as Record<string, Record<string, unknown>>;
+      for (const marker of Object.values(content)) marker['budget'] = budget;
+      return content;
+    };
+    const kept = projectMessages([rec(0, 'assistant', note({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 }))]);
+    expect(kept[0]?.note).toEqual({ code: 'run_blocked', detail: 'x', budget: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } });
+    const dropped = projectMessages([rec(0, 'assistant', note({ cap: 'all' }))]);
+    expect(dropped[0]?.note).toEqual({ code: 'run_blocked', detail: 'x' });
   });
 });

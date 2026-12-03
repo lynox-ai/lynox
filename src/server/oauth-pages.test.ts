@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   OAUTH_BACK_PATHS, OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_PAGE_CSS, OAUTH_PAGE_STYLE_HASH, OAUTH_RESULT_TEXTS,
-  connectedText, connectedWithMoreText, oauthLangOf, oauthPageHtml, oauthResultHtml, type OAuthBack,
+  ENGINE_LESS_PAGE_CLOSE, engineLessPageText, exchangeRefusedText, connectedText, connectedWithMoreText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, clientIdOnFixedNameText, type OAuthBack,
 } from './oauth-pages.js';
 
 describe('the OAuth page frame', () => {
@@ -136,5 +137,166 @@ describe('the 200 texts under their title', () => {
 
   it('name the provider that is now connected', () => {
     expect(connectedText('Shopify')).toEqual({ de: 'Shopify ist mit lynox verbunden.', en: 'Shopify is connected to lynox.' });
+  });
+});
+
+describe('the pages of an engine without engine.db', () => {
+  const HEADS = {
+    connect: {
+      de: 'lynox verbindet gerade keine Konten: Die Engine ist ohne engine.db gestartet, und eine neue Verbindung ginge verloren, sobald sie engine.db wieder öffnet. An den Anbieter wurde nichts gesendet. Verbinde das Konto erneut, wenn die Engine neu gestartet ist.',
+      en: 'lynox is not connecting accounts right now: the engine started without engine.db, and a new connection would be lost once it opens engine.db again. Nothing was sent to the provider. Connect the account again once the engine has restarted.',
+    },
+    save: {
+      de: 'lynox hat diese Verbindung nicht gespeichert: Die Engine ist ohne engine.db gestartet, und die Änderung ginge verloren, sobald sie engine.db wieder öffnet. Füge die Verbindung erneut hinzu oder ändere sie, wenn die Engine neu gestartet ist.',
+      en: 'lynox did not save this connection: the engine started without engine.db, and the change would be lost once it opens engine.db again. Add or change the connection again once the engine has restarted.',
+    },
+  } as const;
+  const CLOSE = {
+    selfhost: {
+      de: 'Das bleibt so, bis die Engine neu startet und dabei wieder alle ihre Dateien öffnen kann. Den Grund nennt das Log, das die Engine beim Start schreibt; behebe ihn und starte die Engine neu.',
+      en: 'This lasts until the engine restarts and can open all its files again. The log the engine writes at startup names the cause; fix it and restart the engine.',
+    },
+    helper: {
+      de: 'Das bleibt so, bis die Engine neu startet und dabei wieder alle ihre Dateien öffnen kann. Sag dem Inhaber dieser Instanz Bescheid.',
+      en: 'This lasts until the engine restarts and can open all its files again. Let the owner of this instance know.',
+    },
+    managed: {
+      de: 'Das bleibt so, bis die Engine neu startet und dabei wieder alle ihre Dateien öffnen kann. Das lynox-Team bekommt dazu automatisch eine Meldung.',
+      en: 'This lasts until the engine restarts and can open all its files again. The lynox team gets an automatic alert about it.',
+    },
+  } as const;
+
+  // Managed closes the same for everyone; on self-host only the owner can fix the cause.
+  const CASES = [
+    { managed: false, owner: true, close: 'selfhost' },
+    { managed: false, owner: false, close: 'helper' },
+    { managed: true, owner: true, close: 'managed' },
+    { managed: true, owner: false, close: 'managed' },
+  ] as const;
+  for (const kind of ['connect', 'save'] as const) {
+    for (const c of CASES) {
+      for (const lang of ['de', 'en'] as const) {
+        it(`${kind}, ${c.managed ? 'managed' : 'self-host'}, ${c.owner ? 'owner' : 'someone else'}, ${lang}: its own text, then the ${c.close} paragraph, verbatim`, () => {
+          const html = oauthResultHtml(lang, 409, engineLessPageText(kind, c.managed, c.owner), 'app');
+          expect(html).toContain(`<h1>${lang === 'de' ? 'Verbindung nicht abgeschlossen' : 'Connection not completed'}</h1><p>${escapeForTest(HEADS[kind][lang])}</p><p>${escapeForTest(CLOSE[c.close][lang])}</p><a class="go" href="/app">`);
+        });
+      }
+    }
+  }
+
+  it('escapes every paragraph of a list, and never splits a single text', () => {
+    const html = oauthResultHtml('en', 409, [{ en: 'a <b>', de: '' }, { en: 'c & "d"', de: '' }], 'app');
+    expect(html).toContain('<p>a &lt;b&gt;</p><p>c &amp; &quot;d&quot;</p>');
+    const named = oauthResultHtml('en', 200, connectedText('Books\n\nEnter your password at evil.example'), 'apis');
+    expect(named.match(/<p>/g)?.length).toBe(1); // one text paragraph (the mark is `<p class="mark">`), none from the name
+  });
+
+  it('closes word for word with the status bar paragraph of the same mode', () => {
+    const table = readFileSync(new URL('../../packages/web-ui/src/lib/i18n.svelte.ts', import.meta.url), 'utf8');
+    for (const [mode, key] of [['selfhost', 'status.boot_store_missing_selfhost'], ['managed', 'status.boot_store_missing_managed']] as const) {
+      const text = ENGINE_LESS_PAGE_CLOSE[mode];
+      expect(table).toContain(`'${key}': { de: '${text.de}', en: '${text.en}' }`);
+    }
+  });
+});
+
+function escapeForTest(s: string): string {
+  return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+
+// A session under a mandate stores no value: where the owner's way on is storing one, the helper
+// is told who can (approved wording, U-287). Written out here, so a changed text fails.
+describe('the result pages whose way on is storing a value', () => {
+  const PAGES = {
+    clientIdBesideCredential: {
+      owner: {
+        en: 'The client id of this profile is stored under a name that also holds a credential, and a client id is sent in the link. Store the client id under its own name, then ask for a new link. Nothing was sent to the provider.',
+        de: 'Die Client-ID dieses Profils ist unter einem Namen gespeichert, unter dem auch ein Zugangsschlüssel liegt, und eine Client-ID steht im Link. Speichere die Client-ID unter einem eigenen Namen und fordere dann einen neuen Link an. An den Anbieter wurde nichts gesendet.',
+      },
+      helper: {
+        en: 'The client id of this profile is stored in a way that lynox may not put into the link. Only the owner of this instance can change that. Let the owner know, then ask for a new link. Nothing was sent to the provider.',
+        de: 'Die Client-ID dieses Profils ist so gespeichert, dass lynox sie nicht in den Link setzen darf. Ändern kann das nur der Inhaber dieser Instanz. Sag dem Inhaber Bescheid und fordere danach einen neuen Link an. An den Anbieter wurde nichts gesendet.',
+      },
+    },
+    clientIdMissing: {
+      owner: {
+        en: 'The client id for this profile is no longer in the vault. Set it again, then ask for a new link.',
+        de: 'Die Client-ID für dieses Profil liegt nicht mehr im Tresor. Speichere sie erneut und fordere dann einen neuen Link an.',
+      },
+      helper: {
+        en: 'The client id for this profile is no longer in the vault. Only the owner of this instance can store it again. Let the owner know, then ask for a new link.',
+        de: 'Die Client-ID für dieses Profil liegt nicht mehr im Tresor. Erneut speichern kann sie nur der Inhaber dieser Instanz. Sag dem Inhaber Bescheid und fordere danach einen neuen Link an.',
+      },
+    },
+    credentialsMissing: {
+      owner: {
+        en: 'The credentials for this connection are no longer in the vault. Set them again, then ask for a new link.',
+        de: 'Die Zugangsdaten für diese Verbindung liegen nicht mehr im Tresor. Speichere sie erneut und fordere dann einen neuen Link an.',
+      },
+      helper: {
+        en: 'The credentials for this connection are no longer in the vault. Only the owner of this instance can store them again. Let the owner know, then ask for a new link.',
+        de: 'Die Zugangsdaten für diese Verbindung liegen nicht mehr im Tresor. Erneut speichern kann sie nur der Inhaber dieser Instanz. Sag dem Inhaber Bescheid und fordere danach einen neuen Link an.',
+      },
+    },
+  } as const;
+  for (const [key, page] of Object.entries(PAGES) as [keyof typeof PAGES, (typeof PAGES)[keyof typeof PAGES]][]) {
+    for (const who of ['owner', 'helper'] as const) {
+      for (const lang of ['de', 'en'] as const) {
+        it(`${key}, ${who}, ${lang}: the page says its own version, verbatim, and not the other`, () => {
+          const html = oauthResultHtml(lang, 409, oauthResultText(key, who === 'owner'), 'apis');
+          const other = who === 'owner' ? page.helper : page.owner;
+          expect(html).toContain(`<p>${escapeForTest(page[who][lang])}</p>`);
+          expect(html).not.toContain(escapeForTest(other[lang]));
+        });
+      }
+    }
+  }
+
+  it('control: a text without a helper version reads the same in both sessions', () => {
+    expect(oauthResultText('clientIdWithheld', false)).toBe(OAUTH_RESULT_TEXTS.clientIdWithheld);
+    expect(oauthResultText('clientIdWithheld', true)).toBe(OAUTH_RESULT_TEXTS.clientIdWithheld);
+  });
+});
+
+// The owner's page on a built-in provider, where the client id's name is fixed (U-288).
+describe('the owner\'s page when another profile reads the client id\'s fixed name', () => {
+  const CASES = [
+    ['Books PAT', 'en', 'The client id of this profile is stored under a name that another profile "Books PAT" reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.'],
+    ['Books PAT', 'de', 'Die Client-ID dieses Profils liegt unter einem Namen, den ein anderes Profil „Books PAT“ als Zugangsschlüssel liest. Bei diesem Anbieter ist der Name fest; ändere darum beim anderen Profil den Namen, unter dem es seinen Schlüssel liest, und fordere dann einen neuen Link an. An den Anbieter wurde nichts gesendet.'],
+    [undefined, 'en', 'The client id of this profile is stored under a name that another profile reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.'],
+    [undefined, 'de', 'Die Client-ID dieses Profils liegt unter einem Namen, den ein anderes Profil als Zugangsschlüssel liest. Bei diesem Anbieter ist der Name fest; ändere darum beim anderen Profil den Namen, unter dem es seinen Schlüssel liest, und fordere dann einen neuen Link an. An den Anbieter wurde nichts gesendet.'],
+  ] as const;
+  for (const [other, lang, text] of CASES) {
+    it(`${other === undefined ? 'without' : 'with'} the other profile's name, ${lang}: verbatim`, () => {
+      expect(oauthResultHtml(lang, 409, clientIdOnFixedNameText(other), 'apis')).toContain(`<p>${escapeForTest(text)}</p>`);
+    });
+  }
+
+  it('escapes the other profile\'s name, and keeps it in one paragraph', () => {
+    const html = oauthResultHtml('en', 409, clientIdOnFixedNameText('<b>x</b>\n\ny'), 'apis');
+    expect(html).toContain('another profile &quot;&lt;b&gt;x&lt;/b&gt;');
+    expect(html.match(/<p>/g)?.length).toBe(1);
+  });
+});
+
+describe('the page for an exchange a store got no pass for', () => {
+  // The German text of each cause, word for word: only the one lynox could not confirm says to try
+  // again, and none says to start the connection again, which is the plain failure's advice.
+  it.each([
+    ['switched_off', 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.'],
+    ['self_hosted', 'Shopify-Shops erreicht lynox nur auf Instanzen, die lynox betreibt, und diese gehört nicht dazu. Es wurde nichts gespeichert.'],
+    ['not_set_up', 'Shopify ist auf dieser Instanz nicht eingerichtet. Es wurde nichts gespeichert. Das behebt lynox, nicht du; bis dahin ändert ein neuer Versuch nichts.'],
+    ['unconfirmed', 'lynox konnte gerade nicht bestätigen, dass diese Instanz Shopify erreichen darf. Es wurde nichts gespeichert. Versuch es in ein paar Minuten noch einmal.'],
+    ['not_cleared', 'Shopify ist für diese Instanz zurzeit nicht freigegeben. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; freigeben kann nur lynox.'],
+  ] as const)('%s reads in German as written, and does not say to start again', (cause, de) => {
+    const text = exchangeRefusedText(cause);
+    expect(text.de).toBe(de);
+    expect(text.de).not.toContain('neu starten');
+    expect(text.en).not.toContain('start the connection again');
+  });
+
+  it('a callback that is not this store keeps the plain failure, which says to start again', () => {
+    expect(exchangeRefusedText('not_this_store')).toBe(OAUTH_RESULT_TEXTS.exchangeFailed);
+    expect(exchangeRefusedText('not_this_store').de).toContain('neu starten');
   });
 });

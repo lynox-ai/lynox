@@ -59,6 +59,21 @@ export function showsWatchTarget(trigger: {
 }
 
 /**
+ * The address a CONFIRMED watch fetches, shown on its row (PRD customer-granted-operator-access
+ * B6): the escalation of a watch someone the owner let in set up leaves the address out
+ * and points to this page, so the page must name it. A waiting watch shows it in its consent
+ * block instead (`showsWatchTarget`), never twice; an unreadable config shows nothing.
+ */
+export function showsWatchAddress(trigger: {
+	effect?: string | undefined;
+	source?: string | undefined;
+	confirmed_at?: string | null | undefined;
+	watch_config?: string | undefined;
+}): boolean {
+	return trigger.source === 'watch' && !awaitsConfirmation(trigger) && watchOf(trigger) !== undefined;
+}
+
+/**
  * Whether the block may offer the button at all — ONE gate, so the button
  * cannot outlive the thing it consents to. Each side has its own display and
  * its own test; this is where they meet.
@@ -120,7 +135,32 @@ const DROPPED_SILENTLY = /[\u00AD\r]/gu;
  * instead, so a reader sees WHERE text was hidden. `DROPPED_SILENTLY` still goes without a mark.
  */
 export function markHidden(text: string): string {
-	return text.replace(MARKED, (c) => (c === '\u00AD' || c === '\r' ? '' : `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`));
+	// A value that draws nothing at all reads as an empty box: Hangul fillers, joiners, variation
+	// selectors, non-spacing marks without a base, U+2800. Then each of its characters but a plain
+	// space, tab or line break is shown by its code point (U+FEFF and the line separators count as
+	// space for `\s`, and are marked all the same). Inside text with something visible they stay as
+	// written: Korean spells decomposed syllables with the fillers, an emoji needs its joiner. A soft
+	// hyphen and a CR go without a mark here too (`DROPPED_SILENTLY`).
+	if (DRAWS_NOTHING.test(text) && /\S/u.test(text)) return text.replace(/[^ \t\n]/gu, (c) => (c === '\u00AD' || c === '\r' ? '' : codePoint(c)));
+	return text.replace(MARKED, (c) => (c === '\u00AD' || c === '\r' ? '' : codePoint(c)));
+}
+
+const codePoint = (c: string): string => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`;
+/**
+ * Only characters that draw nothing: space, the Hangul fillers, U+2800, default-ignorables,
+ * non-spacing marks and format characters. Spacing and enclosing marks (Mc, Me) draw something and
+ * are not here. A few format characters draw a sign (the Arabic number and end-of-ayah marks,
+ * U+0600-0605, U+06DD): a value of them alone is marked too, the side that refuses.
+ */
+const DRAWS_NOTHING = /^[\s\u115F\u1160\u3164\uFFA0\u2800\p{Default_Ignorable_Code_Point}\p{Mn}\p{Cf}]*$/u;
+
+/**
+ * The instruction as the block shows it ({@link instructionOf}), each field marked on its own
+ * first: a field that draws nothing is shown by its code points also next to a field that does,
+ * as `stamp-confirm.ts` `hiddenIn` reads each field on its own.
+ */
+export function markedInstruction(trigger: { title: string; description?: string | undefined }): string {
+	return instructionOf({ title: markHidden(trigger.title), description: trigger.description === undefined ? undefined : markHidden(trigger.description) });
 }
 
 /** Whether `markHidden` marks anything in this text. */
