@@ -64,6 +64,9 @@ const mockFetch = vi.fn(async (url: string, init?: RequestInit): Promise<Respons
     const id = url.includes('convert=true') ? NEW_DRIVE_ID : String(init?.body ?? '').includes('"mimeType":"text/plain"') ? NEW_UPLOAD_ID : NEW_DOC_ID;
     return json({ id, name: 'New', mimeType: 'application/vnd.google-apps.document' });
   }
+  // A move: the file's current folder, then the move itself.
+  if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.endsWith('?fields=parents')) return json({ parents: ['MyRootFolder_0123456789'] });
+  if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && method === 'PATCH') return json({ id: 'moved', name: 'Moved', mimeType: 'application/vnd.google-apps.document' });
   if (url.startsWith('https://www.googleapis.com/drive/v3/files')) {
     return json({ files: [{ id: LISTED_ID, name: 'Budget', modifiedTime: '2026-12-01T00:00:00Z', webViewLink: 'https://docs.google.com/x' }] });
   }
@@ -322,6 +325,25 @@ describe('a file this conversation created', () => {
     expect(doc.is_error).toBe(true);
     expect(upload.is_error).toBe(true);
     expect(sent).toEqual([]);
+  });
+
+  it('a file created without a folder and then moved into a folder is forgotten: a write to it after foreign content is asked about, and nothing goes to Google before a yes', async () => {
+    // CONTROL without the move: 'a document created here is written to after foreign content without the origin question'.
+    const ask = ownerAt('deny');
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner(), conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_drive', { action: 'create_doc', file_name: 'T', content: 'x' });
+    expect(agent.createdDocuments.has(NEW_DRIVE_ID)).toBe(true);
+    const moved = await call(agent, 'google_drive', { action: 'move', file_id: NEW_DRIVE_ID, target_folder_id: 'SharedFolder_0123456789' });
+    expect(moved.is_error).not.toBe(true);
+    expect(sent.some((r) => r.method === 'PATCH' && r.url.includes(`/files/${NEW_DRIVE_ID}?`))).toBe(true);
+    expect(agent.createdDocuments.has(NEW_DRIVE_ID)).toBe(false);
+    agent.restoreConversationTaint();
+    sent.length = 0;
+    const result = await call(agent, 'google_docs', { action: 'append', document_id: NEW_DRIVE_ID, content: 'more' });
+    expect(ask.origin()).toHaveLength(1);
+    expect(ask.origin()[0]!.question).toContain(`"${NEW_DRIVE_ID}"`);
+    expect(sent).toEqual([]);
+    expect(result.is_error).toBe(true);
   });
 
   it('CONTROL: the same ID in another conversation is asked about', async () => {

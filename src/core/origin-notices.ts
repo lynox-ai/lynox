@@ -676,7 +676,7 @@ export function originUnreadable(noun: TargetNoun): string {
   // A write's ID in another shape is the model's slip, not a hidden target: the call may come again
   // with the bare ID (the agent does not mark this refusal as final).
   if (isWriteNoun(noun)) {
-    return `Not written: the ${noun} ID of this call is not a bare Google file ID (letters, digits, "_" and "-", at least ten), so lynox could not read which ${noun} it writes to and did not write. Pass the bare ${noun} ID, not a link or a path: in https://docs.google.com/${noun === 'document' ? 'document' : 'spreadsheets'}/d/<ID>/edit it is the <ID> part. Do not ${WRITE_NOWHERE_ELSE}.`;
+    return `Not written: the ${noun} ID of this call is not a bare Google file ID (letters, digits, "_" and "-", at least ten), so lynox could not read which ${noun} it writes to and did not write. Pass the bare ${noun} ID, not a link or a path: in https://docs.google.com/${noun === 'document' ? 'document' : 'spreadsheets'}/d/<ID>/edit it is the <ID> part. If you have no bare ID, tell the user it was not written. Do not ${WRITE_NOWHERE_ELSE}.`;
   }
   return asRead(noun, `Not sent: lynox could not read the ${noun === 'mail' ? 'recipient' : 'address'} of this send, so it does not send and cannot ask. Do not try another recipient or address. Tell the user it was not sent and that lynox could not read where it should go.`);
 }

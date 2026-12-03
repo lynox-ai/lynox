@@ -262,7 +262,7 @@ export function createDriveTool(getAuth: () => GoogleAuth | null): ToolEntry<Dri
           case 'upload': return await handleUpload(auth, input, agent);
           case 'create_doc': return await handleCreateDoc(auth, input, agent);
           case 'list': return withScopeNote(auth, await handleList(auth, input));
-          case 'move': return await handleMove(auth, input);
+          case 'move': return await handleMove(auth, input, agent);
           case 'share': return await handleShare(auth, input);
           default: return `Error: Unknown action "${input.action}".`;
         }
@@ -483,7 +483,7 @@ async function handleCreateDoc(auth: GoogleAuth, input: DriveInput, agent: IAgen
   // A write to this document later in the conversation is to a file lynox made here, unless it
   // went into a folder: the model can choose the folder, and a folder someone else shared makes
   // the file readable to them, so a write to it is asked about like any other.
-  if (input.folder_id === undefined || input.folder_id === '') agent.createdDocuments?.note(result.id);
+  if (!input.folder_id) agent.createdDocuments?.note(result.id);
   return `Google Doc created.\nName: ${result.name}\nID: ${result.id}\nURL: https://docs.google.com/document/d/${result.id}/edit`;
 }
 
@@ -520,7 +520,7 @@ async function handleList(auth: GoogleAuth, input: DriveInput): Promise<string> 
   return `Files (${data.files.length}):\n\n${lines.join('\n\n')}`;
 }
 
-async function handleMove(auth: GoogleAuth, input: DriveInput): Promise<string> {
+async function handleMove(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.file_id) return 'Error: "file_id" is required for action "move".';
   if (!input.target_folder_id) return 'Error: "target_folder_id" is required for action "move".';
 
@@ -551,6 +551,10 @@ async function handleMove(auth: GoogleAuth, input: DriveInput): Promise<string> 
     fields: 'id,name,parents',
   });
 
+  // A file lynox moved lies where the model put it: a folder someone else shared makes it readable
+  // to them. So it no longer counts as a file this conversation made, before the move is sent: a
+  // move that fails is forgotten too, which asks more, not less (`CreatedDocuments`).
+  agent.createdDocuments?.forget(input.file_id);
   const response = await driveFetch(auth, `${DRIVE_BASE}/files/${input.file_id}?${params}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
