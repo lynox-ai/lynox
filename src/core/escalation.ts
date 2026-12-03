@@ -1,7 +1,7 @@
 import type { ThreadStore } from './thread-store.js';
 import { isMandateTag } from './request-principal.js';
 import { stripHidden } from './hidden-text.js';
-import { summarizeDelivery, type DeliverySummary, type NotificationMessage, type NotificationRouter } from './notification-router.js';
+import { deliveryCase, summarizeDelivery, type DeliveryDetail, type DeliverySummary, type NotificationMessage, type NotificationRouter } from './notification-router.js';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 
 export interface EscalateOpts {
@@ -21,21 +21,36 @@ export interface EscalateOpts {
   /** What the push says instead of `body`, when the push speaks the owner's language and the seed
    *  stays model context (ux Rest-P E15). Cut like `body`. */
   pushBody?: string | undefined;
+  /**
+   * The body carries text that came from outside: a model's summary of a page someone else
+   * controls. The thread then keeps the record of outside reads (`ConversationLatch`), written
+   * with the seed, so the owner's reply there counts as having read outside content and a durable
+   * write it talks the model into is not stored as the owner's. Leave it out only where the body is
+   * lynox's own words.
+   */
+  readOutside?: boolean | undefined;
   /** Channel passthrough merged into the push (`threadId` is always added). */
   data?: Record<string, string> | undefined;
   /**
    * Called once the wakeup's channels have answered, with whether anyone was told. The
    * consumer records it on the case, so "escalated" can be told apart from "escalated and
    * reached nobody". It runs after this function has returned; a throw inside it is logged
-   * and dropped, because the escalation itself has already happened.
+   * and dropped, because the escalation itself has already happened. `detail` says why a
+   * `not_delivered` one reached nobody, and names the alert's chat when there is one.
    */
-  onReported?: ((delivery: DeliverySummary) => void) | undefined;
+  onReported?: ((delivery: DeliverySummary, detail?: DeliveryDetail) => void) | undefined;
 }
 
+/** The longest push body an escalation sends: a longer one is cut to this, its end replaced by `…`. */
+export const PUSH_BODY_MAX = 200;
+
 /** Sends the wakeup and hands its delivery to `onReported`. Never rejects. */
-function sendWakeup(router: NotificationRouter, msg: NotificationMessage, onReported: EscalateOpts['onReported']): void {
+function sendWakeup(router: NotificationRouter, msg: NotificationMessage, onReported: EscalateOpts['onReported'], threadId?: string): void {
   void router.notify(msg).then((report) => {
-    onReported?.(summarizeDelivery(report));
+    onReported?.(summarizeDelivery(report), {
+      case: deliveryCase(report),
+      ...(threadId !== undefined ? { chat: { threadId, kind: 'alert' } } : {}),
+    });
   }).catch((err: unknown) => {
     const detail = err instanceof Error ? err.message : String(err);
     process.stderr.write(`[escalation] recording the delivery failed: ${detail}\n`);
@@ -115,6 +130,8 @@ export function escalateToUser(
     seeds.push({ role: 'user', content: [{ type: 'text', text: opts.opener }] });
   }
   seeds.push({ role: 'assistant', content: [{ type: 'text', text: stripHidden(opts.body) }] });
+  // Armed before the write: the record goes in the seed's transaction, or the seed is not stored.
+  if (opts.readOutside === true) threadStore.armReadOutside(threadId);
   threadStore.appendMessages(threadId, seeds, startSeq, { message_count: currentCount + seeds.length });
   // Re-mark unread + bump updated_at → floats to the top of the thread list.
   threadStore.updateThread(threadId, { is_unread: true });
@@ -122,9 +139,9 @@ export function escalateToUser(
   const pushed = opts.pushBody ?? opts.body;
   sendWakeup(router, {
     title: opts.title,
-    body: pushed.length > 200 ? pushed.slice(0, 197) + '…' : pushed,
+    body: pushed.length > PUSH_BODY_MAX ? pushed.slice(0, PUSH_BODY_MAX - 3) + '…' : pushed,
     priority: 'high',
     data: { ...(opts.data ?? {}), threadId },
-  }, opts.onReported);
+  }, opts.onReported, threadId);
   return { threadId };
 }
