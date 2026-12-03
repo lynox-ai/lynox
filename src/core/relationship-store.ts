@@ -128,6 +128,24 @@ export class RelationshipStore {
     return { id, created: true };
   }
 
+  /**
+   * Name the memory a sourceless edge's description came from, so a hard deletion of that memory
+   * takes the edge with it (`MemoryGraphStore.purgeMemories` reads `origin_memory_id`). Only
+   * an edge with no source and no origin whose stored description is exactly `description` (not
+   * empty) is touched: the origin follows the description, and an edge a memory owns keeps its own.
+   * Returns whether a row changed.
+   */
+  setOriginOfSourcelessEdge(
+    fromSubjectId: string, kind: string, toSubjectId: string, description: string, originMemoryId: string,
+  ): boolean {
+    if (description === '') return false;
+    return this.db.prepare(`
+      UPDATE relationships SET origin_memory_id = ?
+      WHERE from_subject_id = ? AND to_subject_id = ? AND kind = ?
+        AND source_memory_id IS NULL AND origin_memory_id IS NULL AND description = ?
+    `).run(originMemoryId, fromSubjectId, toSubjectId, kind, description).changes > 0;
+  }
+
   /** Whether an edge of this triple exists, whatever its source's state. */
   hasEdge(fromSubjectId: string, kind: string, toSubjectId: string): boolean {
     return this.db.prepare(

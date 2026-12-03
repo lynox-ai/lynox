@@ -100,6 +100,8 @@ export interface RelationRow {
   description: string;
   confidence: number;
   source_memory_id: string | null;
+  /** The memory whose text the description came from (v8); never moved. Absent on rows built by hand. */
+  origin_memory_id?: string | null | undefined;
   created_at: string;
 }
 
