@@ -80,4 +80,17 @@ describe('restoreBackup asks for the proof of origin', () => {
       spy.mockRestore();
     }
   });
+
+  it('the verify pass checks the bytes it opened, never a second read of the file by name', async () => {
+    const manager = mgr(false);
+    const created = await manager.createBackup();
+    const src = join(created.path, 'config.json');
+    const genuine = readFileSync(src, 'utf8');
+    afterOpen.path = src;
+    // Same size, other bytes: only a second read by name would see them.
+    afterOpen.run = () => { replaceByName(src, 'X'.repeat(Buffer.byteLength(genuine))); };
+    const verified = manager.verifyBackup(created.path);
+    expect(afterOpen.run).toBeNull(); // the hook ran
+    expect(verified).toMatchObject({ valid: true, errors: [] });
+  });
 });

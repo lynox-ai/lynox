@@ -96,7 +96,8 @@ export function backupSourceProblem(backupPath: string, entry: Pick<BackupFileEn
 }
 
 /**
- * The largest `manifest.json` a backup writes and reads. One value on both sides: `createBackup`
+ * The largest `manifest.json` a `BackupManager` writes and reads from its backups folder. One value
+ * on both sides: `createBackup`
  * refuses by name to write a larger one, so no backup reports success that a restore would then
  * refuse. Generous, because no backup limits how many files it holds: the largest manifest
  * measured (937 entries, 195'189 bytes, about 210 bytes an entry) fits more than 300 times, about
@@ -339,6 +340,8 @@ export interface BackupConfig {
   /**
    * The largest `manifest.json` this manager writes and reads, in bytes; `MANIFEST_MAX_BYTES` when
    * omitted. One value for both sides, so a backup it reports as made is one it can read back.
+   * A positive whole number; anything else throws at construction. (A manifest fetched from Drive
+   * is read by the uploader, not by this bound; a restore of it reads it here again.)
    */
   manifestMaxBytes?: number | undefined;
   /**
@@ -693,7 +696,11 @@ export class BackupManager {
     this.vaultKey = vaultKey;
     this._gdriveUploader = config.gdriveUploader ?? null;
     this._uploadAllowed = config.uploadAllowed ?? (() => true);
-    this.manifestMax = config.manifestMaxBytes ?? MANIFEST_MAX_BYTES;
+    // Checked: `NaN` or `Infinity` would lift the bound on both sides without a word, and 0 would
+    // fail every backup.
+    const max = config.manifestMaxBytes ?? MANIFEST_MAX_BYTES;
+    if (!Number.isSafeInteger(max) || max <= 0) throw new RangeError(`manifestMaxBytes must be a positive whole number of bytes, not ${String(max)}`);
+    this.manifestMax = max;
   }
 
   /** Set Google Drive uploader (can be set after construction when auth becomes available). */
