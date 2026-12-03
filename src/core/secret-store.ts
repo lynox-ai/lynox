@@ -258,10 +258,9 @@ const SECRET_PATTERNS: RegExp[] = SECRET_SHAPES.filter((s) => s.kind !== 'egress
  * large export masks tens of thousands of texts: building each pattern again on every call cost
  * about a third of a call. `replace` and `matchAll` do not keep state on a global pattern between
  * calls (`replace` starts at 0, `matchAll` scans a copy), so one instance serves every call.
- * Each keeps the flags its masker used before: {@link maskSecretPatterns} scans with `g` alone,
- * {@link maskSecretsAndPatterns} with the pattern's own flags and `g`.
+ * Each keeps its shape's own flags and adds `g`, so both maskers read a shape the way the
+ * shape list wrote it (a case-insensitive shape stays case-insensitive).
  */
-const SECRET_PATTERNS_REPLACE: readonly RegExp[] = SECRET_PATTERNS.map((p) => withFlags(p, 'g'));
 const SECRET_PATTERNS_SCAN: readonly RegExp[] = SECRET_PATTERNS.map((p) => withFlags(p, p.flags.includes('g') ? p.flags : `${p.flags}g`));
 
 /** Shortest text {@link matchesSecretPattern} reads with the generic long-token shape as well. */
@@ -316,7 +315,7 @@ export function maskSecretPatterns(text: string, opts?: { includeGeneric?: boole
   // masking a long opaque token that turns out to be a hash costs a little
   // diagnostic detail, while missing one that is a credential costs the
   // credential.
-  const patterns = opts?.includeGeneric === true ? SECRET_PATTERNS_REPLACE : SECRET_PATTERNS_REPLACE.slice(0, -1);
+  const patterns = opts?.includeGeneric === true ? SECRET_PATTERNS_SCAN : SECRET_PATTERNS_SCAN.slice(0, -1);
   for (const globalPattern of patterns) {
     result = result.replace(globalPattern, (match) => maskMatch(match));
   }
