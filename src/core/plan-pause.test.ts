@@ -1237,9 +1237,11 @@ describe('whether a completed, paused plan needs its workflow taken over first (
     // Marks that cannot be read: what the workflow is still decides.
     const unread = { ...refusing('awaits_stamp'), getWorkflowAuthorship: (): never => { throw new Error('locked'); } };
     expect(pausedDoneWorkflow(own, unread).kind).toBe('awaits_stamp');
-    // A refusal that cannot be read leaves the case as it was.
-    const broken = pausedDoneReaderOf(b.history, b.ends, undefined, () => { throw new Error('locked'); }, true);
+    // A refusal that cannot be read leaves the case as it was: none where nothing is to be taken over,
+    // unknown where the marks are not there to read.
+    const broken = pausedDoneReaderOf(b.history, b.ends, undefined, () => { throw new Error('locked'); }, true)!;
     expect(pausedDoneWorkflow(own, broken)).toEqual({ kind: 'none' });
+    expect(pausedDoneWorkflow(own, { ...broken, getWorkflowAuthorship: () => undefined })).toEqual({ kind: 'unknown' });
     // CONTROL: no refusal, the new plan.
     expect(pausedDoneWorkflow(own, refusing(null))).toEqual({ kind: 'none' });
   });

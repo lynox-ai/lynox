@@ -572,7 +572,7 @@ export function pausedDoneReaderFor(
       if (!history) return null;
       const planned = history.getWorkflowExact(id);
       if (planned === undefined) return null;
-      // As POST /api/tasks: a workflow not in the library is not found there before anything else is asked.
+      // As POST /api/tasks: a workflow not in the library is not found there before this rule is asked.
       if (planned.template !== true) return 'not_saved';
       return newPlanRefusalKind(planned, () => history.workflowStampState(planned), owner);
     },
