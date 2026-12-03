@@ -253,6 +253,17 @@ export const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
  */
 const SECRET_PATTERNS: RegExp[] = SECRET_SHAPES.filter((s) => s.kind !== 'egress-wide').map((s) => s.pattern);
 
+/**
+ * The global forms the two maskers below scan with, built once. A mask is called per text, and a
+ * large export masks tens of thousands of texts: building each pattern again on every call cost
+ * about a third of a call. `replace` and `matchAll` do not keep state on a global pattern between
+ * calls (`replace` starts at 0, `matchAll` scans a copy), so one instance serves every call.
+ * Each keeps the flags its masker used before: {@link maskSecretPatterns} scans with `g` alone,
+ * {@link maskSecretsAndPatterns} with the pattern's own flags and `g`.
+ */
+const SECRET_PATTERNS_REPLACE: readonly RegExp[] = SECRET_PATTERNS.map((p) => withFlags(p, 'g'));
+const SECRET_PATTERNS_SCAN: readonly RegExp[] = SECRET_PATTERNS.map((p) => withFlags(p, p.flags.includes('g') ? p.flags : `${p.flags}g`));
+
 /** Shortest text {@link matchesSecretPattern} reads with the generic long-token shape as well. */
 export const GENERIC_SHAPE_MIN_TEXT = 100;
 
@@ -305,9 +316,8 @@ export function maskSecretPatterns(text: string, opts?: { includeGeneric?: boole
   // masking a long opaque token that turns out to be a hash costs a little
   // diagnostic detail, while missing one that is a credential costs the
   // credential.
-  const patterns = opts?.includeGeneric === true ? SECRET_PATTERNS : SECRET_PATTERNS.slice(0, -1);
-  for (const pattern of patterns) {
-    const globalPattern = withFlags(pattern, 'g');
+  const patterns = opts?.includeGeneric === true ? SECRET_PATTERNS_REPLACE : SECRET_PATTERNS_REPLACE.slice(0, -1);
+  for (const globalPattern of patterns) {
     result = result.replace(globalPattern, (match) => maskMatch(match));
   }
   return result;
@@ -701,9 +711,8 @@ export function maskSecretsAndPatterns(
   // if every span in it could, since the union's last four may belong to a short one.
   const spans: MaskSpan[] = [];
 
-  const patterns = opts?.includeGeneric === true ? SECRET_PATTERNS : SECRET_PATTERNS.slice(0, -1);
-  for (const pattern of patterns) {
-    const global = withFlags(pattern, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  const patterns = opts?.includeGeneric === true ? SECRET_PATTERNS_SCAN : SECRET_PATTERNS_SCAN.slice(0, -1);
+  for (const global of patterns) {
     for (const m of text.matchAll(global)) {
       if (m.index !== undefined) spans.push({ start: m.index, end: m.index + m[0].length, suffix: matchShowsSuffix(m[0]) });
     }
@@ -1241,13 +1250,19 @@ export class SecretStore implements SecretStoreLike {
    * whether raw bytes hold any of the export's forms of a stored value. Built once per export;
    * the values stay inside the closure, never in what it returns.
    */
-  exportGuard(): { mask: (text: string) => string; holds: (bytes: Buffer) => boolean; readonly maxNeedle: number } {
+  exportGuard(): {
+    mask: (text: string) => string; maskListed: (text: string) => string; holds: (bytes: Buffer) => boolean; readonly maxNeedle: number;
+  } {
     const values = exportMaskValues(this._maskedValues());
     // Shorter forms would occur by chance in almost any binary file and withhold it: the scan
     // looks for forms of at least EXPORT_SCAN_MIN characters (a named remainder below that).
     const needles = values.filter(v => v.length >= EXPORT_SCAN_MIN).map(v => Buffer.from(v, 'utf8'));
     return {
       mask: (text) => maskSecretsAndPatterns(text, values),
+      // What the stored lists of facts get: the same, and the long-token shape on a text long enough
+      // for the facts' own write check to read it, so a list carries nothing that check would have
+      // refused. One pass over the text as stored: a value inside a long token masks the whole span.
+      maskListed: (text) => maskSecretsAndPatterns(text, values, { includeGeneric: text.length >= GENERIC_SHAPE_MIN_TEXT }),
       holds: (bytes) => needles.some(n => bytes.includes(n)),
       maxNeedle: needles.reduce((m, n) => Math.max(m, n.length), 0),
     };

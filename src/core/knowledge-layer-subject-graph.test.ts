@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { KnowledgeLayer } from './knowledge-layer.js';
+import type { AgentMemoryDb } from './agent-memory-db.js';
 import { LocalProvider } from './embedding.js';
 import { EngineDb } from './engine-db.js';
 import { SubjectStore } from './subject-store.js';
@@ -148,7 +149,7 @@ describe('KnowledgeLayer → engine.db subject-graph mirror (S1b)', () => {
     await layer.close();
   });
 
-  it('walks the subject graph by key for the export, and answers null with it off or when the read fails', async () => {
+  it('walks the subject graph by key for the export, reads agent-memory.db by key with it off, and answers null when the read fails', async () => {
     const on = makeLayer({ flag: true });
     const subjects = new SubjectStore(on.engine!);
     const ids = ['Ada', 'Bob', 'Cy'].map(name => subjects.createSubject({ kind: 'person', name })).sort();
@@ -158,7 +159,12 @@ describe('KnowledgeLayer → engine.db subject-graph mirror (S1b)', () => {
     expect(second?.map(e => e.id), 'the page after the last id').toEqual(ids.slice(2));
 
     const off = makeLayer({ flag: false });
-    expect(await off.layer.listEntitiesAfter(null, 2), 'subject graph off').toBeNull();
+    // Inserted out of key order, so a walk in insertion or mention order reads them differently.
+    const legacy = (off.layer as unknown as { db: AgentMemoryDb }).db;
+    for (const id of ['c', 'a', 'b']) legacy.createEntity({ id, canonicalName: id, entityType: 'person', scopeType: 'global', scopeId: 'global' });
+    const offFirst = await off.layer.listEntitiesAfter(null, 2);
+    expect(offFirst?.map(e => e.id), 'subject graph off: agent-memory.db, first page by key').toEqual(['a', 'b']);
+    expect((await off.layer.listEntitiesAfter('b', 2))?.map(e => e.id), 'subject graph off: the page after the last id').toEqual(['c']);
 
     const before = on.layer.readFallbackCount;
     const broken = vi.spyOn(SubjectStore.prototype, 'listSubjectsAfter').mockImplementation(() => { throw new Error('broken read'); });

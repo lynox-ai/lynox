@@ -226,11 +226,15 @@ export function createInboxNotifier(opts: InboxNotifierOptions): InboxNotifier {
       const body = notifyOpts.flagged === true
         ? FLAGGED_PUSH_TEXT[noticeLanguage(opts.language?.())]
         : fromLabel ? `${fromLabel}: ${subject}` : subject;
-      const msg: NotificationMessage = {
+      // The owner's mail (its sender and subject): the owner's devices only. A person the owner let
+      // in reads the inbox where each read is on the access trail; a push skips that trail and
+      // lands on a lock screen.
+      const msg: NotificationMessage & { audience: 'owner' } = {
         title: 'Inbox',
         body,
         priority: 'normal',
         data: { itemId: item.id },
+        audience: 'owner',
       };
       try {
         // Targeted send so a silent web-push failure (zero subscriptions,

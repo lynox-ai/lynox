@@ -970,6 +970,18 @@ async function mapAllSettledWithConcurrency<T, R>(
   return results;
 }
 
+/**
+ * The runs a step ended under `on_failure: 'stop'` — read by runParallel's pool, which then starts
+ * none of the steps it still holds. A latch, not `state.status`: a sibling's gate rejection that
+ * settles later overwrites the status with 'rejected', and the held steps would start after all.
+ * Only the stop branch of executeStep's catch adds to it. The other ways a run ends need no
+ * entry, because executeStep's halt block reads them again for every step: the owner's stop and
+ * the caller's end from their signals, an unanswered question from its wait, and the makers'
+ * access by checking it anew. A sub-run that ended for that access is held by the cause it wrote,
+ * or, when a sibling's rejection was written first, only by that fresh check.
+ */
+const stoppedOnFailure = new WeakSet<RunState>();
+
 async function runParallel(
   manifest: Manifest,
   state: RunState,
@@ -1012,8 +1024,21 @@ async function runParallel(
     // one outcome a limiter must never produce. `parallelStepCapFor` maps a
     // present-but-malformed value to the tightest bound (1) instead.
     const cap = parallelStepCapFor(options.limits?.maxParallelSteps, 1);
+    // Under `on_failure: 'stop'` a failed step ends the run, so the pool starts none of the steps
+    // it still HOLDS — the ones past the first `cap`, which wait for a free worker. Each of them
+    // could write or send after the owner said to stop on failure. The first `cap` start
+    // together, as every step of an uncapped phase does, and finish: whether one of them starts
+    // must not depend on whether a sibling happened to fail before its first await. Read when a
+    // worker takes the step and before executeStep, so a held step does nothing at all. A step
+    // the retry already has an output for is not held back: it runs nothing, and its row keeps
+    // the retry's count and cost the same whatever the timing.
+    const held = new Set(cap !== undefined ? phase.stepIds.slice(cap) : []);
+    const runPooled = (stepId: string): Promise<StepResult> =>
+      held.has(stepId) && stoppedOnFailure.has(state) && options.cachedOutputs?.has(stepId) !== true
+        ? Promise.resolve('halt')
+        : runStep(stepId);
     const settled = cap !== undefined
-      ? await mapAllSettledWithConcurrency(phase.stepIds, cap, runStep)
+      ? await mapAllSettledWithConcurrency(phase.stepIds, cap, runPooled)
       : await Promise.allSettled(phase.stepIds.map(runStep));
 
     options.hooks?.onPhaseComplete?.(phase.phaseIndex);
@@ -1142,7 +1167,8 @@ async function executeStep(
   // A run already ended for its makers' access — by a sibling's sub-run, or by a check that threw
   // once — starts no further step, even when reading the access again would now let it: the
   // pool of a capped phase hands out every step it holds. Only that cause: a sibling's gate
-  // rejection or failure leaves the steps of its phase to finish, as the parallel contract says.
+  // rejection or failure leaves the steps of its phase to finish, as the parallel contract says
+  // (under `on_failure: 'stop'`, the pool of a capped phase starts none it still holds: runParallel).
   if (state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
   if (stopForEndedAuthor(options, state)) return 'halt';
 
@@ -1413,6 +1439,7 @@ async function executeStep(
 
     const reported = err instanceof StepReportedFailureError;
     if (manifest.on_failure === 'stop') {
+      stoppedOnFailure.add(state);
       state.status = 'failed';
       state.error = error.message;
       state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;

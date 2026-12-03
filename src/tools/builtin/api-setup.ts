@@ -14,18 +14,20 @@
  * Profiles are written to ~/.lynox/apis/<id>.json and hot-reloaded into ApiStore.
  */
 
+import { randomBytes } from 'node:crypto';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../core/consent-ask.js';
 import { API_SETUP_DIALOG, PRESET_NOTE, presetParamDescribe, SECURITY_CHANGE_WORDS, type DialogLanguage, type SecurityChangeWords } from '../dialog-text.js';
 import { join } from 'node:path';
+import { liveIn } from '../../core/mandate-ends.js';
 import type { ToolEntry, IAgent, SecretStoreLike } from '../../types/index.js';
 import { getLynoxDir } from '../../core/config.js';
 import { turnIsLocked } from '../../core/mandate-tool-lock.js';
-import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStopSentence } from '../../core/call-connection.js';
+import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStopSentence, onCallDelivered } from '../../core/call-connection.js';
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
 import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isMandateAuthored, isMandateConnection, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
-import { compose, engineText, renderFence } from '../../core/data-boundary.js';
+import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
 import { connectCallText, builtInPresetOf, retiredPresetIdOf, RETIRED_PRESET_IDS, derivePresetEndpoints, presetIds, presetParamsForModel, type OAuthPreset, presetScopeNeedUnmet, presetScopeRequest, OAUTH_PRESETS, PRESET_ID_PATTERN, presetStoreHost, presetTokenBodyFormat, isPresetClientSecretName, presetClientSecretGuidance, presetClientKeys, normalizedPresetParams, scopesOfAnswer } from '../../core/oauth-presets.js';
@@ -44,12 +46,12 @@ import { toolWordFrame } from '../tool-words.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { isInfraSecret, isProtectedSecretWrite, maskSecretPatterns, SECRET_REF_PATTERN } from '../../core/secret-store.js';
 import { VAULT_SCOPE_ALL, vaultScopeOf } from '../../core/secret-scope.js';
-import { OWNER_PRINCIPAL, isOwnerPrincipal, principalTag, type RequestPrincipal } from '../../core/request-principal.js';
+import { OWNER_PRINCIPAL, isOwnerPrincipal, principalTag, type RequestPrincipal, grantHasEnded } from '../../core/request-principal.js';
 import { ownersCleanBatch } from '../../core/owner-clean-batch.js';
 import { OAUTH_CONNECT_PATH } from '../../core/oauth-connect-path.js';
 import { noteMemberRefusal, refuseMemberConnection, refuseSharedRefresh } from '../../core/member-connection-notes.js';
 import { erasureOnDeleteEnabled } from '../../core/connection-erasure.js';
-import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf } from '../../core/profile-secret-view.js';
+import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, releaseSettingsLines, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf, clientIdCredentialReader } from '../../core/profile-secret-view.js';
 import { bindingQuestion, hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import type { ReleaseAsk } from '../../core/secret-releases.js';
 import { delegatedRedirects, httpTarget, newCorrelationId, outwardReadRecorder } from '../../core/audit-log.js';
@@ -1886,13 +1888,33 @@ function releaseDestinations(profile: ApiProfile): { hosts: string[]; withDetail
 }
 
 /**
- * For a profile a mandate wrote: the version of the settings a release binds, as the owner's
- * release question names it. The owner's view is recorded, so that question can say whether the
- * profile changed since (`ownerViewOf`); a mandate's view is not, since it is not the owner seeing
- * it. Empty for the owner's own profiles.
+ * For a profile a mandate wrote: every setting a release binds (`releaseSettingsLines`), and their
+ * version as the owner's release question names it. The question only counts these settings and
+ * points here, so here each is shown whole. A mandate's turn wrote every value, so they stand
+ * inside an untrusted-data block, whatever the profile's provenance says.
+ *
+ * The owner's view is recorded, so that question can say whether the profile changed since
+ * (`ownerViewOf`); a mandate's view is not, since it is not the owner seeing it. It is recorded
+ * only once the call returned the block whole, as the engine delivered the result: after it masked
+ * known secrets and cut the result to its limit (`onCallDelivered`, which says what a return does
+ * not prove). A view that lost any part of the block, or masked a value in it here, records
+ * nothing, and the question keeps naming the way to a view. Empty for the owner's own profiles.
  */
 function releaseVersionNote(agent: IAgent, apiStore: ApiStore, profile: ApiProfile): string {
   if (!isMandateAuthored(profile)) return '';
+  const settings = releaseSettingsLines(profile);
+  const block = wrapUntrustedData(settings.lines.join('\n'), 'api_profile.release_settings');
+  // The engine's own mark for this one view: the stored fence above prints a mandate's text, which
+  // could hold a copy of this section made from an earlier view, and only the copy that carries this
+  // mark is the engine's.
+  const mark = randomBytes(6).toString('hex');
+  const shown = [
+    `Settings that a release of this connection binds, as a mandate's session saved them (view ${mark}). Each value is shown whole, as JSON, with any character that does not show written as \\u{…}. A change to any of them ends a release; no other setting is bound.`,
+    block,
+    ...(settings.masked
+      ? ['A value above has the shape of a credential and is shown masked, so this view does not count as the owner having read these settings, and the release question will not say they were read. Tell the owner which setting is masked.']
+      : []),
+  ].join('\n');
   // Only an owner's interactive turn counts as a read the question may name: a workflow or worker
   // run, or an autonomous turn, reads the profile without anyone being shown it. A trigger's,
   // workflow's or task's run carries its run tag as author under the owner's principal, and a
@@ -1903,10 +1925,15 @@ function releaseVersionNote(agent: IAgent, apiStore: ApiStore, profile: ApiProfi
   // then keeps saying the settings changed, which is the safe side.
   if (isOwnerPrincipal(agent.principal) && agent.writeAuthor === principalTag(OWNER_PRINCIPAL)
     && agent.sendOrigin === undefined && agent.autonomy !== 'autonomous' && agent.promptUser !== undefined) {
-    apiStore.noteOwnerView(profile.id, bindingOf(profile), new Date());
+    if (!settings.masked) {
+      const binding = bindingOf(profile);
+      onCallDelivered((delivered) => {
+        if (delivered.includes(shown)) apiStore.noteOwnerView(profile.id, binding, new Date());
+      });
+    }
   }
   const trailId = apiStore.trailIdOf(profile.id);
-  return `\n\nRelease settings of API profile ${trailId ?? '(no opaque id)'}: version ${settingsVersion(profile)}.`;
+  return `\n\n${shown}\n\nRelease settings of API profile ${trailId ?? '(no opaque id)'}: version ${settingsVersion(profile)}.`;
 }
 
 /** `at` as the release question names a time: HH:MM in the person's timezone, else in UTC, said. */
@@ -3229,7 +3256,16 @@ ${draftJson}
         return `Error: profile "${id}" cannot authorize yet — the vault has no value for ${unfilled.join(' and ')}.${ask}${settled.map((g) => ` ${g}`).join('')} ${turnIsLocked(agent.principal) ? 'Once they are stored, connect.' : 'Then connect.'}`;
       }
       // The two refusals the route gives before anything is sent, asked here as well.
+      // The way on differs by who asks: nothing a mandate's session stores or changes reaches the
+      // owner's names, and on a built-in provider the client id's name is fixed, so the owner
+      // changes the other profile instead.
       if (clientIdKey && !mayServeAsClientId(apiStore, clientIdKey)) {
+        if (!isOwnerPrincipal(agent.principal)) {
+          return `Error: profile "${id}" reads its client id from a name that is also read as a credential, so the route would refuse it. Nothing was sent. Only the owner of this instance can change that; tell the owner.`;
+        }
+        if (appOfProvider && clientIdCredentialReader(apiStore, clientIdKey, profile.id) !== undefined) {
+          return `Error: profile "${id}" reads its client id from "${clientIdKey}", and another profile reads that name as a credential. A client id is sent in the link, so the route would refuse it. On the built-in "${appOfProvider.id}" provider that name is fixed: change the other profile so it reads its credential under a name of its own, then connect.`;
+        }
         return `Error: profile "${id}" names "${clientIdKey}" as its client id, and another profile reads that name as a credential. A client id is sent in the link, so the route would refuse it. Store the client id under a name of its own, update auth.oauth.client_id_key, then connect.`;
       }
       if (!isOwnerPrincipal(agent.principal) && agent.secretStore
@@ -4103,7 +4139,7 @@ ${draftJson}
       // The request names the grant that asked. Once that mandate is no longer active, a release
       // for it could never be read, and a yes would change nothing.
       const ends = agent.toolContext?.mandateEnds ?? null;
-      if (ends === null || !ends.isLive(request.mandateId)) {
+      if (grantHasEnded(request.mandateId, liveIn(ends))) {
         return `The mandate that asked for ${shownName} on API profile "${id}" is no longer active, so a release would not be read by anyone. Nothing was changed. If it is still wanted, the profile asks again when it is next saved in a mandate's session.`;
       }
       const promptUser = agent.promptUser;
@@ -4154,7 +4190,7 @@ ${draftJson}
         || releaseObstacle(agent.secretStore, apiStore, current, name) !== null) {
         return `API profile "${id}" changed while the question was open, so the answer no longer covers it. Nothing was released; ask again if it is still wanted.`;
       }
-      if (!ends.isLive(request.mandateId)) {
+      if (grantHasEnded(request.mandateId, liveIn(ends))) {
         return `The mandate that asked for ${shownName} ended while the question was open. Nothing was released.`;
       }
       if (!recordOwnerAct(agent, 'secret.release', `${id} ${name}`)) {
@@ -4376,7 +4412,7 @@ export function releaseRequestsNote(agent: IAgent): string {
   const releases = agent.toolContext?.secretReleases ?? null;
   const ends = agent.toolContext?.mandateEnds ?? null;
   if (!releases || !ends) return '';
-  const open = releases.pendingReleases().filter((r) => ends.isLive(r.mandateId));
+  const open = releases.pendingReleases().filter((r) => !grantHasEnded(r.mandateId, liveIn(ends)));
   if (open.length === 0) return '';
   // A registered profile's id has passed the id pattern; a name is shaped as a vault name.
   const shown = open.slice(0, 10).map((r) => `${JSON.stringify(shapedForLog(r.name, VAULT_NAME_SHAPE, 64))} for "${r.profileId}"`).join(', ');
