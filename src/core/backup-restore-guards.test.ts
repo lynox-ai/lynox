@@ -719,7 +719,10 @@ describe('the verify pass reads each file once, without following a link or wait
     readHook.path = entry;
     readHook.run = () => { readHook.failRead = true; };
     const files = created.manifest.files.filter(f => f.path === 'memory/x.md');
-    expect(verifyFiles(created.path, files)).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1 });
+    let result: ReturnType<typeof verifyFiles> | undefined;
+    // Asserted here, so a thrown read error fails in this test and not in the mock above.
+    expect(() => { result = verifyFiles(created.path, files); }).not.toThrow();
+    expect(result).toEqual({ valid: false, errors: ['Unreadable file: memory/x.md'], files_checked: 1 });
     expect(readHook.run).toBeNull(); // the hook ran
   });
 
