@@ -1033,6 +1033,9 @@ describe('going on from a run that halted', () => {
 		// The check found a third value: a conflict, never sent again, and no longer unclear.
 		const changed = { probeConfirmed: false, maxTargets: 1, applied: 0, sentUnknown: 0, conflicts: 1, resumeOpen: 1, resumeTries: 1, resumeSends: 0 };
 		expect(bulkResumeKind(w('failureRate', changed))).toBe('nothing');
+		// The sentence for a run held only by the password check belongs to the answered first send;
+		// a conflict 'nothing' keeps its own, whatever the engine says beside it.
+		expect(bulkResumeText(w('failureRate', { ...changed, probeBlock: { missing: [], step: null, stuck: 'secret' as const } }), true, DE, true)!.check).toBe(DE.tf('bulk.resume.nothing_left', { provider: 'shop.example.invalid', host: 'shop.example.invalid' }));
 		const text = bulkResumeText(w('blocked', changed), true, DE, true);
 		expect([text?.check, text?.before, text?.kept, text?.soFar, text?.allows]).toEqual([
 			'Dieser Lauf schickt nichts mehr. Für Ziele, die sich bei shop.example.invalid inzwischen geändert hatten, bitte lynox im Chat, einen neuen Lauf zu planen; er liest den aktuellen Stand.', null, null, null, null]);
