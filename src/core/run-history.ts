@@ -1687,9 +1687,11 @@ const MIGRATIONS: string[] = [
   // v76: the grant-set half of v75. A report thread seeded with outside content now records
   // `unknown` with its seed; one seeded before that holds the content and no member, so rows the
   // owner's reply writes there would carry no source mark. Every `escalation-<key>` thread that
-  // holds a message gets `unknown` once, as v75 marked the same threads. Failure threads are taken
-  // along for the reason v75 gives: one written before its body was lynox's own words quoted a
-  // step's error, and the marker cannot tell them apart. Runs again without effect.
+  // holds a message gets `unknown` once (v75 marked every such thread, empty ones too), next to
+  // any member it already has. It errs on the careful side as v75 does: failure threads (one
+  // written before its body was lynox's own words quoted a step's error), a helper's watch
+  // report in lynox's own sentence and any other thread under that prefix get `unknown` too, and
+  // rows written there later carry it, since members are only added. Runs again without effect.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (76);
    INSERT OR IGNORE INTO conversation_grants (thread_id, grant_id)
      SELECT id, 'unknown' FROM threads WHERE id LIKE 'escalation-%' AND EXISTS (SELECT 1 FROM thread_messages m WHERE m.thread_id = threads.id);`,

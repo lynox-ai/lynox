@@ -128,8 +128,12 @@ describe('migration v76: escalation threads seeded before their grant set kept u
       store.appendMessages(id, [{ role: 'user', content: 'hello' }], 0);
     }
     store.createThread('escalation-empty');
-    // Back to v75: no member recorded with a seed, as on a store written before the report did.
-    history.getDb().exec('DELETE FROM conversation_grants; DELETE FROM schema_version WHERE version >= 76;');
+    store.createThread('escalation-answered');
+    store.appendMessages('escalation-answered', [{ role: 'user', content: 'hello' }], 0);
+    // Back to v75: no member recorded with a seed, as on a store written before the report did;
+    // a thread the owner already answered in holds the member of what that answer read.
+    history.getDb().exec("DELETE FROM conversation_grants; DELETE FROM schema_version WHERE version >= 76;");
+    history.getDb().exec("INSERT INTO conversation_grants (thread_id, grant_id, first_at) VALUES ('escalation-answered', 'g-1', '2026-01-01 00:00:00');");
     history.close();
 
     const upgraded = new RunHistory(path);
@@ -138,18 +142,24 @@ describe('migration v76: escalation threads seeded before their grant set kept u
     const rows = (): Array<{ thread_id: string; grant_id: string }> =>
       upgraded.getDb().prepare('SELECT thread_id, grant_id FROM conversation_grants ORDER BY thread_id').all() as Array<{ thread_id: string; grant_id: string }>;
     expect(rows()).toEqual([
+      { thread_id: 'escalation-answered', grant_id: 'g-1' },
+      { thread_id: 'escalation-answered', grant_id: 'unknown' },
       { thread_id: 'escalation-run-7', grant_id: 'unknown' },
       { thread_id: 'escalation-watch-1', grant_id: 'unknown' },
     ]);
     expect(upgraded.getConversationGrants('chat-owner')).toEqual([]);
     expect(upgraded.getConversationGrants('escalation-empty')).toEqual([]);
+    expect(upgraded.getDb().prepare("SELECT first_at FROM conversation_grants WHERE thread_id = 'escalation-answered' AND grant_id = 'g-1'").get())
+      .toEqual({ first_at: '2026-01-01 00:00:00' });
 
-    // Again on a store that has it: no error, nothing added or changed.
-    const first = (upgraded.getDb().prepare("SELECT thread_id, first_at FROM conversation_grants ORDER BY thread_id").all());
+    // Again on a store that has it: no error, nothing added or changed. A fixed older time on
+    // every row shows that no row is written anew (a replace would set the time to now).
+    upgraded.getDb().exec("UPDATE conversation_grants SET first_at = '2026-02-02 00:00:00' WHERE grant_id = 'unknown';");
+    const first = upgraded.getDb().prepare('SELECT rowid, thread_id, grant_id, first_at FROM conversation_grants ORDER BY thread_id, grant_id').all();
     upgraded.getDb().exec('DELETE FROM schema_version WHERE version >= 76;');
     upgraded.close();
     const again = new RunHistory(path);
     histories.push(again);
-    expect(again.getDb().prepare("SELECT thread_id, first_at FROM conversation_grants ORDER BY thread_id").all()).toEqual(first);
+    expect(again.getDb().prepare('SELECT rowid, thread_id, grant_id, first_at FROM conversation_grants ORDER BY thread_id, grant_id').all()).toEqual(first);
   });
 });
