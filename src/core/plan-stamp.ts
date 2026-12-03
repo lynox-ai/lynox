@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
+import { liveIn } from './mandate-ends.js';
 import type { ApiProfile, ApiStore } from './api-store.js';
 import { isMandateConnection } from './api-store.js';
 import type { MandateEnds } from './mandate-ends.js';
+import { isPaused } from './plan-pause.js';
 import type { StampEntry } from './plan-run-context.js';
-import { bindingOf, memberConnectionReader } from './profile-secret-view.js';
-import { isOwnerPrincipal, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate, planMembers, principalTag, type RequestPrincipal } from './request-principal.js';
+import { bindingOf, connectionShown, connectionWaits, memberConnectionReader } from './profile-secret-view.js';
+import { isOwnerPrincipal, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate, planMembers, principalHasEnded, principalTag, type PlanMandate, type RequestPrincipal } from './request-principal.js';
 import type { RunHistory } from './run-history.js';
-import type { TriggerRecord } from '../types/index.js';
+import type { InlinePipelineStep, PipelineMode, PlannedPipeline, TriggerRecord } from '../types/index.js';
+import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 
 /**
  * The connections the owner's stamp of a plan lets that plan's runs use: the ones the mandate the
@@ -31,14 +34,13 @@ interface StoredStamp {
  * connected under. One without a grant id cannot be told from its successor, so it is not listed.
  */
 export function stampEntriesFor(
-  planOf: RequestPrincipal,
+  planOf: PlanMandate['principal'],
   apiStore: Pick<ApiStore, 'knownProfiles'>,
   ends: Pick<MandateEnds, 'isLive'> | null,
 ): StampEntry[] {
   // A mandate whose access has ended lists nothing: its plans do not run, and a preview that
   // named its connections would show the owner a list that cannot be used.
-  const mandateId = planOf.kind === 'mandate' ? planOf.mandateId : undefined;
-  if (mandateId === undefined || ends === null || !ends.isLive(mandateId)) return [];
+  if (principalHasEnded(planOf, liveIn(ends))) return [];
   const entries: StampEntry[] = [];
   for (const p of apiStore.knownProfiles()) {
     const grant = p.oauth_grant?.grant_id;
@@ -55,19 +57,82 @@ export function stampProfiles(entries: readonly StampEntry[], apiStore: Pick<Api
 }
 
 /**
- * What the owner's confirm sends back to say "this, as I was shown it": a digest of the list
- * together with the schedule it is stamped onto — which trigger, what it does and for whom, and
- * the workflow confirmation the list goes with. A change to any of them between the preview and
- * the confirm makes the confirm refuse, so a list is never stamped onto an instruction the owner
- * did not see next to it. By content, not by a change time: those are kept to the second.
+ * The schedule a stamp is held to, field by field: which trigger, what it does and for whom, and
+ * the workflow confirmation the list goes with. The preview hands the owner exactly this, and
+ * {@link stampExpect} digests exactly this, so nothing is stamped that the owner was not shown.
  */
-export function stampExpect(trigger: TriggerRecord, wf: string | null, entries: readonly StampEntry[]): string {
-  const subject = [
-    trigger.id, trigger.effect, trigger.title, trigger.description, trigger.schedule_cron ?? null,
-    watchWithoutBaseline(trigger.watch_config), trigger.pipeline_id ?? null, trigger.pipeline_params ?? null,
-    trigger.model_tier ?? null, trigger.created_mandate_id ?? null, trigger.mandate_editor_id ?? null, wf,
-  ];
-  return createHash('sha256').update(JSON.stringify([subject, entries])).digest('hex');
+export interface StampSubject {
+  readonly id: string;
+  readonly effect: string | null;
+  /** Which executor a `run_agent` takes: `watch` runs on a page, not on the text. */
+  readonly source: string | null;
+  readonly title: string;
+  readonly description: string | null;
+  readonly schedule_cron: string | null;
+  readonly watch: string | null;
+  readonly pipeline_id: string | null;
+  readonly pipeline_params: string | null;
+  readonly model_tier: string | null;
+  readonly created_mandate_id: string | null;
+  readonly mandate_editor_id: string | null;
+  readonly wf: string | null;
+}
+
+/** The fields of {@link StampSubject} in the order the digest reads them. */
+const SUBJECT_ORDER = [
+  'id', 'effect', 'source', 'title', 'description', 'schedule_cron', 'watch', 'pipeline_id', 'pipeline_params',
+  'model_tier', 'created_mandate_id', 'mandate_editor_id', 'wf',
+] as const satisfies readonly (keyof StampSubject)[];
+
+export function stampSubject(trigger: TriggerRecord, wf: string | null): StampSubject {
+  return {
+    id: trigger.id, effect: trigger.effect ?? null, source: trigger.source ?? null, title: trigger.title, description: trigger.description ?? null,
+    schedule_cron: trigger.schedule_cron ?? null, watch: watchWithoutBaseline(trigger.watch_config),
+    pipeline_id: trigger.pipeline_id ?? null, pipeline_params: trigger.pipeline_params ?? null,
+    model_tier: trigger.model_tier ?? null, created_mandate_id: trigger.created_mandate_id ?? null,
+    mandate_editor_id: trigger.mandate_editor_id ?? null, wf,
+  };
+}
+
+/**
+ * What the owner's confirm sends back to say "this, as I was shown it": a digest of the list
+ * together with the schedule it is stamped onto ({@link stampSubject}). A change to any of them
+ * between the preview and the confirm makes the confirm refuse, so a list is never stamped onto
+ * an instruction the owner did not see next to it. By content, not by a change time: those are
+ * kept to the second.
+ */
+export function stampExpect(trigger: TriggerRecord, wf: string | null, entries: readonly StampEntry[], asks?: string | null): string {
+  const subject = stampSubject(trigger, wf);
+  // Whom the stamp says the questions reach (`planAsks`) is chosen by change times the subject does
+  // not hold: held here, a change of that person between preview and confirm refuses the confirm.
+  const read = asks === undefined ? [SUBJECT_ORDER.map((k) => subject[k]), entries] : [SUBJECT_ORDER.map((k) => subject[k]), entries, asks];
+  return createHash('sha256').update(JSON.stringify(read)).digest('hex');
+}
+
+/**
+ * The `expect` a workflow's stamp preview sends: the digest of what its runs do
+ * (`RunHistory.workflowStampDigest`), and, when someone besides the owner may answer its questions
+ * on a schedule, a tag of the line that says so ({@link workflowAsks}, as the preview shows it). A
+ * change of either between the preview and the confirm refuses the confirm; each is told apart
+ * ({@link workflowStampExpected}), so the view can say which one moved.
+ */
+export function workflowStampExpect(digest: string, asks: { count: number; name: string | null } | null): string {
+  return asks === null ? digest : `${digest}.${asksTag(asks)}`;
+}
+
+/** {@link workflowStampExpect} read back: the steps' digest, and the tag of who answers or null. */
+export function workflowStampExpected(expect: string): { steps: string; asks: string | null } {
+  const m = /^(.+)\.([0-9a-f]{64})$/.exec(expect);
+  return m === null ? { steps: expect, asks: null } : { steps: m[1]!, asks: m[2]! };
+}
+
+/** The tag of who answers in {@link workflowStampExpect}, or null when that is no one. */
+export function workflowAsksTag(asks: { count: number; name: string | null } | null): string | null {
+  return asks === null ? null : asksTag(asks);
+}
+
+function asksTag(asks: { count: number; name: string | null }): string {
+  return createHash('sha256').update(JSON.stringify(['workflow-asks-v1', asks.count, asks.name])).digest('hex');
 }
 
 /** A watch's config without its baseline (`last_hash`, `last_summary`), which every run of the
@@ -85,6 +150,14 @@ function watchWithoutBaseline(raw: string | undefined): string | null {
   }
 }
 
+/**
+ * Effects whose run can use a connection: an agent run and a workflow run. A backup, a notice or a
+ * bulk effect never reads one, so a stamp of theirs lists none and the owner is shown none.
+ */
+export function stampUsesConnections(effect: string): boolean {
+  return effect === 'run_agent' || effect === 'run_workflow';
+}
+
 /** The column value for a stamp written at `at`. */
 export function encodeStamp(at: string, wf: string | null, entries: readonly StampEntry[]): string {
   return JSON.stringify({ at, wf, entries } satisfies StoredStamp);
@@ -96,7 +169,15 @@ export function encodeStamp(at: string, wf: string | null, entries: readonly Sta
  * schedule, with the confirmation the workflow carries now (`workflowConfirmedAt`).
  */
 export function stampFromRow(raw: string | null, confirmedAt: string | null, workflowConfirmedAt: string | null): readonly StampEntry[] | null {
-  if (raw === null || confirmedAt === null) return null;
+  if (confirmedAt === null) return null;
+  const stored = storedOf(raw);
+  if (stored === null || stored.at !== confirmedAt || stored.wf !== workflowConfirmedAt) return null;
+  return stored.entries.length > 0 ? stored.entries : null;
+}
+
+/** The column read as it was written, whichever stamp it went with; null when it is not well formed. */
+function storedOf(raw: string | null): StoredStamp | null {
+  if (raw === null) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -105,7 +186,7 @@ export function stampFromRow(raw: string | null, confirmedAt: string | null, wor
   }
   if (parsed === null || typeof parsed !== 'object') return null;
   const s = parsed as Partial<Record<keyof StoredStamp, unknown>>;
-  if (s.at !== confirmedAt || s.wf !== workflowConfirmedAt || !Array.isArray(s.entries)) return null;
+  if (typeof s.at !== 'string' || (s.wf !== null && typeof s.wf !== 'string') || !Array.isArray(s.entries)) return null;
   const entries: StampEntry[] = [];
   for (const e of s.entries as unknown[]) {
     if (e === null || typeof e !== 'object') return null;
@@ -113,8 +194,95 @@ export function stampFromRow(raw: string | null, confirmedAt: string | null, wor
     if (typeof profile !== 'string' || typeof grant !== 'string' || typeof binding !== 'string') return null;
     entries.push({ profile, grant, binding });
   }
-  return entries.length > 0 ? entries : null;
+  return { at: s.at, wf: s.wf, entries };
 }
+
+/**
+ * How one connection of a confirmed plan stands (641 4b (ii-a), B3): `listed` — the stamp lists it
+ * and a run may use it; `changed` — the stamp lists it under another grant or destination, or the
+ * connection is gone; `waits` — the mandate whose connection it is has no live access; `new` — the
+ * mandate connected it since, and the stamp does not list it.
+ */
+export type StampEntryState = 'listed' | 'changed' | 'waits' | 'new';
+
+/** What the owner's list of a confirmed plan shows: no grant, no binding, no mandate id. */
+export interface StampListShown {
+  /** The whole list no longer holds: the trigger or its workflow was stamped again since. */
+  readonly lapsed: boolean;
+  /** The access of the mandate the plan acts for has ended: nothing of it runs, whatever is listed. */
+  readonly ended: boolean;
+  /**
+   * The way out the view names once a member's access ended: `workflow` when a mandate created or
+   * changed the plan's workflow (a new plan on it would still run for that mandate, so the workflow
+   * needs copying too), `workflow_other` when that mandate is live and another member ended, `plan`
+   * when no mandate is on the workflow's side, null when none ended. Set by the route, which reads
+   * both sides.
+   */
+  readonly ended_on?: 'plan' | 'workflow' | 'workflow_other' | null;
+  readonly entries: readonly { readonly provider: string | null; readonly account: string | null; readonly state: StampEntryState }[];
+}
+
+/**
+ * {@link StampListShown} for a confirmed plan acting for `planOf`: the stored list (`raw`) against
+ * what a stamp would list now ({@link stampEntriesFor}, the function a stamp writes with), so a
+ * listed entry is exactly one a run may use. Null when there is nothing to show: no entry stored
+ * and none new.
+ */
+export function stampListState(
+  raw: string | null,
+  confirmedAt: string | null,
+  workflowConfirmedAt: string | null,
+  planOf: PlanMandate['principal'],
+  apiStore: Pick<ApiStore, 'knownProfiles'>,
+  ends: Pick<MandateEnds, 'isLive'> | null,
+): StampListShown | null {
+  const stored = storedOf(raw);
+  const storedEntries = stored?.entries ?? [];
+  const lapsed = storedEntries.length > 0 && stampFromRow(raw, confirmedAt, workflowConfirmedAt) === null;
+  const ended = principalHasEnded(planOf, liveIn(ends));
+  const now = stampEntriesFor(planOf, apiStore, ends);
+  const byId = new Map(apiStore.knownProfiles().map((p) => [p.id, p] as const));
+  const shown = (id: string, state: StampEntryState): StampListShown['entries'][number] => {
+    const p = byId.get(id);
+    return { provider: p ? connectionShown(p).provider : null, account: p?.oauth_grant?.account?.label ?? null, state };
+  };
+  const entries = storedEntries.map((e) => {
+    const p = byId.get(e.profile);
+    // An ended mandate makes every connection it made wait (`connectionWaits`); one removed since
+    // is said as removed, which the note above the list (`ended`) does not hide.
+    if (p !== undefined && connectionWaits(p, ends)) return shown(e.profile, 'waits');
+    // A lapsed list gives the run nothing (`stampFromRow` is null), so no entry of it is allowed.
+    const listed = !lapsed && now.some((n) => n.profile === e.profile && n.grant === e.grant && n.binding === e.binding);
+    return shown(e.profile, listed ? 'listed' : 'changed');
+  });
+  for (const n of now) {
+    if (!storedEntries.some((e) => e.profile === n.profile)) entries.push(shown(n.profile, 'new'));
+  }
+  return entries.length === 0 ? null : { lapsed, ended, entries };
+}
+
+/**
+ * How a run finds the workflow a schedule names (`getPipeline`): loaded once, before a reading that
+ * must not await between what it compares and what it writes (the stamp confirms). The readings
+ * below that take it are synchronous; their async forms load it themselves.
+ */
+export type PipelineReader = (id: string, runHistory?: RunHistory | null) => PlannedPipeline | undefined;
+
+export async function pipelineReader(): Promise<PipelineReader> {
+  return (await import('../tools/builtin/pipeline.js')).getPipeline;
+}
+
+/** {@link pipelineReader} for `task` when a reading of it needs one; null when loading it failed. */
+async function readerFor(task: TriggerRecord): Promise<PipelineReader | null> {
+  if (task.effect !== 'run_workflow' || !task.pipeline_id) return null;
+  try {
+    return await pipelineReader();
+  } catch {
+    return null;
+  }
+}
+
+type PlanOfTrigger = ReturnType<typeof planMembers> & { unreadable: boolean; workflowConfirmedAt: string | null; workflowName: string | null; workflowMember: RequestPrincipal | undefined };
 
 /**
  * The mandates a trigger's plan depends on (`planMembers`): the schedule's, and for
@@ -122,25 +290,133 @@ export function stampFromRow(raw: string | null, confirmedAt: string | null, wor
  * by its exact id, with that workflow's confirmation. Never throws: a workflow whose authorship
  * cannot be read gives `unreadable`, and the run does not start.
  */
-export async function planOfTrigger(
-  task: TriggerRecord,
-  runHistory: RunHistory | null,
-): Promise<ReturnType<typeof planMembers> & { unreadable: boolean; workflowConfirmedAt: string | null }> {
+export async function planOfTrigger(task: TriggerRecord, runHistory: RunHistory | null): Promise<PlanOfTrigger> {
+  return planOfTriggerWith(await readerFor(task), task, runHistory);
+}
+
+/** {@link planOfTrigger} with the reader in hand, without an await; a null reader reads as unreadable. */
+export function planOfTriggerWith(read: PipelineReader | null, task: TriggerRecord, runHistory: RunHistory | null): PlanOfTrigger {
   const fromTrigger = planMandate(planAuthorshipOf(task));
-  const only = (unreadable: boolean): ReturnType<typeof planMembers> & { unreadable: boolean; workflowConfirmedAt: null } => ({ ...planMembers(fromTrigger, undefined), unreadable, workflowConfirmedAt: null });
+  const only = (unreadable: boolean): ReturnType<typeof planMembers> & { unreadable: boolean; workflowConfirmedAt: null; workflowName: null; workflowMember: undefined } => ({ ...planMembers(fromTrigger, undefined), unreadable, workflowConfirmedAt: null, workflowName: null, workflowMember: undefined });
   if (task.effect !== 'run_workflow' || !task.pipeline_id) return only(false);
+  if (read === null) return only(true);
   try {
-    const { getPipeline } = await import('../tools/builtin/pipeline.js');
-    const planned = runHistory ? getPipeline(task.pipeline_id, runHistory) : undefined;
+    const planned = runHistory ? read(task.pipeline_id, runHistory) : undefined;
     // No workflow: the run itself reports it missing, and nothing of it runs.
     if (planned === undefined) return only(false);
     const a = runHistory?.getWorkflowAuthorship(planned.id);
     if (a === undefined) return only(true);
     const fromWorkflow = planMandate(planAuthorshipOfWorkflow(a));
-    return { ...planMembers(fromTrigger, fromWorkflow), unreadable: false, workflowConfirmedAt: planned.confirmedAt ?? null };
+    return { ...planMembers(fromTrigger, fromWorkflow), unreadable: false, workflowConfirmedAt: planned.confirmedAt ?? null, workflowName: planned.name, workflowMember: fromWorkflow?.principal };
   } catch {
     return only(true);
   }
+}
+
+/**
+ * Whom a plan's run acts for once the owner's stamp holds, read the way the run reads it
+ * (`planOfTrigger`, then the run's access gate): the mandate, or none. None for the owner's plan,
+ * for a plan whose authorship cannot be read, for a bulk effect (its run carries its own planner),
+ * for a plan one of whose members has ended or names no grant: that run does not start. None for a
+ * paused plan either: it stays paused when the person's grant is extended, until the owner takes it
+ * over, and from then on it runs as the owner (`plan-pause.ts`).
+ */
+export async function planActsFor(
+  task: TriggerRecord,
+  runHistory: RunHistory | null,
+  isLive: (mandateId: string) => boolean,
+): Promise<RequestPrincipal | undefined> {
+  return planActsForWith(await readerFor(task), task, runHistory, isLive);
+}
+
+function planActsForWith(
+  read: PipelineReader | null,
+  task: TriggerRecord,
+  runHistory: RunHistory | null,
+  isLive: (mandateId: string) => boolean,
+): RequestPrincipal | undefined {
+  if (task.effect.startsWith('bulk_') || isPaused(task)) return undefined;
+  const plan = planOfTriggerWith(read, task, runHistory);
+  if (plan.unreadable || plan.of === undefined) return undefined;
+  if (plan.members.some((m) => principalHasEnded(m, isLive))) return undefined;
+  return plan.of;
+}
+
+/**
+ * Who besides the owner may answer a plan's questions once it is stamped: whom its run acts for
+ * ({@link planActsFor}), where that run can ask. An agent run asks through `ask_user` under that
+ * principal; a watch has no tools. A workflow run asks only for an interactive workflow a schedule
+ * may run (the run's own rule), found the way the run finds it (`getPipeline`), and never from a
+ * webhook, which refuses an asking workflow outright.
+ */
+export async function planAsks(
+  task: TriggerRecord,
+  runHistory: RunHistory | null,
+  isLive: (mandateId: string) => boolean,
+): Promise<RequestPrincipal | undefined> {
+  return planAsksWith(await pipelineReader(), task, runHistory, isLive);
+}
+
+/** {@link planAsks} with the reader in hand, without an await: for a confirm that writes what it read. */
+export function planAsksWith(
+  read: PipelineReader,
+  task: TriggerRecord,
+  runHistory: RunHistory | null,
+  isLive: (mandateId: string) => boolean,
+): RequestPrincipal | undefined {
+  if (task.effect === 'run_workflow') {
+    if (task.source === 'webhook' || !task.pipeline_id) return undefined;
+    // A workflow that cannot be read throws on: the preview fails instead of saying no one else answers.
+    const planned = runHistory ? read(task.pipeline_id, runHistory) : undefined;
+    if (planned === undefined || !workflowAsksOnSchedule(planned)) return undefined;
+  } else if (task.effect !== 'run_agent' || task.source === 'watch') {
+    return undefined;
+  }
+  return planActsForWith(read, task, runHistory, isLive);
+}
+
+/** Whether a workflow's questions reach anyone on a schedule: an interactive one a schedule may run. */
+export function workflowAsksOnSchedule(planned: { mode?: PipelineMode | undefined; steps: InlinePipelineStep[] }): boolean {
+  return planned.mode === 'interactive' && isSchedulableWorkflow(planned);
+}
+
+/**
+ * Who may be asked a workflow's questions besides the owner when it runs on a schedule, one entry
+ * per person: whom each plan of it asks ({@link planAsks}), and whom a plan without a mark of its
+ * own would ask, the workflow's mandate. Empty when the workflow's own mandate has ended or names no
+ * grant (no plan of it runs), or the workflow has no authorship to read. A read of it that fails
+ * throws on, as a workflow that cannot be read does for the plan's stamp: the preview fails instead
+ * of saying that only the owner answers, and the run reads the authorship again for itself.
+ */
+export async function workflowAsks(
+  workflowId: string,
+  plans: readonly TriggerRecord[],
+  runHistory: RunHistory | null,
+  isLive: (mandateId: string) => boolean,
+): Promise<RequestPrincipal[]> {
+  return workflowAsksWith(await pipelineReader(), workflowId, plans, runHistory, isLive);
+}
+
+/** {@link workflowAsks} with the reader in hand, without an await: for the workflow's confirm. */
+export function workflowAsksWith(
+  read: PipelineReader,
+  workflowId: string,
+  plans: readonly TriggerRecord[],
+  runHistory: RunHistory | null,
+  isLive: (mandateId: string) => boolean,
+): RequestPrincipal[] {
+  const a = runHistory?.getWorkflowAuthorship(workflowId);
+  if (a === undefined) return [];
+  const own = planMandate(planAuthorshipOfWorkflow(a))?.principal;
+  if (own !== undefined && principalHasEnded(own, isLive)) return [];
+  const asked = new Map<string, RequestPrincipal>();
+  if (own !== undefined) asked.set(principalTag(own), own);
+  for (const t of plans) {
+    if (t.effect !== 'run_workflow' || t.pipeline_id !== workflowId) continue;
+    const p = planAsksWith(read, t, runHistory, isLive);
+    if (p !== undefined) asked.set(principalTag(p), p);
+  }
+  return [...asked.values()];
 }
 
 export const FOREIGN_WORKFLOW_SCHEDULE_REFUSAL =
