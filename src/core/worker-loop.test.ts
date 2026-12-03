@@ -3166,15 +3166,33 @@ describe('WorkerLoop', () => {
       (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls.map((c) => c[0])
         .filter((m) => m.taskId === task.id && m.title.includes(task.title)).map((m) => [m.audience, m.mandateId]);
 
-    it('sends the failure of a run a mandate started by hand to the owner and to that mandate', async () => {
-      const task = makeTask({ id: 'hand-eva', title: 'Inbox von Anna zusammenfassen', created_by: 'mandate:eva@kanzlei.example', confirmed_at: undefined, schedule_cron: undefined, next_run_at: undefined });
-      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession(new Error('Connection refused')) });
+    /** A mandate's run started by hand: a test of its unstamped proposal, or a start of its stamped plan. */
+    const byHand = async (outcome: string | Error, stamped: boolean): Promise<Array<[string | undefined, string | undefined]>> => {
+      const task = makeTask({ id: 'hand-eva', title: 'Inbox von Anna zusammenfassen', created_by: 'mandate:eva@kanzlei.example', confirmed_at: stamped ? '2026-10-08T00:00:00.000Z' : undefined, schedule_cron: undefined, next_run_at: undefined });
+      const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession(outcome) });
       const router = makeNotificationRouter();
       const loop = new WorkerLoop(engine, router, 60_000);
       const marker = loop.claimHandRunMinter()('hand-eva', { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' });
       expect(await loop.runTriggerNow('hand-eva', marker)).toEqual({ ok: true });
       await vi.advanceTimersByTimeAsync(0);
-      expect(pushedFor(router, task)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+      return pushedFor(router, task);
+    };
+
+    // A test runs on text the owner never confirmed: under lynox's heading on the owner's lock
+    // screen, repeatable by the test, it would read as lynox's own. Mutation: drop the audience
+    // filter in `#notify` → the owner's push comes back and these fail.
+    it('sends a mandate\'s test run\'s failure by hand to that mandate only, never to the owner', async () => {
+      expect(await byHand(new Error('Connection refused'), false)).toEqual([['mandates', 'TEST-GRANT-EVA']]);
+    });
+
+    it('sends a mandate\'s test run\'s end by hand to that mandate only, never to the owner', async () => {
+      expect(await byHand('Anna fragt nach der Offerte.', false)).toEqual([['mandates', 'TEST-GRANT-EVA']]);
+    });
+
+    // COUNTER-TEST: a stamped plan the mandate starts by hand is no test; its end and failure reach the owner as ever.
+    it('sends the end and the failure of a stamped plan a mandate started by hand to the owner and to that mandate', async () => {
+      expect(await byHand('Anna fragt nach der Offerte.', true)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+      expect(await byHand(new Error('Connection refused'), true)).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
     });
 
     it('sends the failure of a mandate\'s plan run whose error unwinds after a shutdown to that mandate as well', async () => {
@@ -5868,6 +5886,58 @@ describe('WorkerLoop — background prompt via PromptStore', () => {
     // A run a mandate started by hand is never retried (§3.12 point 6, once per request).
     expect(tm.recordTaskRun).toHaveBeenCalledWith('hr-ask', 'Tested with list A.', 'success', { noRetry: true });
     expect(session.run).toHaveBeenCalledTimes(1);
+  });
+
+  /** A run that asks one question and ends; by hand of a mandate's unstamped proposal, or by the owner's schedule. */
+  async function askingRun(byHand: boolean): Promise<{ pushes: NotificationMessage[]; escalation: ReturnType<typeof vi.fn> }> {
+    const store = makeRealStore();
+    const task = byHand
+      ? makeTask({ id: 'hr-q', title: 'Liste prüfen', created_by: 'mandate:eva@kanzlei.example', confirmed_at: undefined, schedule_cron: undefined, next_run_at: undefined })
+      : makeTask({ title: 'Liste prüfen' });
+    const session = {
+      sessionId: SESSION_ID, _recreateAgent: vi.fn(), getAgent: () => null, getLastRunStop: () => null,
+      promptUser: undefined as ((q: string, o?: string[]) => Promise<string>) | undefined,
+      run: vi.fn(async () => { await session.promptUser!('Which list?', ['A', 'B']); return 'Checked list A.'; }),
+    };
+    const tm = makeTaskManager([task]);
+    const engine = makeEngine({ taskManager: tm, session: session as unknown as Session, promptStore: store });
+    const router = makeNotificationRouter();
+    const loop = new WorkerLoop(engine, router, 60_000);
+    closers.unshift(() => { loop.stop(); });
+    if (byHand) {
+      const marker = loop.claimHandRunMinter()('hr-q', { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' });
+      expect(await loop.runTriggerNow('hr-q', marker)).toEqual({ ok: true });
+    } else {
+      await loop.tick();
+    }
+    for (let i = 0; i < 200 && !store.getPending(SESSION_ID); i++) await new Promise((r) => setTimeout(r, 5));
+    const row = store.getPending(SESSION_ID);
+    expect(row).toBeDefined();
+    expect(store.answerUser(row!.id, 'A', OWNER_PRINCIPAL)).toBe(true);
+    for (let i = 0; i < 200 && (tm.recordTaskRun as ReturnType<typeof vi.fn>).mock.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+    await vi.waitFor(() => { expect((router.notify as ReturnType<typeof vi.fn>).mock.calls.some((c) => (c[0] as NotificationMessage).title.includes('Checked') || (c[0] as NotificationMessage).body.includes('Checked'))).toBe(true); });
+    const pushes = (router.notify as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as NotificationMessage).filter((m) => m.taskId === task.id);
+    return { pushes, escalation: (engine as unknown as { escalationReporter: ReturnType<typeof vi.fn> }).escalationReporter };
+  }
+
+  // A test run by hand runs on text the owner never confirmed: its question and its end reach
+  // the mandate that started it, never the owner's lock screen, and no delivery is recorded,
+  // which on a managed instance would mail the owner that the question reached nobody.
+  // Mutations: drop the audience filter, or record the delivery in a test run → this fails.
+  it('a test run\'s question by hand makes no push and no escalation to the owner; the starter gets the question and the end', async () => {
+    const { pushes, escalation } = await askingRun(true);
+    expect(pushes.filter((m) => m.audience !== 'mandates')).toEqual([]);
+    expect(pushes.map((m) => [m.audience, m.mandateId, m.title.startsWith('\u2753') ? 'question' : 'end'])).toEqual([
+      ['mandates', 'TEST-GRANT-EVA', 'question'], ['mandates', 'TEST-GRANT-EVA', 'end'],
+    ]);
+    expect(escalation).not.toHaveBeenCalled();
+  });
+
+  // COUNTER-TEST: an ordinary run's question and end still go to the owner, and its delivery is recorded.
+  it('an ordinary run\'s question and end still reach the owner, and the question\'s delivery is recorded', async () => {
+    const { pushes, escalation } = await askingRun(false);
+    expect(pushes.map((m) => [m.audience, m.title.startsWith('\u2753') ? 'question' : 'end'])).toEqual([['owner', 'question'], ['owner', 'end']]);
+    expect(escalation).toHaveBeenCalledTimes(1);
   });
 
   // 1 — persistence. Mutation: go back to a bare in-memory Promise → no row.

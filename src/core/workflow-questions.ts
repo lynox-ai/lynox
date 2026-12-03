@@ -287,7 +287,6 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
    */
   #notify(offBoxQuestion: string, options: string[] | undefined, promptId: string): void {
     const deps = this.#deps;
-    const record = deps.recordDelivery();
     const message = {
       title: `❓ ${deps.title}`,
       body: offBoxQuestion,
@@ -297,9 +296,14 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
       // The options leave the box too (the mail channel lists them), so they are masked like the body.
       inquiry: { question: offBoxQuestion, options: inquiryOptions(options)?.map((o) => deps.maskOffBox(o)) },
     };
-    void deps.notify({ ...message, audience: 'owner' }).then((report) => { record(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
-      process.stderr.write(`[lynox:worker] recording a workflow question's delivery failed: ${err instanceof Error ? err.message : String(err)}\n`);
-    });
+    // A test run's question is its starter's alone (hand-run-door.ts, `inAnyHandRun`): no push to
+    // the owner and no delivery recorded, which would mail the owner that it reached nobody.
+    if (!deps.handRun) {
+      const record = deps.recordDelivery();
+      void deps.notify({ ...message, audience: 'owner' }).then((report) => { record(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
+        process.stderr.write(`[lynox:worker] recording a workflow question's delivery failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      });
+    }
     const mandate = questionMandate(deps.principal);
     if (mandate !== null) void deps.notify({ ...message, ...mandate }).catch(() => { /* best effort, as every push */ });
   }

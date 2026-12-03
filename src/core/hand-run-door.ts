@@ -70,6 +70,16 @@ export function isHandRunOf(triggerId: string): boolean {
 }
 
 /**
+ * Whether the code running now belongs to ANY test run by hand. What leaves a test is the
+ * starter's only: no push reaches the owner or every device from inside it (worker-loop.ts,
+ * `#notify`), and its question is put to the starter alone. The owner never confirmed the text a
+ * test runs on, so the owner's lock screen is not where its words may land.
+ */
+export function inAnyHandRun(): boolean {
+  return handRunScope.getStore() !== undefined;
+}
+
+/**
  * Whether a run was started through "Run now" (`runTriggerNow`) — by the owner, a mandate, or a
  * script holding an API token — rather than by its schedule's tick. WIDER than {@link isHandRunOf}: that one is only a
  * mandate's test run of a proposal; this one is every start by hand, the owner's included.

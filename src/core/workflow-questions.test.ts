@@ -121,6 +121,26 @@ describe('a question of a scheduled workflow run', () => {
     expect(h.q.unanswered).toBe(false);
   });
 
+  // A test run by hand runs on text the owner never confirmed: its question goes to the mandate
+  // that started it, never to the owner's lock screen, and no delivery is recorded (a managed
+  // instance mails the owner when a question reached nobody). Mutation: put the owner's push and
+  // its record back for a test run → this fails; the test above is the counter-test.
+  it('a test run\'s question by hand goes to its starter only: no push and no delivery record for the owner', async () => {
+    let recorded = 0;
+    const h = makeHarness({
+      handRun: true,
+      principal: { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' },
+      recordDelivery: () => { recorded++; return () => { recorded++; }; },
+    });
+    const answer = h.q.ask('Which list, A or B?', ['A', 'B'], { stepId: 'pick', stepTask: 'pick a list', workflowName: 'Weekly offer' });
+    const id = await openQuestion(h);
+    await vi.waitFor(() => { expect(h.notified).toHaveLength(1); });
+    expect(h.notified.map((m) => [m.audience, m.mandateId])).toEqual([['mandates', 'TEST-GRANT-EVA']]);
+    expect(recorded).toBe(0);
+    h.prompts.answerUser(id, 'A', OWNER_PRINCIPAL);
+    await expect(answer).resolves.toBe('A');
+  });
+
   it('keeps a tool confirmation\'s kind and action on the stored row, for the card it is answered on', async () => {
     const h = makeHarness();
     const answer = h.q.ask('Delete event e1', ['confirm', 'cancel'], { consent: 'google', consentAction: 'delete' });

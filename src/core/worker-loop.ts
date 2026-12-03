@@ -47,14 +47,14 @@ import { planOfTrigger, stampFromRow } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
-import { HAND_TEST_EFFECTS, HandRunDoor, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
+import { HAND_TEST_EFFECTS, HandRunDoor, inAnyHandRun, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fetchPinned } from './network-guard.js';
 import { RunAbortedError } from './agent.js';
 import { readBodyCapped, stripUntrustedSeparators, collapseToSingleLine } from './sanitize.js';
 import type { Engine } from './engine.js';
 import type { Session } from './session.js';
-import type { DeliverySummary, NotificationRouter, NotificationMessage } from './notification-router.js';
+import type { DeliverySummary, NotificationRouter, NotificationMessage, NotifyReport } from './notification-router.js';
 import { deliveryCase, inquiryOptions, summarizeDelivery, type DeliveryDetail } from './notification-router.js';
 import { stripHidden } from './hidden-text.js';
 import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './run-task-turn.js';
@@ -1130,9 +1130,9 @@ export class WorkerLoop {
     };
     // To the owner, and inside a run to the mandate it ran for (`questionMandate`). Refused at
     // admission there is no run yet, so no mandate it was for: the owner alone.
-    void this.notificationRouter.notify({ ...notice, audience: 'owner' });
+    void this.#notify({ ...notice, audience: 'owner' });
     const forMandate = runAs === null ? null : questionMandate(runAs);
-    if (forMandate !== null) void this.notificationRouter.notify({ ...notice, ...forMandate });
+    if (forMandate !== null) void this.#notify({ ...notice, ...forMandate });
   }
 
   /** A trigger that runs once: no schedule, no watch, not started by events. */
@@ -1186,7 +1186,7 @@ export class WorkerLoop {
     if (this.#awaitsStampTold.size >= 1024) this.#awaitsStampTold.clear();
     this.#awaitsStampTold.set(task.id, key);
     if (!this.notificationRouter.hasChannels()) return;
-    void this.notificationRouter.notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: workflowAwaitsStampResult(planned.id), taskId: task.id, priority: RUN_END_LOOK.halted.priority });
+    void this.#notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: workflowAwaitsStampResult(planned.id), taskId: task.id, priority: RUN_END_LOOK.halted.priority });
   }
 
   /**
@@ -1818,7 +1818,7 @@ export class WorkerLoop {
           const claimed = taskManager.getAwaitingConsentUnreminded()
             .filter((waiting) => taskManager.markConsentReminded(waiting.id));
           for (const message of consentReminderMessages(claimed, this.#notices())) {
-            void this.notificationRouter.notify(message);
+            void this.#notify(message);
           }
         }
       } catch (err: unknown) {
@@ -1834,7 +1834,7 @@ export class WorkerLoop {
         if (apiStore && this.notificationRouter.hasChannels()) {
           const { getLynoxDir } = await import('./config.js');
           for (const message of claimStoreReconnectHints(apiStore, join(getLynoxDir(), 'apis'), noticeLanguage(this.engine.config?.language))) {
-            void this.notificationRouter.notify(message);
+            void this.#notify(message);
           }
         }
       } catch (err: unknown) {
@@ -1850,7 +1850,7 @@ export class WorkerLoop {
         if (planPauseOn() && this.notificationRouter.hasChannels()) {
           const db = this.engine.getEngineDb()?.getDb();
           if (db !== undefined) {
-            for (const message of claimPauseNotices(db, undefined, noticeLanguage(this.engine.config?.language))) void this.notificationRouter.notify(message);
+            for (const message of claimPauseNotices(db, undefined, noticeLanguage(this.engine.config?.language))) void this.#notify(message);
           }
         }
       } catch (err: unknown) {
@@ -1868,7 +1868,7 @@ export class WorkerLoop {
           const db = this.engine.getEngineDb()?.getDb();
           if (db !== undefined) {
             for (const { message, keys } of claimAdvanceWarnings(db, undefined, noticeLanguage(this.engine.config?.language))) {
-              void this.notificationRouter.notify(message)
+              void this.#notify(message)
                 .then((report) => { if (summarizeDelivery(report) === 'delivered') markWarningsDelivered(db, keys); })
                 .catch((err: unknown) => {
                   process.stderr.write(`[lynox:worker] advance warning: sending it or recording it as delivered failed: ${processErrorText(err)}\n`);
@@ -2210,7 +2210,7 @@ export class WorkerLoop {
   #sayEvent(triggerId: string, title: string, sentence: string): void {
     process.stderr.write(`[lynox:worker] ${scheduleInLog(title, triggerId)} ${sentence}\n`);
     if (!this.notificationRouter.hasChannels()) return;
-    void this.notificationRouter.notify({ title: `\u26a0 ${title}`, body: sentence, taskId: triggerId, priority: 'normal' });
+    void this.#notify({ title: `\u26a0 ${title}`, body: sentence, taskId: triggerId, priority: 'normal' });
   }
 
   /**
@@ -2740,11 +2740,11 @@ export class WorkerLoop {
         // The run's title, error and task can name what the owner's mail holds: to the owner's
         // devices, and to the mandate the run is for, whose run it is. A push skips the access
         // trail and lands on a lock screen.
-        await this.notificationRouter.notify({ ...failure, audience: 'owner' });
+        await this.#notify({ ...failure, audience: 'owner' });
         // The captured ENTRY, not a lookup (above): a shutdown may have cleared the map, and a
         // mandate's answer may have made the run its own since it started (`starter`).
         const failedFor = questionMandate(entry.planOf ?? entry.starter ?? OWNER_PRINCIPAL);
-        if (failedFor !== null) await this.notificationRouter.notify({ ...failure, ...failedFor });
+        if (failedFor !== null) await this.#notify({ ...failure, ...failedFor });
       }
     } finally {
       // Clear the deadline timer before dropping the entry, off the captured ENTRY: a
@@ -3165,7 +3165,7 @@ export class WorkerLoop {
     // The title can name a correspondent and a subject: the owner's devices only, as the inbox's
     // pushes. A push skips the access trail and lands on a lock screen. A mandate's mark on the
     // trigger does not say who wrote the title, so it chooses no other reader.
-    await this.notificationRouter.notify({
+    await this.#notify({
       title: this.#notices().reminderTitle,
       body: task.title,
       taskId: task.id,
@@ -3484,7 +3484,6 @@ export class WorkerLoop {
       // Whether the question reached anyone goes onto the trigger and, through the engine as a
       // workflow question's does, to the hooks: on a managed instance a push that reached nobody
       // then mails the owner a fixed text that names neither the question nor the task.
-      const recordDelivery = this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: session.sessionId, kind: 'question' }), 'question');
       const notices = this.#notices();
       const asked = {
         title: `\u2753 ${task.title}`,
@@ -3501,12 +3500,17 @@ export class WorkerLoop {
           : { question: offBoxQuestion, options: meta?.consent !== undefined ? consentInquiryOptions(meta.consent, noticeLanguage(this.engine.config?.language), meta.consentAction) : inquiryOptions(options)?.map((o) => (secretStore ? secretStore.maskAll(o) : maskEngineEnvSecrets(o))) },
       };
       // To whoever can answer it (`questionMandate`); whether it reached the owner is what is recorded.
-      void this.notificationRouter.notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
-        process.stderr.write(`[lynox:worker] recording a task question's delivery failed: ${processErrorText(err)}\n`);
-      });
+      // A test run's question is its starter's alone: no push to the owner, and no delivery
+      // recorded, which on a managed instance would mail the owner that it reached nobody.
+      if (active?.handRun !== true) {
+        const recordDelivery = this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: session.sessionId, kind: 'question' }), 'question');
+        void this.#notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
+          process.stderr.write(`[lynox:worker] recording a task question's delivery failed: ${processErrorText(err)}\n`);
+        });
+      }
       // The principal the question's row was stored for: who can answer it is who it goes to.
       const askedOf = questionMandate(runAs);
-      if (askedOf !== null) void this.notificationRouter.notify({ ...asked, ...askedOf }).catch(() => { /* best effort, as every push */ });
+      if (askedOf !== null) void this.#notify({ ...asked, ...askedOf }).catch(() => { /* best effort, as every push */ });
       try {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
@@ -3905,9 +3909,9 @@ export class WorkerLoop {
         // The run's title and result can name what the owner's mail holds: to the owner's devices,
         // and to the mandate the run is for, whose run it is. A push skips the access trail and
         // lands on a lock screen.
-        await this.notificationRouter.notify({ ...message, audience: 'owner' });
+        await this.#notify({ ...message, audience: 'owner' });
         const endedFor = questionMandate(runAs);
-        if (endedFor !== null) await this.notificationRouter.notify({ ...message, ...endedFor });
+        if (endedFor !== null) await this.#notify({ ...message, ...endedFor });
       }
     }
   }
@@ -4325,7 +4329,7 @@ export class WorkerLoop {
       // The vault's mask only, as on the task path: the generic pattern fallback mangles text a
       // human has to read and answer.
       maskOffBox: (text) => this.engine.getSecretStore()?.maskAll(text) ?? maskEngineEnvSecrets(text),
-      notify: (msg) => this.notificationRouter.notify(msg),
+      notify: (msg) => this.#notify(msg),
       // Through the engine, as an escalation's is, so the hooks hear of a question that reached nobody.
       recordDelivery: () => this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: runId, kind: 'question' }), 'question'),
       ownerStop,
@@ -4457,7 +4461,7 @@ export class WorkerLoop {
         void this.#notifyMemberEnd(message, WORKER_NOTICES[lang].memberEndForMandates(memberEnd));
         return;
       }
-      void this.notificationRouter.notify({
+      void this.#notify({
         ...message,
         // Only the owner can take the way this sentence names: no other device reads it.
         ...(readers === null ? {} : { audience: 'owner' as const }),
@@ -4470,7 +4474,7 @@ export class WorkerLoop {
       // finds a part only where `readers` found one too.
       const forMandate = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, said ?? resultSummary, lang);
       if (forMandate !== null) {
-        void this.notificationRouter.notify({
+        void this.#notify({
           title,
           body: forMandate.mandate,
           taskId: task.id,
@@ -4479,6 +4483,18 @@ export class WorkerLoop {
         });
       }
     }
+  }
+
+  /**
+   * Every push of the worker loop goes through here. Inside a test run by hand only a push
+   * addressed to mandates leaves (`questionMandate` adds the starter's address beside the owner's):
+   * one to the owner or to every device is dropped, and its report names no channel. A test runs on
+   * text the owner never confirmed; under lynox's heading on the owner's lock screen, repeatable
+   * by the test, it would read as lynox's own (hand-run-door.ts, `inAnyHandRun`).
+   */
+  #notify(msg: NotificationMessage): Promise<NotifyReport> {
+    if (inAnyHandRun() && msg.audience !== 'mandates') return Promise.resolve([]);
+    return this.notificationRouter.notify(msg);
   }
 
   /**
@@ -4491,10 +4507,10 @@ export class WorkerLoop {
    * audience would reach every live grant's devices with the lines.
    */
   async #notifyMemberEnd(message: Omit<NotificationMessage, 'audience' | 'mandateId'>, forMandates: string): Promise<void> {
-    const owner = this.notificationRouter.notify({ ...message, audience: 'owner' });
+    const owner = this.#notify({ ...message, audience: 'owner' });
     // Only what names the end: no deep link into the run's thread and no follow-ups, which would
     // lead a mandate back to the reply this sentence stands in for.
-    void this.notificationRouter.notify({
+    void this.#notify({
       title: message.title,
       body: forMandates,
       taskId: message.taskId,
