@@ -2447,7 +2447,8 @@ export class BulkLedger {
       ).get(run.id);
       if (found !== undefined) return 'already_first';
       const again = db.prepare(
-        // Not a target found changed at the host since (`conflict`): the run never sends to it again.
+        // Not a target found changed at the host since (`conflict`): writing on reads it again first
+        // and sends only if the host holds the old value once more, which the step does not count on.
         `SELECT 1 FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} AND ${RESUMABLE_SQL} AND write_sent = 1 AND unknown_sends = 0 AND (error IS NULL OR error != 'conflict') LIMIT 1`,
       ).get(run.id);
       return again === undefined ? null : 'write_one';

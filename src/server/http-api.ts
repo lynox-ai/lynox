@@ -11209,7 +11209,9 @@ export class LynoxHTTPApi {
         probe: bulkProbeOf(status, ledger),
         // Why a run halted for want of a probe cannot go past one target, read now: the effect
         // checks the probe again when it starts, so a resume the route let through can halt here.
-        probeBlock: bulkHaltKey(status.haltReason) === 'probeRequired' ? ledger.probeBlockFor(status.id) : null,
+        // And at a halt at the maximum: whether writing on under it sends anything (`step`), which
+        // the page follows for a run without a probe whose one send was answered.
+        probeBlock: bulkHaltKey(status.haltReason) === 'probeRequired' || bulkHaltKey(status.haltReason) === 'maxTargets' ? ledger.probeBlockFor(status.id) : null,
         // The fields a connection confirmed under no or another text does not cover, for the halt's
         // sentence: the same check the apply ran, read under no grant.
         consentFields: bulkHaltKey(status.haltReason) === 'consentOutdated' ? bulkConsentFieldsOf(ledger, status.id) : null,
