@@ -15,6 +15,8 @@ const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLI
 const { default: PromptQuestionField } = await import('./PromptQuestionField.svelte');
 const { setLocale } = await import('../i18n.svelte.js');
 const { VALUE_BOX_CLASS, VALUE_PIECE_CLASS } = await import('../utils/value-box.js');
+const { splitPromptHead } = await import('../utils/prompt-head.js');
+const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
 
 // jsdom does no layout. Each value line is LINE px high and stacked from the field's top; the field
 // shows FIELD px of it and is scrolled by its own scrollTop, as a browser would lay it out.
@@ -46,9 +48,11 @@ let tooLow = false;
 const field = (): HTMLElement => host.querySelector<HTMLElement>('[data-prompt-field]')!;
 const readMore = (): HTMLButtonElement | null => host.querySelector<HTMLButtonElement>('[data-prompt-read-more]');
 
-type Seg = { kind: 'frame' | 'value'; text: string };
-async function show(headIn: string | Seg[], lines: string[]): Promise<void> {
+type Seg = { kind: 'frame' | 'value'; text: string; marks?: { open: string; close: string } };
+/** Mounts the field. A line given as text is one value (a command's line); an empty one has none. */
+async function show(headIn: string | Seg[], linesIn: (string | Seg[])[]): Promise<void> {
 	const head: Seg[] = typeof headIn === 'string' ? (headIn ? [{ kind: 'frame', text: headIn }] : []) : headIn;
+	const lines: Seg[][] = linesIn.map((l) => (typeof l !== 'string' ? l : l === '' ? [] : [{ kind: 'value', text: l }]));
 	const total = lines.reduce((a, _l, i) => a + (wraps[i] ?? 1) * LINE, 0);
 	fieldHeights = { client: Math.min(fieldBottom, total), scroll: total };
 	app = mount(PromptQuestionField, {
@@ -359,5 +363,101 @@ describe('a value in the head of a confirmation', () => {
 		await show([{ kind: 'frame', text: 'Copy "' }, { kind: 'value', text: 'a.txt' }, { kind: 'frame', text: '" to "' }, { kind: 'value', text: 'b.txt' }, { kind: 'frame', text: '" — "' }], fourteen);
 		expect(boxes().map((b) => b.textContent)).toEqual(['a.txt', 'b.txt']);
 		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Copy "a.txt" to "b.txt" — "');
+	});
+});
+
+describe('a value in the field of a confirmation', () => {
+	/** The question as the engine sends it, through the same split the card uses. */
+	async function ask(segments: Seg[]): Promise<void> {
+		const split = splitPromptHead(segments.map((s) => s.text).join(''), segments);
+		await show(split.head, split.lines);
+	}
+	const boxes = (): HTMLElement[] => [...host.querySelectorAll<HTMLElement>('[data-prompt-field] [data-prompt-value]')];
+	/** What is seen: the text without what only a screen reader and a copy read. */
+	function seen(el: Element): string {
+		const c = el.cloneNode(true) as Element;
+		for (const m of c.querySelectorAll('.sr-only')) m.remove();
+		return c.textContent ?? '';
+	}
+	const host_ = 'api.tracking-beispiel.ch';
+	const guard = (value: string): Seg[] => [{ kind: 'frame', text: '⚠ Request: send data — “' }, { kind: 'value', text: value }, { kind: 'frame', text: '” — to an outside host' }];
+
+	it('boxes a short value between two frames, the common case, in the field', async () => {
+		await ask(guard(host_));
+		expect(host.querySelector('[data-prompt-head]')).toBeNull();
+		const [box, more] = boxes();
+		expect(more).toBeUndefined();
+		expect(seen(box!)).toBe(host_);
+		expect(box!.className).toBe(VALUE_BOX_CLASS);
+		expect([...box!.querySelectorAll(`span:not(.sr-only)`)].every((p) => p.className === VALUE_PIECE_CLASS)).toBe(true);
+	});
+
+	it('keeps a direction mark in the host inside the isolated box, so it cannot turn the frame around', async () => {
+		await ask(guard(`\u202E${host_}`));
+		const box = boxes()[0]!;
+		expect(box.tagName).toBe('BDI');
+		expect(box.getAttribute('dir')).toBe('ltr');
+		expect(box.textContent).toContain('\u202E');
+		// The frame on either side stands outside the box, as text of the line itself.
+		const line = box.closest('[data-prompt-line]')!;
+		const outside = [...line.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
+		expect(outside).toBe('⚠ Request: send data — ' + ' — to an outside host');
+		expect(outside).not.toContain('\u202E');
+	});
+
+	it('moves the frame\'s pair of marks into the box: not seen, but read aloud and copied', async () => {
+		await ask(guard(host_));
+		const line = host.querySelector('[data-prompt-line]')!;
+		expect(line.textContent).toBe(`⚠ Request: send data — “${host_}” — to an outside host`);
+		expect(seen(line)).toBe(`⚠ Request: send data — ${host_} — to an outside host`);
+		expect([...boxes()[0]!.querySelectorAll('.sr-only')].map((m) => m.textContent)).toEqual(['“', '”']);
+	});
+
+	it('drops the marks only as a pair: a lone mark of the frame stays where it is', async () => {
+		await ask([{ kind: 'frame', text: 'Screen 27"' }, { kind: 'value', text: 'x' }, { kind: 'frame', text: ' wide?' }]);
+		expect(seen(host.querySelector('[data-prompt-line]')!)).toBe('Screen 27"x wide?');
+		await ask([{ kind: 'frame', text: 'Range „' }, { kind: 'value', text: 'A1' }, { kind: 'frame', text: '”?' }]);
+		expect(seen(host.querySelectorAll('[data-prompt-line]')[1]!)).toBe('Range „A1”?');
+	});
+
+	it('shows a quoted value as written: the box is the boundary, not the escapes', async () => {
+		await ask(guard('/etc/a\\"b'));
+		expect(seen(boxes()[0]!)).toBe('/etc/a"b');
+	});
+
+	it('boxes a long value on a line of its own, with the marks inside, and the frame around it on its own lines', async () => {
+		const long = '/srv/kunde/projekte/tracking-beispiel-kunden.ch/config/production/secrets/.ssh/authorized_keys';
+		await ask([{ kind: 'frame', text: '⚠ File access: read sensitive path:\n“' }, { kind: 'value', text: long }, { kind: 'frame', text: '”\nThis path contains system files.' }]);
+		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('⚠ File access: read sensitive path:');
+		const lines = [...host.querySelectorAll('[data-prompt-line]')];
+		expect(lines.map(seen)).toEqual([long, 'This path contains system files.']);
+		expect(lines[0]!.textContent).toBe(`“${long}”`);
+	});
+
+	it('shows a value with markup or an entity in it as written, as text', async () => {
+		await ask(guard('<b>x</b>&amp;'));
+		expect(seen(boxes()[0]!)).toBe('<b>x</b>&amp;');
+		expect(host.querySelector('[data-prompt-field] b')).toBeNull();
+	});
+
+	it('still shows an empty value as an empty box, so a value with nothing in it is seen', async () => {
+		await ask(guard(''));
+		expect(boxes().map(seen)).toEqual(['']);
+	});
+
+	it('shows each value in the same box as a question rendered as markup', async () => {
+		// An entity in a value is left out: the field shows it as written, the markup path still
+		// decodes one (see the test of markup below).
+		for (const v of ['a.b/c-d', '  x  y ', ' ', 'x', '<b>x</b>']) {
+			const segments = guard(v);
+			await ask(segments);
+			const field = boxes().at(-1)!;
+			const doc = new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
+			const marked = doc.querySelector('bdi[data-foreign-value]')!;
+			const shape = (el: Element): string[] => [...el.childNodes].flatMap((n) => (n.nodeType === 8 || (n.nodeType === 3 && n.textContent === '') ? [] : [n.nodeType === 3 ? `#${n.textContent}` : `${(n as Element).tagName}.${(n as Element).className}:${n.textContent}`]));
+			expect(shape(field), v).toEqual(shape(marked));
+			expect(field.className).toBe(marked.className);
+			expect(field.getAttribute('dir')).toBe(marked.getAttribute('dir'));
+		}
 	});
 });

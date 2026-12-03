@@ -4,49 +4,64 @@ import { contentBottomOf, contentLeftBelow, linesBelow, type TailNode, linesLeft
 const many = Array.from({ length: 3 }, (_, i) => `rm -rf ./release/build-${i + 1}/artifacts`).join('\n');
 
 describe('splitPromptHead', () => {
-	it('keeps the frame before the first value apart, and splits the rest into its lines', () => {
-		const segments = [
-			{ kind: 'frame' as const, text: '⚠ Command: delete files (cannot be undone) — "' },
-			{ kind: 'value' as const, text: many },
-			{ kind: 'frame' as const, text: '"' },
-		];
+	const frame = (text: string) => ({ kind: 'frame' as const, text });
+	const value = (text: string) => ({ kind: 'value' as const, text });
+
+	it('keeps the frame before the first value apart, and splits the rest into its lines, each value a value', () => {
+		const segments = [frame('⚠ Command: delete files (cannot be undone) — "'), value(many), frame('"')];
+		// The pair of marks around the value moves into its box: the first part opens, the last closes.
 		expect(splitPromptHead(segments.map((s) => s.text).join(''), segments)).toEqual({
-			head: [{ kind: 'frame', text: '⚠ Command: delete files (cannot be undone) — "' }],
-			lines: ['rm -rf ./release/build-1/artifacts', 'rm -rf ./release/build-2/artifacts', 'rm -rf ./release/build-3/artifacts"'],
+			head: [frame('⚠ Command: delete files (cannot be undone) — ')],
+			lines: [
+				[{ ...value('rm -rf ./release/build-1/artifacts'), marks: { open: '"', close: '' } }],
+				[value('rm -rf ./release/build-2/artifacts')],
+				[{ ...value('rm -rf ./release/build-3/artifacts'), marks: { open: '', close: '"' } }],
+			],
 		});
 	});
 
 	it('keeps a long one-line value apart too', () => {
-		const value = `/srv/${'d/'.repeat(100)}file`;
-		const segments = [{ kind: 'frame' as const, text: '⚠ File access: "' }, { kind: 'value' as const, text: value }, { kind: 'frame' as const, text: '"' }];
-		expect(splitPromptHead(`⚠ File access: "${value}"`, segments).head).toEqual([{ kind: 'frame', text: '⚠ File access: "' }]);
+		const long = `/srv/${'d/'.repeat(100)}file`;
+		const segments = [frame('⚠ File access: "'), value(long), frame('"')];
+		expect(splitPromptHead(`⚠ File access: "${long}"`, segments)).toEqual({ head: [frame('⚠ File access: ')], lines: [[{ ...value(long), marks: { open: '"', close: '"' } }]] });
 	});
 
-	it('leaves a short one-line value on the head\'s line', () => {
-		const segments = [{ kind: 'frame' as const, text: '⚠ Command: git push — "' }, { kind: 'value' as const, text: 'git push origin main' }, { kind: 'frame' as const, text: '"' }];
-		expect(splitPromptHead('⚠ Command: git push — "git push origin main"', segments)).toEqual({ head: [], lines: ['⚠ Command: git push — "git push origin main"'] });
+	it('takes the line break that ends the head off it: the field starts a line of its own', () => {
+		const long = `/srv/${'d/'.repeat(100)}file`;
+		const segments = [frame('⚠ File access: read sensitive path:\n“'), value(long), frame('”\nThis path contains system files.')];
+		expect(splitPromptHead(segments.map((s) => s.text).join(''), segments)).toEqual({
+			head: [frame('⚠ File access: read sensitive path:')],
+			lines: [[{ ...value(long), marks: { open: '“', close: '”' } }], [frame('This path contains system files.')]],
+		});
+	});
+
+	it('puts a short value between two frames, the common case, in the field as a value', () => {
+		const segments = [frame('⚠ Command: git push — "'), value('git push origin main'), frame('" now')];
+		expect(splitPromptHead('⚠ Command: git push — "git push origin main" now', segments)).toEqual({
+			head: [],
+			lines: [[frame('⚠ Command: git push — '), { ...value('git push origin main'), marks: { open: '"', close: '"' } }, frame(' now')]],
+		});
+	});
+
+	it('shows a quoted value as written: the box is the boundary, not the escapes', () => {
+		const segments = [frame('⚠ File access: read sensitive path — “'), value('/etc/a\\"b'), frame('”')];
+		expect(splitPromptHead(segments.map((s) => s.text).join(''), segments).lines).toEqual([[frame('⚠ File access: read sensitive path — '), { ...value('/etc/a"b'), marks: { open: '“', close: '”' } }]]);
 	});
 
 	it('keeps an external tool\'s short name in the head, so the action it names stays in view', () => {
-		const segments = [
-			{ kind: 'frame' as const, text: '⚠ External tool "' },
-			{ kind: 'value' as const, text: 'Merge' },
-			{ kind: 'frame' as const, text: '": delete files (cannot be undone) — "' },
-			{ kind: 'value' as const, text: many },
-			{ kind: 'frame' as const, text: '"' },
-		];
+		const segments = [frame('⚠ External tool "'), value('Merge'), frame('": delete files (cannot be undone) — "'), value(many), frame('"')];
 		// The name stays a value in the head, never merged into the frame's text.
 		expect(splitPromptHead(segments.map((s) => s.text).join(''), segments).head).toEqual([
-			{ kind: 'frame', text: '⚠ External tool "' },
-			{ kind: 'value', text: 'Merge' },
-			{ kind: 'frame', text: '": delete files (cannot be undone) — "' },
+			frame('⚠ External tool '),
+			{ ...value('Merge'), marks: { open: '"', close: '"' } },
+			frame(': delete files (cannot be undone) — '),
 		]);
 	});
 
 	it('has no head without segments, or without a value', () => {
-		expect(splitPromptHead('a\nb', undefined)).toEqual({ head: [], lines: ['a', 'b'] });
-		expect(splitPromptHead('only system text', [{ kind: 'frame', text: 'only system text' }])).toEqual({ head: [], lines: ['only system text'] });
-		expect(splitPromptHead('v\nw', [{ kind: 'value', text: 'v\nw' }])).toEqual({ head: [], lines: ['v', 'w'] });
+		expect(splitPromptHead('a\n\nb', undefined)).toEqual({ head: [], lines: [[frame('a')], [], [frame('b')]] });
+		expect(splitPromptHead('only system text', [frame('only system text')])).toEqual({ head: [], lines: [[frame('only system text')]] });
+		expect(splitPromptHead('v\nw', [value('v\nw')])).toEqual({ head: [], lines: [[value('v')], [value('w')]] });
 	});
 });
 

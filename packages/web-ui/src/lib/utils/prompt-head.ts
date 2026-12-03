@@ -1,3 +1,5 @@
+import { boxedSegments, type BoxedSegment } from './value-box.js';
+
 /**
  * The engine's own confirmation opens with text the system wrote (the tool or action, e.g.
  * "⚠ Command: delete files (cannot be undone) — \"") and goes on with the value it asks about,
@@ -9,15 +11,20 @@
  * does not cut the head off before the action it names. Without segments (an older engine), or
  * without a long value (a question that is short, or all system text), there is no head to keep
  * apart: the question shows as one, as it always did.
+ *
+ * Head or field, each value keeps its kind and stands in its box (`boxedSegments`): a short value
+ * between two frames, the common case, as much as the long one the field scrolls.
  */
 const LONG_VALUE = 80;
 
 export interface PromptSplit {
 	/** The opening that never scrolls, as its segments: a short value in it stays a value. Empty
 	 *  when there is none. */
-	head: Segment[];
-	/** Everything from the first value on, as the lines the field shows and counts. */
-	lines: string[];
+	head: BoxedSegment[];
+	/** Everything from the first long value on (all of the question when there is none), as the
+	 *  lines the field shows and counts, each as its segments: a value in a line stays a value. An
+	 *  empty line has none. */
+	lines: BoxedSegment[][];
 }
 
 export interface Segment {
@@ -26,11 +33,32 @@ export interface Segment {
 }
 
 export function splitPromptHead(question: string, segments: readonly Segment[] | undefined): PromptSplit {
-	const firstLong = segments ? segments.findIndex((s) => s.kind === 'value' && (s.text.includes('\n') || s.text.length > LONG_VALUE)) : -1;
-	if (!segments || firstLong <= 0) return { head: [], lines: question.split('\n') };
-	const head = segments.slice(0, firstLong).map((s) => ({ kind: s.kind, text: s.text }));
-	const body = segments.slice(firstLong).map((s) => s.text).join('');
-	return { head, lines: body.split('\n') };
+	if (!segments) return { head: [], lines: question.split('\n').map((text) => (text === '' ? [] : [{ kind: 'frame', text }])) };
+	const boxed = boxedSegments(segments);
+	const firstLong = segments.findIndex((s) => s.kind === 'value' && (s.text.includes('\n') || s.text.length > LONG_VALUE));
+	if (firstLong <= 0) return { head: [], lines: segmentLines(boxed) };
+	const head = boxed.slice(0, firstLong);
+	// The head is a block of its own: a line break that ends it (the field's first line follows on
+	// one of its own anyway) would only add an empty line under it.
+	const last = head[head.length - 1];
+	if (last?.kind === 'frame') last.text = last.text.replace(/\n$/u, '');
+	return { head, lines: segmentLines(boxed.slice(firstLong)) };
+}
+
+/** Segments as lines: a line break, in a frame or a value, starts a new line, and each part keeps
+ *  its kind and its marks. A value broken over lines keeps its marks on its first and last part;
+ *  a value with no text (an empty one) still stands, as an empty box. */
+function segmentLines(segments: readonly BoxedSegment[]): BoxedSegment[][] {
+	const lines: BoxedSegment[][] = [[]];
+	for (const s of segments) {
+		const parts = s.text.split('\n');
+		parts.forEach((text, j) => {
+			if (j > 0) lines.push([]);
+			const marks = s.marks === undefined || parts.length === 1 ? s.marks : j === 0 ? { open: s.marks.open, close: '' } : j === parts.length - 1 ? { open: '', close: s.marks.close } : undefined;
+			if (text !== '' || (s.kind === 'value' && parts.length === 1)) lines[lines.length - 1]!.push({ kind: s.kind, text, ...(marks === undefined ? {} : { marks }) });
+		});
+	}
+	return lines;
 }
 
 /**

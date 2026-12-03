@@ -2,8 +2,12 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { renderPromptSegments, unescapeQuoted } from './prompt-markdown.js';
+import { renderPromptSegments } from './prompt-markdown.js';
+import { unescapeQuoted } from './value-box.js';
 import type { RenderablePromptSegment } from './prompt-markdown.js';
+
+/** What a box shows: its text without the frame's marks it holds for a screen reader and a copy only. */
+const seen = (e: Element): string => { const c = e.cloneNode(true) as Element; for (const m of c.querySelectorAll('.sr-only')) m.remove(); return c.textContent ?? ''; };
 
 describe('a value in its box, in every question', () => {
 	const frame = (text: string): RenderablePromptSegment => ({ kind: 'frame', text });
@@ -122,8 +126,8 @@ describe('a quoted value in its box is shown as written', () => {
 	}
 	const ownQuoteLike = (): string => {
 		let root = process.cwd();
-		while (!existsSync(join(root, 'packages/web-ui/src/lib/utils/prompt-markdown.ts')) && dirname(root) !== root) root = dirname(root);
-		return /^const QUOTE_LIKE = (\/\[.*\]\/gu);$/m.exec(readFileSync(join(root, 'packages/web-ui/src/lib/utils/prompt-markdown.ts'), 'utf8'))?.[1] ?? '';
+		while (!existsSync(join(root, 'packages/web-ui/src/lib/utils/value-box.ts')) && dirname(root) !== root) root = dirname(root);
+		return /^const QUOTE_LIKE = (\/\[.*\]\/gu);$/m.exec(readFileSync(join(root, 'packages/web-ui/src/lib/utils/value-box.ts'), 'utf8'))?.[1] ?? '';
 	};
 	/** The engine's `escapeQuoted`, from its own character class. */
 	const escapeQuoted = (text: string): string => {
@@ -152,7 +156,7 @@ describe('a quoted value in its box is shown as written', () => {
 	for (const lang of ['en', 'de'] as const) {
 		it(`shows the name as written in its box (${lang})`, () => {
 			const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments(question(lang, 'Keller "Anna" AG „Zürich“'))}</div>`, 'text/html');
-			expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map((e) => e.textContent)).toEqual(['Keller "Anna" AG „Zürich“']);
+			expect([...doc.querySelectorAll('bdi[data-foreign-value]')].map(seen)).toEqual(['Keller "Anna" AG „Zürich“']);
 		});
 	}
 
@@ -170,6 +174,45 @@ describe('a quoted value in its box is shown as written', () => {
 	it('renders the value as text, never as markup', () => {
 		const doc = new DOMParser().parseFromString(`<div>${renderPromptSegments(question('en', '<img src=x onerror=1> "x"'))}</div>`, 'text/html');
 		expect(doc.querySelector('img')).toBeNull();
-		expect(doc.querySelector('bdi[data-foreign-value]')?.textContent).toBe('<img src=x onerror=1> "x"');
+		expect(seen(doc.querySelector('bdi[data-foreign-value]')!)).toBe('<img src=x onerror=1> "x"');
+	});
+});
+
+describe('the frame\'s marks right around a box', () => {
+	const frame = (text: string): RenderablePromptSegment => ({ kind: 'frame', text });
+	const value = (text: string): RenderablePromptSegment => ({ kind: 'value', text });
+	const parse = (segments: RenderablePromptSegment[]): Document => new DOMParser().parseFromString(`<div>${renderPromptSegments(segments)}</div>`, 'text/html');
+	/** The text of the question that stands outside every box, as it is seen. */
+	const outside = (doc: Document): string => { const c = doc.body.cloneNode(true) as Element; for (const b of c.querySelectorAll('bdi[data-foreign-value]')) b.remove(); return c.textContent ?? ''; };
+
+	it('drops a pair of them from the page: the box is the boundary', () => {
+		const doc = parse([frame('Range „'), value('A1'), frame('“ of the sheet')]);
+		expect(outside(doc).trim()).toBe('Range  of the sheet');
+		expect(seen(doc.querySelector('bdi')!)).toBe('A1');
+	});
+
+	it('keeps them in the box for a screen reader and a copy only', () => {
+		const box = parse([frame('Range „'), value('A1'), frame('“ of')]).querySelector('bdi')!;
+		expect([...box.querySelectorAll('.sr-only')].map((m) => m.textContent)).toEqual(['„', '“']);
+		expect(box.firstElementChild?.className).toBe('sr-only');
+		expect(box.lastElementChild?.className).toBe('sr-only');
+	});
+
+	it('reads aloud and copies with the marks around each value, as before the box', () => {
+		const doc = parse([frame('Merge "'), value('x'), frame('" into "'), value('canon'), frame('"?')]);
+		expect(doc.body.textContent?.trim()).toBe('Merge "x" into "canon"?');
+		expect(outside(doc).trim()).toBe('Merge  into ?');
+	});
+
+	it('drops them only as a pair around one value, so a lone mark such as an inch stays', () => {
+		expect(outside(parse([frame('Monitor 27"'), value('x'), frame(' wide?')])).trim()).toBe('Monitor 27" wide?');
+		expect(outside(parse([frame('Name '), value('x'), frame('" here')])).trim()).toBe('Name " here');
+		// Marks of two languages are no pair.
+		expect(outside(parse([frame('Range „'), value('A1'), frame('”?')])).trim()).toBe('Range „”?');
+	});
+
+	it('leaves a mark inside the value where it is: it is the value\'s', () => {
+		const box = parse([frame('Subject “'), value('Re: “Offer”'), frame('”')]).querySelector('bdi')!;
+		expect(seen(box)).toBe('Re: “Offer”');
 	});
 });

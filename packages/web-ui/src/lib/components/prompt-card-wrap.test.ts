@@ -53,7 +53,9 @@ function valueBoxProblems(html: string): string[] {
 		if (display.includes('inline-block') && !cls.includes('max-w-full')) problems.push('inline-block box without max-w-full');
 		if (!cls.includes('[overflow-wrap:anywhere]')) problems.push('box without [overflow-wrap:anywhere]');
 		for (const c of cls.filter((x) => HOLDS_SIDEWAYS.test(x) || HIDES.test(x))) problems.push(`box class ${c}`);
-		const inner = m[2]!;
+		// The one hidden thing a box may hold: a frame's quotation mark, first or last, for a screen
+		// reader and a copy (a pair the box replaces on the page). Nothing of the value is hidden.
+		const inner = m[2]!.replace(/^<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>/u, '').replace(/<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>$/u, '');
 		for (const p of inner.matchAll(/<span\b([^>]*)>/g)) {
 			// A piece without a class attribute is a finding too, not a piece the removal below swallows.
 			const pc = (/\bclass="([^"]*)"/.exec(p[1]!)?.[1] ?? '').split(/\s+/).filter(Boolean);
@@ -120,6 +122,17 @@ describe('a question in the question card hides nothing sideways', () => {
 		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: `${'x'.repeat(200)} tracking-beispiel.ch/a_b` }, { kind: 'frame', text: '?' }]);
 		expect([...html.matchAll(/<bdi\b[^>]*\bdata-foreign-value\b[^>]*>/g)], 'the value is rendered in its box').toHaveLength(1);
 		expect(valueBoxProblems(html)).toEqual([]);
+	});
+
+	it('a box that holds the frame\'s marks passes, and hides nothing but them', () => {
+		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to “' }, { kind: 'value', text: 'tracking-beispiel.ch/a_b' }, { kind: 'frame', text: '”?' }]);
+		expect(html).toContain('<span class="sr-only">“</span>');
+		expect(valueBoxProblems(html)).toEqual([]);
+		const box = (inner: string): string => `<p><bdi data-foreign-value dir="ltr" class="inline-block max-w-full [overflow-wrap:anywhere]">${inner}</bdi></p>`;
+		const ok = '<span class="inline-block max-w-full break-all">abc</span>';
+		expect(valueBoxProblems(box(`<span class="sr-only">“</span>${ok}<span class="sr-only">”</span>`))).toEqual([]);
+		expect(valueBoxProblems(box(`<span class="sr-only">abc</span>${ok}`)), 'a hidden part of the value').not.toEqual([]);
+		expect(valueBoxProblems(box(`${ok}<span class="sr-only">“</span>${ok}`)), 'a hidden mark in the middle').not.toEqual([]);
 	});
 
 	it('the check of the value box refuses what would hold a line sideways or hide a value', () => {
