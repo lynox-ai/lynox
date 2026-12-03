@@ -14,9 +14,14 @@
  * before, or by an instance in the other language, is said in the owner's language too.
  */
 import type { NoticeLanguage } from './notice-language.js';
+import type { WatchFetchCause } from './watch-fetch-cause.js';
+import { watchPolicyWordsDe, watchPolicyWordsEn, type WatchPolicyReason, type WatchPolicyWords } from './watch-policy-reason.js';
+import type { ShownMandate } from './request-principal.js';
+import type { BudgetNoteRef } from './render-projection.js';
 import { ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
+import { PUSH_BODY_MAX } from './escalation.js';
 
 /** An event whose run did not complete, in English; the worker also compares a sentence to it. */
 export const EVENT_RUN_FAILED_EN = 'An event\'s run did not complete. lynox does not run this event again; later events run as usual. If it should have changed something, check whether that change is missing and make it by hand or ask lynox in a chat.';
@@ -40,6 +45,24 @@ export const PLAN_RUN_UNRECORDED_RESULT = 'Not run: this plan acts for someone y
  * could not be contained (ux U-089). The way on depends on who runs the instance.
  */
 export const RESUMED_RUN_NOT_CONTAINED = 'This run\'s chat was marked as holding data from a connected shop and was deleted before your answer came. lynox could not mark the new chat the same way, so the run did not continue and your answer was not used. Run the task again.';
+/** What a swept run's result reads as. It is a RESULT, not a status: the status
+ *  the sweep writes is `failed`, and this is the line a human sees next to it. */
+export const WAIT_EXPIRED_RESULT = 'The run asked a question and the wait ran out before an answer arrived.';
+/** A run whose question was asked under a delegated access that ended before the answer. */
+export const MANDATE_ENDED_RESULT = 'The run asked a question under a delegated access, and that access ended before the run could continue.';
+/** What a run records that only an answer from another chat made due, and that does not take it (U-484). */
+export const FOREIGN_ANSWER_RESULT = 'The run did not continue: its question had been asked in another chat, and this task now runs under a delegated access, so it does not take an answer from there.';
+/** Said after {@link FOREIGN_ANSWER_RESULT} for a trigger with a schedule of its own (a cron or a watch). */
+export const FOREIGN_ANSWER_NEXT_RUN = 'The next scheduled run asks again if it needs to.';
+/** Said after {@link FOREIGN_ANSWER_RESULT} for a one-shot, which ends with this run (U-484 N2). */
+export const FOREIGN_ANSWER_ONE_SHOT = 'It does not run again on its own. Starting it again reruns the steps before the question too; check first what they already did.';
+/** The two results {@link FOREIGN_ANSWER_RESULT} is stored as, whole: lynox's own, shown unfenced. */
+export const FOREIGN_ANSWER_STOPPED_SCHEDULED = `${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_NEXT_RUN}`;
+export const FOREIGN_ANSWER_STOPPED_ONE_SHOT = `${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_ONE_SHOT}`;
+/** A watch whose stored config names no page. */
+export const WATCH_URL_MISSING_RESULT = 'Watch task missing URL in config';
+/** A watch read on someone's behalf that could not be recorded first. */
+export const WATCH_READ_UNRECORDED_RESULT = 'The watched page was not read: the read cannot be recorded in the instance\'s log right now.';
 /** What a dropped event with no stored reason is told with. */
 export const NO_REASON_RECORDED = 'no reason recorded';
 
@@ -108,8 +131,44 @@ function saidWorkflowId(id: string): string {
   return `${kept}…`;
 }
 
-/** A mandate's address an escalation title may name, and whether it set the plan up or changed it. */
-export interface ShownMandate { readonly address: string; readonly changed: boolean }
+export type { ShownMandate };
+
+/**
+ * How a run that noted the owner's member-connection lines ended, as a grant is told it: the class
+ * of the end only, never its error text or a number from the owner's context (U-411 N).
+ */
+export type MemberEnd = 'finished' | 'stopped' | 'cost' | 'turns' | 'unanswered' | 'failed' | 'timeout' | 'interrupted' | 'ended';
+export const MEMBER_ENDS: readonly MemberEnd[] = ['finished', 'stopped', 'cost', 'turns', 'unanswered', 'failed', 'timeout', 'interrupted', 'ended'];
+
+/**
+ * The end as a run's stored status tells it, for a reader of the trigger's last run. Only a status
+ * named here has a reason; any other, a later one too, reads `ended`, never as finished. The status
+ * does not tell a ceiling or an unanswered question from a failure, so each reads as failed, as the
+ * status beside it does. A stop reads without who stopped it: the owner, a mandate, an access that
+ * ended and switched-off bulk runs all store `stopped`.
+ *
+ * `halted` reads `ended`: a run that finished with lines is stored `halted`, as a real halt is, and
+ * the list cannot tell them apart; "finished" would say too much of a halt (U-411 N5). The push
+ * tells them apart. ⚠ `interrupted` has a sentence of its own, though no run with lines is recorded
+ * interrupted today (a restart records it outside the run): a caller that reaches it with lines
+ * needs that sentence checked first.
+ */
+export function memberEndOfStatus(status: string | null | undefined): MemberEnd {
+  switch (status) {
+    case 'success': return 'finished';
+    case 'stopped': return 'stopped';
+    case 'failed': return 'failed';
+    case 'timeout': return 'timeout';
+    case 'interrupted': return 'interrupted';
+    default: return 'ended';
+  }
+}
+
+/** A moment as a notice says it ({@link resetAt}): today, tomorrow or on a date, at a time with its zone. */
+export type ResetAt =
+  | { readonly day: 'today'; readonly time: string }
+  | { readonly day: 'tomorrow'; readonly time: string }
+  | { readonly day: 'on'; readonly date: string; readonly time: string };
 
 export interface WorkerNotices {
   /** The summary of more than a few triggers waiting for confirmation. */
@@ -120,6 +179,12 @@ export interface WorkerNotices {
   consentOneBody(title: string, setUpAfterOutsideContent: boolean): string;
   /** A run that failed or was stopped, with the error as it came. */
   failed(message: string): string;
+  /** A saved workflow that did not run because step `step` (1-based) refers to the output of a step
+   *  it does not read (`template-refs.ts`). The owner reads it, so no tool name and no stored text. */
+  workflowRefUnresolved(step: number): string;
+  /** A saved workflow that did not run because step `step` (1-based) has an id a run already uses
+   *  (`params`; `step-id.ts`). The owner reads it, so no tool name and no stored text. */
+  workflowStepIdReserved(step: number): string;
   stoppedWith(message: string): string;
   /** The first line of a run the owner ended; the run's own text follows after a blank line. */
   readonly stopped: string;
@@ -129,6 +194,21 @@ export interface WorkerNotices {
    * shows them, a task the user sees as their own message is localized too and gets an eval
    * (ux U-099).
    */
+  /**
+   * Every grant's push of a run's end that noted the owner's member-connection lines: a fixed
+   * sentence in place of the run's result, which the model words after a refusal that names
+   * another member, their provider and the owner's way (U-411). True for every mandate, so no
+   * "only the owner": a mandate under a later access can connect its own connection again. The
+   * reason the run ended leads, as its class only (`MemberEnd`, U-411 N3).
+   */
+  memberEndForMandates(end: MemberEnd): string;
+  /**
+   * The push title of a run that finished and noted member-connection lines, after its ⚠: the run
+   * is over and nothing waits, so the title must not say it is paused (U-420). The note leads: it
+   * alone tells this end from an interrupted one, and a phone cuts a title at its end. The note
+   * itself is in the body. Owner and mandates alike.
+   */
+  readonly titleWithNote: (name: string) => string;
   readonly chipRunAgain: string;
   readonly chipRetry: string;
   readonly chipExplain: string;
@@ -154,9 +234,71 @@ export interface WorkerNotices {
   /** The thread's seed (model context, English) and the push (the owner's, localized). */
   readonly helperWatchChanged: string;
   readonly helperWatchChangedPush: string;
+  /**
+   * The `user` turn that opens an escalation thread and a workflow's question thread. The model
+   * reads it as the owner's own words, so it names no title: a title may have been written by
+   * someone else, and goes into the assistant's turn, quoted.
+   */
+  readonly reportOpener: string;
+  readonly questionOpener: string;
+  /** The line above a scheduled workflow's question in its thread, the title quoted. */
+  questionFrom(title: string): string;
+  /**
+   * A question from a plan someone the owner let in set up or changed (PRD B6): the thread's and
+   * the push's title, and the line above the question, in lynox's words. The plan's title stays
+   * out, as on the failure path: it is that person's text, and here it would be called the owner's.
+   */
+  helperQuestionTitle(by: ShownMandate | undefined): string;
+  readonly helperQuestionFrom: string;
   readonly errorLabel: string;
-  readonly failedStepsLabel: string;
+  /** The heading over the step lines; each line says what happened to its step (U-201). */
+  readonly affectedStepsLabel: string;
   readonly writesLabel: string;
+  /**
+   * A step that reported it could not complete its task (`fail_step`), in lynox's own words: its
+   * reason is model text and stays out of the thread (U-192). `stepReported` is the run's error
+   * line, `stepReportedItem` its line under the failed steps, and `reportedReasonWhere` follows once
+   * when a step reported. The id goes in as the thread shows any id (`escalateToUser` strips what
+   * renders as nothing from the whole body).
+   */
+  stepReported(stepId: string): string;
+  stepReportedItem(stepId: string): string;
+  readonly reportedReasonWhere: string;
+  /** What stands in for a step id outside the allowed shape (`step-id.ts`): an id stored before the
+   *  limit is not shown in the thread, where it would read as the assistant's own words (U-314). The
+   *  step is named by its position in the workflow, counted from 1 as `#2` is; `undefined` where no
+   *  position is known. */
+  unnamedStep(position: number | undefined): string;
+  /** `stepReported`, `stepFailed` and `stepDeclined` for a step named by `unnamedStep`, which is a
+   *  name and not quoted. */
+  stepReportedUnnamed(position: number | undefined): string;
+  stepFailedUnnamed(position: number | undefined): string;
+  stepDeclinedUnnamed(position: number | undefined): string;
+  /** `reportedReasonWhere` when more than one step reported. */
+  readonly reportedReasonsWhere: string;
+  /**
+   * A step that failed without reporting it: its error can carry a third party's text (a service's
+   * answer), so it stays out of the thread too and is named in lynox's own words (U-201).
+   * `stepFailed` is the run's error line when that step's error is the run's, `stepFailedItem` its
+   * line under the failed steps, `runFailed` a run error no step recorded and lynox did not write.
+   * After the steps, once: `errorWhere` (one error), `errorsWhere` (more), or
+   * `errorsAndReasonWhere` when steps also reported (then not `reportedReasonWhere`).
+   */
+  stepFailed(stepId: string): string;
+  stepFailedItem(stepId: string): string;
+  /** The run's error line for a step its approver declined with a reason: the reason, a person's text, stays out. */
+  stepDeclined(stepId: string): string;
+  /** A declined step's line under the affected steps, with or without a reason. */
+  stepDeclinedItem(stepId: string): string;
+  readonly runFailed: string;
+  readonly errorWhere: string;
+  readonly errorsWhere: string;
+  readonly errorsAndReasonWhere: string;
+  /** `errorsAndReasonWhere` when more than one step reported. */
+  readonly errorsAndReasonsWhere: string;
+  /** After a decline with a reason and no other error; `errorsAndDeclinedWhere` with other errors. */
+  readonly declinedWhere: string;
+  readonly errorsAndDeclinedWhere: string;
   /**
    * A run that stopped at its cost ceiling (`value` like `$0.50`) or turn limit (`value` the
    * count) with work still pending: the sentence the push leads with.
@@ -206,8 +348,141 @@ export interface WorkerNotices {
   unknownEffect(effect: string): string;
   /** A resumed run whose new chat could not be contained (W14). */
   resumedRunNotContained(provisioned: boolean): string;
-  /** A watched page that changed, with the analysis (E15): the push only, the thread's seed stays English. */
+  /**
+   * A watched page that changed, with the analysis (E15): the push only, the thread's seed stays
+   * English (`watchChangedSeed`). The analysis is marked as the page's summary that lynox did not
+   * check (U-499), and the push is cut in the analysis, never in that sentence.
+   */
   watchChanged(url: string, analysis: string): string;
+  /** A watched page that could not be read, with the cause in lynox's own words: the run's failed result and its notice. */
+  watchFetchFailed(url: string, cause: WatchFetchCause): string;
+  /** The same reason and what happens next, without the lead that names the page (the trigger card shows the page). */
+  watchFetchReason(cause: WatchFetchCause): string;
+  /** A watch the network policy keeps from its page, at the poll: why, and what the owner or the operator can do. */
+  watchPolicyRefused(reason: WatchPolicyReason, alsoHttps: boolean): string;
+  /**
+   * A run that never started ({@link notRunReason}): the title of its notice, with the task's
+   * title as it came, and the sentences of its body.
+   */
+  notRunTitle(title: string): string;
+  /** The budget reached, its amount and the spend against it. */
+  capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
+  /** When the budget's period starts anew ({@link resetAt}): a new day, or a new month. */
+  periodStarts(cap: 'daily' | 'monthly', at: ResetAt): string;
+  readonly capUnverifiable: string;
+  /**
+   * Where the owner changes the budget: only on a self-hosted instance. On one the control plane
+   * runs, its budget comes from the instance's environment, which wins over the limits page.
+   */
+  readonly capNextSelf: string;
+  /** The step when spend cannot be checked: on a self-hosted instance, and on a hosted one. */
+  readonly capRestart: string;
+  readonly capSupportIfStays: string;
+  /** A check before the run (a run hook) refused it; its own reason goes to the log, not here. */
+  hookBlocked(managed: boolean): string;
+  /** Nothing of the AI budget was free for the run: the chat's note without its lead, its second
+   *  sentence for a run in the background, where the owner does not continue anything. */
+  readonly holdExhausted: string;
+  /**
+   * What becomes of the trigger: it stays due (until the budget allows, or a start is possible
+   * after a check before the run or the content check), its next time runs, or a watch's next check.
+   */
+  readonly notRunWaits: string;
+  readonly notRunWaitsCheck: string;
+  readonly notRunSkipped: string;
+  readonly notRunWatchNext: string;
+  /** A watch's first check, which has no last one to compare against. */
+  readonly notRunWatchFirst: string;
+  /** A one-shot due again later; `when` as {@link resetWhen} says it. */
+  notRunRetryAt(when: string): string;
+  /** A run started by hand: its schedule stays as it was, and the owner starts it again. */
+  readonly notRunByHand: string;
+  /** A webhook event's run stopped inside it: the event is not run again, and the way out. */
+  readonly notRunEventNotAgain: string;
+  /**
+   * Recorded spend leaves less under a cap than a run of this kind is given: `need` is what it
+   * reserves (`atLeast` false: "up to") or the least a run is started with (`atLeast` true).
+   */
+  capTooSmall(cap: 'daily' | 'monthly', limit: string, left: string, need: string, atLeast: boolean): string;
+  /** Only other runs in flight hold the rest of the cap, and have since `since`. */
+  waitingForOthers(since: string): string;
+  /** The close of a wait for other runs: no advice, as nothing tells a hung run from a long one. */
+  readonly waitingNext: string;
+  /** The content check did not pass the run's task (or a watched page) to the model. */
+  readonly contentRefused: string;
+  readonly contentNextTask: string;
+  readonly contentNextWatch: string;
+  /** Where a self-hosted owner finds the reason a check gave: the instance's own log. */
+  readonly logNamesReason: string;
+  /** A time after a preposition ("Next try …", "seit …"): today, tomorrow or on a date, each with its zone. */
+  resetToday(time: string): string;
+  resetTomorrow(time: string): string;
+  resetOn(date: string, time: string): string;
+}
+
+/** The sentence that marks a watch's analysis as the page's, unchecked (U-499). */
+const WATCH_SUMMARY_MARK = { en: 'Summary of the page, not checked by lynox:', de: 'Zusammenfassung der Seite, nicht von lynox geprüft:' } as const;
+
+/** Every character Unicode counts as a line break: CR, LF, VT, FF, NEL, U+2028 and U+2029. */
+const LINE_BREAK = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/;
+const LINE_BREAKS = /[\r\n\v\f\u0085\u2028\u2029]+/g;
+
+/** A watch's address on one line: a stored address can carry a line break, which `new URL()` drops. */
+function addressLine(url: string): string {
+  return url.replace(LINE_BREAKS, ' ');
+}
+
+/** The first `n` UTF-16 units of `s`, without leaving half of a character that takes two. */
+function cutAt(s: string, n: number): string {
+  const cut = s.slice(0, Math.max(0, n));
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
+/**
+ * The seed of a watch's escalation thread: English model context, which the owner also reads as
+ * lynox's bubble. The analysis is a model's summary of a page someone else controls, so it stands
+ * below a sentence that says so, as a quote: every line of it starts with `> `, an empty one is
+ * `>`, so no line of the page's summary reads as lynox's own words (U-499). Line breaks at the
+ * end are left out, so the quote does not end in an empty line.
+ */
+export function watchChangedSeed(url: string, analysis: string): string {
+  const quoted = analysis.replace(/[\s\u0085]+$/u, '').split(LINE_BREAK)
+    .map((line) => (line.trim() === '' ? '>' : `> ${line}`))
+    .join('\n');
+  return `${addressLine(url)} changed. ${WATCH_SUMMARY_MARK.en}\n\n${quoted}`;
+}
+
+/**
+ * A watch's push: the lead and the marking sentence whole, then as much of the analysis as fits
+ * the push (`PUSH_BODY_MAX`). Only when the whole does not fit is anything cut: first an address
+ * too long to leave the analysis a few characters, then the analysis; never the sentence.
+ */
+function watchChangedPush(url: string, analysis: string, lead: (url: string) => string, mark: string): string {
+  const headOf = (u: string): string => `${lead(u)} ${mark}\n\n`;
+  const line = addressLine(url);
+  let head = headOf(line);
+  if (head.length + analysis.length <= PUSH_BODY_MAX) return `${head}${analysis}`;
+  const room = PUSH_BODY_MAX - 1;
+  // Leave the analysis at least a few characters: a push that is only the lead says nothing new.
+  const keep = 20;
+  if (head.length > room - keep) {
+    const over = head.length - (room - keep);
+    head = headOf(`${cutAt(line, line.length - over - 1)}…`);
+  }
+  const full = `${head}${analysis}`;
+  return full.length <= PUSH_BODY_MAX ? full : `${cutAt(full, room)}…`;
+}
+
+/**
+ * A title as it goes between quotes in a turn the model reads: without the characters that close
+ * a quote or start a line, so a title cannot end its quote and go on as the turn's own words.
+ * A line is started by every character Unicode counts as a line break: CR, LF, VT, FF, NEL,
+ * U+2028 and U+2029.
+ * A title is set by the model or a delegated session and may carry text someone else wrote.
+ */
+export function inQuotes(title: string): string {
+  return title.replace(/["\u201C\u201D\u201E\u201F\u00AB\u00BB\u2033\uFF02]/g, "'").replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' ');
 }
 
 /** The workflow statuses a notice names; any other, `unknown` included, is left out rather than quoted raw. */
@@ -217,6 +492,10 @@ const DE_WORKFLOW_STATUS: Readonly<Record<string, string>> = Object.freeze({
   rejected: 'abgelehnt',
 });
 
+/** The sentence a check before the run and the content check share for the instance's log. */
+const EN_LOG_NAMES_REASON = 'The lynox server log names the reason.';
+const DE_LOG_NAMES_REASON = 'Den Grund nennt das lynox-Server-Log.';
+
 const EN: WorkerNotices = Object.freeze({
   consentManyTitle: (count: number) => `⏸ ${String(count)} scheduled actions are waiting for your confirmation`,
   consentManyBody: 'They came due and have not run. Review each one under Automation › Triggers before you confirm it.',
@@ -224,8 +503,22 @@ const EN: WorkerNotices = Object.freeze({
   consentOneBody: (title: string, outside: boolean) =>
     `It came due and has not run.${outside ? ' It was set up after reading content from outside.' : ''} Review “${title}” under Automation › Triggers before you confirm it.`,
   failed: (message: string) => `Task failed: ${message}`,
+  workflowRefUnresolved: (step: number) => `Step ${String(step)} of this workflow uses the result of a step it does not read, so the workflow did not run. Ask lynox in a chat to fix that step.`,
+  workflowStepIdReserved: (step: number) => `Step ${String(step)} of this workflow has a name lynox uses for something else, so the workflow did not run, and it will not run until that step is renamed or removed. Ask lynox in a chat to rename that step.`,
   stoppedWith: (message: string) => `Stopped on your instruction: ${message}`,
   stopped: 'Stopped on your instruction.',
+  memberEndForMandates: (end: MemberEnd) => `${({
+    finished: 'The run finished.',
+    stopped: 'The run was stopped.',
+    cost: 'The run reached its cost ceiling and stopped.',
+    turns: 'The run reached its turn limit and stopped.',
+    unanswered: 'A question of the run went unanswered, so it ended.',
+    failed: 'The run failed.',
+    timeout: 'The run exceeded its time limit and was cut off.',
+    interrupted: 'The run was interrupted.',
+    ended: 'The run ended.',
+  } satisfies Record<MemberEnd, string>)[end]} It was not allowed to use one of the connections, so its result may be incomplete. Contact the owner of this instance.`,
+  titleWithNote: (name: string) => `With a note: ${name}`,
   chipRunAgain: 'Run again',
   chipRetry: 'Retry',
   chipExplain: 'Explain',
@@ -234,7 +527,7 @@ const EN: WorkerNotices = Object.freeze({
   containedQuestion: 'A question is waiting in the chat. This run may have read data from your connected shop, so this notification leaves out the question and its options. Open the chat to answer it.',
   containedQuestionInquiry: 'A question is waiting in the chat.',
   workflowIncomplete: (title: string, status: string | undefined) =>
-    `Your scheduled workflow "${title}" didn't complete${status !== undefined && NAMED_WORKFLOW_STATUS.has(status) ? ` (status: ${status})` : ''}.`,
+    `Your scheduled workflow "${inQuotes(title)}" didn't complete${status !== undefined && NAMED_WORKFLOW_STATUS.has(status) ? ` (status: ${status})` : ''}.`,
   helperPlanFailedTitle: (by: ShownMandate | undefined) => by === undefined
     ? '✗ A plan someone you let in set up did not complete'
     : by.changed ? `✗ A plan changed by ${by.address} did not complete` : `✗ A plan set up by ${by.address} did not complete`,
@@ -245,12 +538,38 @@ const EN: WorkerNotices = Object.freeze({
     : by.changed ? `🔍 A watch changed by ${by.address} reports a changed page` : `🔍 A page ${by.address} set a watch on has changed`,
   helperWatchChanged: 'A page that someone you let in set a watch on has changed. Its address and the summary are left out here, because that person chose the page. The watch is under Automation → Triggers.',
   helperWatchChangedPush: 'A page that someone you let in set a watch on has changed. Its address and the summary are left out here, because that person chose the page. The watch is under Automation → Triggers.',
+  reportOpener: 'What happened with my automation?',
+  questionOpener: 'My scheduled workflow has a question.',
+  questionFrom: (title: string) => `From your scheduled workflow "${inQuotes(title)}":`,
+  helperQuestionTitle: (by: ShownMandate | undefined) => by === undefined
+    ? 'A plan someone you let in set up has a question'
+    : by.changed ? `A plan changed by ${by.address} has a question` : `A plan set up by ${by.address} has a question`,
+  helperQuestionFrom: 'From a scheduled workflow that someone you let in set up or changed. Its name is left out here, because it can contain text from that person:',
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `Stopped at the ${kind === 'cost' ? `cost ceiling of ${value}` : `turn limit of ${value}`} with work still pending.`,
   budgetCutWayOut: 'Running it again can stop at the same point. Ask lynox in the chat to split the task into smaller plans.',
   errorLabel: 'Error:',
-  failedStepsLabel: 'Failed steps:',
+  affectedStepsLabel: 'Affected steps:',
   writesLabel: 'Writes:',
+  stepReported: (stepId: string) => `Step "${stepId}" reported that it could not complete its task.`,
+  stepReportedItem: (stepId: string) => `- ${stepId}: reported that it could not complete its task.`,
+  reportedReasonWhere: 'You can ask here for the reason the step gave; it is kept in the run\'s record.',
+  unnamedStep: (position: number | undefined) => (position === undefined ? 'A step' : `Step ${String(position)}`),
+  stepReportedUnnamed: (position: number | undefined) => `${position === undefined ? 'A step' : `Step ${String(position)}`} reported that it could not complete its task.`,
+  stepFailedUnnamed: (position: number | undefined) => `${position === undefined ? 'A step' : `Step ${String(position)}`} failed.`,
+  stepDeclinedUnnamed: (position: number | undefined) => `${position === undefined ? 'A step' : `Step ${String(position)}`} was declined at its approval.`,
+  reportedReasonsWhere: 'You can ask here for the reasons the steps gave; they are kept in the run\'s record.',
+  stepFailed: (stepId: string) => `Step "${stepId}" failed.`,
+  stepFailedItem: (stepId: string) => `- ${stepId}: failed.`,
+  stepDeclined: (stepId: string) => `Step "${stepId}" was declined at its approval.`,
+  stepDeclinedItem: (stepId: string) => `- ${stepId}: was declined at its approval.`,
+  runFailed: 'The run failed.',
+  errorWhere: 'You can ask here for the error; it is kept in the run\'s record.',
+  errorsWhere: 'You can ask here for the errors; they are kept in the run\'s record.',
+  errorsAndReasonWhere: 'You can ask here for the errors and for the reason a step gave; both are kept in the run\'s record.',
+  errorsAndReasonsWhere: 'You can ask here for the errors and for the reasons the steps gave; both are kept in the run\'s record.',
+  declinedWhere: 'You can ask here for the reason it was declined; it is kept in the run\'s record.',
+  errorsAndDeclinedWhere: 'You can ask here for the errors and the reasons for declining; they are kept in the run\'s record.',
   workflowRef: (runId: string | undefined, workflowId: string | undefined) => runId
     ? `(run ${runId}${workflowId ? ` · workflow ${workflowId}` : ''})`
     : (workflowId ? `(workflow ${workflowId})` : ''),
@@ -273,8 +592,45 @@ const EN: WorkerNotices = Object.freeze({
   unknownEffect: (effect: string) => `Unknown trigger effect '${effect}' — skipped`,
   resumedRunNotContained: (provisioned: boolean) => provisioned
     ? `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, write to support@lynox.ai.`
-    : `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, the instance log names the cause.`,
-  watchChanged: (url: string, analysis: string) => `${url} changed.\n\n${analysis}`,
+    : `${RESUMED_RUN_NOT_CONTAINED} If it stops the same way again, the lynox server log names the cause.`,
+  watchChanged: (url: string, analysis: string) => watchChangedPush(url, analysis, (u) => `${u} changed.`, WATCH_SUMMARY_MARK.en),
+  watchFetchFailed: (url: string, cause: WatchFetchCause) => `The watched page ${url} could not be read: ${watchFetchReasonEn(cause)}`,
+  watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonEn(cause),
+  watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('The watched page was not read:', watchPolicyWordsEn(reason, alsoHttps)),
+  notRunTitle: (title: string) => `${title} did not run`,
+  capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
+    ? `The daily budget of ${limit} is reached (today ${spent}).`
+    : `The monthly budget of ${limit} is reached (this month ${spent}).`,
+  periodStarts: (cap: 'daily' | 'monthly', at: ResetAt) => `A new ${cap === 'daily' ? 'day' : 'month'} starts ${
+    at.day === 'today' ? `today at ${at.time}` : at.day === 'tomorrow' ? `tomorrow at ${at.time}` : `on ${at.date} at ${at.time}`}.`,
+  capUnverifiable: 'lynox can\'t check spending right now, so it starts no run.',
+  holdExhausted: 'Nothing is left of the AI budget for this run right now. If another task is running, some may be free again once it has finished; otherwise buy a credit pack or wait for your next billing period.',
+  capNextSelf: 'You can change the limit under Settings → Limits.',
+  capRestart: 'Restart lynox.',
+  capSupportIfStays: 'If it stays, write to support@lynox.ai.',
+  hookBlocked: (managed: boolean) => managed
+    ? 'A check before the start did not let the run begin. If it stays, write to support@lynox.ai.'
+    : `A check before the start did not let the run begin. ${EN_LOG_NAMES_REASON}`,
+  notRunWaits: 'The run stays due and starts as soon as the budget allows.',
+  notRunWaitsCheck: 'The run stays due and starts as soon as a start is possible.',
+  notRunSkipped: 'This time is skipped; the next one runs as scheduled.',
+  notRunWatchNext: 'The next check runs as scheduled and reports what changed since the last one.',
+  notRunWatchFirst: 'The first check runs at the next time as scheduled.',
+  notRunRetryAt: (when: string) => `Next try ${when}.`,
+  notRunByHand: 'The schedule stays as it was. Start again by hand as soon as a start is possible.',
+  notRunEventNotAgain: 'lynox does not run this event again; later events run as usual. If it should have changed something, make that change by hand or ask lynox in a chat.',
+  capTooSmall: (cap: 'daily' | 'monthly', limit: string, left: string, need: string, atLeast: boolean) => cap === 'daily'
+    ? `Only ${left} of the daily budget of ${limit} is left today, too little for a run of this kind (${atLeast ? 'at least' : 'up to'} ${need}).`
+    : `Only ${left} of the monthly budget of ${limit} is left this month, too little for a run of this kind (${atLeast ? 'at least' : 'up to'} ${need}).`,
+  waitingForOthers: (since: string) => `Waiting since ${since} for other runs, which hold the rest of the budget.`,
+  waitingNext: 'Runs once the other runs end.',
+  contentRefused: 'The content check did not pass the task on to the model.',
+  contentNextTask: 'Check the task\'s text under Automation → Triggers.',
+  contentNextWatch: 'The content of the watched page was refused.',
+  logNamesReason: EN_LOG_NAMES_REASON,
+  resetToday: (time: string) => `today at ${time}`,
+  resetTomorrow: (time: string) => `tomorrow at ${time}`,
+  resetOn: (date: string, time: string) => `on ${date} at ${time}`,
 });
 
 /** A resumed run whose new chat could not be contained, in English (ux U-089). */
@@ -332,8 +688,22 @@ const DE: WorkerNotices = Object.freeze({
   consentOneBody: (title: string, outside: boolean) =>
     `Fällig, aber nicht gelaufen.${outside ? ' Eingerichtet, nachdem ein Lauf Inhalte von aussen gelesen hatte.' : ''} Prüf „${title}“ unter Automation → Trigger, bevor du bestätigst.`,
   failed: (message: string) => `Aufgabe fehlgeschlagen: ${message}`,
+  workflowRefUnresolved: (step: number) => `Schritt ${String(step)} dieses Workflows nutzt das Ergebnis eines Schritts, den er nicht liest. Darum lief der Workflow nicht. Bitte lynox im Chat, diesen Schritt zu reparieren.`,
+  workflowStepIdReserved: (step: number) => `Schritt ${String(step)} dieses Workflows trägt einen Namen, den lynox für etwas anderes braucht. Darum lief der Workflow nicht, und er läuft erst wieder, wenn der Schritt anders heisst oder entfernt ist. Bitte lynox im Chat, diesen Schritt umzubenennen.`,
   stoppedWith: (message: string) => `Auf deine Anweisung gestoppt: ${message}`,
   stopped: 'Auf deine Anweisung gestoppt.',
+  memberEndForMandates: (end: MemberEnd) => `${({
+    finished: 'Der Lauf ist fertig.',
+    stopped: 'Der Lauf wurde gestoppt.',
+    cost: 'Der Lauf hat seine Kostengrenze erreicht und ist angehalten.',
+    turns: 'Der Lauf hat sein Rundenlimit erreicht und ist angehalten.',
+    unanswered: 'Eine Frage des Laufs blieb unbeantwortet, darum ist er beendet.',
+    failed: 'Der Lauf ist fehlgeschlagen.',
+    timeout: 'Der Lauf hat sein Zeitlimit überschritten und wurde abgebrochen.',
+    interrupted: 'Der Lauf wurde unterbrochen.',
+    ended: 'Der Lauf ist beendet.',
+  } satisfies Record<MemberEnd, string>)[end]} Eine Verbindung durfte er nicht nutzen, darum kann sein Ergebnis unvollständig sein. Wende dich an den Inhaber dieser Instanz.`,
+  titleWithNote: (name: string) => `Mit Hinweis: ${name}`,
   chipRunAgain: 'Erneut ausführen',
   chipRetry: 'Erneut versuchen',
   chipExplain: 'Erklären',
@@ -343,7 +713,7 @@ const DE: WorkerNotices = Object.freeze({
   containedQuestionInquiry: 'Im Chat wartet eine Frage.',
   workflowIncomplete: (title: string, status: string | undefined) => {
     const named = status !== undefined ? DE_WORKFLOW_STATUS[status] : undefined;
-    return `Dein geplanter Workflow „${title}“ ist nicht fertig geworden${named !== undefined ? ` (Status: ${named})` : ''}.`;
+    return `Dein geplanter Workflow „${inQuotes(title)}“ ist nicht fertig geworden${named !== undefined ? ` (Status: ${named})` : ''}.`;
   },
   helperPlanFailedTitle: (by: ShownMandate | undefined) => by === undefined
     ? '✗ Ein Plan von jemandem, dem du Zugang gegeben hast, ist nicht fertig geworden'
@@ -357,12 +727,38 @@ const DE: WorkerNotices = Object.freeze({
     : by.changed ? `🔍 Eine Beobachtung, die ${by.address} geändert hat, meldet eine Änderung` : `🔍 Eine Seite, die ${by.address} beobachten lässt, hat sich geändert`,
   helperWatchChanged: 'Eine Seite, die jemand beobachten lässt, dem du Zugang gegeben hast, hat sich geändert. Adresse und Zusammenfassung stehen hier nicht, weil diese Person die Seite gewählt hat. Die Beobachtung findest du unter Automation → Trigger.',
   helperWatchChangedPush: 'Eine Seite, die jemand beobachten lässt, dem du Zugang gegeben hast, hat sich geändert. Adresse und Zusammenfassung stehen hier nicht, weil diese Person die Seite gewählt hat. Die Beobachtung findest du unter Automation → Trigger.',
+  reportOpener: 'Was ist mit meiner Automation passiert?',
+  questionOpener: 'Mein geplanter Workflow hat eine Frage.',
+  questionFrom: (title: string) => `Aus deinem geplanten Workflow „${inQuotes(title)}“:`,
+  helperQuestionTitle: (by: ShownMandate | undefined) => by === undefined
+    ? 'Ein Plan von jemandem, dem du Zugang gegeben hast, hat eine Frage'
+    : by.changed ? `Ein Plan, den ${by.address} geändert hat, hat eine Frage` : `Ein Plan von ${by.address} hat eine Frage`,
+  helperQuestionFrom: 'Aus einem geplanten Workflow, den jemand, dem du Zugang gegeben hast, eingerichtet oder geändert hat. Der Name des Workflows steht hier nicht, weil er Text dieser Person enthalten kann:',
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `${kind === 'cost' ? `Gestoppt an der Kostengrenze (${value})` : `Gestoppt am Rundenlimit (${value})`}, obwohl noch Arbeit offen war.`,
   budgetCutWayOut: 'Ein Neustart kann wieder an derselben Stelle stoppen. Bitte lynox im Chat, die Aufgabe in kleinere Pläne aufzuteilen.',
   errorLabel: 'Fehler:',
-  failedStepsLabel: 'Fehlgeschlagene Schritte:',
+  affectedStepsLabel: 'Betroffene Schritte:',
   writesLabel: 'Schreibvorgänge:',
+  stepReported: (stepId: string) => `Schritt „${stepId}“ hat gemeldet, dass er seine Aufgabe nicht erfüllen konnte.`,
+  stepReportedItem: (stepId: string) => `- ${stepId}: hat gemeldet, dass er seine Aufgabe nicht erfüllen konnte.`,
+  reportedReasonWhere: 'Den Grund, den der Schritt angegeben hat, kannst du hier erfragen; er steht im Protokoll des Laufs.',
+  unnamedStep: (position: number | undefined) => (position === undefined ? 'Ein Schritt' : `Schritt ${String(position)}`),
+  stepReportedUnnamed: (position: number | undefined) => `${position === undefined ? 'Ein Schritt' : `Schritt ${String(position)}`} hat gemeldet, dass er seine Aufgabe nicht erfüllen konnte.`,
+  stepFailedUnnamed: (position: number | undefined) => `${position === undefined ? 'Ein Schritt' : `Schritt ${String(position)}`} ist fehlgeschlagen.`,
+  stepDeclinedUnnamed: (position: number | undefined) => `${position === undefined ? 'Ein Schritt' : `Schritt ${String(position)}`} wurde bei der Freigabe abgelehnt.`,
+  reportedReasonsWhere: 'Die Gründe, die die Schritte angegeben haben, kannst du hier erfragen; sie stehen im Protokoll des Laufs.',
+  stepFailed: (stepId: string) => `Schritt „${stepId}“ ist fehlgeschlagen.`,
+  stepFailedItem: (stepId: string) => `- ${stepId}: ist fehlgeschlagen.`,
+  stepDeclined: (stepId: string) => `Schritt „${stepId}“ wurde bei der Freigabe abgelehnt.`,
+  stepDeclinedItem: (stepId: string) => `- ${stepId}: wurde bei der Freigabe abgelehnt.`,
+  runFailed: 'Der Lauf ist fehlgeschlagen.',
+  errorWhere: 'Den Fehler kannst du hier erfragen; er steht im Protokoll des Laufs.',
+  errorsWhere: 'Die Fehler kannst du hier erfragen; sie stehen im Protokoll des Laufs.',
+  errorsAndReasonWhere: 'Die Fehler und den Grund, den ein Schritt angegeben hat, kannst du hier erfragen; beides steht im Protokoll des Laufs.',
+  errorsAndReasonsWhere: 'Die Fehler und die Gründe, die die Schritte angegeben haben, kannst du hier erfragen; beides steht im Protokoll des Laufs.',
+  declinedWhere: 'Den Grund der Ablehnung kannst du hier erfragen; er steht im Protokoll des Laufs.',
+  errorsAndDeclinedWhere: 'Fehler und Ablehnungsgründe kannst du hier erfragen; sie stehen im Protokoll des Laufs.',
   workflowRef: (runId: string | undefined, workflowId: string | undefined) => runId
     ? `(Lauf ${runId}${workflowId ? ` · Workflow ${workflowId}` : ''})`
     : (workflowId ? `(Workflow ${workflowId})` : ''),
@@ -385,8 +781,229 @@ const DE: WorkerNotices = Object.freeze({
   unknownEffect: (effect: string) => `Unbekannte Wirkung „${effect}“ im Auslöser; übersprungen.`,
   resumedRunNotContained: (provisioned: boolean) => provisioned
     ? `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, schreib an support@lynox.ai.`
-    : `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, nennt das Instanz-Protokoll den Grund.`,
-  watchChanged: (url: string, analysis: string) => `${url} hat sich geändert.\n\n${analysis}`,
+    : `${DE_RESUMED_RUN_NOT_CONTAINED} Wiederholt es sich, nennt das lynox-Server-Log den Grund.`,
+  watchChanged: (url: string, analysis: string) => watchChangedPush(url, analysis, (u) => `${u} hat sich geändert.`, WATCH_SUMMARY_MARK.de),
+  watchFetchFailed: (url: string, cause: WatchFetchCause) => `Die beobachtete Seite ${url} liess sich nicht lesen: ${watchFetchReasonDe(cause)}`,
+  watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonDe(cause),
+  watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('Die beobachtete Seite wurde nicht gelesen:', watchPolicyWordsDe(reason, alsoHttps)),
+  notRunTitle: (title: string) => `${title} ist nicht gelaufen`,
+  capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
+    ? `Das Tagesbudget von ${limit} ist erreicht (heute ${spent}).`
+    : `Das Monatsbudget von ${limit} ist erreicht (diesen Monat ${spent}).`,
+  // The time leads: "Morgen um 01:00 MEZ beginnt ein neuer Tag."
+  periodStarts: (cap: 'daily' | 'monthly', at: ResetAt) => `${
+    at.day === 'today' ? `Heute um ${at.time}` : at.day === 'tomorrow' ? `Morgen um ${at.time}` : `Am ${at.date} um ${at.time}`} beginnt ein neuer ${cap === 'daily' ? 'Tag' : 'Monat'}.`,
+  capUnverifiable: 'lynox kann die Ausgaben gerade nicht prüfen und startet deshalb keinen Lauf.',
+  holdExhausted: 'Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft gerade eine andere Aufgabe, kann nach ihrem Ende wieder etwas frei sein; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.',
+  capNextSelf: 'Du kannst das Limit unter Einstellungen → Limits ändern.',
+  capRestart: 'Starte lynox neu.',
+  capSupportIfStays: 'Bleibt das, schreib an support@lynox.ai.',
+  hookBlocked: (managed: boolean) => managed
+    ? 'Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. Bleibt das, schreib an support@lynox.ai.'
+    : `Eine Prüfung vor dem Start hat den Lauf nicht zugelassen. ${DE_LOG_NAMES_REASON}`,
+  // "Der Lauf" as the subject: a task, a watch („Beobachtung“) and a trigger take different genders.
+  notRunWaits: 'Der Lauf bleibt fällig und startet, sobald das Budget es zulässt.',
+  notRunWaitsCheck: 'Der Lauf bleibt fällig und startet, sobald ein Start möglich ist.',
+  notRunSkipped: 'Dieser Termin entfällt; der nächste läuft wie geplant.',
+  notRunWatchNext: 'Die nächste Prüfung läuft wie geplant und meldet, was sich seit der letzten geändert hat.',
+  notRunWatchFirst: 'Die erste Prüfung läuft wie geplant zum nächsten Termin.',
+  // "Neuer Versuch ab dem 1. Juli": the slot follows "ab", as in `capReached`.
+  notRunRetryAt: (when: string) => `Neuer Versuch ab ${when}.`,
+  notRunByHand: 'Der Zeitplan bleibt, wie er war. Von Hand neu starten, sobald ein Start möglich ist.',
+  notRunEventNotAgain: 'lynox führt dieses Ereignis nicht noch einmal aus; spätere Ereignisse laufen wie gewohnt. Sollte es etwas ändern, mach das von Hand oder bitte lynox in einem Chat darum.',
+  capTooSmall: (cap: 'daily' | 'monthly', limit: string, left: string, need: string, atLeast: boolean) => cap === 'daily'
+    ? `Vom Tagesbudget von ${limit} ist heute nur noch ${left} übrig, zu wenig für einen Lauf dieser Art (${atLeast ? 'mindestens' : 'bis zu'} ${need}).`
+    : `Vom Monatsbudget von ${limit} ist diesen Monat nur noch ${left} übrig, zu wenig für einen Lauf dieser Art (${atLeast ? 'mindestens' : 'bis zu'} ${need}).`,
+  waitingForOthers: (since: string) => `Wartet seit ${since} auf andere Läufe, die den Rest des Budgets belegen.`,
+  waitingNext: 'Läuft, sobald die anderen Läufe enden.',
+  contentRefused: 'Die Inhaltsprüfung hat den Auftrag nicht ans Modell weitergegeben.',
+  contentNextTask: 'Prüf den Text des Auftrags unter Automation → Trigger.',
+  contentNextWatch: 'Abgelehnt wurde der Inhalt der beobachteten Seite.',
+  logNamesReason: DE_LOG_NAMES_REASON,
+  resetToday: (time: string) => `heute um ${time}`,
+  resetTomorrow: (time: string) => `morgen um ${time}`,
+  // "ab dem 1. Dezember", not "ab am": the slot follows "ab".
+  resetOn: (date: string, time: string) => `dem ${date} um ${time}`,
 });
 
+/** A cause no new attempt changes: the owner has to change the watch's address or delete it. */
+function watchFetchPermanent(cause: WatchFetchCause): boolean {
+  return cause.kind === 'blocked' || cause.kind === 'refused' || cause.kind === 'too-large' || (cause.kind === 'http' && (cause.status === 404 || cause.status === 410));
+}
+
+/** A redirect: a watch does not follow one, so the page is never read until the address changes. */
+function isRedirect(cause: WatchFetchCause): boolean {
+  return cause.kind === 'http' && (cause.status === 301 || cause.status === 302 || cause.status === 303 || cause.status === 307 || cause.status === 308);
+}
+
+/** The word for the HTTP statuses an owner meets most, or none. */
+function httpStatusWord(status: number, language: NoticeLanguage): string | undefined {
+  const words: Readonly<Record<number, readonly [string, string]>> = {
+    401: ['sign-in required', 'Anmeldung nötig'],
+    403: ['access denied', 'Zugriff verweigert'],
+    404: ['not found', 'nicht gefunden'],
+    410: ['gone', 'entfernt'],
+    301: ['redirected', 'weitergeleitet'],
+    302: ['redirected', 'weitergeleitet'],
+    303: ['redirected', 'weitergeleitet'],
+    307: ['redirected', 'weitergeleitet'],
+    308: ['redirected', 'weitergeleitet'],
+    429: ['too many requests', 'zu viele Anfragen'],
+  };
+  const pair = words[status] ?? (status >= 500 && status <= 599 ? ['server error', 'Fehler beim Server'] as const : undefined);
+  return pair === undefined ? undefined : pair[language === 'de' ? 1 : 0];
+}
+
+/** A lead, the reason, and the way out when there is one. */
+function withWayOut(lead: string, words: WatchPolicyWords): string {
+  return `${lead} ${words.why}${words.wayOut === '' ? '' : ` ${words.wayOut}`}`;
+}
+
+/** Why a watched page could not be read, in English: one sentence per cause, then what happens next. */
+function watchFetchReasonEn(cause: WatchFetchCause): string {
+  const reason = ((): string => {
+    switch (cause.kind) {
+      case 'blocked': return 'The address leads into a private or internal network, which a watch does not read.';
+      case 'refused': return 'lynox does not read pages at this address.';
+      case 'unresolved': return 'The host name does not resolve.';
+      case 'tls': return "The server's certificate could not be verified. It may be misconfigured, or the connection may be intercepted.";
+      case 'unreachable': return 'The server did not accept the connection.';
+      case 'timeout': return `The server did not answer within ${String(cause.seconds)} seconds.`;
+      case 'http': {
+        const word = httpStatusWord(cause.status, 'en');
+        return `The server answered with HTTP status ${String(cause.status)}${word === undefined ? '' : ` (${word})`}.`;
+      }
+      case 'too-large': return `The page is larger than the ${String(cause.megabytes)} MB a watch reads.`;
+      case 'other': return 'The page could not be loaded.';
+    }
+  })();
+  if (isRedirect(cause)) return `${reason} A watch does not follow a redirect. Open the address in a browser and enter the address you end up at, or delete the watch.`;
+  return `${reason} ${watchFetchPermanent(cause) ? 'Trying again will not change that. Change the watch\'s address or delete the watch.' : 'The watch checks the page again next time.'}`;
+}
+
+/** Why a watched page could not be read, in German: one sentence per cause, then what happens next. */
+function watchFetchReasonDe(cause: WatchFetchCause): string {
+  const reason = ((): string => {
+    switch (cause.kind) {
+      case 'blocked': return 'Die Adresse führt in ein privates oder internes Netz, das eine Beobachtung nicht liest.';
+      case 'refused': return 'lynox liest Seiten an dieser Adresse nicht.';
+      case 'unresolved': return 'Der Hostname lässt sich nicht auflösen.';
+      case 'tls': return 'Das Zertifikat des Servers liess sich nicht prüfen. Es könnte falsch eingerichtet oder die Verbindung abgefangen sein.';
+      case 'unreachable': return 'Der Server hat die Verbindung nicht angenommen.';
+      case 'timeout': return `Der Server hat nicht innerhalb von ${String(cause.seconds)} Sekunden geantwortet.`;
+      case 'http': {
+        const word = httpStatusWord(cause.status, 'de');
+        return `Der Server hat mit HTTP-Status ${String(cause.status)}${word === undefined ? '' : ` (${word})`} geantwortet.`;
+      }
+      case 'too-large': return `Die Seite ist grösser als die ${String(cause.megabytes)} MB, die eine Beobachtung liest.`;
+      case 'other': return 'Die Seite liess sich nicht laden.';
+    }
+  })();
+  if (isRedirect(cause)) return `${reason} Eine Beobachtung folgt keiner Weiterleitung. Öffne die Adresse im Browser und trage die Adresse ein, bei der du landest, oder lösche die Beobachtung.`;
+  return `${reason} ${watchFetchPermanent(cause) ? 'Daran ändert ein neuer Versuch nichts. Ändere die Adresse der Beobachtung oder lösche sie.' : 'Die Beobachtung prüft die Seite beim nächsten Mal wieder.'}`;
+}
+
 export const WORKER_NOTICES: Readonly<Record<NoticeLanguage, WorkerNotices>> = Object.freeze({ en: EN, de: DE });
+
+/** An amount in the notice: always two decimals, so `$1.00` stands next to `$1.20`. */
+function usd(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+/**
+ * When a cap opens again: the daily cap at the next midnight UTC, the monthly cap at midnight
+ * UTC on the first of the next month — the boundaries spend is summed by.
+ */
+export function capResetAt(cap: 'daily' | 'monthly', now: Date): Date {
+  return cap === 'daily'
+    ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1))
+    : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+}
+
+/**
+ * A moment as the notice says it: today, tomorrow or a date, at a time that names its zone. The
+ * engine does not know the reader's zone, so the time carries the instance's own (`timeZone` for
+ * tests) and says which one it is.
+ */
+export function resetAt(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): ResetAt {
+  const zone = timeZone === undefined ? {} : { timeZone };
+  const time = at.toLocaleTimeString(lang === 'de' ? 'de-DE' : 'en-US', { hour: '2-digit', minute: '2-digit', timeZoneName: 'short', ...zone });
+  const day = (d: Date): string => d.toLocaleDateString('en-CA', zone);
+  const today = day(now);
+  // The next calendar day from today's date in that zone, not now + 24 h: a day of a clock
+  // change is 23 or 25 hours long.
+  const [y, m, d] = today.split('-').map(Number) as [number, number, number];
+  const tomorrow = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+  if (day(at) === today) return { day: 'today', time };
+  if (day(at) === tomorrow) return { day: 'tomorrow', time };
+  const date = at.toLocaleDateString(lang === 'de' ? 'de-DE' : 'en-US', { day: 'numeric', month: 'long', ...zone });
+  return { day: 'on', date, time };
+}
+
+/** {@link resetAt} after a preposition: "Next try tomorrow at …", "seit heute um …". */
+export function resetWhen(at: Date, now: Date, lang: NoticeLanguage, timeZone?: string): string {
+  const n = WORKER_NOTICES[lang];
+  const r = resetAt(at, now, lang, timeZone);
+  return r.day === 'today' ? n.resetToday(r.time) : r.day === 'tomorrow' ? n.resetTomorrow(r.time) : n.resetOn(r.date, r.time);
+}
+
+/** What the notice of a run that never started needs to know about the instance. */
+export interface NotRunContext {
+  /** The control plane supplies the model key: support is the way for a check before the run. */
+  readonly managed: boolean;
+  /** No control plane at all: a step can say "restart lynox", and the owner sets the budget. */
+  readonly selfHosted: boolean;
+  readonly now: Date;
+  /** For tests; the worker passes none and gets the instance's zone. */
+  readonly timeZone?: string | undefined;
+  /** The run is a watch's check: a refused content is the watched page's. */
+  readonly watch?: boolean | undefined;
+}
+
+/**
+ * Why a background run did not start:
+ * - `cap`: a cap recorded spend reached, or spend that cannot be checked (the session's or the
+ *   admission's {@link BudgetNoteRef});
+ * - `too_small`: recorded spend leaves less under a cap than a run of this kind needs, `needUSD`
+ *   (up to, or `atLeast`);
+ * - `waiting`: only other runs in flight have held the rest of the cap, since `since`;
+ * - `hook`: a check before the run (a run hook) refused it;
+ * - `content`: the content check did not pass the task to the model.
+ */
+export type NotRunCause =
+  | { readonly kind: 'cap'; readonly ref: BudgetNoteRef }
+  | { readonly kind: 'too_small'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly needUSD: number; readonly atLeast: boolean }
+  | { readonly kind: 'waiting'; readonly since: Date }
+  | { readonly kind: 'hook' }
+  | { readonly kind: 'hold' }
+  | { readonly kind: 'content' };
+
+/**
+ * Why a background run did not start, and what the owner can do: the budget with its amount, the
+ * spend, when its period starts anew and, on a self-hosted instance, where to change it — or
+ * lynox's own sentence for a check before the run or the content check, without their text,
+ * which may be a third party's.
+ */
+export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotRunContext): string {
+  const n = WORKER_NOTICES[lang];
+  const step = ctx.selfHosted ? ` ${n.capNextSelf}` : '';
+  const ifStays = ctx.selfHosted ? n.capRestart : n.capSupportIfStays;
+  switch (cause.kind) {
+    case 'hook': return n.hookBlocked(ctx.managed);
+    case 'hold': return n.holdExhausted;
+    // The check's reason is in the instance's log, which only a self-hosted owner reads.
+    case 'content': return `${n.contentRefused} ${ctx.watch === true ? n.contentNextWatch : n.contentNextTask}${ctx.selfHosted ? ` ${n.logNamesReason}` : ''}`;
+    case 'waiting': return `${n.waitingForOthers(resetWhen(cause.since, ctx.now, lang, ctx.timeZone))} ${n.waitingNext}`;
+    case 'too_small': {
+      const starts = n.periodStarts(cause.cap, resetAt(capResetAt(cause.cap, ctx.now), ctx.now, lang, ctx.timeZone));
+      const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));
+      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${step}`;
+    }
+    case 'cap': {
+      const ref = cause.ref;
+      if (ref.cap === 'unknown' || ref.limitUSD === undefined || ref.spentUSD === undefined) return `${n.capUnverifiable} ${ifStays}`;
+      const starts = n.periodStarts(ref.cap, resetAt(capResetAt(ref.cap, ctx.now), ctx.now, lang, ctx.timeZone));
+      return `${n.capReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${step}`;
+    }
+  }
+}
