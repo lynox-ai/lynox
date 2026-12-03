@@ -148,7 +148,7 @@ describe('KnowledgeLayer → engine.db subject-graph mirror (S1b)', () => {
     await layer.close();
   });
 
-  it('walks the subject graph by key for the export, and answers null with it off or when the read fails', async () => {
+  it('walks the subject graph by key for the export, reads agent-memory.db by key with it off, and answers null when the read fails', async () => {
     const on = makeLayer({ flag: true });
     const subjects = new SubjectStore(on.engine!);
     const ids = ['Ada', 'Bob', 'Cy'].map(name => subjects.createSubject({ kind: 'person', name })).sort();
@@ -158,7 +158,7 @@ describe('KnowledgeLayer → engine.db subject-graph mirror (S1b)', () => {
     expect(second?.map(e => e.id), 'the page after the last id').toEqual(ids.slice(2));
 
     const off = makeLayer({ flag: false });
-    expect(await off.layer.listEntitiesAfter(null, 2), 'subject graph off').toBeNull();
+    expect(await off.layer.listEntitiesAfter(null, 2), 'subject graph off: agent-memory.db by key').toEqual([]);
 
     const before = on.layer.readFallbackCount;
     const broken = vi.spyOn(SubjectStore.prototype, 'listSubjectsAfter').mockImplementation(() => { throw new Error('broken read'); });
