@@ -290,7 +290,7 @@ describe('SubjectGraphBackfill — S5a memory pass (includeMemories)', () => {
       engineDb.close(); memoryDb.close();
     });
 
-    it('hides the edge once its source is retired, as a legacy relation hides', () => {
+    it('hides the engine edge once its source is retired', () => {
       const { engineDb, memoryDb, successor } = consolidated();
       const relationships = new RelationshipStore(engineDb);
       expect(relationships.listRecent(10)).toHaveLength(1);
