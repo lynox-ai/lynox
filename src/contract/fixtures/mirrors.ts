@@ -26,6 +26,7 @@ import type {
   MandateRenewRequest,
   AuthLoginSuccessBody,
   OAuthClaimResponse,
+  ChatRunConflictBody,
 } from '../http.js';
 import type { ModelProfile } from '../shapes.js';
 
@@ -42,7 +43,8 @@ const HEALTH_BASE = {
     disk_total_gb: 100,
     disk_used_gb: 50,
   },
-  engine: { active_sessions: 0, total_threads: 0, durable_memory: 'on' as const },
+  engine: { active_sessions: 0, total_threads: 0, durable_memory: 'on' as const, audit_retention: 'ok' as const },
+  migration: { import_limit_mb: 1536, baseline_mb: 191, k: 7.1, rest_factor: 1.944 },
 };
 
 /** Fixture file name (relative to `fixtures/`) → its typed mirror. */
@@ -162,4 +164,25 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     context_window: 128000,
     max_tokens: 16000,
   } satisfies ModelProfile,
+  // `error` is copy, not contract: the generator passes a stand-in sentence through the real
+  // serializer, so the fixture pins the keys and the codes, never the wording.
+  'chat-run-conflict.turn-in-progress.json': {
+    runId: 'TEST-RUN-0001',
+    error: 'TEST-ERROR',
+    code: 'turn_in_progress',
+  } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-in-progress.reserved.json': {
+    retryAfterMs: 1000,
+    error: 'TEST-ERROR',
+    code: 'turn_in_progress',
+  } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-already-ran.json': {
+    error: 'TEST-ERROR',
+    code: 'turn_already_ran',
+  } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-unknown.json': {
+    retryAfterMs: 2000,
+    error: 'TEST-ERROR',
+    code: 'turn_unknown',
+  } satisfies ChatRunConflictBody,
 };
