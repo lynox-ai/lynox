@@ -17,10 +17,14 @@
 	import ThreadModelControl from './ThreadModelControl.svelte';
 	import StatusBar from './StatusBar.svelte';
 	import SetupBanner from './SetupBanner.svelte';
+	import StoreAccessBanner from './StoreAccessBanner.svelte';
 	import PublicDemoBanner from './PublicDemoBanner.svelte';
 	import ContextPanel from './ContextPanel.svelte';
 	import CommandPalette from './CommandPalette.svelte';
-	import { isSessionExpired, clearSessionExpired, mandateMemoryBlocked } from '../stores/session.svelte.js';
+	import ToastContainer from './ToastContainer.svelte';
+	import { Z_ABOVE_TOAST } from '../utils/layers.js';
+	import { isSessionExpired, clearSessionExpired, mandateMemoryBlocked, isAccessEnded } from '../stores/session.svelte.js';
+	import AccessEndedNotice from './AccessEndedNotice.svelte';
 	import { installApiFetchInterceptor } from '../utils/api-fetch-interceptor.js';
 	import { installMandateRenewTimer } from '../utils/mandate-renew-timer.js';
 	import { startApprovalsNav, approvalsNavItem } from '../stores/approvals.svelte.js';
@@ -960,7 +964,7 @@
 						<button
 							onclick={() => (langDropdownOpen = !langDropdownOpen)}
 							class="flex items-center gap-1 text-xs font-mono text-text-subtle hover:text-text transition-colors min-h-[2.5rem] min-w-[2.5rem] justify-center px-2 py-2 rounded hover:bg-bg-muted"
-							aria-label="Switch language"
+							aria-label={t('nav.switch_language')}
 							aria-expanded={langDropdownOpen}
 						>
 							{getLocale().toUpperCase()}
@@ -969,8 +973,9 @@
 						{#if langDropdownOpen}
 							<!-- backdrop to close -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
-							<div class="fixed inset-0 z-50" onclick={() => (langDropdownOpen = false)} onkeydown={() => {}}></div>
-							<div class="absolute right-0 top-full mt-1 z-50 min-w-[8rem] rounded-[var(--radius-md)] border border-border bg-bg shadow-lg py-1">
+							<div class="fixed inset-0 {Z_ABOVE_TOAST}" onclick={() => (langDropdownOpen = false)} onkeydown={() => {}}></div>
+							<!-- Above a standing toast, as its backdrop (see ToastContainer.svelte). -->
+							<div class="absolute right-0 top-full mt-1 {Z_ABOVE_TOAST} min-w-[8rem] rounded-[var(--radius-md)] border border-border bg-bg shadow-lg py-1">
 								<button
 									onclick={() => { setLocale('de'); langDropdownOpen = false; }}
 									class="flex items-center gap-2 w-full px-3 py-2.5 text-xs text-left transition-colors {getLocale() === 'de' ? 'text-accent-text bg-accent/10' : 'text-text-muted hover:text-text hover:bg-bg-muted'}"
@@ -1024,13 +1029,20 @@
 			<!-- Setup warnings -->
 			<SetupBanner />
 
+			<!-- A store whose access runs out soon or has: the owner's way without web push. -->
+			<StoreAccessBanner />
+
 			<!-- Session banner. Session-expired fires when any /api/* 401s (common cause: Safari
 				PWA cookie eviction; the engine itself is fine). A delegated access this instance
 				refuses while it runs without durable knowledge (engine 403 `mandate_memory_off` /
 				`_missing`) takes its place: signing in again changes nothing there. -->
-			{#if mandateMemoryBlocked() !== null || isSessionExpired()}
-				<div role={mandateMemoryBlocked() !== null ? 'alert' : undefined} class="border-b border-warning bg-warning-subtle px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap">
-					{#if mandateMemoryBlocked() !== null}
+			<!-- A delegated access that has ended (engine 403 `mandate_revoked`):
+				signing in again does not bring it back, so no button, only who to ask (U-306 B2). -->
+			{#if isAccessEnded() || mandateMemoryBlocked() !== null || isSessionExpired()}
+				<div role={isAccessEnded() || mandateMemoryBlocked() !== null ? 'alert' : undefined} class="border-b border-warning bg-warning-subtle px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+					{#if isAccessEnded()}
+					<AccessEndedNotice />
+					{:else if mandateMemoryBlocked() !== null}
 					<div class="text-[12px] text-warning">{mandateMemoryBlocked() === 'off' ? t('session.mandate_memory_off') : t('session.mandate_memory_missing')}</div>
 					{:else}
 					<div class="text-[12px] text-warning">
@@ -1097,7 +1109,7 @@
 		{#if activeThread}
 			<button
 				type="button"
-				class="fixed inset-0 z-[60] cursor-default bg-transparent"
+				class="fixed inset-0 {Z_ABOVE_TOAST} cursor-default bg-transparent"
 				onclick={closeMenu}
 				aria-label={t('threads.menu_close')}
 			></button>
@@ -1105,7 +1117,7 @@
 				 edge doesn't overflow off-screen on narrow viewports. -->
 			<ul
 				role="menu"
-				class="fixed z-[70] min-w-[200px] rounded-[var(--radius-md)] border border-border bg-bg shadow-lg overflow-hidden"
+				class="fixed {Z_ABOVE_TOAST} min-w-[200px] rounded-[var(--radius-md)] border border-border bg-bg shadow-lg overflow-hidden"
 				style="top: {Math.min(menuAnchor.bottom + 4, window.innerHeight - 240)}px; left: {Math.max(8, Math.min(menuAnchor.right - 200, window.innerWidth - 208))}px"
 			>
 				{#if activeThread.id === getSessionId()}
@@ -1156,6 +1168,9 @@
 			</ul>
 		{/if}
 	{/if}
+
+	<!-- The toasts, last inside the shell's root (the layer rule: ToastContainer.svelte). -->
+	<ToastContainer inShell />
 </div>
 
 <style>

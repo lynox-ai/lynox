@@ -9,15 +9,21 @@ import { tmpdir } from 'node:os';
  * an artifact is written by name, as it was before, rather than not at all.
  */
 
+// The one directory that still opens as a handle: the context workspace of the read_file cases.
+const handle = vi.hoisted((): { dir: string | null } => ({ dir: null }));
 vi.mock('../../core/workspace-fd.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../core/workspace-fd.js')>();
   return {
     ...actual,
-    openAnchor: () => { throw new actual.WorkspaceAccessError('UNSUPPORTED', 'fd-based workspace access is not available on win32'); },
+    openAnchor: (dir: string) => {
+      if (dir === handle.dir) return actual.openAnchor(dir);
+      throw new actual.WorkspaceAccessError('UNSUPPORTED', 'fd-based workspace access is not available on win32');
+    },
   };
 });
 
-const { writeArtifactFile, writeResolvedFile } = await import('./fs.js');
+const { writeArtifactFile, writeResolvedFile, editFileTool, readFileTool } = await import('./fs.js');
+const { clearTenantWorkspace, setTenantWorkspace } = await import('../../core/workspace.js');
 
 let root: string;
 let prevDataDir: string | undefined;
@@ -80,5 +86,61 @@ describe('writeResolvedFile where handles are not available', () => {
     const path = join(root, 'workspace', 'd1', 'a.txt');
     expect(() => writeResolvedFile(path, 'made', true)).not.toThrow();
     expect(await readFile(path, 'utf-8')).toBe('made');
+  });
+});
+
+describe('edit_file outside the workspace where the walk is not available', () => {
+  const agent = (): import('../../types/index.js').IAgent =>
+    ({ sessionCounters: { writeBytes: 0 } } as unknown as import('../../types/index.js').IAgent);
+
+  it('reads and edits the file by name (control)', async () => {
+    const path = join(root, 'notes.txt');
+    await writeFile(path, 'hello world');
+    await editFileTool.handler({ path, old_string: 'hello', new_string: 'hi' }, agent(), { writeTarget: path } as never);
+    expect(await readFile(path, 'utf-8')).toBe('hi world');
+  });
+
+  it.runIf(process.platform !== 'win32')('refuses a link at the file with the link text, before anything is compared', async () => {
+    const { symlinkSync } = await import('node:fs');
+    await writeFile(join(root, 'other.txt'), 'private');
+    const path = join(root, 'notes.txt');
+    symlinkSync(join(root, 'other.txt'), path);
+    const message = await editFileTool.handler({ path, old_string: 'private', new_string: 'pwned' }, agent(), { writeTarget: path } as never)
+      .then(() => '', (err: Error) => err.message);
+    expect(message).toMatch(/^edit_file: .*: a link on the way to the file is not followed here; nothing was written\./);
+    expect(await readFile(join(root, 'other.txt'), 'utf-8')).toBe('private');
+  });
+});
+
+describe.runIf(process.platform === 'linux')('read_file outside the workspace where the walk is not available', () => {
+  let tmp: string;
+  let wsDir: string;
+
+  beforeEach(async () => {
+    tmp = realpathSync(await mkdtemp('/tmp/lynox-unsup-read-'));
+    wsDir = realpathSync(await mkdtemp(join(tmpdir(), 'lynox-unsup-ws-')));
+    handle.dir = wsDir;
+    setTenantWorkspace(wsDir);
+  });
+
+  afterEach(async () => {
+    clearTenantWorkspace();
+    handle.dir = null;
+    await rm(tmp, { recursive: true, force: true });
+    await rm(wsDir, { recursive: true, force: true });
+  });
+
+  it('reads the file by name (control)', async () => {
+    const path = join(tmp, 'notes.txt');
+    await writeFile(path, 'hello world');
+    expect(await readFileTool.handler({ path })).toContain('hello world');
+  });
+
+  it('refuses a link at the file that leads nowhere with the read link text', async () => {
+    const { symlinkSync } = await import('node:fs');
+    const path = join(tmp, 'dead.txt');
+    symlinkSync(join(tmp, 'nowhere.txt'), path);
+    const message = await readFileTool.handler({ path }).then(() => '', (err: Error) => err.message);
+    expect(message).toContain(`read_file: ${path}: a link on the way to the file is not followed; nothing was read.`);
   });
 });
