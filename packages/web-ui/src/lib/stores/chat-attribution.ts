@@ -13,6 +13,8 @@
  * plain data, and a reducer is worth testing on its own.
  */
 
+import type { BudgetNoteRef } from '../utils/budget-note.js';
+
 import { normalizeTier, type ModelTier } from '../contract/vocab.js';
 import { containedReason, type ContainedRefusalReason } from './contained-way-out.js';
 
@@ -21,6 +23,10 @@ export interface ToolCallInfo {
 	input: unknown;
 	result?: string;
 	status: 'running' | 'done' | 'error';
+	/** The call returned, but the tool reported that it did not do what was asked (a soft
+	 *  failure: a refusal, a failed check, a non-zero exit). Only on a `done` call. Live from the
+	 *  event's `softFailure`; from the server after a reload. */
+	unsuccessful?: true | undefined;
 	/** Why the engine refused this call in a chat that only reads. Live only: a chat loaded from
 	 *  the server does not carry it, and the bar above the input stands in for it there. */
 	contained?: ContainedRefusalReason | undefined;
@@ -84,7 +90,10 @@ export type ContentBlock =
 	| { type: 'tool_call'; index: number }
 	/** A delegation, placed where it happened so the sub-agent panel renders in
 	 *  chronological order instead of being pinned to a tool row. */
-	| { type: 'spawn'; spawnId: string };
+	| { type: 'spawn'; spawnId: string }
+	/** The run ended with a sentence of lynox's own instead of a model reply (`done.notice`):
+	 *  shown as a lynox note, without the AI mark. `code` is the note code it renders as. */
+	| { type: 'notice'; code: string; text: string; budget?: BudgetNoteRef };
 
 /**
  * The slice of a chat message this module owns.
@@ -113,6 +122,7 @@ export interface ToolEventData {
 	input?: unknown;
 	result?: unknown;
 	isError?: unknown;
+	softFailure?: unknown;
 	subAgent?: unknown;
 	subAgentId?: unknown;
 	contained?: unknown;
@@ -307,6 +317,7 @@ export function recordToolResult(
 		if (!call) return null;
 		call.result = String(ev.result ?? '');
 		call.status = ev.isError === true ? 'error' : 'done';
+		if (call.status === 'done' && ev.softFailure === true) call.unsuccessful = true;
 		const reason = containedReason(ev.contained);
 		if (reason !== undefined) call.contained = reason;
 		return call;

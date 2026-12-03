@@ -93,6 +93,10 @@ vi.mock('./agent.js', () => ({
     this.conversationSawUntrusted = false;
     // @ts-expect-error mock constructor
     this.restoreConversationTaint = vi.fn(function (this: { conversationSawUntrusted: boolean }) { this.conversationSawUntrusted = true; });
+    // @ts-expect-error mock constructor — the provider-search flag a rebuild carries
+    this.heldProviderSearch = vi.fn().mockReturnValue(false);
+    // @ts-expect-error mock constructor
+    this.restoreProviderSearch = vi.fn();
   }),
 }));
 
@@ -255,6 +259,9 @@ vi.mock('./task-manager.js', () => ({
     this.list = vi.fn().mockReturnValue([]);
     // @ts-expect-error mock constructor
     this.getWeekSummary = vi.fn().mockReturnValue({ overdue: [], dueToday: [], dueThisWeek: [], inProgress: [] });
+    // Called by Engine.init() when engine.db does not open and run history does.
+    // @ts-expect-error mock constructor
+    this.refuseTaskChangesWithoutStore = vi.fn();
   }),
   setPipelineModeLookup: vi.fn(),
 }));
@@ -290,6 +297,8 @@ vi.mock('./data-store.js', () => ({
     this.dropEmptyCrmOverlaps = vi.fn().mockReturnValue([]);
     // @ts-expect-error mock constructor
     this.ensureSourceColumns = vi.fn().mockReturnValue({ migrated: [], missing: [], invalid: [], failed: [] });
+    // @ts-expect-error mock constructor
+    this.ensureCollectionIds = vi.fn().mockReturnValue({ assigned: 0, renumbered: [], failed: null, indexFailed: null });
   }),
 }));
 
@@ -381,6 +390,7 @@ vi.mock('./config.js', async () => {
 import { Engine } from './engine.js';
 import type { Session } from './session.js';
 import { Agent } from './agent.js';
+import { principalTag } from './request-principal.js';
 
 // === Helpers ===
 
@@ -770,6 +780,11 @@ describe('request principal: every agent that sends carries the run\'s principal
   type Inst = { principal: unknown; sentWith: unknown[] };
   const instances = (): Inst[] => (Agent as unknown as { mock: { instances: Inst[] } }).mock.instances;
   const allSends = (): unknown[] => instances().flatMap(i => i.sentWith);
+  // A run of the mandate writes only into a conversation of the mandate's (`Session.run`); the
+  // store here sits on a mocked database that finds no row, so the row is given.
+  const threadIsTheMandates = (engine: Engine): void => {
+    vi.spyOn(engine.getThreadStore()!, 'getThread').mockReturnValue({ created_by: principalTag(MANDATE) } as never);
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -780,6 +795,7 @@ describe('request principal: every agent that sends carries the run\'s principal
   it('a mandate run reuses the agent an owner run built, and sends under the mandate', async () => {
     const engine = await createEngineWithDisabledTools([]);
     const session = engine.createSession();
+    threadIsTheMandates(engine);
     await session.run('owner turn', { principal: OWNER });
     const built = agentCtor.mock.calls.length;
     await session.run('mandate turn', { principal: MANDATE });
@@ -792,6 +808,7 @@ describe('request principal: every agent that sends carries the run\'s principal
     // The compaction summary run is the caller that names none (session.ts, `compact`).
     const engine = await createEngineWithDisabledTools([]);
     const session = engine.createSession();
+    threadIsTheMandates(engine);
     await session.run('mandate turn', { principal: MANDATE });
     await session.run('summary', { internal: true, noTools: true });
     expect(allSends()).toEqual([MANDATE, MANDATE]);
@@ -803,6 +820,7 @@ describe('request principal: every agent that sends carries the run\'s principal
     // one outlives the run and is the agent the session keeps.
     const engine = await createEngineWithDisabledTools([]);
     const session = engine.createSession();
+    threadIsTheMandates(engine);
     await session.run('mandate turn', { principal: MANDATE });
     const before = agentCtor.mock.calls.length;
     await session.run('summary', { internal: true, noTools: true, modelTier: 'fast' });
@@ -815,6 +833,7 @@ describe('request principal: every agent that sends carries the run\'s principal
   it('a rebuild between runs (a model switch) stays locked until a run names the owner', async () => {
     const engine = await createEngineWithDisabledTools([]);
     const session = engine.createSession();
+    threadIsTheMandates(engine);
     await session.run('mandate turn', { principal: MANDATE });
     session._recreateAgent({});
     expect(instances().at(-1)!.principal).toEqual(MANDATE);
