@@ -2265,7 +2265,7 @@ describe('applying a Shopify run', () => {
         expect(s.requests).toEqual([]);
       });
 
-      it('does not halt on a value the run already wrote, which is not sent again', async () => {
+      it('does not name a value the run already wrote as the cause of a halt', async () => {
         fill(1);
         const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
         plant(id, gid(10), { descriptionHtml: `<p>x</p>${SCRIPT}` });
