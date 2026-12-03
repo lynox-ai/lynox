@@ -4119,6 +4119,8 @@ export class BulkLedger {
    * a write the source's target is taken back, the target that source took back stands again,
    * and so on; after a rollback it is the other way round. Called inside the caller's transaction.
    * Bounded at 64 steps like `listFormOfFamily`: a cycle in the links must not hang the write.
+   * On a cycle the walk meets a target at several distances; the nearest one decides, so the
+   * marks do not hang on the order SQLite returns the rows in.
    */
   private flipChain(undoRunId: string, seq: number, at: string, written: boolean): void {
     this.engineDb.getDb().prepare(
@@ -4131,7 +4133,7 @@ export class BulkLedger {
            WHERE r.source_run_id IS NOT NULL AND t.source_seq IS NOT NULL AND up.depth < 64
        )
        UPDATE bulk_targets SET undone_at = CASE
-           WHEN (SELECT depth FROM up WHERE up.run_id = bulk_targets.run_id AND up.seq = bulk_targets.seq) % 2 = ? THEN ?
+           WHEN (SELECT MIN(depth) FROM up WHERE up.run_id = bulk_targets.run_id AND up.seq = bulk_targets.seq) % 2 = ? THEN ?
            ELSE NULL END
          WHERE (run_id, seq) IN (SELECT run_id, seq FROM up)`,
     ).run(undoRunId, seq, written ? 1 : 0, at);
@@ -4196,7 +4198,10 @@ export class BulkLedger {
         ).run(run.id, seq, external ? 1 : 0, run.id);
       }
       db.prepare('UPDATE bulk_runs SET targets_applied = targets_applied + 1 WHERE id = ?').run(run.id);
-      if (run.kind === 'undo' && run.sourceRunId !== null) this.flipChain(run.id, seq, at, true);
+      if (run.kind === 'undo' && run.sourceRunId !== null) {
+        this.flipChain(run.id, seq, at, true);
+        this.settleChainAbove(run.id, run.sourceRunId);
+      }
       return true;
     })();
   }
@@ -4351,7 +4356,10 @@ export class BulkLedger {
         .run(at, run.id, seq, ...leaseArgs(lease)).changes === 1;
       // A loop that lost its lease records nothing, the source's target included.
       if (this.leaseOnly(hit, lease) === 'lease') return 'lease';
-      if (run.kind === 'undo' && run.sourceRunId !== null) this.flipChain(run.id, seq, at, false);
+      if (run.kind === 'undo' && run.sourceRunId !== null) {
+        this.flipChain(run.id, seq, at, false);
+        this.settleChainAbove(run.id, run.sourceRunId);
+      }
       return true;
     })();
   }
@@ -4420,6 +4428,48 @@ export class BulkLedger {
   }
 
   /**
+   * Set the phase of each run above an undo's source by what of it stands, in the caller's
+   * transaction: taken back when nothing an undo takes back ({@link undoEligible}) is left, back
+   * in the phase the undo took it from when something is. Called with every write and rollback
+   * of the undo ({@link flipChain}) and at its end, so a halt, a write recorded after it, or a
+   * rollback that leaves a target standing all leave the phases as the targets stand. The source
+   * itself is set only at the end ({@link finish}): while the undo is on its way, what it has
+   * not taken back stands there, and a resume goes on from it.
+   * Bounded like `listFormOfFamily`: a cycle or an overlong chain ends the walk, it must not
+   * hang the write. Depths 2..64, the same runs `flipChain` reaches (it counts the source as
+   * depth 1); past them a run keeps its phase.
+   */
+  private settleChainAbove(undoRunId: string, sourceRunId: string): void {
+    const db = this.engineDb.getDb();
+    const seen = new Set<string>([undoRunId, sourceRunId]);
+    let up = this.runRow(sourceRunId)?.source_run_id ?? null, depth = 2;
+    while (up !== null && !seen.has(up) && depth <= 64) {
+      seen.add(up);
+      const r = this.runRow(up);
+      if (!r) return;
+      const left = (db.prepare(
+        `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND ${undoEligible(externalHostOf(r.target_system) !== null)}`,
+      ).get(r.id) as { n: number }).n;
+      if (left === 0) {
+        db.prepare(`UPDATE bulk_runs SET phase_before_undo = phase, phase = 'undone' WHERE id = ? AND phase IN ('done','aborted','writing')`).run(r.id);
+      } else {
+        // Back in the phase the undo took it from. Taken back before that was stored (v79), a run
+        // without a halt reason stood done. One with a reason stays undone: the undo that would
+        // put it back is refused at plan, approval and resume ({@link phaseNotKept}), and only one
+        // approved before v79 and started after it reaches this point.
+        db.prepare(
+          `UPDATE bulk_runs SET phase = CASE WHEN phase_before_undo IS NOT NULL THEN phase_before_undo
+               WHEN halt_reason IS NULL THEN 'done' ELSE phase END,
+             phase_before_undo = NULL
+             WHERE id = ? AND phase = 'undone'`,
+        ).run(r.id);
+      }
+      up = r.source_run_id;
+      depth++;
+    }
+  }
+
+  /**
    * Close a run whose loop found nothing left to write: `done`. For an undo run, the
    * source becomes `undone` once none of what an undo takes back ({@link undoEligible}) is
    * left standing.
@@ -4443,37 +4493,7 @@ export class BulkLedger {
       if (standing.n === 0) {
         db.prepare(`UPDATE bulk_runs SET phase_before_undo = phase, phase = 'undone' WHERE id = ? AND phase IN ('done','aborted','writing')`).run(run.sourceRunId);
       }
-      // Further up the chain each run is as this undo's write left its targets ({@link flipChain}):
-      // at an even distance its writes stand again, at an odd one they are taken back again.
-      // Bounded like `listFormOfFamily`: a cycle or an overlong chain ends the walk, it must not
-      // hang the run's last write.
-      const seen = new Set<string>([run.id, src.id]);
-      // Depths 2..64, the same runs `flipChain` reaches (it counts `src` as depth 1).
-      let up = src.source_run_id, depth = 2;
-      while (up !== null && !seen.has(up) && depth <= 64) {
-        seen.add(up);
-        const r = this.runRow(up);
-        if (!r) return true;
-        const left = (db.prepare(
-          `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND ${undoEligible(externalHostOf(r.target_system) !== null)}`,
-        ).get(r.id) as { n: number }).n;
-        if (depth % 2 === 1 && left === 0) {
-          db.prepare(`UPDATE bulk_runs SET phase_before_undo = phase, phase = 'undone' WHERE id = ? AND phase IN ('done','aborted','writing')`).run(r.id);
-        } else if (depth % 2 === 0 && left > 0) {
-          // Back in the phase the undo took it from. Taken back before that was stored (v79), a run
-          // without a halt reason stood done. One with a reason stays undone: the undo that would
-          // put it back is refused at plan, approval and resume ({@link phaseNotKept}), and only one
-          // approved before v79 and started after it reaches this point.
-          db.prepare(
-            `UPDATE bulk_runs SET phase = CASE WHEN phase_before_undo IS NOT NULL THEN phase_before_undo
-                 WHEN halt_reason IS NULL THEN 'done' ELSE phase END,
-               phase_before_undo = NULL
-               WHERE id = ? AND phase = 'undone'`,
-          ).run(r.id);
-        }
-        up = r.source_run_id;
-        depth++;
-      }
+      this.settleChainAbove(run.id, src.id);
       return true;
     })();
   }
