@@ -1,6 +1,6 @@
 import { webhookAwaitsStampReason } from './worker-notices.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
-import { inferPipelineMode } from '../orchestrator/human-in-the-loop.js';
+import { inferPipelineMode, isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { storedForm, type GrantHasher } from './workflow-grant.js';
 import { isMandateTag, type PlanAuthorship } from './request-principal.js';
 
@@ -101,6 +101,30 @@ export function workflowStampState(hasher: GrantHasher | null, planned: PlannedP
   if (workflowStampHolds(hasher, planned)) return 'holds';
   if (authorship !== undefined && mandateTouched(authorship)) return 'awaits_owner_stamp';
   return planned.confirmedAt ? 'awaits_owner_stamp' : 'unconfirmed';
+}
+
+/**
+ * Why a new plan on a workflow would be refused for what the workflow is, whoever asks:
+ * - `asks_more`: it may ask for something other than an answer from its owner (an ask_secret or
+ *   ask_human step), so no schedule may run it (`isSchedulableWorkflow`);
+ * - `not_saved`: it is not in the workflow library;
+ * - `awaits_stamp`: it waits for the owner to review its steps (`awaits_owner_stamp`). Only where
+ *   the caller refuses that (`stampRefused`): the chat refuses it to anyone, the page only to the
+ *   owner. `stampState` is read only then.
+ * In this order, the order the create paths refuse in. The one rule `task_create`, `POST /api/tasks`
+ * and a completed, paused plan's way ask (U-275).
+ */
+export type NewPlanRefusalKind = 'asks_more' | 'not_saved' | 'awaits_stamp';
+
+export function newPlanRefusalKind(
+  planned: Pick<PlannedPipeline, 'mode' | 'steps' | 'template'>,
+  stampState: () => WorkflowStampState,
+  stampRefused: boolean,
+): NewPlanRefusalKind | null {
+  if (!isSchedulableWorkflow(planned)) return 'asks_more';
+  if (planned.template !== true) return 'not_saved';
+  if (stampRefused && stampState() === 'awaits_owner_stamp') return 'awaits_stamp';
+  return null;
 }
 
 /**
