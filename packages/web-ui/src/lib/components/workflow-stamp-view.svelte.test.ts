@@ -1108,7 +1108,8 @@ describe('the review keeps its reason and its buttons in sight', () => {
 	// high, scrolled `scrollTop` down. The line is the first thing in its content (at 0), `lineH`
 	// high; the foot `footH`; each stays in sight or not. The changed step starts `markAt` into the
 	// content and is `markH` high. Returns the frame's scroll position after the refusal.
-	type Geometry = { frameH: number; scrollTop: number; lineH: number; lineStays: boolean; footH: number; footStays: boolean; markAt: number; markH: number };
+	// `head`: the measured head of the step (its title and first line); absent, nothing is measured.
+	type Geometry = { frameH: number; scrollTop: number; lineH: number; lineStays: boolean; footH: number; footStays: boolean; markAt: number; markH: number; head?: number };
 	async function refusedIn(g: Geometry): Promise<{ top: () => number; mark: HTMLElement | null }> {
 		await open('owner', WF, changedTwice());
 		await click(q('stamp-review'));
@@ -1119,6 +1120,12 @@ describe('the review keeps its reason and its buttons in sight', () => {
 		Object.defineProperty(frame(), 'getBoundingClientRect', { configurable: true, value: () => box(20, g.frameH) });
 		const realStyle = window.getComputedStyle;
 		const realRect = Element.prototype.getBoundingClientRect;
+		const realRange = document.createRange;
+		// The step's text as laid out: its title line (20), then its first line, ending at `head`.
+		document.createRange = (() => ({
+			selectNodeContents: () => undefined,
+			getClientRects: () => (g.head === undefined ? [] : [box(20 + g.markAt - top, 20), box(20 + g.markAt - top + 22, g.head - 22)]),
+		})) as unknown as typeof document.createRange;
 		window.getComputedStyle = ((el: Element) => {
 			const style = realStyle(el);
 			const stays = el.hasAttribute('data-dialog-status') ? g.lineStays : el.hasAttribute('data-dialog-foot') ? g.footStays : false;
@@ -1135,6 +1142,7 @@ describe('the review keeps its reason and its buttons in sight', () => {
 		} finally {
 			window.getComputedStyle = realStyle;
 			Element.prototype.getBoundingClientRect = realRect;
+			document.createRange = realRange;
 		}
 		return { top: () => top, mark: q('stamp-dialog')!.querySelector<HTMLElement>('[data-stamp-changed]') };
 	}
@@ -1200,15 +1208,25 @@ describe('the review keeps its reason and its buttons in sight', () => {
 		expect(r.top()).toBe(128);
 	});
 
-	// The line scrolls, the foot (52) stays: 248 below the line.
-	const FOOT_STAYS = { frameH: 300, scrollTop: 50, lineH: 64, lineStays: false, footH: 52, footStays: true, markH: 120 } as const;
+	// The line scrolls, the foot (52) stays: 248 below the line. The step's head has to show there
+	// whole, as measured: 40 here.
+	const FOOT_STAYS = { frameH: 300, scrollTop: 50, lineH: 64, lineStays: false, footH: 52, footStays: true, markH: 120, head: 40 } as const;
 
-	it('a line that scrolls in a high frame goes to the top when the step starts 240 below it, its 8 of room clear of the foot', async () => {
-		expect((await refusedIn({ ...FOOT_STAYS, markAt: 240 })).top()).toBe(0);
+	it('a line that scrolls in a high frame goes to the top when the step\'s measured head fits above the foot, to the pixel (208 below the line)', async () => {
+		expect((await refusedIn({ ...FOOT_STAYS, markAt: 208 })).top()).toBe(0);
 	});
 
-	it('a step starting 241 below a line that scrolls would have its start under the foot, and comes first', async () => {
-		expect((await refusedIn({ ...FOOT_STAYS, markAt: 241 })).top()).toBe(121);
+	it('a step 209 below a line that scrolls would have the end of its head under the foot, and comes first', async () => {
+		// Its start shows (209 of 50 to 298); scrolled on until its end does, the start kept: 89.
+		expect((await refusedIn({ ...FOOT_STAYS, markAt: 209 })).top()).toBe(89);
+	});
+
+	it('a head that cannot be measured counts as 48: the line goes to the top for a step 200 below it', async () => {
+		expect((await refusedIn({ ...FOOT_STAYS, head: undefined, markAt: 200 })).top()).toBe(0);
+	});
+
+	it('a head that cannot be measured counts as 48: a step 201 below the line comes first', async () => {
+		expect((await refusedIn({ ...FOOT_STAYS, head: undefined, markAt: 201 })).top()).toBe(81);
 	});
 
 	it('a reload that marks nothing puts the focus on the heading, not on the confirm', async () => {

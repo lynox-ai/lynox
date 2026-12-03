@@ -49,14 +49,45 @@ export function holdScrollPadding(frame: HTMLElement): () => void {
 
 /** Room the start of a marked part needs in sight to count as seen, as the scroll padding keeps. */
 const MARK_START_ROOM = 8;
+/** The head of a marked part when it cannot be measured: frame, padding, its title, a first line. */
+const MARK_HEAD_FALLBACK = 48;
+
+/**
+ * How high the head of a marked part is: from its top to the end of its second line of text (its
+ * title with the changed mark, then the first line of what it says), so border and padding count
+ * too. Read from the rendered text, as the status line's lines are, so it holds at any zoom and
+ * text size; null where nothing can be measured.
+ */
+export function markHeadHeight(el: HTMLElement): number | null {
+	if (typeof document === 'undefined' || typeof document.createRange !== 'function') return null;
+	const top = el.getBoundingClientRect().top;
+	const range = document.createRange();
+	if (typeof range.getClientRects !== 'function') return null;
+	const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+	const lineEnds: number[] = [];
+	for (let node = walker.nextNode(); node !== null && lineEnds.length <= 2; node = walker.nextNode()) {
+		if ((node.textContent ?? '').trim() === '') continue;
+		range.selectNodeContents(node);
+		for (const r of Array.from(range.getClientRects())) {
+			if (r.height <= 0) continue;
+			const last = lineEnds.length - 1;
+			// A box that starts above the end of the line before is on that line (a badge, a value).
+			if (last >= 0 && r.top < lineEnds[last]! - 1) lineEnds[last] = Math.max(lineEnds[last]!, r.bottom);
+			else lineEnds.push(r.bottom);
+		}
+	}
+	const end = lineEnds[Math.min(1, lineEnds.length - 1)];
+	return end === undefined ? null : end - top;
+}
 
 /**
  * Brings a marked part of the review into sight below the status line and above the foot: its start
  * always, so the owner sees what changed before confirming it, and as much of the rest as fits.
  * A status line that does not stay in sight (longer than it may be to stay, or a low frame) is
- * brought to the top of the frame, with the marked part below it, when the part's start then lies
- * in sight above the foot: the mark reads best with the line that says why it is there. When it
- * does not, the marked part comes first, and the line stays above it, one scroll up.
+ * brought to the top of the frame, with the marked part below it, when the part's head (its title
+ * and first line) then lies in sight above the foot: the mark reads best with the line that says
+ * why it is there. When it does not, the marked part comes first, and the line stays above it, one
+ * scroll up.
  */
 export function bringIntoReview(frame: HTMLElement, el: HTMLElement): void {
 	syncScrollPadding(frame);
@@ -72,7 +103,9 @@ export function bringIntoReview(frame: HTMLElement, el: HTMLElement): void {
 	const band = frame.clientHeight - lineHeld - footHeld;
 	if (status !== null && typeof getComputedStyle === 'function' && getComputedStyle(status).position !== 'sticky') {
 		const lineTop = status.getBoundingClientRect().top - origin;
-		if (markTop - lineTop + MARK_START_ROOM <= band) {
+		// Its head, not a sliver of its frame, has to show above the foot.
+		const head = Math.min(markRect.height, markHeadHeight(el) ?? MARK_HEAD_FALLBACK);
+		if (markTop - lineTop + head <= band) {
 			frame.scrollTop = Math.max(0, lineTop);
 			return;
 		}
