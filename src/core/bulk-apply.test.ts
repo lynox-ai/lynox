@@ -2047,6 +2047,58 @@ describe('undo — a second approval, its own run (§7 d)', () => {
     expect(ledger.getStatus(runId)!.heads).toMatchObject({ settled: 1, takenBack: 1 });
   });
 
+  /** A writer whose write to `k001` lands and then throws, and every write after it too, the
+   *  rollback's included; with `lands` false a write back (the second to a key) throws without
+   *  landing. */
+  const throwsAfter = (initial: Record<string, string>, lands: boolean): { writer: TargetWriter; state: Map<string, string> } => {
+    const { writer, state } = memory(initial);
+    let failing = false;
+    const sent = new Set<string>();
+    return {
+      state,
+      writer: {
+        read: (k, f) => writer.read(k, f),
+        write: async (k, a, ...rest) => {
+          const back = sent.has(k);
+          sent.add(k);
+          if (k === 'k001') failing = true;
+          if (!failing) return writer.write(k, a, ...rest);
+          if (!back || lands) await writer.write(k, a, ...rest);
+          throw new Error('answered with an error');
+        },
+      },
+    };
+  };
+
+  // The write lands and the writer throws, forwards and on the way back: the rollback reads the
+  // target again, finds its value from before the run, and books it taken back.
+  it('an atomic local run whose writes back land and throw reads each target again and rolls back complete', async () => {
+    const { runId, initial } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    const { writer, state } = throwsAfter(initial, true);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('aborted');
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2']);
+    expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.atomicRolledBack, undone: 1 });
+    const preview = ledger.getPreview(runId);
+    expect(preview.find((t) => t.key === 'k000')).toMatchObject({ undone: true });
+    expect(preview.find((t) => t.key === 'k001')).toMatchObject({ error: 'write_failed', applied: false, undone: true });
+    expect(ledger.getStatus(runId)!.heads).toMatchObject({ settled: 1, takenBack: 1 });
+  });
+
+  // The writes back throw without landing: the targets still hold the run's values, and the
+  // rollback says so instead of booking them taken back.
+  it('an atomic local run whose writes back throw without landing leaves its targets to check by hand', async () => {
+    const { runId, initial } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    const { writer, state } = throwsAfter(initial, false);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('aborted');
+    expect([...state.values()]).toEqual(['w0', 'w1', 'v2']);
+    expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.atomicRollbackIncomplete, undone: 0 });
+    const preview = ledger.getPreview(runId);
+    expect(preview.find((t) => t.key === 'k000')).toMatchObject({ written: true, undone: false });
+    expect(preview.find((t) => t.key === 'k001')).toMatchObject({ error: 'write_failed', undone: false });
+  });
+
   // The chain walks are bounded at 64 links (flipChain and finish alike): the last undo of a
   // chain of 66 runs reaches the run 64 links above it and not the one 65 above.
   it('an undo at the end of a chain of 66 runs sets the run 64 links up and leaves the one 65 up', async () => {
