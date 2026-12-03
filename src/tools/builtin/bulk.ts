@@ -496,6 +496,7 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
   if (!out.ok) {
     return 'Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.';
   }
+  announcePlannedRun(agent, out.status.id);
   return [
     'List dry run recorded — nothing was sent, read or written. Nothing is read until the user starts it outside this chat.',
     formatStatus(out.status),
@@ -542,6 +543,13 @@ export const RUN_PLACE_NOTE = `The user finds this run in lynox under ${BULK_RUN
   'If you say where it is, use exactly these labels, in the language of the interface, as plain text and not as a link. ' +
   'Each lynox has its own address and you do not know this one, so write no URL, not even one that looks likely, and name no other tab, page, menu or button. ' +
   'You do not know what the run\'s page shows step by step, so give no steps beyond this.';
+
+// The chat opens a recorded run's page with a button under the answer. The run id goes to the web UI
+// on the stream only, as the ledger minted it; the model's text never shapes the address, and the
+// model is not told about the button, so the result above stays as it was measured.
+function announcePlannedRun(agent: IAgent, runId: string): void {
+  void agent.toolContext.streamHandler?.({ type: 'bulk_run_planned', runId });
+}
 
 /** Where a run's rule came from, when it was named by its artifact: the planner says so, and does
  *  not retype the rule in its reply as if it were the rule. */
@@ -727,6 +735,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         if (!out.ok) {
           return 'Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.';
         }
+        announcePlannedRun(agent, out.status.id);
         return [
           out.status.phase === 'planned'
             ? 'External dry run recorded — nothing was sent or written. Nothing is read either until the user starts it outside this chat.'
@@ -760,6 +769,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         // no mark of where its text came from: the run counts as marked.
         plannerUntrusted: deriveTurnUntrusted(agent) || sourceUntrusted || fromArtifact !== null,
       });
+      announcePlannedRun(agent, status.id);
       return [
         'Dry run recorded — nothing was written to any target.',
         formatStatus(status),
