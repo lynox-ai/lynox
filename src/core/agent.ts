@@ -5280,9 +5280,11 @@ export class Agent implements IAgent {
     const label = tool.outwardWrite ? tool.outwardWrite(tc.input as never) : null;
     if (label === null) return null;
     const input = tc.input as { url?: unknown; action?: unknown };
+    let named: string | null = null;
+    try { named = tool.outwardWriteTarget?.(tc.input as never) ?? null; } catch { named = null; }
     const target = tc.name === 'http_request' && typeof input.url === 'string'
       ? httpTarget(label, input.url)
-      : `${tc.name} ${label}`;
+      : named === null || named === '' ? `${tc.name} ${label}` : `${tc.name} ${label} ${named}`;
     // Who acted and in which run are fixed here, at the attempt: a session reuses its agent
     // across runs and resets `principal` per run, and an abandoned call can settle after the
     // next run, the owner's, has begun.
