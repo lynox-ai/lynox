@@ -24,7 +24,7 @@ vi.mock('./runtime-adapter.js', async (importOriginal) => {
 });
 
 import { runManifest, retryManifest, workflowBoundExceeded, buildRunCtx, validateManifest } from './runner.js';
-import { WORKFLOW_STOPPED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR } from './workflow-stop.js';
+import { WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR } from './workflow-stop.js';
 import { RunHistory } from '../core/run-history.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunHooks, RunState, AgentOutput, GateAdapter, GateDecision, GateSubmitParams } from '../types/orchestration.js';
@@ -593,6 +593,165 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(state.status).toBe('completed');
     expect(state.outputs.size).toBe(8);
     expect(maxActive).toBe(1);
+  });
+
+  // Seven independent steps, at most two at a time, and a next phase `p` after them. s0 fails
+  // while s1 still runs, so the worker s0 frees and later the one s1 frees both come back to the
+  // pool after the failure.
+  const failingWidePhase = async (onFailure: Manifest['on_failure']): Promise<{ state: RunState; started: string[] }> => {
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-fail', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        ...Array.from({ length: 5 }, (_, i) => ({ id: `s${i + 2}`, agent: `agent-${i + 2}`, runtime: 'mock' as const })),
+        { id: 'p', agent: 'agent-p', runtime: 'mock', input_from: ['s1'] },
+      ],
+      gate_points: [], on_failure: onFailure,
+    };
+    mockSpawnInline
+      .mockImplementationOnce(async () => { throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 };
+      });
+    const started: string[] = [];
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], limits: { maxParallelSteps: 2 },
+      hooks: { onStepStart: (id) => { started.push(id); } },
+    });
+    return { state, started };
+  };
+
+  it('under on_failure: stop, a capped phase starts none of its held steps after a step failed', async () => {
+    const { state, started } = await failingWidePhase('stop');
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('s0 broke');
+    expect(started).toEqual(['s0', 's1']);
+    // s1 was already running and finishes; nothing the pool still held started.
+    expect(state.outputs.get('s1')?.result).toBe('s1-r');
+    expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+    // And the next phase is skipped, as before.
+    expect(state.outputs.has('p')).toBe(false);
+  });
+
+  it('under on_failure: stop, a held step a worker takes before the failure still starts, and none after it', async () => {
+    // The check is read when a worker TAKES a held step, not when the phase is laid out: s1
+    // finishes first, its worker takes s2 while s0 still runs, and s2 starts. Then s0 fails,
+    // and the worker it frees starts none of s3 to s6.
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-fail-late', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        { id: 's2', agent: 's2', runtime: 'inline', task: 't' },
+        ...Array.from({ length: 4 }, (_, i) => ({ id: `s${i + 3}`, agent: `agent-${i + 3}`, runtime: 'mock' as const })),
+      ],
+      gate_points: [], on_failure: 'stop',
+    };
+    const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    mockSpawnInline
+      .mockImplementationOnce(async () => { await later(30); throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => ({ result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 }))
+      .mockImplementationOnce(async () => { await later(60); return { result: 's2-r', tokensIn: 1, tokensOut: 1, durationMs: 1 }; });
+    const started: string[] = [];
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], limits: { maxParallelSteps: 2 },
+      hooks: { onStepStart: (id) => { started.push(id); } },
+    });
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('s0 broke');
+    expect(started).toEqual(['s0', 's1', 's2']);
+    expect(state.outputs.get('s2')?.result).toBe('s2-r');
+    expect(['s3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+  });
+
+  it('under on_failure: stop, a sibling rejected after the failure does not lift the hold', async () => {
+    // s0 fails and s1 is rejected at its gate in the same tick, s0 first. The rejection writes
+    // the run's status after the failure ('rejected'); the steps the pool hands out after that
+    // must still not start, so the hold cannot rest on the status.
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-fail-then-reject', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        ...Array.from({ length: 5 }, (_, i) => ({ id: `s${i + 2}`, agent: `agent-${i + 2}`, runtime: 'mock' as const })),
+      ],
+      gate_points: [], on_failure: 'stop',
+    };
+    let release!: () => void;
+    const together = new Promise<void>((resolve) => { release = resolve; });
+    setTimeout(() => release(), 10);
+    mockSpawnInline
+      .mockImplementationOnce(async () => { await together; throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => { await together; throw new GateRejectedError('s1', 'no'); });
+    const started: string[] = [];
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], limits: { maxParallelSteps: 2 },
+      hooks: { onStepStart: (id) => { started.push(id); } },
+    });
+    expect(state.status).toBe('rejected');
+    expect(started).toEqual(['s0', 's1']);
+    expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+  });
+
+  it('under on_failure: stop, a retry does not hold back a step it already has an output for', async () => {
+    // The held step s2 is cached from the earlier run. The pool hands it out after s0 failed:
+    // it runs nothing either way, but it is not held back, so it takes the cache path (the
+    // retry hook fires and its output stays) and its row does not depend on the timing.
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-fail-retry', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        { id: 's2', agent: 'agent-2', runtime: 'mock' },
+        { id: 's3', agent: 'agent-3', runtime: 'mock' },
+      ],
+      gate_points: [], on_failure: 'stop',
+    };
+    const cached: AgentOutput = { stepId: 's2', result: 'cached-s2', startedAt: 'x', completedAt: 'x', durationMs: 1, tokensIn: 0, tokensOut: 0, costUsd: 0, skipped: false };
+    mockSpawnInline
+      .mockImplementationOnce(async () => { throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 };
+      });
+    const retried: string[] = [];
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], limits: { maxParallelSteps: 2 }, cachedOutputs: new Map([['s2', cached]]),
+      hooks: { onStepRetrySkipped: (id) => { retried.push(id); } },
+    });
+    expect(state.status).toBe('failed');
+    expect(retried).toEqual(['s2']);
+    expect(state.outputs.get('s2')?.result).toBe('cached-s2');
+    expect(state.outputs.has('s3')).toBe(false);
+  });
+
+  it('under on_failure: stop, the first steps of a capped phase start together even when one fails before it awaits', async () => {
+    // s0 fails at once (an orphan input), before the pool's second worker takes s1. s1 is in
+    // the first batch and runs as in an uncapped phase; only the steps the pool held do not.
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-fail-sync', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 'agent-0', runtime: 'mock', input_from: ['nonexistent'] },
+        ...Array.from({ length: 4 }, (_, i) => ({ id: `s${i + 1}`, agent: `agent-${i + 1}`, runtime: 'mock' as const })),
+      ],
+      gate_points: [], on_failure: 'stop',
+    };
+    const mockResponses = new Map(manifest.agents.map((a) => [a.agent, 'r']));
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, mockResponses, limits: { maxParallelSteps: 2 } });
+    expect(state.status).toBe('failed');
+    expect(state.outputs.has('s1')).toBe(true);
+    expect(['s2', 's3', 's4'].some((id) => state.outputs.has(id))).toBe(false);
+  });
+
+  it('under on_failure: continue, the same capped phase still starts every held step', async () => {
+    // The counterpart of the tests above: same phase, same failure, only the policy differs. It
+    // guards that continue is unchanged; it does not tell the policy check apart, since under
+    // continue nothing enters the latch.
+    const { state, started } = await failingWidePhase('continue');
+    expect(started).toEqual(['s0', 's1', 's2', 's3', 's4', 's5', 's6', 'p']);
+    expect(state.outputs.get('s0')?.error).toBe('s0 broke');
   });
 
   it('an ABSENT maxParallelSteps still means unbounded (the v1.1 contract)', async () => {
@@ -2208,6 +2367,61 @@ describe('runManifest — DoS bound wiring', () => {
     expect(state.error).toContain('step limit');
     expect(state.outputs.has('p1')).toBe(true);
     expect(state.outputs.has('p2')).toBe(false);
+  });
+});
+
+describe('runManifest — the end of the run that started it', () => {
+  it('ends the run before step 2 when the caller ended after step 1, with the caller\'s cause', async () => {
+    const mockResponses = new Map([['agent-a', 'result-a'], ['agent-b', 'result-b']]);
+    const end = new AbortController();
+    const state = await runManifest(MANIFEST, CONFIG, { source: { kind: 'adhoc' as const },
+      mockResponses, endSignal: end.signal,
+      hooks: { onStepComplete: (o) => { if (o.stepId === 'step-1') end.abort(); } },
+    });
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe(WORKFLOW_CALLER_ENDED_ERROR);
+    expect(state.outputs.has('step-1')).toBe(true);
+    expect(state.outputs.has('step-2')).toBe(false);
+  });
+
+  it('ends the run also under on_failure: continue', async () => {
+    const end = new AbortController();
+    const state = await runManifest({ ...MANIFEST, on_failure: 'continue' }, CONFIG, { source: { kind: 'adhoc' as const },
+      mockResponses: new Map([['agent-b', 'result-b']]), endSignal: end.signal,
+      hooks: { onStepStart: (id: string) => { if (id === 'step-1') end.abort(); } },
+    });
+    expect(state.error).toBe(WORKFLOW_CALLER_ENDED_ERROR);
+    expect(state.outputs.has('step-2')).toBe(false);
+  });
+
+  it('an owner\'s stop keeps its own cause when the caller ended as well', async () => {
+    const mockResponses = new Map([['agent-a', 'result-a'], ['agent-b', 'result-b']]);
+    const end = new AbortController();
+    const stop = new AbortController();
+    const state = await runManifest(MANIFEST, CONFIG, { source: { kind: 'adhoc' as const },
+      mockResponses, endSignal: end.signal, stopSignal: stop.signal,
+      hooks: { onStepComplete: (o) => { if (o.stepId === 'step-1') { stop.abort(); end.abort(); } } },
+    });
+    expect(state.error).toBe(WORKFLOW_STOPPED_ERROR);
+  });
+
+  it('a LAST step that fails while the caller has ended ends the run with that cause, not completed', async () => {
+    const manifest: Manifest = {
+      ...MANIFEST, on_failure: 'continue',
+      agents: [{ id: 'only', agent: 'only', runtime: 'inline', task: 't' }],
+    };
+    const end = new AbortController();
+    mockSpawnInline.mockImplementationOnce(async () => { end.abort(); throw new Error('aborted'); });
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: [], endSignal: end.signal });
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe(WORKFLOW_CALLER_ENDED_ERROR);
+  });
+
+  it('control: a caller that has not ended lets every step run', async () => {
+    const mockResponses = new Map([['agent-a', 'result-a'], ['agent-b', 'result-b']]);
+    const state = await runManifest(MANIFEST, CONFIG, { source: { kind: 'adhoc' as const }, mockResponses, endSignal: new AbortController().signal });
+    expect(state.status).toBe('completed');
+    expect(state.outputs.has('step-2')).toBe(true);
   });
 });
 

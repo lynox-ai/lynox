@@ -71,9 +71,13 @@ describe('an agent-authored prompt cannot render as system structure', () => {
 			{ kind: 'frame', text: '"\nTime: ' },
 			{ kind: 'value', text: '14:00 – 15:00' },
 		]);
-		expect(html, 'a framed value forged a field line').not.toContain('Coffee<br>');
+		// One line break, the frame's own, after the value's box: the value's newline stays white
+		// space between its pieces and starts no line.
+		expect((html.match(/<br>/g) ?? []).length, 'a framed value forged a field line').toBe(1);
+		expect(html.indexOf('<br>'), 'the only break is the frame\'s, after the value').toBeGreaterThan(html.indexOf('</bdi>'));
 		// The real field line is the frame's own, and it still renders.
-		expect(html).toMatch(/Time: 14:00/);
+		// The value after it stands in its box; read as text, the line is the frame's.
+		expect(html.replace(/<[^>]+>/g, '')).toMatch(/Time: 14:00/);
 	});
 
 	it('keeps a value verbatim when the frame opened a code fence', () => {
