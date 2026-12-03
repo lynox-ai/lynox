@@ -183,7 +183,7 @@
 - The openai-compatible adapter no longer takes a reply that a provider ended
   with `finish_reason: "error"` (OpenRouter, when the upstream model fails
   mid-stream) for a finished one: the call ends as incomplete, and the Agent
-  retries it. An empty or `false` `error` field on an otherwise normal chunk no
+  retries its own calls. An empty or `false` `error` field on an otherwise normal chunk no
   longer counts as an error, so it no longer causes a paid retry.
 - A scheduled agent task or scheduled workflow whose instruction was set up or
   changed in a chat after that chat had read outside content now records, on
