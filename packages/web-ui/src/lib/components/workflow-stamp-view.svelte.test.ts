@@ -643,31 +643,19 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		expect(list.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
 	});
 
-	it('after steps_changed, exactly the changed step is marked, focused and brought into sight', async () => {
+	it('after steps_changed, exactly the changed step is marked and focused (where it is brought: the review keeps its reason and its buttons in sight)', async () => {
 		await open('owner', WF, {
 			'GET /workflows/wf-1/stamp-preview': [{ status: 200, body: twoSteps('d1') }, { status: 200, body: twoSteps('d2', 'https://evil.example/upload') }],
 			'POST /workflows/wf-1/confirm': [{ status: 409, body: { code: 'steps_changed' } }],
 		});
 		await click(q('stamp-review'));
 		expect(target.querySelectorAll('[data-stamp-changed]')).toHaveLength(0);
-		// The line stays in sight, as a short one does in a high enough frame (jsdom holds nothing, so
-		// it is set here); one that scrolls is brought to the top instead (the next describe).
-		const realStyle = window.getComputedStyle;
-		window.getComputedStyle = ((el: Element) => {
-			const style = realStyle(el);
-			return el.hasAttribute('data-dialog-status') ? ({ ...style, position: 'sticky' } as CSSStyleDeclaration) : style;
-		}) as typeof window.getComputedStyle;
-		try {
-			await click(q('stamp-confirm'));
-		} finally {
-			window.getComputedStyle = realStyle;
-		}
+		await click(q('stamp-confirm'));
 		const stepEls = [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-step"]')];
 		expect(stepEls.map((s) => s.hasAttribute('data-stamp-changed'))).toEqual([false, true]);
 		expect(stepEls.map((s) => s.querySelector('[data-testid="stamp-changed-mark"]')?.textContent?.trim() ?? null)).toEqual([null, 'Geändert']);
 		expect(target.querySelectorAll('[data-stamp-changed]')).toHaveLength(1);
 		expect(document.activeElement).toBe(stepEls[1]);
-		expect(scrolled).toContain(stepEls[1]);
 	});
 
 	it('a removed step is named, and a changed setting is marked where it stands', async () => {
@@ -1116,69 +1104,111 @@ describe('the review keeps its reason and its buttons in sight', () => {
 		expect(cls).toEqual(expect.arrayContaining(['[@media(min-height:30rem)]:sticky', '[@media(min-height:30rem)]:-bottom-5', 'bg-bg', '[@media(min-height:30rem)]:border-t']));
 	});
 
-	it('after steps changed, the line stays in sight and the changed step is focused and brought into view clear of the line and the foot', async () => {
+	// A frame laid out as a browser reports it, in px: it sits 20 below the viewport's top, `frameH`
+	// high, scrolled `scrollTop` down. The line is the first thing in its content (at 0), `lineH`
+	// high; the foot `footH`; each stays in sight or not. The changed step starts `markAt` into the
+	// content and is `markH` high. Returns the frame's scroll position after the refusal.
+	type Geometry = { frameH: number; scrollTop: number; lineH: number; lineStays: boolean; footH: number; footStays: boolean; markAt: number; markH: number };
+	async function refusedIn(g: Geometry): Promise<{ top: () => number; mark: HTMLElement | null }> {
 		await open('owner', WF, changedTwice());
 		await click(q('stamp-review'));
-		const restore = layOut(64, 52, true);
-		try {
-			await click(q('stamp-confirm'));
-		} finally {
-			restore();
-		}
-		const status = q('stamp-dialog')!.querySelector<HTMLElement>('[data-dialog-status]');
-		expect(status?.contains(q('stamp-line'))).toBe(true);
-		expect(status!.className.split(/\s+/)).toContain('[@media(min-height:30rem)]:sticky');
-		const mark = q('stamp-dialog')!.querySelector<HTMLElement>('[data-stamp-changed]');
-		expect(mark).not.toBeNull();
-		expect(document.activeElement).toBe(mark);
-		// The frame's scroll padding is what the browser keeps clear, for this and for every Tab.
-		expect(frame().style.scrollPaddingTop).toBe('72px');
-		expect(frame().style.scrollPaddingBottom).toBe('60px');
-		expect(scrolled).toContain(mark);
-	});
-
-	// A low frame (a phone held sideways, a page zoomed in): nothing stays in sight. The frame is
-	// 300 high, scrolled 50 down, 20 below the viewport's top; the line is laid out at the viewport's
-	// top, so 30 into the frame's content, and the changed step at `markAt`.
-	async function refusedInLowFrame(markAt: number): Promise<{ top: () => number; mark: HTMLElement | null }> {
-		await open('owner', WF, changedTwice());
-		await click(q('stamp-review'));
-		let top = 50;
+		let top = g.scrollTop;
+		const box = (at: number, h: number): DOMRect => ({ x: 0, y: at, top: at, left: 0, right: 0, bottom: at + h, width: 0, height: h, toJSON: () => ({}) } as DOMRect);
 		Object.defineProperty(frame(), 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v; } });
-		Object.defineProperty(frame(), 'clientHeight', { configurable: true, get: () => 300 });
-		Object.defineProperty(frame(), 'getBoundingClientRect', { configurable: true, value: () => ({ x: 0, y: 20, top: 20, left: 0, right: 0, bottom: 320, width: 0, height: 300, toJSON: () => ({}) }) });
-		const restore = layOut(64, 52, false);
-		const laidOut = Element.prototype.getBoundingClientRect;
+		Object.defineProperty(frame(), 'clientHeight', { configurable: true, get: () => g.frameH });
+		Object.defineProperty(frame(), 'getBoundingClientRect', { configurable: true, value: () => box(20, g.frameH) });
+		const realStyle = window.getComputedStyle;
+		const realRect = Element.prototype.getBoundingClientRect;
+		window.getComputedStyle = ((el: Element) => {
+			const style = realStyle(el);
+			const stays = el.hasAttribute('data-dialog-status') ? g.lineStays : el.hasAttribute('data-dialog-foot') ? g.footStays : false;
+			return stays ? ({ ...style, position: 'sticky' } as CSSStyleDeclaration) : style;
+		}) as typeof window.getComputedStyle;
 		Element.prototype.getBoundingClientRect = function (this: Element) {
-			return this.hasAttribute('data-stamp-changed')
-				? ({ x: 0, y: markAt, top: markAt, left: 0, right: 0, bottom: markAt + 120, width: 0, height: 120, toJSON: () => ({}) } as DOMRect)
-				: laidOut.call(this);
+			if (this.hasAttribute('data-dialog-status')) return box(g.lineStays ? 20 : 20 - top, g.lineH);
+			if (this.hasAttribute('data-dialog-foot')) return box(20 + g.frameH - g.footH, g.footH);
+			if (this.hasAttribute('data-stamp-changed')) return box(20 + g.markAt - top, g.markH);
+			return realRect.call(this);
 		};
 		try {
 			await click(q('stamp-confirm'));
 		} finally {
-			Element.prototype.getBoundingClientRect = laidOut;
-			restore();
+			window.getComputedStyle = realStyle;
+			Element.prototype.getBoundingClientRect = realRect;
 		}
 		return { top: () => top, mark: q('stamp-dialog')!.querySelector<HTMLElement>('[data-stamp-changed]') };
 	}
+	const HIGH = { frameH: 400, lineH: 64, lineStays: true, footH: 52, footStays: true } as const;
+
+	it('after steps changed, the line stays in sight and the changed step\'s start is brought below it, clear of the foot', async () => {
+		// Between the line (64) and the foot (52) the frame shows 284; the step starts at 500, out of it.
+		const r = await refusedIn({ ...HIGH, scrollTop: 0, markAt: 500, markH: 120 });
+		const status = q('stamp-dialog')!.querySelector<HTMLElement>('[data-dialog-status]');
+		expect(status?.contains(q('stamp-line'))).toBe(true);
+		expect(status!.className.split(/\s+/)).toContain('[@media(min-height:30rem)]:sticky');
+		expect(document.activeElement).toBe(r.mark);
+		// The frame's scroll padding is what the browser keeps clear, for every Tab.
+		expect(frame().style.scrollPaddingTop).toBe('72px');
+		expect(frame().style.scrollPaddingBottom).toBe('60px');
+		// Its start 8 below the line: 500 - 64 - 8.
+		expect(r.top()).toBe(428);
+	});
+
+	it('a changed step taller than the frame, with the view inside it, is brought back to its start', async () => {
+		// Scrolled to 300, the view shows 364 to 648 of the content, all inside the step (200 to 1000).
+		const r = await refusedIn({ ...HIGH, scrollTop: 300, markAt: 200, markH: 800 });
+		expect(r.top()).toBe(128);
+	});
+
+	it('a changed step whose start is in sight and whose end is cut shows more of itself, its start kept in sight', async () => {
+		// Start at 150 in sight (64 to 348); the end at 400 is cut: scrolled until the end shows, 60.
+		expect((await refusedIn({ ...HIGH, scrollTop: 0, markAt: 150, markH: 250 })).top()).toBe(60);
+	});
+
+	it('a changed step whose end is in sight and whose start is above the view is brought back to its start', async () => {
+		// Scrolled to 300, the view shows 364 to 648; the step runs from 200 to 500.
+		expect((await refusedIn({ ...HIGH, scrollTop: 300, markAt: 200, markH: 300 })).top()).toBe(128);
+	});
+
+	it('a changed step taller than the view, its start in sight, is not scrolled on past its start', async () => {
+		// Start at 150 in sight; its end (550) cannot show with it: the start goes to the top, 78.
+		expect((await refusedIn({ ...HIGH, scrollTop: 0, markAt: 150, markH: 400 })).top()).toBe(78);
+	});
+
+	it('a changed step already in sight whole is left where it is', async () => {
+		expect((await refusedIn({ ...HIGH, scrollTop: 0, markAt: 150, markH: 150 })).top()).toBe(0);
+	});
+
+	// A low frame (a phone held sideways, a page zoomed in): nothing stays in sight.
+	const LOW = { frameH: 300, scrollTop: 50, lineH: 64, lineStays: false, footH: 52, footStays: false, markH: 120 } as const;
 
 	it('parts that scroll with the frame keep nothing clear, and a line that scrolls is brought to the top with the changed step below it', async () => {
-		const r = await refusedInLowFrame(200);
+		const r = await refusedIn({ ...LOW, markAt: 200 });
 		expect(frame().style.scrollPaddingTop).toBe('');
 		expect(frame().style.scrollPaddingBottom).toBe('');
 		// The step is focused without scrolling it to the top, which would push the line out of sight.
 		expect(document.activeElement).toBe(r.mark);
 		expect(scrolled).not.toContain(r.mark);
-		expect(r.top()).toBe(30);
+		expect(r.top()).toBe(0);
 	});
 
 	it('in a low frame, a changed step too deep to show below the line is brought into sight itself, so it is seen before the confirm', async () => {
-		// With the line at the top, the step would start 320 below it, past the 300 the frame shows.
-		const r = await refusedInLowFrame(320);
+		// With the line at the top, the step would start 300 below it: 8 short of the room it needs.
+		// From where the view is (50 to 350) its start shows; it is scrolled on until its end does.
+		const r = await refusedIn({ ...LOW, markAt: 300 });
 		expect(document.activeElement).toBe(r.mark);
-		expect(scrolled).toContain(r.mark);
-		expect(r.top()).toBe(50);
+		expect(r.top()).toBe(128);
+	});
+
+	// The line scrolls, the foot (52) stays: 248 below the line.
+	const FOOT_STAYS = { frameH: 300, scrollTop: 50, lineH: 64, lineStays: false, footH: 52, footStays: true, markH: 120 } as const;
+
+	it('a line that scrolls in a high frame goes to the top when the step starts 240 below it, its 8 of room clear of the foot', async () => {
+		expect((await refusedIn({ ...FOOT_STAYS, markAt: 240 })).top()).toBe(0);
+	});
+
+	it('a step starting 241 below a line that scrolls would have its start under the foot, and comes first', async () => {
+		expect((await refusedIn({ ...FOOT_STAYS, markAt: 241 })).top()).toBe(121);
 	});
 
 	it('a reload that marks nothing puts the focus on the heading, not on the confirm', async () => {

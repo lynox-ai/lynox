@@ -51,26 +51,40 @@ export function holdScrollPadding(frame: HTMLElement): () => void {
 const MARK_START_ROOM = 8;
 
 /**
- * Brings a marked part of the review into sight below the status line and above the foot. A status
- * line that does not stay in sight (longer than it may be to stay, or a low frame) is brought to the
- * top of the frame, with the marked part below it, when the part's start then lies in sight above
- * the foot: the mark reads best with the line that says why it is there. When it does not, the
- * marked part is brought into sight instead: the owner sees what changed before confirming it, and
- * the line, above it, is announced as a status.
+ * Brings a marked part of the review into sight below the status line and above the foot: its start
+ * always, so the owner sees what changed before confirming it, and as much of the rest as fits.
+ * A status line that does not stay in sight (longer than it may be to stay, or a low frame) is
+ * brought to the top of the frame, with the marked part below it, when the part's start then lies
+ * in sight above the foot: the mark reads best with the line that says why it is there. When it
+ * does not, the marked part comes first, and the line stays above it, one scroll up.
  */
 export function bringIntoReview(frame: HTMLElement, el: HTMLElement): void {
 	syncScrollPadding(frame);
 	const status = frame.querySelector<HTMLElement>(':scope > [data-dialog-status]');
+	// Offsets in the frame's content, from its padding edge inside its border.
+	const origin = frame.getBoundingClientRect().top + frame.clientTop - frame.scrollTop;
+	const markRect = el.getBoundingClientRect();
+	const markTop = markRect.top - origin;
+	const markBottom = markRect.bottom - origin;
+	// The band the frame shows between what stays in sight at its top (the line) and its foot.
+	const lineHeld = heldHeight(status);
+	const footHeld = heldHeight(frame.querySelector<HTMLElement>(':scope > [data-dialog-foot]'));
+	const band = frame.clientHeight - lineHeld - footHeld;
 	if (status !== null && typeof getComputedStyle === 'function' && getComputedStyle(status).position !== 'sticky') {
-		// Both from the frame's padding edge, inside its border: the line's top border stays in sight.
-		const origin = frame.getBoundingClientRect().top + frame.clientTop - frame.scrollTop;
 		const lineTop = status.getBoundingClientRect().top - origin;
-		const markTop = el.getBoundingClientRect().top - origin;
-		const inSight = frame.clientHeight - heldHeight(frame.querySelector<HTMLElement>(':scope > [data-dialog-foot]'));
-		if (markTop - lineTop + MARK_START_ROOM <= inSight) {
+		if (markTop - lineTop + MARK_START_ROOM <= band) {
 			frame.scrollTop = Math.max(0, lineTop);
 			return;
 		}
 	}
-	el.scrollIntoView?.({ block: 'nearest' });
+	const shownFrom = frame.scrollTop + lineHeld;
+	const shownTo = shownFrom + band;
+	// The start first: where it is out of the band, above or below, it goes to the band's top.
+	const startAtTop = markTop - lineHeld - MARK_START_ROOM;
+	if (markTop - MARK_START_ROOM < shownFrom || markTop + MARK_START_ROOM > shownTo) {
+		frame.scrollTop = Math.max(0, startAtTop);
+		return;
+	}
+	// The start is in sight: more of the part, if its end is cut, as far as the start stays.
+	if (markBottom + MARK_START_ROOM > shownTo) frame.scrollTop = Math.max(0, Math.min(startAtTop, markBottom + MARK_START_ROOM - band - lineHeld));
 }

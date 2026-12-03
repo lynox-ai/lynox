@@ -81,7 +81,8 @@ describe('the status line of a review dialog', () => {
 
 	it('a longer line is whole, with what to do at its end, and scrolls with the rest instead of covering the review', async () => {
 		const long = 'Wer ausser dir die Fragen dieses Workflows beantworten kann, hat sich geändert. Prüf ihn und bestätige noch einmal.';
-		await show(long, 80);
+		// Four lines of 16: one more than may stay.
+		await show(long, 64);
 		expect(line().textContent).toBe(long);
 		expect(cut()).toBe(false);
 		expect(target.querySelector('button')).toBeNull();
