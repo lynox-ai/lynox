@@ -719,8 +719,16 @@ describe('env-ABI: a note that names the emit stance agrees with the policy', ()
 
   it('exactly these rows say a control plane emits them per instance, never fleet-wide', () => {
     expect(ENV_REGISTRY.filter(saysPerInstance).map((r) => r.name).sort()).toEqual([
-      'LYNOX_FEATURE_BULK_RUNS',
       'LYNOX_FEATURE_SHOPIFY_BULK_READ',
     ]);
+  });
+
+  it('the bulk runs row allows a fleet-wide value and names what bounds it', () => {
+    const note = ENV_REGISTRY.find((r) => r.name === 'LYNOX_FEATURE_BULK_RUNS')?.note ?? '';
+    expect(note).toMatch(/whole pool fleet/);
+    expect(note).toMatch(/not a demo/);
+    expect(note).toMatch(/finite daily and a finite monthly cost limit/);
+    expect(note).toMatch(/a demo never gets it/);
+    expect(ENV_REGISTRY.find((r) => r.name === 'LYNOX_FEATURE_BULK_RUNS')?.emitPolicy).toBe('when-true');
   });
 });
