@@ -31,18 +31,33 @@ describe('the worker\'s log lines (source guard)', () => {
   const logLines = files.flatMap((f) => readFileSync(join(import.meta.dirname, f), 'utf8').split('\n')
     .filter((l) => l.includes('[lynox:worker]')).map((l) => ({ file: f, line: l })));
   // Run text a log line must not print of its own: a schedule's title, description, instruction,
-  // goal or summary, a name or label held in a variable, a step's task.
-  const RUN_TEXT = /\$\{[^}]*(\b(title|description|instruction|goal|summary|name|label)\b|\.task\b)/;
+  // goal or summary, a name or label held in a variable, a step's task, and the fields of a
+  // schedule row that hold what a run produced or was set up with. It reads a field by its name in
+  // a template: a value copied into a local of another name first, or joined with `+`, is not read.
+  const RUN_TEXT = /\$\{[^}]*(\b(titles?|descriptions?|instructions?|goals?|summary|summaries|names?|labels?|last_run_result|last_run_member_notes|watch_config|pipeline_params)\b|\.task\b)/;
+  const offendingOf = (lines: { file: string; line: string }[]): { file: string; line: string }[] =>
+    lines.filter(({ line }) => RUN_TEXT.test(line.replaceAll(/scheduleInLog\([^)]*\)/g, '')));
 
-  it('names a schedule in a log line only through scheduleInLog, and prints no other run text of its own', () => {
-    const offending = logLines.filter(({ line }) => RUN_TEXT.test(line.replaceAll(/scheduleInLog\([^)]*\)/g, '')));
-    expect(offending).toEqual([]);
+  it('names a schedule in a log line only through scheduleInLog, and prints none of the run text fields it lists', () => {
+    expect(offendingOf(logLines)).toEqual([]);
   });
 
-  it('reads the lines it guards: the worker\'s calls of the helper, 13 today, are among them', () => {
+  it('reads each run text field it lists, in the singular and the plural', () => {
+    // The guard's own control: each line below would print run text, and each is caught.
+    const caught = [
+      '${task.title}', '${t.description}', '${step.instructions}', '${plan.goals}', '${run.summary}',
+      '${labels}', '${task.last_run_result}', '${task.last_run_member_notes}', '${task.watch_config}',
+      '${task.pipeline_params}', '${step.task}',
+    ].map((v) => ({ file: 'x.ts', line: `[lynox:worker] ${v}` }));
+    expect(offendingOf(caught)).toEqual(caught);
+    const clean = [{ file: 'x.ts', line: '[lynox:worker] ${scheduleInLog(task.title, task.id)} ${task.id} ${processErrorText(err)}' }];
+    expect(offendingOf(clean)).toEqual([]);
+  });
+
+  it('reads the lines it guards: the worker\'s calls of the helper, 15 on a line with the prefix, are among them', () => {
     // The positive control: the guard reads the files it means to, not an empty list. A new line
     // that uses the helper raises the count, which is no defect.
-    expect(logLines.filter(({ line }) => line.includes('scheduleInLog(')).length).toBeGreaterThanOrEqual(13);
+    expect(logLines.filter(({ line }) => line.includes('scheduleInLog(')).length).toBeGreaterThanOrEqual(15);
     expect(logLines.some(({ file }) => file === 'workflow-questions.ts')).toBe(true);
   });
 });
