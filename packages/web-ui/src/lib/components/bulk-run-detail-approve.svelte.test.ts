@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
 import { bulkStartButtonKey, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { VALUE_BOX } from './MarkedLine.svelte';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 
 // The approval of a preview: the owner sees every target, why lynox leaves one out, can take one
@@ -47,6 +48,7 @@ let posts: { url: string; body: unknown }[];
 let gets: string[];
 let refuseDeselect: string | null;
 let refuseResume: string | null;
+let refuseApprove: string | null;
 // The title a refused start names, as the engine sends it.
 let refuseTitle: string | undefined;
 // A run's own answer, by id, and an answer held back until the test lets it through.
@@ -66,6 +68,7 @@ beforeEach(() => {
 	gets = [];
 	refuseDeselect = null;
 	refuseResume = null;
+	refuseApprove = null;
 	refuseTitle = undefined;
 	runsById = {};
 	holds = {};
@@ -82,6 +85,7 @@ beforeEach(() => {
 			if (act && holds[`${act[1]}/${act[2]}`] !== undefined) await holds[`${act[1]}/${act[2]}`];
 			const m = /\/targets\/(\d+)\/deselect$/.exec(u);
 			if (m && refuseDeselect !== null) return reply({ error: 'engine English', code: refuseDeselect }, 409);
+			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove }, 409);
 			if (u.endsWith('/resume') && refuseResume !== null) {
 				const code = refuseResume;
 				// The engine names the run a judged start would end once; the start that names it passes.
@@ -451,6 +455,33 @@ describe('writing on a halted run', () => {
 	const halted = (): BulkRunDetailData => makeRun({
 		targetSystem: 'workspace', phase: 'writing', total: 1, haltKey: 'runUnrecorded', haltReason: 'engine reason',
 		changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, probeConfirmed: true,
+	});
+
+	// An undo whose run has changed since it was planned: refused at its approval
+	// and at a resume, and both say in the page's language what there is to do.
+	it.each([
+		['de', 'resume', 'Der Lauf, den diese Rücknahme zurücknimmt, hat sich seit ihrer Planung geändert. Darum führt lynox sie nicht aus. Zeigt lynox ihn als zurückgenommen, kann diese Rücknahme nichts mehr tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
+		['en', 'resume', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+		['de', 'approve', 'Der Lauf, den diese Rücknahme zurücknimmt, hat sich seit ihrer Planung geändert. Darum führt lynox sie nicht aus. Zeigt lynox ihn als zurückgenommen, kann diese Rücknahme nichts mehr tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
+		['en', 'approve', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+	] as const)('words a stale undo in %s by its code where its %s is refused, never by the engine\'s English', async (lang, act, sentence) => {
+		const before = getLocale();
+		setLocale(lang);
+		try {
+			run = act === 'resume' ? { ...halted(), kind: 'undo', sourceRunId: 'src1' }
+				: makeRun({ kind: 'undo', sourceRunId: 'src1', probeConfirmed: true, total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+			if (act === 'approve') targets = [{ seq: 0, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Neu', 'Alt'), error: null, deselected: false }];
+			if (act === 'resume') refuseResume = 'undo_stale'; else refuseApprove = 'undo_stale';
+			await render();
+			buttonByText(t(act === 'resume' ? 'bulk.resume.write_undo' : 'bulk.undo.approve'))!.click();
+			await settle();
+			expect(posts.map((x) => x.url)).toEqual([expect.stringMatching(new RegExp(`/bulk/runs/r1/${act}$`))]);
+			expect(t('bulk.resume.refused.undo_stale')).toBe(sentence);
+			expect(target.textContent).toContain(sentence);
+			expect(target.textContent).not.toContain('engine English');
+		} finally {
+			setLocale(before);
+		}
 	});
 
 	it('words a refusal for want of a planner by its code, not by the engine\'s English', async () => {
@@ -2236,6 +2267,64 @@ describe('verdicts that differ from the rest of the run', () => {
 			tf('bulk.outliers.spread.phone_one', { n: '1', hosts: '' }),
 		]);
 		expect(target.querySelector('[data-testid="bulk-outlier-spread"] a')).toBeNull();
+	});
+
+	// U-387, U-401: each host stands apart as a value someone else wrote, in the box of the question
+	// card, as text, and breaks only after a dot, never at a hyphen.
+	it('sets each host apart in its own box for a value someone else wrote, as text, breaking only after a dot', async () => {
+		const hosts = ['matcha-direktimport.muster.example', 'b.example', 'x\u200bshop.example'];
+		run = makeRun({ total: 25, changes: changes(25), judgeOutliers: { decided: 25, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 25, hosts }] } });
+		targets = many(25);
+		await render();
+		const boxes = [...target.querySelectorAll('[data-testid="bulk-outlier-spread"] [data-testid="bulk-outlier-spread-host"]')];
+		expect(boxes.map((b) => b.textContent)).toEqual(['matcha-direktimport.muster.example', 'b.example', 'x\u27e8U+200B\u27e9shop.example']);
+		for (const box of boxes) {
+			expect(box.tagName).toBe('BDI');
+			expect(box.hasAttribute('data-foreign-value')).toBe(true);
+			expect(box.getAttribute('dir')).toBe('ltr');
+			expect(box.querySelector('a')).toBeNull();
+		}
+		// Pieces end after a dot, so the hyphen stays inside one: `matcha-direktimport.` / `muster.` / `example`.
+		expect([...boxes[0]!.querySelectorAll('span.inline-block > span')].map((e) => e.textContent)).toEqual(['matcha-direktimport.', 'muster.', 'example']);
+		// The box of a value someone else wrote, as MarkedLine draws it.
+		for (const cls of VALUE_BOX.split(' ')) expect(boxes[0]!.classList.contains(cls), cls).toBe(true);
+		expect(boxes[0]!.classList.contains('font-mono')).toBe(true);
+		// The comma or full stop right after a host stays with its box, on the box's last line; the box
+		// leaves room for it. The page's own words stay outside the boxes.
+		expect(boxes.map((b) => b.parentElement!.textContent)).toEqual(['matcha-direktimport.muster.example,', 'b.example,', 'x' + String.fromCodePoint(0x27e8) + 'U+200B' + String.fromCodePoint(0x27e9) + 'shop.example.']);
+		for (const box of boxes) {
+			expect(box.parentElement!.classList.contains('whitespace-nowrap')).toBe(true);
+			expect(box.classList.contains('max-w-[calc(100%-1ch)]')).toBe(true);
+		}
+		const words = [...target.querySelector('[data-testid="bulk-outlier-spread"]')!.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
+		const full = tf('bulk.outliers.spread.link', { n: '25', hosts: tf('bulk.outliers.spread.link_hosts', { hosts: ['#', '#', '#'].join(', ') }) });
+		expect(words).toBe(full.replace(/#[,.]?/g, ''));
+	});
+
+	it('sets the hosts of an address line apart the same way, and a box with nothing after it keeps the full width', async () => {
+		const hosts = ['a.example', 'b.example', 'c.example', 'd.example', 'e.example', 'f.example'];
+		run = makeRun({ total: 25, changes: changes(25), judgeOutliers: { decided: 25, measured: true, flagged: [],
+			spread: [{ kind: 'email', count: 25, hosts }] } });
+		targets = many(25);
+		await render();
+		const boxes = [...target.querySelectorAll('[data-testid="bulk-outlier-spread"] [data-testid="bulk-outlier-spread-host"]')];
+		expect(boxes.map((b) => b.textContent)).toEqual(hosts.slice(0, 5));
+		for (const box of boxes) {
+			expect(box.tagName).toBe('BDI');
+			expect(box.hasAttribute('data-foreign-value')).toBe(true);
+			expect(box.getAttribute('dir')).toBe('ltr');
+			expect(box.querySelector('a')).toBeNull();
+			expect([...box.querySelectorAll('span.inline-block > span')].map((e) => e.textContent)).toEqual([box.textContent!.split('.')[0] + '.', 'example']);
+			for (const cls of [...VALUE_BOX.split(' '), 'font-mono']) expect(box.classList.contains(cls), cls).toBe(true);
+			expect(box.parentElement!.classList.contains('whitespace-nowrap')).toBe(true);
+		}
+		expect(boxes.slice(0, 4).map((b) => b.parentElement!.textContent)).toEqual(hosts.slice(0, 4).map((h) => `${h},`));
+		expect(boxes.slice(0, 4).every((b) => b.classList.contains('max-w-[calc(100%-1ch)]'))).toBe(true);
+		// The last shown host stands before the words for how many more, with no comma of its own.
+		expect(boxes[4]!.parentElement!.textContent).toBe('e.example');
+		expect(boxes[4]!.classList.contains('max-w-full')).toBe(true);
+		expect(spread()).toEqual([tf('bulk.outliers.spread.email', { n: '25', hosts: tf('bulk.outliers.spread.email_hosts_more', { hosts: hosts.slice(0, 5).join(', '), k: '1' }) })]);
 	});
 
 	it('names seven hosts that mark a row, all of them first, and of the others five and how many more, for links and for addresses', async () => {

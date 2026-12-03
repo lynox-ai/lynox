@@ -35,6 +35,37 @@ const ALLOWED = ['min-w-0', 'max-w-full', '[&_pre]:max-w-full', 'w-full', 'overf
  */
 const CHATVIEW = readFileSync(fileURLToPath(new URL('./ChatView.svelte', import.meta.url)), 'utf-8');
 
+/**
+ * What in a question's value boxes could hold a line sideways or hide a value: a box is
+ * `inline-block` only together with `max-w-full`, takes no other display, no class that holds a
+ * line and none that hides, and carries `[overflow-wrap:anywhere]`; every character of its value
+ * stands in a piece that is `max-w-full` and `break-all` and hides nothing, and only white space
+ * stands between the pieces. The box is the value the owner agrees to.
+ */
+function valueBoxProblems(html: string): string[] {
+	const problems: string[] = [];
+	const DISPLAY = /^(block|inline-block|flex|inline-flex|grid|inline-grid|table|inline-table|contents|inline)$/;
+	const HIDES = /^(hidden|invisible|sr-only|opacity-0)$/;
+	for (const m of html.matchAll(/<bdi\b([^>]*\bdata-foreign-value\b[^>]*)>([\s\S]*?)<\/bdi>/g)) {
+		const cls = (/\bclass="([^"]*)"/.exec(m[1]!)?.[1] ?? '').split(/\s+/).filter(Boolean);
+		const display = cls.filter((c) => DISPLAY.test(c));
+		if (display.some((c) => c !== 'inline-block')) problems.push(`box display ${display.join(' ')}`);
+		if (display.includes('inline-block') && !cls.includes('max-w-full')) problems.push('inline-block box without max-w-full');
+		if (!cls.includes('[overflow-wrap:anywhere]')) problems.push('box without [overflow-wrap:anywhere]');
+		for (const c of cls.filter((x) => HOLDS_SIDEWAYS.test(x) || HIDES.test(x))) problems.push(`box class ${c}`);
+		const inner = m[2]!;
+		for (const p of inner.matchAll(/<span\b([^>]*)>/g)) {
+			// A piece without a class attribute is a finding too, not a piece the removal below swallows.
+			const pc = (/\bclass="([^"]*)"/.exec(p[1]!)?.[1] ?? '').split(/\s+/).filter(Boolean);
+			if (!pc.includes('break-all') || !pc.includes('max-w-full')) problems.push(`piece ${pc.join(' ') || '(no class)'}`);
+			for (const c of pc.filter((x) => HIDES.test(x))) problems.push(`piece class ${c}`);
+		}
+		const outside = inner.replace(/<span\b[^>]*>[^<]*<\/span>/g, '').replace(/<wbr>/g, '');
+		if (outside.trim() !== '') problems.push(`text outside a piece: ${outside.trim().slice(0, 40)}`);
+	}
+	return problems;
+}
+
 /** The classes of the question box: the one opening tag that carries `data-prompt-markdown`. */
 function boxClasses(): string[] {
 	const tags = [...CHATVIEW.matchAll(/<div\b[^>]*>/g)].map((m) => m[0]).filter((tag) => tag.includes('data-prompt-markdown'));
@@ -85,13 +116,37 @@ describe('a question in the question card hides nothing sideways', () => {
 		expect(sideways).toEqual([]);
 	});
 
-	it('the box a value of outside text is shown in wraps like the text around it', () => {
-		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'a long value' }, { kind: 'frame', text: '?' }], { box: true });
-		const boxes = [...html.matchAll(/<bdi\b[^>]*\bdata-foreign-value\b[^>]*>/g)].map((m) => m[0]);
-		expect(boxes, 'the value is rendered in its box').toHaveLength(1);
-		const cls = (/\bclass="([^"]*)"/.exec(boxes[0]!)?.[1] ?? '').split(/\s+/).filter(Boolean);
-		expect(cls.length, 'the box has classes').toBeGreaterThan(0);
-		expect(cls.filter((c) => HOLDS_SIDEWAYS.test(c) || /^(block|inline-block|flex|inline-flex|grid|inline-grid|table|inline-table|contents)$/.test(c))).toEqual([]);
+	it('a value\'s box is one unit and stays inside the card: no text in it lies outside a piece that breaks', () => {
+		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: `${'x'.repeat(200)} tracking-beispiel.ch/a_b` }, { kind: 'frame', text: '?' }]);
+		expect([...html.matchAll(/<bdi\b[^>]*\bdata-foreign-value\b[^>]*>/g)], 'the value is rendered in its box').toHaveLength(1);
+		expect(valueBoxProblems(html)).toEqual([]);
+	});
+
+	it('the check of the value box refuses what would hold a line sideways or hide a value', () => {
+		const piece = (cls: string, text: string): string => `<span class="${cls}">${text}</span>`;
+		const box = (cls: string, inner: string): string => `<p>a <bdi data-foreign-value dir="ltr" class="${cls}">${inner}</bdi> b</p>`;
+		const ok = piece('inline-block max-w-full break-all', 'abc');
+		// The control passes first, so the refusals below are the check's and not an empty match.
+		expect(valueBoxProblems(box('border inline-block max-w-full [overflow-wrap:anywhere]', ok))).toEqual([]);
+		expect(valueBoxProblems(box('border inline-block [overflow-wrap:anywhere]', ok)), 'inline-block without max-w-full').not.toEqual([]);
+		expect(valueBoxProblems(box('border block max-w-full [overflow-wrap:anywhere]', ok)), 'another display').not.toEqual([]);
+		expect(valueBoxProblems(box('border inline-block max-w-full whitespace-nowrap', ok)), 'a class that holds a line').not.toEqual([]);
+		expect(valueBoxProblems(box('border inline-block max-w-full [overflow-wrap:anywhere]', piece('inline-block max-w-full', 'abc'))), 'a piece without break-all').not.toEqual([]);
+		expect(valueBoxProblems(box('border inline-block max-w-full [overflow-wrap:anywhere]', piece('inline-block break-all', 'abc'))), 'a piece without max-w-full').not.toEqual([]);
+		expect(valueBoxProblems(box('border inline-block max-w-full [overflow-wrap:anywhere]', `${ok}<wbr>loose`)), 'text outside a piece').not.toEqual([]);
+		expect(valueBoxProblems(box('border inline-block max-w-full', ok)), 'no fallback on the box').not.toEqual([]);
+		expect(valueBoxProblems(box('border inline-block max-w-full [overflow-wrap:anywhere]', '<span>abc</span>')), 'a piece without a class').not.toEqual([]);
+		for (const hides of ['hidden', 'invisible', 'sr-only', 'opacity-0']) {
+			expect(valueBoxProblems(box(`border inline-block max-w-full [overflow-wrap:anywhere] ${hides}`, ok)), `the box ${hides}`).not.toEqual([]);
+			expect(valueBoxProblems(box('border inline-block max-w-full [overflow-wrap:anywhere]', piece(`inline-block max-w-full break-all ${hides}`, 'abc'))), `a piece ${hides}`).not.toEqual([]);
+		}
+	});
+
+	it('the card counts what lies below its edge by height, so a box of several lines is counted in full', () => {
+		// `measureQuestion` reads scrollHeight and the content's bottom in pixels and divides by the
+		// line height only then; nothing in the box clamps by a count of lines.
+		expect(CHATVIEW).toMatch(/contentLeftBelow\(\{ scrollHeight: el\.scrollHeight, clientHeight: el\.clientHeight/);
+		expect(boxClasses().filter((c) => /line-clamp|\[-webkit-box|-webkit-line-clamp/.test(c))).toEqual([]);
 	});
 
 	it('every tag the question can carry either wraps unaided or has its rule in the box', () => {

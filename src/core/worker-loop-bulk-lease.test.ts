@@ -171,7 +171,7 @@ describe('a bulk loop that lost its run lease to another process', () => {
     restores.push(() => { err.mockRestore(); });
     const { loop, notify } = makeLoop();
     await loop.tick();
-    await vi.waitFor(() => expect(err.mock.calls.some((c) => String(c[0]).includes('lost its run lease to another engine process; this loop stopped writing'))).toBe(true), { timeout: 10_000 });
+    await vi.waitFor(() => expect(err.mock.calls.some((c) => String(c[0]).includes('no longer holds its run lease; this loop stopped writing'))).toBe(true), { timeout: 10_000 });
     expect(err.mock.calls.filter((c) => String(c[0]).includes('this loop stopped writing'))).toHaveLength(1);
     expect(trig(tid)).toEqual(before);
     expect(notify).not.toHaveBeenCalled();

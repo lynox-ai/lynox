@@ -19,8 +19,11 @@ import type Database from 'better-sqlite3';
 import type { NotificationMessage } from './notification-router.js';
 import type { NoticeLanguage } from './notice-language.js';
 import type { RequestPrincipal } from './request-principal.js';
-import { MANDATE_TAG_PREFIX, planAuthorshipOfWorkflow, planMandate, planMembers, principalHasEnded } from './request-principal.js';
+import {
+  MANDATE_TAG_PREFIX, creatorCovered, editorCovered, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate, planMembers, principalHasEnded,
+} from './request-principal.js';
 import { processErrorText } from './error-egress.js';
+import { liveIn } from './mandate-ends.js';
 
 /**
  * On since the owner can take a plan over from the view (641c-2): a pause without a way out would
@@ -68,6 +71,12 @@ export interface PausedFor {
   readonly closedPrompt: boolean;
   /** Set by the advance warning before an end. */
   readonly warned?: boolean | undefined;
+  /**
+   * When this entry was written (unix seconds, the `nowS` of the pause that added it; a later pause
+   * of the same mandate keeps it). Its roles are the marks as they stood then, so a takeover after
+   * it (`covered_at`) covers them (`plan-takeover.ts`). Missing on an entry written before the field.
+   */
+  readonly recordedAt?: number | undefined;
 }
 
 /** A `mandate_ends` row. */
@@ -170,12 +179,16 @@ export function consentLetsThrough(row: Pick<PausePlanRow, 'effect' | 'confirmed
   return !(unstamped && (row.edited_by ?? row.created_by ?? '').startsWith(MANDATE_TAG_PREFIX));
 }
 
-/** The roles a member has on one side of the plan, from that side's columns. */
+/**
+ * The roles a member has on one side of the plan, from that side's columns. A mark the owner took
+ * over (its covered copy, `creatorCovered`/`editorCovered`) is the owner's now and gives no role.
+ */
 function rolesOn(a: WorkflowAuthorRow, member: Extract<RequestPrincipal, { kind: 'mandate' }>, side: 'trigger' | 'workflow'): PauseRole[] {
   const tag = `${MANDATE_TAG_PREFIX}${member.email}`;
+  const cover = planAuthorshipOf(a);
   const roles: PauseRole[] = [];
-  if (a.created_by === tag && a.created_mandate_id === (member.mandateId ?? null)) roles.push(side === 'trigger' ? 'created' : 'workflow-created');
-  if (a.mandate_editor === tag && a.mandate_editor_id === (member.mandateId ?? null)) roles.push(side === 'trigger' ? 'edited' : 'workflow-edited');
+  if (a.created_by === tag && a.created_mandate_id === (member.mandateId ?? null) && !creatorCovered(cover)) roles.push(side === 'trigger' ? 'created' : 'workflow-created');
+  if (a.mandate_editor === tag && a.mandate_editor_id === (member.mandateId ?? null) && !editorCovered(cover)) roles.push(side === 'trigger' ? 'edited' : 'workflow-edited');
   return roles;
 }
 
@@ -277,7 +290,7 @@ export function writePause(db: Database.Database, id: string, entries: readonly 
     const { entries: before, broken } = pausedForOf(stored.paused_for);
     if (broken) process.stderr.write(`[lynox] plan ${id}: the record of who ended could not be read and is written again\n`);
     const merged = [...before];
-    for (const e of entries) if (!merged.some((m) => m.mandateId === e.mandateId)) merged.push(e);
+    for (const e of entries) if (!merged.some((m) => m.mandateId === e.mandateId)) merged.push({ ...e, recordedAt: nowS });
     if (broken || merged.length !== before.length) {
       db.prepare('UPDATE triggers SET paused_for = ? WHERE id = ?').run(JSON.stringify(merged), id);
     }
@@ -348,7 +361,7 @@ export function pausedDoneReaderOf(
   return {
     getWorkflowExact: (id) => history.getWorkflowExact(id),
     getWorkflowAuthorship: (id) => history.getWorkflowAuthorship(id),
-    isLive: (id) => ends.isLive(id),
+    isLive: liveIn(ends),
     scheduleRefusal,
   };
 }

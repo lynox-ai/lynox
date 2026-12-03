@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-	import { moreLabel, moreText, segments } from '../utils/plan-takeover.js';
+	import { gluedSegments, moreLabel, moreText, type Segment } from '../utils/plan-takeover.js';
 	import type { FoldGroup } from '../utils/fold-group.svelte.js';
 	// A sentence of lynox's with the values someone else wrote in it (marked by `shownValue`) set
 	// apart, each in its own isolated element: a value cannot pass for lynox's words, nor turn the
@@ -22,6 +22,9 @@
 	// the sentence, and pressing it puts the remaining titles in its place, in the same sentence,
 	// each in its own box. There is no folding back. Focus goes to the first title it put in, so a
 	// keyboard or screen reader carries on where the button was.
+	// Punctuation right behind a box or the button (`gluedSegments`) is drawn with it in one element
+	// that does not wrap (`data-glued`), so it never stands alone at the start of the next line. The
+	// box inside it wraps as before (`whitespace-normal`): a long value still breaks within its box.
 	let { text, mono = true, group = undefined }: { text: string; mono?: boolean; group?: FoldGroup | undefined } = $props();
 	// Given the dialog's fold group (`group`), a press opens the same list in every
 	// sentence that names it; on its own, the text the list was opened for: new text (another
@@ -35,4 +38,4 @@
 	const focusFirst = (node: HTMLElement): void => { node.focus(); };
 </script>
 
-{#each segments(text) as s, i (i)}{#if s.more !== undefined}{#if isOpen(s.more.key)}{#each s.more.pieces as p, j (j)}{#if p.foreign}{#if pressedFor === text && j === s.more.pieces.findIndex((q) => q.foreign)}<bdi data-foreign-value tabindex="-1" use:focusFirst class="{VALUE_BOX} {mono ? 'font-mono' : ''} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">{p.text}</bdi>{:else}<bdi data-foreign-value class="{VALUE_BOX} {mono ? 'font-mono' : ''}">{p.text}</bdi>{/if}{:else}{p.text}{/if}{/each}{:else}{gap}<button type="button" class="underline underline-offset-2 rounded-[var(--radius-sm)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" aria-expanded="false" aria-label={moreLabel(s.more.n)} data-testid="plans-more" onclick={() => press(s.more!.key)}>{moreText(s.more.n)}</button>{/if}{:else if s.foreign}<bdi data-foreign-value class="{VALUE_BOX} {mono ? 'font-mono' : ''}">{s.text}</bdi>{:else}{s.text}{/if}{/each}
+{#snippet value(p: Segment, focus: boolean, glued: boolean)}{#if focus}<bdi data-foreign-value tabindex="-1" use:focusFirst class="{VALUE_BOX} {mono ? 'font-mono' : ''}{glued ? ' whitespace-normal' : ''} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">{p.text}</bdi>{:else}<bdi data-foreign-value class="{VALUE_BOX} {mono ? 'font-mono' : ''}{glued ? ' whitespace-normal' : ''}">{p.text}</bdi>{/if}{/snippet}{#snippet moreButton(n: number, key: string, glued: boolean)}<button type="button" class="underline underline-offset-2 rounded-[var(--radius-sm)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent{glued ? ' whitespace-normal' : ''}" aria-expanded="false" aria-label={moreLabel(n)} data-testid="plans-more" onclick={() => press(key)}>{moreText(n)}</button>{/snippet}{#each gluedSegments(text) as s, i (i)}{#if s.more !== undefined}{#if isOpen(s.more.key)}{@const pieces = s.opened ?? []}{@const last = pieces.length - 1}{@const first = pieces.findIndex((q) => q.foreign)}{#each pieces as p, j (j)}{@const tail = p.tail + (j === last ? s.tail : '')}{#if p.foreign}{#if tail !== ''}<span data-glued class="whitespace-nowrap">{@render value(p, pressedFor === text && j === first, true)}{tail}</span>{:else}{@render value(p, pressedFor === text && j === first, false)}{/if}{:else}{p.text}{tail}{/if}{/each}{:else}{gap}{#if s.tail !== ''}<span data-glued class="whitespace-nowrap">{@render moreButton(s.more.n, s.more.key, true)}{s.tail}</span>{:else}{@render moreButton(s.more.n, s.more.key, false)}{/if}{/if}{:else if s.foreign}{#if s.tail !== ''}<span data-glued class="whitespace-nowrap">{@render value(s, false, true)}{s.tail}</span>{:else}{@render value(s, false, false)}{/if}{:else}{s.text}{/if}{/each}

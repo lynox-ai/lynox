@@ -271,7 +271,10 @@ describe('the result sentences (U-484 N2)', () => {
     expect(`${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_NEXT_RUN}`).toBe('The run did not continue: its question had been asked in another chat, and this task now runs under a delegated access, so it does not take an answer from there. The next scheduled run asks again if it needs to.');
   });
   it('a one-shot says it does not run again, and what starting it again does', () => {
-    expect(`${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_ONE_SHOT}`).toBe('The run did not continue: its question had been asked in another chat, and this task now runs under a delegated access, so it does not take an answer from there. It does not run again on its own. Starting it again runs it from the beginning, including the steps before the question; check first what it already did.');
+    const sentence = `${FOREIGN_ANSWER_RESULT} ${FOREIGN_ANSWER_ONE_SHOT}`;
+    expect(sentence).toBe('The run did not continue: its question had been asked in another chat, and this task now runs under a delegated access, so it does not take an answer from there. It does not run again on its own. Starting it again reruns the steps before the question too; check first what they already did.');
+    // The task listing cuts a stored result at 300 characters; the sentence is read whole there.
+    expect(sentence.length).toBeLessThan(300);
   });
 });
 
