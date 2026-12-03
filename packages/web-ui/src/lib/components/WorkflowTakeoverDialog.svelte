@@ -128,7 +128,7 @@
 				return false;
 			}
 			const parsed = res.ok ? parseWorkflowTakeoverPreview(body) : null;
-			if (parsed === null) { error = loadFailedText(); return false; }
+			if (parsed === null) { error = loadFailedText(res); return false; }
 			preview = parsed;
 			return true;
 		} catch {

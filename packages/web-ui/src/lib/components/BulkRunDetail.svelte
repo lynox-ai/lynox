@@ -501,8 +501,9 @@
 				if (runId !== id) return null;
 				// A refusal that names a value is not put in the run's place, where it would be drawn
 				// without its value set apart: the page says loading failed, and the refusal shows
-				// below the run once it loads.
-				if (error && !refusal.includes(VALUE_OPEN)) error = refusal;
+				// below the run once it loads. Nor is the rate limit's: it asks to try the act again,
+				// and in the run's place there is no button to try it with, only the reload.
+				if (error && !refusal.includes(VALUE_OPEN) && r.status !== 429) error = refusal;
 			} else {
 				// A started run that halts on its limit later offers an empty field, not this one.
 				capInput = '';
@@ -547,8 +548,9 @@
 				if (runId !== id) return null;
 				// A refusal that names a value is not put in the run's place, where it would be drawn
 				// without its value set apart: the page says loading failed, and the refusal shows
-				// below the run once it loads.
-				if (error && !refusal.includes(VALUE_OPEN)) error = refusal;
+				// below the run once it loads. Nor is the rate limit's: it asks to try the act again,
+				// and in the run's place there is no button to try it with, only the reload.
+				if (error && !refusal.includes(VALUE_OPEN) && r.status !== 429) error = refusal;
 			} else {
 				capInput = '';
 			}
