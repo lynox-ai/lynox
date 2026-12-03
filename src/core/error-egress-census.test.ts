@@ -7,7 +7,8 @@
  * The census is by FORM, not by data flow: it sees the shapes listed in `rawText` and nothing
  * else, and only in calls `sinkKind` names; a shape not listed there passes. A printed name counts
  * when its declaration, as the name resolves, holds such a shape (`const msg = err.message`); a
- * name declared from another name, or assigned later, is not followed. And it counts per file: one raw sink removed and another added in the same file passes. The existing sites are frozen per file with their count, NOT judged safe one by one:
+ * name declared from another name, or assigned later, is not followed, nor is a name bound by
+ * destructuring (`const { message } = err`) or text joined with `+`. And it counts per file: one raw sink removed and another added in the same file passes. The existing sites are frozen per file with their count, NOT judged safe one by one:
  * most write internal state errors (SQLite, init, the file system) on paths that carry no
  * provider answer; the ones judged by hand are named in `JUDGED` (whole files) and
  * `JUDGED_SINKS` (single sinks). Neither exempts anything: the counts still hold, and a judgement
@@ -102,6 +103,9 @@ function aliasHit(node: ts.Expression, kind: 'stderr' | 'console', follow: boole
   if (!follow || !ts.isIdentifier(n) || ERRISH.test(n.text)) return null;
   const init = declaredValue(n);
   if (init === null) return null;
+  // A name given the error itself, or its text kept in a property (`const detail = err`,
+  // `const failure = f.error`), prints that error wherever the name is printed.
+  if (errish(init)) return `${n.text} = ${init.getText()}`;
   const hit = rawText(init, kind, true, false);
   return hit === null ? null : `${n.text} = ${hit}`;
 }
@@ -531,8 +535,11 @@ it('sees a name declared with a raw form, also inside a call, and a logger hande
     'process.stderr.write(`i ${result.body}\\n`);',
     'process.stderr.write(`ok ${JSON.stringify({ body: 1 })}\\n`);',
     'process.stderr.write(`ok ${msg.length}\\n`);',
+    'const detail2 = err; process.stderr.write(`j ${detail2}\\n`);',
+    'const failure = f.error; process.stderr.write(`k ${failure}\\n`);',
+    'const named = err.name; process.stderr.write(`ok ${named}\\n`);',
   ].join('\n');
-  expect(census('probe.ts', src).map((l) => l.split(':')[1]?.split(' ')[0])).toEqual(['2', '3', '4', '7', '12', '14', '15', '19', '21', '22']);
+  expect(census('probe.ts', src).map((l) => l.split(':')[1]?.split(' ')[0])).toEqual(['2', '3', '4', '7', '12', '14', '15', '19', '21', '22', '25', '26']);
 });
 
 // Parses every source file under src/ with the TypeScript compiler. Under coverage in CI this test

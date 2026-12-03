@@ -425,7 +425,7 @@ export class WebPushNotificationChannel implements NotificationChannel {
           } else {
             failed++;
             if (!isMandateTag(sub.created_by)) failedOwner++;
-            // The push service's answer can quote what it was sent.
+            // Reduced on an exact instance, as every channel failure is.
             process.stderr.write(
               `[web-push] failed for ${sub.endpoint.slice(0, 50)}…: ${processErrorText(err)}\n`,
             );
