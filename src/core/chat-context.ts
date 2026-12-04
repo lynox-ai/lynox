@@ -821,7 +821,7 @@ function folderUidOf(v: string): { folder: string; uid: number } | null {
  */
 function replyRoute(
   r: { readAccountId?: string | undefined; originalFolderUid: string },
-  shown: { sender: boolean; subject: boolean; date: boolean; folder: boolean },
+  shown: { sender: boolean; subject: boolean; date: boolean; since: boolean; folder: boolean },
   acct: string,
   accountUidsStable: (id: string) => boolean,
 ): string {
@@ -834,14 +834,16 @@ function replyRoute(
     if (by.length === 0) return `Neither its sender nor its subject can be searched for: ask the user which mail this replies to. `;
     const also = [
       ...(shown.folder ? ['folder set to its folder'] : []),
-      ...(shown.date ? ['since set to the day before its date'] : []),
+      ...(shown.since ? ['since set to the day before its date'] : []),
     ];
     return `Find the original with mail_search, using what the first block shows under "In reply to": ${[...by, ...also].join(', ')} — ` +
       `first in account "${acct}", then with account omitted, which searches every account. ` +
       (shown.date
         ? `If it finds several, take the earliest dated on or after the original's date; if that does not single one out, ask the user. `
         : `If it finds several, ask the user which one. `) +
-      `If it finds none, ask the user. ` +
+      // A sender's clock can be ahead of when the mail arrived, which is what the server's since
+      // goes by: no hit with since is worth one more search without it.
+      (shown.since ? `If it finds none, search again without since; if that finds none, ask the user. ` : `If it finds none, ask the user. `) +
       // Without its folder the search looks in the inbox, where a later mail of the same thread
       // matches the same sender and subject.
       (at !== null && !shown.folder
@@ -887,6 +889,11 @@ function resolveApprovalContext(id: string, approvals: ChatApprovalReader | null
   const origSubjectWhole = original !== null && !origSubject.endsWith('…') && origSubject !== '';
   const origSender = original === null ? '' : oneLine(plainAddresses(original.from)[0] ?? '', MAX_NAME_CHARS);
   const origDate = original === null ? '' : isoDay(original.date);
+  // A sender can date a mail ahead, and a mail server's SINCE goes by when it arrived. A date after
+  // the day the entry was filed cannot be when it arrived: it bounds nothing, so the search does
+  // not start from it.
+  const filedDay = isoDay(entry.createdAt);
+  const origDateBounds = origDate !== '' && (filedDay === '' || origDate <= filedDay);
   const origAt = filing.kind === 'mail_reply' ? folderUidOf(filing.payload.originalFolderUid) : null;
   // A folder the block cannot show as it is — cut, or with its spacing collapsed — is treated like
   // a cut subject: not shown, not searched in, and no uid pointed at in it. IMAP uids hold per
@@ -932,7 +939,7 @@ function resolveApprovalContext(id: string, approvals: ChatApprovalReader | null
     // The date is the original's UTC day, a mail server's SINCE goes by its own: a day earlier
     // keeps a mail from near midnight in the search.
     send = replyRoute(filing.payload, {
-      sender: origSender !== '', subject: origSubjectWhole, date: origDate !== '', folder: origFolder !== '',
+      sender: origSender !== '', subject: origSubjectWhole, date: origDate !== '', since: origDateBounds, folder: origFolder !== '',
     }, acct, (a) => approvals.accountUidsStable(a)) +
       `Pass to and cc as in the draft unless the user changes them. ` +
       // mail_reply takes no subject: a reply goes out with the original's, "Re:" added unless it has one.
