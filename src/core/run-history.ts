@@ -3488,6 +3488,16 @@ export class RunHistory {
   }
 
   /**
+   * The ids of every run of the workflow `workflowId`, nested ones included: the runs whose chats
+   * decide whether a reader may see the words of a plan on that workflow (`GET /api/triggers`). A
+   * workflow that never ran has none. Throws what the read throws.
+   */
+  getWorkflowRunIds(workflowId: string): string[] {
+    return (this.db.prepare("SELECT id FROM pipeline_runs WHERE workflow_id = ? AND status != 'planned'")
+      .all(workflowId) as Array<{ id: string }>).map((r) => r.id);
+  }
+
+  /**
    * The chat a pipeline run was started from, by its exact id: `null` for a run no chat
    * started (or an older row), `undefined` for no such run. Not part of {@link getPipelineRun},
    * whose row the run API sends as it is.

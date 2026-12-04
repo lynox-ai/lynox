@@ -553,6 +553,24 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
+/**
+ * A trigger-list row for a plan whose workflow ran from a chat the reader may not read: what GET
+ * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
+ * instruction, its parameters, its last result and its workflow's name leave (`title_workflow`,
+ * and the completed plan's hint takes the form without a name). `chat_unreadable` tells the view
+ * to say so in place of the title.
+ */
+export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result'> & { chat_unreadable: true } {
+  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown };
+  const done = row.paused_done_workflow;
+  return {
+    ...rest,
+    title: '',
+    ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { name: null, refused: 'unreadable' as const } }),
+    chat_unreadable: true,
+  };
+}
+
 /** Why a new plan on a completed paused plan's workflow would be refused, as the trigger list says it. */
 export type PausedDoneRefused = 'foreign' | 'unreadable' | NewPlanRefusalKind;
 
@@ -10545,6 +10563,23 @@ export class LynoxHTTPApi {
         const reason = refused ?? storedRunCause(trigger);
         return reason === null ? null : { blocked_reason: reason };
       };
+      // A plan on a workflow that is not saved carries the words of the chats its workflow ran
+      // from: its title, the workflow's name, its instruction. Where one of those runs is from a
+      // chat this reader may not read, the row keeps only that it exists, its schedule and status,
+      // by the rule GET /api/workflows leaves such runs out by (`_unreadableChats`). A saved
+      // workflow is the tenant's (READS). Fail-closed: a run list or a check that cannot be read
+      // hides the words.
+      const chatUnreadable = (trigger: TriggerRecord): boolean => {
+        if (isOwnerPrincipal(principal)) return false;
+        if (trigger.effect !== 'run_workflow' || !trigger.pipeline_id) return false;
+        try {
+          if (!history) return true;
+          if (history.getWorkflowExact(trigger.pipeline_id)?.template === true) return false;
+          return this._unreadableChats(principal, history.getWorkflowRunIds(trigger.pipeline_id)).size > 0;
+        } catch {
+          return true;
+        }
+      };
       const triggers = rows
         .map((trigger) => {
           const starter = loop?.runningStarterTag(trigger.id);
@@ -10563,7 +10598,7 @@ export class LynoxHTTPApi {
           if (isBulk && trigger.bulk_run_id !== undefined) {
             try { bulkSystem = bulkLedgerForList?.getRunForApply(trigger.bulk_run_id)?.targetSystem; } catch { bulkSystem = undefined; }
           }
-          return {
+          const row = {
             ...triggerForRoute(trigger, principal, chatExists),
             running: visible,
             stoppable: visible && loop?.runningStoppable(trigger.id) === true,
@@ -10588,6 +10623,7 @@ export class LynoxHTTPApi {
             // could not be read: the view then gives the condition, as before.
             ...pausedDoneWorkflowField(trigger, doneReader),
           };
+          return chatUnreadable(trigger) ? withoutChatWords(row) : row;
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.

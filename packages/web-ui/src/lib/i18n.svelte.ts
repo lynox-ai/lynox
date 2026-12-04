@@ -2959,6 +2959,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.create_in_chat': { de: 'Neuer Trigger', en: 'New trigger' },
 	'triggers.create_in_chat_prompt': { de: 'Ich möchte einen neuen Trigger erstellen (z.B. einen Zeitplan oder eine Beobachtung).', en: "I'd like to create a new trigger (e.g. a schedule or a watch)." },
 	'triggers.manage_in_chat': { de: 'Im Chat verwalten', en: 'Manage in chat' },
+	'triggers.unreadable_chat_title': { de: 'Plan aus einem Chat, den du nicht lesen kannst', en: 'Plan from a chat you cannot read' },
 	'recipients.button': { de: 'Empfänger bestätigen', en: 'Confirm recipients' },
 	'recipients.confirm_title': { de: 'Empfänger dieses Triggers bestätigen?', en: "Confirm this trigger's recipients?" },
 	'recipients.confirm_body': { de: 'Dieser Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, wer ihn angelegt hat. Bestätigst du, zählen die Empfänger in dieser Anweisung als von dir genannt, und der Trigger sendet wieder an sie. Ändert jemand anderes den Trigger später, gilt deine Bestätigung nicht mehr.', en: 'This trigger dates from before an update, so lynox cannot tell who set it up. If you confirm, the recipients in these instructions count as named by you, and the trigger sends to them again. If someone else changes the trigger later, your confirmation no longer applies.' },
