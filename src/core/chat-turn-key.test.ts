@@ -364,6 +364,119 @@ describe('a turn refused before its run', { timeout: 60_000 }, () => {
   });
 });
 
+describe('a keyed turn whose question could not be written ahead of its run', { timeout: 60_000 }, () => {
+  /**
+   * The thread store's writes of messages fail while `failing(n)` holds for the n-th one, as on a
+   * full or locked disk. Returns the writes as they were asked for, failed ones included.
+   */
+  function failWrites(engine: Engine, failing: (n: number) => boolean): Array<{ roles: string; key: string | undefined; failed: boolean }> {
+    const store = engine.getThreadStore()!;
+    const write = store.appendMessages.bind(store);
+    const asked: Array<{ roles: string; key: string | undefined; failed: boolean }> = [];
+    vi.spyOn(store, 'appendMessages').mockImplementation((...args: Parameters<typeof write>) => {
+      const failed = failing(asked.length + 1);
+      asked.push({ roles: args[1].map((m) => m.role).join(','), key: args[6], failed });
+      if (failed) throw new Error('disk I/O error');
+      write(...args);
+    });
+    return asked;
+  }
+
+  /** The stored rows that carry a key, as role and key. */
+  function keyedRows(engine: Engine, session: Session): Array<[string, string]> {
+    return rowsOf(engine, session).filter((r) => r.client_key !== null).map((r) => [r.role, r.client_key ?? '']);
+  }
+
+  it('the run\'s first checkpoint writes the question with the key on its row, and on no answer or tool result row', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const asked = failWrites(engine, (n) => n === 1);
+    handler.mockResolvedValue('probed');
+    mockProcess.mockResolvedValueOnce(toolUse('t1', {})).mockResolvedValueOnce(endTurn('done'));
+    await session.run('hello', { clientKey: KEY });
+
+    // Control: the write that failed is the question ahead of the run, with its key.
+    expect(asked[0]).toEqual({ roles: 'user', key: KEY, failed: true });
+    const rows = rowsOf(engine, session);
+    // Control: the turn left rows the key must not go on, a tool result (a user row) among them.
+    expect(rows.map((r) => r.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
+    expect(rows[0]!.content_json).toContain('hello');
+    expect(rows.slice(1).every((r) => r.client_key === null)).toBe(true);
+    // The client finds its message after a reload.
+    const shown = projectMessages(rows as Parameters<typeof projectMessages>[0]);
+    expect(shown.filter((m) => 'client_key' in m).map((m) => [m.role, m.client_key])).toEqual([['user', KEY]]);
+  });
+
+  it('when the checkpoint fails too, the end of the run writes the question with the key on its row only', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const asked = failWrites(engine, (n) => n <= 2);
+    mockProcess.mockResolvedValueOnce(endTurn('done'));
+    await session.run('hello', { clientKey: KEY });
+
+    // Control: the question ahead of the run and the checkpoint failed, a third write followed.
+    expect(asked.map((w) => [w.roles, w.failed])).toEqual([['user', true], ['user,assistant', true], ['user,assistant', false]]);
+    expect(rowsOf(engine, session).map((r) => r.role)).toEqual(['user', 'assistant']);
+    expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
+  });
+
+  it('after a stop that keeps the steps so far, the question is written with the key on its row only', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const disk = { full: true };
+    const asked = failWrites(engine, () => disk.full);
+    handler.mockResolvedValue('probed');
+    mockProcess
+      .mockResolvedValueOnce(toolUse('t1', {}))
+      .mockImplementationOnce(() => new Promise((_res, rej) => { setTimeout(() => rej(new Error('Aborted')), 30); }));
+    const turn = session.run('find the numbers', { clientKey: KEY });
+    await untilCalls(2);
+    disk.full = false;
+    session.abort();
+    await expect(turn).rejects.toBeInstanceOf(RunAbortedError);
+
+    // Control: nothing of the turn was written before the stop, so the stop writes all of it.
+    expect(asked.filter((w) => !w.failed).map((w) => w.roles)).toEqual(['user,assistant,user']);
+    const rows = rowsOf(engine, session);
+    expect(rows.map((r) => [r.role, r.display_only])).toEqual([['user', 0], ['assistant', 0], ['user', 0], ['assistant', 1]]);
+    expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
+    expect(rows[0]!.content_json).toContain('find the numbers');
+  });
+
+  it('a stop before the agent heard the question writes the question with the key on its row', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    // The stop comes while the question is being written ahead of the run, which then fails.
+    const store = engine.getThreadStore()!;
+    const write = store.appendMessages.bind(store);
+    let first = true;
+    vi.spyOn(store, 'appendMessages').mockImplementation((...args: Parameters<typeof write>) => {
+      if (first) { first = false; session.abort(); throw new Error('disk I/O error'); }
+      write(...args);
+    });
+    await expect(session.run('hello', { clientKey: KEY })).rejects.toBeInstanceOf(RunAbortedError);
+
+    // Control: the model was never called; the question and the stop are on disk.
+    expect(mockProcess).not.toHaveBeenCalled();
+    const rows = rowsOf(engine, session);
+    expect(rows.map((r) => [r.role, r.display_only])).toEqual([['user', 0], ['assistant', 1]]);
+    expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
+  });
+
+  it('a turn without a key writes no key on any row when its question could not be written ahead', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const asked = failWrites(engine, (n) => n === 1);
+    mockProcess.mockResolvedValueOnce(endTurn('done'));
+    await session.run('hello');
+
+    expect(asked[0]).toEqual({ roles: 'user', key: undefined, failed: true });
+    expect(rowsOf(engine, session).map((r) => r.role)).toEqual(['user', 'assistant']);
+    expect(keyedRows(engine, session)).toEqual([]);
+  });
+});
+
 describe('a keyed turn sent again after it did not finish', { timeout: 60_000 }, () => {
   it('after a failure: the new run hands the model the question, which the history holds once, before the answer', async () => {
     const engine = await boot();

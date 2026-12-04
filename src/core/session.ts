@@ -80,7 +80,7 @@ import { noticeLanguage, type NoticeLanguage } from './notice-language.js';
 import type { Engine, RunContext, AccumulatedUsage, LynoxHooks } from './engine.js';
 import { capSecretsListing, setupHistorySubscriptions } from './engine-init.js';
 import { ReadOutsideUnrecordedError, allowedTargetsKey } from './thread-store.js';
-import { persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
+import { appendDelta, persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
 import { buildDisplayNoteContent, type BudgetNoteRef } from './render-projection.js';
 import { buildPostCompactionMessages } from './compaction-messages.js';
 import { buildCompactionSummaryPrompt } from './compaction-prompt.js';
@@ -553,6 +553,8 @@ export class Session {
   /** The tag this session's current (or last) run writes with (`runAuthorTag`). Null before the
    *  first run: nothing is written as anyone's then. */
   private _runAuthor: string | null = null;
+  /** The chat client's key of the current (or last) user run's message (`ChatRunIdempotency`). */
+  private _runClientKey: string | undefined;
   /** A run of someone other than the owner happened in this session, or its thread's row named
    *  another creator when it opened (PRD B6, see `_run`). Never reset. */
   private _foreignRunHere = false;
@@ -1115,6 +1117,9 @@ export class Session {
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
     // The chat client's key of this turn's message: only a turn a person sent carries one.
     const runClientKey = runOptions?.internal === true ? undefined : runOptions?.clientKey;
+    // For the eager checkpoint, which writes outside this frame (`_persistMessages`). An internal
+    // run leaves it alone: it persists no message rows, and the user run it serves keeps its key.
+    if (runOptions?.internal !== true) this._runClientKey = runClientKey;
 
     // Serialize user turns behind an in-flight background auto-compaction: it
     // mutates session-shared state (the message buffer + the cheap-tier
@@ -1874,11 +1879,11 @@ export class Session {
           if (newMessages.length > 0) {
             // Combined append + rollup in one transaction (P1). Seqs start at
             // MAX(seq)+1 (deletion-safe), message_count tracks total rows.
-            threadStore.appendMessages(this.sessionId, newMessages, threadStore.getNextSeq(this.sessionId), {
+            appendDelta(threadStore, this.sessionId, newMessages, threadStore.getNextSeq(this.sessionId), {
               message_count: totalCount + newMessages.length,
               total_tokens: rollupTokens,
               total_cost_usd: rollupCost,
-            });
+            }, runClientKey, agent.currentUserTurn?.());
             // Advance the identity mark so a back-to-back eager checkpoint (or
             // the next run) sees these rows as already durable.
             agent.markPersisted(newMessages.length);
@@ -2187,6 +2192,7 @@ export class Session {
           before: keep.before,
           unpersisted: runAgent.getUnpersistedTail(),
           onPersisted: (n) => runAgent.markPersisted(n),
+          keyOn: runAgent.currentUserTurn?.() ?? null,
         },
         // runStartSeq is the seq of this run's first row (the durably-persisted
         // user message). Flipping from here marks exactly this run's footprint
@@ -2709,6 +2715,8 @@ export class Session {
       sessionId: this.sessionId,
       delta: agent.getUnpersistedTail(),
       onPersisted: (count) => agent.markPersisted(count),
+      clientKey: this._runClientKey,
+      keyOn: agent.currentUserTurn?.(),
     });
     // Stamp the durable boundary (run buffer high-water seq) into the run
     // registry so a reconnecting client replays from exactly here (Tier 2).

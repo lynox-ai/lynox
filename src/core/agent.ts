@@ -2052,6 +2052,16 @@ export class Agent implements IAgent {
   private _interruptKeep: { count: number; before: number } | null = null;
   /** `before` for the current run, fixed at its start. */
   private _unpersistedAheadOfQuestion = 0;
+  /** The question of the latest `send()`, held by identity (as `_keepCompletedPrefix` holds it). */
+  private _currentUserTurn: BetaMessageParam | null = null;
+
+  /** The question of the latest `send()`, as the very object in the buffer. A writer of the
+   *  persist delta passes it to `ThreadStore.appendMessages` (`keyOn`), so the client's key goes
+   *  on that row and no other when the Session could not write the question ahead of the run.
+   *  Identity only: a buffer rebuild that replaced the object leaves the row without a key. */
+  currentUserTurn(): BetaMessageParam | null {
+    return this._currentUserTurn;
+  }
 
   takeInterruptKeep(): { count: number; before: number } | null {
     const keep = this._interruptKeep;
@@ -2083,7 +2093,9 @@ export class Agent implements IAgent {
    * stopped one moment later. `persisted` = the Session already wrote it.
    */
   keepUnsentQuestion(content: BetaMessageParam['content'], persisted: boolean): void {
-    this.messages.push(withRunStop({ role: 'user', content }, { code: 'run_interrupted' }));
+    const question = withRunStop({ role: 'user', content }, { code: 'run_interrupted' });
+    this.messages.push(question);
+    this._currentUserTurn = question;
     if (persisted) this._persistedMark = this.messages.length;
     // Nothing of this run is on disk ahead of the question: no checkpoint ran, so
     // from the run's start seq there is at most the question the Session wrote.
@@ -2996,6 +3008,7 @@ export class Agent implements IAgent {
     this._unpersistedAheadOfQuestion = opts?.userMessagePrePersisted === true
       ? 0 : Math.max(0, this.messages.length - this._persistedMark);
     this.messages.push(userTurn);
+    this._currentUserTurn = userTurn;
     this._interruptKeep = null;
     // The Session writes the user turn durably BEFORE the run (so a crash before
     // the first checkpoint can't lose it). Advance the mark over it so the
