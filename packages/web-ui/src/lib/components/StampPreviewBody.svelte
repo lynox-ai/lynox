@@ -7,6 +7,7 @@
 	import { modeKey, onFailureKey, templateText, timeoutText, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
 	import { allowedLines } from '../utils/stamp-contract.js';
 	import { effortName, thinkingName, tierName } from '../utils/tier-words.js';
+	import { MARKED_PART_FOCUS, markedPart } from '../utils/dialog-sticky.js';
 
 	// What a workflow's stamp binds, as the owner is shown it before confirming: its mode, failure
 	// strategy, limits, parameters with their defaults and contract, and every step as it runs. The
@@ -27,6 +28,8 @@
 	// word alone is wider than the line (a phone). Recorded calls, limits and the contract keep
 	// breaking anywhere: they are read character by character.
 	const WRAP = '[overflow-wrap:anywhere]';
+	// Ids that name each marked part by its mark and its title (markedPart).
+	const uid = $props.id();
 </script>
 
 <!-- A tier by its name, as the settings show it; a model the step names by its id, set apart, as it is. -->
@@ -35,17 +38,17 @@
 	{#if name !== null}<span data-model-tier={m}>{name}</span>{:else}<span class="font-mono {WRAP}">{visible(m)}</span>{/if}
 {/snippet}
 
-{#snippet changedMark()}
-	<span data-testid="stamp-changed-mark" class="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-warning/40 bg-warning/10 px-1.5 text-warning font-medium"><Icon name="warning" size="xs" />{t('workflow_library.stamp.changed_mark')}</span>
+{#snippet changedMark(id: string)}
+	<span {id} data-mark-badge data-testid="stamp-changed-mark" class="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-warning/40 bg-warning/10 px-1.5 text-warning font-medium"><Icon name="warning" size="xs" />{t('workflow_library.stamp.changed_mark')}</span>
 {/snippet}
 
 <div
 	data-testid="stamp-settings"
-	data-stamp-changed={changes?.settings ? '' : undefined}
-	tabindex="-1"
-	class={changes?.settings ? 'rounded-[var(--radius-sm)] border-2 border-warning/60 px-3 py-2 mb-3 outline-none' : 'mb-3'}
+	{...(changes?.settings ? markedPart(`${uid}-settings`) : { tabindex: -1 })}
+	class={changes?.settings ? `rounded-[var(--radius-sm)] border-2 border-warning/60 px-3 py-2 mb-3 ${MARKED_PART_FOCUS}` : 'mb-3'}
 >
-	{#if changes?.settings}<p class="mb-1 text-xs">{@render changedMark()}</p>{/if}
+	<!-- Its settings have no title: the mark alone names it. -->
+	{#if changes?.settings}<p class="mb-1 text-xs">{@render changedMark(`${uid}-settings`)}</p>{/if}
 	<dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
 		{#if p.mode}
 			{@const key = modeKey(p.mode)}
@@ -108,20 +111,19 @@
 		<p data-testid="stamp-no-steps" class="text-xs text-text-subtle">{t('workflow_library.stamp.no_steps')}</p>
 	{/if}
 	{#if changes && changes.removed.length > 0}
-		<p data-testid="stamp-removed" data-stamp-changed tabindex="-1" class="rounded-[var(--radius-sm)] border-2 border-warning/60 px-3 py-2 text-xs outline-none {WRAP}">{@render changedMark()} {t('workflow_library.stamp.removed_steps')} <span class="font-mono">{visible(changes.removed.join(', '))}</span></p>
+		<p data-testid="stamp-removed" {...markedPart(`${uid}-removed-mark ${uid}-removed`)} class="rounded-[var(--radius-sm)] border-2 border-warning/60 px-3 py-2 text-xs {MARKED_PART_FOCUS} {WRAP}">{@render changedMark(`${uid}-removed-mark`)} <span id="{uid}-removed">{t('workflow_library.stamp.removed_steps')}</span> <span class="font-mono">{visible(changes.removed.join(', '))}</span></p>
 	{/if}
 	{#each p.steps as step, i (i)}
 		{@const changed = changes?.steps.has(i) === true}
 		<div
 			data-testid="stamp-step"
-			data-stamp-changed={changed ? '' : undefined}
-			tabindex="-1"
-			class="rounded-[var(--radius-sm)] bg-bg-subtle px-3 py-2 text-xs outline-none {changed ? 'border-2 border-warning/60' : 'border border-border'}"
+			{...(changed ? markedPart(`${uid}-step-${i}-word ${uid}-step-${i}-id ${uid}-step-${i}-mark`) : { tabindex: -1 })}
+			class="rounded-[var(--radius-sm)] bg-bg-subtle px-3 py-2 text-xs {changed ? `border-2 border-warning/60 ${MARKED_PART_FOCUS}` : 'outline-none border border-border'}"
 		>
 			<!-- A step has no name, so its id heads it, after a word that says what it is. No number:
 			     the engine starts steps by what they depend on, not by their place in this list, and a
 			     number would claim an order. The task follows once, whole. -->
-			<p data-testid="stamp-step-head" class="flex flex-wrap items-baseline gap-x-2 gap-y-1"><span class="font-medium">{t('workflow_library.stamp.step')}</span> <span class="font-mono text-text-subtle {WRAP}">{visible(step.id)}</span>{#if changed}{@render changedMark()}{/if}</p>
+			<p data-testid="stamp-step-head" class="flex flex-wrap items-baseline gap-x-2 gap-y-1"><span id="{uid}-step-{i}-word" class="font-medium">{t('workflow_library.stamp.step')}</span> <span id="{uid}-step-{i}-id" class="font-mono text-text-subtle {WRAP}">{visible(step.id)}</span>{#if changed}{@render changedMark(`${uid}-step-${i}-mark`)}{/if}</p>
 			{#if stepNote}
 				{@const note = stepNote(i)}
 				{#if note !== null}

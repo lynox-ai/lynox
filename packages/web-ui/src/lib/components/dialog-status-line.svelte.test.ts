@@ -1,4 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+// Whether the line tells its frame that it laid itself out anew (utils/dialog-sticky.ts).
+const laidOut = vi.hoisted(() => vi.fn());
+vi.mock('../utils/dialog-sticky.js', async (real) => ({ ...(await real<object>()), reviewLayoutChanged: laidOut }));
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
@@ -46,6 +50,7 @@ const sticks = (): boolean => wrap().className.split(/\s+/).includes('[@media(mi
 const cut = (): boolean => line().className.split(/\s+/).some((c) => c.includes('line-clamp'));
 
 beforeEach(() => {
+	laidOut.mockClear();
 	sizes.clear();
 	lineHeight = '16px';
 	Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get(this: HTMLElement) { return sizes.get(this.textContent ?? '') ?? 0; } });
@@ -104,6 +109,31 @@ describe('the status line of a review dialog', () => {
 		await settle();
 		expect(line().textContent).toBe(short);
 		expect(sticks()).toBe(true);
+	});
+
+	it('tells its frame each time it comes to stay in sight or stops, and only then', async () => {
+		const long = 'Ein langer Grund. '.repeat(30);
+		const other = 'Ein anderer langer Grund. '.repeat(30);
+		const short = 'Ein kurzer Grund.';
+		sizes.set(long, 200);
+		sizes.set(other, 200);
+		sizes.set(short, 16);
+		const props = $state({ text: short, testid: 'line' });
+		const { default: DialogStatusLine } = await import('./DialogStatusLine.svelte');
+		component = mount(DialogStatusLine, { target, props });
+		await settle();
+		expect(laidOut).not.toHaveBeenCalled();
+		props.text = long;
+		await settle();
+		expect(sticks()).toBe(false);
+		expect(laidOut.mock.calls).toEqual([[target]]);
+		props.text = other;
+		await settle();
+		expect(laidOut).toHaveBeenCalledTimes(1);
+		props.text = short;
+		await settle();
+		expect(sticks()).toBe(true);
+		expect(laidOut.mock.calls).toEqual([[target], [target]]);
 	});
 
 	it('a line whose line height cannot be read counts as short and stays in sight', async () => {

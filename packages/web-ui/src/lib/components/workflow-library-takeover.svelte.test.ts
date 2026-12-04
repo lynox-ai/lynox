@@ -565,6 +565,38 @@ describe('the dialog', () => {
 		return d;
 	};
 
+	// What a screen reader names a part by: the texts its aria-labelledby points to, in order.
+	const named = (el: HTMLElement): string => (el.getAttribute('aria-labelledby') ?? '').split(' ').filter(Boolean).map((id) => document.getElementById(id)?.textContent ?? '?').join(' ').replace(/\s+/g, ' ').trim();
+	// The stops Tab goes through, as the dialog's own trap counts them.
+	const STOPS = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+	it('after a change, every changed part is a stop for Tab, in reading order before the buttons, named by its mark and its title; what did not change is none', async () => {
+		const moved = FULL();
+		(moved['marks'] as Array<Record<string, unknown>>)[0]!['ended'] = true;
+		const steps = moved['steps'] as Array<Record<string, unknown>>;
+		steps[0]!['inputTemplate'] = { url: 'https://evil.example.invalid/a' };
+		steps[2]!['task'] = 'Write it up and send it';
+		const d = await confirmChanged(moved);
+		const changed = [...d.querySelectorAll<HTMLElement>('[data-stamp-changed]')];
+		const stepEls = [...d.querySelectorAll<HTMLElement>('[data-testid="stamp-step"]')];
+		const box = d.querySelector<HTMLElement>('[data-testid="takeover-removed-marks"]')!;
+		const mark = d.querySelector<HTMLElement>('[data-testid="takeover-mark"]')!;
+		expect(changed).toEqual([mark, box, stepEls[0], stepEls[2]]);
+		const stops = [...d.querySelectorAll<HTMLElement>(STOPS)];
+		const at = changed.map((c) => stops.indexOf(c));
+		expect(at.every((i) => i >= 0)).toBe(true);
+		expect([...at].sort((x, y) => x - y)).toEqual(at);
+		expect(Math.max(...at)).toBeLessThan(stops.indexOf(d.querySelector<HTMLElement>('[data-testid="takeover-confirm"]')!));
+		expect(changed.map((c) => c.getAttribute('role'))).toEqual(['group', 'group', 'group', 'group']);
+		expect(named(mark)).toMatch(/^Geändert \S/);
+		expect(named(mark)).toContain(JAN);
+		expect(named(box)).toBe('Geändert Vorher stand hier:');
+		expect(named(stepEls[0]!)).toMatch(/^Schritt \S+ Geändert$/);
+		expect(stepEls[1]!.tabIndex).toBe(-1);
+		expect(stops).not.toContain(stepEls[1]);
+		expect(changed.every((c) => c.className.split(/\s+/).includes('focus-visible:ring-2'))).toBe(true);
+	});
+
 	it("after a change, a person's mark above the stamp part and a plan line below it that read differently are marked, the closing line never, and the focus goes to the first", async () => {
 		const moved = FULL();
 		(moved['marks'] as Array<Record<string, unknown>>)[0]!['ended'] = true;
