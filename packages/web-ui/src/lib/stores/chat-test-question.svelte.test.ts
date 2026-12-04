@@ -20,6 +20,10 @@ let store: Store;
 let pending: unknown;
 let active: unknown;
 let stopPoll: (() => void) | null = null;
+/** The pending-prompt route fails (500): the store learns nothing from it. */
+let pendingFails = false;
+/** Events the next run streams before its end. */
+let runEvents: Array<[string, unknown]> = [];
 
 beforeEach(async () => {
 	vi.stubGlobal('navigator', { onLine: true });
@@ -29,14 +33,16 @@ beforeEach(async () => {
 	store = await import('./chat.svelte.js');
 	pending = { pending: false };
 	active = { runs: [] };
+	pendingFails = false;
+	runEvents = [];
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
 		const url = String(input);
 		if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
 		if (url.endsWith('/runs/active')) return json(active);
-		if (url.endsWith('/pending-prompt')) return json(pending);
+		if (url.endsWith('/pending-prompt')) return pendingFails ? json({}, 500) : json(pending);
 		if (url.endsWith('/run')) {
 			const enc = new TextEncoder();
-			const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ result: 'ok' })}\n\n`)); c.close(); } });
+			const body = new ReadableStream<Uint8Array>({ start(c) { for (const [event, data] of runEvents) c.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); c.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ result: 'ok' })}\n\n`)); c.close(); } });
 			return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 		}
 		return json({ messages: [], activeRun: null });
@@ -77,37 +83,89 @@ describe('a member\'s test question, as the owner\'s client is told of it', () =
 		expect(store.getPendingPermission()?.question).toBe('Which list, A or B?');
 	});
 
-	it('a card left from an earlier question goes when a test question is all that waits', async () => {
-		pending = ORDINARY;
-		await store.checkPendingPrompt();
-		expect(store.getPendingPermission(), 'positive control: the card is open').not.toBeNull();
-		pending = TEST_QUESTION;
-		await store.checkPendingPrompt();
-		expect(store.getPendingPermission()).toBeNull();
-		expect(store.getPendingTestQuestion()?.who).toBe('helper@example.org');
-	});
+	for (const [kind, earlier, read] of [
+		['question', ORDINARY, () => store.getPendingPermission()],
+		['tabs', { pending: true, promptId: 'p-tabs', promptType: 'ask_user', kind: 'tabs', questions: [{ question: 'Shop?' }] }, () => store.getPendingTabsPrompt()],
+		['secret', { pending: true, promptId: 'p-sec', promptType: 'ask_secret', kind: 'secret', question: 'Token?', secretName: 'SHOP_TOKEN' }, () => store.getPendingSecretPrompt()],
+		['mail', { pending: true, promptId: 'p-mail', promptType: 'connect_mail', kind: 'mail', question: 'Mail?', mailConnect: { id: 'a', displayName: 'Shop', address: 'shop@example.org', preset: 'custom', type: 'personal', imap: {}, smtp: {} } }, () => store.getPendingMailConnect()],
+	] as const) {
+		it(`a ${kind} card left from an earlier question goes when a test question is all that waits`, async () => {
+			pending = earlier;
+			await store.checkPendingPrompt();
+			expect(read(), 'positive control: the card is open').not.toBeNull();
+			pending = TEST_QUESTION;
+			await store.checkPendingPrompt();
+			expect(read()).toBeNull();
+			expect(store.getPendingTestQuestion()?.who).toBe('helper@example.org');
+		});
+	}
 
-	it('the line goes with a new chat and with another thread', async () => {
+	for (const [event, data] of [
+		['prompt', { question: 'Which list?', options: ['A'], promptId: 'n1' }],
+		['prompt_tabs', { questions: [{ question: 'Shop?' }], promptId: 'n2' }],
+		['secret_prompt', { name: 'SHOP_TOKEN', prompt: 'Token?', promptId: 'n3' }],
+		['mail_connect_prompt', { promptId: 'n4', id: 'a', displayName: 'Shop', address: 'shop@example.org', preset: 'custom', type: 'personal', imap: {}, smtp: {} }],
+	] as const) {
+		it(`a ${event} event of the chat's own run replaces the test line`, async () => {
+			pending = TEST_QUESTION;
+			await store.checkPendingPrompt();
+			expect(store.getPendingTestQuestion(), 'positive control').not.toBeNull();
+			runEvents = [[event, data]];
+			await store.sendMessage('go');
+			await settle();
+			expect(store.getPendingTestQuestion()).toBeNull();
+		});
+	}
+
+	it('the line goes with a new chat', async () => {
 		pending = TEST_QUESTION;
 		await store.checkPendingPrompt();
 		expect(store.getPendingTestQuestion(), 'positive control').not.toBeNull();
 		store.newChat();
 		expect(store.getPendingTestQuestion()).toBeNull();
+	});
+
+	it('the line goes when another thread is opened, even if that thread\'s question cannot be asked', async () => {
+		pending = TEST_QUESTION;
 		await store.checkPendingPrompt();
-		pending = { pending: false };
+		expect(store.getPendingTestQuestion(), 'positive control: the line is set in t1').not.toBeNull();
+		// The other thread's pending-prompt fails, so only the switch itself can clear the line.
+		pendingFails = true;
 		await store.resumeThread('t2');
+		await settle();
 		expect(store.getPendingTestQuestion()).toBeNull();
 	});
+
+	const runPosts = (): number => (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter((c) => String(c[0]).endsWith('/run')).length;
+
+	/** The nav's poll sees a question waiting in t1, as in the app (AppShell starts it). */
+	async function pollSeesQuestion(): Promise<void> {
+		const threads = await import('./threads.svelte.js');
+		stopPoll = threads.startActiveRunsPoll(600_000);
+		await settle();
+		expect(threads.getRunStatus('t1'), 'positive control: the poll sees the question').toBe('awaiting_input');
+	}
 
 	it('the owner\'s message is not held behind a member\'s test question', async () => {
 		active = { runs: [{ runId: 'p-test', threadId: 't1', status: 'awaiting_input', attachable: false, testQuestionOf: 'helper@example.org' }] };
 		pending = TEST_QUESTION;
-		const runsBefore = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter((c) => String(c[0]).endsWith('/run')).length;
+		await pollSeesQuestion();
+		const before = runPosts();
 		await store.sendMessage('second');
 		await settle();
-		const runsAfter = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter((c) => String(c[0]).endsWith('/run')).length;
-		expect(runsAfter - runsBefore).toBe(1);
+		expect(runPosts() - before).toBe(1);
 		expect(store.getMessages().some((m) => m.content === 'second' && m.held === true)).toBe(false);
+	});
+
+	it('control: the owner\'s message is held behind a question that waits for the owner', async () => {
+		active = { runs: [{ runId: 'p-own', threadId: 't1', status: 'awaiting_input', attachable: false }] };
+		pending = ORDINARY;
+		await pollSeesQuestion();
+		const before = runPosts();
+		await store.sendMessage('second');
+		await settle();
+		expect(runPosts() - before).toBe(0);
+		expect(store.getMessages().some((m) => m.content === 'second' && m.held === true)).toBe(true);
 	});
 
 	it('the nav learns whom a thread\'s test question waits for, and an ordinary question names no one', async () => {
