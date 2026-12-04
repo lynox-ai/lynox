@@ -183,8 +183,8 @@ describe('the restore lock', { timeout: 30_000 }, () => {
   });
 
   it('with lockHeld, runs under the lock its caller took, does not take it again, and keeps it on success', () => {
-    expect(takeRestoreLock('import', data)).toBeNull();
     const importer = receivedImporter();
+    expect(takeRestoreLock('import', join(tmp, 'import-dst'))).toBeNull();
     let inside: unknown = 'not called';
     importer.restore(() => { if (inside === 'not called') inside = restoreLockHolder(); }, { lockHeld: true });
     expect(inside).toBe('import');
@@ -199,9 +199,16 @@ describe('the restore lock', { timeout: 30_000 }, () => {
     expect(restoreLockHolder()).toBe('restore');
   });
 
-  it('with lockHeld, frees the lock when the import throws', () => {
-    expect(takeRestoreLock('import', data)).toBeNull();
+  it('with lockHeld, refuses when the caller holds the import lock on another data directory', () => {
     const importer = receivedImporter();
+    expect(takeRestoreLock('import', data)).toBeNull();
+    expect(() => importer.restore(undefined, { lockHeld: true })).toThrow('does not hold the restore lock for an import on this data directory');
+    expect(restoreLockHolder()).toBe('import');
+  });
+
+  it('with lockHeld, frees the lock when the import throws', () => {
+    const importer = receivedImporter();
+    expect(takeRestoreLock('import', join(tmp, 'import-dst'))).toBeNull();
     vi.spyOn(importer as unknown as { restoreLocked: () => unknown }, 'restoreLocked').mockImplementation(() => { throw new Error('import failed'); });
     expect(() => importer.restore(undefined, { lockHeld: true })).toThrow('import failed');
     expect(restoreLockHolder()).toBeNull();

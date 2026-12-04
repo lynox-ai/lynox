@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackupManager } from './backup.js';
@@ -12,8 +12,10 @@ import {
   RESTORE_RUNNING,
   SYSTEM_PROCESS_FACTS,
   _resetRestoreLockForTests,
+  _restoreLockTokenForTests,
   _setRestoreLockFactsForTests,
   releaseRestoreLock,
+  restoreLockHeld,
   restoreLockHolder,
   restoreLockRefusal,
   startTicksFromStat,
@@ -135,6 +137,7 @@ describe('restore lock file: when a holder counts as gone', () => {
     const info = JSON.parse(readFileSync(lockPath(), 'utf8')) as Record<string, unknown>;
     expect(info).toMatchObject({ who: 'restore', pid: process.pid, identity: SYSTEM_PROCESS_FACTS.identity() });
     expect(takeRestoreLock('import', data)).toEqual({ holder: 'restore', unchecked: false });
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ who: 'restore', pid: process.pid });
     releaseRestoreLock('restore');
     expect(existsSync(lockPath())).toBe(false);
   });
@@ -176,7 +179,8 @@ describe('restore lock file: when a holder counts as gone', () => {
     _setRestoreLockFactsForTests(facts({ alive: () => false, bootId: () => 'boot-other' }));
     const held = takeRestoreLock('restore', data);
     expect(held).toEqual({ holder: 'restore', unchecked: true });
-    expect(restoreLockRefusal(held!.holder, 'restore', held!.unchecked)).toBe(`${RESTORE_RUNNING} ${RESTORE_LOCK_UNCHECKED}`);
+    expect(restoreLockRefusal(held!.holder, 'restore', held!.unchecked)).toBe(RESTORE_LOCK_UNCHECKED);
+    expect(restoreLockRefusal(held!.holder, 'restore', false)).toBe(RESTORE_RUNNING);
     expect(RESTORE_LOCK_UNCHECKED).toContain(RESTORE_LOCK_FILE);
   });
 
@@ -195,6 +199,78 @@ describe('restore lock file: when a holder counts as gone', () => {
     const old = (Date.now() - RESTORE_LOCK_GARBLED_MS - 60_000) / 1000;
     utimesSync(lockPath(), old, old);
     expect(takeRestoreLock('restore', data)).toBeNull();
+  });
+
+  it('a garbled lock file dated in the future does not hold', () => {
+    writeFileSync(lockPath(), '{"who":"rest');
+    const future = (Date.now() + 365 * 24 * 3600_000) / 1000;
+    utimesSync(lockPath(), future, future);
+    expect(takeRestoreLock('restore', data)).toBeNull();
+  });
+
+  it('a link under the lock name is no lock: it is removed without touching its target, and the lock is taken', () => {
+    const target = join(tmp, 'target');
+    writeFileSync(target, 'keep me');
+    symlinkSync(target, lockPath());
+    expect(takeRestoreLock('restore', data)).toBeNull();
+    expect(readFileSync(target, 'utf8')).toBe('keep me');
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ pid: process.pid });
+  });
+
+  it('an oversized file under the lock name is no lock and is taken over', () => {
+    writeFileSync(lockPath(), 'x'.repeat(5000));
+    expect(takeRestoreLock('restore', data)).toBeNull();
+  });
+
+  it('a directory under the lock name holds, unchecked, and is left in place', () => {
+    mkdirSync(lockPath());
+    expect(takeRestoreLock('restore', data)).toEqual({ holder: 'restore', unchecked: true });
+    expect(existsSync(lockPath())).toBe(true);
+  });
+
+  it('a lock file this process left behind (its own token) is taken over by this process', () => {
+    writeForeignLock({ token: _restoreLockTokenForTests(), pid: process.pid });
+    _setRestoreLockFactsForTests(facts({ startTicks: () => '1000' }));
+    expect(takeRestoreLock('import', data)).toBeNull();
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ who: 'import' });
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a file release cannot remove stays named, and this process takes it over afterwards', () => {
+    expect(takeRestoreLock('restore', data)).toBeNull();
+    chmodSync(data, 0o500);
+    try {
+      releaseRestoreLock('restore');
+      expect(restoreLockHolder()).toBeNull();
+      expect(existsSync(lockPath())).toBe(true);
+    } finally {
+      chmodSync(data, 0o700);
+    }
+    expect(takeRestoreLock('import', data)).toBeNull();
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ who: 'import', pid: process.pid });
+  });
+
+  it('restoreLockHeld reads the lock without taking or removing it', () => {
+    expect(restoreLockHeld(data)).toBe(false);
+    writeForeignLock();
+    _setRestoreLockFactsForTests(facts());
+    expect(restoreLockHeld(data)).toBe(true);
+    _setRestoreLockFactsForTests(facts({ alive: () => false }));
+    expect(restoreLockHeld(data)).toBe(false);
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ token: 'someone-else' });
+    rmSync(lockPath());
+    expect(takeRestoreLock('restore', data)).toBeNull();
+    expect(restoreLockHeld(data)).toBe(true);
+  });
+
+  it('a lock file that cannot be written fails with a fixed text naming no path, and a restore returns it as a failure', async () => {
+    const missing = join(tmp, 'no-such-data-dir');
+    expect(() => takeRestoreLock('restore', missing)).toThrow(/^The restore lock file in the data directory could not be taken \(ENOENT\)\.$/);
+    expect(restoreLockHolder()).toBeNull();
+    const m = new BackupManager(missing, { backupDir: join(tmp, 'backups'), retentionDays: 30, encrypt: false }, null);
+    const failed = await m.restoreBackup(join(tmp, 'no-such-backup'));
+    expect(failed.success).toBe(false);
+    expect(failed.error).toBe('The restore lock file in the data directory could not be taken (ENOENT).');
+    expect(restoreLockHolder()).toBeNull();
   });
 
   it('release removes only its own file, never one another process wrote in its place', () => {

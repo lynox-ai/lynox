@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, lstatSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 
@@ -33,7 +33,13 @@ import { join } from 'node:path';
  *
  * The holder removes its file when it releases the lock, and on process exit, each time only while
  * the file is still its own. A holder killed outright (out of memory, `kill -9`) leaves it behind;
- * the next taker with the same identity proves it gone and takes it over.
+ * the next taker with the same identity proves it gone and takes it over. Without a managed instance
+ * id the identity is the host name, and a container that is recreated gets a new one: a file left
+ * by a holder killed outright before that stays held, and the refusal names the file to remove.
+ *
+ * The file is opened without following a link, and only a regular file of a lock's size counts as a
+ * lock: anything else under that name (a link, a pipe, a device, an oversized file) is no lock and
+ * is removed; a directory is left alone and holds, unchecked.
  *
  * Named remainder: two processes that both find the same dead holder's file at the same instant can
  * both remove it, and the second can remove the first's fresh one. It takes a holder that died and
@@ -77,12 +83,16 @@ export const IMPORT_RUNNING = 'A migration import is already running, so this im
 export const IMPORT_REFUSED_FOR_RESTORE = 'A restore is running, so this import was not started. Wait for the restore: when it succeeds, the instance restarts. ' +
   'If the instance does not restart, the restore did not succeed. Either way, you can then start the import again.';
 
-/** Added to a refusal when the holder could not be checked from this process. */
-export const RESTORE_LOCK_UNCHECKED = 'The lock is held by a process this one cannot check, on another machine or in another container. ' +
-  `If no restore or import is running there, remove the file ${RESTORE_LOCK_FILE} in the data directory, then start again.`;
+/** The refusal when the holder could not be checked from this process; it replaces the texts above. */
+export const RESTORE_LOCK_UNCHECKED = 'A restore or a migration import holds the data directory, so this one was not started. ' +
+  'It holds it from a process this one cannot check: on another machine or in another container, or on a system where this one cannot read when a process started. ' +
+  `If no restore or import is running on this data directory, remove the file ${RESTORE_LOCK_FILE} in the data directory, then start again.`;
 
 /** A lock file that does not parse (a writer that died between creating and writing it) is gone after this long. */
 export const RESTORE_LOCK_GARBLED_MS = 10 * 60 * 1000;
+
+/** A lock file is a short JSON line; a larger file under its name is no lock. */
+const LOCK_MAX_BYTES = 4096;
 
 /**
  * Kept on `globalThis` under a registered symbol rather than in a module variable: a second copy of
@@ -181,22 +191,34 @@ function parse(text: string): LockInfo | null {
   return null;
 }
 
-/** The lock file as it is on disk; `null` when there is none. */
-function readLock(path: string): { info: LockInfo } | { garbled: number } | null {
-  let text: string;
+/**
+ * The lock file as it is on disk: its info, `garbled` with its mtime when it does not parse, `foreign`
+ * when the name holds no lock at all (`dir` for a directory), or `null` when there is nothing.
+ * Opened without following a link and without blocking (a pipe), and read only up to a lock's size.
+ */
+type OnDisk = { info: LockInfo } | { garbled: number } | { foreign: 'dir' | 'other' } | null;
+
+function readLock(path: string): OnDisk {
+  let fd: number;
   try {
-    text = readFileSync(path, 'utf8');
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    if (code === 'ELOOP') return { foreign: 'other' }; // a link
+    if (code === 'EISDIR') return { foreign: 'dir' };
     throw err;
   }
-  const info = parse(text);
-  if (info !== null) return { info };
   try {
-    return { garbled: lstatSync(path).mtimeMs };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw err;
+    const st = fstatSync(fd);
+    if (st.isDirectory()) return { foreign: 'dir' };
+    if (!st.isFile() || st.size > LOCK_MAX_BYTES) return { foreign: 'other' };
+    const buf = Buffer.alloc(LOCK_MAX_BYTES + 1);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    const info = n <= LOCK_MAX_BYTES ? parse(buf.subarray(0, n).toString('utf8')) : null;
+    return info !== null ? { info } : { garbled: st.mtimeMs };
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -210,6 +232,21 @@ function judge(info: LockInfo): 'gone' | 'held' | 'unchecked' {
   const ticks = facts.startTicks(info.pid);
   if (info.startTicks === null || ticks === null) return 'unchecked';
   return ticks === info.startTicks ? 'held' : 'gone';
+}
+
+/**
+ * What is on disk, as a refusal, or null when it holds nothing (its holder is gone, or it is no lock).
+ * A garbled file holds while it is young; one dated in the future (a clock set back, or a forged
+ * mtime) counts as old, so it cannot hold for ever.
+ */
+function judgeOnDisk(lock: Exclude<OnDisk, null>): RestoreLockRefused | null {
+  if ('foreign' in lock) return lock.foreign === 'dir' ? { holder: 'restore', unchecked: true } : null;
+  if ('garbled' in lock) {
+    const age = Date.now() - lock.garbled;
+    return age >= -60_000 && age <= RESTORE_LOCK_GARBLED_MS ? { holder: 'restore', unchecked: true } : null;
+  }
+  const verdict = judge(lock.info);
+  return verdict === 'gone' ? null : { holder: lock.info.who, unchecked: verdict === 'unchecked' };
 }
 
 function unlinkQuiet(path: string): void {
@@ -243,17 +280,13 @@ function takeFile(path: string, who: RestoreLockHolder): RestoreLockRefused | nu
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
       const lock = readLock(path);
       if (lock === null) continue; // released between the two calls: try again
-      if ('garbled' in lock) {
-        if (Date.now() - lock.garbled <= RESTORE_LOCK_GARBLED_MS) return { holder: 'restore', unchecked: true };
-      } else {
-        const verdict = judge(lock.info);
-        if (verdict !== 'gone') return { holder: lock.info.who, unchecked: verdict === 'unchecked' };
-      }
+      const verdict = judgeOnDisk(lock);
+      if (verdict !== null) return verdict;
       unlinkQuiet(path);
       continue;
     }
     try {
-      writeSync(fd, JSON.stringify(info));
+      writeFileSync(fd, JSON.stringify(info));
     } catch (err) {
       closeSync(fd);
       unlinkQuiet(path);
@@ -272,12 +305,11 @@ function onExit(): void {
   try { removeOwn(slot.file); } catch { /* exiting: nothing more to do */ }
 }
 
-/** The refusal text for `taker`, which found the lock held by `holder`. */
+/** The refusal text for `taker`, which found the lock held by `holder` (unchecked: one text for all). */
 export function restoreLockRefusal(holder: RestoreLockHolder, taker: RestoreLockHolder, unchecked = false): string {
-  const text = taker === 'restore'
-    ? (holder === 'restore' ? RESTORE_RUNNING : RESTORE_REFUSED_FOR_IMPORT)
-    : (holder === 'import' ? IMPORT_RUNNING : IMPORT_REFUSED_FOR_RESTORE);
-  return unchecked ? `${text} ${RESTORE_LOCK_UNCHECKED}` : text;
+  if (unchecked) return RESTORE_LOCK_UNCHECKED;
+  if (taker === 'restore') return holder === 'restore' ? RESTORE_RUNNING : RESTORE_REFUSED_FOR_IMPORT;
+  return holder === 'import' ? IMPORT_RUNNING : IMPORT_REFUSED_FOR_RESTORE;
 }
 
 /** The result code of a refusal because `holder` holds the lock. */
@@ -288,13 +320,18 @@ export function restoreLockCode(holder: RestoreLockHolder): 'restore_in_progress
 /**
  * Take the lock for `who` on the data dir `dataDir`. Returns null when taken, or who holds it when
  * refused; never waits. Synchronous, so nothing in this process runs between the check and the take.
- * Throws when the lock file cannot be written for another reason than being held; the lock is then
- * not taken.
+ * Throws when the lock file cannot be written for another reason than being held, with a fixed text
+ * naming only the error code (no path); the lock is then not taken.
  */
 export function takeRestoreLock(who: RestoreLockHolder, dataDir: string): RestoreLockRefused | null {
   if (slot.holder !== null) return { holder: slot.holder, unchecked: false };
   const path = join(dataDir, RESTORE_LOCK_FILE);
-  const refused = takeFile(path, who);
+  let refused: RestoreLockRefused | null;
+  try {
+    refused = takeFile(path, who);
+  } catch (err) {
+    throw new Error(`The restore lock file in the data directory could not be taken (${String((err as NodeJS.ErrnoException).code ?? 'error')}).`);
+  }
   if (refused !== null) return refused;
   slot.holder = who;
   slot.file = path;
@@ -310,12 +347,29 @@ export function releaseRestoreLock(who: RestoreLockHolder): void {
   if (slot.holder !== who) return;
   slot.holder = null;
   const file = slot.file;
-  slot.file = null;
-  // A file that cannot be removed stays this process's: another process finds it held until this
-  // one exits (the exit hook tries again), this process takes it over as its own.
-  if (file !== null) {
-    try { removeOwn(file); } catch { /* see above */ }
-  }
+  if (file === null) return;
+  // A file that cannot be removed stays this process's and stays named in the slot: the exit hook
+  // tries again, another process finds it held until then, and this process takes it over as its own.
+  try {
+    removeOwn(file);
+    slot.file = null;
+  } catch { /* see above */ }
+}
+
+/**
+ * Whether the restore lock is held for `dataDir`, here or by another process, without taking or
+ * removing anything: for a caller that must not start beside a restore (the erasure). A lock whose
+ * holder cannot be checked counts as held.
+ */
+export function restoreLockHeld(dataDir: string): boolean {
+  if (slot.holder !== null) return true;
+  const lock = readLock(join(dataDir, RESTORE_LOCK_FILE));
+  return lock !== null && judgeOnDisk(lock) !== null;
+}
+
+/** The lock file this process holds the lock through, or null. */
+export function restoreLockFile(): string | null {
+  return slot.holder === null ? null : slot.file;
 }
 
 /** Who holds the lock in this process now, or null. */
@@ -335,6 +389,11 @@ export function _resetRestoreLockForTests(): void {
     try { removeOwn(file); } catch { /* the test's directory may be gone already */ }
   }
   facts = SYSTEM_PROCESS_FACTS;
+}
+
+/** TEST ONLY: the token this process's lock files carry. */
+export function _restoreLockTokenForTests(): string {
+  return slot.token;
 }
 
 /** TEST ONLY: answer the process questions from `next` until the next reset. */

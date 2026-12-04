@@ -1087,7 +1087,13 @@ export class BackupManager {
    * files, and until then nothing may replace them again. A restore that failed releases it.
    */
   async restoreBackup(backupPath: string, options: RestoreOptions = {}): Promise<RestoreResult> {
-    const heldBy = takeRestoreLock('restore', this.lynoxDir);
+    let heldBy: ReturnType<typeof takeRestoreLock>;
+    try {
+      heldBy = takeRestoreLock('restore', this.lynoxDir);
+    } catch (err) {
+      // A lock file that cannot be written: refused like any failure, as a result rather than a throw.
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, error: err instanceof Error ? err.message : 'The restore lock could not be taken.' };
+    }
     if (heldBy !== null) {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: restoreLockCode(heldBy.holder), error: restoreLockRefusal(heldBy.holder, 'restore', heldBy.unchecked) };
     }

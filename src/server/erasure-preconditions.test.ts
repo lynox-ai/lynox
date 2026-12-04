@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
-import { releaseRestoreLock, takeRestoreLock } from '../core/restore-lock.js';
+import { RESTORE_LOCK_FILE, SYSTEM_PROCESS_FACTS, _resetRestoreLockForTests, _setRestoreLockFactsForTests, releaseRestoreLock, takeRestoreLock } from '../core/restore-lock.js';
 import { handleRunBackfillMetadata, type InboxApiDeps } from '../integrations/inbox/api.js';
 import type { Engine } from '../core/engine.js';
 import { GoogleAuth } from '../integrations/google/google-auth.js';
@@ -480,6 +480,25 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       await expectRefused('backup_running');
     } finally {
       releaseRestoreLock('import');
+    }
+  }, 60_000);
+
+  it('refuses while another process on this data dir holds the restore lock file, and not once its holder is gone', async () => {
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: SYSTEM_PROCESS_FACTS.identity(), bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    try {
+      _setRestoreLockFactsForTests({ identity: () => SYSTEM_PROCESS_FACTS.identity(), bootId: () => 'boot-a', alive: () => true, startTicks: () => '1000' });
+      await expectRefused('backup_running');
+      _setRestoreLockFactsForTests({ identity: () => SYSTEM_PROCESS_FACTS.identity(), bootId: () => 'boot-a', alive: () => false, startTicks: () => null });
+      const blockedBy = (api as unknown as { erasureBlockedBy: (e: Engine, b: () => boolean) => { code: string } | null }).erasureBlockedBy(engineOf(), () => false);
+      expect(blockedBy?.code).not.toBe('backup_running');
+      // Read only: the check removed nothing.
+      expect(existsSync(lockFile)).toBe(true);
+    } finally {
+      _resetRestoreLockForTests();
+      rmSync(lockFile, { force: true });
     }
   }, 60_000);
 

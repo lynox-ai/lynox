@@ -180,7 +180,7 @@ import { InputRequiredError, isInputRequired } from '../core/input-required.js';
 import { parseAcknowledged, removeBackupsOutside, removeOwedEntries, sameUnknownSet, scanDataDir, type WorkspaceErasure, type WorkspaceWalk } from '../core/data-dir-erase.js';
 import type { WorkspaceAccess } from '../core/workspace-access.js';
 import type { StagedArchive, WorkspaceManifest } from '../core/workspace-export.js';
-import { releaseRestoreLock, restoreLockCode, restoreLockHolder, restoreLockRefusal, takeRestoreLock } from '../core/restore-lock.js';
+import { releaseRestoreLock, restoreLockCode, restoreLockHeld, restoreLockRefusal, takeRestoreLock } from '../core/restore-lock.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { quiesceBoundedJsonl } from '../core/bounded-jsonl-log.js';
 import { ArtifactFileRefusedError, ArtifactPlaceholderError } from '../core/artifact-store.js';
@@ -2509,8 +2509,9 @@ export class LynoxHTTPApi {
       };
     }
     // The restore lock too: after a successful restore or import it stays held until the exit,
-    // which would cut off an erasure started in between.
-    if (engine.getBackupManager()?.busy === true || restoreLockHolder() !== null) {
+    // which would cut off an erasure started in between. Read from the lock file as well, so a
+    // restore another process runs on this data dir holds it off too.
+    if (engine.getBackupManager()?.busy === true || restoreLockHeld(getLynoxDir())) {
       return {
         code: 'backup_running',
         error: 'A backup or restore is running. Wait until it has finished, then erase.',

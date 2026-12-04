@@ -38,7 +38,7 @@ import { exactHeldInFiles, writeExactMarkerInFile } from './history-markers.js';
 import { shellIsolation } from './shell-isolation.js';
 import { importRefusal } from './sidecar-refusals.js';
 import { removeStaleStages, stageIn, statEntry, type StageEntry } from './workspace-fd.js';
-import { releaseRestoreLock, restoreLockHolder, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
+import { RESTORE_LOCK_FILE, releaseRestoreLock, restoreLockFile, restoreLockHolder, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
 import type { ExportedSecret } from './migration-export.js';
 import { deriveEngineEncKey } from './engine-db.js';
 import { deriveHistoryEncKey } from './run-history.js';
@@ -769,7 +769,9 @@ export class MigrationImporter {
       throw new Error('Cannot restore — not all chunks received.');
     }
     if (options.lockHeld === true) {
-      if (restoreLockHolder() !== 'import') throw new Error('Cannot restore: the caller does not hold the restore lock for an import.');
+      if (restoreLockHolder() !== 'import' || restoreLockFile() !== join(this.lynoxDir, RESTORE_LOCK_FILE)) {
+        throw new Error('Cannot restore: the caller does not hold the restore lock for an import on this data directory.');
+      }
     } else {
       const heldBy = takeRestoreLock('import', this.lynoxDir);
       if (heldBy !== null) throw new RestoreLockedError(heldBy.holder, heldBy.unchecked);
