@@ -13309,6 +13309,10 @@ export class LynoxHTTPApi {
     this.addStatic('user', 'POST /api/google/revoke', async (req, res, _params, body) => {
       const google = engine.getGoogleAuth();
       if (!requireService(res, google, 'Google auth')) return;
+      // The record of this removal, by the grant held now, before anything is awaited: a consent
+      // that lands during an await below opens an epoch of its own, which this record must not
+      // close. The control plane's alias runs this same handler and is named as such.
+      engine.recordGoogleRemoval(google, 'owner_delete', this._cpAdminRequests.has(req) ? 'cp' : 'owner');
       // The Drive backups lynox uploaded go BEFORE the revoke: deleting them
       // needs the token the revoke gives up. Here and not in `disconnect()`,
       // which is also the D12 switch-back — a tenant changing brokers must not
@@ -13499,6 +13503,7 @@ export class LynoxHTTPApi {
     this.addStatic('user', 'POST /api/google/disconnect', async (_req, res) => {
       const google = engine.getGoogleAuth();
       if (!requireService(res, google, 'Google auth')) return;
+      engine.recordGoogleRemoval(google, 'client_switch', 'owner');
       google.disconnect();
       jsonResponse(res, 200, { ok: true });
     }, ownerOnly('disconnect Google'));

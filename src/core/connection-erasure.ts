@@ -14,7 +14,7 @@
 import type Database from 'better-sqlite3';
 import { isShopifyAdminHost } from './shopify-host.js';
 import { scrubFreedPages } from './sqlite-constants.js';
-import { EPOCH_START_REASONS } from './grant-ledger.js';
+import { EPOCH_OPEN_REASONS, EPOCH_START_REASONS, GrantLedger } from './grant-ledger.js';
 import type { AuditLog } from './audit-log.js';
 import { MANDATE_TAG_PREFIX, type RequestPrincipal } from './request-principal.js';
 
@@ -26,9 +26,13 @@ export type ConnectionRecordKind = 'erasure' | 'closing';
 
 /**
  * What started a record: the owner's removal of the connection, or the provider's refusal of the
- * stored grant as revoked (a token exchange answered `grant-revoked`).
+ * stored grant as revoked (a token exchange answered `grant-revoked`). A record of a kind other
+ * than `api` can also say `client_switch` (the local grant dropped for another client, without
+ * revoking it), `superseded` (a new consent ended the open epoch) or `ended_unseen` (the boot found
+ * the epoch's token gone and no record of its end). `account_replaced` is named by the schema and
+ * written by nothing yet.
  */
-export type ConnectionRecordCause = 'owner_delete' | 'provider_revoked';
+export type ConnectionRecordCause = 'owner_delete' | 'provider_revoked' | 'client_switch' | 'account_replaced' | 'superseded' | 'ended_unseen';
 
 /** A record as stored in engine.db. */
 export interface StoredConnectionRecord {
@@ -107,12 +111,13 @@ function connectionEpoch(engineDb: Database.Database, connectionId: string): { r
 }
 
 /**
- * Every grant an earlier removal of `connectionId` ended, closing or erasure alike. A provider's
- * record stores none (`writeProviderRecord`): the profile stays after a refusal, so a later
- * removal by the owner covers its grants again.
+ * Every grant an earlier removal of the `kind` connection `connectionId` ended, closing or erasure
+ * alike. A provider's record stores none (`writeProviderRecord`): the profile stays after a
+ * refusal, so a later removal by the owner covers its grants again. Scoped by kind: an `api`
+ * profile and the Google connection can share the id `google`.
  */
-function endedGrants(engineDb: Database.Database, connectionId: string): ReadonlySet<string> {
-  const rows = engineDb.prepare('SELECT ended_grants_json FROM connection_records WHERE connection_id = ?').all(connectionId) as Array<{ ended_grants_json: string }>;
+export function endedGrants(engineDb: Database.Database, connectionId: string, kind = 'api'): ReadonlySet<string> {
+  const rows = engineDb.prepare('SELECT ended_grants_json FROM connection_records WHERE connection_id = ? AND connection_kind = ?').all(connectionId, kind) as Array<{ ended_grants_json: string }>;
   return new Set(rows.flatMap((r) => parseIds(r.ended_grants_json)));
 }
 
@@ -302,6 +307,161 @@ export function cancelProviderRecord(engineDb: Database.Database, recordId: numb
   return changed > 0 ? 'cancelled' : 'not_held';
 }
 
+// ── The Google connection: its grants, its epochs and the records that close them ──────────
+//
+// The Google connection keeps its epochs in the ledger (`connection_epochs`), not in its row:
+// every consent opens a new one, a `scope-change` joins the open one, and a removal closes it
+// only when the grant the removal names lies in it. Every record written here is `closing`: none
+// of them erases anything.
+
+/** Who ended a connection, as a record of a kind other than `api` names it. NULL on `api` records. */
+export type RecordPrincipal = 'owner' | 'mandate' | 'cp' | 'provider' | 'system';
+
+/** A kind of connection whose epochs the ledger keeps. `mail` is named by the schema and written by nothing yet. */
+export type EpochConnectionKind = 'google' | 'mail';
+
+/** The id of the Google connection: one vault slot, one row, one line of epochs. */
+export const GOOGLE_CONNECTION_ID = 'google';
+
+/** A record of a kind other than `api`. */
+interface NonApiRecord {
+  readonly connectionKind: EpochConnectionKind;
+  readonly connectionId: string;
+  readonly cause: ConnectionRecordCause;
+  readonly principal: RecordPrincipal;
+  /** The grant the event named; for a record that names no event grant, the closed epoch's last grant. */
+  readonly namedGrant: string | null;
+  /** The epoch of `namedGrant`; NULL when no epoch holds it. */
+  readonly epochId: string | null;
+  /** Whether this record closed that epoch. */
+  readonly closedIt: boolean;
+}
+
+/**
+ * Writes the record of ending a connection of a kind other than `api`, inside its caller's
+ * transaction, and returns its id. It is `closing` for every such kind, decided here before either
+ * switch is read: neither the delete's switch nor the provider's reaches a connection that is not
+ * an `api` one. It covers nothing and ends no `api` grant (`ended_grants_json` is empty), names no
+ * `revoked_grant` (the provider dedupe of `api` records keys on that column without a kind), and
+ * gets the deadline an `api` closing record gets.
+ */
+function writeNonApiRecord(engineDb: Database.Database, r: NonApiRecord, now: Date): number {
+  const kind: ConnectionRecordKind = 'closing';
+  return Number(engineDb.prepare(`INSERT INTO connection_records (kind, connection_id, label, covered_grants_json, ended_grants_json, history_state, created_at, deadline,
+    cause, revoked_grant, connection_kind, principal, epoch_id, named_grant, closed_it)
+    VALUES (?, ?, NULL, '[]', '[]', 'not reached', ?, ?, ?, NULL, ?, ?, ?, ?, ?)`).run(
+    kind, r.connectionId, now.toISOString(), new Date(now.getTime() + ERASURE_DEADLINE_MS).toISOString(),
+    r.cause, r.connectionKind, r.principal, r.epochId, r.namedGrant, r.closedIt ? 1 : 0,
+  ).lastInsertRowid);
+}
+
+/** Close the open Google epoch, if there is one, with a record naming its last grant. Inside the caller's transaction. */
+function closeOpenGoogleEpoch(engineDb: Database.Database, ledger: GrantLedger, cause: 'superseded' | 'ended_unseen', now: Date): string | null {
+  const open = ledger.openEpoch('google', GOOGLE_CONNECTION_ID);
+  if (open === undefined) return null;
+  const recordId = writeNonApiRecord(engineDb, {
+    connectionKind: 'google', connectionId: GOOGLE_CONNECTION_ID, cause, principal: 'system',
+    namedGrant: open.last_grant_id, epochId: open.epoch_id, closedIt: true,
+  }, now);
+  ledger.closeEpoch(open.epoch_id, recordId, now);
+  return open.epoch_id;
+}
+
+/** Why a Google grant is minted. */
+export type GoogleMintReason = 'consent' | 'backfill' | 'scope-change';
+
+/**
+ * Mint a Google grant, in one engine.db transaction with its epoch. Returns the grant, or null when
+ * nothing was minted.
+ *
+ *  - `consent` and `backfill` open a new epoch with the new grant. An epoch that is still open is
+ *    closed first, `superseded` by `system`: no consent ever joins an open epoch, because nothing
+ *    can prove it is the same account.
+ *  - `scope-change` joins the open epoch, and only when `previousGrantId` (the refreshed token's
+ *    grant) lies in it; otherwise nothing is minted and the caller stores the token without one,
+ *    for the boot to give it a `backfill` grant.
+ *
+ * `store` runs inside the transaction, after the mint: when it throws, the mint and the epoch roll
+ * back with it, so a store that keeps failing does not mint a grant and close an epoch each time.
+ */
+export function mintGoogleGrant(engineDb: Database.Database, reason: GoogleMintReason, previousGrantId: string | undefined, now: Date, store?: (grantId: string) => void): string | null {
+  const ledger = new GrantLedger(engineDb);
+  return engineDb.transaction((): string | null => {
+    if (!EPOCH_OPEN_REASONS.includes(reason)) {
+      // A reason that opens no epoch (`scope-change`) joins the open one, or mints nothing.
+      if (previousGrantId === undefined || !ledger.grantInOpenEpoch(previousGrantId, 'google')) return null;
+      const epochId = ledger.epochOf(previousGrantId, 'google')!;
+      const joined = ledger.mint(GOOGLE_CONNECTION_ID, 'google', reason);
+      ledger.joinEpoch(epochId, joined);
+      store?.(joined);
+      return joined;
+    }
+    closeOpenGoogleEpoch(engineDb, ledger, 'superseded', now);
+    const grant = ledger.mint(GOOGLE_CONNECTION_ID, 'google', reason);
+    ledger.startEpoch('google', GOOGLE_CONNECTION_ID, grant, now);
+    store?.(grant);
+    return grant;
+  })();
+}
+
+/** What a close by grant did: the record it wrote, and whether that record closed the epoch. */
+export interface GoogleCloseResult {
+  readonly recordId: number;
+  readonly closedIt: boolean;
+}
+
+/**
+ * Write the record of a removal of the Google connection that names `grantId`, and close the epoch
+ * only when that grant lies in the open one. Otherwise the record keeps `closed_it = 0` (its epoch
+ * is the grant's own, or NULL when no epoch holds it), so the removal stays visible, and nothing
+ * is closed: an event about a grant of an earlier epoch (a stale instance) cannot end a later one.
+ */
+function closeGoogleByGrant(engineDb: Database.Database, cause: ConnectionRecordCause, principal: RecordPrincipal, grantId: string | undefined, now: Date): GoogleCloseResult {
+  const ledger = new GrantLedger(engineDb);
+  return engineDb.transaction((): GoogleCloseResult => {
+    const member = grantId !== undefined && ledger.grantInOpenEpoch(grantId, 'google');
+    const epochId = grantId === undefined ? null : ledger.epochOf(grantId, 'google') ?? null;
+    const recordId = writeNonApiRecord(engineDb, {
+      connectionKind: 'google', connectionId: GOOGLE_CONNECTION_ID, cause, principal,
+      namedGrant: grantId ?? null, epochId, closedIt: member,
+    }, now);
+    if (member && epochId !== null) {
+      ledger.closeEpoch(epochId, recordId, now);
+    } else {
+      process.stderr.write(`[lynox:google] The ${cause} record ${String(recordId)} names ${grantId === undefined ? 'no grant' : 'a grant outside the open epoch'}; it closes nothing.\n`);
+    }
+    return { recordId, closedIt: member };
+  })();
+}
+
+/** The owner's removal of the Google connection, or the control plane's on the owner's behalf. */
+export type GoogleRemovalCause = 'owner_delete' | 'client_switch';
+
+/** Record a person's removal of the Google connection by the grant read before it began (`closeGoogleByGrant`). */
+export function closeGoogleRemoval(engineDb: Database.Database, cause: GoogleRemovalCause, principal: 'owner' | 'cp', grantId: string | undefined, now: Date): GoogleCloseResult {
+  return closeGoogleByGrant(engineDb, cause, principal, grantId, now);
+}
+
+/** Record Google's refusal of `grantId` as revoked, before the token is dropped (`closeGoogleByGrant`). */
+export function closeGoogleOnProviderRefusal(engineDb: Database.Database, grantId: string | undefined, now: Date): GoogleCloseResult {
+  return closeGoogleByGrant(engineDb, 'provider_revoked', 'provider', grantId, now);
+}
+
+/**
+ * The boot's close: the open Google epoch, if there is one, ends `ended_unseen` by `system`. The
+ * boot calls it when the vault holds no token, or one whose grant does not lie in the open epoch.
+ * Returns the epoch it closed, or null.
+ */
+export function closeGoogleEndedUnseen(engineDb: Database.Database, now: Date): string | null {
+  const ledger = new GrantLedger(engineDb);
+  return engineDb.transaction(() => closeOpenGoogleEpoch(engineDb, ledger, 'ended_unseen', now))();
+}
+
+/** Whether a Google epoch is open. */
+export function googleEpochOpen(engineDb: Database.Database): boolean {
+  return new GrantLedger(engineDb).openEpoch('google', GOOGLE_CONNECTION_ID) !== undefined;
+}
+
 /** Why a held provider erasure was cancelled, as its audit row says. */
 export type ProviderCancelReason = 'consent' | 'exchange' | 'lift' | 'owner_delete' | 'owner';
 
@@ -449,9 +609,11 @@ function parseIds(json: string | null): string[] {
   }
 }
 
-/** The records written for `connectionId`, oldest first. */
+/** The records of the `api` connection `connectionId`, oldest first. */
 export function erasureRecords(engineDb: Database.Database, connectionId: string): readonly StoredConnectionRecord[] {
-  return (engineDb.prepare('SELECT * FROM connection_records WHERE connection_id = ? ORDER BY id').all(connectionId) as RecordRow[]).map(toRecord);
+  // The records of the `api` connection: the Google connection's share the id `google` with an
+  // `api` profile of that name, and are not that profile's.
+  return (engineDb.prepare("SELECT * FROM connection_records WHERE connection_id = ? AND connection_kind = 'api' ORDER BY id").all(connectionId) as RecordRow[]).map(toRecord);
 }
 
 /**

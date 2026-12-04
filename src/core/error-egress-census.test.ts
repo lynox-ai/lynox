@@ -351,6 +351,14 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; why: string 
   ],
   'integrations/google/google-auth.ts': [
     { marker: 'Google token-change hook failed', count: 1, why: 'the engine hook writes the google connection row: SQLite; its parse of the stored row is guarded' },
+    { marker: 'Google grant mint failed', count: 1, why: 'request.reason is a GoogleMintRequest literal (consent or scope-change); the error itself goes through processErrorText' },
+  ],
+  'core/google-epochs.ts': [
+    { marker: 'of the Google connection is not recorded', count: 2, why: 'cause is a GoogleRemovalCause literal; the error itself goes through processErrorText, or is the lynox text for a missing engine.db' },
+    { marker: 'it gets a new epoch', count: 1, why: 'earlier.cause is a record cause read from engine.db, one of the literals its CHECK allows; the epoch id is a UUID' },
+  ],
+  'core/connection-erasure.ts': [
+    { marker: 'it closes nothing', count: 1, why: 'cause is a ConnectionRecordCause literal; the rest is a record id and lynox text' },
   ],
   'integrations/push/web-push-channel.ts': [
     { marker: 'access grant could not be checked', count: 1, why: 'a SQLite SELECT of the mandate end by id' },
@@ -406,12 +414,14 @@ it('names a judgement whose sink moved away or multiplied', () => {
 const FROZEN: Record<string, number> = {
   'core/api-store.ts': 6,
   'core/config.ts': 1,
+  'core/connection-erasure.ts': 1,
   'core/cp-trail.ts': 2,
   'core/crm.ts': 1,
   'core/engine-db.ts': 1,
   'core/engine-init.ts': 1,
   'core/engine.ts': 30,
   'core/escalation.ts': 1,
+  'core/google-epochs.ts': 3,
   'core/knowledge-layer.ts': 8,
   'core/knowledge-store.ts': 2,
   'core/llm-wire-rules.ts': 1,
@@ -428,7 +438,7 @@ const FROZEN: Record<string, number> = {
   'core/workflow-questions.ts': 4,
   'egress-proxy/main.ts': 1,
   'egress-proxy/server.ts': 1,
-  'integrations/google/google-auth.ts': 1,
+  'integrations/google/google-auth.ts': 2,
   'integrations/inbox/bootstrap.ts': 2,
   'integrations/mail/send-core.ts': 1,
   'integrations/microsoft/microsoft-auth.ts': 1,
