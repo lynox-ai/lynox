@@ -8,7 +8,7 @@ import { getErrorMessage } from '../../core/utils.js';
 import { wrapUntrustedData } from '../../core/data-boundary.js';
 import { pv, joinPrompts, singleLine } from '../../core/prompt-value.js';
 import { deriveTurnUntrusted } from '../../core/untrusted-signals.js';
-import { formulaCells, formulasAsText, type FormulaCell } from './sheets-formula.js';
+import { formulaCells, formulasAsText, valuesShapeProblem, type FormulaCell } from './sheets-formula.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../core/consent-ask.js';
 import type { ConsentAction } from '../../contract/prompt.js';
 import { GOOGLE_DIALOG, SHEETS_NOTE_DIALOG, type DialogLanguage, type SheetsNoteDialog } from '../../tools/dialog-text.js';
@@ -457,6 +457,12 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
         // Read as a list before anything is asked: the question shows the requests it covers.
         if (input.action === 'format' && input.format_requests !== undefined && !Array.isArray(input.format_requests)) {
           return 'Error: "format_requests" must be an array of batchUpdate requests.';
+        }
+        // Rows of cells, or nothing is asked or sent: the formula question below reads two levels,
+        // and a cell nested deeper would reach Google past it.
+        if ((input.action === 'write' || input.action === 'append') && input.values !== undefined) {
+          const problem = valuesShapeProblem(input.values);
+          if (problem !== undefined) return `Error: ${problem}`;
         }
 
         // Confirmation for destructive actions — fail-safe: block if no prompt available
