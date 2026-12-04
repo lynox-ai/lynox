@@ -138,9 +138,11 @@ export interface FailedTurnDisplayInput {
     /** `agent.getUnpersistedTail()` after the cut. */
     unpersisted: BetaMessageParam[];
     onPersisted?: ((count: number) => void) | undefined;
-    /** The run's question (`Agent.currentUserTurn`): in `unpersisted` when it was not written
-     *  ahead of the run, and then its row carries `clientKey` (`appendDelta`). */
+    /** The run's question with its client key (`Agent.currentUserTurn`), as one pair: the
+     *  question is in `unpersisted` when it was not written ahead of the run, and then its row
+     *  carries the key (`appendDelta`). */
     keyOn?: BetaMessageParam | null | undefined;
+    clientKey?: string | undefined;
   } | undefined;
 }
 
@@ -175,7 +177,7 @@ export function persistFailedTurnDisplay(input: FailedTurnDisplayInput): FailedT
       if (kept.unpersisted.length > 0) {
         appendDelta(threadStore, sessionId, kept.unpersisted, threadStore.getNextSeq(sessionId), {
           message_count: threadStore.getMessageCount(sessionId) + kept.unpersisted.length,
-        }, input.clientKey, kept.keyOn);
+        }, kept.clientKey, kept.keyOn);
         written = kept.unpersisted.length;
         kept.onPersisted?.(written);
       }

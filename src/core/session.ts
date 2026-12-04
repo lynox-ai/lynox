@@ -2189,6 +2189,7 @@ export class Session {
           unpersisted: runAgent.getUnpersistedTail(),
           onPersisted: (n) => runAgent.markPersisted(n),
           keyOn: runAgent.currentUserTurn?.()?.message ?? null,
+          clientKey: runAgent.currentUserTurn?.()?.clientKey,
         },
         // runStartSeq is the seq of this run's first row (the durably-persisted
         // user message). Flipping from here marks exactly this run's footprint
