@@ -73,10 +73,10 @@ export function collapseKeyedRetries<T>(rows: readonly T[]): T[] {
 }
 
 /**
- * Notes that say nothing about the message they stand behind: the outcome of an approved mail,
- * written into the thread whenever the mail goes, and the marker that a run compacted the history
- * before its answer. Every other note, and one whose code is not known here, reports that the
- * message before it ended without an answer.
+ * Notes that say nothing about the message they stand behind: the outcome of an approved mail
+ * (sent, failed or unknown), written into the thread when its send ends, and the marker that the
+ * history was compacted. Every other note, and one whose code is not known here, counts here as
+ * saying that the message before it ended without an answer.
  */
 const OTHER_MATTER_NOTES: ReadonlySet<string> = new Set(['approval_sent', 'approval_failed', 'approval_unknown', 'context_compacted']);
 

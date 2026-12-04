@@ -703,6 +703,8 @@ describe('fixes around the key', () => {
 
 	it.each([
 		['an approved mail\'s outcome', { code: 'approval_sent', approval: { id: 'ap-1', outcome: 'sent' } }],
+		['an approved mail\'s failed send', { code: 'approval_failed', approval: { id: 'ap-1', outcome: 'other' } }],
+		['an approved mail\'s unknown outcome', { code: 'approval_unknown', approval: { id: 'ap-1', outcome: 'other' } }],
 		['a compaction marker', { code: 'context_compacted' }],
 	])('a reopen while the message\'s run is live and %s follows its row still counts it as arrived: one bubble, the queue entry goes, nothing is sent after the run ends', async (_what, note) => {
 		saveThread(
