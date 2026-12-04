@@ -204,6 +204,34 @@ describe('the pause is held to its takeover (real engine)', () => {
     expect([res.status, res.json['code'], res.json['error']]).toEqual([409, 'paused', 'paused because an access ended; it needs to be taken over']);
   });
 
+  it('a person with access cannot test her unconfirmed reminder or backup by hand: its run is its real result; once the owner confirmed it, she may start it', async () => {
+    const proposal = (id: string, effect: string, confirmed: boolean): void => {
+      engine.getRunHistory()!.insertTrigger({
+        id, title: 'Weekly', source: 'cron', effect, scheduleCron: '0 9 * * 1', nextRunAt: '2027-01-04T08:00:00.000Z',
+        ...(confirmed ? { confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner' } : {}),
+        createdBy: 'mandate:ida@example.invalid', createdMandateId: 'TEST-MANDATE-PAUSE',
+      });
+    };
+    const lastRun = (id: string): unknown => db().prepare('SELECT last_run_at, last_run_status FROM triggers WHERE id = ?').get(id);
+    try {
+      for (const [id, effect] of [['hand-notify', 'notify'], ['hand-backup', 'backup'], ['hand-bulk', 'bulk_apply']] as const) {
+        proposal(id, effect, false);
+        const run = await ask('POST', `/api/triggers/${id}/run`, mandateCookie);
+        expect([id, run.status, run.json['code'], run.json['error']]).toEqual([id, 403, 'no_hand_test', 'This schedule cannot be tested by hand before the owner confirms it: its run would be its real result, not a test.']);
+        // Refused before anything ran or was recorded.
+        expect(lastRun(id)).toEqual({ last_run_at: null, last_run_status: null });
+      }
+      // COUNTER-TEST: the same reminder once the owner confirmed it is hers to start, like any confirmed plan.
+      proposal('hand-notify-ok', 'notify', true);
+      const ok = await ask('POST', '/api/triggers/hand-notify-ok/run', mandateCookie);
+      expect([ok.status, ok.json['started']]).toEqual([202, true]);
+      // It runs: wait for its end, so the cleanup below does not race the run.
+      await vi.waitFor(() => { expect((lastRun('hand-notify-ok') as { last_run_at: unknown }).last_run_at).not.toBeNull(); }, { timeout: 10_000 });
+    } finally {
+      db().prepare("DELETE FROM triggers WHERE id LIKE 'hand-%'").run();
+    }
+  });
+
   it('a completed plan that keeps its pause is refused with its own sentence, without the takeover; an open one keeps it (U-275)', async () => {
     // A notify plan runs no workflow: no workflow sentence (U-275 N6).
     const DONE = 'completed and paused because an access ended; it cannot be taken over or run again. Create a new plan to run it again.';

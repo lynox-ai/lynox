@@ -115,7 +115,7 @@ import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -132,7 +132,7 @@ import {
 import { durableMemoryState } from '../core/memory-tool-set.js';
 import { migrationCeiling } from '../core/migration-ceiling.js';
 import { MIGRATION_STOP_RETRY, MigrationStop, type MigrationStopCode, type MigrationStopParams } from '../core/migration-stop.js';
-import type { HandRunMarker, HandRunMinter } from '../core/hand-run-door.js';
+import { HAND_TEST_EFFECTS, type HandRunMarker, type HandRunMinter } from '../core/hand-run-door.js';
 import type { WorkerLoop } from '../core/worker-loop.js';
 import type {
   AuditRetentionState,
@@ -11194,6 +11194,8 @@ export class LynoxHTTPApi {
       // passes the stamp checks as it always has, or not at all.
       const principal = this._principalOf(_req);
       let marker: HandRunMarker | undefined;
+      // The mandate's start runs the row the checks below resolved, never a second resolution of a prefix.
+      let runId = params['id']!;
       if (!isOwnerPrincipal(principal)) {
         // Bound to the CANONICAL id: the route accepts an id prefix, and the dispatch
         // checks the marker against the row it resolved.
@@ -11205,6 +11207,15 @@ export class LynoxHTTPApi {
           errorResponse(res, 403, 'Only the owner of this instance can start a schedule by hand that someone else set up.');
           return;
         }
+        // Before the owner's stamp, only a run that can be a test: a reminder would notify the
+        // owner with text they never confirmed and a backup would write one, so their "test" is
+        // the real result. Refused before a marker exists. Once stamped, the owner has confirmed
+        // it, and the mandate may start it like any stamped plan. `handRunCovers` holds the same
+        // list for the dispatch.
+        if (mandateNeedsOwnerStamp(trigger) && !HAND_TEST_EFFECTS.has(trigger.effect)) {
+          errorResponse(res, 403, 'This schedule cannot be tested by hand before the owner confirms it: its run would be its real result, not a test.', 'no_hand_test');
+          return;
+        }
         const mint = this.#handRunMinterFor(workerLoop);
         if (!mint) { errorResponse(res, 503, 'Test runs by hand are not available on this instance right now.'); return; }
         // Every hand start of a mandate is in its trail (PRD §3.13 E4, G1), written by the
@@ -11212,8 +11223,9 @@ export class LynoxHTTPApi {
         // The path may carry only a prefix of the id, so the closing row names the trigger.
         this._requestTrailNotes.set(_req, `trigger:${trigger.id}`);
         marker = mint(trigger.id, principal);
+        runId = trigger.id;
       }
-      const outcome = await workerLoop.runTriggerNow(params['id']!, marker);
+      const outcome = await workerLoop.runTriggerNow(runId, marker);
       if (!outcome.ok) {
         if (outcome.reason === 'already_running') {
           // After a deploy the lease of the lost run holds until its TTL; say from when a start

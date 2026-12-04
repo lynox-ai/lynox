@@ -25393,7 +25393,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       engineRef['getWorkerLoop'] = (): unknown => loop;
       engineRef['getTaskManager'] = (): unknown => ({
         ...tm,
-        getTrigger: (id: string) => (id === 'trg' || id === 'trg-1' ? { id: 'trg-1', created_by: createdBy } : undefined),
+        getTrigger: (id: string) => (id === 'trg' || id === 'trg-1' ? { id: 'trg-1', created_by: createdBy, effect: 'run_agent' } : undefined),
       });
       // A mandate's hand start is recorded before it runs (H2h); what the rows hold is pinned
       // in the actor-trail block. Here the log only has to accept them.
@@ -25412,7 +25412,8 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
         expect(res.status).toBe(202);
         expect(mint).toHaveBeenCalledWith('trg-1', MANDATE);
         expect(run).toHaveBeenCalledTimes(1);
-        expect(run.mock.calls[0]![0]).toBe('trg');
+        // The run gets the row the checks resolved, not the prefix a second time.
+        expect(run.mock.calls[0]![0]).toBe('trg-1');
         expect(run.mock.calls[0]![1]).toBe(mint.mock.results[0]!.value);
       });
     });
@@ -26617,7 +26618,7 @@ describe('actor trail — what a mandate\'s request leaves in audit_log', () => 
   });
 
   describe('POST /api/triggers/:id/run', () => {
-    const own = { id: 'trg-full-id', edited_by: TAG, created_by: TAG };
+    const own = { id: 'trg-full-id', edited_by: TAG, created_by: TAG, effect: 'run_agent' };
     function loop(run: () => Promise<unknown>): { loop: Record<string, unknown>; mint: ReturnType<typeof vi.fn>; runTriggerNow: ReturnType<typeof vi.fn> } {
       const mint = vi.fn().mockReturnValue({});
       const runTriggerNow = vi.fn(run);

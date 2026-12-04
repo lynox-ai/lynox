@@ -2977,6 +2977,10 @@ const translations: Record<string, Record<Locale, string>> = {
 		de: 'Pausiert: Der Zugang der Person, die ihn eingerichtet hat, ist beendet. Der Plan läuft erst wieder, wenn du ihn übernimmst.',
 		en: 'Paused: the access of the person who set it up has ended. The plan runs again only once you take it over.',
 	},
+	'triggers.run_needs_stamp': {
+		de: 'Diesen Plan kannst du erst starten, wenn der Inhaber ihn bestätigt hat: Schon ein Start hätte hier echte Folgen. Wende dich an den Inhaber.',
+		en: 'You can start this plan only once the owner has confirmed it: even one start would have real effects here. Ask the owner.',
+	},
 	'triggers.paused_takeover': { de: 'Pausiert · Übernahme nötig', en: 'Paused · needs takeover' },
 	'triggers.paused_owner_takes_over': { de: 'Pausiert, bis der Inhaber den Plan übernimmt.', en: 'Paused until the owner takes the plan over.' },
 	'triggers.paused_done': { de: 'Abgeschlossen · pausiert', en: 'Completed · paused' },
