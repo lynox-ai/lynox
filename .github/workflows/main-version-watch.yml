@@ -63,7 +63,7 @@ jobs:
             {
               echo "The version fields on \`main\` have not matched a published release for at least 24 hours."
               echo ""
-              echo "This issue is opened and kept up to date by \`.github/workflows/main-version-watch.yml\`. It closes itself once \`main\` carries the release's version. **Do not rename it**: the workflow finds it by the \`main-version\` label."
+              echo "This issue is opened and kept up to date by \`.github/workflows/main-version-watch.yml\`. It closes itself once \`main\` matches the newest release. **Do not rename it**: the workflow finds it by the \`main-version\` label."
               echo ""
               echo "_Last check: ${STAMP} · [workflow run](${RUN_URL})_"
               echo ""

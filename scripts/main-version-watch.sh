@@ -83,7 +83,11 @@ while IFS= read -r t; do
   fi
 done < <(git tag -l 'v[0-9]*' --sort=v:refname)
 # main above every release (bumped before the tag): count from the newest.
-[ "${#missing[@]}" -gt 0 ] || missing=("$newest")
+ahead=0
+if [ "${#missing[@]}" -eq 0 ]; then
+  missing=("$newest")
+  ahead=1
+fi
 
 # The clock runs from the release main has been missing longest: the earliest publish time.
 tag=""
@@ -121,5 +125,9 @@ if [ "$(( now_s - published_s ))" -lt "$(( grace * 3600 ))" ]; then
   echo "main-version-watch: $ref does not match $tag yet (newest $newest), published ${age_h} h ago; within the ${grace} h grace period"
   exit 0
 fi
-echo "main-version-watch: $ref has not matched $tag for ${age_h} h (published $published, newest $newest); the bump has not reached main"
+if [ "$ahead" -eq 1 ]; then
+  echo "main-version-watch: $ref has not matched $tag for ${age_h} h (published $published, newest $newest); main is ahead of the newest release"
+else
+  echo "main-version-watch: $ref has not matched $tag for ${age_h} h (published $published, newest $newest); the bump has not reached main"
+fi
 exit 1

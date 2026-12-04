@@ -1,8 +1,8 @@
 /**
  * `scripts/main-version-watch.sh` and the job in `.github/workflows/main-version-watch.yml`.
  *
- * The script reports main's version gap only once the first release main is missing is older
- * than the grace period. Each case builds its own repository; `gh` is a stub on the PATH that
+ * The script reports main's version gap only once the earliest-published release main is
+ * missing is older than the grace period. Each case builds its own repository; `gh` is a stub on the PATH that
  * answers `gh release view <tag> --json publishedAt --jq .publishedAt` per tag and logs its
  * calls. The workflow's `run:` block is executed for real against a stub watch and a stub gh,
  * so what is pinned is what the job does, including the text of the public issue.
@@ -132,7 +132,7 @@ describe('scripts/main-version-watch.sh', () => {
     expect(calls(gh)).toEqual(['release view v2.21.0 --json publishedAt --jq .publishedAt']);
   });
 
-  it('a lagging web-ui field counts from the first release above it', () => {
+  it('a lagging web-ui field counts from the releases above it', () => {
     const gh = stubGh({ 'v2.20.0': '2026-12-07T10:00:00Z', 'v2.21.0': '2026-12-10T09:00:00Z' });
     const r = watch(repo('2.21.0', ['v2.20.0', 'v2.21.0'], '2.19.0'), gh, { MAIN_VERSION_NOW: '2026-12-10T10:00:00Z' });
     expect(r.status).toBe(1);
@@ -150,7 +150,7 @@ describe('scripts/main-version-watch.sh', () => {
     const gh = stubGh({ 'v2.21.0': '2026-12-08T10:00:00Z' });
     const r = watch(repo('2.22.0', ['v2.21.0']), gh, { MAIN_VERSION_NOW: '2026-12-10T10:00:00Z' });
     expect(r.status).toBe(1);
-    expect(r.last).toBe('main-version-watch: HEAD has not matched v2.21.0 for 48 h (published 2026-12-08T10:00:00Z, newest v2.21.0); the bump has not reached main');
+    expect(r.last).toBe('main-version-watch: HEAD has not matched v2.21.0 for 48 h (published 2026-12-08T10:00:00Z, newest v2.21.0); main is ahead of the newest release');
   });
 
   it('a shorter grace period from the environment is honoured', () => {
@@ -186,6 +186,13 @@ describe('scripts/main-version-watch.sh', () => {
     const r3 = watch(dir, stubGh({ 'v2.21.0': 'yesterday-ish' }));
     expect(r3.status).toBe(2);
     expect(r3.err).toBe("main-version-watch: 'yesterday-ish' is not a time");
+  });
+
+  it('a missing release beyond the first with no GitHub release: exit 2, not a pass', () => {
+    const gh = stubGh({ 'v2.20.0': '2026-12-07T10:00:00Z', 'v2.22.0': '2026-12-09T10:00:00Z' });
+    const r = watch(repo('2.19.0', ['v2.20.0', 'v2.21.0', 'v2.22.0']), gh, { MAIN_VERSION_NOW: '2026-12-10T10:00:00Z' });
+    expect(r.status).toBe(2);
+    expect(r.err).toBe('main-version-watch: could not read when v2.21.0 was published');
   });
 
   it('a release published in the future: exit 2, not a pass', () => {
@@ -295,7 +302,7 @@ exit 0
     expect(r.full[2]).toMatch(/^issue create --title main does not match the newest release --label main-version --body-file /);
     expect(r.body?.replace(/_Last check: [^·]+·/, '_Last check: STAMP ·')).toBe(
       'The version fields on `main` have not matched a published release for at least 24 hours.\n\n' +
-        'This issue is opened and kept up to date by `.github/workflows/main-version-watch.yml`. It closes itself once `main` carries the release\'s version. **Do not rename it**: the workflow finds it by the `main-version` label.\n\n' +
+        'This issue is opened and kept up to date by `.github/workflows/main-version-watch.yml`. It closes itself once `main` matches the newest release. **Do not rename it**: the workflow finds it by the `main-version` label.\n\n' +
         '_Last check: STAMP · [workflow run](https://example.invalid/run/1)_\n\n' +
         '```\n' + r.watchOut + '\n```\n',
     );
