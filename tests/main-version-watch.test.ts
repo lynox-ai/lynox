@@ -139,6 +139,17 @@ describe('scripts/main-version-watch.sh', () => {
     expect(r.last).toMatch(/^main-version-watch: HEAD has not matched v2\.20\.0 for 72 h /);
   });
 
+  it('two fields behind by different amounts: the lower one sets the clock', () => {
+    const gh = stubGh({ 'v2.20.0': '2026-12-07T10:00:00Z', 'v2.21.0': '2026-12-10T09:00:00Z' });
+    const r = watch(repo('2.20.0', ['v2.19.0', 'v2.20.0', 'v2.21.0'], '2.19.0'), gh, { MAIN_VERSION_NOW: '2026-12-10T10:00:00Z' });
+    expect(r.status).toBe(1);
+    expect(r.last).toMatch(/^main-version-watch: HEAD has not matched v2\.20\.0 for 72 h /);
+    expect(calls(gh)).toEqual([
+      'release view v2.20.0 --json publishedAt --jq .publishedAt',
+      'release view v2.21.0 --json publishedAt --jq .publishedAt',
+    ]);
+  });
+
   it('main ahead of every release (bumped before the tag): counts from the newest release, quiet within the grace period', () => {
     const gh = stubGh({ 'v2.21.0': '2026-12-10T09:00:00Z' });
     const r = watch(repo('2.22.0', ['v2.21.0']), gh, { MAIN_VERSION_NOW: '2026-12-10T10:00:00Z' });
