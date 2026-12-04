@@ -22,7 +22,8 @@ export type FeatureFlag =
   | 'inbox-read'
   | 'inbox-user-rules'
   | 'shopify-bulk-read'
-  | 'bulk-runs';
+  | 'bulk-runs'
+  | 'bulk-retention';
 
 // Core feature flags (immutable)
 const CORE_FEATURE_ENV_MAP: Record<FeatureFlag, string> = {
@@ -40,6 +41,7 @@ const CORE_FEATURE_ENV_MAP: Record<FeatureFlag, string> = {
   'inbox-user-rules': 'LYNOX_FEATURE_INBOX_USER_RULES',
   'shopify-bulk-read': 'LYNOX_FEATURE_SHOPIFY_BULK_READ',
   'bulk-runs': 'LYNOX_FEATURE_BULK_RUNS',
+  'bulk-retention': 'LYNOX_FEATURE_BULK_RETENTION',
 };
 
 const CORE_FEATURE_DEFAULTS: Record<FeatureFlag, boolean> = {
@@ -116,6 +118,11 @@ const CORE_FEATURE_DEFAULTS: Record<FeatureFlag, boolean> = {
   // config; with it off the config cannot turn them on. It has no effect on any other tier,
   // where `bulk_runs_enabled` alone decides. Default OFF.
   'bulk-runs': false,
+  // Emptying a bulk run family that did nothing for 90 days (`BulkLedger.purgeIdleRuns`): its
+  // before and after values, targets and rule are cleared, its counts stay, and it can no longer
+  // be undone or continued. Default OFF until the privacy notice that names the period is live;
+  // off, the engine's sweep does not empty anything.
+  'bulk-retention': false,
 };
 
 // Dynamic registry for Pro/plugin feature flags

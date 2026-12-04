@@ -121,7 +121,7 @@ import {
   bulkPlanTool,
   bulkStatusTool,
 } from '../tools/builtin/index.js';
-import { BulkLedger } from './bulk-ledger.js';
+import { BulkLedger, bulkRetentionEnabled } from './bulk-ledger.js';
 import { setPersistentCaps } from './session-budget.js';
 import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps } from './connection-erasure.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
@@ -2140,6 +2140,15 @@ export class Engine {
           ledger.expireStaleJudgedRuns();
         } catch (err: unknown) {
           process.stderr.write(`[lynox] ending judged bulk runs past their retention failed: ${err instanceof Error ? err.name : 'error'}\n`);
+        }
+        // Emptying a run family idle for 90 days, only while its switch is on. Not on the bulk
+        // switch either: a run kept from before bulk runs went off is emptied on time all the same.
+        if (bulkRetentionEnabled()) {
+          try {
+            ledger.purgeIdleRuns();
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox] emptying idle bulk runs failed: ${err instanceof Error ? err.name : 'error'}\n`);
+          }
         }
       };
       this._bulkSweep = sweep;
