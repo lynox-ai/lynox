@@ -250,6 +250,23 @@ describe('gate-record — the record itself', () => {
       expect(twice.errors.join(' ')).toContain('named twice');
     });
 
+    it('refuses a reason whose words have no letter (code-review round 1)', () => {
+      for (const reason of ['`` `` `` `` `` ``', '_ _ _ _ _ _', '1 2 3 4 5 6', '`no` _ 1 `test` 22 `kills`']) {
+        const v = ev(`31 killed, 0 survived, 1 equivalent (E3: ${reason})`);
+        expect(v.ok, reason).toBe(false);
+        expect(v.errors.join(' '), reason).toContain('does not name why');
+      }
+    });
+
+    it('names compare without case, and an empty trailing entry is counted as written', () => {
+      const v = ev(`9 killed, 0 survived, 2 equivalent (${E3}; e${E3.slice(1)})`);
+      expect(v.ok).toBe(false);
+      expect(v.errors.join(' ')).toContain('named twice');
+      const trailing = ev(`31 killed, 0 survived, 1 equivalent (${E3}; )`);
+      expect(trailing.ok).toBe(false);
+      expect(trailing.errors.join(' ')).toContain('counts 1 equivalent mutant(s) and names 2');
+    });
+
     it('refuses `0 equivalent`, and still refuses a survivor next to an equivalent', () => {
       expect(ev('31 killed, 0 survived, 0 equivalent ()').errors.join(' ')).toContain('leave the clause out');
       const v = ev(`30 killed, 1 survived, 1 equivalent (${E3})`);

@@ -1753,8 +1753,11 @@ export const DELTA_RANGE = /^clean on ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})$/;
  * The reason must name the STRUCTURE the equivalence follows from ("`last` is never hidden at the
  * check: the push and `shown()` are one statement"), not a result ("no test kills it"). What this
  * check computes is the shape: one entry per counted mutant, distinct names, a reason of at least
- * `EQUIVALENT_REASON_MIN_WORDS` words that is not made of result words alone. Whether the reason is
- * TRUE stays the author's word, like every line here; a reviewer reads it where it now stands.
+ * `EQUIVALENT_REASON_MIN_WORDS` words with a letter that is not made of result words alone. ⚠ That
+ * catches the stock phrases, not a result in other words: "the suite does not exercise this branch"
+ * passes. Whether a reason names a structure, and whether it is TRUE, stays the author's word and
+ * the reviewer's read, like every line here; what the clause changes is that the reason now stands
+ * in the one line every reader of the count reads.
  */
 export const MUTATIONS_LINE = /^\s*(\d+)\s+killed\s*[,/]\s*(\d+)\s+survived(?:\s*,\s*(\d+)\s+equivalent\s*\((.*)\))?\s*$/;
 /** The fewest words an equivalent mutant's reason may have. */
@@ -1782,7 +1785,7 @@ export function equivalentErrors(count, list) {
   const entries = (list ?? '').split(';').map((s) => s.trim());
   const errors = [];
   if (entries.length !== n) {
-    errors.push(`\`mutations:\` counts ${n} equivalent mutant(s) and names ${entries.filter(Boolean).length}; each one needs its own entry. ${how}`);
+    errors.push(`\`mutations:\` counts ${n} equivalent mutant(s) and names ${entries.length}; each one needs its own entry. ${how}`);
   }
   const seen = new Set();
   for (const e of entries) {
@@ -1792,10 +1795,12 @@ export function equivalentErrors(count, list) {
       continue;
     }
     const [, name, reason] = m;
-    if (seen.has(name)) errors.push(`the equivalent mutant \`${name}\` is named twice.`);
-    seen.add(name);
-    const words = reason.toLowerCase().split(/[^\p{L}\p{N}'_`]+/u).filter(Boolean);
-    if (words.length < EQUIVALENT_REASON_MIN_WORDS || words.every((w) => RESULT_WORDS.has(w.replace(/`/g, '')))) {
+    // Names compare without case: `M1` and `m1` are one mutant to a reader.
+    if (seen.has(name.toLowerCase())) errors.push(`the equivalent mutant \`${name}\` is named twice.`);
+    seen.add(name.toLowerCase());
+    // Only words with a letter count: backticks, `_` or digits alone name nothing (code-review round 1).
+    const words = reason.toLowerCase().split(/[^\p{L}\p{N}'_`]+/u).map((w) => w.replace(/`/g, '')).filter((w) => /\p{L}/u.test(w));
+    if (words.length < EQUIVALENT_REASON_MIN_WORDS || words.every((w) => RESULT_WORDS.has(w))) {
       errors.push(
         `the reason for \`${name}\` (\`${reason || '<empty>'}\`) does not name why the mutant cannot change behaviour.`,
         `Name the structure it follows from, in at least ${EQUIVALENT_REASON_MIN_WORDS} words — what makes the mutated line`,
