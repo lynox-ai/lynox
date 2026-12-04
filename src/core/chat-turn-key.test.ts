@@ -276,7 +276,8 @@ describe('a finished turn whose end cannot be recorded in full', { timeout: 60_0
 
     const end = endOf(engine, session, KEY);
     expect(end.spend).toEqual(full.spend);
-    expect(end.responseText).not.toBeNull();
+    // The full record ran: the answer text replaced the empty text the row starts with.
+    expect(end.responseText).not.toBe('');
     expect(end.composition).toBeNull();
     expect(end.byKey).toBe('completed');
   });
@@ -289,9 +290,10 @@ describe('a finished turn whose end cannot be recorded in full', { timeout: 60_0
     const history = engine.getRunHistory()!;
     const real = history.updateRun.bind(history);
     const update = vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
-      if (params.responseText !== undefined) throw new Error('encryption failed');
+      if (params.responseText !== undefined) throw new Error('string or blob too big');
       real(id, params);
     });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     mockProcess.mockResolvedValueOnce(endTurn('the answer'));
     await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
 
@@ -302,6 +304,8 @@ describe('a finished turn whose end cannot be recorded in full', { timeout: 60_0
     expect(full.responseText, 'control: a turn recorded in full has its answer text').not.toBe('');
     expect(end.responseText).toBe('');
     expect(end.byKey).toBe('completed');
+    // The reason the full record failed is logged, not swallowed.
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('string or blob too big') && m.includes('kept without the answer text'))).toBe(true);
   });
 
   it('when the end cannot be recorded at all, the run stays running, a warning names it, and its key does not read it as run', async () => {

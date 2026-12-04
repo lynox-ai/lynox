@@ -1815,14 +1815,16 @@ export class Session {
             ...ended,
             ...(compositionJson !== undefined ? { compositionJson } : {}),
           });
-        } catch {
+        } catch (fullErr: unknown) {
           // The full record failed (the answer text's encryption, the write): record the end and
           // the spend on their own, so the run is finished and its cost is kept.
+          const fullMsg = fullErr instanceof Error ? fullErr.message : String(fullErr);
           try {
             runHistory.updateRun(this.currentRunId, ended);
+            console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the answer text`);
           } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
-            console.warn(`[lynox] run ${this.currentRunId} finished but its end could not be recorded (${msg}); it stays running${runClientKey !== undefined ? ', and a repeat of its chat key will run it again' : ''}`);
+            console.warn(`[lynox] run ${this.currentRunId} finished but its end could not be recorded (${fullMsg}; ${msg}); it stays running${runClientKey !== undefined ? ', and a repeat of its chat key will run it again' : ''}`);
           }
         }
       }
