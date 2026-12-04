@@ -10,7 +10,8 @@ import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { SHOPIFY_SELF_HOSTED } from '../../core/shopify-host.js';
 import { validateToolInput } from '../../core/tool-input-validator.js';
 import type { IAgent } from '../../types/index.js';
-import { shopifyPlanNames } from './bulk-shopify-plan-names.js';
+import { REST_FIELD_NAMES, shopifyPlanNames } from './bulk-shopify-plan-names.js';
+import { SHOPIFY_CONTEXT_FIELDS } from '../../core/bulk-judge-rule.js';
 
 /**
  * The bulk_plan schema names the Shopify forms but not their rules, so a refused plan in such a
@@ -551,6 +552,14 @@ describe('an image plan on a store connection that may not write image alt texts
 });
 
 describe('a Shopify plan in the store\'s REST names', () => {
+  // judge.context is renamed only to a field the form reads as context. Every name in the table is
+  // one today, so that guard never decides; a row added outside them makes it decide, and this
+  // test names the row, so whoever adds it looks at the guard.
+  it('maps every REST name only to a field the form reads as context', () => {
+    expect(Object.keys(REST_FIELD_NAMES).length).toBeGreaterThan(0);
+    for (const [rest, name] of Object.entries(REST_FIELD_NAMES)) expect(SHOPIFY_CONTEXT_FIELDS, `${rest} as ${name}`).toContain(name);
+  });
+
   // In the planner eval most first calls were refused for write_method alone, and judge.context
   // came as body_html and product_type: names of the REST API the planner read the store with.
   const runOf = (answer: string): string => /Bulk run ([0-9a-f-]{36})/.exec(answer)?.[1] ?? '';

@@ -24,8 +24,10 @@ import { SHOPIFY_CONTEXT_FIELDS } from '../../core/bulk-judge-rule.js';
  * where the refusal had led planners to a judge for each product (planner eval, 2026-11-14).
  */
 
-/** REST product field → the form's name for it. */
-const REST_FIELD_NAMES: Readonly<Record<string, string>> = {
+/** REST product field → the form's name for it. Every name is one the form reads as context
+ *  (`SHOPIFY_CONTEXT_FIELDS`); a row outside them would make the context rename's guard below
+ *  matter, and its test names the row. */
+export const REST_FIELD_NAMES: Readonly<Record<string, string>> = {
   body_html: 'descriptionHtml',
   product_type: 'productType',
   metafields_global_title_tag: 'seo_title',
