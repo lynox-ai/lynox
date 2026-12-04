@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
+import { releaseRestoreLock, takeRestoreLock } from '../core/restore-lock.js';
 import { handleRunBackfillMetadata, type InboxApiDeps } from '../integrations/inbox/api.js';
 import type { Engine } from '../core/engine.js';
 import { GoogleAuth } from '../integrations/google/google-auth.js';
@@ -464,6 +465,21 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       await expectRefused('backup_running');
     } finally {
       counter._running--;
+    }
+  }, 60_000);
+
+  it('refuses while the restore lock is held, as after a successful restore before its exit', async () => {
+    expect(takeRestoreLock('restore')).toBeNull();
+    try {
+      await expectRefused('backup_running');
+    } finally {
+      releaseRestoreLock('restore');
+    }
+    expect(takeRestoreLock('import')).toBeNull();
+    try {
+      await expectRefused('backup_running');
+    } finally {
+      releaseRestoreLock('import');
     }
   }, 60_000);
 
