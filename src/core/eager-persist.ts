@@ -122,7 +122,7 @@ export interface FailedTurnDisplayInput {
   internal?: boolean | undefined;
   /** The chat client's key of the turn's message (`ChatRunIdempotency`), carried by the user row
    *  this writes when the durable write of the message had failed, so the client recognises its
-   *  message there too. */
+   *  message there too. Without `kept` only: a kept stop writes the question with `kept.clientKey`. */
   clientKey?: string | undefined;
   /** A stop (`run_interrupted` / `tool_loop_break` / `thinking_loop` / `continuation_loop` / `tool_call_imitation`) whose completed prefix the
    *  agent KEPT in its context (`Agent.takeInterruptKeep`). The disk then keeps
@@ -142,6 +142,7 @@ export interface FailedTurnDisplayInput {
      *  question is in `unpersisted` when it was not written ahead of the run, and then its row
      *  carries the key (`appendDelta`). */
     keyOn?: BetaMessageParam | null | undefined;
+    /** The key of that pair; without it the question is written without a key. */
     clientKey?: string | undefined;
   } | undefined;
 }
