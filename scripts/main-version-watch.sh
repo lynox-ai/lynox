@@ -5,27 +5,30 @@
 # tag. Right after a release that is expected: the tag is made on the release branch, and the
 # bump reaches main a little later. A watch that reported every such hour would be red after
 # every release and teach its readers to look away. This one reports only when main has been
-# behind for at least a grace period, counted from when the FIRST release main is missing was
-# published: the oldest release tag above main's version. Counting from the newest release
-# instead would restart the clock with every release, and never fire while releases come
-# faster than the grace period.
+# behind for at least a grace period, counted from the EARLIEST publish time among the releases
+# main is missing (every release tag above main's lowest version field). Counting from the newest
+# release, or from the lowest missing version, would let a later release (a new minor, or a
+# backported patch) restart the clock, and never fire while releases come faster than the grace
+# period.
 #
 #   bash scripts/main-version-watch.sh [ref]      (ref defaults to origin/main)
 #
-# Exit 0: main matches, or the first release it is missing is younger than the grace period
+# Exit 0: main matches, or the earliest release it is missing is younger than the grace period
 #         (the last line says which).
-# Exit 1: main has not matched for at least the grace period. The last line names the first
-#         release main is missing, its age, and the newest release.
+# Exit 1: main has not matched for at least the grace period. The last line names that release,
+#         its age, and the newest release.
 # Exit 2: the watch could not decide (the check could not run, or a release's publish time
-#         could not be read). Never a pass.
+#         could not be read). Never a pass. A vX.Y.Z tag pushed without a GitHub release lands
+#         here every day until main passes it: loud on purpose.
 #
 # MAIN_VERSION_GRACE_HOURS overrides the grace period (default 24, whole hours).
 # MAIN_VERSION_NOW (an ISO 8601 time) stands in for the current time; tests use it.
 # The publish time comes from `gh release view <tag>`, so gh must be signed in (GH_TOKEN).
 #
 # What this does not hold against: a release that was deleted and published again restarts the
-# clock. A version on main with a pre-release part (2.21.0-rc.1) is not ordered below its
-# release here; the watch then counts from the newest release. Needs GNU date.
+# clock. A version on main with a pre-release part (2.21.0-rc.1) sorts above its own release
+# (sort -V), so that release is not counted as missing. When main is above every release (bumped
+# before the tag), the clock runs from the newest release. Needs GNU date.
 set -euo pipefail
 export LC_ALL=C
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -67,30 +70,40 @@ if [ -z "$newest" ] || [ "$newest" = "?" ]; then
   exit 2
 fi
 
-# The lowest version a field on main carries, and the first release tag above it (the same
+# The lowest version a field on main carries, and every release tag above it (the same
 # release-tag form check-main-version.sh accepts).
 lowest=$(printf '%s' "$behind" | sort -V | head -n 1)
 RELEASE_TAG='^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
-tag=""
+missing=()
 while IFS= read -r t; do
   [[ "$t" =~ $RELEASE_TAG ]] || continue
   v="${t#v}"
   if [ "$v" != "$lowest" ] && [ "$(printf '%s\n%s\n' "$lowest" "$v" | sort -V | tail -n 1)" = "$v" ]; then
-    tag="$t"
-    break
+    missing+=("$t")
   fi
 done < <(git tag -l 'v[0-9]*' --sort=v:refname)
-# main ahead of every release, or a version this ordering cannot place: count from the newest.
-[ -n "$tag" ] || tag="$newest"
+# main above every release (bumped before the tag): count from the newest.
+[ "${#missing[@]}" -gt 0 ] || missing=("$newest")
 
-if ! published=$(gh release view "$tag" --json publishedAt --jq .publishedAt 2>/dev/null) || [ -z "$published" ]; then
-  echo "main-version-watch: could not read when $tag was published" >&2
-  exit 2
-fi
-if ! published_s=$(date -u -d "$published" +%s 2>/dev/null); then
-  echo "main-version-watch: '$published' is not a time" >&2
-  exit 2
-fi
+# The clock runs from the release main has been missing longest: the earliest publish time.
+tag=""
+published=""
+published_s=""
+for t in "${missing[@]}"; do
+  if ! at=$(gh release view "$t" --json publishedAt --jq .publishedAt 2>/dev/null) || [ -z "$at" ]; then
+    echo "main-version-watch: could not read when $t was published" >&2
+    exit 2
+  fi
+  if ! at_s=$(date -u -d "$at" +%s 2>/dev/null); then
+    echo "main-version-watch: '$at' is not a time" >&2
+    exit 2
+  fi
+  if [ -z "$published_s" ] || [ "$at_s" -lt "$published_s" ]; then
+    tag="$t"
+    published="$at"
+    published_s="$at_s"
+  fi
+done
 if [ -n "${MAIN_VERSION_NOW:-}" ]; then
   if ! now_s=$(date -u -d "$MAIN_VERSION_NOW" +%s 2>/dev/null); then
     echo "main-version-watch: MAIN_VERSION_NOW '$MAIN_VERSION_NOW' is not a time" >&2

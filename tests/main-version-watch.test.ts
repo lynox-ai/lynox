@@ -106,12 +106,30 @@ describe('scripts/main-version-watch.sh', () => {
     expect(r.last).toBe('main-version-watch: HEAD has not matched v2.21.0 for 24 h (published 2026-12-10T10:00:00Z, newest v2.21.0); the bump has not reached main');
   });
 
-  it('counts from the FIRST release main is missing, so a fresh release does not reset an overdue gap', () => {
+  it('counts from the earliest missing release, so a fresh release does not reset an overdue gap', () => {
     const gh = stubGh({ 'v2.20.0': '2026-12-07T10:00:00Z', 'v2.21.0': '2026-12-10T09:00:00Z' });
     const r = watch(repo('2.19.0', ['v2.19.0', 'v2.20.0', 'v2.21.0']), gh, { MAIN_VERSION_NOW: '2026-12-10T10:00:00Z' });
     expect(r.status).toBe(1);
     expect(r.last).toBe('main-version-watch: HEAD has not matched v2.20.0 for 72 h (published 2026-12-07T10:00:00Z, newest v2.21.0); the bump has not reached main');
-    expect(calls(gh)).toEqual(['release view v2.20.0 --json publishedAt --jq .publishedAt']);
+    expect(calls(gh)).toEqual([
+      'release view v2.20.0 --json publishedAt --jq .publishedAt',
+      'release view v2.21.0 --json publishedAt --jq .publishedAt',
+    ]);
+  });
+
+  it('a backported patch published after the newer release does not reset the clock', () => {
+    // main 2.20.0; v2.21.0 is three days old; v2.20.1 (lower version) was published an hour ago.
+    const gh = stubGh({ 'v2.20.1': '2026-12-10T09:00:00Z', 'v2.21.0': '2026-12-07T10:00:00Z' });
+    const r = watch(repo('2.20.0', ['v2.20.0', 'v2.21.0', 'v2.20.1']), gh, { MAIN_VERSION_NOW: '2026-12-10T10:00:00Z' });
+    expect(r.status).toBe(1);
+    expect(r.last).toBe('main-version-watch: HEAD has not matched v2.21.0 for 72 h (published 2026-12-07T10:00:00Z, newest v2.21.0); the bump has not reached main');
+  });
+
+  it('a release main already carries is not counted, even when it is the oldest', () => {
+    const gh = stubGh({ 'v2.20.0': '2026-11-01T10:00:00Z', 'v2.21.0': '2026-12-10T09:00:00Z' });
+    const r = watch(repo('2.20.0', ['v2.20.0', 'v2.21.0']), gh, { MAIN_VERSION_NOW: '2026-12-10T10:00:00Z' });
+    expect(r.status).toBe(0);
+    expect(calls(gh)).toEqual(['release view v2.21.0 --json publishedAt --jq .publishedAt']);
   });
 
   it('a lagging web-ui field counts from the first release above it', () => {
@@ -121,11 +139,18 @@ describe('scripts/main-version-watch.sh', () => {
     expect(r.last).toMatch(/^main-version-watch: HEAD has not matched v2\.20\.0 for 72 h /);
   });
 
-  it('main ahead of every release (bumped before the tag): counts from the newest release', () => {
+  it('main ahead of every release (bumped before the tag): counts from the newest release, quiet within the grace period', () => {
     const gh = stubGh({ 'v2.21.0': '2026-12-10T09:00:00Z' });
     const r = watch(repo('2.22.0', ['v2.21.0']), gh, { MAIN_VERSION_NOW: '2026-12-10T10:00:00Z' });
     expect(r.status).toBe(0);
     expect(r.last).toBe('main-version-watch: HEAD does not match v2.21.0 yet (newest v2.21.0), published 1 h ago; within the 24 h grace period');
+  });
+
+  it('main ahead of every release past the grace period: exit 1 with the same defined line, never a silent pass', () => {
+    const gh = stubGh({ 'v2.21.0': '2026-12-08T10:00:00Z' });
+    const r = watch(repo('2.22.0', ['v2.21.0']), gh, { MAIN_VERSION_NOW: '2026-12-10T10:00:00Z' });
+    expect(r.status).toBe(1);
+    expect(r.last).toBe('main-version-watch: HEAD has not matched v2.21.0 for 48 h (published 2026-12-08T10:00:00Z, newest v2.21.0); the bump has not reached main');
   });
 
   it('a shorter grace period from the environment is honoured', () => {
@@ -206,7 +231,7 @@ describe('scripts/main-version-watch.sh', () => {
   it('defaults to origin/main when no ref is given', () => {
     const r = watchWith(SCRIPT, repo('2.21.0', ['v2.21.0']), stubGh({}), {}, []);
     expect(r.status).toBe(2);
-    expect(r.out).toMatch(/package\.json is not readable at origin\/main|is not readable at origin\/main/);
+    expect(r.out).toMatch(/is not readable at origin\/main/);
   });
 });
 
@@ -267,9 +292,9 @@ exit 0
     const r = job(1, '');
     expect(r.status).toBe(0);
     expect(r.log).toEqual(['label create', 'issue list', 'issue create']);
-    expect(r.full[2]).toMatch(/^issue create --title main is behind the newest release --label main-version --body-file /);
+    expect(r.full[2]).toMatch(/^issue create --title main does not match the newest release --label main-version --body-file /);
     expect(r.body?.replace(/_Last check: [^·]+·/, '_Last check: STAMP ·')).toBe(
-      'The version fields on `main` have been behind a published release for at least 24 hours.\n\n' +
+      'The version fields on `main` have not matched a published release for at least 24 hours.\n\n' +
         'This issue is opened and kept up to date by `.github/workflows/main-version-watch.yml`. It closes itself once `main` carries the release\'s version. **Do not rename it**: the workflow finds it by the `main-version` label.\n\n' +
         '_Last check: STAMP · [workflow run](https://example.invalid/run/1)_\n\n' +
         '```\n' + r.watchOut + '\n```\n',
