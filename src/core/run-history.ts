@@ -3488,6 +3488,16 @@ export class RunHistory {
   }
 
   /**
+   * The chats the runs of the workflow `workflowId` were started from, each once: the chats whose
+   * reader decides whether a plan on that workflow shows its words (`GET /api/triggers`). A run
+   * started on a schedule names none. Throws what the read throws.
+   */
+  getWorkflowOriginChats(workflowId: string): string[] {
+    return (this.db.prepare("SELECT DISTINCT origin_thread_id AS id FROM pipeline_runs WHERE workflow_id = ? AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
+      .all(workflowId) as Array<{ id: string }>).map((r) => r.id);
+  }
+
+  /**
    * The chat a pipeline run was started from, by its exact id: `null` for a run no chat
    * started (or an older row), `undefined` for no such run. Not part of {@link getPipelineRun},
    * whose row the run API sends as it is.
