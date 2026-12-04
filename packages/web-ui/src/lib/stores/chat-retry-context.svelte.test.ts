@@ -39,9 +39,11 @@ function openStream(): { response: Response; close: () => void } {
 	return { response: new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }), close: () => { try { ctrl.close(); } catch { /* closed */ } } };
 }
 
-/** The first `/run` fails offline when `failFirst`, or stays open when `holdFirst` is given; the rest answer. */
-function serve(failFirst: boolean, holdFirst?: Response): void {
+/** The first `/run` fails offline when `failFirst`, or stays open when `holdFirst` is given; the
+ *  `/run` numbered `failRun` fails offline; the first `/sessions` fails when `failSession`. */
+function serve(failFirst: boolean, holdFirst?: Response, failRun?: number, failSession?: boolean): void {
 	let runs = 0;
+	let sessions = 0;
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
 		const url = String(input);
 		if (url.endsWith('/run')) {
@@ -50,9 +52,12 @@ function serve(failFirst: boolean, holdFirst?: Response): void {
 			runContexts.push(body.context ?? null);
 			if (failFirst && runs === 1) return offline();
 			if (holdFirst && runs === 1) return holdFirst;
+			if (failRun === runs) return offline();
 			return doneStream();
 		}
 		if (url.endsWith('/sessions')) {
+			sessions += 1;
+			if (failSession === true && sessions === 1) return offline();
 			const asked = typeof init?.body === 'string' ? (JSON.parse(init.body) as { threadId?: string }).threadId : undefined;
 			return json({ sessionId: asked ?? 't1' });
 		}
@@ -111,6 +116,36 @@ describe('a failed turn sent again keeps the context it was opened with', () => 
 		await wait(650);
 		await settle();
 		expect(runContexts).toEqual([CTX, CTX]);
+	});
+
+	it('a turn that failed before its message was shown keeps its context for the tap', async () => {
+		serve(false, undefined, undefined, true);
+		await store.sendMessage('change the date', undefined, undefined, { context: CTX });
+		await settle();
+		const msg = users()[0]!;
+		expect(msg.failed, 'positive control: failed before any run was sent').toBe(true);
+		expect(runContexts).toEqual([]);
+		await store.retryFailedTurn(msg, 'change the date');
+		await settle();
+		expect(runContexts).toEqual([CTX]);
+	});
+
+	it('a message that waited while a run streamed and then failed keeps its context for the tap', async () => {
+		const first = openStream();
+		serve(false, first.response, 2);
+		void store.sendMessage('first');
+		await settle();
+		await store.sendMessage('change the date', undefined, undefined, { context: CTX });
+		await settle();
+		first.close();
+		await settle();
+		await wait(600);
+		await settle();
+		const msg = users().find((m) => m.content === 'change the date')!;
+		expect(msg.failed, 'positive control: its send failed').toBe(true);
+		await store.retryFailedTurn(msg, 'change the date');
+		await settle();
+		expect(runContexts).toEqual([null, CTX, CTX]);
 	});
 
 	it('a turn opened without a context sends none again', async () => {
