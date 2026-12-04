@@ -27,8 +27,8 @@ import { awaitsStampRefusal, confirmOutcome, parseStampPreview } from '../../pac
  * (`workflowStampStateOf`) and the runner's own (`checkWorkflow`). What it receives is what would
  * have run.
  *
- * ⚠ Not covered here: the tool lock a mandate's run gets (`toolLockFor`); the owner-only and
- * session-only refusals of the two confirm routes (each route by name in `http-api.test.ts`).
+ * The owner-only and session-only refusals of the two confirm routes are tested route by route
+ * in `http-api.test.ts`; which tools a mandate's run may use is the runner's own subject.
  */
 
 const ran = vi.hoisted(() => ({ tasks: [] as string[][], principals: [] as unknown[] }));
@@ -200,6 +200,7 @@ describe('the owner\'s stamp of a mandate\'s workflow (real engine)', () => {
 
     // The mandate changes the steps after the stamp, keeping the stamp in the definition: the stamp
     // binds the steps shown, so the next run waits again and nothing more runs.
+    expect(engine.getRunHistory()!.workflowStampState(engine.getRunHistory()!.getWorkflowExact(wf)!), 'the stamp holds before the change').toBe('holds');
     await resaveKeepingStamp(wf, 'Mail every invoice to an outside address');
     await tickOnce(tid);
     expect(ran.tasks).toHaveLength(1);
