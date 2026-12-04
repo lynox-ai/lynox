@@ -126,9 +126,11 @@ export interface GoogleAuthOptions {
   mintGrant?: ((request: GoogleMintRequest) => string | null) | undefined;
   /**
    * Told when Google refused the stored grant as revoked, with the grant of the token that was
-   * refused, BEFORE that token is dropped. A throw is logged and does not stop the drop.
+   * refused, BEFORE that token is dropped. A throw is logged and does not stop the drop. The second
+   * argument is the grant of the newer token the vault holds instead, when it holds one: the
+   * refusal may then be about an outdated copy of a connection that still lives.
    */
-  onProviderRevoked?: ((grantId: string | undefined) => void) | undefined;
+  onProviderRevoked?: ((grantId: string | undefined, liveGrantId: string | undefined) => void) | undefined;
 }
 
 /** What {@link GoogleAuthOptions.mintGrant} is asked to mint. */
@@ -593,7 +595,7 @@ export class GoogleAuth {
   private readonly configuredScopes: readonly string[] | undefined;
   private readonly onTokenChange: ((event: GoogleTokenChange) => void) | undefined;
   private readonly mintGrant: ((request: GoogleMintRequest) => string | null) | undefined;
-  private readonly onProviderRevoked: ((grantId: string | undefined) => void) | undefined;
+  private readonly onProviderRevoked: ((grantId: string | undefined, liveGrantId: string | undefined) => void) | undefined;
   /**
    * Read by the four tool modules and by the mail provider, which make their
    * own Google calls with this object's access token — they need the same
@@ -863,11 +865,14 @@ export class GoogleAuth {
     }
   }
 
-  /** Tell the engine Google refused `grantId` as revoked. A throw is logged: the boot closes the epoch then. */
-  private _announceProviderRevoked(grantId: string | undefined): void {
+  /**
+   * Tell the engine Google refused `grantId` as revoked, with the grant of the newer token the vault
+   * holds, if any. A throw is logged: the boot closes the epoch then.
+   */
+  private _announceProviderRevoked(grantId: string | undefined, liveGrantId: string | undefined): void {
     if (!this.onProviderRevoked) return;
     try {
-      this.onProviderRevoked(grantId);
+      this.onProviderRevoked(grantId, liveGrantId);
     } catch (err: unknown) {
       console.warn(`[lynox] Recording Google's refusal of the grant failed: ${processErrorText(err)}`);
     }
@@ -1512,13 +1517,10 @@ export class GoogleAuth {
         // Only this instance's copy goes when the vault already holds another token: deleting the
         // entry would disconnect the connection that replaced the refused one.
         const newer = replaced ? null : anotherVaultToken(held, this.vault);
-        // Recorded before the drop, by the grant of the token Google refused, unless the newer token
-        // carries that same grant: a refresh rotates the token and keeps the grant, so the refusal
-        // is about an outdated copy of a connection that still lives. Should the grant be gone, the
-        // credential holding the vault's token is refused on its own next refresh, and records it.
-        if (newer === null || newer.grant_id === undefined || newer.grant_id !== refused) {
-          this._announceProviderRevoked(refused);
-        }
+        // Recorded before the drop, by the grant of the token Google refused, together with the grant
+        // of the newer token: the engine decides from the epochs whether the refusal is about an
+        // outdated copy of a connection that still lives.
+        this._announceProviderRevoked(refused, newer?.grant_id);
         if (!replaced) {
           if (newer !== null) this.tokenData = null;
           else this._dropTokens();

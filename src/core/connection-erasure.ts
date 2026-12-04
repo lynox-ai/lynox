@@ -448,6 +448,20 @@ export function closeGoogleOnProviderRefusal(engineDb: Database.Database, grantI
 }
 
 /**
+ * Whether a refusal of `refused` is about an outdated copy of a connection that still lives: the
+ * newer token's grant `live` lies in the same open epoch. A refresh rotates the token and keeps its
+ * grant, or mints a grant that joins the epoch, so either way the epoch goes on under `live`.
+ * Should the grant be gone, the credential holding the newer token is refused on its own next
+ * refresh, without a newer token beside it, and that refusal is recorded.
+ */
+export function googleRefusalOfLiveEpoch(engineDb: Database.Database, refused: string | undefined, live: string | undefined): boolean {
+  if (refused === undefined || live === undefined) return false;
+  const ledger = new GrantLedger(engineDb);
+  const epoch = ledger.epochOf(refused, 'google');
+  return epoch !== undefined && ledger.grantInOpenEpoch(refused, 'google') && ledger.epochOf(live, 'google') === epoch;
+}
+
+/**
  * The boot's close: the open Google epoch, if there is one, ends `ended_unseen` by `system`. The
  * boot calls it when the vault holds no token, or one whose grant does not lie in the open epoch.
  * Returns the epoch it closed, or null.

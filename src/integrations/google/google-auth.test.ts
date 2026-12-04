@@ -424,11 +424,12 @@ describe('GoogleAuth', () => {
     });
 
     // Two credentials can share one vault: a reload builds a new one, while the mail context keeps
-    // the one it was built with. When the vault already holds another grant, a refusal of the old
-    // one must not delete it. The three tests are one rule: another refresh token keeps the entry,
-    // another handle keeps it, and the same grant refreshed elsewhere (a new access token only)
-    // is still deleted.
-    describe('a refusal while the vault holds another grant', () => {
+    // the one it was built with. When the vault already holds another token, a refusal of the old
+    // one must not delete it. One rule across the tests: another refresh token keeps the entry,
+    // another handle keeps it, the same token refreshed elsewhere (a new access token only) and an
+    // entry that does not parse are still deleted. Whether the refusal is recorded is the engine's
+    // decision from the epochs; the credential passes it both grants.
+    describe('a refusal while the vault holds another token', () => {
       const refusedGrant = (): Response => new Response(
         JSON.stringify({ error: 'invalid_grant', error_description: 'Token has been expired or revoked' }),
         { status: 400, headers: { 'Content-Type': 'application/json' } },
@@ -466,7 +467,7 @@ describe('GoogleAuth', () => {
         expect(vault.delete).not.toHaveBeenCalled();
         expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBe(newer);
         expect(stale.isAuthenticated()).toBe(false);
-        expect(onProviderRevoked).toHaveBeenCalledTimes(1);
+        expect(onProviderRevoked).toHaveBeenCalledExactlyOnceWith(undefined, undefined);
         // No disconnect is announced: the connection the vault holds is still there.
         expect(onTokenChange).not.toHaveBeenCalled();
         // A credential built from the vault now is connected with the newer token.
@@ -518,13 +519,13 @@ describe('GoogleAuth', () => {
         expect(vault.delete).toHaveBeenCalledWith('GOOGLE_OAUTH_TOKENS');
         expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBeNull();
         expect(stale.isAuthenticated()).toBe(false);
-        expect(onProviderRevoked).toHaveBeenCalledTimes(1);
+        expect(onProviderRevoked).toHaveBeenCalledExactlyOnceWith(undefined, undefined);
         expect(onTokenChange).toHaveBeenCalledWith(expect.objectContaining({ reason: 'disconnect', tokenData: null }));
       });
 
-      // A refresh rotates the token and keeps its grant. A refusal of the outdated copy is then no
-      // news about the grant, and recording it would end a connection that still lives; a newer
-      // token of another grant still gets the refusal recorded.
+      // A refresh rotates the token and keeps its grant, or joins the epoch with a new one. The
+      // credential passes the refused grant and the newer token's grant; the engine's handler
+      // decides from the epochs (google-epochs tests).
       const heldWithGrant = (vault: ReturnType<typeof makeVaultWithExpiredTokens>): void => {
         vault.set('GOOGLE_OAUTH_TOKENS', JSON.stringify({
           access_token: 'old-token-aaaaaaaa',
@@ -536,7 +537,7 @@ describe('GoogleAuth', () => {
         }));
       };
 
-      it('records nothing when the newer token carries the refused grant, and keeps it', async () => {
+      it('passes the refused grant twice when the newer token carries it, and keeps the newer token', async () => {
         const vault = makeVaultWithExpiredTokens('the-one-client-id');
         heldWithGrant(vault);
         const { stale, onTokenChange, onProviderRevoked } = staleOn(vault);
@@ -546,14 +547,14 @@ describe('GoogleAuth', () => {
 
         await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
 
-        expect(onProviderRevoked).not.toHaveBeenCalled();
+        expect(onProviderRevoked).toHaveBeenCalledExactlyOnceWith('grant-one', 'grant-one');
         expect(vault.delete).not.toHaveBeenCalled();
         expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBe(rotated);
         expect(stale.isAuthenticated()).toBe(false);
         expect(onTokenChange).not.toHaveBeenCalled();
       });
 
-      it('records the refused grant when the newer token carries another grant, and keeps it', async () => {
+      it('passes the refused grant and the newer token\'s other grant, and keeps the newer token', async () => {
         const vault = makeVaultWithExpiredTokens('the-one-client-id');
         heldWithGrant(vault);
         const { stale, onTokenChange, onProviderRevoked } = staleOn(vault);
@@ -563,7 +564,7 @@ describe('GoogleAuth', () => {
 
         await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
 
-        expect(onProviderRevoked).toHaveBeenCalledExactlyOnceWith('grant-one');
+        expect(onProviderRevoked).toHaveBeenCalledExactlyOnceWith('grant-one', 'grant-two');
         expect(vault.delete).not.toHaveBeenCalled();
         expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBe(newer);
         expect(stale.isAuthenticated()).toBe(false);
