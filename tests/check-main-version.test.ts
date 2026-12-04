@@ -164,6 +164,18 @@ describe('scripts/check-main-version.sh', () => {
     expect(spawnSync('ls', [dir], { encoding: 'utf8' }).stdout).not.toMatch(/written/);
   });
 
+  it('without git on the PATH: exit 2 saying git is needed, not "not inside a git repository"', () => {
+    const dir = newRepo();
+    commit(dir, '1.0.0');
+    git(dir, 'tag', 'v1.0.0');
+    const bash = spawnSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout.trim();
+    const emptyBin = join(root, `bin-${counter++}`);
+    mkdirSync(emptyBin);
+    const r = spawnSync(bash, [SCRIPT], { cwd: dir, encoding: 'utf8', env: { PATH: emptyBin } });
+    expect(r.status).toBe(2);
+    expect(r.stderr.trim()).toBe('check-main-version: git is needed');
+  });
+
   it('outside a git repository: exit 2 saying so, not "no release tag"', () => {
     const dir = join(root, `plain-${counter++}`);
     mkdirSync(dir);
