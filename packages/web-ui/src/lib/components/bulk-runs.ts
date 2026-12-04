@@ -1608,10 +1608,18 @@ export function bulkLoadErrorKey(failed: readonly (number | null)[]): 'common.ra
 	return failed.length > 0 && failed.every((s) => s === 429) ? 'common.rate_limited' : 'common.load_failed';
 }
 
+/** The sentence for a load of one run's page that failed. A run the engine no longer holds
+ *  answers 404 with `not_found`: a later plan removed it over the limit, or an unapproved judged
+ *  run expired. That is not an engine out of reach, so it has a sentence of its own. A 404 without
+ *  the code (bulk runs switched off) keeps the load sentence. */
+export function bulkRunLoadErrorKey(status: number | null, code?: string | null): 'bulk.run_gone' | 'common.rate_limited' | 'common.load_failed' {
+	return status === 404 && code === 'not_found' ? 'bulk.run_gone' : bulkLoadErrorKey([status]);
+}
+
 /** A load of a run's page that failed on an answer, with the answer's status. A thrown error
  *  of another kind (no answer at all) carries none. */
 export class BulkLoadFailed extends Error {
-	constructor(readonly status: number | null) {
+	constructor(readonly status: number | null, readonly code: string | null = null) {
 		super('bulk load failed');
 	}
 }
@@ -2044,6 +2052,10 @@ const BULK_INVALID_ANY_FORM: Readonly<Record<string, string>> = {
 	shortcode_changed: 'shortcode_changed',
 	new_link_domain: 'new_link_domain', url_scheme: 'url_scheme', url_control_char: 'url_control_char',
 };
+/** The HTML check's refusals whose Shopify sentence holds on a WooCommerce run as well. */
+const BULK_INVALID_HTML: Readonly<Record<string, string>> = {
+	element_not_allowed: 'markup_not_allowed', attribute_not_allowed: 'markup_not_allowed', content_changed: 'content_changed', new_img: 'new_img',
+};
 /** Reasons a workspace or data-store run records: a sentence of their own on every run (U-273).
  *  `target_too_large` is recorded by an external run and by any judged run too, a Shopify one included. */
 const BULK_INVALID_LOCAL: Readonly<Record<string, string>> = {
@@ -2112,6 +2124,10 @@ export function bulkInvalidText(
 	if (reason === 'html_too_long' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.html_too_long_woocommerce');
 	// WooCommerce's block editor reads a comment as a block: its own sentence there.
 	if (reason === 'comment_added' && context?.listForm === 'woocommerce') return i18n.t('bulk.invalid.comment_added_woocommerce');
+	// The HTML check's other refusals read as on Shopify: their sentences name a product and its
+	// description, which a WooCommerce product has too (U-539).
+	const wooHtml = context?.listForm === 'woocommerce' ? BULK_INVALID_HTML[reason] : undefined;
+	if (wooHtml !== undefined) return i18n.t(`bulk.invalid.${wooHtml}`);
 	// A description cut off is one the owner may keep by hand, where the products are managed (U-101).
 	if (reason === 'cut_off' && context?.judgesHtml === true) {
 		const where = shopify ? 'where_shopify' : context.listForm === 'woocommerce' ? 'where_woocommerce' : 'where_other';

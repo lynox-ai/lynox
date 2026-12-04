@@ -11481,7 +11481,8 @@ export class LynoxHTTPApi {
       const ledger = bulkLedger(res);
       if (!ledger) return;
       const status = ledger.getStatus(params['id']!);
-      if (!status) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      // `not_found` tells the page a run that is gone from bulk runs that are off (same status).
+      if (!status) { errorResponse(res, 404, 'Bulk run not found.', 'not_found'); return; }
       // A judged run: the rule the owner starts it with — its text and schema are the planner's
       // words and its hash is what the start presents, so they go to the owner only (PRD
       // bulk-loop §3.1) — and the model it would be judged on now (§4).
@@ -11589,7 +11590,7 @@ export class LynoxHTTPApi {
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id/targets', async (req, res, params) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      if (!ledger.getStatus(params['id']!)) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      if (!ledger.getStatus(params['id']!)) { errorResponse(res, 404, 'Bulk run not found.', 'not_found'); return; }
       const url = new URL(req.url ?? '/', 'http://localhost');
       const num = (name: string): number | undefined => {
         const v = Number(url.searchParams.get(name));

@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
-import { bulkLoadErrorKey, type BulkRun, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { bulkLoadErrorKey, bulkRunLoadErrorKey, type BulkRun, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
 
 // The engine answers 429 when one client asked too often within its window. The bulk pages said
 // "Failed to load. Is the engine reachable?" then, and the run list said "No bulk runs yet." under
@@ -48,6 +48,8 @@ const TARGETS: BulkTarget[] = [
 // 'bad' for a 200 whose body is not JSON.
 type Answer = number | 'throw' | 'bad';
 let answers: { run: Answer; targets: Answer; runs: Answer; merges: Answer };
+// The `code` a refused answer carries, as the engine sends `not_found` for a run it no longer holds.
+let refusedCode: string | null;
 let listed: BulkRun[];
 // While set, each ask for the run list waits until the test answers it, in the order asked.
 let holdRuns: boolean;
@@ -70,6 +72,7 @@ beforeEach(() => {
 	resetSettingsViewer();
 	pageStore.store?.set({ url: new URL(LIST_URL) });
 	answers = { run: 200, targets: 200, runs: 200, merges: 200 };
+	refusedCode = null;
 	listed = [];
 	holdRuns = false;
 	heldRuns = [];
@@ -84,7 +87,7 @@ beforeEach(() => {
 			if (a === 'bad') return new Response('not json', { status: 200 });
 			return a === 200
 				? new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
-				: new Response(JSON.stringify({ error: 'Too many requests' }), { status: a, headers: { 'Content-Type': 'application/json', 'Retry-After': '4' } });
+				: new Response(JSON.stringify({ error: 'Too many requests', ...(refusedCode === null ? {} : { code: refusedCode }) }), { status: a, headers: { 'Content-Type': 'application/json', 'Retry-After': '4' } });
 		};
 		if (u.endsWith('/config')) return reply(200, { managed: true, viewer: 'owner' });
 		if (u.endsWith('/bulk/runs')) {
@@ -320,5 +323,60 @@ describe('the run list that could not load', () => {
 		await renderList();
 		expect(target.textContent).toContain(t('bulk.empty'));
 		expect(target.textContent).not.toContain(REACHABLE);
+	});
+});
+
+// A run a later plan removed over the limit, or an unapproved judged run that expired, answers 404
+// with `not_found`. The page said the engine might be out of reach; it now says the run is gone
+// (U-539). A 404 without the code is bulk runs switched off, and keeps the load sentence.
+const GONE_DE = 'Diesen Lauf gibt es nicht mehr. Bitte lynox im Chat, ihn neu zu planen, wenn du ihn noch brauchst.';
+const GONE_EN = 'This run no longer exists. Ask lynox in the chat to plan it again if you still need it.';
+
+describe('a run the engine no longer holds', () => {
+	it('picks its own sentence only for a 404 that says not_found', () => {
+		expect(bulkRunLoadErrorKey(404, 'not_found')).toBe('bulk.run_gone');
+		expect(bulkRunLoadErrorKey(404, null)).toBe('common.load_failed');
+		expect(bulkRunLoadErrorKey(404)).toBe('common.load_failed');
+		expect(bulkRunLoadErrorKey(500, 'not_found')).toBe('common.load_failed');
+		expect(bulkRunLoadErrorKey(429, null)).toBe('common.rate_limited');
+		expect(bulkRunLoadErrorKey(null, null)).toBe('common.load_failed');
+	});
+
+	it('reads as worded, in German and in English', () => {
+		expect(t('bulk.run_gone')).toBe(GONE_DE);
+		setLocale('en');
+		expect(t('bulk.run_gone')).toBe(GONE_EN);
+	});
+
+	it('says the run is gone when the run answers 404 not_found, and not that the engine is unreachable', async () => {
+		answers.run = 404;
+		refusedCode = 'not_found';
+		await renderDetail();
+		expect(target.textContent).toContain(GONE_DE);
+		expect(target.textContent).not.toContain(REACHABLE);
+	});
+
+	it('says it in English on an English page', async () => {
+		setLocale('en');
+		answers.run = 404;
+		refusedCode = 'not_found';
+		await renderDetail();
+		expect(target.textContent).toContain(GONE_EN);
+		expect(target.textContent).not.toContain('Is the engine reachable?');
+	});
+
+	it('says the run is gone when its targets answer 404 not_found', async () => {
+		answers.targets = 404;
+		refusedCode = 'not_found';
+		await renderDetail();
+		expect(target.textContent).toContain(GONE_DE);
+		expect(target.textContent).not.toContain(REACHABLE);
+	});
+
+	it('keeps the load sentence for a 404 without the code', async () => {
+		answers.run = 404;
+		await renderDetail();
+		expect(target.textContent).toContain(REACHABLE);
+		expect(target.textContent).not.toContain(GONE_DE);
 	});
 });
