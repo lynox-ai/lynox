@@ -300,6 +300,25 @@ export function principalOfPrompt(row: Pick<PendingPromptRow, 'created_by' | 'ma
 }
 
 /**
+ * Whether a mandate's test run by hand asked this question: the run that asked was a test of a
+ * proposal the owner has not confirmed (`hand_run`, set only for such a test), and the mandate is
+ * the one who started it. Only that mandate answers it.
+ */
+export function isHandTestQuestion(row: Pick<PendingPromptRow, 'hand_run' | 'created_by'>): boolean {
+  return row.hand_run === 1 && isMandateTag(row.created_by);
+}
+
+/**
+ * The address of the mandate whose test run by hand asked this question, for the line that names
+ * the question's source; undefined for any other question.
+ */
+export function handTestOf(row: Pick<PendingPromptRow, 'hand_run' | 'created_by'>): string | undefined {
+  if (!isHandTestQuestion(row)) return undefined;
+  const p = principalFromTag(row.created_by);
+  return p.kind === 'mandate' ? p.email : undefined;
+}
+
+/**
  * Who reads a question once it is stored. `attended`: the run's own chat shows it, with the run
  * above it (the `/run` stream, and `/pending-prompt` on reconnect). Anything else is answered
  * later without the run in view — from a notification, by someone who did not watch it.
@@ -704,11 +723,11 @@ export class PromptStore {
    * onboarding card is left out, as `/pending-prompt` hides it. Read by `GET /api/runs/active`,
    * which marks the threads a scheduled run's question waits in.
    */
-  listPendingSessions(): Array<{ id: string; session_id: string; created_at: string }> {
-    const rows = this._getListPendingStmt().all() as Array<{ id: string; session_id: string; created_at: string; payload_json: string | null }>;
+  listPendingSessions(): Array<{ id: string; session_id: string; created_at: string; hand_test_of?: string | undefined }> {
+    const rows = this._getListPendingStmt().all() as Array<{ id: string; session_id: string; created_at: string; payload_json: string | null; hand_run: number; created_by: string | null }>;
     return rows
       .filter((row) => !isOnboardingBasicsPayload(row.payload_json))
-      .map((row) => ({ id: row.id, session_id: row.session_id, created_at: row.created_at }));
+      .map((row) => ({ id: row.id, session_id: row.session_id, created_at: row.created_at, hand_test_of: handTestOf(row) }));
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────────────
@@ -1098,7 +1117,7 @@ export class PromptStore {
 
   private _getListPendingStmt(): Database.Statement {
     return (this._stmtListPending ??= this.db.prepare(`
-      SELECT id, session_id, created_at, payload_json FROM pending_prompts
+      SELECT id, session_id, created_at, payload_json, hand_run, created_by FROM pending_prompts
       WHERE status = 'pending' AND ${NOT_EXPIRED}
       ORDER BY created_at DESC
     `));

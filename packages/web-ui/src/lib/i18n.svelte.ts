@@ -66,6 +66,11 @@ const translations: Record<string, Record<Locale, string>> = {
 	'threads.unread': { de: 'Ungelesen', en: 'Unread' },
 	'threads.run_running': { de: 'Agent arbeitet', en: 'Agent working' },
 	'threads.run_awaiting': { de: 'Wartet auf deine Eingabe', en: 'Awaiting your input' },
+	'threads.run_awaiting_test': { de: 'Wartet auf {who} (Testlauf)', en: 'Waiting for {who} (test run)' },
+	'chat.test_question_owner': {
+		de: 'Diese Frage stellt ein Testlauf, den {who} von Hand gestartet hat, für einen Plan, den du noch nicht bestätigt hast. Beantworten kann sie nur diese Person.',
+		en: 'This question comes from a test run that {who} started by hand, for a plan you have not confirmed yet. Only they can answer it.',
+	},
 	'threads.run_interrupted': { de: 'Lauf unterbrochen — erneut starten', en: 'Run interrupted — retry' },
 	'threads.private_on': { de: 'Privat-Modus an: Aus diesem Chat kommt nichts Neues ins Gedächtnis. Was nur dieser Chat gespeichert hatte, ist entfernt, auch Subjekte, die er angelegt hat und an denen sonst nichts hängt. Notizbuch, Profil und Playbook bleiben, bis auf Profilzeilen aus der Einrichtung in diesem Chat, die du nicht bearbeitet hast. Workflows, die du hier speicherst, laufen später ohne Privat-Modus.', en: 'Private mode on: nothing new from this chat goes into memory. What only this chat had stored is removed, including subjects it created that nothing else uses. Notebook, profile and playbook stay, except profile lines from setup in this chat that you have not edited. Workflows you save here run later without private mode.' },
 	'threads.private_off': { de: 'Privat-Modus aus: Klicken, und aus diesem Chat kommt nichts Neues mehr ins Gedächtnis. Was nur dieser Chat gespeichert hat, wird entfernt, auch Subjekte, die er angelegt hat und an denen sonst nichts hängt. Notizbuch, Profil und Playbook bleiben, bis auf Profilzeilen aus der Einrichtung in diesem Chat, die du nicht bearbeitet hast.', en: 'Private mode off: click to keep anything new from this chat out of memory and remove what only this chat has stored, including subjects it created that nothing else uses. Notebook, profile and playbook stay, except profile lines from setup in this chat that you have not edited.' },

@@ -36,7 +36,7 @@ const SRC = readFileSync(
 const THREAD_SCOPED = [
 	'linkPolicy', 'messages', 'sessionId', 'isStreaming', 'streamingActivity',
 	'streamingToolName', 'streamingToolPhase', 'pendingPermission', 'pendingTabsPrompt',
-	'pendingSecretPrompt', 'pendingMailConnect', 'pendingChangeset', 'rollbackStopped', 'changesetLoading',
+	'pendingSecretPrompt', 'pendingMailConnect', 'pendingTestQuestion', 'pendingChangeset', 'rollbackStopped', 'changesetLoading',
 	'skipExtraction', 'threadContained', 'threadContainedUnknown', 'threadReadRefusal', 'chatError', 'runInterrupted', 'messageQueue', 'runStartedAt',
 	'runPromptCount', 'contextBudget', 'compactionOffer', 'retryStatus',
 	// A count of what is waiting in the PREVIOUS conversation is exactly the wrong thing to
