@@ -10,10 +10,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 
-const { mockProcess, streamParams, budget } = vi.hoisted(() => ({
+const { mockProcess, streamParams, budget, stream } = vi.hoisted(() => ({
   mockProcess: vi.fn(),
   streamParams: [] as Array<{ messages: BetaMessageParam[] }>,
   budget: { refuse: undefined as string | undefined },
+  // The handler the agent hands the stream processor, so a test can report a turn's usage.
+  stream: { onEvent: undefined as ((event: unknown) => Promise<void> | void) | undefined },
 }));
 
 vi.mock('./session-budget.js', async (importOriginal) => {
@@ -35,7 +37,8 @@ vi.mock('@anthropic-ai/sdk', () => {
 });
 
 vi.mock('./stream.js', () => ({
-  StreamProcessor: vi.fn().mockImplementation(function (this: { process: typeof mockProcess }) {
+  StreamProcessor: vi.fn().mockImplementation(function (this: { process: typeof mockProcess }, onEvent: (event: unknown) => Promise<void> | void) {
+    stream.onEvent = onEvent;
     this.process = mockProcess;
   }),
 }));
@@ -238,6 +241,109 @@ describe('a run whose record cannot be written', { timeout: 60_000 }, () => {
     await expect(session.run('question', { clientKey: KEY })).resolves.toBe('done');
     expect(snapshot).toHaveBeenCalledTimes(1);
     expect(runsOf(engine, session)).toEqual([{ status: 'completed', client_key: KEY, client_author: engine.getRunHistory()!.chatTurnAuthorDigest('owner') }]);
+  });
+});
+
+describe('a finished turn whose end cannot be recorded in full', { timeout: 60_000 }, () => {
+  const SPEND = 'status, stop_reason, tokens_in, tokens_out, tokens_cache_read, tokens_cache_write, cost_usd, tool_call_count';
+
+  /** A turn that calls a tool, then answers, and reports its usage as the stream processor does. */
+  function answerWithUsage(): void {
+    handler.mockResolvedValue('probed');
+    mockProcess.mockImplementationOnce(async () => {
+      await stream.onEvent?.({ type: 'turn_end', stop_reason: 'tool_use', usage: { input_tokens: 700, output_tokens: 90, cache_read_input_tokens: 500, cache_creation_input_tokens: 150 }, agent: 'lynox' });
+      return toolUse('t1', {});
+    });
+    mockProcess.mockImplementationOnce(async () => {
+      await stream.onEvent?.({ type: 'turn_end', stop_reason: 'end_turn', usage: { input_tokens: 500, output_tokens: 250, cache_read_input_tokens: 300, cache_creation_input_tokens: 0 }, agent: 'lynox' });
+      return endTurn('the answer');
+    });
+  }
+
+  /** The ended run's status and spend, the answer text, the composition, and what its key reads. */
+  function endOf(engine: Engine, session: Session, key: string): { spend: unknown; responseText: unknown; composition: unknown; byKey: string | undefined } {
+    const db = engine.getRunHistory()!.getDb();
+    const spend = db.prepare(`SELECT ${SPEND} FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1`).get(session.sessionId);
+    const { response_text: responseText, composition_json: composition } = db
+      .prepare('SELECT response_text, composition_json FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1')
+      .get(session.sessionId) as { response_text: unknown; composition_json: unknown };
+    return { spend, responseText, composition, byKey: engine.getRunHistory()!.getLatestRunByClientKey(session.sessionId, key, 'owner')?.status };
+  }
+
+  /** The end and spend of the same turn recorded in full, as the reference. */
+  async function fullEnd(): Promise<ReturnType<typeof endOf>> {
+    const engine = await boot();
+    const session = engine.createSession();
+    answerWithUsage();
+    await session.run('question', { clientKey: KEY });
+    return endOf(engine, session, KEY);
+  }
+
+  it('a composition snapshot that throws costs only the composition: the run ends completed with its spend, and its key reads it as run', async () => {
+    const full = await fullEnd();
+    expect(full.byKey, 'control: a turn recorded in full reads as run').toBe('completed');
+    expect(full.spend, 'control: the turn in full has a spend to compare').toMatchObject({ tokens_out: 340, tokens_cache_read: 800, tokens_cache_write: 150, tool_call_count: 1 });
+    expect((full.spend as { cost_usd: number }).cost_usd, 'control: the turn in full has a cost').toBeGreaterThan(0);
+    expect(full.composition, 'control: a turn recorded in full carries its composition').not.toBeNull();
+
+    const engine = await boot();
+    const session = engine.createSession();
+    vi.spyOn(session.getAgent()!, 'snapshotComposition').mockImplementation(() => { throw new Error('cycle'); });
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    const end = endOf(engine, session, KEY);
+    expect(end.spend).toEqual(full.spend);
+    // The full record ran: the answer text replaced the empty text the row starts with.
+    expect(end.responseText).not.toBe('');
+    expect(end.composition).toBeNull();
+    expect(end.byKey).toBe('completed');
+  });
+
+  it('a full record that fails on the answer text is followed by the end and the spend alone: the same spend as in full, no answer text, and its key reads it as run', async () => {
+    const full = await fullEnd();
+    expect((full.spend as { cost_usd: number }).cost_usd, 'control: the turn in full has a cost to compare').toBeGreaterThan(0);
+    expect((full.spend as { tool_call_count: number }).tool_call_count, 'control: the turn in full called a tool').toBe(1);
+
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    const update = vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.responseText !== undefined) throw new Error('string or blob too big');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    expect(update.mock.calls.some(([, p]) => p.responseText !== undefined), 'the full record was tried').toBe(true);
+    const end = endOf(engine, session, KEY);
+    expect(end.spend).toEqual(full.spend);
+    // The run's row starts with an empty answer text; the second write leaves it as it was.
+    expect(full.responseText, 'control: a turn recorded in full has its answer text').not.toBe('');
+    expect(end.responseText).toBe('');
+    expect(end.byKey).toBe('completed');
+    // The reason the full record failed is logged, not swallowed.
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('string or blob too big') && m.includes('kept without the answer text'))).toBe(true);
+  });
+
+  it('when the end cannot be recorded at all, the run stays running, a warning names it, and its key does not read it as run', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.status === 'completed') throw new Error('disk full');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    const runId = (history.getDb().prepare('SELECT id FROM runs WHERE session_id = ?').get(session.sessionId) as { id: string }).id;
+    expect(endOf(engine, session, KEY).byKey).toBe('running');
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes(runId) && m.includes('chat key'))).toBe(true);
   });
 });
 
