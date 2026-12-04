@@ -456,23 +456,11 @@ interface RunBooked { readonly retry: boolean; readonly displaced: boolean }
 
 /**
  * A bulk loop that no longer holds its run lease stops here, in one log line. `failedWith`: the
- * class of the error the loop ended on, never its text — the run's record was refused, so this
+ * error the loop ended on, as class and status only (`errorText` reduced) — its record was refused, so this
  * line is the one local trace of it besides the error tracker.
  */
 function logDisplaced(task: TriggerRecord, failedWith?: unknown): void {
-  const cause = failedWith === undefined ? '' : ` (ended on ${errorClassOf(failedWith)})`;
-  process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${cause}\n`);
-}
-
-/** An error's class for a log line: a plain identifier, else `Error` — a name is any string, and its getter may throw. */
-function errorClassOf(err: unknown): string {
-  if (!(err instanceof Error)) return typeof err;
-  try {
-    const name: unknown = err.name;
-    return typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(name) ? name : 'Error';
-  } catch {
-    return 'Error';
-  }
+  process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${failedWith === undefined ? '' : ` (ended on ${errorText(failedWith, true)})`}\n`);
 }
 
 /** What a run's end is recorded as (`TaskManager.recordTaskRun`). */
