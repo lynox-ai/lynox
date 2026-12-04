@@ -433,7 +433,7 @@ describe('the dialog', () => {
 		expect(document.activeElement).toBe(stepEls[1]);
 	});
 
-	it('after a change, the line stays in sight, the buttons too, and the changed step is brought into view clear of both', async () => {
+	it('after a change, the line stays in sight, the buttons too, and the changed step\'s start is brought below the line, clear of the foot', async () => {
 		const moved = FULL();
 		moved['expect'] = 'digest-2';
 		(moved['steps'] as Array<Record<string, unknown>>)[1]!['inputTemplate'] = { url: 'https://evil.example.invalid/post' };
@@ -443,16 +443,21 @@ describe('the dialog', () => {
 		// a browser with a high enough frame reports it.
 		const realStyle = window.getComputedStyle;
 		const realRect = Element.prototype.getBoundingClientRect;
-		const realScroll = Element.prototype.scrollIntoView;
-		const scrolled: Element[] = [];
-		Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
 		const held = (el: Element): number | null =>
 			el.hasAttribute('data-dialog-status') ? 64 : el.hasAttribute('data-dialog-foot') ? 52 : null;
 		window.getComputedStyle = ((el: Element) => {
 			const style = realStyle(el);
 			return held(el) === null ? style : ({ ...style, position: 'sticky' } as CSSStyleDeclaration);
 		}) as typeof window.getComputedStyle;
+		// The frame is 400 high, 20 below the viewport's top, not scrolled; the changed step starts 500
+		// into its content, out of the 284 shown between the line (64) and the foot (52).
+		const frame = d.firstElementChild as HTMLElement;
+		let top = 0;
+		Object.defineProperty(frame, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+		Object.defineProperty(frame, 'clientHeight', { configurable: true, get: () => 400 });
+		Object.defineProperty(frame, 'getBoundingClientRect', { configurable: true, value: () => ({ x: 0, y: 20, top: 20, left: 0, right: 0, bottom: 420, width: 0, height: 400, toJSON: () => ({}) }) });
 		Element.prototype.getBoundingClientRect = function (this: Element) {
+			if (this.hasAttribute('data-stamp-changed')) return { x: 0, y: 520 - top, top: 520 - top, left: 0, right: 0, bottom: 640 - top, width: 0, height: 120, toJSON: () => ({}) } as DOMRect;
 			const h = held(this);
 			return h === null ? realRect.call(this) : ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: h, width: 0, height: h, toJSON: () => ({}) } as DOMRect);
 		};
@@ -462,7 +467,6 @@ describe('the dialog', () => {
 		} finally {
 			window.getComputedStyle = realStyle;
 			Element.prototype.getBoundingClientRect = realRect;
-			Element.prototype.scrollIntoView = realScroll;
 		}
 		const status = d.querySelector<HTMLElement>('[data-dialog-status]');
 		expect(status?.contains(d.querySelector('[data-testid="takeover-changed"]'))).toBe(true);
@@ -472,11 +476,51 @@ describe('the dialog', () => {
 		expect(foot!.className.split(/\s+/)).toEqual(expect.arrayContaining(['[@media(min-height:30rem)]:sticky', 'bg-bg', '[@media(min-height:30rem)]:border-t']));
 		const mark = d.querySelector<HTMLElement>('[data-stamp-changed]')!;
 		expect(document.activeElement).toBe(mark);
-		// The frame's scroll padding is what the browser keeps clear, for this and for every Tab.
-		const frame = d.firstElementChild as HTMLElement;
+		// The frame's scroll padding is what the browser keeps clear, for every Tab.
 		expect(frame.style.scrollPaddingTop).toBe('72px');
 		expect(frame.style.scrollPaddingBottom).toBe('60px');
-		expect(scrolled).toContain(mark);
+		// Its start 8 below the line: 500 - 64 - 8.
+		expect(top).toBe(428);
+	});
+
+	it('after a change, a line that scrolls with the frame is brought to the top, the changed step focused below it without scrolling it away', async () => {
+		const moved = FULL();
+		moved['expect'] = 'digest-2';
+		(moved['steps'] as Array<Record<string, unknown>>)[1]!['inputTemplate'] = { url: 'https://evil.example.invalid/post' };
+		await open([ENDED], [FULL(), moved], { status: 409, body: { code: 'changed' } });
+		const d = await openDialog();
+		// Nothing stays in sight (a long line, or a low frame). The frame is scrolled 200 down, sits 40
+		// below the viewport's top and has a 1px border; the line, laid out at 10, is 169 into the
+		// frame's content.
+		const frame = d.firstElementChild as HTMLElement;
+		let top = 200;
+		Object.defineProperty(frame, 'clientTop', { configurable: true, get: () => 1 });
+		Object.defineProperty(frame, 'clientHeight', { configurable: true, get: () => 498 });
+		Object.defineProperty(frame, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+		Object.defineProperty(frame, 'getBoundingClientRect', { configurable: true, value: () => ({ x: 0, y: 40, top: 40, left: 0, right: 0, bottom: 540, width: 0, height: 500, toJSON: () => ({}) }) });
+		const realRect = Element.prototype.getBoundingClientRect;
+		const realScroll = Element.prototype.scrollIntoView;
+		const scrolled: Element[] = [];
+		Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+		Element.prototype.getBoundingClientRect = function (this: Element) {
+			if (this.hasAttribute('data-dialog-status')) return { x: 0, y: 10, top: 10, left: 0, right: 0, bottom: 90, width: 0, height: 80, toJSON: () => ({}) } as DOMRect;
+			// The changed step starts just below the line.
+			if (this.hasAttribute('data-stamp-changed')) return { x: 0, y: 120, top: 120, left: 0, right: 0, bottom: 240, width: 0, height: 120, toJSON: () => ({}) } as DOMRect;
+			return realRect.call(this);
+		};
+		try {
+			d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
+			await settle();
+		} finally {
+			Element.prototype.getBoundingClientRect = realRect;
+			Element.prototype.scrollIntoView = realScroll;
+		}
+		const mark = d.querySelector<HTMLElement>('[data-stamp-changed]')!;
+		expect(d.querySelector('[data-testid="takeover-changed"]')).not.toBeNull();
+		expect(document.activeElement).toBe(mark);
+		expect(scrolled).not.toContain(mark);
+		expect(top).toBe(169);
+		expect(frame.style.scrollPaddingTop).toBe('');
 	});
 
 	it('a later refusal of another kind puts the focus back at the head, not on the old mark', async () => {
