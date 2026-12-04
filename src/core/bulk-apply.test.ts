@@ -3231,6 +3231,18 @@ describe('data-store runs', () => {
       expect(ledger.getRunForApply(await undoOf(clean))!.plannerUntrusted).toBe(false);
     });
 
+    it('plans the undo of a run with no recorded mark (from before the mark existed) as marked', async () => {
+      seedStore();
+      stage([{ target: 'NEW1', price: 1 }], false);
+      const runId = await planStaged(agentRead(false));
+      expect(ledger.getRunForApply(runId)!.plannerUntrusted).toBe(false);
+      // A run recorded before the column existed holds no mark at all, not a clean one.
+      engineDb.getDb().prepare('UPDATE bulk_runs SET planner_untrusted = NULL WHERE id = ?').run(runId);
+      expect(engineDb.getDb().prepare('SELECT planner_untrusted AS m FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ m: null });
+      const undo = await undoOf(runId);
+      expect(ledger.getRunForApply(undo)!.plannerUntrusted).toBe(true);
+    });
+
     it('a row a clean undo re-creates is marked, so a mark it held before its undo deleted it is not lost', async () => {
       seedStore();
       stage([{ target: 'NEW1', price: 1 }], false);
