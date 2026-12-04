@@ -167,11 +167,9 @@ describe('a waiting message keeps its context across a reload', () => {
 		await store.sendMessage('change the date', undefined, undefined, { context: CTX });
 		await settle();
 		expect(users().find((m) => m.content === 'change the date')!.queued).toBe(true);
-		await wait(600);
 		const saved = JSON.parse(localStorage.getItem('lynox-chat') ?? '{}') as { queues?: Record<string, { task: string; context?: unknown }[]> };
 		expect(saved.queues?.['t1']?.map((q) => ({ task: q.task, context: q.context }))).toEqual([{ task: 'change the date', context: CTX }]);
-		first.close();
-		await settle();
+		// The first run is left open: its end would send the waiting message after this test.
 	});
 
 	it('a queue entry saved with a context sends it when the thread opens again', async () => {

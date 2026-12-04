@@ -1124,12 +1124,13 @@ function inHoldOrder<T>(step: () => Promise<T>): Promise<T> {
 const HOLD_ASK_MS = 5_000;
 
 /** What a held message keeps of its run options: those a reload can save. A context opens a new
- *  chat first, so a message carrying one is never held. `composedFromEmpty` is not kept, so a held
- *  message is never sent as words the owner typed; `typed` only marks its bubble. */
+ *  chat first, but a failed turn opened with one, sent again by a tap, can be held: it keeps its
+ *  context. `composedFromEmpty` is not kept, so a held message is never sent as words the owner
+ *  typed; `typed` only marks its bubble. */
 function heldOptions(runOptions: RunOptions | undefined): RunOptions | undefined {
 	if (!runOptions) return undefined;
-	const { effort, thinking, typed } = runOptions;
-	const kept: RunOptions = { ...(effort ? { effort } : {}), ...(thinking ? { thinking } : {}), ...(typed === true ? { typed: true } : {}) };
+	const { effort, thinking, typed, context } = runOptions;
+	const kept: RunOptions = { ...(effort ? { effort } : {}), ...(thinking ? { thinking } : {}), ...(typed === true ? { typed: true } : {}), ...(context ? { context } : {}) };
 	return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
@@ -1142,6 +1143,7 @@ function heldBubble(task: string, displayText: string | undefined, runOptions: R
 		...(task !== shown ? { heldTask: task } : {}),
 		...(options ? { heldOptions: options } : {}),
 		...(options?.typed === true ? { typed: true } : {}),
+		...(options?.context ? { context: options.context } : {}),
 		turnKey: runOptions?.turnKey ?? newTurnKey(),
 		createdAt: new Date().toISOString(),
 	};
