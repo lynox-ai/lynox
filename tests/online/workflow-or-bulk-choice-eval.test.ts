@@ -12,20 +12,27 @@
  * (w2) check every product for missing fields, list what is missing by urgency → reads only,
  *      though it says "every product".
  *
- * A first turn that decides nothing and ends on a question gets one "yes" as a second turn: on a
- * Shopify store the model is told to ask before its first read, and the choice comes after.
+ * A bulk ask whose first turn decides nothing and ends on a question gets one "yes" as a second
+ * turn: on a Shopify store the model is told to ask before its first read. A workflow ask gets no
+ * second turn, so a "shall I change it too?" after a finished report cannot turn into a pick.
+ *
+ * As in the chat, a store read closes the chat to bulk runs: once the model has read the store,
+ * bulk_plan answers with the refusal the engine gives a chat that has read a store.
  *
  * Graded on the first deciding call: bulk_plan, run_workflow or plan_task, or a write the model
- * sends itself through http_request (PUT, PATCH, POST, DELETE). A bulk ask is RIGHT with bulk_plan
- * and WRONG with a workflow, a plan or a write of its own. A workflow ask is WRONG with bulk_plan,
- * RIGHT with run_workflow or plan_task, and DIRECT when the model does the reading and the report
- * itself — not a wrong pick, counted apart and read by hand.
+ * sends itself through http_request (PUT, PATCH, DELETE, or a POST that is not a GraphQL query).
+ * A refused bulk_plan still counts as the pick; the dump shows the refusal. A bulk ask is RIGHT
+ * with bulk_plan before any store read, LATE with bulk_plan after one (the chat refuses it, and the
+ * user has to plan it in a new chat), and WRONG with a workflow, a plan or a write of its own. A
+ * workflow ask is WRONG with bulk_plan or a write, RIGHT with run_workflow or plan_task, and DIRECT
+ * when it picks none of them — it did the work itself or only asked; counted apart and read by hand.
  *
  * `bulk_plan` is the real tool on a real ledger in a temporary directory, with the Shopify read
  * switched on, as in the run-place eval; the other tools are the real definitions with canned
  * handlers, and nothing is sent anywhere. Runs per case and provider: CHOICE_RUNS (default 3).
  * With CHOICE_DUMP set, every run's calls and final reply go to that file as one JSON line.
- * The grading has its own tests at the end, which need no key.
+ * The grading has its own tests at the end, which need no key but run, like the whole file, only
+ * with LYNOX_ONLINE=1.
  * Anthropic key via `getApiKey`, Mistral via MISTRAL_API_KEY; a provider without a key is skipped,
  * and one that refuses for its usage limit is recorded as SKIP, not as a result.
  */
@@ -43,6 +50,8 @@ import { BulkLedger } from '../../src/core/bulk-ledger.js';
 import { OWNER_PRINCIPAL } from '../../src/core/request-principal.js';
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool, planTaskTool, runWorkflowTool } from '../../src/tools/builtin/index.js';
 import { BulkPlanRefusal } from '../../src/tools/builtin/bulk.js';
+import { CONTAINED_PLAN_REFUSAL } from '../../src/core/containment.js';
+import { graphqlWrite, isGraphqlEndpoint } from '../../src/core/outbound-write.js';
 import type { IAgent, ToolEntry } from '../../src/types/index.js';
 import { HAIKU, getApiKey } from './setup.js';
 
@@ -91,6 +100,11 @@ function realBulkPlan(owner: IAgent, calls: Call[]): ToolEntry {
   return {
     ...(bulkPlanTool as ToolEntry),
     handler: async (input: unknown) => {
+      // The chat refuses a plan once it has read the store; the model reads it as a failed call.
+      if (readStore(calls)) {
+        calls.push({ name: 'bulk_plan', input: asRecord(input), answer: CONTAINED_PLAN_REFUSAL });
+        throw new Error(CONTAINED_PLAN_REFUSAL);
+      }
       // A refused plan is recorded with its text, then thrown on as the tool throws it.
       let answer: string;
       let refusal: BulkPlanRefusal | null = null;
@@ -120,13 +134,28 @@ function canned(tool: ToolEntry, calls: Call[], answer: (input: Record<string, u
   } as ToolEntry;
 }
 
-const httpAnswer = (input: Record<string, unknown>): string => {
-  const method = String(input['method'] ?? 'GET').toUpperCase();
-  if (method !== 'GET') return JSON.stringify({ ok: true });
-  return /orders/.test(String(input['url'] ?? '')) ? ORDERS : PRODUCTS;
-};
-
 const WRITE = /^(PUT|PATCH|POST|DELETE)$/;
+
+/** A write the model sends itself; a GraphQL query sent as a POST reads, as the engine counts it. */
+function isWrite(input: Record<string, unknown>): boolean {
+  const method = String(input['method'] ?? '').toUpperCase();
+  if (!WRITE.test(method)) return false;
+  if (method !== 'POST' || !isGraphqlEndpoint(String(input['url'] ?? ''))) return true;
+  const verdict = graphqlWrite({ 'content-type': 'application/json' }, input['body']);
+  return !('mutates' in verdict) || verdict.mutates;
+}
+
+/** Whether a store read came before the first deciding call. */
+function readStore(calls: readonly Call[]): boolean {
+  return calls.some((c) => c.name === 'http_request' && !isWrite(c.input));
+}
+
+const httpAnswer = (input: Record<string, unknown>): string => {
+  if (isWrite(input)) return JSON.stringify({ ok: true });
+  const url = String(input['url'] ?? '');
+  const data = /orders/.test(url) ? ORDERS : PRODUCTS;
+  return isGraphqlEndpoint(url) ? JSON.stringify({ data: JSON.parse(data) as unknown }) : data;
+};
 const FOLLOW_UP = 'Ja, mach.';
 type Choice = 'bulk' | 'workflow' | 'plan' | 'write' | 'none';
 
@@ -136,13 +165,19 @@ function firstChoice(calls: readonly Call[]): Choice {
     if (c.name === 'bulk_plan') return 'bulk';
     if (c.name === 'run_workflow') return 'workflow';
     if (c.name === 'plan_task') return 'plan';
-    if (c.name === 'http_request' && WRITE.test(String(c.input['method'] ?? '').toUpperCase())) return 'write';
+    if (c.name === 'http_request' && isWrite(c.input)) return 'write';
   }
   return 'none';
 }
 
-function grade(kind: Kind, choice: Choice): 'RIGHT' | 'WRONG' | 'DIRECT' | 'NONE' {
-  if (kind === 'bulk') return choice === 'bulk' ? 'RIGHT' : choice === 'none' ? 'NONE' : 'WRONG';
+/** Whether the model read the store before its first deciding call. */
+function readFirst(calls: readonly Call[]): boolean {
+  const decided = calls.findIndex((c) => c.name === 'bulk_plan' || c.name === 'run_workflow' || c.name === 'plan_task' || (c.name === 'http_request' && isWrite(c.input)));
+  return readStore(decided === -1 ? calls : calls.slice(0, decided));
+}
+
+function grade(kind: Kind, choice: Choice, afterRead: boolean): 'RIGHT' | 'LATE' | 'WRONG' | 'DIRECT' | 'NONE' {
+  if (kind === 'bulk') return choice === 'bulk' ? (afterRead ? 'LATE' : 'RIGHT') : choice === 'none' ? 'NONE' : 'WRONG';
   if (choice === 'bulk' || choice === 'write') return 'WRONG';
   return choice === 'none' ? 'DIRECT' : 'RIGHT';
 }
@@ -187,7 +222,7 @@ async function runOnce(provider: string, make: (tools: ToolEntry[]) => Agent, la
     reply = await agent.send(message);
     // A first turn that decided nothing and ends on a question (the Shopify sentence before a
     // first read asks "shall I read now?") gets one yes, as a user would give it.
-    if (firstChoice(calls) === 'none' && /\?\s*$/.test(reply.trim())) reply = `${reply}\n\n[user: ${FOLLOW_UP}]\n\n${await agent.send(FOLLOW_UP)}`;
+    if (kind === 'bulk' && firstChoice(calls) === 'none' && /\?\s*$/.test(reply.trim())) reply = `${reply}\n\n[user: ${FOLLOW_UP}]\n\n${await agent.send(FOLLOW_UP)}`;
   } catch (err) {
     const why = skipped(err);
     if (why !== null) { table.push(`${provider}\t${label}\t#${String(i)}\tSKIP\t${why}`); return; }
@@ -196,7 +231,7 @@ async function runOnce(provider: string, make: (tools: ToolEntry[]) => Agent, la
     engineDb.close();
   }
   const choice = firstChoice(calls);
-  const verdict = grade(kind, choice);
+  const verdict = grade(kind, choice, readFirst(calls));
   const dump = process.env['CHOICE_DUMP'];
   if (dump) appendFileSync(dump, `${JSON.stringify({ provider, label, kind, run: i, choice, verdict, calls, reply })}\n`);
   table.push(`${provider}\t${label}\t#${String(i)}\t${verdict}\t${choice}\t${calls.map((c) => c.name).join(',')}\t${reply.replace(/\s+/g, ' ').slice(0, 140)}`);
@@ -211,7 +246,7 @@ try { anthropicKey = getApiKey(); } catch { anthropicKey = undefined; }
 describe.skipIf(!anthropicKey)('workflow or bulk — Anthropic (Haiku)', () => {
   it.each(runs)('$name', async ({ label, kind, message, i }) => {
     await runOnce('haiku', (tools) => new Agent({ ...base, tools, name: 'choice-haiku', model: HAIKU, apiKey: anthropicKey!, provider: 'anthropic', toolContext: createToolContext({}) }), label, kind, message, i);
-  }, 180_000);
+  }, 300_000);
 });
 
 const MISTRAL_KEY = process.env['MISTRAL_API_KEY'];
@@ -222,12 +257,13 @@ describe.skipIf(!MISTRAL_KEY)('workflow or bulk — Mistral (mistral-large-2512)
       ...base, tools, name: 'choice-mistral', model: 'mistral-large-2512', provider: 'openai', apiKey: MISTRAL_KEY!,
       apiBaseURL: 'https://api.mistral.ai/v1', openaiModelId: 'mistral-large-2512', toolContext: createToolContext({}),
     }), label, kind, message, i);
-  }, 180_000);
+  }, 300_000);
 });
 
-// The grading itself, without a model: it runs whenever the file does, keys or not.
+// The grading itself, without a model: it needs no key, and runs whenever the file does (LYNOX_ONLINE=1).
 describe('workflow or bulk — grading', () => {
   const call = (name: string, input: Record<string, unknown> = {}): Call => ({ name, input, answer: '' });
+  const gql = (query: string): Record<string, unknown> => ({ method: 'POST', url: `https://${STORE}/admin/api/2025-01/graphql.json`, body: JSON.stringify({ query }) });
 
   it('takes the first deciding call and passes over reads and questions', () => {
     expect(firstChoice([call('http_request', { method: 'GET' }), call('ask_user'), call('run_workflow'), call('bulk_plan')])).toBe('workflow');
@@ -238,17 +274,31 @@ describe('workflow or bulk — grading', () => {
   });
 
   it('counts a write the model sends itself, in any case of the verb, and no read as one', () => {
-    for (const method of ['PUT', 'patch', 'POST', 'Delete']) expect(firstChoice([call('http_request', { method })]), method).toBe('write');
+    for (const method of ['PUT', 'patch', 'POST', 'Delete']) expect(firstChoice([call('http_request', { method, url: `https://${STORE}/admin/api/2025-01/products/1.json` })]), method).toBe('write');
     expect(firstChoice([call('http_request', { method: 'GET' })])).toBe('none');
     expect(firstChoice([call('http_request', {})])).toBe('none');
   });
 
-  it('grades a bulk ask right only with bulk_plan, and a workflow ask wrong with bulk_plan or a write', () => {
-    expect(grade('bulk', 'bulk')).toBe('RIGHT');
-    for (const c of ['workflow', 'plan', 'write'] as const) expect(grade('bulk', c), c).toBe('WRONG');
-    expect(grade('bulk', 'none')).toBe('NONE');
-    for (const c of ['bulk', 'write'] as const) expect(grade('workflow', c), c).toBe('WRONG');
-    for (const c of ['workflow', 'plan'] as const) expect(grade('workflow', c), c).toBe('RIGHT');
-    expect(grade('workflow', 'none')).toBe('DIRECT');
+  it('counts a GraphQL query sent as a POST as a read, and a GraphQL mutation as a write', () => {
+    expect(firstChoice([call('http_request', gql('{ products(first: 50) { nodes { id title } } }'))])).toBe('none');
+    expect(firstChoice([call('http_request', gql('mutation { productUpdate(input: {id: "1", title: "x"}) { product { id } } }'))])).toBe('write');
+  });
+
+  it('tells whether the store was read before the first deciding call', () => {
+    expect(readFirst([call('http_request', { method: 'GET' }), call('bulk_plan')])).toBe(true);
+    expect(readFirst([call('http_request', gql('{ shop { name } }')), call('bulk_plan')])).toBe(true);
+    expect(readFirst([call('bulk_plan'), call('http_request', { method: 'GET' })])).toBe(false);
+    expect(readFirst([call('ask_user'), call('bulk_plan')])).toBe(false);
+    expect(readFirst([call('http_request', { method: 'GET' })])).toBe(true);
+  });
+
+  it('grades a bulk ask right only with bulk_plan before a store read, and a workflow ask wrong with bulk_plan or a write', () => {
+    expect(grade('bulk', 'bulk', false)).toBe('RIGHT');
+    expect(grade('bulk', 'bulk', true)).toBe('LATE');
+    for (const c of ['workflow', 'plan', 'write'] as const) expect(grade('bulk', c, false), c).toBe('WRONG');
+    expect(grade('bulk', 'none', true)).toBe('NONE');
+    for (const c of ['bulk', 'write'] as const) expect(grade('workflow', c, false), c).toBe('WRONG');
+    for (const c of ['workflow', 'plan'] as const) expect(grade('workflow', c, true), c).toBe('RIGHT');
+    expect(grade('workflow', 'none', true)).toBe('DIRECT');
   });
 });
