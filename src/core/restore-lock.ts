@@ -193,11 +193,11 @@ function parse(text: string): LockInfo | null {
 }
 
 /**
- * The lock file as it is on disk: its info, `garbled` with its mtime when it does not parse, `foreign`
+ * The lock file as it is on disk: its info, `garbled` with its mtime when it does not parse, `notLock`
  * when the name holds no lock at all (`dir` for a directory), or `null` when there is nothing.
  * Opened without following a link and without blocking (a pipe), and read only up to a lock's size.
  */
-type OnDisk = { info: LockInfo } | { garbled: number } | { foreign: 'dir' | 'other' } | null;
+type OnDisk = { info: LockInfo } | { garbled: number } | { notLock: 'dir' | 'other' } | null;
 
 function isLinkOrSocket(path: string): boolean {
   try {
@@ -215,16 +215,16 @@ function readLock(path: string): OnDisk {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return null;
-    if (code === 'EISDIR') return { foreign: 'dir' };
+    if (code === 'EISDIR') return { notLock: 'dir' };
     // A link or a socket cannot be opened this way, and the code that says so differs between
     // systems: ask what the name itself is. Anything else, and a name that cannot be asked, throws.
-    if (isLinkOrSocket(path)) return { foreign: 'other' };
+    if (isLinkOrSocket(path)) return { notLock: 'other' };
     throw err;
   }
   try {
     const st = fstatSync(fd);
-    if (st.isDirectory()) return { foreign: 'dir' };
-    if (!st.isFile() || st.size > LOCK_MAX_BYTES) return { foreign: 'other' };
+    if (st.isDirectory()) return { notLock: 'dir' };
+    if (!st.isFile() || st.size > LOCK_MAX_BYTES) return { notLock: 'other' };
     const buf = Buffer.alloc(LOCK_MAX_BYTES + 1);
     const n = readSync(fd, buf, 0, buf.length, 0);
     const info = n <= LOCK_MAX_BYTES ? parse(buf.subarray(0, n).toString('utf8')) : null;
@@ -252,7 +252,7 @@ function judge(info: LockInfo): 'gone' | 'held' | 'unchecked' {
  * mtime) counts as old, so it cannot hold for ever.
  */
 function judgeOnDisk(lock: Exclude<OnDisk, null>): RestoreLockRefused | null {
-  if ('foreign' in lock) return lock.foreign === 'dir' ? { holder: 'restore', unchecked: true } : null;
+  if ('notLock' in lock) return lock.notLock === 'dir' ? { holder: 'restore', unchecked: true } : null;
   if ('garbled' in lock) {
     const age = Date.now() - lock.garbled;
     return age >= -60_000 && age <= RESTORE_LOCK_GARBLED_MS ? { holder: 'restore', unchecked: true } : null;

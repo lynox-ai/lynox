@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { acquireSlot, EXPORT_SLOT_FILE, readSlot } from '../core/export-slot.js';
+import { RESTORE_LOCK_FILE } from '../core/restore-lock.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -156,8 +157,9 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
       if (entry.erase.by === 'keep') {
         // The export slot is the erasure's own lock: seeded with a placeholder it reads as a
         // holder that may still run, and the erasure rightly refuses. The erasure takes and gives
-        // back the slot itself, so the file is not there afterwards either.
-        if (entry.name === EXPORT_SLOT_FILE) continue;
+        // back the slot itself, so the file is not there afterwards either. The restore lock file
+        // is the same: a placeholder reads as a restore that may still run.
+        if (entry.name === EXPORT_SLOT_FILE || entry.name === RESTORE_LOCK_FILE) continue;
         if (!existsSync(path)) writeFileSync(path, mark(entry.name));
         if (statSync(path).isFile()) before.set(entry.name, readFileSync(path, 'utf8'));
         continue;
