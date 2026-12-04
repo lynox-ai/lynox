@@ -247,10 +247,15 @@ describe('a run whose record cannot be written', { timeout: 60_000 }, () => {
 describe('a finished turn whose end cannot be recorded in full', { timeout: 60_000 }, () => {
   const SPEND = 'status, stop_reason, tokens_in, tokens_out, tokens_cache_read, tokens_cache_write, cost_usd, tool_call_count';
 
-  /** A turn that ends with an answer and reports its usage, as the stream processor does. */
+  /** A turn that calls a tool, then answers, and reports its usage as the stream processor does. */
   function answerWithUsage(): void {
+    handler.mockResolvedValue('probed');
     mockProcess.mockImplementationOnce(async () => {
-      await stream.onEvent?.({ type: 'turn_end', stop_reason: 'end_turn', usage: { input_tokens: 1200, output_tokens: 340, cache_read_input_tokens: 800, cache_creation_input_tokens: 150 }, agent: 'lynox' });
+      await stream.onEvent?.({ type: 'turn_end', stop_reason: 'tool_use', usage: { input_tokens: 700, output_tokens: 90, cache_read_input_tokens: 500, cache_creation_input_tokens: 150 }, agent: 'lynox' });
+      return toolUse('t1', {});
+    });
+    mockProcess.mockImplementationOnce(async () => {
+      await stream.onEvent?.({ type: 'turn_end', stop_reason: 'end_turn', usage: { input_tokens: 500, output_tokens: 250, cache_read_input_tokens: 300, cache_creation_input_tokens: 0 }, agent: 'lynox' });
       return endTurn('the answer');
     });
   }
@@ -277,7 +282,7 @@ describe('a finished turn whose end cannot be recorded in full', { timeout: 60_0
   it('a composition snapshot that throws costs only the composition: the run ends completed with its spend, and its key reads it as run', async () => {
     const full = await fullEnd();
     expect(full.byKey, 'control: a turn recorded in full reads as run').toBe('completed');
-    expect(full.spend, 'control: the turn in full has a spend to compare').toMatchObject({ tokens_out: 340, tokens_cache_read: 800 });
+    expect(full.spend, 'control: the turn in full has a spend to compare').toMatchObject({ tokens_out: 340, tokens_cache_read: 800, tokens_cache_write: 150, tool_call_count: 1 });
     expect((full.spend as { cost_usd: number }).cost_usd, 'control: the turn in full has a cost').toBeGreaterThan(0);
     expect(full.composition, 'control: a turn recorded in full carries its composition').not.toBeNull();
 
@@ -298,6 +303,7 @@ describe('a finished turn whose end cannot be recorded in full', { timeout: 60_0
   it('a full record that fails on the answer text is followed by the end and the spend alone: the same spend as in full, no answer text, and its key reads it as run', async () => {
     const full = await fullEnd();
     expect((full.spend as { cost_usd: number }).cost_usd, 'control: the turn in full has a cost to compare').toBeGreaterThan(0);
+    expect((full.spend as { tool_call_count: number }).tool_call_count, 'control: the turn in full called a tool').toBe(1);
 
     const engine = await boot();
     const session = engine.createSession();
