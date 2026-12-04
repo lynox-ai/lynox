@@ -478,7 +478,7 @@ describe('GoogleAuth', () => {
         expect(fresh.isAuthenticated()).toBe(true);
       });
 
-      it('keeps a token of the same refresh token under another control-plane handle', async () => {
+      it('keeps a token that differs from the refused one only by its control-plane handle', async () => {
         const vault = makeVaultWithExpiredTokens('the-one-client-id');
         const { stale, onTokenChange } = staleOn(vault);
         const newer = stored({ refresh_handle: 'handle-eeeeeeee' });
@@ -505,6 +505,69 @@ describe('GoogleAuth', () => {
         expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBeNull();
         expect(stale.isAuthenticated()).toBe(false);
         expect(onTokenChange).toHaveBeenCalledWith(expect.objectContaining({ reason: 'disconnect', tokenData: null }));
+      });
+
+      it('deletes an entry that does not parse, and announces the disconnect', async () => {
+        const vault = makeVaultWithExpiredTokens('the-one-client-id');
+        const { stale, onTokenChange, onProviderRevoked } = staleOn(vault);
+        vault.set('GOOGLE_OAUTH_TOKENS', 'not-json');
+        mockFetch.mockResolvedValueOnce(refusedGrant());
+
+        await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
+
+        expect(vault.delete).toHaveBeenCalledWith('GOOGLE_OAUTH_TOKENS');
+        expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBeNull();
+        expect(stale.isAuthenticated()).toBe(false);
+        expect(onProviderRevoked).toHaveBeenCalledTimes(1);
+        expect(onTokenChange).toHaveBeenCalledWith(expect.objectContaining({ reason: 'disconnect', tokenData: null }));
+      });
+
+      // A refresh rotates the token and keeps its grant. A refusal of the outdated copy is then no
+      // news about the grant, and recording it would end a connection that still lives; a newer
+      // token of another grant still gets the refusal recorded.
+      const heldWithGrant = (vault: ReturnType<typeof makeVaultWithExpiredTokens>): void => {
+        vault.set('GOOGLE_OAUTH_TOKENS', JSON.stringify({
+          access_token: 'old-token-aaaaaaaa',
+          refresh_token: 'refresh-token-bbbbbbbb',
+          expires_at: Date.now() - 1000,
+          scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+          client_id: 'the-one-client-id',
+          grant_id: 'grant-one',
+        }));
+      };
+
+      it('records nothing when the newer token carries the refused grant, and keeps it', async () => {
+        const vault = makeVaultWithExpiredTokens('the-one-client-id');
+        heldWithGrant(vault);
+        const { stale, onTokenChange, onProviderRevoked } = staleOn(vault);
+        const rotated = stored({ refresh_token: 'refresh-token-rotated', grant_id: 'grant-one' });
+        vault.set('GOOGLE_OAUTH_TOKENS', rotated);
+        mockFetch.mockResolvedValueOnce(refusedGrant());
+
+        await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
+
+        expect(onProviderRevoked).not.toHaveBeenCalled();
+        expect(vault.delete).not.toHaveBeenCalled();
+        expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBe(rotated);
+        expect(stale.isAuthenticated()).toBe(false);
+        expect(onTokenChange).not.toHaveBeenCalled();
+      });
+
+      it('records the refused grant when the newer token carries another grant, and keeps it', async () => {
+        const vault = makeVaultWithExpiredTokens('the-one-client-id');
+        heldWithGrant(vault);
+        const { stale, onTokenChange, onProviderRevoked } = staleOn(vault);
+        const newer = stored({ refresh_token: 'refresh-token-dddddddd', grant_id: 'grant-two' });
+        vault.set('GOOGLE_OAUTH_TOKENS', newer);
+        mockFetch.mockResolvedValueOnce(refusedGrant());
+
+        await expect(stale.getAccessToken()).rejects.toThrow(/invalid_grant/);
+
+        expect(onProviderRevoked).toHaveBeenCalledExactlyOnceWith('grant-one');
+        expect(vault.delete).not.toHaveBeenCalled();
+        expect(vault.get('GOOGLE_OAUTH_TOKENS')).toBe(newer);
+        expect(stale.isAuthenticated()).toBe(false);
+        expect(onTokenChange).not.toHaveBeenCalled();
       });
     });
 

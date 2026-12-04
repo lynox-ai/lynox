@@ -450,16 +450,16 @@ function saveTokenData(data: TokenData, vault?: SecretVault | undefined): void {
 }
 
 /**
- * Whether the vault holds a token of another grant than `held`: a second credential in the same
- * process (the mail context keeps the one it was built with across a reload) stored a newer
- * connection there. Compared by what refreshes the grant, the refresh token and the control
- * plane's handle; the access token changes with every refresh of the same grant. An empty vault
- * or an entry that does not parse holds no other grant.
+ * The vault's token when it is another token than `held`, else null: a second credential in the
+ * same process (the mail context keeps the one it was built with across a reload) stored a newer
+ * one there. Compared by what refreshes it, the refresh token and the control plane's handle; the
+ * access token changes with every refresh of the same token. An empty vault or an entry that does
+ * not parse holds no other token.
  */
-function vaultHoldsAnotherGrant(held: TokenData, vault?: SecretVault | undefined): boolean {
+function anotherVaultToken(held: TokenData, vault?: SecretVault | undefined): TokenData | null {
   const stored = loadTokenData(vault);
-  if (stored === null) return false;
-  return stored.refresh_token !== held.refresh_token || stored.refresh_handle !== held.refresh_handle;
+  if (stored === null) return null;
+  return stored.refresh_token !== held.refresh_token || stored.refresh_handle !== held.refresh_handle ? stored : null;
 }
 
 function deleteTokenData(vault?: SecretVault | undefined): void {
@@ -1509,12 +1509,18 @@ export class GoogleAuth {
       // The token changed while the answer was awaited: what Google refused is not what is held now.
       const replaced = this.tokenData !== held;
       if (failure === 'grant-revoked') {
-        // Recorded before the drop, by the grant of the token Google refused.
-        this._announceProviderRevoked(refused);
-        // Only this instance's copy goes when the vault already holds another grant: deleting the
+        // Only this instance's copy goes when the vault already holds another token: deleting the
         // entry would disconnect the connection that replaced the refused one.
+        const newer = replaced ? null : anotherVaultToken(held, this.vault);
+        // Recorded before the drop, by the grant of the token Google refused, unless the newer token
+        // carries that same grant: a refresh rotates the token and keeps the grant, so the refusal
+        // is about an outdated copy of a connection that still lives. Should the grant be gone, the
+        // credential holding the vault's token is refused on its own next refresh, and records it.
+        if (newer === null || newer.grant_id === undefined || newer.grant_id !== refused) {
+          this._announceProviderRevoked(refused);
+        }
         if (!replaced) {
-          if (vaultHoldsAnotherGrant(held, this.vault)) this.tokenData = null;
+          if (newer !== null) this.tokenData = null;
           else this._dropTokens();
         }
       } else if (failure === 'client-misconfigured') {
