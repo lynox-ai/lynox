@@ -493,7 +493,8 @@ describe('runBulkJudge over data-store rows', () => {
       .run(engineDb.enc(JSON.stringify({ absent: true })), id, id);
     const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }));
     await runBulkJudge(id, h.deps);
-    expect(h.calls).toHaveLength(1);
+    // The one call is for B: the absent A was refused without one.
+    expect(h.calls.map((c) => title(c.user))).toEqual(['new old b']);
     expect(ledger.getStatus(id)!.invalidReasons).toMatchObject({ not_found: 1 });
   });
 

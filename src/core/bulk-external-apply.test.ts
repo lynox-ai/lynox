@@ -3894,6 +3894,8 @@ describe('an external run never creates', () => {
       expect(ledger.resumePreview(runId, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(runId)!.hash, costCapUsd: 1 }).ok).toBe(true);
       const read = await runBulkPreview(runId, { ledger, clientFor: () => client(), budget: new BulkHostBudget(10_000, 0), sleep: noSleep });
       expect(read.status).toBe('done');
+      // Both targets were asked for at the host: the refusal is the read's answer, not the plan's.
+      expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /products/0', 'GET /products/x']);
       const rows = engineDb.getDb().prepare('SELECT seq, change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(runId) as { seq: number; change: string; error: string | null }[];
       expect(rows).toEqual([{ seq: 0, change: 'update', error: null }, { seq: 1, change: 'invalid', error: 'not_found' }]);
       expect(ledger.getStatus(runId)!.changes.create).toBe(0);
