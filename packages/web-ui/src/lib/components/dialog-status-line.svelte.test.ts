@@ -129,14 +129,16 @@ describe('the status line of a review dialog', () => {
 		props.text = long;
 		await settle();
 		expect(sticks()).toBe(false);
-		expect(laidOut.mock.calls).toEqual([[target]]);
+		expect(laidOut).toHaveBeenCalledTimes(1);
+		expect(laidOut).toHaveBeenLastCalledWith(target);
 		props.text = other;
 		await settle();
 		expect(laidOut).toHaveBeenCalledTimes(1);
 		props.text = short;
 		await settle();
 		expect(sticks()).toBe(true);
-		expect(laidOut.mock.calls).toEqual([[target], [target]]);
+		expect(laidOut).toHaveBeenCalledTimes(2);
+		expect(laidOut.mock.calls.every((c) => c.length === 1 && c[0] === target)).toBe(true);
 		expect(seen).toEqual([false, true]);
 	});
 
