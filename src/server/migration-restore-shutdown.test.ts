@@ -339,7 +339,7 @@ describe('the shutdown before a migration restore', () => {
     const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
     const spy = vi.spyOn(eng, 'shutdown');
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    expect(takeRestoreLock('restore')).toBeNull();
+    expect(takeRestoreLock('restore', dir)).toBeNull();
     try {
       const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
       expect(res.status).toBe(409);

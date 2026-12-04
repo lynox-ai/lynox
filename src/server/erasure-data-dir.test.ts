@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { acquireSlot, EXPORT_SLOT_FILE, readSlot } from '../core/export-slot.js';
+import { RESTORE_LOCK_FILE, SYSTEM_PROCESS_FACTS, _resetRestoreLockForTests, _setRestoreLockFactsForTests } from '../core/restore-lock.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -91,6 +92,8 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
     baseUrl = `http://127.0.0.1:${String(addr.port)}`;
   }, 120_000);
 
+  afterEach(() => _resetRestoreLockForTests());
+
   afterAll(async () => {
     try {
       await api?.shutdown();
@@ -158,6 +161,14 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
         // holder that may still run, and the erasure rightly refuses. The erasure takes and gives
         // back the slot itself, so the file is not there afterwards either.
         if (entry.name === EXPORT_SLOT_FILE) continue;
+        // A placeholder restore lock would read as a restore that may still run: seed one left by
+        // a holder that is gone, which the erasure must leave as it is.
+        if (entry.name === RESTORE_LOCK_FILE) {
+          writeFileSync(path, JSON.stringify({
+            who: 'restore', identity: SYSTEM_PROCESS_FACTS.identity(), bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+          }));
+          _setRestoreLockFactsForTests({ identity: () => SYSTEM_PROCESS_FACTS.identity(), bootId: () => 'boot-a', alive: () => false, startTicks: () => null });
+        }
         if (!existsSync(path)) writeFileSync(path, mark(entry.name));
         if (statSync(path).isFile()) before.set(entry.name, readFileSync(path, 'utf8'));
         continue;

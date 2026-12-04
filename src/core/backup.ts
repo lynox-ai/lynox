@@ -1082,17 +1082,23 @@ export class BackupManager {
   }
 
   /**
-   * Restore a backup over the data dir. Under the process-wide restore lock (`restore-lock.ts`),
-   * shared with the migration import: a second restore, or an import, is refused at once while it is
+   * Restore a backup over the data dir. Under the restore lock (`restore-lock.ts`: in this process,
+   * and through a lock file in the data dir for other processes), shared with the migration import: a second restore, or an import, is refused at once while it is
    * held. A second restore would take a second safety backup of a data dir the first is about to
    * replace, then replace it again, and the first one's restart would cut it off. After a restore
    * that succeeded the lock stays held: the caller ends the process so the engine opens the restored
    * files, and until then nothing may replace them again. A restore that failed releases it.
    */
   async restoreBackup(backupPath: string, options: RestoreOptions = {}): Promise<RestoreResult> {
-    const heldBy = takeRestoreLock('restore');
+    let heldBy: ReturnType<typeof takeRestoreLock>;
+    try {
+      heldBy = takeRestoreLock('restore', this.lynoxDir);
+    } catch (err) {
+      // A lock file that cannot be written: refused like any failure, as a result rather than a throw.
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, error: err instanceof Error ? err.message : 'The restore lock could not be taken.' };
+    }
     if (heldBy !== null) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: restoreLockCode(heldBy), error: restoreLockRefusal(heldBy, 'restore') };
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: restoreLockCode(heldBy.holder), error: restoreLockRefusal(heldBy.holder, 'restore', heldBy.unchecked) };
     }
     let succeeded = false;
     this._running++;

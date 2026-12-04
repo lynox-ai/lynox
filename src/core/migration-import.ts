@@ -38,7 +38,7 @@ import { exactHeldInFiles, writeExactMarkerInFile } from './history-markers.js';
 import { shellIsolation } from './shell-isolation.js';
 import { importRefusal } from './sidecar-refusals.js';
 import { removeStaleStages, stageIn, statEntry, type StageEntry } from './workspace-fd.js';
-import { releaseRestoreLock, restoreLockHolder, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
+import { RESTORE_LOCK_FILE, releaseRestoreLock, restoreLockFile, restoreLockHolder, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
 import type { ExportedSecret } from './migration-export.js';
 import { deriveEngineEncKey } from './engine-db.js';
 import { deriveHistoryEncKey } from './run-history.js';
@@ -348,8 +348,8 @@ const SAFE_CONFIG_FIELDS = new Set([
 /** An import refused at once because a restore or another import holds the restore lock. */
 export class RestoreLockedError extends Error {
   readonly heldBy: RestoreLockHolder;
-  constructor(heldBy: RestoreLockHolder) {
-    super(restoreLockRefusal(heldBy, 'import'));
+  constructor(heldBy: RestoreLockHolder, unchecked = false) {
+    super(restoreLockRefusal(heldBy, 'import', unchecked));
     this.name = 'RestoreLockedError';
     this.heldBy = heldBy;
   }
@@ -751,10 +751,11 @@ export class MigrationImporter {
    * Restore all received data to the local data directory.
    * Must be called after all chunks are received.
    *
-   * Under the process-wide restore lock (`restore-lock.ts`), shared with the backup restore. Without
-   * `lockHeld`, it takes the lock here: while a restore or another import holds it, this one is
-   * refused at once (`RestoreLockedError`). With `lockHeld`, the caller has already taken it for an
-   * import and hands it over; the import checks that it is held for an import and does not take it
+   * Under the restore lock (`restore-lock.ts`: in this process, and through a lock file in the data
+   * dir for other processes), shared with the backup restore. Without `lockHeld`, it takes the
+   * lock here: while a restore or another import holds it, this one is refused at once
+   * (`RestoreLockedError`). With `lockHeld`, the caller has already taken it for an import and
+   * hands it over; the import checks that it is held for an import and does not take it
    * again. Either way, an import that throws releases it, and one that succeeds leaves it held: its
    * caller ends the process right after, so the engine opens the imported files.
    *
@@ -768,10 +769,12 @@ export class MigrationImporter {
       throw new Error('Cannot restore — not all chunks received.');
     }
     if (options.lockHeld === true) {
-      if (restoreLockHolder() !== 'import') throw new Error('Cannot restore: the caller does not hold the restore lock for an import.');
+      if (restoreLockHolder() !== 'import' || restoreLockFile() !== join(this.lynoxDir, RESTORE_LOCK_FILE)) {
+        throw new Error('Cannot restore: the caller does not hold the restore lock for an import on this data directory.');
+      }
     } else {
-      const heldBy = takeRestoreLock('import');
-      if (heldBy !== null) throw new RestoreLockedError(heldBy);
+      const heldBy = takeRestoreLock('import', this.lynoxDir);
+      if (heldBy !== null) throw new RestoreLockedError(heldBy.holder, heldBy.unchecked);
     }
     try {
       return this.restoreLocked(onProgress);
