@@ -161,6 +161,10 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
     why: 'the key an encrypted backup is derived FROM (`deriveBackupKey`); shipping it alongside the ciphertext would defeat the encryption entirely',
   },
   {
+    name: 'backup-check', kind: 'dir', secret: true, backup: false, migrate: false, export: named('temporary space used while a backup is checked'), erase: REMOVE,
+    why: 'a database copied for its integrity check while a backup is made, verified or restored (`backup-verify.ts`, `BACKUP_CHECK_DIR`), one folder per check, removed when the check ends. It holds a plaintext copy of a store for that time, so it is `secret` and never backed up; a process that died mid-check leaves one behind until the erasure removes it. Not a store: carrying it would only duplicate what the stores already carry',
+  },
+  {
     name: 'export-staging', kind: 'dir', secret: true, backup: false, migrate: false, export: named('temporary space used while this export is made'), erase: REMOVE,
     why: 'an export staged on its way out (`workspace-export.ts`, `export-archive.ts`), one directory per request, removed when the request ends and by the boot sweep after a crash. The full archive stages DECRYPTED copies of the stores here (snapshots and parts), so it is `secret` and never backed up; both erasures refuse while a staged archive exists (`export-slot.ts`). Not a store: carrying it would only duplicate what the stores already carry',
   },

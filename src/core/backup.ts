@@ -11,7 +11,7 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import { dirname, join, relative } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
-import { computeFileChecksum, computeManifestChecksum, verifyBackup } from './backup-verify.js';
+import { backupCheckDir, computeFileChecksum, sweepStaleChecks, computeManifestChecksum, verifyBackup } from './backup-verify.js';
 import { canonicalMac, canonicalMacMatches, deriveBackupKey, deriveListProofKey, deriveManifestKey, encryptFile, decryptBuffer, isEncryptedBackupBuffer, manifestMac, manifestMacMatches } from './backup-crypto.js';
 import type { BackupFileEntry, VerifyResult } from './backup-verify.js';
 import { BACKUP_LIST_PROOF_FILE, BACKUP_LIST_PROOF_TMP, BACKUP_SQLITE_DBS, BACKUP_COPY_DIRS, BACKUP_COPY_FILES } from './data-dir-inventory.js';
@@ -726,6 +726,8 @@ function liveTargetProblem(lynoxDir: string, entryPath: string, linksOnly = fals
 
 export class BackupManager {
   private readonly lynoxDir: string;
+  /** Where a database's integrity check copies it, in the data dir (`backupCheckDir`). */
+  private readonly checkDir: string;
   private readonly backupDir: string;
   private readonly retentionDays: number;
   private readonly encrypt: boolean;
@@ -757,6 +759,7 @@ export class BackupManager {
 
   constructor(lynoxDir: string, config: BackupConfig, vaultKey: string | null) {
     this.lynoxDir = lynoxDir;
+    this.checkDir = backupCheckDir(lynoxDir);
     this.backupDir = config.backupDir;
     this.retentionDays = config.retentionDays;
     // `!!vaultKey`, not `vaultKey !== null`. The two differ on exactly one value — the empty
@@ -950,7 +953,7 @@ export class BackupManager {
       const verifyFiles = this.encrypt
         ? verifiableFiles.map(f => f.type === 'sqlite' ? { ...f, type: 'file' as const } : f)
         : verifiableFiles;
-      const verification = verifyBackup(finalDir, verifyFiles);
+      const verification = verifyBackup(finalDir, verifyFiles, this.checkDir);
       if (!verification.valid) {
         return {
           success: false,
@@ -1237,7 +1240,7 @@ export class BackupManager {
     const verifyFiles = manifest.encrypted
       ? verifiableFiles.map(f => (f.type === 'sqlite' ? { ...f, type: 'file' as const } : f))
       : verifiableFiles;
-    const preVerify = verifyBackup(backupPath, verifyFiles);
+    const preVerify = verifyBackup(backupPath, verifyFiles, this.checkDir);
     if (!preVerify.valid) {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: `Backup verification failed — refusing to restore: ${preVerify.errors.slice(0, 3).join('; ')}` };
     }
@@ -1580,6 +1583,13 @@ export class BackupManager {
   // ── Prune ──
 
   pruneBackups(retentionDays?: number | undefined): number {
+    // A database copy a check left when its process died goes with the backups, whatever their
+    // retention: never in the way of the prune itself.
+    try {
+      sweepStaleChecks(this.checkDir);
+    } catch (err) {
+      process.stderr.write(`[lynox:backup] could not clear old check copies: ${(err as NodeJS.ErrnoException).code ?? 'unknown error'}\n`);
+    }
     const days = retentionDays ?? this.retentionDays;
     if (days <= 0) return 0;
 
@@ -1647,7 +1657,7 @@ export class BackupManager {
       const checkFiles = manifest.encrypted
         ? verifiableFiles.map(f => (f.type === 'sqlite' ? { ...f, type: 'file' as const } : f))
         : verifiableFiles;
-      return verifyBackup(backupPath, checkFiles);
+      return verifyBackup(backupPath, checkFiles, this.checkDir);
     } catch (err: unknown) {
       return { valid: false, errors: [err instanceof Error ? err.message : String(err)], files_checked: 0 };
     }
