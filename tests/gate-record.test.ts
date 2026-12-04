@@ -234,7 +234,7 @@ describe('gate-record — the record itself', () => {
     });
 
     it('refuses a result where the structure belongs, and a reason too short to name one', () => {
-      for (const reason of ['no test kills it', 'it cannot be killed by any test', 'equivalent', 'the mutant is equivalent so no test can catch it', 'it cannot be killed by any test at all', 'we found no test that would kill it', 'guard is dead code']) {
+      for (const reason of ['no test kills it', 'it cannot be killed by any test', 'equivalent', 'the mutant is equivalent so no test can catch it', 'it cannot be killed by any test at all', 'we found no test that would kill it', '`no` `test` can `kill` `it` `at` `all`', 'guard is dead code']) {
         const v = ev(`31 killed, 0 survived, 1 equivalent (E3: ${reason})`);
         expect(v.ok, reason).toBe(false);
         expect(v.errors.join(' '), reason).toContain('does not name why');
