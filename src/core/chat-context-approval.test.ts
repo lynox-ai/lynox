@@ -185,7 +185,7 @@ describe('the approval chat context', () => {
   });
 
   it('says a reply\'s subject is fixed, on both routes, and a new mail does not', () => {
-    const subject = 'A reply\'s subject is fixed, the one under Subject in the first block, and mail_reply cannot change it. If the user asks for another subject, say so and offer the two ways: send the reply under its subject, or send it as a new mail with the new subject, which reaches the recipient outside this conversation. Do the one the user picks.';
+    const subject = 'A reply\'s subject is fixed, the one under Subject in the first block, and mail_reply cannot change it. If the user asks for another subject, say so and offer the two ways: send the reply under its subject, or send it as a new mail with the new subject: mail_send from account "acc-b" with to and cc as in the draft unless the user changed them; it reaches the recipient as a new mail, not as a reply in the thread of the mail it answers. Do the one the user picks.';
     const fixed = outside(replyOut({ readAccountId: 'acc-read' }));
     expect(fixed).toContain('call mail_reply with account: "acc-read"');
     expect(fixed).toContain(subject);
