@@ -457,7 +457,10 @@ export type StreamEvent =
   // bulk_plan recorded a run this turn. A CLIENT-ONLY signal for the button that opens the run's
   // page: the id is the ledger's own (minted by the ledger, never taken from the model's text), and
   // the event never enters model context.
-  | { type: 'bulk_run_planned'; runId: string };
+  | { type: 'bulk_run_planned'; runId: string }
+  // An address an answer of this conversation may now show as a link (`AllowedTargets`): a search
+  // listed it or a read opened it. Never enters model context.
+  | { type: 'allowed_target'; address: string; source: 'listed' | 'read' };
 
 export type StreamHandler = (event: StreamEvent) => void | Promise<void>;
 

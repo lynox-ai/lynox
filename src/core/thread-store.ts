@@ -108,6 +108,11 @@ export class ThreadDeletedError extends Error {
  * ends with this error: a conversation whose record is behind its messages would read as clean on
  * its next resume.
  */
+/** The key of a set of allowed link targets: a conversation's, or a run's that has none. */
+export function allowedTargetsKey(of: { thread: string } | { run: string }): string {
+  return 'thread' in of ? `thread:${of.thread}` : `run:${of.run}`;
+}
+
 export class ReadOutsideUnrecordedError extends Error {
   constructor(cause: unknown) {
     super('This conversation could not be saved.', { cause });
@@ -248,6 +253,7 @@ export class ThreadStore {
   deleteAllThreads(): number {
     return this.db.transaction(() => {
       this.db.prepare('DELETE FROM thread_messages').run();
+      this.db.prepare("DELETE FROM allowed_link_targets WHERE key LIKE 'thread:%'").run();
       return this.db.prepare('DELETE FROM threads').run().changes;
     })();
   }
@@ -354,6 +360,7 @@ export class ThreadStore {
     this.db.transaction(() => {
       this.db.prepare('INSERT OR IGNORE INTO deleted_threads (id) VALUES (?)').run(id);
       this.db.prepare('DELETE FROM threads WHERE id = ?').run(id);
+      this.db.prepare('DELETE FROM allowed_link_targets WHERE key = ?').run(allowedTargetsKey({ thread: id }));
     })();
   }
 
@@ -431,6 +438,19 @@ export class ThreadStore {
       `SELECT text FROM thread_typed_text WHERE thread_id = ? AND principal = 'owner' ORDER BY seq`,
     ).all(threadId) as Array<{ text: string }>;
     return rows.map(r => r.text);
+  }
+
+  /** Records one link target an answer under `key` may show as a link (v78). Only ever inserted. */
+  addAllowedTarget(key: string, source: 'listed' | 'read', address: string): void {
+    // A run still going when its chat was deleted writes nothing back: the rows went with the chat.
+    if (key.startsWith('thread:') && this.isDeleted(key.slice('thread:'.length))) return;
+    this.db.prepare('INSERT OR IGNORE INTO allowed_link_targets (key, address, source) VALUES (?, ?, ?)').run(key, address, source);
+  }
+
+  /** Every link target recorded under `key` (v78), oldest first. None: the empty set. */
+  allowedTargets(key: string): Array<{ address: string; source: 'listed' | 'read' }> {
+    return this.db.prepare('SELECT address, source FROM allowed_link_targets WHERE key = ? ORDER BY at, address')
+      .all(key) as Array<{ address: string; source: 'listed' | 'read' }>;
   }
 
   /**

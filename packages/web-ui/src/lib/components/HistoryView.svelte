@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getApiBase } from '../config.svelte.js';
+	import { linkPolicyOfThread, NO_KNOWN_TARGETS } from '../stores/link-policy.js';
 	import { formatCost } from '../format.js';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import { t, getLocale } from '../i18n.svelte.js';
@@ -757,7 +758,11 @@
 							{#if run.response_text}
 								<div>
 									<p class="text-xs font-medium text-text-muted mb-2">{t('history.response')}</p>
-									<MarkdownRenderer content={run.response_text} />
+									{#await linkPolicyOfThread(run.session_id)}
+										<MarkdownRenderer links={NO_KNOWN_TARGETS} content={run.response_text} />
+									{:then policy}
+										<MarkdownRenderer links={policy} content={run.response_text} />
+									{/await}
 								</div>
 							{/if}
 						</div>

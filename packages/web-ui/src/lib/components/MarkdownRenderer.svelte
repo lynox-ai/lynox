@@ -20,6 +20,8 @@
 	import { saveOrShareBlob } from '../utils/save-blob.js';
 	import { isIosSafari } from '../utils/ios-safari.js';
 	import { mermaidConfig } from '../utils/mermaid-config.js';
+	import { checkedFragment, type LinkPolicy } from '../utils/allowed-targets.js';
+	import { UNCHECKED_WORDS } from '../stores/link-policy.js';
 
 	interface Props {
 		content: string;
@@ -27,9 +29,12 @@
 		streaming?: boolean;
 		/** The chat this renders in only reads: a copied text is on its way to a new chat. */
 		containedChat?: boolean;
+		/** Which links and images may stay (`checkLinks`). Required: model text passes the set of its
+		 *  conversation, empty when there is none; only a mail body in the Inbox passes `foreign`. */
+		links: LinkPolicy;
 	}
 
-	let { content, streaming = false, containedChat = false }: Props = $props();
+	let { content, streaming = false, containedChat = false, links }: Props = $props();
 
 	let highlightedHtml = $state('');
 
@@ -781,12 +786,25 @@
 		});
 	}
 
-	// Runs after the DOM update of each render (a user effect runs after the template's).
+	let insertedHtml: string | null = null;
+	let insertedPolicy: LinkPolicy | null = null;
+	// The last step of every render: the HTML is parsed once, its links and images are checked on
+	// those very nodes, and exactly those nodes are inserted (`checkedFragment`). Then the frames.
 	$effect(() => {
-		void (highlightedHtml || baseHtml);
+		const html = highlightedHtml || baseHtml;
+		const policy = links;
 		const root = rootEl;
 		if (!root) return;
-		untrack(() => attachFrames(root));
+		untrack(() => {
+			// The same markup under the same policy stays as it is: inserting it again would reload
+			// every frame in it, as `{@html}` never did for an unchanged string.
+			if (html !== insertedHtml || policy !== insertedPolicy) {
+				root.replaceChildren(checkedFragment(html, policy, UNCHECKED_WORDS, root.ownerDocument));
+				insertedHtml = html;
+				insertedPolicy = policy;
+			}
+			attachFrames(root);
+		});
 	});
 
 	function show(seq: number, html: string, r: FenceRender | null): void {
@@ -905,8 +923,7 @@
 	prose-headings:text-text prose-headings:font-medium prose-headings:tracking-tight
 	prose-p:leading-relaxed prose-li:leading-relaxed
 	prose-strong:text-text prose-strong:font-semibold">
-	<!-- eslint-disable-next-line svelte/no-at-html-tags -- baseHtml: renderSanitizedMarkdown (marked, DOMPurify, then link and table wrapping on the sanitized DOM). highlightedHtml: baseHtml re-parsed into an inert template, each whole fence element replaced by markup this file builds (Shiki output, escaped code, mermaid SVG at mermaid's default strict level with its action buttons (static icons, base64 source), mermaid error and reloading cards (escaped message and source), artifact cards with escaped values, sanitized markdown or an empty frame slot that `attachFrames` fills with a frame on the sandboxed endpoint, static i18n strings), then serialized once (utils/code-fences.ts) -->
-	{@html highlightedHtml || baseHtml}
+	<!-- Filled by the render effect above: checked nodes, inserted with replaceChildren. -->
 </div>
 
 <style>

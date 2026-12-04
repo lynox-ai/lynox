@@ -144,6 +144,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       threads: { about: 'older copy of your conversations, from before a software update' },
       thread_messages: { about: 'older copy of conversation messages, from before a software update' },
       thread_typed_text: { about: 'the words you typed in each message, apart from what was loaded around them' },
+      allowed_link_targets: { about: 'addresses a search listed or a read opened, which answers may show as links' },
       tasks: { about: 'older copy of your tasks' },
       triggers: { about: 'older copy of your schedules' },
       scopes: { about: 'older copy of memory areas' },

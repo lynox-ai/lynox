@@ -1828,6 +1828,7 @@ async function executeThinker(
     searchResultAddresses: parentAgent.searchResultAddresses,
     // One conversation, one record of the files its create calls made (`CreatedDocuments`).
     createdDocuments: parentAgent.createdDocuments,
+    allowedTargets: parentAgent.allowedTargets,
     // Share the recall blob store so a sub-agent's `recall_tool_result` can
     // resolve handles minted by the parent conversation's last compaction.
     toolResultBlobStore: parentAgent.toolResultBlobStore,

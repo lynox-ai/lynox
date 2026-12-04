@@ -15,6 +15,7 @@ import { carriesAddress, hostTargets } from '../../core/send-target.js';
 
 export { crossHostRedirectGuard, maskedHost, readHopsGuarded } from '../../core/read-hops.js';
 import { crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
+import { mayHoldVaultValue } from '../../core/allowed-targets.js';
 
 interface WebSearchInput {
   action: 'search' | 'read';
@@ -237,6 +238,7 @@ Use topic to narrow: "news" for current events, "science" for papers/research. F
           // The addresses this search lists, as the provider gave them: a later read of exactly one of
           // them passes the origin check without a question (`readAddress`).
           agent.searchResultAddresses?.noteResults(input.query, results.map((r) => r.url));
+          agent.allowedTargets?.noteListed(results.map((r) => r.url));
           const formatted = formatSearchResults(results);
           if (results.length === 0) return formatted;
           const { wrapUntrustedData } = await import('../../core/data-boundary.js');
@@ -262,7 +264,9 @@ Use topic to narrow: "news" for current events, "science" for papers/research. F
           // its hops to the host.
           const onRedirect = crossHostRedirectGuard(input.url, readHopsGuarded(currentCallTargetOrigin()), delegatedRedirects(outwardReadRecorder(agent, 'web_research:redirect')));
           const result = await extractContent(input.url, undefined, ctx, onRedirect);
-          const parts = [`# ${result.title}`, `Source: ${result.url}`, `Words: ${result.wordCount}`];
+          // Answered with 2xx (`extractContent` throws otherwise): the page it was read from.
+          if (!mayHoldVaultValue(agent, result.finalUrl)) agent.allowedTargets?.noteRead(result.finalUrl);
+          const parts = [`# ${result.title}`, `Source: ${result.finalUrl}`, `Words: ${result.wordCount}`];
           if (result.truncated) parts.push('(Content truncated)');
           parts.push('', result.content);
           const { wrapUntrustedData } = await import('../../core/data-boundary.js');

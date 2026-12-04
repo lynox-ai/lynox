@@ -57,6 +57,7 @@ import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFU
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
+import { mayHoldVaultValue } from '../../core/allowed-targets.js';
 
 // Network policy (`networkPolicy`, `allowedHosts`, `allowedWildcards`),
 // HTTPS-enforcement (`enforceHttps`), and cross-session rate limits
@@ -4304,6 +4305,11 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         stopped,
       ]);
       const status = `${response.status} ${response.statusText}`;
+      // A read a server answered with 2xx opened its final address: an answer may link to it
+      // (`AllowedTargets`). A write, a redirect hop on the way and an error answer open nothing.
+      // An address that carries a vault value (a `secret:` ref resolved into its query) is never
+      // noted: the set is stored, streamed and served, and would hold the value in the clear.
+      if (response.ok && httpOutwardWrite(input) === null && !mayHoldVaultValue(agent, finalRequestUrl)) agent.allowedTargets?.noteRead(finalRequestUrl);
       // After a write turned into a GET on another origin, the answer is that GET's, not the write's.
       answeredStatus = writeFollowedAsRead === undefined ? status : `${status} to the GET it was redirected to on ${urlForNote(finalRequestUrl)}`;
       // Attributed to the final URL after redirects; when that host has no cost but an earlier hop

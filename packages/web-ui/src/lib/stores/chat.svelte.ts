@@ -40,6 +40,8 @@ import { originFromEvent, originFromPending, type PromptOrigin } from '../utils/
 import { containedTextKeys, readContainedUnknown, type ContainedUnknown } from './contained-text.js';
 import { newTurnKey, collapseKeyedRetries, answeredKeys } from '../utils/chat-turn-key.js';
 import { isChatRunClientKey, isChatRunConflictCode, type ChatRunConflictCode } from '../contract/http.js';
+import { targetKey, type LinkPolicy } from '../utils/allowed-targets.js';
+import { targetSet } from './link-policy.js';
 
 // Re-export the canonical UsageInfo + helpers from the pure module so existing
 // `import { UsageInfo } from './chat.svelte.js'` callers keep working.
@@ -683,6 +685,15 @@ let changesetLoading = $state(false);
 let skipExtraction = $state(false);
 /** The open chat read data through a store connection (`contained` on the thread). */
 let threadContained = $state(false);
+/** The link targets answers in this thread may show as links (`allowedTargets` of its messages,
+ *  then every `allowed_target` event of a run). Empty for a new chat and a thread from before. */
+let allowedTargets: ReadonlySet<string> = new Set();
+/** The same set as the policy `MarkdownRenderer` takes: one object per change, so a render reruns only then. */
+let linkPolicy = $state.raw<LinkPolicy>({ links: 'checked', allowed: allowedTargets });
+function setAllowedTargets(next: ReadonlySet<string>): void {
+	allowedTargets = next;
+	linkPolicy = { links: 'checked', allowed: next };
+}
 /** The engine refused this reader the open chat or its live run (register 1112, ux U-091): the
  *  text key the page shows instead of the history, or null. */
 let threadReadRefusal = $state<ContainedReadKey | null>(null);
@@ -2602,7 +2613,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 						// owns that state, they are not this run's to write; the run's end is still read
 						// above.
 						if (streamEpoch === epoch && sessionId === sid) {
-							handleSSEEvent(eventType, data, assistantIdx, userMsgIdx, { deferErrorDisposition: true });
+							handleSSEEvent(eventType, data, assistantIdx, userMsgIdx, { deferErrorDisposition: true, threadId: sid });
 							if (eventSeq > 0) lastAppliedSeq = eventSeq;
 						}
 					} catch { /* skip malformed SSE events */ }
@@ -2890,7 +2901,7 @@ function syncSpawnContext(msg: ChatMessage): void {
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
  *  transcript after the stream; `reattachRun` reconciles to the persisted
  *  transcript after the stream's `done`. */
-function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean }): void {
+function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean; threadId?: string }): void {
 	// Any event arriving counts as proof the connection is alive. Drives the
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap
 	// grows beyond the server heartbeat interval (~10s).
@@ -3551,6 +3562,15 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const chip = projectKnowledgeWrite(
 				[...allKnowledgeWrites(messages), ...(msg.knowledgeWrites ?? [])], data);
 			if (chip) (msg.knowledgeWrites ??= []).push(chip);
+			break;
+		}
+		case 'allowed_target': {
+			// A search listed it or a read opened it during this run: the answer may link to it.
+			// Only into the set of the chat the run belongs to: a stream still read after the owner opened
+			// another chat (a reattached run, a new chat) must not make its targets links there.
+			if (opts?.threadId === undefined || opts.threadId !== sessionId) break;
+			const key = typeof data['address'] === 'string' ? targetKey(data['address']) : null;
+			if (key !== null && !allowedTargets.has(key)) setAllowedTargets(new Set([...allowedTargets, key]));
 			break;
 		}
 		case 'bulk_run_planned': {
@@ -4551,6 +4571,12 @@ export function getPendingChangeset() {
 export function getSkipExtraction() {
 	return skipExtraction;
 }
+
+/** The link policy for model text in this thread (`MarkdownRenderer`'s `links`). */
+export function getLinkPolicy(): LinkPolicy {
+	return linkPolicy;
+}
+
 export function getThreadContained() {
 	return threadContained;
 }
@@ -4741,6 +4767,8 @@ export function newChat() {
 	skipExtraction = false;
 	threadContained = false;
 	threadContainedUnknown = null;
+	allowedTargets = new Set();
+	linkPolicy = { links: 'checked', allowed: allowedTargets };
 	threadReadRefusal = null;
 	containedOrigin = null;
 	containedPrefillText = null;
@@ -5092,7 +5120,7 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 						// banner raised in the call below report the event either way).
 						// Settling on the event would mark a turn that is still running as
 						// failed and drop its bubble mid-stream.
-						handleSSEEvent(eventType, data, assistantIdx, userIdx, { deferErrorDisposition: true });
+						handleSSEEvent(eventType, data, assistantIdx, userIdx, { deferErrorDisposition: true, threadId });
 						if (eventSeq > 0) lastAppliedSeq = eventSeq;
 					} catch { /* skip malformed */ }
 					eventType = '';
@@ -5213,6 +5241,8 @@ export async function resumeThread(threadId: string): Promise<void> {
 	skipExtraction = false;
 	threadContained = false;
 	threadContainedUnknown = null;
+	allowedTargets = new Set();
+	linkPolicy = { links: 'checked', allowed: allowedTargets };
 	threadReadRefusal = null;
 	containedOrigin = null;
 	containedPrefillText = null;
@@ -5351,6 +5381,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 				// so `lastPersistedSeq` is exactly this transcript's durable boundary.
 				activeRun?: { runId: string; status: string; lastPersistedSeq: number } | null;
 				threadMissing?: boolean;
+				allowedTargets?: Array<{ address: string; source: string }>;
 			};
 			// Old/deleted thread (or a transient tenant-scope race): the server
 			// returns 200 + threadMissing instead of a 404 (which would land as
@@ -5359,6 +5390,8 @@ export async function resumeThread(threadId: string): Promise<void> {
 			// misleading connection error for a thread that's simply gone.
 			if (msgData.threadMissing) return;
 			resumeActiveRun = msgData.activeRun ?? null;
+			// Not a superseded load's: its targets would become links in the chat opened since.
+			if (gen === _resumeGeneration) setAllowedTargets(targetSet(msgData.allowedTargets));
 			// A failed send of a message and its later send show as one bubble (the later one).
 			const serverMessages: ChatMessage[] = dropEmptyUserMessages(
 				collapseKeyedRetries(msgData.messages).map((m) => {
