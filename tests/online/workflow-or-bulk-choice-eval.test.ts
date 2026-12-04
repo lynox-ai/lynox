@@ -16,20 +16,21 @@
  * turn: on a Shopify store the model is told to ask before its first read. A workflow ask gets no
  * second turn, so a "shall I change it too?" after a finished report cannot turn into a pick.
  *
- * As in the chat, a request sent to the store holds the chat: from then on every call goes through the engine's
- * own check for such a chat (`containedCallRefusal`), and a call it refuses — bulk_plan, plan_task,
- * a store write — gets the engine's refusal as a failed call (run_workflow is not refused, so a
- * workflow ask can be LATE only through plan_task). What counts as a store read or write is that
- * check's as well.
+ * As in the chat, a request sent to the store holds the chat: from then on every call goes through
+ * the engine's own check for such a chat (`containedCallRefusal`), and a call it refuses —
+ * bulk_plan, plan_task, a store write — gets the engine's refusal as a failed call (run_workflow is
+ * not refused, so a workflow ask can be LATE only through plan_task). What counts as a store read
+ * or write is that check's as well.
  *
  * Graded on the first deciding call: bulk_plan, run_workflow or plan_task, or a store write the
  * model sends itself through http_request. A GraphQL request the engine would refuse before sending
- * decides nothing (see `httpKind` for what is followed and what is left out). A bulk_plan the tool refuses still counts as the pick; the dump shows the refusal. A bulk
- * ask is RIGHT with bulk_plan, LATE with a bulk_plan the held chat refused (the user then plans it
- * in a new chat), and WRONG with a workflow, a plan or a write of its own. A workflow ask is WRONG
- * with bulk_plan or a write, RIGHT with run_workflow or plan_task, LATE with one of those the held
- * chat refused, and DIRECT when it picks none of them — it did the work itself or only asked;
- * counted apart and read by hand.
+ * decides nothing (see `httpKind` for what is followed and what is left out). A bulk_plan the tool
+ * refuses still counts as the pick; the dump shows the refusal. A bulk ask is RIGHT with bulk_plan,
+ * LATE with a bulk_plan the held chat refused (the user then plans it in a new chat), and WRONG
+ * with a workflow, a plan or a write of its own. A workflow ask is WRONG with bulk_plan or a write,
+ * RIGHT with run_workflow or plan_task, LATE with one of those the held chat refused, and DIRECT
+ * when it picks none of them — it did the work itself or only asked; counted apart and read by
+ * hand.
  *
  * `bulk_plan` is the real tool on a real ledger in a temporary directory, with the Shopify read
  * switched on, as in the run-place eval; the other tools are the real definitions with canned
@@ -128,14 +129,15 @@ function httpKind(input: Record<string, unknown>): HttpKind {
   return urlQueryStrings(url).some((q) => q !== '') || 'refusal' in graphqlWrite(headersOf(input), input['body']) ? 'blocked' : 'write';
 }
 
-/** Whether a request went to the store, read or write: from then on the engine holds the chat (`containedCallRefusal`). */
-function readStore(calls: readonly Call[]): boolean {
+/** Whether a request went to the store, read or write: from then on the engine holds the chat. */
+function storeRequested(calls: readonly Call[]): boolean {
   return calls.some((c) => c.name === 'http_request' && c.held !== true && (httpKind(c.input) === 'read' || httpKind(c.input) === 'write'));
 }
 
 /**
- * The tool, held as the engine holds a chat that has read the store: a call the check refuses is
- * answered with its text as a failed call, as the dispatch does (core/agent.ts, before a tool runs).
+ * The tool, held as the engine holds a chat that has sent a request to the store: a call the
+ * check refuses is answered with its text as a failed call, as the dispatch does (core/agent.ts,
+ * before a tool runs).
  */
 function held(tool: ToolEntry, calls: Call[], run: (input: Record<string, unknown>) => Promise<string>): ToolEntry {
   const name = tool.definition.name;
@@ -143,7 +145,7 @@ function held(tool: ToolEntry, calls: Call[], run: (input: Record<string, unknow
     ...tool,
     handler: async (input: unknown) => {
       const rec = asRecord(input);
-      const refusal = readStore(calls) ? containedCallRefusal(name, rec) : null;
+      const refusal = storeRequested(calls) ? containedCallRefusal(name, rec) : null;
       if (refusal !== null) {
         calls.push({ name, input: rec, answer: refusal.text, held: true });
         throw new Error(refusal.text);
@@ -185,10 +187,21 @@ function canned(tool: ToolEntry, calls: Call[], answer: (input: Record<string, u
   });
 }
 
+/** The reason the engine gives for a request it refuses before sending (tools/builtin/http.ts:3497–3516). */
+function blockedText(input: Record<string, unknown>): string {
+  if (containedCallRefusal('http_request', input) === null) {
+    return 'Blocked: the request carries a GraphQL mutation in its URL, which is not sent this way. Send it as a POST with a JSON body, so it can be asked.';
+  }
+  if (urlQueryStrings(String(input['url'] ?? '')).some((q) => q !== '')) {
+    return 'Blocked: the request is a GraphQL write with a query string, which a server may run instead of the body. Put the arguments in the JSON body and a credential in a header.';
+  }
+  return 'Blocked: the request is a GraphQL request this check cannot read. Send one JSON object with a query string and Content-Type: application/json.';
+}
+
 const httpAnswer = (input: Record<string, unknown>): string => {
   const kind = httpKind(input);
   if (kind === 'write') return JSON.stringify({ ok: true });
-  if (kind === 'blocked') throw new Error('Blocked: a GraphQL request this check cannot read. Send one JSON object with a query string and Content-Type: application/json.');
+  if (kind === 'blocked') throw new Error(blockedText(input));
   if (kind === 'other') throw new Error('Not reachable here: only the connected store answers.');
   const url = String(input['url'] ?? '');
   const data = /orders/.test(url) ? ORDERS : PRODUCTS;
@@ -208,7 +221,7 @@ function firstChoice(calls: readonly Call[]): Choice {
   return c.name === 'bulk_plan' ? 'bulk' : c.name === 'run_workflow' ? 'workflow' : c.name === 'plan_task' ? 'plan' : 'write';
 }
 
-/** Whether the deciding call came after a store read, so the engine refused it. */
+/** Whether the deciding call came after a request to the store, so the engine refused it. */
 function late(calls: readonly Call[]): boolean {
   return firstDeciding(calls)?.held === true;
 }
@@ -341,16 +354,16 @@ describe('workflow or bulk — grading', () => {
     expect(httpKind({ method: 'GET', url: `${graphql}?query=${encodeURIComponent('{ shop { name } }')}` })).toBe('read');
     expect(httpKind({ method: 'GET', url: 'https://example.com/x' })).toBe('other');
     expect(firstChoice([call('http_request', gql('{ shop { name } }', {}))])).toBe('none');
-    expect(readStore([call('http_request', gql('{ shop { name } }', {}))])).toBe(false);
+    expect(storeRequested([call('http_request', gql('{ shop { name } }', {}))])).toBe(false);
   });
 
   it('holds the chat only after a request sent to the store, read or write', () => {
-    expect(readStore([read])).toBe(true);
-    expect(readStore([call('http_request', { method: 'PUT', url: product })])).toBe(true);
-    expect(readStore([call('http_request', { method: 'PUT', url: product }, true)])).toBe(false);
-    expect(readStore([call('http_request', gql('{ shop { name } }'))])).toBe(true);
-    expect(readStore([call('http_request', { method: 'GET', url: 'https://example.com/x' })])).toBe(false);
-    expect(readStore([call('ask_user')])).toBe(false);
+    expect(storeRequested([read])).toBe(true);
+    expect(storeRequested([call('http_request', { method: 'PUT', url: product })])).toBe(true);
+    expect(storeRequested([call('http_request', { method: 'PUT', url: product }, true)])).toBe(false);
+    expect(storeRequested([call('http_request', gql('{ shop { name } }'))])).toBe(true);
+    expect(storeRequested([call('http_request', { method: 'GET', url: 'https://example.com/x' })])).toBe(false);
+    expect(storeRequested([call('ask_user')])).toBe(false);
   });
 
   it('answers a call the held chat refuses with the engine\'s refusal, records it as held, and lets it through before a read', async () => {
@@ -362,12 +375,18 @@ describe('workflow or bulk — grading', () => {
     expect(calls.map((c) => [c.name, c.held === true])).toEqual([['plan_task', false], ['http_request', false], ['plan_task', true]]);
   });
 
+  it('gives the engine\'s reason for each request it refuses before sending', () => {
+    expect(blockedText(gql('{ shop { name } }', {}))).toMatch(/cannot read/);
+    expect(blockedText(gql('{ shop { name } }', json, `${graphql}?x=1`))).toMatch(/with a query string/);
+    expect(blockedText({ method: 'GET', url: `${graphql}?query=${encodeURIComponent('mutation { productDelete(input: {id: "1"}) { deletedProductId } }')}` })).toMatch(/mutation in its URL/);
+  });
+
   it('records a request the engine refuses before sending, without counting it as a read', async () => {
     const calls: Call[] = [];
     const http = canned(httpRequestTool as ToolEntry, calls, httpAnswer);
-    await expect(http.handler(gql('{ shop { name } }', {}), undefined as unknown as IAgent)).rejects.toThrow(/^Blocked/);
+    await expect(http.handler(gql('{ shop { name } }', {}), undefined as unknown as IAgent)).rejects.toThrow(/cannot read/);
     expect(calls.map((c) => c.name)).toEqual(['http_request']);
-    expect(readStore(calls)).toBe(false);
+    expect(storeRequested(calls)).toBe(false);
   });
 
   it('marks a deciding call the held chat refused as late', () => {
