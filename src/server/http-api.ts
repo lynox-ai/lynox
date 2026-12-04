@@ -11447,7 +11447,8 @@ export class LynoxHTTPApi {
     this.addStatic('user', 'GET /api/bulk/runs', async (_req, res) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding) });
+      // Why emptying idle runs does not take effect although it is on (no vault key), or null.
+      jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding), retentionBlocked: ledger.retentionBlocked() });
     }, READS);
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id', async (req, res, params) => {
@@ -11560,6 +11561,8 @@ export class LynoxHTTPApi {
         // Until when what the run wrote can be taken back: its family's last activity plus 90 days,
         // while emptying idle runs is on. Null where it is off, nothing is to undo, or it was emptied.
         undoUntil: ledger.undoDeadline(status.id),
+        // Emptying idle runs is on and has no effect: no vault key. The page says so.
+        retentionBlocked: ledger.retentionBlocked(),
       });
     }, READS));
 

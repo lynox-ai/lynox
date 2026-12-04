@@ -14854,6 +14854,42 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('refuses approving, deselecting a target of and confirming the probe of an emptied run with the sentence', async () => {
+        repayRateWindow();
+        const previewed = planRun();
+        const checksum = bulkLedger.computeChecksum(previewed)!;
+        const written = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        for (const path of [`/api/bulk/runs/${previewed}/approve`, `/api/bulk/runs/${previewed}/targets/0/deselect`, `/api/bulk/runs/${written}/confirm-probe`]) {
+          const res = await jsonFetch(path, { method: 'POST', body: JSON.stringify({ checksum }) });
+          expect(res.status, path).toBe(409);
+          expect(await res.json(), path).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+        }
+        expect(bulkLedger.getStatus(previewed)!.phase).toBe('previewed');
+      });
+
+      it('says on the run and on the list that emptying has no effect without a vault key, and nothing with one', async () => {
+        repayRateWindow();
+        const keyless = new EngineDb(join(bulkDir, 'keyless.db'), '');
+        const keylessLedger = new BulkLedger(keyless, null);
+        try {
+          const id = keylessLedger.recordDryRun({
+            createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+            targets: [{ key: 'k0', before: { absent: false, value: 'v0' }, after: 'w0' }],
+          }).id;
+          bulkHolder.ledger = keylessLedger;
+          process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+          expect(await (await jsonFetch(`/api/bulk/runs/${id}`)).json()).toMatchObject({ retentionBlocked: 'no_vault_key', purged: false });
+          expect(await (await jsonFetch('/api/bulk/runs')).json()).toMatchObject({ retentionBlocked: 'no_vault_key' });
+          bulkHolder.ledger = bulkLedger;
+          const keyed = planRun();
+          expect(await (await jsonFetch(`/api/bulk/runs/${keyed}`)).json()).toMatchObject({ retentionBlocked: null });
+        } finally {
+          bulkHolder.ledger = bulkLedger;
+          keyless.close();
+        }
+      });
+
       it('names until when an undoable run can be taken back while the switch is on, and nothing while it is off', async () => {
         repayRateWindow();
         const id = writtenRun();
