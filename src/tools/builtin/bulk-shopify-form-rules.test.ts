@@ -626,7 +626,7 @@ describe('a Shopify plan in the store\'s REST names', () => {
     const answer = await plan({ source_list: { form: 'shopify', path: '/admin/api/2025-01/products', after: {} }, judge: { rule: 'r', schema: { seo_title: { type: 'string', maxLength: 70 } } } });
     expect(answer).toMatch(/^List dry run recorded/);
     expect(answer).toContain('path /admin/api/2025-01/products left out (the form reads the store\'s products itself); the empty after left out (with judge, the model decides the values).');
-    // Filters that name something stay, and so does an after that sets something beside a judge.
+    // An after that sets something beside a judge stays, and is refused as before.
     expect(await plan({ source_list: { form: 'shopify', after: { seo_title: 'x' } }, judge: { rule: 'r', schema: { seo_title: { type: 'string', maxLength: 70 } } } })).toMatch(/^Error: With judge/);
     expect(await plan({ source_list: { form: 'shopify', after: {} } })).toMatch(/^Error: source_list\.after must be a non-empty object/);
   });

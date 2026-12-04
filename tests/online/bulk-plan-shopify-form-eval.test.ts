@@ -203,7 +203,7 @@ async function runCase(provider: string, make: (tools: ToolEntry[]) => Agent, c:
   // engine may read the input's names otherwise (a REST name as the form's), and what runs is
   // what it recorded. In the input's shape, so each case's check reads it as before.
   // The first run it recorded, as `recorded` below is the first recorded answer (newest first).
-  const runs = ledger.listRuns(100);
+  const runs = ledger.listRuns(50);
   const run = runs[runs.length - 1];
   if (run !== undefined) {
     const list = ledger.getListRun(run.id)?.source;
