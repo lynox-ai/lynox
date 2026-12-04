@@ -12,6 +12,7 @@
 	import WatchAddress from './WatchAddress.svelte';
 	import { awaitsConfirmation, displaySafe, instructionOf, markHidden, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf } from '../utils/trigger-consent.js';
 	import { endedNotices, pausedTitleLine, pausedWhoText, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
+	import { handTestWaitText, testerOf } from '../utils/hand-test-wait.js';
 	import { refreshPausedPlans } from '../stores/paused-plans.svelte.js';
 	import { blockedReasonParts, holdsNextRun, hostLabels, type BlockedReason } from '../utils/blocked-reason.js';
 	import { awaitsOwnerStamp, listedLine, listedNote, stampable, usesConnections, type StampListed } from '../utils/stamp-confirm.js';
@@ -292,9 +293,14 @@
 				// PARKED on a question is also refused, and there the owner's next move is
 				// to answer it — a sentence they never saw while this branch showed one
 				// fixed string and never read the body.
-				const code = await res.json().then((b: { code?: string }) => b.code).catch(() => undefined);
+				const body: unknown = await res.json().catch(() => undefined);
+				const code = body !== null && typeof body === 'object' ? (body as { code?: unknown }).code : undefined;
 				const who = pausedWhoText(trigger.paused_who);
-				addToast(code === 'awaiting_answer' ? t('triggers.run_awaiting_answer')
+				// A question from another person's test run by hand: only that person answers it,
+				// so the toast names whose answer the start waits for, and points to "Stop run"
+				// only when this row offers it right now.
+				addToast(code === 'awaiting_hand_test' ? handTestWaitText(testerOf(body), trigger.stoppable === true)
+					: code === 'awaiting_answer' ? t('triggers.run_awaiting_answer')
 					: code === 'paused' ? (who !== '' ? tf('triggers.run_paused', { who }) : t('triggers.run_paused_anon'))
 					: t('triggers.run_already'), 'info');
 				// "Already running" — so show it running, and offer its stop.

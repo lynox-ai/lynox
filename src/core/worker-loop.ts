@@ -40,7 +40,7 @@ import { SHOPIFY_SHOP_HEADER, connectionShopHost, mappedValueOutsideTaskText, pa
 import type { PlannedPipeline } from '../types/pipeline.js';
 import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateNeedsOwnerStamp, ownedBy, ownerInstructionCounts, planAuthorshipOf, planMandate, planMembers, principalHasEnded, principalTag, setUpByOther, shownMandate } from './request-principal.js';
 import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwardReadRecorder } from './audit-log.js';
-import { principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
+import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
 import { runAsPlanOf, type StampEntry } from './plan-run-context.js';
 import { planOfTrigger, stampFromRow } from './plan-stamp.js';
@@ -661,10 +661,15 @@ export interface ActiveTask {
 
 /** What a stop would actually reach in the phase it arrives in. */
 /** What `runTriggerNow` answers. `leaseUntil` on `already_running` is when the run lease runs
- *  out, the earliest a new run can start; absent when the store could not say. */
+ *  out, the earliest a new run can start; absent when the store could not say.
+ *  `awaiting_hand_test`: the open question was asked by a mandate's test run by hand, which only
+ *  that mandate answers (`isHandTestQuestion`). `asker` is the question's `created_by` tag, so
+ *  the caller can tell the tester from anyone else; `tester` is its address, for the line that
+ *  names who the start waits for, absent when the tag carries none. */
 export type RunTriggerNowOutcome =
   | { ok: true }
   | { ok: false; reason: 'already_running'; leaseUntil?: string }
+  | { ok: false; reason: 'awaiting_hand_test'; asker: string; tester?: string }
   | { ok: false; reason: 'not_found' | 'awaiting_answer' | 'awaits_owner_stamp' | 'runs_on_events' | 'paused' };
 
 export type StopHandle = 'wait' | 'session' | 'signal';
@@ -1635,7 +1640,15 @@ export class WorkerLoop {
     // repair and not a courtesy.
     const promptStore = this.engine.getPromptStore();
     const open = promptStore?.getPendingForTrigger(trigger.id);
-    if (open && trigger.status === 'waiting') return { ok: false, reason: 'awaiting_answer' };
+    if (open && trigger.status === 'waiting') {
+      // A mandate's test question is not the caller's to answer unless the caller is that
+      // mandate: say whose answer the start waits for, and let the route tell the two apart.
+      if (isHandTestQuestion(open) && open.created_by !== null) {
+        const tester = handTestOf(open);
+        return { ok: false, reason: 'awaiting_hand_test', asker: open.created_by, ...(tester !== undefined ? { tester } : {}) };
+      }
+      return { ok: false, reason: 'awaiting_answer' };
+    }
     if (open) promptStore?.expirePendingForTrigger(trigger.id, 'plan_ended');
     // A run another engine process holds counts as running too. A lost run does not stop
     // a manual one: running it again is what the person asked for.
