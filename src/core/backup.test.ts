@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { BackupManager, filesystemFoldsNames, isRestorableEntryPath } from './backup.js';
+import { WorkspaceAccessError } from './workspace-fd.js';
+import { _resetRestoreLockForTests } from './restore-lock.js';
 import { canonicalJson, deriveBackupKey, deriveManifestKey, encryptFile, decryptFile, isEncryptedBackupFile, manifestMac } from './backup-crypto.js';
 import { computeFileChecksum, verifySqliteIntegrity } from './backup-verify.js';
 
@@ -712,10 +714,15 @@ describe('restoreBackup writes only where createBackup writes', () => {
     `Could not check whether this machine's filesystem tells "${a}" and "${b}" apart (${code}), so the restore was refused; nothing was replaced. ` +
     `Check that lynox can create a file in the folder of "${a}" (a full disk or a missing permission are the usual causes), then start the restore again.`;
 
+  /** The data dir's fold probe, asked through the data dir's anchor for a folder relative to it. */
+  type FoldSeam = { namesFold: (anchor: unknown, relDir: string) => boolean };
+  /** The data dir's handle, and the by-name probe used where there is none. */
+  type DataAnchorSeam = { openDataDirAnchor: () => unknown; namesFoldByName: (dir: string) => boolean };
+
   it('refuses two names that differ only in case or Unicode form where the filesystem folds them, before replacing anything', async () => {
     for (const [a, b] of [['memory/Note.md', 'memory/note.md'], ['memory/caf\u00e9.md', 'memory/cafe\u0301.md']] as const) {
       const { manager, backupPath } = await backupWith([{ path: a, bytes: 'one' }, { path: b, bytes: 'two' }]);
-      const folds = vi.spyOn(manager as unknown as { namesFold: (dir: string) => boolean }, 'namesFold').mockReturnValue(true);
+      const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockReturnValue(true);
       try {
         const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
         expect(result.success, b).toBe(false);
@@ -723,26 +730,23 @@ describe('restoreBackup writes only where createBackup writes', () => {
         expect(result.pre_restore_backup_path).toBe('');
         expect(liveTier()).toBe('deep');
         expect(existsSync(join(lynoxDir, a))).toBe(false);
-        expect(folds).toHaveBeenCalledWith(join(lynoxDir, 'memory'));
+        expect(folds).toHaveBeenCalledWith(expect.anything(), 'memory');
       } finally {
         folds.mockRestore();
       }
     }
   });
 
-  type FoldSeam = { namesFold: (dir: string) => boolean };
-
   it('asks in the folder of the pair, where a filesystem may fold although the root does not', async () => {
-    const memory = join(lynoxDir, 'memory');
     const { manager, backupPath } = await backupWith([{ path: 'memory/new/Note.md', bytes: 'one' }, { path: 'memory/new/note.md', bytes: 'two' }]);
     // Only `memory/` folds; `memory/new/` does not exist yet and would inherit it.
-    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockImplementation((dir) => dir === memory);
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockImplementation((_anchor, relDir) => relDir === 'memory');
     try {
       const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
       expect(result.success).toBe(false);
       expect(result.error).toBe(foldedText('memory/new/Note.md', 'memory/new/note.md'));
       expect(folds).toHaveBeenCalledTimes(1);
-      expect(folds).toHaveBeenCalledWith(memory);
+      expect(folds).toHaveBeenCalledWith(expect.anything(), 'memory');
       expect(liveTier()).toBe('deep');
     } finally {
       folds.mockRestore();
@@ -750,12 +754,11 @@ describe('restoreBackup writes only where createBackup writes', () => {
   });
 
   it('asks for every pair, not only the first', async () => {
-    const memory = join(lynoxDir, 'memory');
     const { manager, backupPath } = await backupWith([
       { path: 'memory/X.md', bytes: 'one' }, { path: 'memory/x.md', bytes: 'two' },
       { path: 'artifacts/Y.md', bytes: 'three' }, { path: 'artifacts/y.md', bytes: 'four' },
     ]);
-    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockImplementation((dir) => dir !== memory);
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockImplementation((_anchor, relDir) => relDir !== 'memory');
     try {
       const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
       expect(result.success).toBe(false);
@@ -841,6 +844,118 @@ describe('restoreBackup writes only where createBackup writes', () => {
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it('refuses a folded pair in a folder that is a link by the link check, without probing through the link', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'lynox-link-target-'));
+    try {
+      const { manager, backupPath } = await backupWith([{ path: 'memory/linked/X.md', bytes: 'one' }, { path: 'memory/linked/x.md', bytes: 'two' }]);
+      rmSync(join(lynoxDir, 'memory', 'linked'), { recursive: true, force: true });
+      symlinkSync(outside, join(lynoxDir, 'memory', 'linked'));
+      const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold');
+
+      const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Refusing to restore: memory/linked is a link on this machine; the restore does not write through it. Nothing was replaced.');
+      expect(result.pre_restore_backup_path).toBe('');
+      expect(folds).not.toHaveBeenCalled();
+      expect(readdirSync(outside)).toEqual([]);
+      expect(liveTier()).toBe('deep');
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  // On a filesystem that folds, a lookup of one name of a pair finds the other's entry: simulated
+  // here by the live entry under the other name, with the probe answering that the filesystem folds.
+  it.each([
+    ['a folder where the backup has the file', (dir: string) => mkdirSync(join(dir, 'memory', 'A'))],
+    ['a file where the backup needs the folder', (dir: string) => writeFileSync(join(dir, 'memory', 'a'), 'live')],
+  ] as const)('gives the fold refusal, not the folder or file check, when the live dir holds %s', async (_what, live) => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/A', bytes: 'a file' }, { path: 'memory/a/b.md', bytes: 'in a folder' }]);
+    live(lynoxDir);
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockReturnValue(true);
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(foldedText('memory/A', 'memory/a/b.md'));
+    expect(folds).toHaveBeenCalledWith(expect.anything(), 'memory');
+    expect(result.pre_restore_backup_path).toBe('');
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('control: where the filesystem keeps them apart, the folder check still refuses a folder where the backup has a file', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/A', bytes: 'a file' }, { path: 'memory/a/b.md', bytes: 'in a folder' }]);
+    mkdirSync(join(lynoxDir, 'memory', 'A'));
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold').mockReturnValue(false);
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Refusing to restore: memory/A is a folder on this machine, the backup has a file there. Nothing was replaced.');
+    expect(folds).toHaveBeenCalledTimes(1);
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('asks by name where the platform has no fd-relative open', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/Note.md', bytes: 'one' }, { path: 'memory/note.md', bytes: 'two' }]);
+    vi.spyOn(manager as unknown as DataAnchorSeam, 'openDataDirAnchor').mockImplementation(() => {
+      throw new WorkspaceAccessError('UNSUPPORTED', 'fd-based workspace access is not available here');
+    });
+    const byName = vi.spyOn(manager as unknown as DataAnchorSeam, 'namesFoldByName').mockReturnValue(true);
+    const anchored = vi.spyOn(manager as unknown as FoldSeam, 'namesFold');
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(foldedText('memory/Note.md', 'memory/note.md'));
+    expect(byName).toHaveBeenCalledTimes(1);
+    expect(byName).toHaveBeenCalledWith(join(lynoxDir, 'memory'));
+    expect(anchored).not.toHaveBeenCalled();
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('refuses with the code when the data dir cannot be opened to ask', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/Note.md', bytes: 'one' }, { path: 'memory/note.md', bytes: 'two' }]);
+    vi.spyOn(manager as unknown as DataAnchorSeam, 'openDataDirAnchor').mockImplementation(() => {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    });
+    const byName = vi.spyOn(manager as unknown as DataAnchorSeam, 'namesFoldByName');
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(unaskedText('memory/Note.md', 'memory/note.md', 'EACCES'));
+    expect(byName).not.toHaveBeenCalled();
+    expect(result.pre_restore_backup_path).toBe('');
+    expect(liveTier()).toBe('deep');
+  });
+
+  it('neither restores nor names a file of the fold probe\'s shape, and restores its neighbour', async () => {
+    const probe = 'memory/.lynox-fold-probe-0123456789ab-\u00e9a';
+    const { manager, backupPath } = await backupWith([{ path: probe, bytes: 'carried by the backup' }, { path: 'memory/b.txt', bytes: 'plain' }]);
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success, String(result.error)).toBe(true);
+    expect(existsSync(join(lynoxDir, probe))).toBe(false);
+    expect(result.skipped).toEqual([]);
+    expect(readFileSync(join(lynoxDir, 'memory', 'b.txt'), 'utf-8')).toBe('plain');
+  });
+
+  it('control: the same pair in a real folder is asked through the data dir\'s anchor', async () => {
+    const { manager, backupPath } = await backupWith([{ path: 'memory/linked/X.md', bytes: 'one' }, { path: 'memory/linked/x.md', bytes: 'two' }]);
+    mkdirSync(join(lynoxDir, 'memory', 'linked'));
+    const folds = vi.spyOn(manager as unknown as FoldSeam, 'namesFold');
+
+    const result = await manager.restoreBackup(backupPath, { allowUnverified: true });
+
+    expect(result.success, String(result.error)).toBe(true);
+    expect(folds).toHaveBeenCalledTimes(1);
+    expect(folds).toHaveBeenCalledWith(expect.objectContaining({ kind: 'anchor' }), 'memory/linked');
+    expect(readdirSync(join(lynoxDir, 'memory', 'linked')).filter(n => n.startsWith('.lynox-fold-probe-'))).toEqual([]);
   });
 
   it('leaves a user file ending in .restore-staging beside a file it restores, and restores that file', async () => {
@@ -946,6 +1061,9 @@ describe('restoreBackup asks for the proof of origin', () => {
 
       expect(result.success, String(result.error)).toBe(true);
       expect(liveTier()).toBe('balanced');
+      // A restore that succeeded holds the restore lock until the process exits; the next round
+      // stands for a restart.
+      _resetRestoreLockForTests();
     }
   });
 

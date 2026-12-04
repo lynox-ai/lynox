@@ -55,6 +55,11 @@ export interface ThreadMessageRecord {
    *  user content, so a context preamble (an opened mail, a run's result) and uploaded files
    *  stand in it too. A reader that needs the owner's own words separates them structurally. */
   author: string | null;
+  /** The key the chat client gave the message this row holds (v77, `ChatRunIdempotency`), on
+   *  user rows only, or null. It lets the client recognise its own message among the thread's
+   *  rows; the turn's status is read from `runs`, never from here. Absent on a store whose
+   *  table was built without the column. */
+  client_key?: string | null | undefined;
   created_at: string;
 }
 
@@ -68,6 +73,8 @@ export interface DisplayNoteInput {
    *  marker (`{ _lynox_note: { code, detail } }`) the render projection
    *  turns into a localized note. */
   content: unknown;
+  /** The chat client's key of the message (v77), on the user row of a turn that carried one. */
+  clientKey?: string | undefined;
 }
 
 /**
@@ -355,6 +362,8 @@ export class ThreadStore {
   /**
    * `author` is recorded on every message of this call (see `ThreadMessageRecord.author`). Only
    * the run's own typed turn passes one; every other writer leaves it out, and the rows are NULL.
+   * `clientKey` likewise (`ThreadMessageRecord.client_key`): only the typed turn of a run whose
+   * client sent a key passes it. Without one the statement is the one from before the column.
    *
    * A thread armed with {@link armReadOutside}, or a call whose messages carry outside content,
    * writes the thread's record of outside reads (`thread_read_outside`) in the same transaction:
@@ -364,8 +373,13 @@ export class ThreadStore {
     message_count?: number | undefined;
     total_tokens?: number | undefined;
     total_cost_usd?: number | undefined;
-  }, author?: string | undefined, typedText?: string | undefined): void {
-    const insert = this.db.prepare(`
+  }, author?: string | undefined, typedText?: string | undefined, clientKey?: string | undefined): void {
+    const insert = clientKey !== undefined
+      ? this.db.prepare(`
+      INSERT INTO thread_messages (thread_id, seq, role, content_json, author, client_key)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+      : this.db.prepare(`
       INSERT INTO thread_messages (thread_id, seq, role, content_json, author)
       VALUES (?, ?, ?, ?, ?)
     `);
@@ -385,13 +399,9 @@ export class ThreadStore {
     const batch = this.db.transaction((msgs: BetaMessageParam[], start: number) => {
       for (let i = 0; i < msgs.length; i++) {
         const msg = msgs[i]!;
-        insert.run(
-          threadId,
-          start + i,
-          msg.role,
-          JSON.stringify(msg.content),
-          author ?? null,
-        );
+        const values: Array<string | number | null> = [threadId, start + i, msg.role, JSON.stringify(msg.content), author ?? null];
+        if (clientKey !== undefined) values.push(clientKey);
+        insert.run(...values);
       }
       if (insertTyped !== undefined && msgs.length > 0) insertTyped.run(threadId, start, typedText ?? '', author ?? null);
       if (recordRead && msgs.length > 0) {
@@ -449,10 +459,19 @@ export class ThreadStore {
       INSERT INTO thread_messages (thread_id, seq, role, content_json, display_only)
       VALUES (?, ?, ?, ?, 1)
     `);
+    // A key goes only on a user row (`DisplayNoteInput.clientKey`); a call without one keeps the
+    // statement from before the column.
+    const keyed = notes.some((n) => n.role === 'user' && n.clientKey !== undefined)
+      ? this.db.prepare(`
+      INSERT INTO thread_messages (thread_id, seq, role, content_json, display_only, client_key)
+      VALUES (?, ?, ?, ?, 1, ?)
+    `)
+      : null;
     const batch = this.db.transaction((items: DisplayNoteInput[], start: number) => {
       for (let i = 0; i < items.length; i++) {
         const n = items[i]!;
-        insert.run(threadId, start + i, n.role, JSON.stringify(n.content));
+        if (keyed !== null && n.role === 'user' && n.clientKey !== undefined) keyed.run(threadId, start + i, n.role, JSON.stringify(n.content), n.clientKey);
+        else insert.run(threadId, start + i, n.role, JSON.stringify(n.content));
       }
     });
     batch(notes, startSeq);

@@ -38,6 +38,7 @@ import { exactHeldInFiles, writeExactMarkerInFile } from './history-markers.js';
 import { shellIsolation } from './shell-isolation.js';
 import { importRefusal } from './sidecar-refusals.js';
 import { removeStaleStages, stageIn, statEntry, type StageEntry } from './workspace-fd.js';
+import { releaseRestoreLock, restoreLockHolder, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
 import type { ExportedSecret } from './migration-export.js';
 import { deriveEngineEncKey } from './engine-db.js';
 import { deriveHistoryEncKey } from './run-history.js';
@@ -343,6 +344,16 @@ const SAFE_CONFIG_FIELDS = new Set([
 ]);
 
 // ── Importer ──
+
+/** An import refused at once because a restore or another import holds the restore lock. */
+export class RestoreLockedError extends Error {
+  readonly heldBy: RestoreLockHolder;
+  constructor(heldBy: RestoreLockHolder) {
+    super(restoreLockRefusal(heldBy, 'import'));
+    this.name = 'RestoreLockedError';
+    this.heldBy = heldBy;
+  }
+}
 
 export class MigrationImporter {
   private readonly lynoxDir: string;
@@ -740,14 +751,38 @@ export class MigrationImporter {
    * Restore all received data to the local data directory.
    * Must be called after all chunks are received.
    *
+   * Under the process-wide restore lock (`restore-lock.ts`), shared with the backup restore. Without
+   * `lockHeld`, it takes the lock here: while a restore or another import holds it, this one is
+   * refused at once (`RestoreLockedError`). With `lockHeld`, the caller has already taken it for an
+   * import and hands it over; the import checks that it is held for an import and does not take it
+   * again. Either way, an import that throws releases it, and one that succeeds leaves it held: its
+   * caller ends the process right after, so the engine opens the imported files.
+   *
    * @param onProgress - Optional progress callback
+   * @param options.lockHeld - The caller already holds the restore lock for an import
    * @returns Verification summary
-   * @throws If not all chunks received, or restoration fails
+   * @throws If not all chunks received, the restore lock is held, or restoration fails
    */
-  restore(onProgress?: ImportProgressCallback | undefined): ImportVerification {
+  restore(onProgress?: ImportProgressCallback | undefined, options: { lockHeld?: boolean } = {}): ImportVerification {
     if (!this.session?.manifest || !this.isComplete()) {
       throw new Error('Cannot restore — not all chunks received.');
     }
+    if (options.lockHeld === true) {
+      if (restoreLockHolder() !== 'import') throw new Error('Cannot restore: the caller does not hold the restore lock for an import.');
+    } else {
+      const heldBy = takeRestoreLock('import');
+      if (heldBy !== null) throw new RestoreLockedError(heldBy);
+    }
+    try {
+      return this.restoreLocked(onProgress);
+    } catch (err) {
+      releaseRestoreLock('import');
+      throw err;
+    }
+  }
+
+  private restoreLocked(onProgress: ImportProgressCallback | undefined): ImportVerification {
+    if (!this.session?.manifest) throw new Error('Cannot restore: the migration session has no manifest.');
 
     const { manifest, receivedChunks } = this.session;
     const verification: ImportVerification = {

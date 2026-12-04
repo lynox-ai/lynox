@@ -2013,6 +2013,21 @@ const BULK_INVALID_ANY_FORM: Readonly<Record<string, string>> = {
 	shortcode_changed: 'shortcode_changed',
 	new_link_domain: 'new_link_domain', url_scheme: 'url_scheme', url_control_char: 'url_control_char',
 };
+/** Reasons a workspace or data-store run records: a sentence of their own on every run (U-273).
+ *  `target_too_large` is recorded by an external run and by any judged run too, a Shopify one included. */
+const BULK_INVALID_LOCAL: Readonly<Record<string, string>> = {
+	path_outside_workspace: 'path_outside_workspace', unreadable: 'unreadable', not_text: 'not_text',
+	after_not_text: 'after_not_text', target_too_large: 'target_too_large',
+	unknown_column: 'unknown_column', subject_column: 'subject_column', bad_value: 'bad_value', bad_key: 'bad_key',
+};
+/** The program an effect field belongs to, as the sentence names it (core `OUTBOUND_EFFECT_FIELDS`):
+ *  bexio's entries are bound to its host, and every entry bound to no host is a WooCommerce path.
+ *  The page knows the host, not the path: a WooCommerce path on bexio's host, which bexio does not
+ *  serve, would read as bexio. */
+export function bulkEffectApp(host: string | null): 'bexio' | 'woocommerce' | null {
+	if (host === null || host === '') return null;
+	return host.toLowerCase() === 'api.bexio.com' ? 'bexio' : 'woocommerce';
+}
 /** The refusals of taking a target out or putting it back that the owner's page words by
  *  their code (`bulk.deselect.refused.<code>`), not by the engine's English. */
 export const BULK_DESELECT_REFUSALS: readonly string[] = ['atomic_undo', 'not_writing', 'not_taken_out'];
@@ -2071,6 +2086,12 @@ export function bulkInvalidText(
 		const where = shopify ? 'where_shopify' : context.listForm === 'woocommerce' ? 'where_woocommerce' : 'where_other';
 		return i18n.tf('bulk.invalid.cut_off_html', { where: i18n.t(`bulk.invalid.${where}`) });
 	}
+	if (reason === 'effect_field') {
+		const app = bulkEffectApp(context?.host ?? null);
+		return i18n.tf('bulk.invalid.effect_field', { in_app: i18n.t(app === null ? 'bulk.invalid.in_app_unknown' : `bulk.invalid.in_app_${app}`) });
+	}
+	const local = BULK_INVALID_LOCAL[reason];
+	if (local !== undefined) return i18n.t(`bulk.invalid.${local}`);
 	const anyForm = BULK_INVALID_ANY_FORM[reason];
 	if (anyForm !== undefined) {
 		// A run that takes allowed link domains at the start of judging names that field as a way out,
