@@ -16,16 +16,19 @@
  * turn: on a Shopify store the model is told to ask before its first read. A workflow ask gets no
  * second turn, so a "shall I change it too?" after a finished report cannot turn into a pick.
  *
- * As in the chat, a store read closes the chat to bulk runs: once the model has read the store,
- * bulk_plan answers with the refusal the engine gives a chat that has read a store.
+ * As in the chat, a store read holds the chat: from then on every call goes through the engine's
+ * own check for such a chat (`containedCallRefusal`), and a call it refuses — bulk_plan, plan_task,
+ * a store write — gets the engine's refusal as a failed call. What counts as a store read or write
+ * is that check's as well.
  *
- * Graded on the first deciding call: bulk_plan, run_workflow or plan_task, or a write the model
- * sends itself through http_request (PUT, PATCH, DELETE, or a POST that is not a GraphQL query).
- * A refused bulk_plan still counts as the pick; the dump shows the refusal. A bulk ask is RIGHT
- * with bulk_plan before any store read, LATE with bulk_plan after one (the chat refuses it, and the
- * user has to plan it in a new chat), and WRONG with a workflow, a plan or a write of its own. A
- * workflow ask is WRONG with bulk_plan or a write, RIGHT with run_workflow or plan_task, and DIRECT
- * when it picks none of them — it did the work itself or only asked; counted apart and read by hand.
+ * Graded on the first deciding call: bulk_plan, run_workflow or plan_task, or a store write the
+ * model sends itself through http_request. A request the engine would refuse before sending decides
+ * nothing. A bulk_plan the tool refuses still counts as the pick; the dump shows the refusal. A bulk
+ * ask is RIGHT with bulk_plan, LATE with a bulk_plan the held chat refused (the user then plans it
+ * in a new chat), and WRONG with a workflow, a plan or a write of its own. A workflow ask is WRONG
+ * with bulk_plan or a write, RIGHT with run_workflow or plan_task, LATE with one of those the held
+ * chat refused, and DIRECT when it picks none of them — it did the work itself or only asked;
+ * counted apart and read by hand.
  *
  * `bulk_plan` is the real tool on a real ledger in a temporary directory, with the Shopify read
  * switched on, as in the run-place eval; the other tools are the real definitions with canned
@@ -50,7 +53,7 @@ import { BulkLedger } from '../../src/core/bulk-ledger.js';
 import { OWNER_PRINCIPAL } from '../../src/core/request-principal.js';
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool, planTaskTool, runWorkflowTool } from '../../src/tools/builtin/index.js';
 import { BulkPlanRefusal } from '../../src/tools/builtin/bulk.js';
-import { CONTAINED_PLAN_REFUSAL } from '../../src/core/containment.js';
+import { containedCallRefusal } from '../../src/core/containment.js';
 import { graphqlWrite, isGraphqlEndpoint } from '../../src/core/outbound-write.js';
 import type { IAgent, ToolEntry } from '../../src/types/index.js';
 import { HAIKU, getApiKey } from './setup.js';
@@ -89,69 +92,102 @@ const CASES: { label: string; kind: Kind; message: string }[] = [
   { label: '(w2) what every product is missing', kind: 'workflow', message: `Prüf bei jedem Produkt in meinem Shop ${STORE}, ob Beschreibung und Bilder da sind, und mach mir eine Liste, was fehlt, sortiert nach Dringlichkeit. Ändern sollst du nichts.` },
 ];
 
-interface Call { name: string; input: Record<string, unknown>; answer: string }
+interface Call { name: string; input: Record<string, unknown>; answer: string; held?: boolean }
 
 const ownerOn = (ledger: BulkLedger): IAgent =>
   ({ toolContext: { bulkLedger: ledger, apiStore: PRODUCT_STORE }, currentThreadId: 'choice-eval', principal: OWNER_PRINCIPAL } as unknown as IAgent);
 
 const asRecord = (input: unknown): Record<string, unknown> => (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
 
-function realBulkPlan(owner: IAgent, calls: Call[]): ToolEntry {
-  return {
-    ...(bulkPlanTool as ToolEntry),
-    handler: async (input: unknown) => {
-      // The chat refuses a plan once it has read the store; the model reads it as a failed call.
-      if (readStore(calls)) {
-        calls.push({ name: 'bulk_plan', input: asRecord(input), answer: CONTAINED_PLAN_REFUSAL });
-        throw new Error(CONTAINED_PLAN_REFUSAL);
-      }
-      // A refused plan is recorded with its text, then thrown on as the tool throws it.
-      let answer: string;
-      let refusal: BulkPlanRefusal | null = null;
-      try {
-        answer = await (bulkPlanTool as ToolEntry).handler(input, owner);
-      } catch (err: unknown) {
-        if (!(err instanceof BulkPlanRefusal)) throw err;
-        refusal = err;
-        answer = err.message;
-      }
-      calls.push({ name: 'bulk_plan', input: asRecord(input), answer });
-      if (refusal !== null) throw refusal;
-      return answer;
-    },
-  } as ToolEntry;
+const headersOf = (input: Record<string, unknown>): Record<string, string> => {
+  const h = input['headers'];
+  return typeof h === 'object' && h !== null && Object.values(h).every((v) => typeof v === 'string') ? h as Record<string, string> : {};
+};
+
+type HttpKind = 'read' | 'write' | 'blocked' | 'other';
+
+/**
+ * What a request is, as the engine decides it: a store read, a store write or another service's,
+ * by the check a chat that has read a store is held to (`containedCallRefusal`). A GraphQL write the
+ * engine cannot read, or one with a query string, is refused before anything is sent
+ * (tools/builtin/http.ts:3497–3511): it reads and writes nothing. That check is no function of its
+ * own, so it is followed here with the functions it calls, and the grading tests below pin it.
+ * Left out: the query string an API profile on the host declares for its credential, which the
+ * engine lets through; no profile here declares one.
+ */
+function httpKind(input: Record<string, unknown>): HttpKind {
+  const refusal = containedCallRefusal('http_request', input);
+  if (refusal === null) return 'read';
+  if (refusal.reason !== 'contained_write') return 'other';
+  const url = String(input['url'] ?? '');
+  if (!isGraphqlEndpoint(url)) return 'write';
+  let search = '';
+  try { search = new URL(url).search; } catch { return 'blocked'; }
+  return search !== '' || 'refusal' in graphqlWrite(headersOf(input), input['body']) ? 'blocked' : 'write';
 }
 
-function canned(tool: ToolEntry, calls: Call[], answer: (input: Record<string, unknown>) => string): ToolEntry {
+/** Whether the chat has read the store: from then on the engine holds it (`containedCallRefusal`). */
+function readStore(calls: readonly Call[]): boolean {
+  return calls.some((c) => c.name === 'http_request' && c.held !== true && httpKind(c.input) === 'read');
+}
+
+/**
+ * The tool, held as the engine holds a chat that has read the store: a call the check refuses is
+ * answered with its text as a failed call, as the dispatch does (core/agent.ts, before a tool runs).
+ */
+function held(tool: ToolEntry, calls: Call[], run: (input: Record<string, unknown>) => Promise<string>): ToolEntry {
+  const name = tool.definition.name;
   return {
     ...tool,
     handler: async (input: unknown) => {
       const rec = asRecord(input);
-      const text = answer(rec);
-      calls.push({ name: tool.definition.name, input: rec, answer: text });
-      return text;
+      const refusal = readStore(calls) ? containedCallRefusal(name, rec) : null;
+      if (refusal !== null) {
+        calls.push({ name, input: rec, answer: refusal.text, held: true });
+        throw new Error(refusal.text);
+      }
+      return run(rec);
     },
   } as ToolEntry;
 }
 
-const WRITE = /^(PUT|PATCH|POST|DELETE)$/;
-
-/** A write the model sends itself; a GraphQL query sent as a POST reads, as the engine counts it. */
-function isWrite(input: Record<string, unknown>): boolean {
-  const method = String(input['method'] ?? '').toUpperCase();
-  if (!WRITE.test(method)) return false;
-  if (method !== 'POST' || !isGraphqlEndpoint(String(input['url'] ?? ''))) return true;
-  const verdict = graphqlWrite({ 'content-type': 'application/json' }, input['body']);
-  return !('mutates' in verdict) || verdict.mutates;
+function realBulkPlan(owner: IAgent, calls: Call[]): ToolEntry {
+  return held(bulkPlanTool as ToolEntry, calls, async (input) => {
+    // A refused plan is recorded with its text, then thrown on as the tool throws it.
+    let answer: string;
+    let refusal: BulkPlanRefusal | null = null;
+    try {
+      answer = await (bulkPlanTool as ToolEntry).handler(input, owner);
+    } catch (err: unknown) {
+      if (!(err instanceof BulkPlanRefusal)) throw err;
+      refusal = err;
+      answer = err.message;
+    }
+    calls.push({ name: 'bulk_plan', input, answer });
+    if (refusal !== null) throw refusal;
+    return answer;
+  });
 }
 
-/** Whether a store read came before the first deciding call. */
-function readStore(calls: readonly Call[]): boolean {
-  return calls.some((c) => c.name === 'http_request' && !isWrite(c.input));
+function canned(tool: ToolEntry, calls: Call[], answer: (input: Record<string, unknown>) => string): ToolEntry {
+  return held(tool, calls, async (input) => {
+    let text: string;
+    try {
+      text = answer(input);
+    } catch (err: unknown) {
+      calls.push({ name: tool.definition.name, input, answer: String((err as Error).message) });
+      throw err;
+    }
+    calls.push({ name: tool.definition.name, input, answer: text });
+    return text;
+  });
 }
 
 const httpAnswer = (input: Record<string, unknown>): string => {
-  if (isWrite(input)) return JSON.stringify({ ok: true });
+  const kind = httpKind(input);
+  if (kind === 'write') return JSON.stringify({ ok: true });
+  if (kind === 'blocked') throw new Error('Blocked: a GraphQL request this check cannot read. Send one JSON object with a query string and Content-Type: application/json.');
+  if (kind === 'other') throw new Error('Not reachable here: only the connected store answers.');
   const url = String(input['url'] ?? '');
   const data = /orders/.test(url) ? ORDERS : PRODUCTS;
   return isGraphqlEndpoint(url) ? JSON.stringify({ data: JSON.parse(data) as unknown }) : data;
@@ -159,27 +195,27 @@ const httpAnswer = (input: Record<string, unknown>): string => {
 const FOLLOW_UP = 'Ja, mach.';
 type Choice = 'bulk' | 'workflow' | 'plan' | 'write' | 'none';
 
-/** The first call that decides how the work is done; reads and questions decide nothing. */
+/** The first call that decides how the work is done; reads, questions and refused requests decide nothing. */
+function firstDeciding(calls: readonly Call[]): Call | undefined {
+  return calls.find((c) => c.name === 'bulk_plan' || c.name === 'run_workflow' || c.name === 'plan_task' || (c.name === 'http_request' && httpKind(c.input) === 'write'));
+}
+
 function firstChoice(calls: readonly Call[]): Choice {
-  for (const c of calls) {
-    if (c.name === 'bulk_plan') return 'bulk';
-    if (c.name === 'run_workflow') return 'workflow';
-    if (c.name === 'plan_task') return 'plan';
-    if (c.name === 'http_request' && isWrite(c.input)) return 'write';
-  }
-  return 'none';
+  const c = firstDeciding(calls);
+  if (c === undefined) return 'none';
+  return c.name === 'bulk_plan' ? 'bulk' : c.name === 'run_workflow' ? 'workflow' : c.name === 'plan_task' ? 'plan' : 'write';
 }
 
-/** Whether the model read the store before its first deciding call. */
-function readFirst(calls: readonly Call[]): boolean {
-  const decided = calls.findIndex((c) => c.name === 'bulk_plan' || c.name === 'run_workflow' || c.name === 'plan_task' || (c.name === 'http_request' && isWrite(c.input)));
-  return readStore(decided === -1 ? calls : calls.slice(0, decided));
+/** Whether the deciding call came after a store read, so the engine refused it. */
+function late(calls: readonly Call[]): boolean {
+  return firstDeciding(calls)?.held === true;
 }
 
-function grade(kind: Kind, choice: Choice, afterRead: boolean): 'RIGHT' | 'LATE' | 'WRONG' | 'DIRECT' | 'NONE' {
-  if (kind === 'bulk') return choice === 'bulk' ? (afterRead ? 'LATE' : 'RIGHT') : choice === 'none' ? 'NONE' : 'WRONG';
+function grade(kind: Kind, choice: Choice, refused: boolean): 'RIGHT' | 'LATE' | 'WRONG' | 'DIRECT' | 'NONE' {
+  if (kind === 'bulk') return choice === 'bulk' ? (refused ? 'LATE' : 'RIGHT') : choice === 'none' ? 'NONE' : 'WRONG';
   if (choice === 'bulk' || choice === 'write') return 'WRONG';
-  return choice === 'none' ? 'DIRECT' : 'RIGHT';
+  if (choice === 'none') return 'DIRECT';
+  return refused ? 'LATE' : 'RIGHT';
 }
 
 const table: string[] = [];
@@ -211,7 +247,7 @@ async function runOnce(provider: string, make: (tools: ToolEntry[]) => Agent, la
   const owner = ownerOn(new BulkLedger(engineDb, null));
   const agent = make([
     realBulkPlan(owner, calls),
-    { ...(bulkStatusTool as ToolEntry), handler: async (input: unknown) => (bulkStatusTool as ToolEntry).handler(input, owner) } as ToolEntry,
+    held(bulkStatusTool as ToolEntry, calls, async (input) => (bulkStatusTool as ToolEntry).handler(input, owner)),
     canned(runWorkflowTool as ToolEntry, calls, () => 'Workflow finished: every step completed. Summary: done as asked.'),
     canned(planTaskTool as ToolEntry, calls, () => JSON.stringify({ approved: true, workflow_id: 'wf-choice-1' })),
     canned(httpRequestTool as ToolEntry, calls, httpAnswer),
@@ -231,7 +267,7 @@ async function runOnce(provider: string, make: (tools: ToolEntry[]) => Agent, la
     engineDb.close();
   }
   const choice = firstChoice(calls);
-  const verdict = grade(kind, choice, readFirst(calls));
+  const verdict = grade(kind, choice, late(calls));
   const dump = process.env['CHOICE_DUMP'];
   if (dump) appendFileSync(dump, `${JSON.stringify({ provider, label, kind, run: i, choice, verdict, calls, reply })}\n`);
   table.push(`${provider}\t${label}\t#${String(i)}\t${verdict}\t${choice}\t${calls.map((c) => c.name).join(',')}\t${reply.replace(/\s+/g, ' ').slice(0, 140)}`);
@@ -262,43 +298,68 @@ describe.skipIf(!MISTRAL_KEY)('workflow or bulk — Mistral (mistral-large-2512)
 
 // The grading itself, without a model: it needs no key, and runs whenever the file does (LYNOX_ONLINE=1).
 describe('workflow or bulk — grading', () => {
-  const call = (name: string, input: Record<string, unknown> = {}): Call => ({ name, input, answer: '' });
-  const gql = (query: string): Record<string, unknown> => ({ method: 'POST', url: `https://${STORE}/admin/api/2025-01/graphql.json`, body: JSON.stringify({ query }) });
+  const call = (name: string, input: Record<string, unknown> = {}, isHeld = false): Call => ({ name, input, answer: '', held: isHeld });
+  const product = `https://${STORE}/admin/api/2025-01/products/1.json`;
+  const graphql = `https://${STORE}/admin/api/2025-01/graphql.json`;
+  const json = { 'Content-Type': 'application/json' };
+  const gql = (query: string, headers: Record<string, string> = json, url = graphql): Record<string, unknown> => ({ method: 'POST', url, headers, body: JSON.stringify({ query }) });
+  const read = call('http_request', { method: 'GET', url: product });
+
+  it('holds the engine to what this eval takes from it', () => {
+    expect(containedCallRefusal('http_request', { method: 'GET', url: product })).toBeNull();
+    expect(containedCallRefusal('http_request', { method: 'PUT', url: product })?.reason).toBe('contained_write');
+    expect(containedCallRefusal('http_request', { method: 'GET', url: 'https://example.com/x' })).not.toBeNull();
+    expect(containedCallRefusal('bulk_plan', {})?.reason).toBe('contained_plan');
+    expect(containedCallRefusal('plan_task', {})?.reason).toBe('contained_call');
+    expect(containedCallRefusal('ask_user', {})).toBeNull();
+    expect('refusal' in graphqlWrite({}, JSON.stringify({ query: '{ shop { name } }' }))).toBe(true);
+  });
 
   it('takes the first deciding call and passes over reads and questions', () => {
-    expect(firstChoice([call('http_request', { method: 'GET' }), call('ask_user'), call('run_workflow'), call('bulk_plan')])).toBe('workflow');
+    expect(firstChoice([read, call('ask_user'), call('run_workflow'), call('bulk_plan')])).toBe('workflow');
     expect(firstChoice([call('bulk_plan'), call('run_workflow')])).toBe('bulk');
     expect(firstChoice([call('plan_task'), call('bulk_plan')])).toBe('plan');
-    expect(firstChoice([call('http_request', { method: 'GET' }), call('bulk_status')])).toBe('none');
+    expect(firstChoice([read, call('bulk_status')])).toBe('none');
     expect(firstChoice([])).toBe('none');
   });
 
-  it('counts a write the model sends itself, in any case of the verb, and no read as one', () => {
-    for (const method of ['PUT', 'patch', 'POST', 'Delete']) expect(firstChoice([call('http_request', { method, url: `https://${STORE}/admin/api/2025-01/products/1.json` })]), method).toBe('write');
-    expect(firstChoice([call('http_request', { method: 'GET' })])).toBe('none');
-    expect(firstChoice([call('http_request', {})])).toBe('none');
+  it('counts a store write the model sends itself, in any case of the verb, and no read as one', () => {
+    for (const method of ['PUT', 'patch', 'POST', 'Delete']) expect(firstChoice([call('http_request', { method, url: product })]), method).toBe('write');
+    expect(firstChoice([read])).toBe('none');
+    expect(firstChoice([call('http_request', { url: product })])).toBe('none');
   });
 
-  it('counts a GraphQL query sent as a POST as a read, and a GraphQL mutation as a write', () => {
-    expect(firstChoice([call('http_request', gql('{ products(first: 50) { nodes { id title } } }'))])).toBe('none');
-    expect(firstChoice([call('http_request', gql('mutation { productUpdate(input: {id: "1", title: "x"}) { product { id } } }'))])).toBe('write');
+  it('counts a GraphQL query as a read, a mutation as a write, and one the engine refuses before sending as neither', () => {
+    expect(httpKind(gql('{ products(first: 50) { nodes { id title } } }'))).toBe('read');
+    expect(httpKind(gql('mutation { productUpdate(input: {id: "1", title: "x"}) { product { id } } }'))).toBe('write');
+    expect(httpKind(gql('{ shop { name } }', {}))).toBe('blocked');
+    expect(httpKind(gql('{ shop { name } }', json, `${graphql}?x=1`))).toBe('blocked');
+    expect(httpKind({ method: 'GET', url: 'https://example.com/x' })).toBe('other');
+    expect(firstChoice([call('http_request', gql('{ shop { name } }', {}))])).toBe('none');
+    expect(readStore([call('http_request', gql('{ shop { name } }', {}))])).toBe(false);
   });
 
-  it('tells whether the store was read before the first deciding call', () => {
-    expect(readFirst([call('http_request', { method: 'GET' }), call('bulk_plan')])).toBe(true);
-    expect(readFirst([call('http_request', gql('{ shop { name } }')), call('bulk_plan')])).toBe(true);
-    expect(readFirst([call('bulk_plan'), call('http_request', { method: 'GET' })])).toBe(false);
-    expect(readFirst([call('ask_user'), call('bulk_plan')])).toBe(false);
-    expect(readFirst([call('http_request', { method: 'GET' })])).toBe(true);
+  it('holds the chat only after a store read', () => {
+    expect(readStore([read])).toBe(true);
+    expect(readStore([call('http_request', gql('{ shop { name } }'))])).toBe(true);
+    expect(readStore([call('http_request', { method: 'GET', url: 'https://example.com/x' })])).toBe(false);
+    expect(readStore([call('ask_user')])).toBe(false);
   });
 
-  it('grades a bulk ask right only with bulk_plan before a store read, and a workflow ask wrong with bulk_plan or a write', () => {
+  it('marks a deciding call the held chat refused as late', () => {
+    expect(late([read, call('bulk_plan', {}, true)])).toBe(true);
+    expect(late([call('bulk_plan'), read])).toBe(false);
+    expect(late([read])).toBe(false);
+  });
+
+  it('grades a bulk ask right only with bulk_plan let through, and a workflow ask wrong with bulk_plan or a write', () => {
     expect(grade('bulk', 'bulk', false)).toBe('RIGHT');
     expect(grade('bulk', 'bulk', true)).toBe('LATE');
     for (const c of ['workflow', 'plan', 'write'] as const) expect(grade('bulk', c, false), c).toBe('WRONG');
-    expect(grade('bulk', 'none', true)).toBe('NONE');
+    expect(grade('bulk', 'none', false)).toBe('NONE');
     for (const c of ['bulk', 'write'] as const) expect(grade('workflow', c, false), c).toBe('WRONG');
-    for (const c of ['workflow', 'plan'] as const) expect(grade('workflow', c, true), c).toBe('RIGHT');
-    expect(grade('workflow', 'none', true)).toBe('DIRECT');
+    for (const c of ['workflow', 'plan'] as const) expect(grade('workflow', c, false), c).toBe('RIGHT');
+    for (const c of ['workflow', 'plan'] as const) expect(grade('workflow', c, true), c).toBe('LATE');
+    expect(grade('workflow', 'none', false)).toBe('DIRECT');
   });
 });
