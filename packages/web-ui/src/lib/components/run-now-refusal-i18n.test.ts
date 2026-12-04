@@ -92,7 +92,9 @@ describe('the Run-now refusal reaches its owner', () => {
     expect(ROUTE).toMatch(/errorResponse\(res, 409, '[^']+', 'awaiting_hand_test', outcome\.tester !== undefined \? \{ tester: outcome\.tester \} : undefined\)/);
     // The view half: it switches on that code and builds the line from the body's tester and
     // whether this row offers "Stop run" now.
-    expect(VIEW).toMatch(/res\.json\(\)[\s\S]{0,200}?code === 'awaiting_hand_test' \? handTestWaitText\(testerOf\(body\), trigger\.stoppable === true\)/);
+    // Anchored on the code read from the body, not on the fetch, so a comment in between does
+    // not move it out of reach.
+    expect(VIEW).toMatch(/const code = body\?\.code;[\s\S]{0,400}?code === 'awaiting_hand_test' \? handTestWaitText\(testerOf\(body\), trigger\.stoppable === true\)/);
     for (const key of ['triggers.run_awaiting_hand_test', 'triggers.run_awaiting_hand_test_anon', 'triggers.run_awaiting_hand_test_stop']) {
       const line = new RegExp(`'${key.replace(/\./g, '\\.')}':\\s*\\{([\\s\\S]*?)\\},`).exec(I18N);
       expect(line, `${key} has to exist`).not.toBeNull();
