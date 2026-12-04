@@ -117,11 +117,13 @@ export function bringIntoReview(frame: HTMLElement, el: HTMLElement): void {
 	holdInReview(frame, el);
 }
 
-// The part each frame holds in sight until its owner moves the review.
-const held = new WeakMap<HTMLElement, { el: HTMLElement; release: () => void }>();
+// The part each frame holds in sight until its owner moves the review, and where it put the frame.
+const held = new WeakMap<HTMLElement, { el: HTMLElement; release: () => void; at: number }>();
 const OWNER_MOVES = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
-// Held until the owner scrolls, touches, clicks or presses a key in the frame: what they do then is theirs.
+// Held until the owner scrolls, touches, clicks or presses a key in the frame: what they do then is
+// theirs. A scroll none of these shows (the scroll bar, the browser's find, a screen reader) is seen
+// when the review lays itself out anew: the frame is no longer where it was put.
 function holdInReview(frame: HTMLElement, el: HTMLElement): void {
 	held.get(frame)?.release();
 	const release = (): void => {
@@ -129,7 +131,7 @@ function holdInReview(frame: HTMLElement, el: HTMLElement): void {
 		if (held.get(frame)?.release === release) held.delete(frame);
 	};
 	for (const type of OWNER_MOVES) frame.addEventListener(type, release, { capture: true, passive: true });
-	held.set(frame, { el, release });
+	held.set(frame, { el, release, at: frame.scrollTop });
 }
 
 /**
@@ -139,8 +141,9 @@ function holdInReview(frame: HTMLElement, el: HTMLElement): void {
 export function reviewLayoutChanged(frame: HTMLElement): void {
 	const hold = held.get(frame);
 	if (hold === undefined) return;
-	if (!frame.contains(hold.el)) { hold.release(); return; }
+	if (!frame.contains(hold.el) || Math.abs(frame.scrollTop - hold.at) > 1) { hold.release(); return; }
 	place(frame, hold.el);
+	hold.at = frame.scrollTop;
 }
 
 function place(frame: HTMLElement, el: HTMLElement): void {

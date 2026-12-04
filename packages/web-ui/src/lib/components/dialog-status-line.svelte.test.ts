@@ -50,7 +50,7 @@ const sticks = (): boolean => wrap().className.split(/\s+/).includes('[@media(mi
 const cut = (): boolean => line().className.split(/\s+/).some((c) => c.includes('line-clamp'));
 
 beforeEach(() => {
-	laidOut.mockClear();
+	laidOut.mockReset();
 	sizes.clear();
 	lineHeight = '16px';
 	Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get(this: HTMLElement) { return sizes.get(this.textContent ?? '') ?? 0; } });
@@ -111,7 +111,7 @@ describe('the status line of a review dialog', () => {
 		expect(sticks()).toBe(true);
 	});
 
-	it('tells its frame each time it comes to stay in sight or stops, and only then', async () => {
+	it('tells its frame each time it comes to stay in sight or stops, and only then, once laid out so', async () => {
 		const long = 'Ein langer Grund. '.repeat(30);
 		const other = 'Ein anderer langer Grund. '.repeat(30);
 		const short = 'Ein kurzer Grund.';
@@ -123,6 +123,9 @@ describe('the status line of a review dialog', () => {
 		component = mount(DialogStatusLine, { target, props });
 		await settle();
 		expect(laidOut).not.toHaveBeenCalled();
+		// What the frame finds when it is told: the line as it stays or scrolls now.
+		const seen: boolean[] = [];
+		laidOut.mockImplementation(() => { seen.push(sticks()); });
 		props.text = long;
 		await settle();
 		expect(sticks()).toBe(false);
@@ -134,6 +137,7 @@ describe('the status line of a review dialog', () => {
 		await settle();
 		expect(sticks()).toBe(true);
 		expect(laidOut.mock.calls).toEqual([[target], [target]]);
+		expect(seen).toEqual([false, true]);
 	});
 
 	it('a line whose line height cannot be read counts as short and stays in sight', async () => {

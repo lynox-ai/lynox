@@ -134,16 +134,35 @@ describe('a marked part brought into sight', () => {
 		expect(frame.scrollTop).toBe(372);
 	});
 
-	it('is let go by every move of the owner: a scroll, a touch, a click, a key, also from inside the part', () => {
+	it('is let go by every move of the owner: a scroll, a touch, a click, a key, also from inside the part where it goes no further', () => {
 		for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
 			const { frame, el, move } = review(400);
 			bringIntoReview(frame, el);
+			// A button in the part (a list that folds) may keep the event to itself; the frame sees it first.
+			el.addEventListener(type, (e) => e.stopPropagation());
 			el.dispatchEvent(new Event(type, { bubbles: true }));
 			move(380);
 			reviewLayoutChanged(frame);
 			expect(frame.scrollTop, type).toBe(392);
 			frame.remove();
 		}
+	});
+
+	it('is let go when the frame is no longer where it was put, also moved by no event it sees (the scroll bar, a find)', () => {
+		const { frame, el, move } = review(400);
+		bringIntoReview(frame, el);
+		move(380);
+		reviewLayoutChanged(frame);
+		expect(frame.scrollTop).toBe(372);
+		// Where it was put, give or take a pixel the browser rounds: still held.
+		frame.scrollTop = 373;
+		move(360);
+		reviewLayoutChanged(frame);
+		expect(frame.scrollTop).toBe(352);
+		frame.scrollTop = 200;
+		move(340);
+		reviewLayoutChanged(frame);
+		expect(frame.scrollTop).toBe(200);
 	});
 
 	it('is let go when it leaves the review, and a frame that brought nothing is not moved', () => {

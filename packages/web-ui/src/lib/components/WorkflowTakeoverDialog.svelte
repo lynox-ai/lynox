@@ -87,6 +87,9 @@
 		const first = stops[0]!;
 		const last = stops[stops.length - 1]!;
 		const at = document.activeElement;
+		// Back from a changed part that is the first stop, focus stays: going round to the last stop
+		// would put it on the confirm, past the changed parts after it.
+		if (e.shiftKey && at === first && first.hasAttribute('data-stamp-changed')) { e.preventDefault(); return; }
 		if (e.shiftKey && (at === first || at === heading || !dialog.contains(at))) { e.preventDefault(); last.focus(); }
 		else if (!e.shiftKey && (at === last || !dialog.contains(at))) { e.preventDefault(); first.focus(); }
 	}
@@ -267,7 +270,8 @@
 				{/each}
 				{#each p.marks as m, i (i)}
 					{@const changed = lineChanges?.marks.has(i) === true}
-					<li data-testid="takeover-mark" {...(changed ? markedPart(`${uid}-mark-${i}-mark ${uid}-mark-${i}`) : { tabindex: -1 })} class="break-words {changed ? CHANGED_LINE : 'outline-none'}">{#if changed}{@render changedMark(`${uid}-mark-${i}-mark`)} {/if}<span id="{uid}-mark-{i}"><MarkedLine text={markLine(m, changed ? WHOLE : undefined)} /></span></li>
+					<!-- The item stays an item of the list; the part in it is what takes the focus. -->
+					<li><div data-testid="takeover-mark" {...(changed ? markedPart(`${uid}-mark-${i}-mark ${uid}-mark-${i}`) : { tabindex: -1 })} class="break-words {changed ? CHANGED_LINE : 'outline-none'}">{#if changed}{@render changedMark(`${uid}-mark-${i}-mark`)} {/if}<span id="{uid}-mark-{i}"><MarkedLine text={markLine(m, changed ? WHOLE : undefined)} /></span></div></li>
 					{#each boxesAt(lineChanges?.removedMarks, i) as box, b (b)}
 						<li role="presentation" class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '', `m-${i}-${b}`)}</li>
 					{/each}
