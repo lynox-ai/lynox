@@ -124,7 +124,7 @@ export function checkLinks(root: ParentNode, policy: LinkPolicy, words: Unchecke
 				const entries = attr.value.split(',').map((e) => parserStripped(e)).filter((e) => e !== '');
 				const kept = entries.filter((e) => allowedTarget(policy, e.split(/[\t\n\f\r ]+/)[0] ?? ''));
 				if (kept.length === entries.length) continue;
-				removedMedia ??= entries.find((e) => !kept.includes(e))?.split(/\s+/)[0] ?? '';
+				removedMedia ??= entries.find((e) => !kept.includes(e))?.split(/[\t\n\f\r ]+/)[0] ?? '';
 				if (kept.length === 0) el.removeAttribute(attr.name);
 				else el.setAttribute(attr.name, kept.join(', '));
 				continue;
@@ -138,7 +138,12 @@ export function checkLinks(root: ParentNode, policy: LinkPolicy, words: Unchecke
 		const media = ['img', 'image', 'video', 'audio', 'source', 'picture', 'object', 'embed', 'iframe', 'feimage', 'use'];
 		if (removedMedia !== null && media.includes(el.localName.toLowerCase())) {
 			const hasSource = el.getAttribute('src') !== null || el.getAttribute('srcset') !== null || el.getAttribute('href') !== null || el.getAttribute('xlink:href') !== null;
-			if (!hasSource) el.replaceWith(doc.createTextNode(words.image(shownAddress(removedMedia))));
+			if (!hasSource) {
+				// The model's words for the image stay, as a link's do: its alt text before the note.
+				const alt = (el.localName.toLowerCase() === 'img' ? el.getAttribute('alt') ?? '' : '').trim();
+				const note = words.image(shownAddress(removedMedia));
+				el.replaceWith(doc.createTextNode(alt === '' ? note : `${alt} ${note}`));
+			}
 		}
 	}
 }

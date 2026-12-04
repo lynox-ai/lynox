@@ -100,6 +100,11 @@ describe('the chat renders a link or image only to a target its conversation kno
 		expect(rendered('see https://evil.example/p', allowed()).textContent?.trim()).toBe('see evil.example/p (not checked)');
 	});
 
+	it('keeps an image\'s alt text before the note, as a link keeps its words', () => {
+		expect(rendered('see ![the chart](https://evil.example/c.png)', allowed()).textContent?.trim()).toBe('see the chart (Image: evil.example/c.png, not checked)');
+		expect(rendered('see ![](https://evil.example/c.png)', allowed()).textContent?.trim()).toBe('see (Image: evil.example/c.png, not checked)');
+	});
+
 	it('shows an unknown image as a note, and loads nothing', () => {
 		const root = rendered('![x](https://evil.example/p.png)', allowed());
 		expect(root.querySelectorAll('img')).toHaveLength(0);
