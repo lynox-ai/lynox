@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { AllowedTargets, allowedTargetsOf, conversationTargetSink, headlessRunTargets, mayHoldVaultValue, runTargetSink, typedTargets } from './allowed-targets.js';
+import { AllowedTargets, allowedTargetsOf, conversationTargetSink, headlessRunTargets, mayHoldVaultValue, runTargetSink, targetsNamedIn, typedTargets } from './allowed-targets.js';
 
 describe('AllowedTargets', () => {
   it('keeps each address in the form it is fetched in, with its source, and writes it once', () => {
@@ -141,5 +141,22 @@ describe('the set of a run with no chat', () => {
     expect(headlessRunTargets(RUN, () => undefined, record)).toEqual([]);
     expect(headlessRunTargets(RUN, () => 'thread-of-a-chat', record)).toEqual([]);
     expect(asked).toEqual([]);
+  });
+});
+
+describe('the targets an artifact\'s text names', () => {
+  const set = [
+    { address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' as const },
+    { address: 'https://www.lbma.org.uk/', source: 'listed' as const },
+    { address: 'https://never-shown.example/a?q=1', source: 'read' as const },
+  ];
+
+  it('keeps an address the text holds as recorded, or without its closing slash, and drops the rest', () => {
+    const text = '[Goldpreis](https://www.gold.de/kurse/goldpreis/) und [LBMA](https://www.lbma.org.uk).';
+    expect(targetsNamedIn(text, set).map((t) => t.address)).toEqual(['https://www.gold.de/kurse/goldpreis/', 'https://www.lbma.org.uk/']);
+  });
+
+  it('a text that names none gets none', () => {
+    expect(targetsNamedIn('no links here', set)).toEqual([]);
   });
 });

@@ -107,7 +107,7 @@ import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, t
 import type { ApprovalStore } from '../core/approval-store.js';
 import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
-import { allowedTargetsOf, headlessRunTargets } from '../core/allowed-targets.js';
+import { allowedTargetsOf, headlessRunTargets, targetsNamedIn } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
@@ -12106,13 +12106,14 @@ export class LynoxHTTPApi {
       const artifact = store.get(params['id']!);
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
       // An artifact no chat made reads its links from the run with no chat that saved it
-      // (`ArtifactMeta.runId`); one a chat made reads them from that chat's thread, as before.
+      // (`ArtifactMeta.runId`), only those its text names; one a chat made reads them from that
+      // chat's thread, as before.
       if (artifact.threadId !== '') { jsonResponse(res, 200, artifact); return; }
       let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
       try {
         const history = engine.getRunHistory();
         const threads = engine.getThreadStore();
-        if (history && threads) allowedTargets = allowedTargetsOf([], headlessRunTargets(artifact.runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key)));
+        if (history && threads) allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(artifact.runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
       } catch {
         allowedTargets = [];
       }

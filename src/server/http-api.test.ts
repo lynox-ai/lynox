@@ -10838,13 +10838,19 @@ describe('LynoxHTTPApi', () => {
 
       async function withArtifact(meta: Record<string, unknown>, test: () => Promise<void>): Promise<void> {
         const engineRef = (api as unknown as { engine: { getArtifactStore: () => { get: ReturnType<typeof vi.fn> } } }).engine;
-        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: 'x', ...meta });
+        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: '[Goldpreis](https://www.gold.de/kurse/goldpreis/)', ...meta });
         await test();
       }
 
       it('an artifact a run with no chat saved arrives with that run\'s links', async () => {
         await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
           expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual(['https://www.gold.de/kurse/goldpreis/']);
+        })));
+      });
+
+      it('an artifact gets only the addresses of its run that its own text names', async () => {
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN, content: 'A report that links nothing.' }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
         })));
       });
 

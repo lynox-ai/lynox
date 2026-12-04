@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ArtifactStore } from '../../core/artifact-store.js';
@@ -362,6 +362,17 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
   it('a chat\'s artifact names no run, even when its holder knows one', async () => {
     const id = idOf(await artifactSaveTool.handler({ title: 'Chat', content: 'made in a chat' }, inRun(RUN, 'thread-a')));
     expect(store.list().find(a => a.id === id)?.runId).toBeUndefined();
+  });
+
+  it('an edit through the file tools drops the run: no run wrote that text', async () => {
+    const id = idOf(await artifactSaveTool.handler({ title: 'Report', content: 'the run wrote this' }, inRun(RUN)));
+    const path = join(dir, `${id}.html`);
+    writeFileSync(path, 'edited with a file tool');
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(path, later, later);
+    const meta = store.list().find(a => a.id === id);
+    expect(meta?.version).toBe(2);
+    expect(meta?.runId).toBeUndefined();
   });
 
   it('the run belongs to whoever saved last: another run moves it, a save with none drops it', async () => {

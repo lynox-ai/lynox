@@ -40,9 +40,10 @@ export interface ArtifactMeta {
   createdAt: string;
   updatedAt: string;
   threadId: string;
-  /** The run with no chat whose save made this version (`AllowedTargets.runId`): its answer may
+  /** The run with no chat whose save made this version (`AllowedTargets.runId`): the artifact may
    *  show as links what that run opened. Set by every save from such a run, and dropped by any
-   *  other save, so the set always belongs to whoever wrote the content last. Absent otherwise. */
+   *  other save and by an edit through the file tools, so the set belongs to whoever wrote the
+   *  content last. Absent otherwise. */
   runId?: string;
   /** Bumped on every save AND on every external edit (file tools / bash)
    *  detected by reconcile(). Legacy entries without it normalize to 1. */
@@ -353,6 +354,8 @@ export class ArtifactStore {
       if (Number.isFinite(indexedMs) && mtimeMs > indexedMs + 1000) {
         meta.updatedAt = new Date(mtimeMs).toISOString();
         meta.version += 1;
+        // Edited outside a save: no run wrote this text, so it reads no run's links.
+        delete meta.runId;
         changed = true;
       }
     }

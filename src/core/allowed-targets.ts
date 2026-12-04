@@ -113,6 +113,16 @@ export function headlessRunTargets(
 }
 
 /**
+ * The targets an artifact's own text names, of a set served with it: a reader of the artifact gets
+ * no address of the run's set that the artifact does not show. An address is named when the text
+ * holds it as recorded, or without the slash the recorded form ends in (`https://x.example/` is
+ * written `https://x.example`). One written in another form is not found and renders as text.
+ */
+export function targetsNamedIn<T extends { address: string }>(text: string, targets: readonly T[]): T[] {
+  return targets.filter((t) => text.includes(t.address) || (t.address.endsWith('/') && text.includes(t.address.slice(0, -1))));
+}
+
+/**
  * Whether an address may carry a vault value in the clear (a `secret:` ref resolved into it). With
  * a vault that cannot answer, it may: such an address is not noted. With no vault, nothing was resolved.
  */
