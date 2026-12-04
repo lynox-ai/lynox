@@ -22,6 +22,10 @@ const SHARED = { testTimeout: 10_000, pool: 'forks' as const };
 // run, so no test opens the machine's real `~/.lynox` (`scripts/test-run-home.ts`).
 const HOME_GUARD = './scripts/vitest-home-guard.ts';
 
+// Before every test in the node project: the restore lock is freed. A restore or import that
+// succeeds holds it until the process exits, which a test worker does not do between cases.
+const RESTORE_LOCK_RESET = './scripts/vitest-restore-lock-reset.ts';
+
 export default defineConfig({
   test: {
     // Runs once per run, here at the root: the projects below do not inherit it.
@@ -42,7 +46,7 @@ export default defineConfig({
           name: 'node',
           include: ['src/**/*.test.ts', 'tests/**/*.test.ts', 'packages/*/src/**/*.test.ts'],
           exclude: [...EXCLUDE, BROWSER_COMPILE_TESTS],
-          setupFiles: [HOME_GUARD],
+          setupFiles: [HOME_GUARD, RESTORE_LOCK_RESET],
         },
       },
       {

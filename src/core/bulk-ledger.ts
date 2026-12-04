@@ -669,6 +669,24 @@ export const BULK_APPROVAL_MAX_MS = 24 * 60 * 60_000;
  *  approve. */
 export const BULK_MAX_PREVIEWED_RUNS = 10;
 
+/** An unapproved run a new planning dropped to stay under {@link BULK_MAX_PREVIEWED_RUNS}: what
+ *  `bulk_status` shows of it, so the planner can say which plan is gone. */
+export interface BulkDroppedRun {
+  id: string; targetSystem: string;
+  /** `bulk_runs.created_at`: UTC, in `datetime('now')`'s form. */
+  createdAt: string;
+  /** Its targets: for a list plan whose list was not read to the end, the ones read so far. */
+  targets: number;
+  /** A list plan whose list was not read to the end ({@link targets} then 0 when no page was). */
+  listUnread: boolean;
+  /** Already replaced by another run the owner started with a judge (`superseded`): nothing of it
+   *  was still waiting, so there is no plan to make again. */
+  replaced: boolean;
+}
+
+/** A run just recorded, with the runs its planning dropped (empty when none was). */
+export type BulkRecordedRun = BulkRunStatus & { dropped: readonly BulkDroppedRun[] };
+
 /** The runs {@link BULK_MAX_PREVIEWED_RUNS} counts and a new planning may drop: unapproved apply
  *  runs, previewed or still to be read, and ones replaced by another judged start. A run whose
  *  judge was started holds paid verdicts: not dropped for a newer plan (PRD bulk-loop §3.1) — its
@@ -1273,13 +1291,22 @@ export function sameValue(a: unknown, b: unknown, htmlFields: readonly string[] 
   if (htmlFields.length === 0 || !isObject(a) || !isObject(b)) return canonicalJson(a) === canonicalJson(b);
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
     if (Object.hasOwn(a, k) !== Object.hasOwn(b, k)) return false;
-    const x = a[k];
-    const y = b[k];
-    const same = htmlFields.includes(k) && typeof x === 'string' && typeof y === 'string'
-      ? sameHtmlField(x, y) : canonicalJson(x) === canonicalJson(y);
-    if (!same) return false;
+    if (!sameField(k, a[k], b[k], htmlFields)) return false;
   }
   return true;
+}
+
+/** One field of {@link sameValue}: under `sameHtmlField` for a run's HTML field where both sides are
+ *  text, otherwise byte for byte over canonical JSON. */
+function sameField(field: string, x: unknown, y: unknown, htmlFields: readonly string[]): boolean {
+  return htmlFields.includes(field) && typeof x === 'string' && typeof y === 'string'
+    ? sameHtmlField(x, y) : canonicalJson(x) === canonicalJson(y);
+}
+
+/** The fields of `after` whose value equals the before-image's ({@link sameField}): sent, but
+ *  no change. A description the store only re-serialised counts among them. */
+export function unchangedFields(prior: Record<string, unknown>, after: Record<string, unknown>, htmlFields: readonly string[] = []): string[] {
+  return Object.keys(after).sort().filter((f) => sameField(f, prior[f], after[f], htmlFields));
 }
 
 /** What the rule would do to one target; `htmlFields` compare under `htmlEqual` ({@link sameValue}). */
@@ -1289,8 +1316,10 @@ export function classifyChange(before: BeforeImage, after: unknown, htmlFields: 
 }
 
 /** The diff between a before-image and the planned after-state. Text is diffed by
- *  line; a row (plain object) by field, over the fields the after-state names. */
-export function diffTarget(before: BeforeImage, after: unknown): TargetDiff {
+ *  line; a row (plain object) by field, over the fields the after-state names. A field in
+ *  `htmlFields` compares as {@link sameValue} does: a description the store only re-serialised
+ *  is no changed field. */
+export function diffTarget(before: BeforeImage, after: unknown, htmlFields: readonly string[] = []): TargetDiff {
   const prior = before.absent ? undefined : before.value;
   if (typeof after === 'string' && (prior === undefined || typeof prior === 'string')) {
     const a = prior === undefined ? [] : prior.split('\n');
@@ -1307,7 +1336,7 @@ export function diffTarget(before: BeforeImage, after: unknown): TargetDiff {
     const priorObj = prior !== null && typeof prior === 'object' && !Array.isArray(prior)
       ? prior as Record<string, unknown> : {};
     const fields = Object.keys(after as Record<string, unknown>).sort()
-      .filter((f) => canonicalJson(priorObj[f]) !== canonicalJson((after as Record<string, unknown>)[f]))
+      .filter((f) => !sameField(f, priorObj[f], (after as Record<string, unknown>)[f], htmlFields))
       .map((f) => ({ field: f, before: priorObj[f], after: (after as Record<string, unknown>)[f] }));
     return fields.length === 0 ? { kind: 'none' } : { kind: 'fields', fields };
   }
@@ -1374,7 +1403,7 @@ export class BulkLedger {
     /** Whether the run's data-store writes carry the outside-content mark: the planning turn's
      *  (`deriveTurnUntrusted`) or its source's, which the caller ORs. Absent: marked. */
     plannerUntrusted?: boolean | undefined;
-  }): BulkRunStatus {
+  }): BulkRecordedRun {
     if (params.judge !== undefined && params.targetSystem !== 'data_store') {
       // A workspace target is text, not fields: a verdict over F has nothing to replace in it.
       throw new Error('A judged bulk run needs a data-store or an external target system.');
@@ -1402,7 +1431,7 @@ export class BulkLedger {
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error, before_grants)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    db.transaction(() => {
+    const dropped = db.transaction((): BulkDroppedRun[] => {
       const own = this.capRoomFor(params.principal);
       // Contained before the row it governs, in the same transaction (`containment.ts`).
       containRunFromThread(db, this.mirror, params.planningThread, id);
@@ -1433,9 +1462,9 @@ export class BulkLedger {
           grantsCell(t.beforeGrants),
         );
       });
-      this.pruneUnapproved(params.principal, own, id);
+      return this.pruneUnapproved(params.principal, own, id);
     })();
-    return this.getStatus(id)!;
+    return { ...this.getStatus(id)!, dropped };
   }
 
   /** The two judge columns of a new run: the rule encrypted, and its keyed hash. */
@@ -1476,27 +1505,38 @@ export class BulkLedger {
    * Q3(b)); an effect already running finds no run on its next target and stops.
    * The owner's planning drops over all planners; anyone else's drops `own` runs of its own
    * planner, which {@link capRoomFor} counted before the new run was inserted (never that one).
+   * Returns the dropped runs, oldest first, so the planning can name them: nothing else keeps them.
+   * A run the owner discarded is dropped too but not returned: it was already gone for the user.
    */
-  private pruneUnapproved(principal: RequestPrincipal, own = 0, newRun: string | null = null): void {
+  private pruneUnapproved(principal: RequestPrincipal, own = 0, newRun: string | null = null): BulkDroppedRun[] {
     const db = this.engineDb.getDb();
     const [tag, mandateId] = planner(principal);
+    type Doomed = { id: string; target_system: string; created_at: string; phase: BulkPhase; halt_reason: string | null; targets_total: number; list_state: ListState | null };
     const doomed = isOwnerPrincipal(principal)
       ? db.prepare(
-        `SELECT id FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
+        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND id NOT IN (
            SELECT id FROM bulk_runs WHERE ${PRUNABLE_RUNS}
-           ORDER BY created_at DESC, rowid DESC LIMIT ?)`,
-      ).all(BULK_MAX_PREVIEWED_RUNS) as { id: string }[]
+           ORDER BY created_at DESC, rowid DESC LIMIT ?)
+         ORDER BY created_at ASC, rowid ASC`,
+      ).all(BULK_MAX_PREVIEWED_RUNS) as Doomed[]
       : own <= 0 ? []
       : db.prepare(
-        `SELECT id FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ? AND id IS NOT ?
+        `SELECT id, target_system, created_at, phase, halt_reason, targets_total, list_state FROM bulk_runs WHERE ${PRUNABLE_RUNS} AND principal = ? AND mandate_id IS ? AND id IS NOT ?
          ORDER BY created_at ASC, rowid ASC LIMIT ?`,
-      ).all(tag, mandateId, newRun, own) as { id: string }[];
+      ).all(tag, mandateId, newRun, own) as Doomed[];
     const triggers = new TriggerStore(this.engineDb);
     const drop = db.prepare('DELETE FROM bulk_runs WHERE id = ?');
     for (const { id } of doomed) {
       triggers.remove(bulkPreviewTriggerId(id));
       drop.run(id);
     }
+    // The aborted runs the set holds (PRUNABLE_RUNS) are superseded ones and ones the owner
+    // discarded. A discarded run is deleted like the others but not named: the user threw it away,
+    // and an answer that called it gone and offered to plan it again would say the opposite.
+    return doomed.filter((d) => !(d.phase === 'aborted' && d.halt_reason === BULK_HALT_REASONS.discarded)).map((d) => ({
+      id: d.id, targetSystem: d.target_system, createdAt: d.created_at, targets: d.targets_total,
+      listUnread: d.list_state === 'pending', replaced: d.phase === 'aborted' && d.halt_reason === BULK_HALT_REASONS.superseded,
+    }));
   }
 
   /**
@@ -1522,7 +1562,7 @@ export class BulkLedger {
     contract: CapabilityContract;
     /** A rule a model applies per target; the targets are planned with its template. */
     judge?: JudgeRule | undefined;
-  }): { ok: true; status: BulkRunStatus } | { ok: false; reason: 'external_in_progress' } {
+  }): { ok: true; status: BulkRecordedRun } | { ok: false; reason: 'external_in_progress' } {
     const seen = new Set<string>();
     for (const t of params.targets) {
       if (seen.has(t.key)) throw new Error('A bulk plan names the same target twice.');
@@ -1536,12 +1576,12 @@ export class BulkLedger {
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error)
        VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
     );
-    const recorded = db.transaction((): boolean => {
+    const recorded = db.transaction((): BulkDroppedRun[] | null => {
       this.haltDeadReads();
       const reading = db.prepare(
         `SELECT COUNT(*) AS n FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL AND target_system LIKE 'http:%'`,
       ).get() as { n: number };
-      if (reading.n > 0) return false;
+      if (reading.n > 0) return null;
       const own = this.capRoomFor(params.principal);
       containRunFromThread(db, this.mirror, params.planningThread, id);
       db.prepare(
@@ -1569,11 +1609,10 @@ export class BulkLedger {
         // `update` until the preview reads the target; `unread` in the status says so.
         insertTarget.run(id, seq, key, 'update', 'restorable', this.engineDb.enc(JSON.stringify(t.after)), null);
       });
-      this.pruneUnapproved(params.principal, own, id);
-      return true;
+      return this.pruneUnapproved(params.principal, own, id);
     })();
-    if (!recorded) return { ok: false, reason: 'external_in_progress' };
-    return { ok: true, status: this.getStatus(id)! };
+    if (recorded === null) return { ok: false, reason: 'external_in_progress' };
+    return { ok: true, status: { ...this.getStatus(id)!, dropped: recorded } };
   }
 
   /**
@@ -1596,17 +1635,17 @@ export class BulkLedger {
     readContract: CapabilityContract;
     /** A rule a model applies per listed target; `source.after` is then its template. */
     judge?: JudgeRule | undefined;
-  }): { ok: true; status: BulkRunStatus } | { ok: false; reason: 'external_in_progress' } {
+  }): { ok: true; status: BulkRecordedRun } | { ok: false; reason: 'external_in_progress' } {
     const db = this.engineDb.getDb();
     const id = randomUUID();
     const targetSystem = `http:${params.host}`;
     const sourceJson = canonicalJson(params.source);
-    const recorded = db.transaction((): boolean => {
+    const recorded = db.transaction((): BulkDroppedRun[] | null => {
       this.haltDeadReads();
       const reading = db.prepare(
         `SELECT COUNT(*) AS n FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL AND target_system LIKE 'http:%'`,
       ).get() as { n: number };
-      if (reading.n > 0) return false;
+      if (reading.n > 0) return null;
       const own = this.capRoomFor(params.principal);
       containRunFromThread(db, this.mirror, params.planningThread, id);
       db.prepare(
@@ -1622,11 +1661,10 @@ export class BulkLedger {
         ...planner(params.principal), this.engineDb.enc(sourceJson),
         ...this.judgeColumns(params.judge),
       );
-      this.pruneUnapproved(params.principal, own, id);
-      return true;
+      return this.pruneUnapproved(params.principal, own, id);
     })();
-    if (!recorded) return { ok: false, reason: 'external_in_progress' };
-    return { ok: true, status: this.getStatus(id)! };
+    if (recorded === null) return { ok: false, reason: 'external_in_progress' };
+    return { ok: true, status: { ...this.getStatus(id)!, dropped: recorded } };
   }
 
   /**
@@ -1933,6 +1971,9 @@ export class BulkLedger {
     const contextNames = judged ? this.judgeRuleOf(run!).context ?? [] : [];
     // An undo's list is what it restores: the HTML fields of the run its family started from.
     const htmlFields = this.htmlFieldsOf(runId);
+    // The fields each target's diff and its sent-unchanged fields compare as HTML, as the run's own classification does
+    // (`comparedAsHtml`): a description the store only re-serialised shows as no change.
+    const compared = this.comparedAsHtml(runId);
     // An undo writes back a state the product held before: the owner's, or for an undo of an undo
     // the text the apply wrote, which its own preview already named. An undo is never approved
     // from a preview, so the line that counts the marks would not show either.
@@ -1947,9 +1988,9 @@ export class BulkLedger {
       const after: unknown = undecided || r.after_planned === null ? null : JSON.parse(this.engineDb.dec(r.after_planned));
       const prior = before !== null && !before.absent ? before.value : null;
       const sentUnchanged = external && prior !== null && typeof prior === 'object' && after !== null && typeof after === 'object'
-        ? Object.keys(after).sort().filter((f) => canonicalJson((prior as Record<string, unknown>)[f]) === canonicalJson((after as Record<string, unknown>)[f]))
+        ? unchangedFields(prior as Record<string, unknown>, after as Record<string, unknown>, compared)
         : undefined;
-      const diff: TargetDiff = before === null || undecided ? { kind: 'none' } : diffTarget(before, after);
+      const diff: TargetDiff = before === null || undecided ? { kind: 'none' } : diffTarget(before, after, compared);
       const markupChanges = r.change === 'update' && after !== null && typeof after === 'object'
         ? htmlFields.flatMap((f) => {
           const next = (after as Record<string, unknown>)[f];

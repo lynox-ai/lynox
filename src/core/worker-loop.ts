@@ -64,7 +64,7 @@ import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
 import { WORKER_PROMPT_SUFFIX } from './prompts.js';
-import { persistentBudgetHeadroom, reservePersistentBudget, releaseReservation, getSessionCostCeiling, checkPersistentBudget, budgetNoteRef, admissionShortfall } from './session-budget.js';
+import { persistentBudgetHeadroom, reservePersistentBudget, releaseReservation, getSessionCostCeiling, checkPersistentBudget, budgetNoteRef, admissionShortfall, budgetCapsToWaitFor, budgetCapSetByEnv, type BudgetCapName } from './session-budget.js';
 // Pure budget arithmetic, no I/O. It lives under src/server/ because the HTTP
 // handler was its first consumer; src/core/ is the better home now that there
 // are two. `src/core/config.ts` already imports across the same seam, so this
@@ -314,6 +314,15 @@ const WORKER_MAX_ITERATIONS = 30; // cap agent loops per background task (cost c
 // unattended run. $15 is generous for a legitimate multi-step task yet well under
 // the $50 interactive session ceiling. Doubles as the reservation estimate below.
 const WORKER_MAX_COST_USD = 15;
+
+/**
+ * Whether the owner can raise these caps under Settings → Limits: not on an instance the
+ * control plane runs (the page is not shown there, and the plan's caps come by env), and not
+ * where an environment variable set the cap (it wins over the settings).
+ */
+function canRaiseBudget(caps: readonly BudgetCapName[]): boolean {
+  return !isHostedInstance(readEnvAlias('LYNOX_BILLING_TIER')) && caps.every(cap => !budgetCapSetByEnv(cap));
+}
 /**
  * The least headroom a scheduled run is started with.
  *
@@ -1937,10 +1946,20 @@ export class WorkerLoop {
         // than the same tenant's interactive chat, on every tier where the session
         // ceiling is the smaller number. `getSessionCostCeiling` was already imported for
         // `reservationEstimate`; it is the ceiling a single run cannot pass anyway.
+        const sessionCeiling = getSessionCostCeiling();
         const capUSD = task.effect === 'run_agent' && headroom !== null
-          ? Math.min(estimate, headroom, getSessionCostCeiling())
+          ? Math.min(estimate, headroom, sessionCeiling)
           : null;
         const grant = capUSD ?? estimate;
+        // Which budget to wait for, for the stop's way out: only when the room in the daily
+        // or monthly budget, not the estimate or the session ceiling, set the grant, and only
+        // the caps that recorded spend made short and a new day or month refills
+        // (`budgetCapsToWaitFor`). Otherwise the way out stays "split it".
+        const need = Math.min(estimate, sessionCeiling);
+        // Only `executeStandard` (a run_agent turn outside a watch) reads it; other effects
+        // carry it unread. A cap short on spend leaves less headroom than `need`, so it set
+        // the grant too, short of spend recorded between the two reads.
+        const capBy = budgetCapsToWaitFor(need);
 
         if (capUSD !== null && capUSD < MIN_VIABLE_RUN_USD) {
           // ⚠ This branch PREEMPTS the reservation below, which is where the name of the
@@ -2010,7 +2029,7 @@ export class WorkerLoop {
         // otherwise shrink the tenant's daily headroom for the process lifetime.
         // The run's cost guard is told its budget is held only when the grant IS that budget
         // (`capUSD`); an estimate-sized hold under a larger constant ceiling covers less than it.
-        void this.executeTask(task, capUSD, undefined, capUSD !== null ? reservation : undefined)
+        void this.executeTask(task, capUSD, undefined, capUSD !== null ? reservation : undefined, capBy)
           // run-group-starter: fires once, when this run settles; it only frees the run's budget reservation and reports no spend.
           .finally(() => releaseReservation(reservation));
       }
@@ -2249,7 +2268,7 @@ export class WorkerLoop {
    * paths that do not reserve (the manual "Run now" below, and any direct caller). Null
    * keeps each executor's own constant, so an unreserved run behaves exactly as before.
    */
-  private async executeTask(record: TriggerRecord, capUSD: number | null = null, marker?: HandRunMarker, hold?: PersistentBudgetReservation): Promise<void> {
+  private async executeTask(record: TriggerRecord, capUSD: number | null = null, marker?: HandRunMarker, hold?: PersistentBudgetReservation, capBy: readonly BudgetCapName[] = []): Promise<void> {
     // Who a plan depends on is read from the row as it is now, not as `getDue` returned it: the
     // owner's takeover (`plan-takeover.ts`) can commit in between, and every reader below — the
     // stamp checks, the plan's members and whom it acts for, the gate, the trail, the watch's
@@ -2276,14 +2295,14 @@ export class WorkerLoop {
     //
     // It is read from the grant, so it holds for the attempt this dispatch starts.
     const starter = grant?.principal;
-    if (!handRun || !grant) return this.#executeTask(task, capUSD, false, starter, hold);
+    if (!handRun || !grant) return this.#executeTask(task, capUSD, false, starter, hold, capBy);
     // One line per hand start, naming who started it. A process log, not a record.
     process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} test run by hand by ${principalTag(grant.principal)}\n`);
-    return runAsHandRun(task.id, () => this.#executeTask(task, capUSD, true, grant.principal, hold));
+    return runAsHandRun(task.id, () => this.#executeTask(task, capUSD, true, grant.principal, hold, capBy));
   }
 
-  async #executeTask(task: TriggerRecord, capUSD: number | null, handRun: boolean, starter?: RequestPrincipal, hold?: PersistentBudgetReservation): Promise<void> {
-    return this.#runInSlot(task, capUSD, handRun, starter, undefined, hold);
+  async #executeTask(task: TriggerRecord, capUSD: number | null, handRun: boolean, starter?: RequestPrincipal, hold?: PersistentBudgetReservation, capBy: readonly BudgetCapName[] = []): Promise<void> {
+    return this.#runInSlot(task, capUSD, handRun, starter, undefined, hold, capBy);
   }
 
   /**
@@ -2296,11 +2315,11 @@ export class WorkerLoop {
    * (`worker-run-start.ts`): a workflow the run's session starts records it. A hand run of
    * a mandate's proposal (`handRun`) always comes through `runTriggerNow`, inside the hand scope.
    */
-  #runInSlot(task: TriggerRecord, capUSD: number | null, handRun: boolean, starter: RequestPrincipal | undefined, event: SlotEvent | undefined, hold?: PersistentBudgetReservation): Promise<void> {
+  #runInSlot(task: TriggerRecord, capUSD: number | null, handRun: boolean, starter: RequestPrincipal | undefined, event: SlotEvent | undefined, hold?: PersistentBudgetReservation, capBy: readonly BudgetCapName[] = []): Promise<void> {
     const start: WorkerRunStart = isStartedByHand(task.id) ? 'hand'
       : event !== undefined ? 'event'
         : task.effect === 'run_agent' && this.#picksUpAnswer(task.id) ? 'answered' : 'schedule';
-    return runAsWorkerRun(start, () => this.#runFramed(task, capUSD, handRun, starter, event, hold));
+    return runAsWorkerRun(start, () => this.#runFramed(task, capUSD, handRun, starter, event, hold, capBy));
   }
 
   /** Whether this run picks up an answered question: then how the run that asked was started is
@@ -2317,7 +2336,7 @@ export class WorkerLoop {
     }
   }
 
-  async #runFramed(task: TriggerRecord, capUSD: number | null, handRun: boolean, starter: RequestPrincipal | undefined, event: SlotEvent | undefined, hold?: PersistentBudgetReservation): Promise<void> {
+  async #runFramed(task: TriggerRecord, capUSD: number | null, handRun: boolean, starter: RequestPrincipal | undefined, event: SlotEvent | undefined, hold?: PersistentBudgetReservation, capBy: readonly BudgetCapName[] = []): Promise<void> {
     const controller = new AbortController();
 
     // The execution deadline. It used to be an `AbortSignal.timeout()` wired to
@@ -2534,7 +2553,7 @@ export class WorkerLoop {
               if (task.source === 'watch') {
                 await this.executeWatch(task, capUSD, starter);
               } else {
-                await this.executeStandard(task, capUSD, starter, hold);
+                await this.executeStandard(task, capUSD, starter, hold, capBy);
               }
               break;
             case 'bulk_apply':
@@ -3175,7 +3194,7 @@ export class WorkerLoop {
   /** Execute a standard or scheduled task via headless Session. */
   /** @param starter Who started this run by hand, when a request did. The run is built for the
    *  mandate its plan acts for, else for this starter (`#runAs`), and that one's tool lock applies. */
-  private async executeStandard(task: TriggerRecord, capUSD: number | null = null, handStarter?: RequestPrincipal, hold?: PersistentBudgetReservation): Promise<void> {
+  private async executeStandard(task: TriggerRecord, capUSD: number | null = null, handStarter?: RequestPrincipal, hold?: PersistentBudgetReservation, capBy: readonly BudgetCapName[] = []): Promise<void> {
     // §0 A10 — is this run happening BECAUSE a question was answered?
     //
     // The answered row carries both halves the new run needs: the thread the
@@ -3800,7 +3819,15 @@ export class WorkerLoop {
       : stop.cause === 'budget_cap' ? notices.budgetCut('cost', `$${(capUSD ?? WORKER_MAX_COST_USD).toFixed(2)}`)
         : stop.cause === 'iteration_cap' ? notices.budgetCut('turns', String(WORKER_MAX_ITERATIONS))
           : null;
-    const budgetCut = capStop === null ? null : `${capStop} ${notices.budgetCutWayOut}`;
+    // A cost stop on the room left in the daily or monthly budget is waited out, not split. Only
+    // when that room was the limit in force: a smaller bound an admission hook set (the control
+    // plane's balance) stopped the run first, and a new day or month does not lift it.
+    const hookCeilingUSD = session.getLastRunHookCeilingUSD?.();
+    const budgetBound = capUSD !== null && (hookCeilingUSD === undefined || hookCeilingUSD > capUSD);
+    const wayOut = stop?.cause === 'budget_cap' && capBy.length > 0 && budgetBound
+      ? notices.budgetCutWaitWayOut(capBy, canRaiseBudget(capBy))
+      : notices.budgetCutWayOut;
+    const budgetCut = capStop === null ? null : `${capStop} ${wayOut}`;
     // Composed BEFORE the truncation, so the reason survives a long result rather than
     // being the thing that gets cut.
     const truncate = (text: string): string => text.length > MAX_TASK_RESULT_CHARS

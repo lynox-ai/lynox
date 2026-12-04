@@ -627,6 +627,19 @@ export function isStageName(name: string): boolean {
   return STAGE_NAME.test(name);
 }
 
+/**
+ * Prefix of the temps a restore of the data dir stages through `stageIn` (`temps: 'restore'`):
+ * `.lynox-restore-stage-` plus 24 hex characters. A shape of its own, so the restore can sweep a
+ * crashed restore's leftovers without touching the stage temps other writers make while they run.
+ */
+export const RESTORE_STAGE_PREFIX = '.lynox-restore-stage-';
+const RESTORE_STAGE_NAME = /^\.lynox-restore-stage-[0-9a-f]{24}$/;
+
+/** Whether `name` is exactly the shape of a restore's own stage temp (`RESTORE_STAGE_PREFIX`). */
+export function isRestoreStageName(name: string): boolean {
+  return RESTORE_STAGE_NAME.test(name);
+}
+
 /** The fold probe's file, of exactly this shape; a crash between writing and removing it leaves it behind. */
 export const FOLD_PROBE_NAME = /^\.lynox-fold-probe-[0-9a-f]{12}-éa$/;
 
@@ -666,8 +679,8 @@ export function namesFoldAt(anchor: WorkspaceAnchor, relDir: string): boolean {
   }
 }
 
-function tempName(): Buffer {
-  return Buffer.from(STAGE_PREFIX + randomBytes(12).toString('hex'), 'utf8');
+function tempName(prefix: string = STAGE_PREFIX): Buffer {
+  return Buffer.from(prefix + randomBytes(12).toString('hex'), 'utf8');
 }
 
 function writeAll(fd: number, data: string | Uint8Array): number {
@@ -685,8 +698,8 @@ function assertNotDir(dir: DirHandle, leaf: Buffer): void {
 }
 
 /** Write a new temp file in `dir` (O_EXCL|O_NOFOLLOW), fill, fchown (with `group`), fchmod, fsync. Returns its name. */
-function writeTemp(dir: DirHandle, fileMode: number, data: string | Uint8Array, group?: number): { tmp: Buffer; bytes: number } {
-  const tmp = tempName();
+function writeTemp(dir: DirHandle, fileMode: number, data: string | Uint8Array, group?: number, prefix?: string): { tmp: Buffer; bytes: number } {
+  const tmp = tempName(prefix);
   const fd = openSync(at(dir, tmp), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, 0o600);
   let open = true;
   try {
@@ -1042,6 +1055,11 @@ export async function copyOutAsync(
 export interface StageOptions {
   readonly fileMode: number;
   readonly dirMode: number;
+  /**
+   * The temps' name shape: the generic stage shape (`STAGE_PREFIX`) by default, or with `'restore'`
+   * the restore's own (`RESTORE_STAGE_PREFIX`), which only a restore writes and sweeps.
+   */
+  readonly temps?: 'stage' | 'restore' | undefined;
 }
 
 /** One file to write in: a path relative to the staged directory, and its content. */
@@ -1138,7 +1156,7 @@ export function stageIn(anchor: WorkspaceAnchor, rel: string, source: Iterable<S
       const dir = walkDir(anchor, parts, { dirMode: opts.dirMode });
       try {
         assertNotDir(dir, leaf);
-        const written = writeTemp(dir, opts.fileMode, entry.data);
+        const written = writeTemp(dir, opts.fileMode, entry.data, undefined, opts.temps === 'restore' ? RESTORE_STAGE_PREFIX : STAGE_PREFIX);
         staged.push({ key, dirParts: parts, leaf, tmp: written.tmp });
         bytes += written.bytes;
       } finally {
