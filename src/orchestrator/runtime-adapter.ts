@@ -1565,7 +1565,7 @@ export async function spawnInline(
     model: agentModel,
     modelPinnedByProfile: pinnedModel !== undefined,
     // The same sentence for an inline step, read from the tools it is left with.
-    systemPrompt: withNoWebSentence(failStep !== undefined ? `${systemPrompt}\n\n${FAIL_STEP_PROMPT}` : systemPrompt, tools.filter(t => t !== failStep?.entry), parentToolContext, { step: true }),
+    systemPrompt: withNoWebSentence(failStep !== undefined ? `${systemPrompt}\n\n${FAIL_STEP_PROMPT}` : systemPrompt, tools, parentToolContext, { step: true }),
     tools,
     stepFailTool: failStep?.entry,
     thinking,
