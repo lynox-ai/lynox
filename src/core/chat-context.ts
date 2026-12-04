@@ -935,7 +935,7 @@ function resolveApprovalContext(id: string, approvals: ChatApprovalReader | null
       sender: origSender !== '', subject: origSubjectWhole, date: origDate !== '', folder: origFolder !== '',
     }, acct, (a) => approvals.accountUidsStable(a)) +
       `Pass to and cc as in the draft unless the user changes them. ` +
-      // mail_reply takes no subject: a reply always goes out as "Re:" and the original's.
+      // mail_reply takes no subject: a reply goes out with the original's, "Re:" added unless it has one.
       `A reply's subject is fixed, the one under Subject in the first block, and mail_reply cannot change it: if the user asks for another subject, say so and ask how to go on. `;
   } else {
     send = `To send a changed version, call mail_send from account "${acct}" with to, cc and bcc as in the draft unless the user changes them. ` +
