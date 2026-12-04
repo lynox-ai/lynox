@@ -86,6 +86,12 @@ const APPROVED: Record<'revoked' | 'connectedAgain' | 'reconnected', { de: strin
 	},
 };
 
+// Past the hold and connected again: the line that stands in place of the way out, and the text behind it. Copied, as above.
+const PENDING = {
+	avert: { de: 'Dass das Profil wieder verbunden ist, hält diese Löschung nicht auf.', en: 'Connecting the profile again does not stop this deletion.' },
+	notice: { de: 'Die Löschung nach dem Widerruf am {revoked} bleibt bestehen. Wir löschen aus dem Verlauf deiner Läufe, was lynox über diese Verbindung mit dem Anbieter ausgetauscht hat, seit sie vor dem Widerruf eingerichtet oder ihre Anmeldeeinstellungen zuletzt geändert wurden (etwa Server-Adresse oder Berechtigungen; ein neues Secret oder neues Anmelden beim Anbieter zählt nicht). Was seit dem Wiederverbinden darüber läuft, bleibt. Ebenso bleiben: was davon im Chat steht, was lynox ins Gedächtnis oder in Dateien übernommen hat, und Sicherungen. Läuft beim Löschen noch ein Lauf, der die Verbindung von vor dem Widerruf genutzt hat, löschen wir, sobald er endet; ist deine Instanz aus, beim nächsten Start. Die 14 Tage nach dem Widerruf sind vorbei, abwenden lässt sich die Löschung nicht mehr.', en: 'The deletion after the revocation on {revoked} still stands. We delete from the history of your runs what lynox exchanged with the provider over this connection since, before the revocation, it was set up or its sign-in settings last changed (for example the server address or permissions; a new secret or signing in to the provider again does not count). Whatever runs over it since it was connected again stays. So does anything of it in a chat, whatever lynox took from it into memory or files, and backups. If a run that used the connection from before the revocation is still going at the time of deletion, we delete once it ends; if your instance is off, when it next starts. The 14 days after the revocation are over, so the deletion can no longer be averted.' },
+};
+
 describe('a store connection whose refresh ended (refresh-dead)', () => {
 	const ended = { id: 'shop', name: 'Shop', base_url: 'https://acme.myshopify.com', description: '', auth: { type: 'oauth2' }, oauth_grant: { state: 'refresh-dead' } };
 
@@ -272,16 +278,25 @@ describe('a profile connected again while a provider\'s erasure still stands', (
 		expect(q('api-reconnect')).toBeNull();
 	});
 
-	it('reconnected by the owner past the hold: revoked on and the dates only, no notice, no way out, no button', async () => {
+	it('reconnected by the owner past the hold: revoked on, the dates, that reconnecting does not stop it, and the text closed below; no way out, no button', async () => {
 		serve([byOwner], { status: 200, body: { notices: [{ ...r(7), holdUntil: new Date(Date.now() - 1000).toISOString() }] } });
 		await render();
 		expect(q('api-revoked')?.textContent).toContain(`Vom Anbieter widerrufen am ${day(revokedAtIso)}`);
 		expect(q('api-erasure-window')).not.toBeNull();
+		expect(q('api-erasure-avert')?.textContent).toBe(PENDING.avert.de);
+		const details = q('api-erasure-details') as HTMLDetailsElement | null;
+		expect(details?.hasAttribute('open')).toBe(false);
+		expect(details!.contains(q('api-erasure-pending'))).toBe(true);
+		expect(details!.contains(q('api-erasure-avert'))).toBe(false);
+		expect(q('api-erasure-pending')?.textContent).toBe(PENDING.notice.de.replace('{revoked}', day(revokedAtIso)));
 		expect(q('api-erasure-notice')).toBeNull();
 		expect(q('api-erasure-reconnected')).toBeNull();
-		expect(q('api-erasure-avert')).toBeNull();
+		expect(q('api-erasure-connected-again')).toBeNull();
+		expect(target.textContent).not.toContain('Wählst du');
 		expect(q('api-reconnect')).toBeNull();
-		expect(q('api-erasure-details')).toBeNull();
+		// The order the reader meets them in: the dates, the line, then the details.
+		const order = ['api-erasure-window', 'api-erasure-avert', 'api-erasure-details'].map((id) => q(id)!);
+		for (let i = 1; i < order.length; i++) expect(order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING, `${i}`).toBeTruthy();
 	});
 
 	it('reconnected by a mandate, past the deadline: nothing', async () => {
@@ -314,14 +329,15 @@ describe('a profile connected again while a provider\'s erasure still stands', (
 		expect(q('api-reconnect')).not.toBeNull();
 	});
 
-	it('connected again without a new consent, past the hold: revoked on and the dates only', async () => {
+	it('connected again without a new consent, past the hold: revoked on, the dates, that reconnecting does not stop it, and its text', async () => {
 		serve([byHelper], { status: 200, body: { notices: [{ ...n(7), holdUntil: new Date(Date.now() - 1000).toISOString() }] } });
 		await render();
 		expect(q('api-revoked')?.textContent).toContain(`Vom Anbieter widerrufen am ${day(revokedAtIso)}`);
 		expect(q('api-erasure-window')).not.toBeNull();
+		expect(q('api-erasure-avert')?.textContent).toBe(PENDING.avert.de);
+		expect(q('api-erasure-pending')?.textContent).toBe(PENDING.notice.de.replace('{revoked}', day(revokedAtIso)));
 		expect(q('api-erasure-connected-again')).toBeNull();
 		expect(q('api-erasure-reconnected')).toBeNull();
-		expect(q('api-erasure-details')).toBeNull();
 		expect(q('api-reconnect')).toBeNull();
 	});
 
@@ -363,12 +379,14 @@ describe('a profile connected again while a provider\'s erasure still stands', (
 		expect(q('api-reconnect')).toBeNull();
 	});
 
-	it('connected under another tag, or with none recorded, past the hold: the dates only', async () => {
+	it('connected under another tag, or with none recorded, past the hold: the dates, that reconnecting does not stop it, and its text; no button', async () => {
 		const past = { ...n(7), holdUntil: new Date(Date.now() - 1000).toISOString() };
 		for (const grant of [{ state: 'connected', connected_by: 'cp-admin' }, { state: 'connected' }]) {
 			serve([{ ...revokedProfile, oauth_grant: grant }], { status: 200, body: { notices: [past] } });
 			await render();
 			expect(q('api-erasure-window')).not.toBeNull();
+			expect(q('api-erasure-avert')?.textContent).toBe(PENDING.avert.de);
+			expect(q('api-erasure-pending')?.textContent).toBe(PENDING.notice.de.replace('{revoked}', day(revokedAtIso)));
 			expect(q('api-erasure-reconnected')).toBeNull();
 			expect(q('api-erasure-notice')).toBeNull();
 			expect(q('api-reconnect')).toBeNull();
@@ -412,6 +430,15 @@ describe('the layout: the dates and the way out first, the long text closed belo
 		}
 	});
 
+	it('past the hold, connected again: the line and the text are the approved text in both languages', async () => {
+		const { setLocale, t, tf } = await import('../i18n.svelte.js');
+		for (const locale of ['de', 'en'] as const) {
+			setLocale(locale);
+			expect(t('apis.erasure_pending_avert'), locale).toBe(PENDING.avert[locale]);
+			expect(tf('apis.erasure_pending_notice', placeholders), locale).toBe(PENDING.notice[locale]);
+		}
+	});
+
 	it('the revocation line, the dates and the way out stand outside the details, and the details are closed', async () => {
 		serve([revokedProfile], { status: 200, body: { notices: [n(7)] } });
 		await render();
@@ -445,7 +472,9 @@ describe('the layout: the dates and the way out first, the long text closed belo
 	] as const)('past the hold no way out is in the page: %s', async (_name, profile, notice) => {
 		serve([profile()], { status: 200, body: { notices: [{ ...notice(7), holdUntil: new Date(Date.now() - 1000).toISOString() }] } });
 		await render();
-		expect(q('api-erasure-avert')).toBeNull();
+		// The slot of the way out holds, if anything, the line that reconnecting does not stop the erasure.
+		const slot = q('api-erasure-avert')?.textContent ?? null;
+		expect(slot === null || slot === PENDING.avert.de, String(slot)).toBe(true);
 		expect(target.textContent).not.toMatch(/Wählst du innerhalb von 14 Tagen/);
 	});
 });

@@ -303,6 +303,8 @@
 									<p data-testid="api-erasure-avert">{tf('apis.erasure_reconnected_avert', { who: view.who })}</p>
 								{:else if view.kind === 'connectedAgain'}
 									<p data-testid="api-erasure-avert">{t('apis.erasure_connected_again_avert')}</p>
+								{:else if view.kind === 'pending'}
+									<p data-testid="api-erasure-avert">{t('apis.erasure_pending_avert')}</p>
 								{/if}
 							{/if}
 							{#if viewLinks(view)}
@@ -318,7 +320,7 @@
 									<p data-testid="api-reconnect-not-yours">{t('apis.reconnect_not_yours')}</p>
 								{/if}
 							{/if}
-							{#if view.notice && view.kind !== 'pending'}
+							{#if view.notice}
 								{@const dates = { revoked: longDay(view.notice.revokedAt, getLocale()), earliest: longDay(view.notice.holdUntil, getLocale()), latest: longDay(view.notice.deadline, getLocale()) }}
 								<details data-testid="api-erasure-details">
 									<summary class="cursor-pointer text-text-subtle hover:text-text">{t('apis.erasure_details')}</summary>
@@ -328,6 +330,8 @@
 										<p class="mt-2" data-testid="api-erasure-reconnected">{tf('apis.erasure_reconnected_notice', { ...dates, who: view.who })}</p>
 									{:else if view.kind === 'connectedAgain'}
 										<p class="mt-2" data-testid="api-erasure-connected-again">{tf('apis.erasure_connected_again_notice', dates)}</p>
+									{:else if view.kind === 'pending'}
+										<p class="mt-2" data-testid="api-erasure-pending">{tf('apis.erasure_pending_notice', dates)}</p>
 									{/if}
 								</details>
 							{/if}

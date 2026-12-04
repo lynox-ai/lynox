@@ -76,7 +76,8 @@ export function noticeShows(notice: ProviderNotice | undefined, now: Date): noti
  *   `connected_by` is the refused grant's), or the owner adopted a mandate's connection. It names
  *   no one. The dates, the text and the button: the owner's reconnect still cancels them all.
  * - `pending`: connected otherwise past a hold (the owner's reconnect after it, or any of the
- *   above). The revocation line and the dates only.
+ *   above). The revocation line, the dates, the line that reconnecting does not stop the erasure,
+ *   and the text; no way out and no button.
  * - null: nothing to show.
  */
 export type RevocationView =
