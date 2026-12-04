@@ -89,8 +89,8 @@ export function redirectTmpdirForRun(): string {
  * `summariseRunRoot`, in the main process, so a worker that dies does not leave it behind. That
  * is the difference from a test that names `/dev/shm` itself.
  * ⚠ Not when the main process itself is killed: then nobody removes it, as with the run root, but
- * here it holds memory until the machine restarts. What it holds then is only what the tests
- * running at that moment had not cleaned up yet.
+ * here it holds memory until the machine restarts. What it holds then is what tests left there,
+ * which for files that clean up after themselves is only what was running at that moment.
  *
  * Returns the path, or `null` with the variable unset when the mount is missing, not writable, or
  * has less than `minFree` bytes free; a file then falls back to `tmpdir()`. One test in the bulk

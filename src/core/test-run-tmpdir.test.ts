@@ -169,10 +169,8 @@ describe('the globalSetup hook', () => {
       expect(existsSync(root)).toBe(true);
       // ⛔ The tmpfs root went before that throw. Move its removal below the throw and every other
       // test stays green, while each failed run leaves memory behind in /dev/shm.
-      if (shmUsable) {
-        expect(shm).toBeTruthy();
-        expect(existsSync(shm as string)).toBe(false);
-      }
+      // Only when the hook made one; that it does where there is room is the hook test's to pin.
+      if (shm !== undefined) expect(existsSync(shm)).toBe(false);
     } finally {
       if (locked) { chmodSync(locked, 0o700); rmSync(dirname(locked), { recursive: true, force: true }); }
       dropShm(shm);
