@@ -171,7 +171,7 @@ describe('T2 — a provider record ends no grant, so a later owner delete still 
   });
 
   it('a closing provider record (switch off) does not make a later owner delete cover nothing', () => {
-    e5On();
+    e5On(); providerOn(false);
     store.save(profile());
     expect(markRevoked(store, 'shop', T0)).toBe('closing');
     reconnect();
@@ -394,13 +394,20 @@ describe('T9/T15 — after the hold the erasure is bounded by day X, and the own
 });
 
 describe('T10 — the record is the notice: the switch decides, both directions', () => {
-  it('on → erasure with a hold; off → closing without one', () => {
+  it('on → erasure with a hold', () => {
     providerOn(true);
     store.save(profile());
     expect(markRevoked(store, 'shop', T0)).toBe('erasure');
     expect(providerRecords()[0]?.holdUntil).not.toBeNull();
     restoreSwitches.pop()!();
-    expect(api.providerErasureEnabled()).toBe(false);
+    expect(api.providerErasureEnabled(), 'the restore puts the default back, which is on').toBe(true);
+  });
+
+  it('off → closing without a hold', () => {
+    providerOn(false);
+    store.save(profile());
+    expect(markRevoked(store, 'shop', T0)).toBe('closing');
+    expect(providerRecords()[0]?.holdUntil).toBeNull();
   });
 });
 
@@ -469,6 +476,7 @@ describe('T17 — a broken insert throws instead of vanishing', () => {
 
 describe('T18 — a closing record written while the switch was off blocks nothing', () => {
   it('off → closing; on → the same grant\'s next refusal writes erasure', () => {
+    providerOn(false);
     store.save(profile());
     expect(markRevoked(store, 'shop', T0)).toBe('closing');
     providerOn();

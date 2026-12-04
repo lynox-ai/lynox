@@ -190,8 +190,8 @@ describe('only the api_setup delete writes an erasure record', () => {
 });
 
 describe('the promises the owner\'s notice of a provider\'s erasure rests on', () => {
-  it('a provider\'s refusal writes no erasure by default', () => {
-    expect(providerErasureEnabled(), 'providerErasureEnabled() is off by default; turning it on is a reviewed change that comes with the owner\'s notice').toBe(false);
+  it('a provider\'s refusal writes an erasure by default, now that the owner\'s notice exists', () => {
+    expect(providerErasureEnabled(), 'providerErasureEnabled() is on by default; turning it off again is a reviewed change, and so is a change to the owner\'s notice').toBe(true);
   });
 
   it('the engine sweeps at most every 15 minutes, with the interval the notice is written for', () => {

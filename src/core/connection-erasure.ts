@@ -64,12 +64,13 @@ export const PROVIDER_HOLD_MS = 14 * 24 * 60 * 60 * 1000;
 if (PROVIDER_HOLD_MS >= ERASURE_DEADLINE_MS) throw new Error('PROVIDER_HOLD_MS must be shorter than ERASURE_DEADLINE_MS');
 
 /**
- * Whether a provider's refusal of a grant writes an erasure. Off until the owner is told on the
- * record's start, with the text the owner reads: until then the refusal is no
- * instruction to erase, so it writes a closing record. A switch of its own, not the delete's: the
- * delete asks the person, this one does not.
+ * Whether a provider's refusal of a grant writes an erasure. On: the owner is told on the record's
+ * start, on the API page, with its dates, what is deleted and what stays, and the way out inside
+ * the hold. A switch of its own, not the delete's: the delete asks the person, this one does not.
+ * The record is still a closing one where `providerRecordKind` says so (an unstamped token, an
+ * empty covered set, a Shopify grant).
  */
-let providerErasure = false;
+let providerErasure = true;
 
 export function providerErasureEnabled(): boolean {
   return providerErasure;
