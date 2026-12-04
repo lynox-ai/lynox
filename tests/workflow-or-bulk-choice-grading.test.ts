@@ -81,7 +81,7 @@ describe('workflow or bulk — grading', () => {
   it('gives the engine\'s reason for each request it refuses before sending', () => {
     expect(blockedText(gql('{ shop { name } }', {}))).toMatch(/cannot read/);
     expect(blockedText({ method: 'POST', url: graphql, headers: json, body: JSON.stringify({ title: 'x' }) })).toBe(`Blocked: the request ${GRAPHQL_NOT_A_REQUEST_REFUSAL}`);
-    expect(blockedText(gql('{ shop { name } }', json, `${graphql}?x=1`))).toMatch(/with a query string/);
+    expect(blockedText(gql('{ shop { name } }', json, `${graphql}?x=1`))).toMatch(/GraphQL write with a query string/);
     expect(blockedText({ method: 'GET', url: `${graphql}?query=${encodeURIComponent('mutation { productDelete(input: {id: "1"}) { deletedProductId } }')}` })).toMatch(/mutation in its URL/);
   });
 
