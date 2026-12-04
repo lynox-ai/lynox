@@ -107,7 +107,7 @@ import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, t
 import type { ApprovalStore } from '../core/approval-store.js';
 import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
-import { allowedTargetsOf } from '../core/allowed-targets.js';
+import { allowedTargetsOf, headlessRunTargets } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
@@ -7712,9 +7712,19 @@ export class LynoxHTTPApi {
       // What an answer here may show as links; every other address renders as text. A thread from
       // before the record has none, and shows every address as text.
       // A set that cannot be read is empty: every link renders as text, and the chat still opens.
+      // The thread a run with no chat asks its questions in has the run's id, and adds what that
+      // run recorded (`headlessRunTargets`); any other thread adds nothing.
+      // A run that cannot be read adds nothing, and the thread keeps its own set.
+      let ofRun: ReturnType<typeof headlessRunTargets> = [];
+      try {
+        const history = engine.getRunHistory();
+        if (history) ofRun = headlessRunTargets(params['id'], (id) => history.getPipelineRunOrigin(id), (key) => threadStore.allowedTargets(key));
+      } catch {
+        ofRun = [];
+      }
       let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
       try {
-        allowedTargets = allowedTargetsOf(threadStore.ownerTypedTexts(params['id']!), threadStore.allowedTargets(allowedTargetsKey({ thread: params['id']! })));
+        allowedTargets = allowedTargetsOf(threadStore.ownerTypedTexts(params['id']!), [...threadStore.allowedTargets(allowedTargetsKey({ thread: params['id']! })), ...ofRun]);
       } catch {
         allowedTargets = [];
       }
@@ -12095,7 +12105,18 @@ export class LynoxHTTPApi {
       if (!requireService(res, store, 'Artifact store')) return;
       const artifact = store.get(params['id']!);
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
-      jsonResponse(res, 200, artifact);
+      // An artifact no chat made reads its links from the run with no chat that saved it
+      // (`ArtifactMeta.runId`); one a chat made reads them from that chat's thread, as before.
+      if (artifact.threadId !== '') { jsonResponse(res, 200, artifact); return; }
+      let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
+      try {
+        const history = engine.getRunHistory();
+        const threads = engine.getThreadStore();
+        if (history && threads) allowedTargets = allowedTargetsOf([], headlessRunTargets(artifact.runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key)));
+      } catch {
+        allowedTargets = [];
+      }
+      jsonResponse(res, 200, { ...artifact, allowedTargets });
     }, free('re-syncs the artifact index with the files on disk before reading')));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/artifacts/:id', async (_req, res, params) => {

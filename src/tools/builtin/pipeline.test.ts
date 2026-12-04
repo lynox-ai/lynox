@@ -1627,6 +1627,38 @@ describe('runSavedWorkflow', () => {
     expect(result.originRefusals).toEqual([refusal]);
   });
 
+  it('a run with no chat records what its steps read under its own run id, the one it runs under', async () => {
+    const id = seedSavedWorkflow();
+    const written: Array<[string, string, string]> = [];
+    const threadStore = { addAllowedTarget: (key: string, source: string, address: string) => { written.push([key, source, address]); } };
+    let ranAs: string | undefined;
+    mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runId?: string; runTaint?: { allowedTargets?: { noteRead(u: string): void; runId?: string } } }) => {
+      ranAs = opts.runId;
+      expect(opts.runTaint?.allowedTargets?.runId).toBe(opts.runId);
+      // A step's 2xx read, as `http_request` notes it on the agent's holder.
+      opts.runTaint?.allowedTargets?.noteRead('https://www.gold.de/kurse/goldpreis/');
+      return makeRunState({ runId: opts.runId ?? 'none' });
+    });
+    const result = await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, toolContext: { threadStore } as never });
+    expect(ranAs).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(result.runId).toBe(ranAs);
+    expect(written).toEqual([[`run:${ranAs}`, 'read', 'https://www.gold.de/kurse/goldpreis/']]);
+  });
+
+  it('a run whose caller holds its id records under that id', async () => {
+    const id = seedSavedWorkflow();
+    const written: string[] = [];
+    const threadStore = { addAllowedTarget: (key: string) => { written.push(key); } };
+    const held = '0b6f9a52-1c1e-4d43-9b7e-2f0b1c9d8e11';
+    mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runId?: string; runTaint?: { allowedTargets?: { noteListed(u: string[]): void } } }) => {
+      expect(opts.runId).toBe(held);
+      opts.runTaint?.allowedTargets?.noteListed(['https://www.lbma.org.uk/']);
+      return makeRunState({ runId: held });
+    });
+    await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, runId: held, toolContext: { threadStore } as never });
+    expect(written).toEqual([`run:${held}`]);
+  });
+
   it('a send its steps refused before the run threw still comes back with the failure', async () => {
     const id = seedSavedWorkflow();
     const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };

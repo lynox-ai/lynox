@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { AllowedTargets, allowedTargetsOf, conversationTargetSink, mayHoldVaultValue, typedTargets } from './allowed-targets.js';
+import { AllowedTargets, allowedTargetsOf, conversationTargetSink, headlessRunTargets, mayHoldVaultValue, runTargetSink, typedTargets } from './allowed-targets.js';
 
 describe('AllowedTargets', () => {
   it('keeps each address in the form it is fetched in, with its source, and writes it once', () => {
@@ -103,5 +103,43 @@ describe('conversationTargetSink', () => {
     new AllowedTargets(conversationTargetSink(() => undefined, () => 'thread:a', () => Promise.reject(new Error('closed')))).noteRead('https://z.example/');
     await new Promise((r) => setTimeout(r, 0));
     expect(events).toHaveLength(2);
+  });
+});
+
+describe('the set of a run with no chat', () => {
+  const RUN = '6c1d3f0e-8a2b-4c5d-9e7f-0a1b2c3d4e5f';
+
+  it('writes what the run reads under the run\'s key, and nothing live', () => {
+    const rows: Array<[string, string, string]> = [];
+    const targets = new AllowedTargets(runTargetSink(() => ({ addAllowedTarget: (k, s, a) => { rows.push([k, s, a]); } }), RUN), RUN);
+    targets.noteRead('https://www.gold.de/kurse/goldpreis/');
+    targets.noteListed(['https://www.lbma.org.uk/']);
+    expect(targets.runId).toBe(RUN);
+    expect(rows).toEqual([
+      [`run:${RUN}`, 'read', 'https://www.gold.de/kurse/goldpreis/'],
+      [`run:${RUN}`, 'listed', 'https://www.lbma.org.uk/'],
+    ]);
+  });
+
+  it('a store that throws loses only that target', () => {
+    const targets = new AllowedTargets(runTargetSink(() => ({ addAllowedTarget: () => { throw new Error('locked'); } }), RUN), RUN);
+    expect(() => targets.noteRead('https://www.gold.de/')).not.toThrow();
+  });
+
+  const recorded = (key: string) => (key === `run:${RUN}` ? [{ address: 'https://www.gold.de/', source: 'read' as const }] : []);
+
+  it('is read for a run that exists and that no chat started', () => {
+    expect(headlessRunTargets(RUN, () => null, recorded)).toEqual([{ address: 'https://www.gold.de/', source: 'read' }]);
+    expect(headlessRunTargets(RUN, () => '', recorded)).toEqual([{ address: 'https://www.gold.de/', source: 'read' }]);
+  });
+
+  it('an unknown or empty id, or a run a chat started, reads the empty set', () => {
+    const asked: string[] = [];
+    const record = (key: string) => { asked.push(key); return recorded(key); };
+    expect(headlessRunTargets(undefined, () => null, record)).toEqual([]);
+    expect(headlessRunTargets('', () => null, record)).toEqual([]);
+    expect(headlessRunTargets(RUN, () => undefined, record)).toEqual([]);
+    expect(headlessRunTargets(RUN, () => 'thread-of-a-chat', record)).toEqual([]);
+    expect(asked).toEqual([]);
   });
 });
