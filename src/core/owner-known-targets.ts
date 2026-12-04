@@ -64,11 +64,12 @@ const DOCUMENT_ID_IN_TEXT = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-
  */
 const DOCS_PATH = /^\/(?:a\/[^/]+\/)?(?:document|spreadsheets)\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
 const DOCS_HOST = 'docs.google.com';
-/** The path of a file on drive.google.com, for its ID: `/file/d/<id>`. */
-const DRIVE_PATH = /^\/file\/d\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
+/** The path of a file or a folder on drive.google.com, for its ID: `/file/d/<id>`, or
+ *  `/drive/folders/<id>` with an account index (`/drive/u/<n>/folders/<id>`) where Google puts one. */
+const DRIVE_PATH = /^\/(?:file\/d|drive\/(?:u\/\d+\/)?folders)\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
 const DRIVE_HOST = 'drive.google.com';
 
-/** The ID the address of a document, a spreadsheet or a Drive file holds, on Google's own host, or `null`. */
+/** The ID the address of a document, a spreadsheet or a Drive file or folder holds, on Google's own host, or `null`. */
 function documentIdOfUrl(url: string): string | null {
   try {
     const parsed = new URL(url);
@@ -121,7 +122,9 @@ export function targetsInText(text: string): { mail: Set<string>; host: Set<stri
 function namedIn(texts: readonly string[], target: SendTarget): boolean {
   for (const text of texts) {
     const found = targetsInText(text);
-    if ((target.kind === 'mail' ? found.mail : target.kind === 'document' ? found.document : found.host).has(target.value)) return true;
+    // A calendar ID is written as an address: the owner names it as one.
+    const tokens = target.kind === 'mail' || target.kind === 'calendar' ? found.mail : target.kind === 'document' ? found.document : found.host;
+    if (tokens.has(target.value)) return true;
   }
   return false;
 }

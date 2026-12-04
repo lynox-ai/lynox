@@ -91,6 +91,10 @@ export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<Docs
     // asked about). Read from `document_id` as the handler writes to it; an ID in any other shape
     // is unknown. Before the handler runs, so the read before an append waits for the answer too.
     writeTargetsWhenLatched: (input) => (input.action === 'append' || input.action === 'replace' ? documentTargets(input.document_id) : null),
+    // The document a write lands in, as the read row names it; a create names none yet.
+    outwardWriteTarget: (input) => (input.action === 'append' || input.action === 'replace'
+      ? namedTarget([['document', input.document_id === undefined ? undefined : withoutAddresses(input.document_id)]]) || null
+      : null),
     // `append` reads the document before it writes, to find its end.
     outwardRead: (input) => (input.action === 'read' || input.action === 'append' ? `${input.action} ${namedTarget([['document', input.document_id === undefined ? undefined : withoutAddresses(input.document_id)]])}`.trimEnd() : null),
     destructive: {

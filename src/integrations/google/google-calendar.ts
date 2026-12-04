@@ -15,8 +15,8 @@ import type { ConsentAction } from '../../contract/prompt.js';
 import { GOOGLE_DIALOG, type DialogLanguage } from '../../tools/dialog-text.js';
 import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
-import { ADDRESS_PLACEHOLDER, namedTarget } from '../../core/audit-log.js';
-import { mailTargets, normalizeMailTarget, type SendTarget } from '../../core/send-target.js';
+import { ADDRESS_PLACEHOLDER, namedTarget, withoutAddresses } from '../../core/audit-log.js';
+import { calendarTargets, mailTargets, normalizeMailTarget, type SendTarget } from '../../core/send-target.js';
 
 // === Types ===
 
@@ -158,6 +158,25 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
     // in `updates.attendees` counts as one given in `attendees`. A body that cannot be built is
     // not sent, and names no one.
     sendTargets: (input) => calendarSendTargets(input),
+    // The calendar a write goes to, once the conversation read something from outside: one the
+    // owner did not name is asked about (`Agent._checkSendOrigin`). The account's own calendar
+    // (`primary`, or its own address) is never a target: no outside text can make it someone
+    // else's. Read in a pass of its own after the guests, which are checked on every call.
+    writeTargetsWhenLatched: (input) => {
+      if (!CALENDAR_WRITE_ACTIONS.has(input.action)) return null;
+      const own = getAuth()?.grantEmail?.trim().toLowerCase();
+      const targets = calendarTargets(input.calendar_id);
+      return own === undefined || own === '' ? targets : targets.filter((t) => t.value !== own);
+    },
+    // The calendar and the event a write lands in, as the read row names them; a calendar that is
+    // not the account's own stands as a placeholder, like a read's (it carries its owner's address).
+    outwardWriteTarget: (input) => {
+      if (!CALENDAR_WRITE_ACTIONS.has(input.action)) return null;
+      const own = getAuth()?.grantEmail?.trim().toLowerCase();
+      const id = input.calendar_id ?? 'primary';
+      const shown = id === 'primary' || (own !== undefined && own !== '' && id.trim().toLowerCase() === own) ? id : ADDRESS_PLACEHOLDER;
+      return namedTarget([['calendar', shown], ['event', input.event_id === undefined ? undefined : withoutAddresses(input.event_id)]]) || null;
+    },
     // Which calendars were read, never what they hold. A calendar id reads only as `primary` or
     // the connected account's own address; any other is someone else's (a shared calendar
     // carries its owner's address) and is replaced, since a recipient is not named in a row.

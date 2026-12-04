@@ -14,7 +14,7 @@ import { GOOGLE_DIALOG } from '../../tools/dialog-text.js';
 import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
-import { mailTargets } from '../../core/send-target.js';
+import { documentTargets, mailTargets, type SendTarget } from '../../core/send-target.js';
 
 // === Types ===
 
@@ -125,6 +125,37 @@ function formatFileSize(bytes: string | undefined): string {
 
 // === Tool Creation ===
 
+/**
+ * The files and folders a write action goes to, as the handler writes to them: the folder an upload
+ * or a new document lands in (none: My Drive), the file a move takes and the folder it puts it in
+ * (`root`: My Drive, never a target), and the file a share gives away. `null` for a read. A missing
+ * or malformed ID cannot be read (`documentTargets` throws), and unknown counts as foreign.
+ */
+function driveWriteTargets(input: DriveInput): SendTarget[] | null {
+  const as = (role: 'file' | 'folder', id: unknown): SendTarget[] => documentTargets(id).map((t) => ({ ...t, role }));
+  switch (input.action) {
+    case 'upload': case 'create_doc':
+      return input.folder_id === undefined ? [] : as('folder', input.folder_id);
+    case 'move':
+      return [...as('file', input.file_id), ...(input.target_folder_id === 'root' ? [] : as('folder', input.target_folder_id))];
+    case 'share':
+      return as('file', input.file_id);
+    default:
+      return null;
+  }
+}
+
+/** What a write's trail row names as its target: the file and the folder, by ID. */
+function driveWriteTargetRow(input: DriveInput): string | null {
+  const id = (v: string | undefined): string | undefined => (v === undefined ? undefined : withoutAddresses(v));
+  switch (input.action) {
+    case 'upload': case 'create_doc': return namedTarget([['folder', id(input.folder_id)]]) || null;
+    case 'move': return namedTarget([['file', id(input.file_id)], ['folder', id(input.target_folder_id)]]) || null;
+    case 'share': return namedTarget([['file', id(input.file_id)]]) || null;
+    default: return null;
+  }
+}
+
 const DRIVE_WRITE_ACTIONS = new Set<DriveInput['action']>(['upload', 'create_doc', 'move', 'share']);
 
 export function createDriveTool(getAuth: () => GoogleAuth | null): ToolEntry<DriveInput> {
@@ -133,6 +164,12 @@ export function createDriveTool(getAuth: () => GoogleAuth | null): ToolEntry<Dri
     // A share sends the file to the address it names. No other action names a recipient.
     // A share without an address is unreadable: nobody can see whom it would go to.
     sendTargets: (input) => (input.action !== 'share' ? null : mailTargets([typeof input.email === 'string' ? input.email : ''])),
+    // The file and the folder a write goes to, once the conversation read something from outside:
+    // one the owner did not name, and this conversation did not create, is asked about. A share's
+    // file is read in a pass of its own after its address (`Agent._checkSendOrigin`).
+    writeTargetsWhenLatched: (input) => driveWriteTargets(input),
+    // The file and the folder a write lands in, as the read row names them; never content.
+    outwardWriteTarget: (input) => driveWriteTargetRow(input),
     // A search names only that it searched: its query can name a customer. `move` reads the
     // file's folders before it moves it.
     outwardRead: (input) => {
@@ -331,6 +368,8 @@ async function handleSearch(auth: GoogleAuth, input: DriveInput): Promise<string
 
 async function handleRead(auth: GoogleAuth, input: DriveInput): Promise<string> {
   if (!input.file_id) return 'Error: "file_id" is required for action "read".';
+  // Put into the address as given: a path, a dot segment or a query in it would reach another file or request.
+  if (!isFileId(input.file_id)) return 'Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.';
 
   // First get file metadata
   const metaResponse = await driveFetch(auth, `${DRIVE_BASE}/files/${input.file_id}?fields=id,name,mimeType,size`, {
@@ -492,6 +531,8 @@ async function handleList(auth: GoogleAuth, input: DriveInput): Promise<string> 
   const maxResults = Math.min(input.max_results ?? 20, 100);
   let query = 'trashed = false';
   if (input.folder_id) {
+    // Put into the query between quotes as given: a quote in it would end the folder and widen the query.
+    if (input.folder_id !== 'root' && !isFileId(input.folder_id)) return 'Error: "folder_id" must be a bare Google folder ID (letters, digits, _ and -) or "root". Nothing was listed.';
     query += ` and '${input.folder_id}' in parents`;
   }
 
@@ -576,6 +617,7 @@ async function handleMove(auth: GoogleAuth, input: DriveInput, agent: IAgent): P
 async function handleShare(auth: GoogleAuth, input: DriveInput): Promise<string> {
   if (!input.file_id) return 'Error: "file_id" is required for action "share".';
   if (!input.email) return 'Error: "email" is required for action "share".';
+  if (!isFileId(input.file_id)) return 'Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was shared.';
 
   const response = await driveFetch(auth, `${DRIVE_BASE}/files/${input.file_id}/permissions`, {
     method: 'POST',
