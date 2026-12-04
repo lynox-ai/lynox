@@ -203,6 +203,67 @@ describe('gate-record — the record itself', () => {
     expect(evaluate({ body: record({ mutations: 'lots killed' }), head: HEAD, files: CODE }).ok).toBe(false);
   });
 
+  // An equivalent mutant cannot be killed by any test. Without a slot it was argued in
+  // prose and left out of the count; the slot is worth having only with a reason per mutant.
+  describe('`mutations:` — equivalent mutants, each with a structural reason', () => {
+    const E3 = 'E3: `last` is never hidden at the check because the push and `shown()` happen in one statement';
+    const N7 = 'N7: every target name of REST_FIELD_NAMES is in SHOPIFY_CONTEXT_FIELDS, so the guard never decides';
+    const ev = (mutations: string) => evaluate({ body: record({ mutations }), head: HEAD, files: CODE });
+
+    it('accepts one and two equivalent mutants, each named with a reason (control)', () => {
+      expect(ev(`31 killed, 0 survived, 1 equivalent (${E3})`).ok).toBe(true);
+      expect(ev(`9 killed, 0 survived, 2 equivalent (${E3}; ${N7})`).ok).toBe(true);
+      // Spacing is not the author's to get exactly right.
+      expect(ev(`31 killed, 0 survived ,  1 equivalent  ( ${E3} ) `).ok).toBe(true);
+    });
+
+    it('refuses a count with no reasons, or fewer entries than the count', () => {
+      for (const m of ['31 killed, 0 survived, 1 equivalent', '31 killed, 0 survived, 1 equivalent ()', `9 killed, 0 survived, 2 equivalent (${E3})`]) {
+        const v = ev(m);
+        expect(v.ok, m).toBe(false);
+      }
+      expect(ev('31 killed, 0 survived, 1 equivalent ()').errors.join(' ')).toContain('`<empty>` is not `<name>: <reason>`');
+      expect(ev('31 killed, 0 survived, 1 equivalent').errors.join(' ')).toContain('<n> equivalent (<name>: <reason>; …)');
+      expect(ev(`9 killed, 0 survived, 2 equivalent (${E3})`).errors.join(' ')).toContain('counts 2 equivalent mutant(s) and names 1');
+    });
+
+    it('refuses more entries than the count', () => {
+      const v = ev(`9 killed, 0 survived, 1 equivalent (${E3}; ${N7})`);
+      expect(v.ok).toBe(false);
+      expect(v.errors.join(' ')).toContain('counts 1 equivalent mutant(s) and names 2');
+    });
+
+    it('refuses a result where the structure belongs, and a reason too short to name one', () => {
+      for (const reason of ['no test kills it', 'it cannot be killed by any test', 'equivalent', 'the mutant is equivalent so no test can catch it', 'it cannot be killed by any test at all', 'we found no test that would kill it', 'guard is dead code']) {
+        const v = ev(`31 killed, 0 survived, 1 equivalent (E3: ${reason})`);
+        expect(v.ok, reason).toBe(false);
+        expect(v.errors.join(' '), reason).toContain('does not name why');
+      }
+    });
+
+    it('refuses an entry without a name, and a name given twice', () => {
+      const v = ev('31 killed, 0 survived, 1 equivalent (the push and shown() happen in one statement here)');
+      expect(v.ok).toBe(false);
+      expect(v.errors.join(' ')).toContain('is not `<name>: <reason>`');
+      const twice = ev(`9 killed, 0 survived, 2 equivalent (${E3}; ${E3})`);
+      expect(twice.ok).toBe(false);
+      expect(twice.errors.join(' ')).toContain('named twice');
+    });
+
+    it('refuses `0 equivalent`, and still refuses a survivor next to an equivalent', () => {
+      expect(ev('31 killed, 0 survived, 0 equivalent ()').errors.join(' ')).toContain('leave the clause out');
+      const v = ev(`30 killed, 1 survived, 1 equivalent (${E3})`);
+      expect(v.ok).toBe(false);
+      expect(v.errors.join(' ')).toContain('survivor');
+    });
+
+    it('a malformed clause gets the message that names both forms', () => {
+      const v = ev('31 killed, 0 survived, 1 equivalent: E3 is fine');
+      expect(v.ok).toBe(false);
+      expect(v.errors.join(' ')).toContain('<n> equivalent (<name>: <reason>; …)');
+    });
+  });
+
   it('rejects a gate name it does not know', () => {
     // A typo'd gate is a gate that did not run, claimed in a way that looks like
     // it did — the exact substitution this guard exists to stop.

@@ -1622,11 +1622,14 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
       );
     }
 
-    const mut = /^\s*(\d+)\s+killed\s*[,/]\s*(\d+)\s+survived\s*$/.exec(f.mutations ?? '');
+    const mut = MUTATIONS_LINE.exec(f.mutations ?? '');
     if (!mut) {
-      errors.push('`mutations:` must read `<n> killed, <n> survived`');
-    } else if (Number(mut[2]) > 0) {
-      errors.push(`${mut[2]} surviving mutation(s) reported — a survivor means no test covers that line`);
+      errors.push('`mutations:` must read `<n> killed, <n> survived`, or with equivalent mutants `<n> killed, <n> survived, <n> equivalent (<name>: <reason>; …)`');
+    } else {
+      if (Number(mut[2]) > 0) {
+        errors.push(`${mut[2]} surviving mutation(s) reported — a survivor means no test covers that line`);
+      }
+      errors.push(...equivalentErrors(mut[3], mut[4]));
     }
   }
 
@@ -1730,6 +1733,78 @@ export function readEventPr(path) {
 export const DELTA_LINE_MARK = 'export function ' + 'deltaRangeErrors(';
 /** `clean on <from>..<to>`: abbreviated or full commit ids, lower-case hex. */
 export const DELTA_RANGE = /^clean on ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})$/;
+
+/**
+ * ⭐ EQUIVALENT MUTANTS.
+ *
+ * A mutant that changes no behaviour cannot be killed by any test. Before this the field knew
+ * only `killed` and `survived`, and a survivor fails the check — so the equivalent mutant was
+ * either reported as a survivor (and blocked the merge wrongly) or left out of the count and
+ * argued in the body's prose (four times in both repos), where no check reads it, and a reader
+ * of `21 killed, 0 survived` does not learn that three mutants were argued away.
+ *
+ * The form: `<n> killed, <n> survived, <n> equivalent (<name>: <reason>; <name>: <reason>)`, as
+ * the mutation runner prints it for mutants its spec marks `"equivalent": "<reason>"` and that
+ * survived.
+ *
+ * ⛔ The count alone would be worse than the prose it replaces: "equivalent" is the most convenient
+ * word for a mutant one could not kill, and from outside it cannot be told apart from "I found no
+ * test". So the clause carries a reason PER MUTANT, named, and the number must match the entries.
+ * The reason must name the STRUCTURE the equivalence follows from ("`last` is never hidden at the
+ * check: the push and `shown()` are one statement"), not a result ("no test kills it"). What this
+ * check computes is the shape: one entry per counted mutant, distinct names, a reason of at least
+ * `EQUIVALENT_REASON_MIN_WORDS` words that is not made of result words alone. Whether the reason is
+ * TRUE stays the author's word, like every line here; a reviewer reads it where it now stands.
+ */
+export const MUTATIONS_LINE = /^\s*(\d+)\s+killed\s*[,/]\s*(\d+)\s+survived(?:\s*,\s*(\d+)\s+equivalent\s*\((.*)\))?\s*$/;
+/** The fewest words an equivalent mutant's reason may have. */
+export const EQUIVALENT_REASON_MIN_WORDS = 6;
+/** Words that state a RESULT; a reason made of these alone names no structure. */
+const RESULT_WORDS = new Set([
+  'a', 'an', 'the', 'it', 'is', 'are', 'be', 'was', 'this', 'that', 'mutant', 'mutants', 'mutation',
+  'equivalent', 'no', 'not', 'any', 'can', 'cannot', "can't", 'could', 'never', 'test', 'tests', 'kill',
+  'kills', 'killed', 'survive', 'survives', 'survived', 'unkillable', 'catch', 'catches', 'caught',
+  'by', 'so', 'and', 'or', 'of', 'to', 'because', 'behaviour', 'behavior', 'change', 'changes', 'same',
+  'at', 'all', 'in', 'on', 'for', 'with', 'here', 'there', 'ever', 'one', 'we', 'i', 'found', 'find',
+  'none', 'nothing', 'do', 'does', 'did', 'has', 'have', 'would', 'will', 'possible', 'really', 'simply',
+]);
+
+/**
+ * What is wrong with the equivalent clause of a `mutations:` line, as messages.
+ * @param {string | undefined} count  the number before `equivalent`, undefined when there is no clause
+ * @param {string | undefined} list   the text inside the parentheses
+ */
+export function equivalentErrors(count, list) {
+  if (count === undefined) return [];
+  const n = Number(count);
+  const how = 'Write `<n> equivalent (<name>: <reason>; <name>: <reason>)`, one entry per mutant, as the mutation runner prints it.';
+  if (n === 0) return ['`mutations:` says `0 equivalent`: leave the clause out when no mutant is equivalent.'];
+  const entries = (list ?? '').split(';').map((s) => s.trim());
+  const errors = [];
+  if (entries.length !== n) {
+    errors.push(`\`mutations:\` counts ${n} equivalent mutant(s) and names ${entries.filter(Boolean).length}; each one needs its own entry. ${how}`);
+  }
+  const seen = new Set();
+  for (const e of entries) {
+    const m = /^([^\s:;]+)\s*:\s*(.*)$/.exec(e);
+    if (!m) {
+      errors.push(`\`${e || '<empty>'}\` is not \`<name>: <reason>\`. ${how}`);
+      continue;
+    }
+    const [, name, reason] = m;
+    if (seen.has(name)) errors.push(`the equivalent mutant \`${name}\` is named twice.`);
+    seen.add(name);
+    const words = reason.toLowerCase().split(/[^\p{L}\p{N}'_`]+/u).filter(Boolean);
+    if (words.length < EQUIVALENT_REASON_MIN_WORDS || words.every((w) => RESULT_WORDS.has(w.replace(/`/g, '')))) {
+      errors.push(
+        `the reason for \`${name}\` (\`${reason || '<empty>'}\`) does not name why the mutant cannot change behaviour.`,
+        `Name the structure it follows from, in at least ${EQUIVALENT_REASON_MIN_WORDS} words — what makes the mutated line`,
+        'unreachable or its result identical — not the result ("no test kills it").',
+      );
+    }
+  }
+  return errors;
+}
 
 /**
  * ⭐ THE MODEL OF THE SECURITY ROUND.
