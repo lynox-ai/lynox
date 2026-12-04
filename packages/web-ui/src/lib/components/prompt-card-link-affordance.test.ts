@@ -28,7 +28,9 @@ beforeAll(() => {
 	css = compile(SOURCE, { filename: 'ChatView.svelte', css: 'external', generate: 'client' }).css?.code ?? '';
 	scope = /div\[data-prompt-markdown\]\.(svelte-[a-z0-9]+)/.exec(css)?.[1] ?? '';
 	const style = document.createElement('style');
-	style.textContent = css;
+	// The container's own Tailwind class `[&_strong]:text-text` lives in the utilities layer, not in
+	// the component's stylesheet; a stand-in with the same specificity puts that pressure on `strong`.
+	style.textContent = `[data-prompt-markdown] strong { color: rgb(1, 2, 3); }\n${css}`;
 	document.head.append(style);
 });
 
@@ -80,9 +82,14 @@ describe('a link in the permission prompt', () => {
 		expect(getComputedStyle(strong!).color).toBe('var(--color-accent-text)');
 	});
 
-	it('the "not checked" note beside it is plain text: no link, no underline', () => {
+	it('control: bold words outside a link take the container\'s bold colour', () => {
+		const box = prompt('Ein **fettes** Wort.');
+		expect(getComputedStyle(box.querySelector('strong')!).color).toBe('rgb(1, 2, 3)');
+	});
+
+	it('the "not checked" note beside it is plain text, not a link', () => {
 		const box = prompt(`Öffne [gold.de](${KNOWN}) und [LBMA](https://www.lbma.org.uk).`);
 		expect(box.textContent).toContain('LBMA (lbma.org.uk, nicht geprüft)');
-		expect(getComputedStyle(box.querySelector('p') ?? box).textDecorationLine).not.toBe('underline');
+		expect([...box.querySelectorAll('a')].map((a) => a.textContent)).toEqual(['gold.de']);
 	});
 });
