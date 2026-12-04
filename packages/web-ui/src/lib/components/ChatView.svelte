@@ -30,6 +30,7 @@
 		submitSecret,
 		cancelSecret,
 		getPendingMailConnect,
+		getPendingTestQuestion,
 		getMailConnectGeneration,
 		submitMailConnect,
 		cancelMailConnect,
@@ -1774,6 +1775,7 @@
 		pendingSecret ? sanitizeFramingField(pendingSecret.prompt, 1200) : '',
 	);
 	const pendingMailConnect = $derived(getPendingMailConnect());
+	const pendingTestQuestion = $derived(getPendingTestQuestion());
 	const chatError = $derived(getChatError());
 	// After an answer that named no question, focus goes to the sentence, not to a button of the
 	// card that came back: that card may ask something else, and a button with focus is one key away.
@@ -3881,6 +3883,15 @@
 					</div>
 				{/if}
 			</div>
+		</div>
+	{/if}
+
+	<!-- A member's test question, as the owner sees it (U-529): whom it waits for, and why the owner
+	     does not answer. None of its words: they come from a proposal the owner has not confirmed.
+	     The engine refuses the owner's answer, so there is no card to answer it with. -->
+	{#if pendingTestQuestion}
+		<div data-pending-prompt data-prompt-kind="test-question" tabindex="-1" class="border-t border-border bg-bg-subtle px-4 py-3">
+			<p class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto text-sm text-text-muted break-words">{tf('chat.test_question_owner', { who: pendingTestQuestion.who })}</p>
 		</div>
 	{/if}
 

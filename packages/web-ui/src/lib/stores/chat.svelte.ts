@@ -531,6 +531,9 @@ export interface MailConnectPromptView {
 	origin?: PromptOrigin;
 }
 let pendingMailConnect = $state<MailConnectPromptView | null>(null);
+/** A question a member's test run by hand asks, as the owner sees it (U-529): who it waits for, and
+ *  nothing of its words. The engine refuses the owner's answer to it, so there is no card. */
+let pendingTestQuestion = $state<{ promptId: string; who: string } | null>(null);
 let mailConnectGeneration = $state(0);
 
 // Pipeline-status-v2 PromptAnchor inputs. Both reset on newChat /
@@ -2911,6 +2914,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			if (pendingTabsPrompt?.promptId === promptId) pendingTabsPrompt = null;
 			if (pendingSecretPrompt?.promptId === promptId) pendingSecretPrompt = null;
 			if (pendingMailConnect?.promptId === promptId) pendingMailConnect = null;
+			if (pendingTestQuestion?.promptId === promptId) pendingTestQuestion = null;
 			break;
 		}
 		case 'secret_prompt':
@@ -3686,6 +3690,10 @@ export function getPendingMailConnect() {
 	return pendingMailConnect;
 }
 
+export function getPendingTestQuestion() {
+	return pendingTestQuestion;
+}
+
 export function getMailConnectGeneration() {
 	return mailConnectGeneration;
 }
@@ -3720,7 +3728,13 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 		if (sessionId !== sid) return null;
 		// This call got the server's word on what is open; a failed one knows nothing about it.
 		onAnswered?.(data['pending'] === false);
+		pendingTestQuestion = null;
 		if (!data['pending']) return null;
+		// A member's test question, as the owner is shown it: only whom it waits for (U-529).
+		if (typeof data['testQuestionOf'] === 'string' && data['testQuestionOf'].length > 0) {
+			pendingTestQuestion = { promptId: String(data['promptId'] ?? ''), who: data['testQuestionOf'] };
+			return 'other';
+		}
 
 		const promptType = data['promptType'] as string;
 		const kind = data['kind'] as string | undefined;
@@ -4488,6 +4502,7 @@ export function newChat() {
 	pendingTabsPrompt = null;
 	pendingSecretPrompt = null;
 	pendingMailConnect = null;
+	pendingTestQuestion = null;
 	pendingChangeset = null;
 	rollbackStopped = null;
 	changesetLoading = false;
@@ -4958,6 +4973,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 	// independently). See PR #236 review.
 	pendingSecretPrompt = null;
 	pendingMailConnect = null;
+	pendingTestQuestion = null;
 	pendingChangeset = null;
 	rollbackStopped = null;
 	changesetLoading = false;

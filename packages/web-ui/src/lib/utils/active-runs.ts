@@ -21,6 +21,8 @@ export type ActiveRunStatus = 'running' | 'awaiting_input' | 'interrupted';
 export interface ActiveRun {
 	threadId: string;
 	status: ActiveRunStatus;
+	/** For the owner: the member a test question waits for, who alone may answer it (U-529). */
+	testQuestionOf?: string;
 }
 
 function isActiveRunStatus(s: unknown): s is ActiveRunStatus {
@@ -40,9 +42,11 @@ export function parseActiveRuns(body: unknown): ActiveRun[] {
 	const out: ActiveRun[] = [];
 	for (const r of runs) {
 		if (typeof r !== 'object' || r === null) continue;
-		const { threadId, status } = r as { threadId?: unknown; status?: unknown };
+		const { threadId, status, testQuestionOf } = r as { threadId?: unknown; status?: unknown; testQuestionOf?: unknown };
 		if (typeof threadId === 'string' && threadId.length > 0 && isActiveRunStatus(status)) {
-			out.push({ threadId, status });
+			out.push(status === 'awaiting_input' && typeof testQuestionOf === 'string' && testQuestionOf.length > 0
+				? { threadId, status, testQuestionOf }
+				: { threadId, status });
 		}
 	}
 	return out;
