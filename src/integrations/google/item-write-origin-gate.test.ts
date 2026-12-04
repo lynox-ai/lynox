@@ -431,6 +431,8 @@ describe('the owner\'s question in German (U-536)', () => {
           const shown = promptSegments(originAsk(tool, { ...input }, noun, { values: [...values], unreadable: false }, origin, lang)).filter((p) => p.kind === 'value').map((p) => p.text);
           expect(shown.slice(1, -1), `${noun} ${lang} ${origin.kind}`).toEqual(values.map((v) => `"${v}"`));
           expect(shown).toHaveLength(values.length + 2);
+          expect(shown[0]).toMatch(/^Google (Drive|Calendar): /);
+          expect(shown.at(-1)).toBe(lang === 'de' ? 'Ein Ja gilt nur für diesen einen Vorgang.' : 'A yes applies to this one action only.');
         }
       }
     }
@@ -525,5 +527,14 @@ describe('an upload into root', () => {
     expect(result.is_error).not.toBe(true);
     expect(sent.some((r) => r.body.includes('"parents":["root"]'))).toBe(true);
     expect(agent.createdDocuments.has('NewUpload_0123456789abcd')).toBe(true);
+  });
+
+  it('a new document in root is My Drive too, and one this conversation created', async () => {
+    const ask = ownerAt('deny');
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner() });
+    const result = await call(agent, 'google_drive', { action: 'create_doc', file_name: 'T', content: 'x', folder_id: 'root' });
+    expect(ask.origin()).toEqual([]);
+    expect(result.is_error).not.toBe(true);
+    expect(agent.createdDocuments.has(NEW_DRIVE_ID)).toBe(true);
   });
 });
