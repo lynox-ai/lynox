@@ -71,4 +71,12 @@ describe('the schedules list and a plan from a chat the person cannot read', () 
 		expect(chat(cards[0]!)).toBeNull();
 		expect(chat(cards[1]!)).not.toBeNull();
 	});
+
+	it('says so also at a paused plan, where the title would read as someone else\'s value', async () => {
+		rows = [{ ...BASE, id: 'paused', title: '', chat_unreadable: true, paused: true }];
+		await render();
+		const title = target.querySelector('[data-trigger-title]');
+		expect(title?.querySelector('[data-trigger-unreadable]')?.textContent?.trim()).toBe(t('triggers.unreadable_chat_title'));
+		expect(title?.textContent?.trim()).toBe(t('triggers.unreadable_chat_title'));
+	});
 });

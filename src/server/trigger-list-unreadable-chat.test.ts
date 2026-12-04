@@ -99,8 +99,16 @@ describe('the trigger list and a plan whose workflow ran from a chat the reader 
     // Its runs cannot be read.
     workflow('wf-fails', false); run('r-fails', 'wf-fails', 'c-open'); plan('p-fails', 'wf-fails');
 
-    const read = history.getWorkflowRunIds.bind(history);
-    history.getWorkflowRunIds = (id: string) => {
+    // Plans the write routes act on: one each for the person with access and for the owner.
+    for (const id of ['w-enable', 'w-edit', 'w-done', 'o-enable', 'o-edit', 'o-done']) plan(id, 'wf-mixed');
+    // Not a workflow's plan, though it names one.
+    history.insertTrigger({
+      id: 'p-agent', title: 'Agent plan', description: 'words of p-agent', source: 'cron', effect: 'run_agent',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', pipelineId: 'wf-mixed', createdBy: 'owner',
+    });
+
+    const read = history.getWorkflowOriginChats.bind(history);
+    history.getWorkflowOriginChats = (id: string) => {
       if (id === failRunsOf) throw new Error('run list read failed');
       return read(id);
     };
@@ -165,6 +173,50 @@ describe('the trigger list and a plan whose workflow ran from a chat the reader 
     shown((await triggers(asMandate())).get('p-scheduled')!);
   });
 
+  it('gives a person with access a plan that is not a workflow\'s whole, though it names a workflow', async () => {
+    const row = (await triggers(asMandate())).get('p-agent')!;
+    expect(row['title']).toBe('Agent plan');
+    expect(row['description']).toBe('words of p-agent');
+    expect(row).not.toHaveProperty('chat_unreadable');
+  });
+
+  // The routes that write a plan answer with its row: the same row the list gives the reader.
+  const write = async (method: string, path: string, body: Record<string, unknown> | null, headers: Record<string, string>): Promise<Row> => {
+    (api as unknown as Inner).rateCounts.clear();
+    const res = await fetch(`${base}${path}`, {
+      method, headers: { ...headers, 'content-type': 'application/json' }, ...(body === null ? {} : { body: JSON.stringify(body) }),
+    });
+    expect(res.status).toBe(200);
+    return await res.json() as Row;
+  };
+  const asOwner = (): Record<string, string> => ({ authorization: `Bearer ${SECRET}` });
+  const whole = (row: Row, id: string): void => {
+    expect(row['title']).toBe('Name of wf-mixed');
+    expect(row['description']).toBe(`words of ${id}`);
+    expect(row).not.toHaveProperty('chat_unreadable');
+  };
+  const without = (row: Row): void => {
+    expect(row['chat_unreadable']).toBe(true);
+    expect(row['title']).toBe('');
+    expect(row).not.toHaveProperty('description');
+    expect(row).not.toHaveProperty('pipeline_params');
+  };
+
+  it('answers a person with access who switches such a plan off without its words; the owner with them', async () => {
+    without(await write('PATCH', '/api/tasks/w-enable', { enabled: false }, asMandate()));
+    whole(await write('PATCH', '/api/tasks/o-enable', { enabled: false }, asOwner()), 'o-enable');
+  });
+
+  it('answers a person with access who changes such a plan without its words; the owner with them', async () => {
+    without(await write('PATCH', '/api/tasks/w-edit', { scheduleCron: '0 10 * * 1' }, asMandate()));
+    whole(await write('PATCH', '/api/tasks/o-edit', { scheduleCron: '0 10 * * 1' }, asOwner()), 'o-edit');
+  });
+
+  it('answers a person with access who completes such a plan without its words; the owner with them', async () => {
+    without(await write('POST', '/api/tasks/w-done/complete', null, asMandate()));
+    whole(await write('POST', '/api/tasks/o-done/complete', null, asOwner()), 'o-done');
+  });
+
   it('keeps the words when the runs of the workflow cannot be read', async () => {
     failRunsOf = 'wf-fails';
     try {
@@ -188,9 +240,10 @@ describe('withoutChatWords', () => {
     expect(withoutChatWords(row)).toEqual({ id: 'p', title: '', schedule_cron: '0 9 * * 1', status: 'completed', chat_unreadable: true });
   });
 
-  it('gives a completed plan\'s hint its form without a name, and keeps a hint that names no workflow', () => {
-    expect(withoutChatWords({ ...row, paused_done_workflow: { name: 'Name' } }).paused_done_workflow).toEqual({ name: null, refused: 'unreadable' });
-    expect(withoutChatWords({ ...row, paused_done_workflow: { name: 'Name', refused: 'not_saved' } }).paused_done_workflow).toEqual({ name: null, refused: 'unreadable' });
+  it('gives a completed plan\'s hint without the name and keeps its case, and keeps a hint that names no workflow', () => {
+    expect(withoutChatWords({ ...row, paused_done_workflow: { name: 'Name' } }).paused_done_workflow).toEqual({ name: null });
+    expect(withoutChatWords({ ...row, paused_done_workflow: { name: 'Name', refused: 'not_saved' } }).paused_done_workflow).toEqual({ name: null, refused: 'not_saved' });
+    expect(withoutChatWords({ ...row, paused_done_workflow: { name: 'Name', refused: 'foreign' } }).paused_done_workflow).toEqual({ name: null, refused: 'foreign' });
     expect(withoutChatWords({ ...row, paused_done_workflow: null }).paused_done_workflow).toBeNull();
     expect(withoutChatWords(row)).not.toHaveProperty('paused_done_workflow');
   });

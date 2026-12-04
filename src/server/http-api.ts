@@ -557,7 +557,7 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
  * A trigger-list row for a plan whose workflow ran from a chat the reader may not read: what GET
  * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
  * instruction, its parameters, its last result and its workflow's name leave (`title_workflow`,
- * and the completed plan's hint takes the form without a name). `chat_unreadable` tells the view
+ * and the completed plan's hint keeps its case without the name). `chat_unreadable` tells the view
  * to say so in place of the title.
  */
 export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result'> & { chat_unreadable: true } {
@@ -566,7 +566,7 @@ export function withoutChatWords<T extends { title: string; title_workflow?: str
   return {
     ...rest,
     title: '',
-    ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { name: null, refused: 'unreadable' as const } }),
+    ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { ...done, name: null } }),
     chat_unreadable: true,
   };
 }
@@ -3618,6 +3618,39 @@ export class LynoxHTTPApi {
     // before its run named the chat it ran for) cannot be checked, so it is not read: fail-closed.
     // Its detail route answers 404 likewise.
     return new Set(ids.filter((id) => id === '' || unreadable.has(chatOf.get(id) ?? id)));
+  }
+
+  /**
+   * Whether `principal` may not read the words of `trigger`: a plan on a workflow that is not saved
+   * carries the words of the chats its workflow ran from (its title, the workflow's name, its
+   * instruction), so where one of those chats is one `principal` may not read, by the rule
+   * GET /api/workflows leaves such runs out by (`_unreadableChats`), the trigger routes answer the
+   * row without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed:
+   * what cannot be read hides the words. `known.workflow` is the definition the caller already read.
+   */
+  private _planChatUnreadable(principal: RequestPrincipal, trigger: TriggerRecord, known?: { workflow: PlannedPipeline | undefined }): boolean {
+    if (isOwnerPrincipal(principal)) return false;
+    if (trigger.effect !== 'run_workflow' || !trigger.pipeline_id) return false;
+    try {
+      const history = this.engine?.getRunHistory();
+      if (!history) return true;
+      const workflow = known !== undefined ? known.workflow : history.getWorkflowExact(trigger.pipeline_id);
+      if (workflow?.template === true) return false;
+      return this._unreadableChats(principal, history.getWorkflowOriginChats(trigger.pipeline_id)).size > 0;
+    } catch {
+      return true;
+    }
+  }
+
+  /** `shaped`, a trigger route's answer for `trigger`, without the words `principal` may not read. */
+  private _triggerForReader<T extends { title: string }>(principal: RequestPrincipal, trigger: TriggerRecord, shaped: T): object {
+    return this._planChatUnreadable(principal, trigger) ? withoutChatWords(shaped) : shaped;
+  }
+
+  /** `rowForRoute` for a row a task route wrote, a trigger's without the words `principal` may not read. */
+  private _rowForReader<T extends object>(principal: RequestPrincipal, row: T): object {
+    const shaped = rowForRoute(row, principal);
+    return 'effect' in row && 'title' in shaped ? this._triggerForReader(principal, row as unknown as TriggerRecord, shaped as { title: string }) : shaped;
   }
 
   /**
@@ -10563,23 +10596,6 @@ export class LynoxHTTPApi {
         const reason = refused ?? storedRunCause(trigger);
         return reason === null ? null : { blocked_reason: reason };
       };
-      // A plan on a workflow that is not saved carries the words of the chats its workflow ran
-      // from: its title, the workflow's name, its instruction. Where one of those runs is from a
-      // chat this reader may not read, the row keeps only that it exists, its schedule and status,
-      // by the rule GET /api/workflows leaves such runs out by (`_unreadableChats`). A saved
-      // workflow is the tenant's (READS). Fail-closed: a run list or a check that cannot be read
-      // hides the words.
-      const chatUnreadable = (trigger: TriggerRecord): boolean => {
-        if (isOwnerPrincipal(principal)) return false;
-        if (trigger.effect !== 'run_workflow' || !trigger.pipeline_id) return false;
-        try {
-          if (!history) return true;
-          if (history.getWorkflowExact(trigger.pipeline_id)?.template === true) return false;
-          return this._unreadableChats(principal, history.getWorkflowRunIds(trigger.pipeline_id)).size > 0;
-        } catch {
-          return true;
-        }
-      };
       const triggers = rows
         .map((trigger) => {
           const starter = loop?.runningStarterTag(trigger.id);
@@ -10623,7 +10639,7 @@ export class LynoxHTTPApi {
             // could not be read: the view then gives the condition, as before.
             ...pausedDoneWorkflowField(trigger, doneReader),
           };
-          return chatUnreadable(trigger) ? withoutChatWords(row) : row;
+          return this._planChatUnreadable(principal, trigger, { workflow }) ? withoutChatWords(row) : row;
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.
@@ -10890,7 +10906,7 @@ export class LynoxHTTPApi {
         const updated = engine.getRunHistory()?.getTrigger(params['id']!);
         // Switching a paused plan on starts nothing until it is taken over, and the answer says so.
         const pausedNote = updated !== undefined && isPaused(updated) ? { paused: true, note: pausedRefusal(updated, pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), this._principalOf(_req))) } : {};
-        jsonResponse(res, 200, { ...(updated !== undefined ? triggerForRoute(updated, this._principalOf(_req)) : { id: params['id'], enabled: b['enabled'] ? 1 : 0 }), ...pausedNote });
+        jsonResponse(res, 200, { ...(updated !== undefined ? this._triggerForReader(this._principalOf(_req), updated, triggerForRoute(updated, this._principalOf(_req))) : { id: params['id'], enabled: b['enabled'] ? 1 : 0 }), ...pausedNote });
         return;
       }
       let task;
@@ -10913,7 +10929,7 @@ export class LynoxHTTPApi {
         throw err;
       }
       if (!task) { errorResponse(res, 404, 'Task not found'); return; }
-      jsonResponse(res, 200, rowForRoute(task, this._principalOf(_req)));
+      jsonResponse(res, 200, this._rowForReader(this._principalOf(_req), task));
     }, MARK));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/tasks/:id', async (_req, res, params) => {
@@ -10969,7 +10985,7 @@ export class LynoxHTTPApi {
         throw err;
       }
       if (!task) { errorResponse(res, 404, 'Task not found'); return; }
-      jsonResponse(res, 200, rowForRoute(task, this._principalOf(_req)));
+      jsonResponse(res, 200, this._rowForReader(this._principalOf(_req), task));
     }, MARK));
 
     // Stop a RUNNING task on its owner's explicit instruction. Pausing a SCHEDULE is
