@@ -547,6 +547,7 @@ describe('T3 — the fallback blanks every content column it names and keeps the
   const NOT_RUN_CONTENT: Record<string, string> = {
     active_runs: 'ids, status and times of runs in flight',
     bulk_cost_days: 'costs per day',
+    chat_turn_author_secret: 'one random key, no content',
     compaction_events: 'counts and the trigger kind',
     contained_threads: 'thread ids and the kind and id of the connection they were contained for',
     conversation_grants: 'thread and grant ids',

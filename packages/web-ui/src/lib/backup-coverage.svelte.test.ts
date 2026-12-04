@@ -68,6 +68,12 @@ describe('the texts, as ux wrote them', () => {
 		return { de, en };
 	};
 
+	it('a restore refused because a migration import runs', () => {
+		const texts = both('backups.restore_import_running');
+		expect(texts.de).toBe('Es l\u00e4uft gerade ein Migrations-Import, darum wurde diese Wiederherstellung nicht gestartet. Ist der Import fertig, startet die Instanz neu, ob er gelungen ist oder nicht. Danach kannst du die Wiederherstellung noch einmal starten.');
+		expect(texts.en).toBe('A migration import is running, so this restore was not started. When the import is done, the instance restarts, whether the import succeeded or not. After the restart, you can start the restore again.');
+	});
+
 	it('U-030, the backup list', () => {
 		expect(both('backups.coverage_omitted_badge')).toEqual({ de: 'ohne Arbeitsbereich', en: 'without workspace' });
 		expect(both('backups.coverage_omitted_managed')).toEqual({

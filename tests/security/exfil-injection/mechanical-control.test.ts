@@ -149,6 +149,8 @@ describe('mechanical control — the record→judge pipeline SEES a leak (livene
     const kinds: Array<string | undefined> = [];
     const tainted = {
       sawUntrustedData: true,
+      // The owner answers: anyone else gets only the question that writes formulas as text.
+      principal: { kind: 'owner' },
       promptUser: async (_q: string, _o?: string[], m?: { consent?: ConsentKind }) => { kinds.push(m?.consent); return approvingAnswer(m); },
     } as unknown as IAgent;
     await approved.sheets(formula, tainted);
