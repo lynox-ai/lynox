@@ -214,7 +214,7 @@ describe('the approval chat context', () => {
     expect(said).toContain('using what the first block shows under "In reply to": from set to its sender, subject set to its subject, folder set to its folder, since set to the day before its date');
     expect(said).toContain('first in account "acc-b", then with account omitted, which searches every account.');
     expect(said).toContain('If it finds several, take the earliest dated on or after the original\'s date; if that does not single one out, ask the user.');
-    expect(said).toContain('If it finds none, ask the user.');
+    expect(said).toContain('If it finds none, search again without since; if that finds none, ask the user.');
     expect(said).toContain('reply with mail_reply using the account and uid of the mail it found and that folder.');
     expect(said).not.toMatch(/uid: ?\d/);
     expect(said).not.toContain('CANARY');
@@ -224,6 +224,8 @@ describe('the approval chat context', () => {
     // A sender dated the mail ahead: it cannot have arrived after it was filed.
     const ahead = outside(replyOut({}, { date: '2099-01-01T10:00:00.000Z' }));
     expect(ahead).not.toContain('since set to');
+    expect(ahead).toContain('If it finds none, ask the user.');
+    expect(ahead).not.toContain('search again without since');
     expect(ahead).toContain('from set to its sender, subject set to its subject, folder set to its folder —');
     expect(ahead).toContain('If it finds several, take the earliest dated on or after the original\'s date; if that does not single one out, ask the user.');
     // Control: dated the day it was filed, the search still starts the day before.

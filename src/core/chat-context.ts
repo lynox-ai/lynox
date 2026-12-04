@@ -841,7 +841,9 @@ function replyRoute(
       (shown.date
         ? `If it finds several, take the earliest dated on or after the original's date; if that does not single one out, ask the user. `
         : `If it finds several, ask the user which one. `) +
-      `If it finds none, ask the user. ` +
+      // A sender's clock can be ahead of when the mail arrived, which is what the server's since
+      // goes by: no hit with since is worth one more search without it.
+      (shown.since ? `If it finds none, search again without since; if that finds none, ask the user. ` : `If it finds none, ask the user. `) +
       // Without its folder the search looks in the inbox, where a later mail of the same thread
       // matches the same sender and subject.
       (at !== null && !shown.folder
