@@ -9,7 +9,7 @@
 	import DialogStatusLine from './DialogStatusLine.svelte';
 	import { FoldGroup } from '../utils/fold-group.svelte.js';
 	import { WHOLE, shownValue, wholeValue } from '../utils/plan-takeover.js';
-	import { DIALOG_FOOT_CLASS, bringIntoReview, holdScrollPadding } from '../utils/dialog-sticky.js';
+	import { DIALOG_FOOT_CLASS, MARKED_PART_FOCUS, bringIntoReview, holdScrollPadding, markedPart } from '../utils/dialog-sticky.js';
 	import { stampChanges, type StampChanges } from '../utils/workflow-stamp.js';
 	import {
 		markLine, marksNothing, parseWorkflowTakeoverPreview, refusalNamesSupport, stepConnectionNote, takeoverLineChanges, takeoverOutcome, takeoverRefusalText, workflowTakeoverLines,
@@ -87,8 +87,13 @@
 		const first = stops[0]!;
 		const last = stops[stops.length - 1]!;
 		const at = document.activeElement;
-		if (e.shiftKey && (at === first || at === heading || !dialog.contains(at))) { e.preventDefault(); last.focus(); }
-		else if (!e.shiftKey && (at === last || !dialog.contains(at))) { e.preventDefault(); first.focus(); }
+		// Where Tab would leave the stops, it goes round. Backwards, round is the confirm, the last stop:
+		// while changed parts are marked, it is the first of them instead, so no way back skips one not
+		// yet read (from the first one itself, focus stays).
+		if (e.shiftKey && (at === first || at === heading || !dialog.contains(at))) {
+			e.preventDefault();
+			(stops.find((s) => s.hasAttribute('data-stamp-changed')) ?? last).focus();
+		} else if (!e.shiftKey && (at === last || !dialog.contains(at))) { e.preventDefault(); first.focus(); }
 	}
 
 	// Whether lynox hosts this instance, for the support line under a lasting failure. Unknown reads
@@ -207,18 +212,21 @@
 	const boxesAt = (boxes: readonly TakeoverRemovedBox[] | undefined, at: number): readonly TakeoverRemovedBox[] => boxes?.filter((b) => b.at === at) ?? [];
 
 	// A changed line is framed as a changed part of the stamp is (StampPreviewBody).
-	const CHANGED_LINE = 'block rounded-[var(--radius-sm)] border-2 border-warning/60 px-3 py-2 outline-none';
+	const CHANGED_LINE = `block rounded-[var(--radius-sm)] border-2 border-warning/60 px-3 py-2 ${MARKED_PART_FOCUS}`;
+	// Ids that name each marked part by its mark and its title (markedPart).
+	const uid = $props.id();
 </script>
 
-{#snippet changedMark()}
-	<span data-testid="stamp-changed-mark" class="mr-1 inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-warning/40 bg-warning/10 px-1.5 text-warning font-medium"><Icon name="warning" size="xs" />{t('workflow_library.stamp.changed_mark')}</span>
+{#snippet changedMark(id: string)}
+	<span {id} data-mark-badge data-testid="stamp-changed-mark" class="mr-1 inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-warning/40 bg-warning/10 px-1.5 text-warning font-medium"><Icon name="warning" size="xs" />{t('workflow_library.stamp.changed_mark')}</span>
 {/snippet}
 
 <!-- Lines that were shown before and do not stand there word for word any more, as they read then,
      in the part they stood in (the heading, the lines above the stamp part, or those below it). -->
-{#snippet removedBox(texts: readonly string[], testid: string, extra: string, mono = true)}
-	<div data-testid={testid} data-stamp-changed tabindex="-1" class="{CHANGED_LINE} text-xs {extra}">
-		<p class="mb-1">{@render changedMark()} {t('workflow_library.takeover.shown_before')}</p>
+<!-- `key` keeps its ids apart from every other box's. -->
+{#snippet removedBox(texts: readonly string[], testid: string, extra: string, key: string, mono = true)}
+	<div data-testid={testid} {...markedPart(`${uid}-box-${key}`)} class="{CHANGED_LINE} text-xs {extra}">
+		<p id="{uid}-box-{key}" class="mb-1">{@render changedMark(`${uid}-box-${key}-mark`)} {t('workflow_library.takeover.shown_before')}</p>
 		{#each texts as text, i (i)}
 			<p class="break-words"><MarkedLine {text} {mono} /></p>
 		{/each}
@@ -246,7 +254,7 @@
 		{/if}
 		<!-- Below the line that says why, as every other mark. -->
 		{#if nameBefore !== null}
-			{@render removedBox([wholeValue(nameBefore)], 'takeover-removed-name', 'mb-3', false)}
+			{@render removedBox([wholeValue(nameBefore)], 'takeover-removed-name', 'mb-3', 'name', false)}
 		{/if}
 		{#if error}
 			<p bind:this={errorLine} role="alert" data-testid="takeover-error" class="rounded-[var(--radius-sm)] bg-danger/10 border border-danger/20 px-3 py-2 text-xs text-danger mb-3">{error}</p>
@@ -260,13 +268,14 @@
 			{@const whole = lineChanges !== null && lineChanges.lines.size > 0 ? workflowTakeoverLines(p, WHOLE) : null}
 			<ul class="mb-2 space-y-0.5 text-xs" data-takeover-part="marks">
 				{#each boxesAt(lineChanges?.removedMarks, -1) as box, b (b)}
-					<li role="presentation" class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '')}</li>
+					<li role="presentation" class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '', `m-top-${b}`)}</li>
 				{/each}
 				{#each p.marks as m, i (i)}
 					{@const changed = lineChanges?.marks.has(i) === true}
-					<li data-testid="takeover-mark" data-stamp-changed={changed ? '' : undefined} tabindex="-1" class="break-words outline-none {changed ? CHANGED_LINE : ''}">{#if changed}{@render changedMark()} {/if}<MarkedLine text={markLine(m, changed ? WHOLE : undefined)} /></li>
+					<!-- The item stays an item of the list; the part in it is what takes the focus. -->
+					<li><div data-testid="takeover-mark" {...(changed ? markedPart(`${uid}-mark-${i}-mark ${uid}-mark-${i}`) : { tabindex: -1 })} class="break-words {changed ? CHANGED_LINE : 'outline-none'}">{#if changed}{@render changedMark(`${uid}-mark-${i}-mark`)} {/if}<span id="{uid}-mark-{i}"><MarkedLine text={markLine(m, changed ? WHOLE : undefined)} /></span></div></li>
 					{#each boxesAt(lineChanges?.removedMarks, i) as box, b (b)}
-						<li role="presentation" class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '')}</li>
+						<li role="presentation" class="list-none">{@render removedBox(box.texts, 'takeover-removed-marks', '', `m-${i}-${b}`)}</li>
 					{/each}
 				{/each}
 			</ul>
@@ -276,14 +285,14 @@
 			</div>
 			<div class="mt-3 space-y-2 text-xs">
 				{#each boxesAt(lineChanges?.removedLines, -1) as box, b (b)}
-					{@render removedBox(box.texts, 'takeover-removed-lines', '')}
+					{@render removedBox(box.texts, 'takeover-removed-lines', '', `l-top-${b}`)}
 				{/each}
 				{#each workflowTakeoverLines(p) as line, i (i)}
 					{@const changed = lineChanges?.lines.has(i) === true}
 					<!-- A changed line shows every value whole and every list unfolded, as its box does. -->
-					<p data-takeover-part={line.kind} data-stamp-changed={changed ? '' : undefined} tabindex="-1" class="break-words outline-none {changed ? CHANGED_LINE : ''}">{#if changed}{@render changedMark()} {/if}<MarkedLine text={changed && whole !== null ? whole[i]!.text : line.text} group={folds} /></p>
+					<p data-takeover-part={line.kind} {...(changed ? markedPart(`${uid}-line-${i}-mark ${uid}-line-${i}`) : { tabindex: -1 })} class="break-words {changed ? CHANGED_LINE : 'outline-none'}">{#if changed}{@render changedMark(`${uid}-line-${i}-mark`)} {/if}<span id="{uid}-line-{i}"><MarkedLine text={changed && whole !== null ? whole[i]!.text : line.text} group={folds} /></span></p>
 					{#each boxesAt(lineChanges?.removedLines, i) as box, b (b)}
-						{@render removedBox(box.texts, 'takeover-removed-lines', '')}
+						{@render removedBox(box.texts, 'takeover-removed-lines', '', `l-${i}-${b}`)}
 					{/each}
 				{/each}
 			</div>
