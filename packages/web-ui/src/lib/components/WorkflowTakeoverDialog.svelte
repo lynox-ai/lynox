@@ -2,6 +2,7 @@
 	import { tick } from 'svelte';
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf } from '../i18n.svelte.js';
+	import { loadFailedText } from '../load-failed.js';
 	import Icon from '../primitives/Icon.svelte';
 	import StampPreviewBody from './StampPreviewBody.svelte';
 	import MarkedLine from './MarkedLine.svelte';
@@ -122,16 +123,16 @@
 				const code = body['refusal'];
 				const managed = refusalNamesSupport(code) ? await isHosted() : false;
 				if (mine !== generation) return false;
-				error = takeoverRefusalText(code, managed, typeof body['message'] === 'string' ? body['message'] : t('common.load_failed'));
+				error = takeoverRefusalText(code, managed, typeof body['message'] === 'string' ? body['message'] : loadFailedText());
 				if (code === 'nothing_to_take_over') onstale();
 				return false;
 			}
 			const parsed = res.ok ? parseWorkflowTakeoverPreview(body) : null;
-			if (parsed === null) { error = t('common.load_failed'); return false; }
+			if (parsed === null) { error = loadFailedText(res); return false; }
 			preview = parsed;
 			return true;
 		} catch {
-			if (mine === generation) error = t('common.load_failed');
+			if (mine === generation) error = loadFailedText();
 			return false;
 		} finally {
 			if (mine === generation) loading = false;

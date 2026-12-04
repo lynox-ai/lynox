@@ -74,6 +74,8 @@ let previewGate: Promise<void> | null = null;
 let listGate: Promise<void> | null = null;
 // Set, the takeover's answer comes only once it is called: something can happen while the confirm runs.
 let postGate: Promise<void> | null = null;
+// What a preview answers with, when a test sets a failure.
+let previewStatus = 200;
 // What Run answers, when a test presses it.
 let runAnswer: { status: number; body: unknown } = { status: 200, body: {} };
 
@@ -91,6 +93,7 @@ function serve(workflows: Array<Record<string, unknown>>, previews: Array<Record
 			const p = previews[Math.min(served.previews, previews.length - 1)]!;
 			served.previews++;
 			if (previewGate !== null) await previewGate;
+			if (previewStatus !== 200) return new Response(JSON.stringify({ error: 'Too many requests' }), { status: previewStatus });
 			return new Response(JSON.stringify(p), { status: 200 });
 		}
 		if (method === 'POST' && /^\/workflows\/[^/]+\/takeover$/.test(path)) {
@@ -168,6 +171,7 @@ beforeEach(() => {
 	listGate = null;
 	postGate = null;
 	runAnswer = { status: 200, body: {} };
+	previewStatus = 200;
 	setLocale('de');
 	target = document.createElement('div');
 	document.body.appendChild(target);
@@ -207,6 +211,17 @@ describe('the button', () => {
 });
 
 describe('the dialog', () => {
+	for (const [status, said, notSaid] of [[429, 'common.rate_limited', 'common.load_failed'], [503, 'common.load_failed', 'common.rate_limited']] as const) {
+		it(`says ${said} when its preview gets a ${status}`, async () => {
+			previewStatus = status;
+			await open([ENDED]);
+			const d = await openDialog();
+			expect(d.textContent).toContain(t(said));
+			expect(d.textContent).not.toContain(t(notSaid));
+			expect(d.textContent).not.toContain('Too many requests');
+		});
+	}
+
 	it('shows every part in the order of the design, the marks first and who may start it afterwards last', async () => {
 		await open([ENDED]);
 		const d = await openDialog();
