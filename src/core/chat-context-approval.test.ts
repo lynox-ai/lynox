@@ -220,6 +220,17 @@ describe('the approval chat context', () => {
     expect(said).not.toContain('CANARY');
   });
 
+  it('does not start the search from a date after the day the entry was filed, and keeps the rest of the search', () => {
+    // A sender dated the mail ahead: it cannot have arrived after it was filed.
+    const ahead = outside(replyOut({}, { date: '2099-01-01T10:00:00.000Z' }));
+    expect(ahead).not.toContain('since set to');
+    expect(ahead).toContain('from set to its sender, subject set to its subject, folder set to its folder —');
+    expect(ahead).toContain('If it finds several, take the earliest dated on or after the original\'s date; if that does not single one out, ask the user.');
+    // Control: dated the day it was filed, the search still starts the day before.
+    const today = outside(replyOut({}, { date: new Date().toISOString() }));
+    expect(today).toContain('folder set to its folder, since set to the day before its date —');
+  });
+
   it('does not show or search by a cut subject, and names only the criteria the original has', () => {
     const out = replyOut({}, { subject: 'S'.repeat(250) });
     expect(blocks(out)[0]).not.toContain('In reply to, subject');
