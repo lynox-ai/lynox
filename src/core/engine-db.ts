@@ -1757,6 +1757,20 @@ const MIGRATIONS: string[] = [
   // counts as older. Not part of the checksum.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (84);
    ALTER TABLE bulk_runs ADD COLUMN markup_rule_version INTEGER;`,
+  // v85: emptying a bulk run family idle for 90 days (`BulkLedger.purgeIdleRuns`). On `bulk_runs`:
+  // `purged_at`, when its contents were cleared (NULL: never); `list_form`, the form its list read,
+  // kept when `list_source` goes, so the run's write form and HTML fields stay known. On
+  // `bulk_targets`: `markup_key_hmac`, for a target whose store added markup, a keyed digest of its
+  // key under this instance's hash key, so a later run on the same product is still refused once
+  // the key itself is gone. On `bulk_host_probes`: `target_kind` and `target_measured`, the kind of
+  // resource the probe's one target was and whether it was a measured write form, read from that
+  // target before it was emptied. NULL on every existing row: nothing was emptied yet.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (85);
+   ALTER TABLE bulk_runs ADD COLUMN purged_at TEXT;
+   ALTER TABLE bulk_runs ADD COLUMN list_form TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN markup_key_hmac TEXT;
+   ALTER TABLE bulk_host_probes ADD COLUMN target_kind TEXT;
+   ALTER TABLE bulk_host_probes ADD COLUMN target_measured INTEGER;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
