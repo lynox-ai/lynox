@@ -20,7 +20,7 @@
 	import WholeValue from './WholeValue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkOutlierSpreadParts, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
+		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkOutlierSpreadParts, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen, bulkUndoUntilText,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey } from './bulk-runs.js';
@@ -213,7 +213,10 @@
 			// An undo the owner approves is loaded whole too: each target that writes markup back is
 			// listed with it (1010), and an approval covers every one.
 			const approving = r.body.phase === 'previewed';
-			const whole = approving || bulkRollbackIncomplete(r.body) || (r.body.shopAddedMarkup ?? 0) > 0 || (r.body.hostRewrote ?? 0) > 0
+			// An emptied run has no target left to list: its page shows the run alone, and the
+			// targets route refuses it.
+			const purged = r.body.purged === true;
+			const whole = !purged && (approving || bulkRollbackIncomplete(r.body) || (r.body.shopAddedMarkup ?? 0) > 0 || (r.body.hostRewrote ?? 0) > 0
 				// A run whose targets add hidden characters: its count says they are marked in the
 				// preview, at a probe too, so each has to be on the page.
 				|| (r.body.hiddenAddsTargets ?? 0) > 0
@@ -224,20 +227,20 @@
 				// the first page. A run that ended keeps its halt but offers no step, and opens on the
 				// targets it wrote.
 				|| ((r.body.haltKey === 'failureRate' || r.body.haltKey === 'consecutiveFailures')
-					&& (r.body.phase === 'planned' || r.body.phase === 'approved' || r.body.phase === 'writing'));
+					&& (r.body.phase === 'planned' || r.body.phase === 'approved' || r.body.phase === 'writing')));
 			// Every page is asked for the run this load opened, never for one the page has moved to since.
-			let firstChanged = !whole && (r.body.changes.unchanged > 0 || r.body.applied > 0);
-			let shown = whole ? await loadFrom(id, 0, r.body.total) : await loadTargets(id, 0, FIRST_PAGE, firstChanged);
+			let firstChanged = !purged && !whole && (r.body.changes.unchanged > 0 || r.body.applied > 0);
+			let shown = purged ? [] : whole ? await loadFrom(id, 0, r.body.total) : await loadTargets(id, 0, FIRST_PAGE, firstChanged);
 			// A run whose plan changes nothing opens on its first page as before: its unchanged
 			// targets are what there is to show.
-			if (firstChanged && shown.length === 0 && !left()) {
+			if (!purged && firstChanged && shown.length === 0 && !left()) {
 				firstChanged = false;
 				shown = await loadTargets(id, 0, FIRST_PAGE);
 			}
 			// A short page ends the loading early: fewer targets than the run's count are not the whole.
 			if (left()) return false;
 			if (whole && shown.length !== r.body.total) { if (!quiet) error = loadFailedText(); loading = false; return false; }
-			const deleted = r.body.kind === 'undo' ? await loadCreates(r.body) : [];
+			const deleted = r.body.kind === 'undo' && !purged ? await loadCreates(r.body) : [];
 			// A load for a run the page no longer shows, or that a later load replaced, writes nothing.
 			if (left()) return false;
 			// Another run's domains are never sent with this one, and its wrong line never holds
@@ -315,6 +318,7 @@
 		start_domains_frozen: 'bulk.start_domains.frozen',
 		shopify_off: 'bulk.resume.refused.shopify_off',
 		undo_stale: 'bulk.resume.refused.undo_stale',
+		purged: 'bulk.purged.sentence',
 	};
 	/** After the refusal of a run while Shopify bulk changes are off, the way to turn them on —
 	 *  unless the run halted on that switch, whose halt already says it above. A preview is
@@ -621,6 +625,7 @@
 	const step = $derived(run ? bulkStep(run) : 'planned');
 	const steps = $derived(run ? bulkSteps(run) : BULK_STEPS);
 	const undoneText = $derived(run ? bulkUndoneText(run, getLocale(), i18n) : null);
+	const undoUntilText = $derived(run ? bulkUndoUntilText(run, getLocale(), i18n) : null);
 	const provider = $derived(run ? bulkSystemName(run.targetSystem, i18n) : '');
 	// What the engine works on while it moves the run on by itself; the page keeps its counts until then.
 	// The step cannot change while the page waits: a list read ends in its own halt (`listed`), the
@@ -785,6 +790,9 @@
 	<div class="space-y-3 border-t border-border pt-4">
 		<h2 class="text-sm font-medium">{t('bulk.undo.title')}</h2>
 		<p class="text-sm" data-testid="bulk-undo-explain">{bulkUndoExplainText(run!, i18n)}</p>
+		{#if undoUntilText}
+			<p class="text-sm text-text-muted" data-testid="bulk-undo-until">{undoUntilText}</p>
+		{/if}
 		<button type="button" class={btnPlain} disabled={busy} onclick={planUndo}>{t('bulk.undo.prepare')}</button>
 	</div>
 {/snippet}
@@ -871,6 +879,13 @@
 						<button type="button" class="{btnPlain} ml-1" onclick={() => onOpen(run!.undoneBy!.runId)}>{t('bulk.undone.open')}</button>
 					{/if}
 				</p>
+			{/if}
+
+			{#if run.purged}
+				<div class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2 space-y-1" data-testid="bulk-purged">
+					<p class="font-medium">{t('bulk.purged.marker')}</p>
+					<p>{t('bulk.purged.sentence')}</p>
+				</div>
 			{/if}
 
 			<dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
@@ -1083,7 +1098,9 @@
 				</div>
 			{/if}
 
-			{#if mandate}
+			{#if run.purged}
+				<!-- An emptied run is neither approved, started, resumed nor undone: nothing to offer. -->
+			{:else if mandate}
 				<p class="text-sm border-t border-border pt-4">{t('bulk.owner_only_notice')}</p>
 			{:else if !ownerActs}
 				<!-- Whose session it is is not known yet: no act is offered. -->

@@ -201,6 +201,10 @@
 										{#if run.writeForm === 'unmeasured'}
 											<span class="{chipClass} whitespace-nowrap bg-warning/15 text-warning">{t('bulk.unmeasured_chip')}</span>
 										{/if}
+										<!-- An emptied run keeps its status; the mark says its contents are gone. -->
+										{#if run.purged}
+											<span class="{chipClass} whitespace-nowrap bg-bg-muted text-text-muted" data-testid="bulk-run-purged">{t('bulk.purged.marker')}</span>
+										{/if}
 									</td>
 									<td class="py-2 pr-3 hidden sm:table-cell font-mono text-xs" data-testid="bulk-run-count">{countText(run)}</td>
 									<!-- Amounts read as on the run's own page, „0.25 USD“; nothing spent reads as a dash (U-339). -->
