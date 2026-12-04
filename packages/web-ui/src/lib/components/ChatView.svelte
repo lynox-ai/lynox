@@ -3887,8 +3887,8 @@
 	{/if}
 
 	<!-- A member's test question, as the owner sees it (U-529): whom it waits for, and why the owner
-	     does not answer. None of its words: they come from a proposal the owner has not confirmed.
-	     The engine refuses the owner's answer, so there is no card to answer it with. -->
+	     does not answer. The engine refuses the owner's answer, so there is no card to answer it with,
+	     and this line repeats none of the card's fields. -->
 	{#if pendingTestQuestion}
 		<div data-pending-prompt data-prompt-kind="test-question" tabindex="-1" class="border-t border-border bg-bg-subtle px-4 py-3">
 			<p class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto text-sm text-text-muted break-words">{tf('chat.test_question_owner', { who: pendingTestQuestion.who })}</p>

@@ -6941,10 +6941,11 @@ export class LynoxHTTPApi {
           if (p && p.kind === 'onboarding_basics') { jsonResponse(res, 200, { pending: false }); return; }
         } catch { /* malformed payload → fall through to normal handling */ }
       }
-      // A mandate's test run by hand asked it: the owner may not answer it (`_refuseUnlessOwnsPrompt`)
-      // and is not shown its words either. They come from a proposal the owner has not confirmed and
-      // could address the owner directly, which would be a way around that confirmation (U-529).
-      // The owner learns only that it waits, and for whom.
+      // A mandate's test run by hand asked it, and the owner may not answer it
+      // (`_refuseUnlessOwnsPrompt`): this route gives the owner no card to answer with, only that it
+      // waits and for whom (U-529). It does not repeat the question's words or options either. What
+      // the run itself wrote into its chat is that chat's to show, under the chat's read rule; this
+      // route makes no promise about it.
       const testOf = isOwnerPrincipal(this._principalOf(_req)) ? handTestOf(row) : undefined;
       if (testOf !== undefined) {
         jsonResponse(res, 200, { pending: true, promptId: row.id, promptType: row.prompt_type, testQuestionOf: testOf, createdAt: row.created_at });

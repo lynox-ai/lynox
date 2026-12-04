@@ -200,8 +200,9 @@ export function selectReattachTarget(body: unknown, threadId: string): ReattachT
 }
 
 /**
- * Whether a scheduled run's question waits in `threadId`: the entry `selectReattachTarget`
- * leaves out. Same envelope tolerance; never throws.
+ * Whether a scheduled run's question waits in `threadId` for this reader: the entry
+ * `selectReattachTarget` leaves out. A member's test question, as the owner is told of it, is not
+ * one. Same envelope tolerance; never throws.
  */
 export function scheduledQuestionWaits(body: unknown, threadId: string): boolean {
 	if (typeof body !== 'object' || body === null) return false;
@@ -209,7 +210,10 @@ export function scheduledQuestionWaits(body: unknown, threadId: string): boolean
 	if (!Array.isArray(runs)) return false;
 	return runs.some((r: unknown) => {
 		if (typeof r !== 'object' || r === null) return false;
-		const { threadId: tid, status, attachable } = r as { threadId?: unknown; status?: unknown; attachable?: unknown };
+		const { threadId: tid, status, attachable, testQuestionOf } = r as { threadId?: unknown; status?: unknown; attachable?: unknown; testQuestionOf?: unknown };
+		// A member's test question does not wait for the owner, who may not answer it (U-529): the
+		// owner's message is not held behind it.
+		if (typeof testQuestionOf === 'string' && testQuestionOf.length > 0) return false;
 		return tid === threadId && status === 'awaiting_input' && attachable === false;
 	});
 }

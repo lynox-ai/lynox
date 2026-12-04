@@ -2878,6 +2878,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			break;
 		}
 		case 'prompt':
+			pendingTestQuestion = null;
 			if (!pendingPermission) runPromptCount++;
 			pendingPermission = {
 				question: String(data['question'] ?? ''),
@@ -2896,6 +2897,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const questions = Array.isArray(data['questions']) ? (data['questions'] as TabsPromptQuestion[]) : [];
 			const promptId = typeof data['promptId'] === 'string' ? data['promptId'] : '';
 			if (!promptId || questions.length === 0) break; // malformed, ignore
+			pendingTestQuestion = null;
 			if (!pendingTabsPrompt) runPromptCount++;
 			pendingTabsPrompt = {
 				promptId,
@@ -2921,6 +2923,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// The same prompt again (a re-attach replays the run's events): the card stays as it is,
 			// with what the user has typed into it.
 			if (sameOpenPrompt(pendingSecretPrompt?.promptId, data['promptId'])) break;
+			pendingTestQuestion = null;
 			if (!pendingSecretPrompt) runPromptCount++;
 			pendingSecretPrompt = {
 				name: String(data['name'] ?? ''),
@@ -2934,6 +2937,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			break;
 		case 'mail_connect_prompt':
 			if (sameOpenPrompt(pendingMailConnect?.promptId, data['promptId'])) break;
+			pendingTestQuestion = null;
 			if (!pendingMailConnect) runPromptCount++;
 			pendingMailConnect = {
 				promptId: data['promptId'] as string | undefined,
@@ -3730,10 +3734,16 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 		onAnswered?.(data['pending'] === false);
 		pendingTestQuestion = null;
 		if (!data['pending']) return null;
-		// A member's test question, as the owner is shown it: only whom it waits for (U-529).
+		// A member's test question, as the owner is shown it: only whom it waits for (U-529). It
+		// brings back no card (the owner may not answer it), so a card still set from an earlier
+		// question goes, and the caller hears of none: nothing waits for the owner here.
 		if (typeof data['testQuestionOf'] === 'string' && data['testQuestionOf'].length > 0) {
+			pendingPermission = null;
+			pendingTabsPrompt = null;
+			pendingSecretPrompt = null;
+			pendingMailConnect = null;
 			pendingTestQuestion = { promptId: String(data['promptId'] ?? ''), who: data['testQuestionOf'] };
-			return 'other';
+			return null;
 		}
 
 		const promptType = data['promptType'] as string;

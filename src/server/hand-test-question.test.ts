@@ -101,6 +101,11 @@ describe('a question a mandate\'s test run by hand asks (real engine)', () => {
   const MAIL = JSON.stringify({ id: 'acct', displayName: 'Shop', address: 'shop@example.org', preset: 'custom', type: 'personal', imap: { host: 'imap.example.org', port: 993 }, smtp: { host: 'smtp.example.org', port: 465 } });
 
   /** Every answer route, with the question it answers and a well-formed body for it. */
+  /** Whether a request on the route took effect on the question: an answer closes it, a tab progress stores its partial answers. */
+  const took = (path: string, promptId: string): boolean => {
+    const row = ps().getById(promptId)!;
+    return path === 'tab-progress' ? row.partial_answers_json !== null && row.partial_answers_json !== undefined : row.status !== 'pending';
+  };
   const ROUTES: ReadonlyArray<{ name: string; ask: (sid: string, stamp: PromptStamp) => string; path: string; body: (promptId: string | undefined) => Record<string, unknown> }> = [
     { name: 'reply', ask: (sid, st) => ps().insertAskUser(sid, WORDS, undefined, undefined, undefined, undefined, undefined, st), path: 'reply', body: (id) => ({ ...(id !== undefined ? { promptId: id } : {}), answer: 'ja' }) },
     { name: 'reply-tabs', ask: (sid, st) => ps().insertAskUserTabs(sid, [{ question: WORDS }, { question: 'Shop?' }], undefined, st), path: 'reply-tabs', body: (id) => ({ ...(id !== undefined ? { promptId: id } : {}), answers: ['a', 'b'] }) },
@@ -110,7 +115,7 @@ describe('a question a mandate\'s test run by hand asks (real engine)', () => {
   ];
 
   for (const r of ROUTES) {
-    it(`the owner is refused on ${r.name} for a test question, named or not, and it stays open; the helper answers it`, async () => {
+    it(`the owner is refused on ${r.name} for a test question, named or not, and it stays untouched; the helper's own request takes effect`, async () => {
       const sid = await helperChat();
       const promptId = r.ask(sid, TEST);
       as(OWNER_PRINCIPAL);
@@ -125,6 +130,7 @@ describe('a question a mandate\'s test run by hand asks (real engine)', () => {
       as(HELPER);
       const own = await call('POST', `/api/sessions/${sid}/${r.path}`, r.body(promptId));
       expect(own.status, own.text).toBe(200);
+      expect(took(r.path, promptId)).toBe(true);
     }, 60_000);
 
     it(`control: the owner still answers an ordinary question of the same helper on ${r.name}`, async () => {
@@ -133,8 +139,18 @@ describe('a question a mandate\'s test run by hand asks (real engine)', () => {
       as(OWNER_PRINCIPAL);
       const res = await call('POST', `/api/sessions/${sid}/${r.path}`, r.body(promptId));
       expect(res.status, res.text).toBe(200);
+      expect(took(r.path, promptId)).toBe(true);
     }, 60_000);
   }
+
+  it('control: a question the owner\'s own run asked is the owner\'s to answer, whatever marks it', async () => {
+    const sid = await helperChat();
+    const promptId = ROUTES[0]!.ask(sid, { principal: OWNER_PRINCIPAL, handRun: true });
+    as(OWNER_PRINCIPAL);
+    const res = await call('POST', `/api/sessions/${sid}/reply`, ROUTES[0]!.body(promptId));
+    expect(res.status, res.text).toBe(200);
+    expect(ps().getById(promptId)!.status).toBe('answered');
+  }, 60_000);
 
   it('the owner\'s pending-prompt names whom a test question waits for and carries none of its words; the helper\'s is whole', async () => {
     const sid = await helperChat();

@@ -23,7 +23,7 @@ const entry = (key: string): string => {
 };
 
 describe('a member\'s test question, as the owner sees it', () => {
-	it('the chat shows the line with whom it waits for, and no words of the question', () => {
+	it('the chat shows the line with whom it waits for, and no field of the question or answer control', () => {
 		const start = CHAT.indexOf('{#if pendingTestQuestion}');
 		expect(start, 'the block is there').toBeGreaterThan(-1);
 		const block = CHAT.slice(start, CHAT.indexOf('{/if}', start));

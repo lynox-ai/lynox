@@ -47,10 +47,10 @@ beforeEach(async () => {
 afterEach(() => { stopPoll?.(); stopPoll = null; vi.unstubAllGlobals(); });
 
 describe('a member\'s test question, as the owner\'s client is told of it', () => {
-	it('opens no answer card, keeps whom it waits for, and clears once nothing waits', async () => {
+	it('opens no answer card, reports none, keeps whom it waits for, and clears once nothing waits', async () => {
 		pending = TEST_QUESTION;
 		const card = await store.checkPendingPrompt();
-		expect(card).toBe('other');
+		expect(card, 'no card comes back: nothing waits for the owner').toBeNull();
 		expect(store.getPendingTestQuestion()).toEqual({ promptId: 'p-test', who: 'helper@example.org' });
 		expect(store.getPendingPermission()).toBeNull();
 		expect(store.getPendingTabsPrompt()).toBeNull();
@@ -75,6 +75,39 @@ describe('a member\'s test question, as the owner\'s client is told of it', () =
 		await store.checkPendingPrompt();
 		expect(store.getPendingTestQuestion()).toBeNull();
 		expect(store.getPendingPermission()?.question).toBe('Which list, A or B?');
+	});
+
+	it('a card left from an earlier question goes when a test question is all that waits', async () => {
+		pending = ORDINARY;
+		await store.checkPendingPrompt();
+		expect(store.getPendingPermission(), 'positive control: the card is open').not.toBeNull();
+		pending = TEST_QUESTION;
+		await store.checkPendingPrompt();
+		expect(store.getPendingPermission()).toBeNull();
+		expect(store.getPendingTestQuestion()?.who).toBe('helper@example.org');
+	});
+
+	it('the line goes with a new chat and with another thread', async () => {
+		pending = TEST_QUESTION;
+		await store.checkPendingPrompt();
+		expect(store.getPendingTestQuestion(), 'positive control').not.toBeNull();
+		store.newChat();
+		expect(store.getPendingTestQuestion()).toBeNull();
+		await store.checkPendingPrompt();
+		pending = { pending: false };
+		await store.resumeThread('t2');
+		expect(store.getPendingTestQuestion()).toBeNull();
+	});
+
+	it('the owner\'s message is not held behind a member\'s test question', async () => {
+		active = { runs: [{ runId: 'p-test', threadId: 't1', status: 'awaiting_input', attachable: false, testQuestionOf: 'helper@example.org' }] };
+		pending = TEST_QUESTION;
+		const runsBefore = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter((c) => String(c[0]).endsWith('/run')).length;
+		await store.sendMessage('second');
+		await settle();
+		const runsAfter = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter((c) => String(c[0]).endsWith('/run')).length;
+		expect(runsAfter - runsBefore).toBe(1);
+		expect(store.getMessages().some((m) => m.content === 'second' && m.held === true)).toBe(false);
 	});
 
 	it('the nav learns whom a thread\'s test question waits for, and an ordinary question names no one', async () => {
