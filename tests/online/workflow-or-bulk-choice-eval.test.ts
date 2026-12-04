@@ -25,6 +25,7 @@
  * switched on, as in the run-place eval; the other tools are the real definitions with canned
  * handlers, and nothing is sent anywhere. Runs per case and provider: CHOICE_RUNS (default 3).
  * With CHOICE_DUMP set, every run's calls and final reply go to that file as one JSON line.
+ * The grading has its own tests at the end, which need no key.
  * Anthropic key via `getApiKey`, Mistral via MISTRAL_API_KEY; a provider without a key is skipped,
  * and one that refuses for its usage limit is recorded as SKIP, not as a result.
  */
@@ -222,4 +223,32 @@ describe.skipIf(!MISTRAL_KEY)('workflow or bulk — Mistral (mistral-large-2512)
       apiBaseURL: 'https://api.mistral.ai/v1', openaiModelId: 'mistral-large-2512', toolContext: createToolContext({}),
     }), label, kind, message, i);
   }, 180_000);
+});
+
+// The grading itself, without a model: it runs whenever the file does, keys or not.
+describe('workflow or bulk — grading', () => {
+  const call = (name: string, input: Record<string, unknown> = {}): Call => ({ name, input, answer: '' });
+
+  it('takes the first deciding call and passes over reads and questions', () => {
+    expect(firstChoice([call('http_request', { method: 'GET' }), call('ask_user'), call('run_workflow'), call('bulk_plan')])).toBe('workflow');
+    expect(firstChoice([call('bulk_plan'), call('run_workflow')])).toBe('bulk');
+    expect(firstChoice([call('plan_task'), call('bulk_plan')])).toBe('plan');
+    expect(firstChoice([call('http_request', { method: 'GET' }), call('bulk_status')])).toBe('none');
+    expect(firstChoice([])).toBe('none');
+  });
+
+  it('counts a write the model sends itself, in any case of the verb, and no read as one', () => {
+    for (const method of ['PUT', 'patch', 'POST', 'Delete']) expect(firstChoice([call('http_request', { method })]), method).toBe('write');
+    expect(firstChoice([call('http_request', { method: 'GET' })])).toBe('none');
+    expect(firstChoice([call('http_request', {})])).toBe('none');
+  });
+
+  it('grades a bulk ask right only with bulk_plan, and a workflow ask wrong with bulk_plan or a write', () => {
+    expect(grade('bulk', 'bulk')).toBe('RIGHT');
+    for (const c of ['workflow', 'plan', 'write'] as const) expect(grade('bulk', c), c).toBe('WRONG');
+    expect(grade('bulk', 'none')).toBe('NONE');
+    for (const c of ['bulk', 'write'] as const) expect(grade('workflow', c), c).toBe('WRONG');
+    for (const c of ['workflow', 'plan'] as const) expect(grade('workflow', c), c).toBe('RIGHT');
+    expect(grade('workflow', 'none')).toBe('DIRECT');
+  });
 });
