@@ -3838,8 +3838,9 @@ describe('a refusal of a request that never left takes back no send', () => {
 // An undo's `delete` comes only from a target its source created, and only a local run creates:
 // an external target is read before it can be approved, and a read finds it or refuses it, never
 // as absent. So every entry an undo removes is one a local run confirmed it wrote, and the undo's
-// `changes.delete` counts only those. These tests hold the chain together for the URL form and a
-// judged run; every form records its reads through `recordRead`, whose type takes no absent image.
+// `changes.delete` counts only those. These tests hold the chain together for the URL form (the
+// read and the undo) and for a judged run's read; every form records its reads through
+// `recordRead`, whose type takes no absent image.
 describe('an external run never creates', () => {
   it('refuses a target the host does not have at its read, rather than planning a create', async () => {
     const s = shop();

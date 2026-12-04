@@ -481,11 +481,13 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.judge).toMatchObject({ judged: 2, unjudged: 0 });
   });
 
-  it('a target read as absent (an external read that found nothing) is invalid not_found, without a call', async () => {
+  it('a target whose before-image is absent is invalid not_found, without a call', async () => {
     const id = await plan(['A', 'B']);
     expect(start(id).ok).toBe(true);
-    // Test seam: the state an external preview leaves for a target its host no longer has. A
-    // data-store plan refuses a missing row already at plan time, so only the read reaches this.
+    // Test seam: no path leaves this state today. A data-store plan refuses a missing row at plan
+    // time, and an external read refuses a target its host no longer has as not_found before the
+    // judge sees it (bulk-external-apply.test.ts, „an external run never creates“). The judge
+    // refuses an absent image anyway, so a later path that leaves one cannot hand it a create.
     const db = engineDb.getDb();
     db.prepare('UPDATE bulk_targets SET before = ? WHERE run_id = ? AND seq = (SELECT MIN(seq) FROM bulk_targets WHERE run_id = ?)')
       .run(engineDb.enc(JSON.stringify({ absent: true })), id, id);
