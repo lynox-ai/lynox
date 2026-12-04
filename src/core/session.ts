@@ -1785,26 +1785,45 @@ export class Session {
       this._lastRunUsage = runUsage;
 
       if (runHistory && this.currentRunId) {
+        // Debug-export Tier 2: stamp the carried-context composition (computed
+        // once here, not per API call) so the cost basis rides the run. Its own
+        // try: a snapshot that throws costs the composition, never the run's end.
+        let compositionJson: string | undefined;
         try {
-          // Debug-export Tier 2: stamp the carried-context composition (computed
-          // once here, not per API call) so the cost basis rides the run.
           const compositionSnap = this.agent?.snapshotComposition();
+          if (compositionSnap) compositionJson = JSON.stringify(compositionSnap);
+        } catch {
+          // The composition is a debug aid; the run ends without it.
+        }
+        // The run's end and its spend, without the encrypted answer text. A run left `running`
+        // reads as not finished: its chat key would run it, and pay for it, a second time.
+        const ended = {
+          tokensIn,
+          tokensOut,
+          tokensCacheRead: cacheRead,
+          tokensCacheWrite: cacheWrite,
+          costUsd: displayCostUsd,
+          toolCallCount: this.runToolCallSeq,
+          durationMs,
+          userWaitMs: this._userWaitMs,
+          stopReason: 'end_turn',
+          status: 'completed' as const,
+        };
+        try {
           runHistory.updateRun(this.currentRunId, {
             responseText: result,
-            tokensIn,
-            tokensOut,
-            tokensCacheRead: cacheRead,
-            tokensCacheWrite: cacheWrite,
-            costUsd: displayCostUsd,
-            toolCallCount: this.runToolCallSeq,
-            durationMs,
-            userWaitMs: this._userWaitMs,
-            stopReason: 'end_turn',
-            status: 'completed',
-            ...(compositionSnap ? { compositionJson: JSON.stringify(compositionSnap) } : {}),
+            ...ended,
+            ...(compositionJson !== undefined ? { compositionJson } : {}),
           });
         } catch {
-          // Fire-and-forget
+          // The full record failed (the answer text's encryption, the write): record the end and
+          // the spend on their own, so the run is finished and its cost is kept.
+          try {
+            runHistory.updateRun(this.currentRunId, ended);
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.warn(`[lynox] run ${this.currentRunId} finished but its end could not be recorded (${msg}); it stays running${runClientKey !== undefined ? ', and a repeat of its chat key will run it again' : ''}`);
+          }
         }
       }
 

@@ -241,6 +241,88 @@ describe('a run whose record cannot be written', { timeout: 60_000 }, () => {
   });
 });
 
+describe('a finished turn whose end cannot be recorded in full', { timeout: 60_000 }, () => {
+  const SPEND = 'status, stop_reason, tokens_in, tokens_out, tokens_cache_read, tokens_cache_write, cost_usd, tool_call_count';
+
+  /** The ended run's status and spend, the answer text, the composition, and what its key reads. */
+  function endOf(engine: Engine, session: Session, key: string): { spend: unknown; responseText: unknown; composition: unknown; byKey: string | undefined } {
+    const db = engine.getRunHistory()!.getDb();
+    const spend = db.prepare(`SELECT ${SPEND} FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1`).get(session.sessionId);
+    const { response_text: responseText, composition_json: composition } = db
+      .prepare('SELECT response_text, composition_json FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1')
+      .get(session.sessionId) as { response_text: unknown; composition_json: unknown };
+    return { spend, responseText, composition, byKey: engine.getRunHistory()!.getLatestRunByClientKey(session.sessionId, key, 'owner')?.status };
+  }
+
+  /** The end and spend of the same turn recorded in full, as the reference. */
+  async function fullEnd(): Promise<ReturnType<typeof endOf>> {
+    const engine = await boot();
+    const session = engine.createSession();
+    mockProcess.mockResolvedValueOnce(endTurn('the answer'));
+    await session.run('question', { clientKey: KEY });
+    return endOf(engine, session, KEY);
+  }
+
+  it('a composition snapshot that throws costs only the composition: the run ends completed with its spend, and its key reads it as run', async () => {
+    const full = await fullEnd();
+    expect(full.byKey, 'control: a turn recorded in full reads as run').toBe('completed');
+    expect(full.composition, 'control: a turn recorded in full carries its composition').not.toBeNull();
+
+    const engine = await boot();
+    const session = engine.createSession();
+    vi.spyOn(session.getAgent()!, 'snapshotComposition').mockImplementation(() => { throw new Error('cycle'); });
+    mockProcess.mockResolvedValueOnce(endTurn('the answer'));
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    const end = endOf(engine, session, KEY);
+    expect(end.spend).toEqual(full.spend);
+    expect(end.responseText).not.toBeNull();
+    expect(end.composition).toBeNull();
+    expect(end.byKey).toBe('completed');
+  });
+
+  it('a full record that fails on the answer text is followed by the end and the spend alone: the same spend as in full, no answer text, and its key reads it as run', async () => {
+    const full = await fullEnd();
+
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    const update = vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.responseText !== undefined) throw new Error('encryption failed');
+      real(id, params);
+    });
+    mockProcess.mockResolvedValueOnce(endTurn('the answer'));
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    expect(update.mock.calls.some(([, p]) => p.responseText !== undefined), 'the full record was tried').toBe(true);
+    const end = endOf(engine, session, KEY);
+    expect(end.spend).toEqual(full.spend);
+    // The run's row starts with an empty answer text; the second write leaves it as it was.
+    expect(full.responseText, 'control: a turn recorded in full has its answer text').not.toBe('');
+    expect(end.responseText).toBe('');
+    expect(end.byKey).toBe('completed');
+  });
+
+  it('when the end cannot be recorded at all, the run stays running, a warning names it, and its key does not read it as run', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.status === 'completed') throw new Error('disk full');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockProcess.mockResolvedValueOnce(endTurn('the answer'));
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    const runId = (history.getDb().prepare('SELECT id FROM runs WHERE session_id = ?').get(session.sessionId) as { id: string }).id;
+    expect(endOf(engine, session, KEY).byKey).toBe('running');
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes(runId) && m.includes('chat key'))).toBe(true);
+  });
+});
+
 describe('a turn refused before its run', { timeout: 60_000 }, () => {
   it('a budget refusal keeps the keyed user row and writes no run; the repeat is refused again without the model', async () => {
     const engine = await boot();
