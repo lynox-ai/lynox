@@ -5390,7 +5390,8 @@ export async function resumeThread(threadId: string): Promise<void> {
 			// misleading connection error for a thread that's simply gone.
 			if (msgData.threadMissing) return;
 			resumeActiveRun = msgData.activeRun ?? null;
-			setAllowedTargets(targetSet(msgData.allowedTargets));
+			// Not a superseded load's: its targets would become links in the chat opened since.
+			if (gen === _resumeGeneration) setAllowedTargets(targetSet(msgData.allowedTargets));
 			// A failed send of a message and its later send show as one bubble (the later one).
 			const serverMessages: ChatMessage[] = dropEmptyUserMessages(
 				collapseKeyedRetries(msgData.messages).map((m) => {

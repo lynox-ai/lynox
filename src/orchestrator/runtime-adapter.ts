@@ -120,7 +120,7 @@ export interface RunTaint {
   searchResults?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
   /** The calling conversation's record of the files its create calls made, by reference. */
   createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
-  /** The calling conversation's allowed link targets, by reference; a headless run's own. */
+  /** The calling conversation's allowed link targets, by reference. A run without a chat has none (every link renders as text). */
   allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
   /** The calling conversation's record that it read outside content, by reference. */
   latch?: import('../core/conversation-latch.js').ConversationLatch | undefined;

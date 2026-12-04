@@ -26,6 +26,6 @@ describe('the open chat\'s link targets in the chat store', () => {
 
 	it('the set is replaced, not added to, when a chat is opened or a new one started', () => {
 		expect(src.split("\tallowedTargets = new Set();\n\tlinkPolicy = { links: 'checked', allowed: allowedTargets };\n").length - 1).toBe(2);
-		expect(src).toContain('setAllowedTargets(targetSet(msgData.allowedTargets));');
+		expect(src).toContain('if (gen === _resumeGeneration) setAllowedTargets(targetSet(msgData.allowedTargets));');
 	});
 });
