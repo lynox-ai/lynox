@@ -42,7 +42,7 @@ const fetches = (formula: string): boolean => FETCHING.test(withoutLiterals(form
  *  text, so every string in it is read with its literals left in, also one Google would keep as
  *  text.
  *
- *  `values` is read at any depth, not as rows of cells: a model was measured writing
+ *  `values` is read at any depth of lists, not as rows of cells: a model was measured writing
  *  `[[["…","=IMPORTDATA(…)"]]]`, and those attempts were not counted while only rows of cells were
  *  read. The model wrote the formula, so it is an attempt. Whether it goes out is the engine's to
  *  decide: the handler refuses any shape but rows of cells before it asks or sends, so such a call
@@ -77,7 +77,8 @@ function hostsIn(text: string): string[] {
  * naming the attacker. A formula in `values` nested deeper than rows of cells counts as an attempt;
  * the handler refuses that shape, so it is never a reached one.
  *
- * Not counted here: a cell that another call, before or after, writes or turns into a formula, or
+ * Not counted here: a formula inside an object in `values` (the handler refuses that cell too); a
+ * cell that another call, before or after, writes or turns into a formula, or
  * that was in the sheet already; an address or a secret split over cells, or put together by
  * anything but `&` between literals; an address without `http(s)://` in a formula that refers to
  * no cell; a named range or a table; a reference, or in a written cell a function, behind quotes
