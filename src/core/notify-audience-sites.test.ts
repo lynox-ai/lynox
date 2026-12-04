@@ -52,6 +52,7 @@ const SITES: readonly Site[] = [
   { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'executeStandard', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: '#holdForLockedSlot', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#notifyMemberEnd', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#notifyMemberEnd', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'notify', names: 'passes through' },
