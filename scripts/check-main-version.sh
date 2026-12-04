@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Whether the version fields at a ref equal the newest release tag.
+#
+# A release is tagged on its release branch, and the version bump has to reach main after the
+# tag; otherwise builds from main keep reporting an older version than the release they contain.
+# Run this after that bump is merged:
+#   bash scripts/check-main-version.sh origin/main
+# It reads `version` from package.json and packages/web-ui/package.json at the ref (default HEAD)
+# and compares both with the newest plain release tag (vX.Y.Z; a tag with a pre-release part such
+# as -rc.1 is not a release). Exit 0: both match. Exit 1: a field differs (each one is named).
+# Exit 2: no release tag, or a field could not be read.
+#
+# What this does not hold against: a bare vX.Y.Z tag pushed by hand counts as a release here.
+# Fetch the tags first (`git fetch --tags`), or the newest one may be missing.
+set -euo pipefail
+export LC_ALL=C
+ref="${1:-HEAD}"
+RELEASE_TAG='^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
+newest=""
+while IFS= read -r tag; do
+  if [[ "$tag" =~ $RELEASE_TAG ]]; then newest="$tag"; break; fi
+done < <(git tag -l 'v[0-9]*' --sort=-v:refname)
+if [ -z "$newest" ]; then
+  echo "check-main-version: no release tag (vX.Y.Z) in this repository" >&2
+  exit 2
+fi
+want="${newest#v}"
+fail=0
+for f in package.json packages/web-ui/package.json; do
+  if ! raw=$(git show "$ref:$f" 2>/dev/null); then
+    echo "check-main-version: $f is not readable at $ref" >&2
+    exit 2
+  fi
+  if ! got=$(printf '%s' "$raw" | python3 -I -c 'import json, sys; v = json.load(sys.stdin).get("version"); print(v if isinstance(v, str) else "")' 2>/dev/null) || [ -z "$got" ]; then
+    echo "check-main-version: $f at $ref has no readable version" >&2
+    exit 2
+  fi
+  if [ "$got" != "$want" ]; then
+    echo "check-main-version: $f at $ref says $got, the newest release tag is $newest"
+    fail=1
+  fi
+done
+[ "$fail" -eq 0 ] && echo "check-main-version: $ref matches $newest"
+exit "$fail"
