@@ -287,9 +287,12 @@ describe('a prune clears what a check left behind', () => {
 
   it('nothing is removed from a check folder others may write to', () => {
     leftover('check-old', DAY + 60_000);
-    chmodSync(checkDir, 0o720);
-    expect(manager().pruneBackups()).toBe(0);
-    expect(readdirSync(checkDir)).toEqual(['check-old']);
+    // Group write and other write, each on its own.
+    for (const mode of [0o720, 0o702]) {
+      chmodSync(checkDir, mode);
+      expect(manager().pruneBackups()).toBe(0);
+      expect(readdirSync(checkDir)).toEqual(['check-old']);
+    }
   });
 
   it.skipIf(process.getuid?.() === 0)('a check folder that cannot be read does not fail the prune: it says so in the log and goes on', async () => {
