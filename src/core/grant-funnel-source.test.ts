@@ -9,7 +9,10 @@ import { join, relative } from 'node:path';
  */
 const SRC = join(import.meta.dirname, '..');
 // grant-ledger.ts declares the ledger row's `grant_id` column; it assigns no profile's.
-const ALLOWED = new Set(['core/api-store.ts', 'core/grant-ledger.ts']);
+// google-auth.ts writes the grant the engine minted onto the Google token (`TokenData.grant_id`),
+// and keeps it across a refresh; the mint itself is the ledger's. Every other file passes the
+// grant under another name.
+const ALLOWED = new Set(['core/api-store.ts', 'core/grant-ledger.ts', 'integrations/google/google-auth.ts']);
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -20,7 +23,7 @@ function sources(dir: string): string[] {
 }
 
 describe('grant funnel', () => {
-  it('only api-store.ts assigns grant_id', () => {
+  it('only api-store.ts assigns grant_id, and google-auth.ts the Google token\'s', () => {
     const writers = sources(SRC)
       .filter((path) => /\bgrant_id\s*(?::|=(?!=))/.test(readFileSync(path, 'utf-8')))
       .map((path) => relative(SRC, path));

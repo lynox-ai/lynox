@@ -103,6 +103,52 @@ describe('only the api_setup delete writes an erasure record', () => {
     expect(callers('recordDb')).toEqual(['core/api-store.ts', 'core/connection-store.ts']);
   });
 
+  it('a record of the Google connection has one writer, reached from the routes, the credential\'s hooks and the boot, each with its own cause', () => {
+    const callers = (name: string): string[] => files.filter(({ text }) => callsOf(text, name).length > 0).map(({ path }) => path).sort();
+    const textOf = (path: string): string => files.find((f) => f.path === path)!.text;
+    const erasure = textOf('core/connection-erasure.ts');
+    // The writer of every record that is not `api`, and the one close by grant: in their module only.
+    expect(callers('writeNonApiRecord')).toEqual(['core/connection-erasure.ts']);
+    expect(callsOf(erasure, 'writeNonApiRecord')).toHaveLength(3);
+    expect(callers('closeGoogleByGrant')).toEqual(['core/connection-erasure.ts']);
+    expect(callsOf(erasure, 'closeGoogleByGrant').slice(1)).toEqual([
+      ['engineDb', 'cause', 'principal', 'grantId', 'now'],
+      ['engineDb', "'provider_revoked'", "'provider'", 'grantId', 'now'],
+    ]);
+    // The epoch functions are reached from the engine's glue only, with these arguments.
+    const glue = textOf('core/google-epochs.ts');
+    for (const name of ['closeGoogleRemoval', 'closeGoogleOnProviderRefusal', 'closeGoogleEndedUnseen', 'mintGoogleGrant', 'googleEpochOpen']) {
+      expect(callers(name), name).toEqual(['core/connection-erasure.ts', 'core/google-epochs.ts']);
+    }
+    expect(callsOf(glue, 'closeGoogleRemoval')).toEqual([['engineDb', 'cause', 'principal', 'grantId', 'now']]);
+    expect(callsOf(glue, 'closeGoogleOnProviderRefusal')).toEqual([['engineDb', 'grantId', 'new Date()']]);
+    expect(callsOf(glue, 'closeGoogleEndedUnseen')).toEqual([['engineDb', 'now'], ['engineDb', 'now']]);
+    expect(callsOf(glue, 'mintGoogleGrant')).toEqual([
+      ['engineDb', 'request.reason', 'request.previousGrantId', 'new Date()'],
+      ['engineDb', "'backfill'", 'undefined', 'now', '(minted) => { google.storeGrantId(minted); }'],
+    ]);
+    // The glue is reached from the engine (the credential's two hooks, the boot) and the routes.
+    expect(callers('googleMintHandler')).toEqual(['core/engine.ts', 'core/google-epochs.ts']);
+    expect(callers('googleProviderRevokedHandler')).toEqual(['core/engine.ts', 'core/google-epochs.ts']);
+    expect(callers('runGoogleEpochBoot')).toEqual(['core/engine.ts', 'core/google-epochs.ts']);
+    expect(callsOf(textOf('core/engine.ts'), 'runGoogleEpochBoot')).toEqual([['this.engineDb.getDb()', 'this.secretVault', 'this._googleAuth', 'new Date()']]);
+    // The boot step runs once, after the boot builds the credential and before the mail context's
+    // init, which can refresh the token.
+    const engine = textOf('core/engine.ts');
+    const bootStep = engine.indexOf('this._bootGoogleEpochs();');
+    expect(engine.indexOf('this._bootGoogleEpochs();', bootStep + 1)).toBe(-1);
+    expect(bootStep).toBeGreaterThan(engine.indexOf('this._googleAuth = await this._createGoogleAuth(googlePair);'));
+    expect(bootStep).toBeGreaterThan(engine.indexOf('this._googleAuth = await this._brokeredGoogleAuthFromVault();'));
+    expect(bootStep).toBeLessThan(engine.indexOf('await mailCtx.init();'));
+    expect(callers('recordGoogleRemoval')).toEqual(['core/engine.ts', 'core/google-epochs.ts', 'server/http-api.ts']);
+    expect(callsOf(textOf('server/http-api.ts'), 'recordGoogleRemoval')).toEqual([
+      ['google', "'owner_delete'", "this._cpAdminRequests.has(req) ? 'cp' : 'owner'"],
+      ['google', "'client_switch'", "'owner'"],
+    ]);
+    // A Google record never goes through the `api` writers, which keep their callers above.
+    expect(callers('writeConnectionRecord')).toEqual(['core/api-store.ts', 'core/connection-erasure.ts', 'core/connection-store.ts']);
+  });
+
   it('no call reaches remove in a shape the scan above cannot read, and the store writes a record from one place', () => {
     expect(files.filter(({ text }) => HIDDEN.test(text)).map(({ path }) => path)).toEqual([]);
     // A spread hands on arguments the scan cannot count.

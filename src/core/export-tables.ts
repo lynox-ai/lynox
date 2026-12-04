@@ -104,6 +104,9 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
     name: {
       connection_grants: ACCESS,
       connection_grant_hosts: ACCESS,
+      // Grant ids and times, no personal data: which grants of a connection belong together.
+      connection_epochs: ACCESS,
+      connection_epoch_grants: ACCESS,
       secret_releases: ACCESS,
       secret_release_requests: ACCESS,
       vault_name_bindings: ACCESS,

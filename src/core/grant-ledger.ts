@@ -13,9 +13,12 @@ import type Database from 'better-sqlite3';
  * grant recorded. `exchange` — a token exchange ran on a credential the grant never recorded.
  * `rekey` — the boot found the grant's fingerprints taken under another vault key.
  * `engine-write` — a token exchange of another connection wrote a name this one reads.
+ * `scope-change` — a refresh of a `google` token came back with other scopes; it continues the
+ * epoch of the grant it refreshed, never begins one.
  */
 export type GrantMintReason = 'new' | 'consent' | 'credentials' | 'backfill' | 'split'
-  | 'baseline' | 'secret-write' | 'secret-changed' | 'exchange' | 'rekey' | 'engine-write';
+  | 'baseline' | 'secret-write' | 'secret-changed' | 'exchange' | 'rekey' | 'engine-write'
+  | 'scope-change';
 
 /**
  * The mint reasons that begin a connection's own line of grants: its creation (`new`), and the
@@ -26,6 +29,14 @@ export type GrantMintReason = 'new' | 'consent' | 'credentials' | 'backfill' | '
  * erasure's epoch, the write that keeps the start, and the migration that set it all read.
  */
 export const EPOCH_START_REASONS: readonly GrantMintReason[] = ['new', 'backfill', 'split'];
+
+/**
+ * The mint reasons that open an epoch of a kind whose row carries none (`google`, held in
+ * `connection_epochs`): a new consent, and the boot giving a stored token a grant of its own.
+ * Every consent opens a new epoch; nothing joins an open one but a `scope-change`.
+ * {@link EPOCH_START_REASONS} stays the one list for `api`.
+ */
+export const EPOCH_OPEN_REASONS: readonly GrantMintReason[] = ['consent', 'backfill'];
 
 /** {@link EPOCH_START_REASONS} as an SQL list, for a statement that cannot bind an array. */
 export const EPOCH_START_SQL = EPOCH_START_REASONS.map((r) => `'${r}'`).join(', ');
@@ -73,6 +84,20 @@ export function epochStartByTimeSql(id: string, createdAt: string, configJson: s
   END`;
 }
 
+/** One epoch of a kind whose row carries none, as `connection_epochs` stores it. */
+export interface ConnectionEpochRow {
+  epoch_id: string;
+  kind: string;
+  connection_id: string;
+  first_grant_id: string;
+  last_grant_id: string;
+  opened_at: string;
+  closed_at: string | null;
+  closed_record_id: number | null;
+}
+
+const EPOCH_COLUMNS = 'epoch_id, kind, connection_id, first_grant_id, last_grant_id, opened_at, closed_at, closed_record_id';
+
 export interface GrantLedgerRow {
   grant_id: string;
   connection_id: string;
@@ -89,8 +114,9 @@ export interface GrantLedgerRow {
  * it keeps that row after the connection itself is deleted — the row is the only thing that
  * still says which connection a superseded grant belonged to.
  *
- * The ledger only records. Which save mints is decided in one place, `ApiStore`, and that is
- * the only caller of {@link mint}.
+ * The ledger only records. Which save mints is decided in one place per kind: `ApiStore` for
+ * `api`, and `mintGoogleGrant` (`connection-erasure.ts`) for `google`, which also keeps that
+ * kind's epochs. Those two are the only callers of {@link mint}.
  */
 export class GrantLedger {
   constructor(private readonly db: Database.Database) {}
@@ -110,18 +136,88 @@ export class GrantLedger {
       .get(grantId) as GrantLedgerRow | undefined;
   }
 
-  /** Every grant the connection was ever given, oldest first. */
-  forConnection(connectionId: string): GrantLedgerRow[] {
+  /**
+   * Every grant the connection of `kind` was ever given, oldest first. Scoped by kind: an `api`
+   * profile and the Google connection can share the id `google`, and neither reads the other's.
+   */
+  forConnection(connectionId: string, kind = 'api'): GrantLedgerRow[] {
     return this.db
-      .prepare('SELECT grant_id, connection_id, kind, reason, minted_at FROM connection_grants WHERE connection_id = ? ORDER BY minted_at, rowid')
-      .all(connectionId) as GrantLedgerRow[];
+      .prepare('SELECT grant_id, connection_id, kind, reason, minted_at FROM connection_grants WHERE connection_id = ? AND kind = ? ORDER BY minted_at, rowid')
+      .all(connectionId, kind) as GrantLedgerRow[];
   }
 
-  /** The connection's newest grant, by insertion order (a clock can step back; the rowid does not). */
-  latest(connectionId: string): GrantLedgerRow | undefined {
+  /** The newest grant of the connection of `kind`, by insertion order (a clock can step back; the rowid does not). */
+  latest(connectionId: string, kind = 'api'): GrantLedgerRow | undefined {
     return this.db
-      .prepare('SELECT grant_id, connection_id, kind, reason, minted_at FROM connection_grants WHERE connection_id = ? ORDER BY rowid DESC LIMIT 1')
-      .get(connectionId) as GrantLedgerRow | undefined;
+      .prepare('SELECT grant_id, connection_id, kind, reason, minted_at FROM connection_grants WHERE connection_id = ? AND kind = ? ORDER BY rowid DESC LIMIT 1')
+      .get(connectionId, kind) as GrantLedgerRow | undefined;
+  }
+
+  // ── Epochs of a kind whose row carries none (`google`) ─────────────────────────────────────
+  //
+  // Every statement over `connection_epochs` and `connection_epoch_grants` lives here. The
+  // callers compose them inside one transaction with the record that closes an epoch.
+
+  /** The open epoch of `(kind, connectionId)`, if there is one. */
+  openEpoch(kind: string, connectionId: string): ConnectionEpochRow | undefined {
+    return this.db
+      .prepare(`SELECT ${EPOCH_COLUMNS} FROM connection_epochs WHERE kind = ? AND connection_id = ? AND closed_at IS NULL`)
+      .get(kind, connectionId) as ConnectionEpochRow | undefined;
+  }
+
+  /** The epoch `epochId`. */
+  epoch(epochId: string): ConnectionEpochRow | undefined {
+    return this.db.prepare(`SELECT ${EPOCH_COLUMNS} FROM connection_epochs WHERE epoch_id = ?`).get(epochId) as ConnectionEpochRow | undefined;
+  }
+
+  /** The epoch `grantId` belongs to, or undefined when no epoch holds it. */
+  epochOf(grantId: string): string | undefined {
+    return (this.db.prepare('SELECT epoch_id FROM connection_epoch_grants WHERE grant_id = ?').get(grantId) as { epoch_id: string } | undefined)?.epoch_id;
+  }
+
+  /**
+   * Whether `grantId` lies in an open epoch: the one membership test. A close by grant, the join of
+   * a `scope-change` and the boot's close all ask this, and none compares with `last_grant_id`.
+   */
+  grantInOpenEpoch(grantId: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM connection_epoch_grants m JOIN connection_epochs e ON e.epoch_id = m.epoch_id
+      WHERE m.grant_id = ? AND e.closed_at IS NULL`).get(grantId) !== undefined;
+  }
+
+  /** The grants the epoch holds, in the order they were mapped to it. */
+  epochGrants(epochId: string): string[] {
+    return (this.db.prepare('SELECT grant_id FROM connection_epoch_grants WHERE epoch_id = ? ORDER BY rowid').all(epochId) as Array<{ grant_id: string }>)
+      .map((r) => r.grant_id);
+  }
+
+  /** Open a new epoch of `(kind, connectionId)` with `grantId` as its first grant. Returns its id. */
+  startEpoch(kind: string, connectionId: string, grantId: string, now: Date): string {
+    const epochId = randomUUID();
+    this.db.prepare(`INSERT INTO connection_epochs (epoch_id, kind, connection_id, first_grant_id, last_grant_id, opened_at)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(epochId, kind, connectionId, grantId, grantId, now.toISOString());
+    this.db.prepare('INSERT INTO connection_epoch_grants (grant_id, epoch_id) VALUES (?, ?)').run(grantId, epochId);
+    return epochId;
+  }
+
+  /** Map `grantId` to the open epoch `epochId` as its newest grant. Throws when the epoch is not open. */
+  joinEpoch(epochId: string, grantId: string): void {
+    const changed = this.db.prepare('UPDATE connection_epochs SET last_grant_id = ? WHERE epoch_id = ? AND closed_at IS NULL').run(grantId, epochId).changes;
+    if (changed === 0) throw new Error('A grant can only join an open epoch.');
+    this.db.prepare('INSERT INTO connection_epoch_grants (grant_id, epoch_id) VALUES (?, ?)').run(grantId, epochId);
+  }
+
+  /** Close the open epoch `epochId` by the record `recordId`. Its last grant stays as it is. Returns whether it closed. */
+  closeEpoch(epochId: string, recordId: number, now: Date): boolean {
+    return this.db.prepare('UPDATE connection_epochs SET closed_at = ?, closed_record_id = ? WHERE epoch_id = ? AND closed_at IS NULL')
+      .run(now.toISOString(), recordId, epochId).changes > 0;
+  }
+
+  /** The closed epoch `grantId` belongs to and the cause of the record that closed it; undefined when it lies in none. */
+  closedEpochOf(grantId: string): { readonly epochId: string; readonly cause: string | null } | undefined {
+    return this.db.prepare(`SELECT e.epoch_id AS epochId, r.cause AS cause FROM connection_epoch_grants m
+      JOIN connection_epochs e ON e.epoch_id = m.epoch_id
+      LEFT JOIN connection_records r ON r.id = e.closed_record_id
+      WHERE m.grant_id = ? AND e.closed_at IS NOT NULL`).get(grantId) as { epochId: string; cause: string | null } | undefined;
   }
 
   /**
