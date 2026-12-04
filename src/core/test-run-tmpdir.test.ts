@@ -34,10 +34,17 @@ const restoreEnv = (tmp: string | undefined, token: string | undefined): void =>
   mkdirSync(tmpdir(), { recursive: true });
 };
 
-// Whether this machine has a tmpfs with room, which is where the hook makes a tmpfs root. Elsewhere
-// the hook makes none, and the tests on a stand-in mount below pin that.
+// Whether this machine has a tmpfs with room that takes a directory, which is where the hook makes a
+// tmpfs root. Elsewhere the hook makes none, and the tests on a stand-in mount below pin that.
 const shmUsable = ((): boolean => {
-  try { const f = statfsSync(RUN_SHM_MOUNT); return f.bavail * f.bsize >= RUN_SHM_MIN_FREE; } catch { return false; }
+  try {
+    const f = statfsSync(RUN_SHM_MOUNT);
+    if (f.bavail * f.bsize < RUN_SHM_MIN_FREE) return false;
+    rmSync(mkdtempSync(join(RUN_SHM_MOUNT, 'probe-')), { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
 })();
 
 // The run root an inner setup() makes lies under this run's root and goes with it; its tmpfs root
