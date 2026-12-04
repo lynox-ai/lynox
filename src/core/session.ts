@@ -106,7 +106,7 @@ import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
 import { CreatedDocuments } from './created-documents.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
-import { FixedTextError } from './error-egress.js';
+import { FixedTextError, errorText, errorTextReduced } from './error-egress.js';
 import { webSearchPromptCase } from './web-search-prompt.js';
 import { isProvisionedInstance } from './wire-capture.js';
 
@@ -1818,12 +1818,14 @@ export class Session {
         } catch (fullErr: unknown) {
           // The full record failed (the answer text's encryption, the write): record the end and
           // the spend on their own, so the run is finished and its cost is kept.
-          const fullMsg = fullErr instanceof Error ? fullErr.message : String(fullErr);
+          // An error's text goes to the log only through the egress rule: reduced for a contained thread.
+          const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
+          const fullMsg = errorText(fullErr, reduce);
           try {
             runHistory.updateRun(this.currentRunId, ended);
             console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the answer text`);
           } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : String(err);
+            const msg = errorText(err, reduce);
             console.warn(`[lynox] run ${this.currentRunId} finished but its end could not be recorded (${fullMsg}; ${msg}); it stays running${runClientKey !== undefined ? ', and a repeat of its chat key will run it again' : ''}`);
           }
         }
