@@ -231,6 +231,7 @@ describe('restore lock file: when a holder counts as gone', () => {
       expect(takeRestoreLock('restore', data)).toBeNull();
       expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ pid: process.pid });
     } finally {
+      // Closing the server removes its path, which by now is the lock file: assert before this.
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

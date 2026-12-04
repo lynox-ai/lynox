@@ -205,8 +205,8 @@ function readLock(path: string): OnDisk {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return null;
-    // A link (ELOOP; EMLINK on FreeBSD) or a socket (ENXIO): no lock.
-    if (code === 'ELOOP' || code === 'EMLINK' || code === 'ENXIO') return { foreign: 'other' };
+    // A link (ELOOP; EMLINK on FreeBSD) or a socket (ENXIO; EOPNOTSUPP on macOS): no lock.
+    if (code === 'ELOOP' || code === 'EMLINK' || code === 'ENXIO' || code === 'EOPNOTSUPP') return { foreign: 'other' };
     if (code === 'EISDIR') return { foreign: 'dir' };
     throw err;
   }
