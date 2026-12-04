@@ -439,6 +439,9 @@ export interface IAgent {
    *  (`ToolEntry.writeTargetsWhenLatched`). A sub-agent and a workflow step share their
    *  conversation's, by reference. Absent: none. */
   readonly createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
+  /** The link targets an answer of this agent's conversation may show as links (`AllowedTargets`).
+   *  A sub-agent and a workflow step share their conversation's, by reference. Absent: none. */
+  readonly allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
   /** See `Agent.batchStartedTainted`. */
   batchStartedTainted?(): boolean;
   /** See `Agent.heldProviderSearch`. */

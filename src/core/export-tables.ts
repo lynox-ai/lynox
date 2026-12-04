@@ -104,6 +104,9 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
     name: {
       connection_grants: ACCESS,
       connection_grant_hosts: ACCESS,
+      // Grant ids and times, no personal data: which grants of a connection belong together.
+      connection_epochs: ACCESS,
+      connection_epoch_grants: ACCESS,
       secret_releases: ACCESS,
       secret_release_requests: ACCESS,
       vault_name_bindings: ACCESS,
@@ -144,6 +147,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       threads: { about: 'older copy of your conversations, from before a software update' },
       thread_messages: { about: 'older copy of conversation messages, from before a software update' },
       thread_typed_text: { about: 'the words you typed in each message, apart from what was loaded around them' },
+      allowed_link_targets: { about: 'addresses a search listed or a read opened, which answers may show as links' },
       tasks: { about: 'older copy of your tasks' },
       triggers: { about: 'older copy of your schedules' },
       scopes: { about: 'older copy of memory areas' },

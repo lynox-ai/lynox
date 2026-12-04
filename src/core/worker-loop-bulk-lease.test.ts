@@ -220,6 +220,56 @@ describe('a bulk loop that lost its run lease to another process', () => {
   });
 });
 
+/** The run's effect, replaced: `takeOver` decides whether another process takes the lease first. */
+async function runEffectEnds(tid: string, takeOver: boolean, end: 'throws' | 'done'): Promise<void> {
+  const mod = await import('./bulk-apply.js');
+  const spy = vi.spyOn(mod, 'runBulkEffect').mockImplementation(async () => {
+    if (takeOver) anotherProcessTakesOver(tid); else leaseLapses(tid);
+    if (end === 'throws') throw new Error('store went away');
+    return { status: 'done', summary: 'Applied 1 of 1.' };
+  });
+  restores.push(() => { spy.mockRestore(); });
+}
+
+describe('a bulk loop displaced at its end tells the owner nothing of the run', () => {
+  const displacedLine = (err: { mock: { calls: unknown[][] } }): number =>
+    err.mock.calls.filter((c) => String(c[0]).includes('no longer holds its run lease; this loop stopped writing')).length;
+
+  it.each([{ end: 'throws', how: 'throws' }, { end: 'done', how: 'finishes' }] as const)('a run that $how after another process took its lease: no booking, no notice, one log line', async ({ end }) => {
+    const { tid } = approvedRun(1);
+    const before = trig(tid);
+    await runEffectEnds(tid, true, end);
+    const record = vi.spyOn(tm, 'recordTaskRun');
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    restores.push(() => { err.mockRestore(); });
+    const { loop, notify } = makeLoop();
+    await loop.tick();
+    await vi.waitFor(() => expect(record).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    await vi.waitFor(() => expect(displacedLine(err)).toBe(1));
+    expect(record.mock.results[0]!.value).toBe(false);
+    // The error's class, never its text: the refused record leaves this line as the local trace.
+    const line = err.mock.calls.map((c) => String(c[0])).find((t) => t.includes('this loop stopped writing'))!;
+    expect(line.endsWith(end === 'throws' ? 'this loop stopped writing the run (ended on Error)\n' : 'this loop stopped writing the run\n')).toBe(true);
+    expect(trig(tid)).toEqual(before);
+    // A notice goes out synchronously right after the log line; the wait covers a later one too.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each([{ end: 'throws', how: 'throws' }, { end: 'done', how: 'finishes' }] as const)('control: a run that $how with its lease lapsed and nobody taking over is booked and told', async ({ end }) => {
+    const { tid } = approvedRun(1);
+    await runEffectEnds(tid, false, end);
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    restores.push(() => { err.mockRestore(); });
+    const { loop, notify } = makeLoop();
+    await loop.tick();
+    await vi.waitFor(() => expect(trig(tid).last_run_status).toBe(end === 'throws' ? 'failed' : 'success'), { timeout: 10_000 });
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    if (end === 'throws') expect((notify.mock.calls[0] as unknown as [{ title: string }])[0].title.startsWith('\u2717')).toBe(true);
+    expect(displacedLine(err)).toBe(0);
+  });
+});
+
 describe('a bulk loop whose lease lapsed with nobody taking over: as before', () => {
   it('writes the run to its end, books the trigger and tells the owner', async () => {
     const { runId, tid, initial } = approvedRun(2);
@@ -428,13 +478,16 @@ describe('the owner\'s stop reaches the run through its ledger', () => {
 });
 
 describe('booking a run under its lease (TaskManager.recordTaskRun)', () => {
-  it('books under the holder\'s lease, and books nothing and schedules no retry for a holder that lost it', () => {
+  it('books under the holder\'s lease, and books nothing, schedules no retry and says the lease was lost for a holder that lost it', () => {
     const { tid } = approvedRun(1);
     expect(triggers.claimLease(tid, 'me', new Date(Date.now() + 60_000).toISOString(), new Date().toISOString())).toBe('claimed');
     const before = trig(tid);
-    expect(tm.recordTaskRun(tid, 'not mine', 'failed', { leaseHolder: 'someone-else' })).toBe(false);
+    const lost = vi.fn();
+    expect(tm.recordTaskRun(tid, 'not mine', 'failed', { leaseHolder: 'someone-else', onLeaseLost: lost })).toBe(false);
     expect(trig(tid)).toEqual(before);
-    tm.recordTaskRun(tid, 'mine', 'success', { leaseHolder: 'me' });
+    expect(lost).toHaveBeenCalledTimes(1);
+    tm.recordTaskRun(tid, 'mine', 'success', { leaseHolder: 'me', onLeaseLost: lost });
+    expect(lost).toHaveBeenCalledTimes(1);
     expect(trig(tid)).toMatchObject({ last_run_status: 'success', last_run_result: 'mine', status: 'completed' });
   });
 });

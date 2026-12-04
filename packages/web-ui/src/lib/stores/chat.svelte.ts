@@ -40,6 +40,8 @@ import { originFromEvent, originFromPending, type PromptOrigin } from '../utils/
 import { containedTextKeys, readContainedUnknown, type ContainedUnknown } from './contained-text.js';
 import { newTurnKey, collapseKeyedRetries, answeredKeys } from '../utils/chat-turn-key.js';
 import { isChatRunClientKey, isChatRunConflictCode, type ChatRunConflictCode } from '../contract/http.js';
+import { targetKey, type LinkPolicy } from '../utils/allowed-targets.js';
+import { targetSet } from './link-policy.js';
 
 // Re-export the canonical UsageInfo + helpers from the pure module so existing
 // `import { UsageInfo } from './chat.svelte.js'` callers keep working.
@@ -89,6 +91,9 @@ export interface ChatMessage {
 	 *  chat from one that only reads (`containedPrefill`); a text the app composed does not.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	typed?: boolean;
+	/** The context this turn was opened with (an approval's "change in chat", a run's "fix"): a
+	 *  send of it again carries it too. Client-only: a chat loaded from the server carries none. */
+	context?: RunOptions['context'];
 	/** Set on the answer of the run that made this chat read-only; the line under it says so.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	containedNotice?: boolean;
@@ -143,7 +148,7 @@ export interface ChatMessage {
 	held?: boolean;
 	/** What a held message sends when it is not its shown text (a chip's prompt). */
 	heldTask?: string;
-	/** The run options a held message is sent with (effort, thinking, typed). */
+	/** The run options a held message is sent with (effort, thinking, typed, context). */
 	heldOptions?: RunOptions;
 	/** Agent-generated follow-up suggestions (parsed from <follow_ups> block) */
 	followUps?: FollowUpSuggestion[];
@@ -317,7 +322,7 @@ interface PersistedChat {
 	 *  in-memory only (base64 would blow the localStorage quota and take the
 	 *  whole snapshot down with it); on reload their bubble is reconciled to
 	 *  `failed` so the user re-sends rather than seeing a silently-stuck pill. */
-	queues?: Record<string, { id: string; task: string; turnKey?: string }[]>;
+	queues?: Record<string, { id: string; task: string; turnKey?: string; context?: RunOptions['context'] }[]>;
 	/** Per-thread "deferred follow-ups" tray: the un-taken siblings of a pill the
 	 *  user clicked, kept visible + clickable so a second matching suggestion
 	 *  isn't lost when taking the first (2026-07-17). Plain {label,task}
@@ -360,6 +365,7 @@ function loadPersistedQueue(threadId: string): QueuedMessage[] {
 	return (readPersistedRoot().queues?.[threadId] ?? []).map((q) => ({
 		id: q.id,
 		task: q.task,
+		...(q.context ? { runOptions: { context: q.context } } : {}),
 		turnKey: isChatRunClientKey(q.turnKey) ? q.turnKey : newTurnKey(),
 	}));
 }
@@ -463,7 +469,7 @@ function persistChatNow(): void {
 		// bearing entries are dropped here — see PersistedChat.queues.
 		const fileless = messageQueue
 			.filter((q) => !q.files || q.files.length === 0)
-			.map((q) => ({ id: q.id, task: q.task, ...(q.turnKey !== undefined ? { turnKey: q.turnKey } : {}) }));
+			.map((q) => ({ id: q.id, task: q.task, ...(q.runOptions?.context ? { context: q.runOptions.context } : {}), ...(q.turnKey !== undefined ? { turnKey: q.turnKey } : {}) }));
 		root.queues = root.queues ?? {};
 		if (fileless.length > 0) root.queues[sessionId] = fileless;
 		else if (root.queues[sessionId]) delete root.queues[sessionId];
@@ -548,6 +554,9 @@ export interface MailConnectPromptView {
 	origin?: PromptOrigin;
 }
 let pendingMailConnect = $state<MailConnectPromptView | null>(null);
+/** A question a member's test run by hand asks, as the owner sees it (U-529): who it waits for, and
+ *  nothing of its words. The engine refuses the owner's answer to it, so there is no card. */
+let pendingTestQuestion = $state<{ promptId: string; who: string } | null>(null);
 let mailConnectGeneration = $state(0);
 
 // Pipeline-status-v2 PromptAnchor inputs. Both reset on newChat /
@@ -683,6 +692,15 @@ let changesetLoading = $state(false);
 let skipExtraction = $state(false);
 /** The open chat read data through a store connection (`contained` on the thread). */
 let threadContained = $state(false);
+/** The link targets answers in this thread may show as links (`allowedTargets` of its messages,
+ *  then every `allowed_target` event of a run). Empty for a new chat and a thread from before. */
+let allowedTargets: ReadonlySet<string> = new Set();
+/** The same set as the policy `MarkdownRenderer` takes: one object per change, so a render reruns only then. */
+let linkPolicy = $state.raw<LinkPolicy>({ links: 'checked', allowed: allowedTargets });
+function setAllowedTargets(next: ReadonlySet<string>): void {
+	allowedTargets = next;
+	linkPolicy = { links: 'checked', allowed: next };
+}
 /** The engine refused this reader the open chat or its live run (register 1112, ux U-091): the
  *  text key the page shows instead of the history, or null. */
 let threadReadRefusal = $state<ContainedReadKey | null>(null);
@@ -780,7 +798,7 @@ function refireFailedTurn(msg: ChatMessage): void {
 	msg.noResponse = false;
 	msg.queued = true;
 	msg.queueId = newQueueId();
-	messageQueue.push({ id: msg.queueId, task: msg.content, turnKey: turnKeyOf(msg) });
+	messageQueue.push({ id: msg.queueId, task: msg.content, ...(msg.context ? { runOptions: { context: msg.context } } : {}), turnKey: turnKeyOf(msg) });
 	chatError = null;
 	// Small delay to let network stabilize. A review can open in it: the drain checks again.
 	drainQueueSoon(500);
@@ -1058,7 +1076,7 @@ export async function sendMessage(task: string, displayText?: string | FileAttac
 		const fileNames = files?.map((f) => f.name).join(', ');
 		const id = newQueueId();
 		const turnKey = runOptions?.turnKey ?? newTurnKey();
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
 		messageQueue.push({ id, task, files, ...(runOptions ? { runOptions } : {}), turnKey });
 		// The message a closed question's sentence asked for is sent; the sentence goes with it.
 		if (chatError !== null && chatError === closedReplySentence) chatError = null;
@@ -1120,12 +1138,13 @@ function inHoldOrder<T>(step: () => Promise<T>): Promise<T> {
 const HOLD_ASK_MS = 5_000;
 
 /** What a held message keeps of its run options: those a reload can save. A context opens a new
- *  chat first, so a message carrying one is never held. `composedFromEmpty` is not kept, so a held
- *  message is never sent as words the owner typed; `typed` only marks its bubble. */
+ *  chat first, but a failed turn opened with one, sent again by a tap, can be held: it keeps its
+ *  context. `composedFromEmpty` is not kept, so a held message is never sent as words the owner
+ *  typed; `typed` only marks its bubble. */
 function heldOptions(runOptions: RunOptions | undefined): RunOptions | undefined {
 	if (!runOptions) return undefined;
-	const { effort, thinking, typed } = runOptions;
-	const kept: RunOptions = { ...(effort ? { effort } : {}), ...(thinking ? { thinking } : {}), ...(typed === true ? { typed: true } : {}) };
+	const { effort, thinking, typed, context } = runOptions;
+	const kept: RunOptions = { ...(effort ? { effort } : {}), ...(thinking ? { thinking } : {}), ...(typed === true ? { typed: true } : {}), ...(context ? { context } : {}) };
 	return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
@@ -1138,6 +1157,7 @@ function heldBubble(task: string, displayText: string | undefined, runOptions: R
 		...(task !== shown ? { heldTask: task } : {}),
 		...(options ? { heldOptions: options } : {}),
 		...(options?.typed === true ? { typed: true } : {}),
+		...(options?.context ? { context: options.context } : {}),
 		turnKey: runOptions?.turnKey ?? newTurnKey(),
 		createdAt: new Date().toISOString(),
 	};
@@ -1629,7 +1649,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
 			console.error('[chat] a run failed after its stream began', err);
 			return;
 		}
-		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey);
+		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context);
 	}
 }
 
@@ -1639,7 +1659,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
  * the message is marked failed AND unconfirmed: it is never sent again without first asking
  * whether a turn is still running (`askBeforeResend`).
  */
-function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string): void {
+function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context']): void {
 	// Still the turn's thread: its own message is in the list (the list may have been rebuilt),
 	// or, for a turn that failed before adding one, the list is the one it started in.
 	let ownMsg = turn.userMsg && messages.includes(turn.userMsg) ? turn.userMsg : null;
@@ -1664,7 +1684,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			// It failed before the message was added, or the thread's saved copy predates it: add it,
 			// so the user's text is not lost.
 			const fileNames = files?.map((f) => f.name).join(', ');
-			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, turnKey: turn.sentKey ?? turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
+			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(context ? { context } : {}), turnKey: turn.sentKey ?? turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 			userMsg = messages[messages.length - 1];
 		}
 		if (userMsg) {
@@ -1747,7 +1767,7 @@ function markFailedInSavedThread(threadId: string, msg: ChatMessage): void {
 	const list = root.threads[threadId] ?? [];
 	let i = list.findIndex((m) => isSameTurn(m, msg));
 	if (i < 0) {
-		list.push({ role: 'user', content: msg.content, ...(msg.turnKey !== undefined ? { turnKey: msg.turnKey } : {}), ...(msg.createdAt ? { createdAt: msg.createdAt } : {}) });
+		list.push({ role: 'user', content: msg.content, ...(msg.context ? { context: msg.context } : {}), ...(msg.turnKey !== undefined ? { turnKey: msg.turnKey } : {}), ...(msg.createdAt ? { createdAt: msg.createdAt } : {}) });
 		i = list.length - 1;
 	}
 	const saved = list[i]!;
@@ -1866,7 +1886,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 		msg.sendUnconfirmed = false;
 		// A typed message sent again is still the user's own words. It is the same message, so it
 		// goes with its key.
-		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), turnKey: turnKeyOf(msg) });
+		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) });
 		return;
 	}
 	// The message on screen is the one sent again, not a copy added under it: it goes out as a
@@ -1888,7 +1908,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 	msg.queueId = id;
 	// A typed message sent again is still the user's own words, also if the run cannot find it
 	// by its id (the list was replaced meanwhile) and adds it anew.
-	await _executeRun(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), turnKey: turnKeyOf(msg) }, id);
+	await _executeRun(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) }, id);
 	// A turn that stopped before its run took the message (offline, a signed-out session) leaves
 	// it queued with an id no queue holds: nothing would ever send it. It is failed again, so the
 	// tap and the reconnect can.
@@ -1922,7 +1942,7 @@ function requeueHeldInThread(sid: string, turn: TurnStart, task: string, files: 
 	const place = (list: ChatMessage[]): number => {
 		const i = list.findIndex((m) => isSameTurn(m, msg));
 		if (i >= 0) return i;
-		list.push({ role: 'user', content: msg.content, ...(msg.turnKey !== undefined ? { turnKey: msg.turnKey } : {}), ...(msg.createdAt ? { createdAt: msg.createdAt } : {}) });
+		list.push({ role: 'user', content: msg.content, ...(msg.context ? { context: msg.context } : {}), ...(msg.turnKey !== undefined ? { turnKey: msg.turnKey } : {}), ...(msg.createdAt ? { createdAt: msg.createdAt } : {}) });
 		return list.length - 1;
 	};
 	if (sessionId === sid) {
@@ -1934,7 +1954,7 @@ function requeueHeldInThread(sid: string, turn: TurnStart, task: string, files: 
 			shown.queueId = id;
 			shown.queued = true;
 			shown.failed = false;
-			messageQueue.unshift({ id, task, ...(withFiles ? { files } : {}), turnKey: turnKeyOf(shown) });
+			messageQueue.unshift({ id, task, ...(withFiles ? { files } : {}), ...(shown.context ? { runOptions: { context: shown.context } } : {}), turnKey: turnKeyOf(shown) });
 		}
 		persistChatNow();
 		// The card of the review that holds it, as `holdForReview` fetches it.
@@ -1959,7 +1979,7 @@ function requeueHeldInThread(sid: string, turn: TurnStart, task: string, files: 
 		saved.queueId = id;
 		saved.queued = true;
 		saved.failed = false;
-		root.queues = { ...(root.queues ?? {}), [sid]: [{ id, task, turnKey: turnKeyOf(saved) }, ...savedQueue] };
+		root.queues = { ...(root.queues ?? {}), [sid]: [{ id, task, ...(saved.context ? { context: saved.context } : {}), turnKey: turnKeyOf(saved) }, ...savedQueue] };
 	}
 	writePersistedRoot(root);
 }
@@ -2057,7 +2077,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	} else {
 		const fileNames = files?.map((f) => f.name).join(', ');
 		// A message sent again as a new bubble keeps its key; a new message gets its own.
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 		userMsgIdx = messages.length - 1;
 	}
 	turn.userMsg = messages[userMsgIdx] ?? null;
@@ -2602,7 +2622,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 						// owns that state, they are not this run's to write; the run's end is still read
 						// above.
 						if (streamEpoch === epoch && sessionId === sid) {
-							handleSSEEvent(eventType, data, assistantIdx, userMsgIdx, { deferErrorDisposition: true });
+							handleSSEEvent(eventType, data, assistantIdx, userMsgIdx, { deferErrorDisposition: true, threadId: sid });
 							if (eventSeq > 0) lastAppliedSeq = eventSeq;
 						}
 					} catch { /* skip malformed SSE events */ }
@@ -2890,7 +2910,7 @@ function syncSpawnContext(msg: ChatMessage): void {
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
  *  transcript after the stream; `reattachRun` reconciles to the persisted
  *  transcript after the stream's `done`. */
-function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean }): void {
+function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean; threadId?: string }): void {
 	// Any event arriving counts as proof the connection is alive. Drives the
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap
 	// grows beyond the server heartbeat interval (~10s).
@@ -3122,6 +3142,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			break;
 		}
 		case 'prompt':
+			pendingTestQuestion = null;
 			if (!pendingPermission) runPromptCount++;
 			pendingPermission = {
 				question: String(data['question'] ?? ''),
@@ -3140,6 +3161,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const questions = Array.isArray(data['questions']) ? (data['questions'] as TabsPromptQuestion[]) : [];
 			const promptId = typeof data['promptId'] === 'string' ? data['promptId'] : '';
 			if (!promptId || questions.length === 0) break; // malformed, ignore
+			pendingTestQuestion = null;
 			if (!pendingTabsPrompt) runPromptCount++;
 			pendingTabsPrompt = {
 				promptId,
@@ -3158,12 +3180,14 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			if (pendingTabsPrompt?.promptId === promptId) pendingTabsPrompt = null;
 			if (pendingSecretPrompt?.promptId === promptId) pendingSecretPrompt = null;
 			if (pendingMailConnect?.promptId === promptId) pendingMailConnect = null;
+			if (pendingTestQuestion?.promptId === promptId) pendingTestQuestion = null;
 			break;
 		}
 		case 'secret_prompt':
 			// The same prompt again (a re-attach replays the run's events): the card stays as it is,
 			// with what the user has typed into it.
 			if (sameOpenPrompt(pendingSecretPrompt?.promptId, data['promptId'])) break;
+			pendingTestQuestion = null;
 			if (!pendingSecretPrompt) runPromptCount++;
 			pendingSecretPrompt = {
 				name: String(data['name'] ?? ''),
@@ -3177,6 +3201,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			break;
 		case 'mail_connect_prompt':
 			if (sameOpenPrompt(pendingMailConnect?.promptId, data['promptId'])) break;
+			pendingTestQuestion = null;
 			if (!pendingMailConnect) runPromptCount++;
 			pendingMailConnect = {
 				promptId: data['promptId'] as string | undefined,
@@ -3551,6 +3576,15 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const chip = projectKnowledgeWrite(
 				[...allKnowledgeWrites(messages), ...(msg.knowledgeWrites ?? [])], data);
 			if (chip) (msg.knowledgeWrites ??= []).push(chip);
+			break;
+		}
+		case 'allowed_target': {
+			// A search listed it or a read opened it during this run: the answer may link to it.
+			// Only into the set of the chat the run belongs to: a stream still read after the owner opened
+			// another chat (a reattached run, a new chat) must not make its targets links there.
+			if (opts?.threadId === undefined || opts.threadId !== sessionId) break;
+			const key = typeof data['address'] === 'string' ? targetKey(data['address']) : null;
+			if (key !== null && !allowedTargets.has(key)) setAllowedTargets(new Set([...allowedTargets, key]));
 			break;
 		}
 		case 'bulk_run_planned': {
@@ -3933,6 +3967,10 @@ export function getPendingMailConnect() {
 	return pendingMailConnect;
 }
 
+export function getPendingTestQuestion() {
+	return pendingTestQuestion;
+}
+
 export function getMailConnectGeneration() {
 	return mailConnectGeneration;
 }
@@ -3967,7 +4005,19 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 		if (sessionId !== sid) return null;
 		// This call got the server's word on what is open; a failed one knows nothing about it.
 		onAnswered?.(data['pending'] === false);
+		pendingTestQuestion = null;
 		if (!data['pending']) return null;
+		// A member's test question, as the owner is shown it: only whom it waits for (U-529). It
+		// brings back no card (the owner may not answer it), so a card still set from an earlier
+		// question goes, and the caller hears of none: nothing waits for the owner here.
+		if (typeof data['testQuestionOf'] === 'string' && data['testQuestionOf'].length > 0) {
+			pendingPermission = null;
+			pendingTabsPrompt = null;
+			pendingSecretPrompt = null;
+			pendingMailConnect = null;
+			pendingTestQuestion = { promptId: String(data['promptId'] ?? ''), who: data['testQuestionOf'] };
+			return null;
+		}
 
 		const promptType = data['promptType'] as string;
 		const kind = data['kind'] as string | undefined;
@@ -4551,6 +4601,12 @@ export function getPendingChangeset() {
 export function getSkipExtraction() {
 	return skipExtraction;
 }
+
+/** The link policy for model text in this thread (`MarkdownRenderer`'s `links`). */
+export function getLinkPolicy(): LinkPolicy {
+	return linkPolicy;
+}
+
 export function getThreadContained() {
 	return threadContained;
 }
@@ -4735,12 +4791,15 @@ export function newChat() {
 	pendingTabsPrompt = null;
 	pendingSecretPrompt = null;
 	pendingMailConnect = null;
+	pendingTestQuestion = null;
 	pendingChangeset = null;
 	rollbackStopped = null;
 	changesetLoading = false;
 	skipExtraction = false;
 	threadContained = false;
 	threadContainedUnknown = null;
+	allowedTargets = new Set();
+	linkPolicy = { links: 'checked', allowed: allowedTargets };
 	threadReadRefusal = null;
 	containedOrigin = null;
 	containedPrefillText = null;
@@ -4964,7 +5023,7 @@ function failWaitingTurns(): void {
 		} else {
 			// The opening showed the server's transcript, without the waiting bubble: it comes
 			// back, failed, so the turn is not dropped unseen.
-			messages.push({ role: 'user', content: q.task, failed: true, ...(q.runOptions?.typed === true ? { typed: true } : {}), ...(q.turnKey !== undefined ? { turnKey: q.turnKey } : {}) });
+			messages.push({ role: 'user', content: q.task, failed: true, ...(q.runOptions?.typed === true ? { typed: true } : {}), ...(q.runOptions?.context ? { context: q.runOptions.context } : {}), ...(q.turnKey !== undefined ? { turnKey: q.turnKey } : {}) });
 		}
 	}
 	persistChatNow();
@@ -5092,7 +5151,7 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 						// banner raised in the call below report the event either way).
 						// Settling on the event would mark a turn that is still running as
 						// failed and drop its bubble mid-stream.
-						handleSSEEvent(eventType, data, assistantIdx, userIdx, { deferErrorDisposition: true });
+						handleSSEEvent(eventType, data, assistantIdx, userIdx, { deferErrorDisposition: true, threadId });
 						if (eventSeq > 0) lastAppliedSeq = eventSeq;
 					} catch { /* skip malformed */ }
 					eventType = '';
@@ -5207,12 +5266,15 @@ export async function resumeThread(threadId: string): Promise<void> {
 	// independently). See PR #236 review.
 	pendingSecretPrompt = null;
 	pendingMailConnect = null;
+	pendingTestQuestion = null;
 	pendingChangeset = null;
 	rollbackStopped = null;
 	changesetLoading = false;
 	skipExtraction = false;
 	threadContained = false;
 	threadContainedUnknown = null;
+	allowedTargets = new Set();
+	linkPolicy = { links: 'checked', allowed: allowedTargets };
 	threadReadRefusal = null;
 	containedOrigin = null;
 	containedPrefillText = null;
@@ -5351,6 +5413,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 				// so `lastPersistedSeq` is exactly this transcript's durable boundary.
 				activeRun?: { runId: string; status: string; lastPersistedSeq: number } | null;
 				threadMissing?: boolean;
+				allowedTargets?: Array<{ address: string; source: string }>;
 			};
 			// Old/deleted thread (or a transient tenant-scope race): the server
 			// returns 200 + threadMissing instead of a 404 (which would land as
@@ -5359,6 +5422,8 @@ export async function resumeThread(threadId: string): Promise<void> {
 			// misleading connection error for a thread that's simply gone.
 			if (msgData.threadMissing) return;
 			resumeActiveRun = msgData.activeRun ?? null;
+			// Not a superseded load's: its targets would become links in the chat opened since.
+			if (gen === _resumeGeneration) setAllowedTargets(targetSet(msgData.allowedTargets));
 			// A failed send of a message and its later send show as one bubble (the later one).
 			const serverMessages: ChatMessage[] = dropEmptyUserMessages(
 				collapseKeyedRetries(msgData.messages).map((m) => {

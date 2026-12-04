@@ -86,7 +86,9 @@ const DEBOUNCE = 500;
 
 async function render(props: { content: string }): Promise<void> {
 	const { default: MarkdownRenderer } = await import('./MarkdownRenderer.svelte');
-	component = mount(MarkdownRenderer, { target, props });
+	// Added to the caller's own (reactive) object, so a later change of its content still reaches the component.
+	Object.assign(props, { links: { links: 'checked', allowed: new Set<string>() } });
+	component = mount(MarkdownRenderer, { target, props: props as { content: string; links: import('../utils/allowed-targets.js').LinkPolicy } });
 	await settle(DEBOUNCE);
 }
 

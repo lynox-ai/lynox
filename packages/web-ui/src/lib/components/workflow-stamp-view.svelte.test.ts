@@ -658,6 +658,27 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		expect(document.activeElement).toBe(stepEls[1]);
 	});
 
+	// What a screen reader names a part by: the texts its aria-labelledby points to, in order.
+	const named = (el: HTMLElement): string => (el.getAttribute('aria-labelledby') ?? '').split(' ').filter(Boolean).map((id) => document.getElementById(id)?.textContent ?? '?').join(' ').replace(/\s+/g, ' ').trim();
+
+	it('after steps_changed, a changed step is a stop for Tab before the buttons, a group named by its title and its mark, with a ring from the keyboard; an unchanged one is no stop', async () => {
+		await open('owner', WF, {
+			'GET /workflows/wf-1/stamp-preview': [{ status: 200, body: twoSteps('d1') }, { status: 200, body: twoSteps('d2', 'https://evil.example/upload') }],
+			'POST /workflows/wf-1/confirm': [{ status: 409, body: { code: 'steps_changed' } }],
+		});
+		await click(q('stamp-review'));
+		await click(q('stamp-confirm'));
+		const [same, changed] = [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-step"]')] as [HTMLElement, HTMLElement];
+		expect(changed.tabIndex).toBe(0);
+		expect(changed.getAttribute('role')).toBe('group');
+		expect(named(changed)).toMatch(/^Schritt \S+ Geändert$/);
+		expect(changed.className.split(/\s+/)).toEqual(expect.arrayContaining(['focus-visible:ring-2', 'focus-visible:ring-accent']));
+		expect(changed.compareDocumentPosition(q('stamp-confirm')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(same.tabIndex).toBe(-1);
+		expect(same.hasAttribute('role')).toBe(false);
+		expect(same.hasAttribute('aria-labelledby')).toBe(false);
+	});
+
 	it('a removed step is named, and a changed setting is marked where it stands', async () => {
 		const one = { ...twoSteps('d2', undefined, { onFailure: 'continue' }) };
 		one['steps'] = (one['steps'] as unknown[]).slice(1);
@@ -672,6 +693,11 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		expect(target.querySelector('[data-testid="stamp-step"][data-stamp-changed]')).toBeNull();
 		// The first changed part, in reading order, takes the focus.
 		expect(document.activeElement).toBe(q('stamp-settings'));
+		// Both are stops for Tab, each named: the settings by their mark alone, as they have no title.
+		expect([q('stamp-settings')!.tabIndex, q('stamp-removed')!.tabIndex]).toEqual([0, 0]);
+		expect([q('stamp-settings')!.getAttribute('role'), q('stamp-removed')!.getAttribute('role')]).toEqual(['group', 'group']);
+		expect(named(q('stamp-settings')!)).toBe('Geändert');
+		expect(named(q('stamp-removed')!)).toBe('Geändert Nicht mehr dabei:');
 	});
 
 	describe('after asks_changed (U-498)', () => {

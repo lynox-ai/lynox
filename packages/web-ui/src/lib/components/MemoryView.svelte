@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getApiBase } from '../config.svelte.js';
+	import { NO_KNOWN_TARGETS } from '../stores/link-policy.js';
 	import { t, tf } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
@@ -283,13 +284,13 @@
 				{#if dkProfile.trim()}
 					<div class="rounded-[var(--radius-md)] border border-border bg-bg-subtle p-4">
 						<p class="text-[10px] font-mono uppercase tracking-widest text-text-subtle mb-2">{t('knowledge.active.profile')}</p>
-						<div class="text-sm text-text leading-relaxed memory-entry-md"><MarkdownRenderer content={dkProfile} /></div>
+						<div class="text-sm text-text leading-relaxed memory-entry-md"><MarkdownRenderer links={NO_KNOWN_TARGETS} content={dkProfile} /></div>
 					</div>
 				{/if}
 				{#if dkPlaybook.trim()}
 					<div class="rounded-[var(--radius-md)] border border-border bg-bg-subtle p-4">
 						<p class="text-[10px] font-mono uppercase tracking-widest text-text-subtle mb-2">{t('knowledge.active.playbook')}</p>
-						<div class="text-sm text-text leading-relaxed memory-entry-md"><MarkdownRenderer content={dkPlaybook} /></div>
+						<div class="text-sm text-text leading-relaxed memory-entry-md"><MarkdownRenderer links={NO_KNOWN_TARGETS} content={dkPlaybook} /></div>
 					</div>
 				{/if}
 			</div>
@@ -415,7 +416,7 @@
 					{:else}
 						<!-- Display mode — render the stored markdown, not raw source. -->
 						<div class="text-sm text-text leading-relaxed pr-16 memory-entry-md">
-							<MarkdownRenderer content={text} />
+							<MarkdownRenderer links={NO_KNOWN_TARGETS} content={text} />
 						</div>
 						{#if date}
 							<p class="text-[10px] text-text-subtle mt-1.5 font-mono">{date}</p>

@@ -513,15 +513,17 @@ describe('ChatView wiring', () => {
 			'{@constsplit=splitPromptHead(pendingPermission.question,pendingPermission.segments)}',
 			'PromptQuestionField:bind:tooLow={promptTooLow},head={split.head},lines={split.lines}',
 		]);
-		// The card renders markup once, inside the other branch: the model's own question.
+		// The card renders markup once, inside the other branch: the model's own question, inserted
+		// by `insertChecked` as nodes whose links are checked (no `{@html}` in the card).
 		const otherBranch = svelteNodes(branch[0]!['alternate']);
-		const html = inCard.filter((n) => n.type === 'HtmlTag');
-		expect(html).toHaveLength(1);
+		expect(inCard.filter((n) => n.type === 'HtmlTag')).toEqual([]);
+		const html = inCard.filter((n) => n.type === 'UseDirective');
+		expect(html.map((n) => n['name'])).toEqual(['insertChecked']);
 		expect(otherBranch).toContain(html[0]);
 		// Nor any other way to markup in the card: no further component, snippet, action or binding.
 		expect(inCard.filter((n) => n.type === 'Component').map((n) => n['name'])).toEqual(['PromptQuestionField']);
 		expect(inCard.filter((n) => n.type === 'RenderTag').map((n) => code(source, n))).toEqual(['{@renderpromptOrigin(pendingPermission.origin)}']);
-		expect(inCard.filter((n) => /^(Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
+		expect(inCard.filter((n) => /^(Svelte|AttachTag)/.test(n.type))).toEqual([]);
 		expect(inCard.filter((n) => n.type === 'BindDirective').map((n) => n['name'])).toEqual(['tooLow']);
 		const origin = svelteNodes(ast).filter((n) => n.type === 'SnippetBlock' && code(source, n['expression']) === 'promptOrigin');
 		expect(origin).toHaveLength(1);
@@ -529,8 +531,8 @@ describe('ChatView wiring', () => {
 		// Nowhere else in the view is there markup but the chat error's own links: a
 		// second card under another condition cannot render the question.
 		const allHtml = svelteNodes(ast).filter((n) => n.type === 'HtmlTag');
-		expect(allHtml).toHaveLength(2);
-		expect(allHtml.filter((n) => n !== html[0]).map((n) => code(source, n['expression']).slice(0, 18))).toEqual(['chatError.replace(']);
+		expect(allHtml.map((n) => code(source, n['expression']).slice(0, 18))).toEqual(['chatError.replace(']);
+		expect(svelteNodes(ast).filter((n) => n.type === 'UseDirective' && n['name'] === 'insertChecked')).toHaveLength(1);
 
 		// The field: plain elements and text, and a script that only measures and scrolls.
 		const fieldSource = readFileSync(new URL('../components/PromptQuestionField.svelte', import.meta.url), 'utf-8');

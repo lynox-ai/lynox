@@ -1,5 +1,8 @@
 <script lang="ts">
 	import { consentAnswer, consentTakesText } from '../contract/prompt.js';
+	import { getLinkPolicy } from '../stores/chat.svelte.js';
+	import { UNCHECKED_WORDS } from '../stores/link-policy.js';
+	import { insertChecked } from '../utils/allowed-targets.js';
 	import { consentButtons, isToolConsent } from '../utils/consent-buttons.js';
 	import {
 		sendMessage,
@@ -30,6 +33,7 @@
 		submitSecret,
 		cancelSecret,
 		getPendingMailConnect,
+		getPendingTestQuestion,
 		getMailConnectGeneration,
 		submitMailConnect,
 		cancelMailConnect,
@@ -1774,6 +1778,7 @@
 		pendingSecret ? sanitizeFramingField(pendingSecret.prompt, 1200) : '',
 	);
 	const pendingMailConnect = $derived(getPendingMailConnect());
+	const pendingTestQuestion = $derived(getPendingTestQuestion());
 	const chatError = $derived(getChatError());
 	// After an answer that named no question, focus goes to the sentence, not to a button of the
 	// card that came back: that card may ask something else, and a button with focus is one key away.
@@ -3154,7 +3159,7 @@
 										aria-label={t('chat.ai_generated_aria')}
 									>{t('chat.ai_generated_badge')}</span>
 								{/if}
-								<MarkdownRenderer content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+								<MarkdownRenderer links={getLinkPolicy()} content={gBlock.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
 						{/if}
 						{/each}
 						<!-- One footer per logical reply, not per text-block. A single
@@ -3191,12 +3196,12 @@
 									<!-- Artifact card (the only non-prose text group here) the
 									     pre-blocks path used to drop. Prose (=== msg.content)
 									     renders once below, so it's skipped here. -->
-									<MarkdownRenderer content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+									<MarkdownRenderer links={getLinkPolicy()} content={lg.text} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
 								{/if}
 							{/each}
 							{#if msg.content}
 								{@const hasArtifact = msg.content.includes('```html') && (msg.content.includes('<!DOCTYPE') || msg.content.includes('<html'))}
-								<MarkdownRenderer content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
+								<MarkdownRenderer links={getLinkPolicy()} content={msg.content} streaming={isStreaming && msgIdx === messages.length - 1} containedChat={threadContained} />
 								{@render messageActions(`msg-${msgIdx}`, msg.content, hasArtifact, msg.usage, isStreaming && msgIdx === messages.length - 1, msgIdx === messages.length - 1)}
 							{/if}
 						{/if}
@@ -3728,11 +3733,8 @@
 						     under it say how many lines, as the engine's own confirmation does. -->
 						<div class="flex flex-1 min-w-0 flex-col">
 						<div class="relative flex min-w-0 flex-col">
-						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed max-h-64 overflow-y-auto scrollbar-thin [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5">
-							<!-- eslint-disable-next-line svelte/no-at-html-tags -- renderPromptSegments/renderPromptMarkdown (utils/prompt-markdown.ts): marked with escaping overrides, then DOMPurify with a pinned tag/attribute list; segment values are spliced in afterwards, HTML-escaped -->
-							{@html pendingPermission.segments
-								? renderPromptSegments(pendingPermission.segments)
-								: renderPromptMarkdown(pendingPermission.question)}
+						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed max-h-64 overflow-y-auto scrollbar-thin [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5" use:insertChecked={{ html: pendingPermission.segments ? renderPromptSegments(pendingPermission.segments) : renderPromptMarkdown(pendingPermission.question), links: getLinkPolicy(), words: UNCHECKED_WORDS }}>
+							<!-- Filled by insertChecked: renderPromptSegments/renderPromptMarkdown (utils/prompt-markdown.ts), its links checked on the inserted nodes. -->
 						</div>
 						{#if questionBelow > 0}
 							<div data-prompt-fade class="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-bg-subtle to-transparent"></div>
@@ -3881,6 +3883,15 @@
 					</div>
 				{/if}
 			</div>
+		</div>
+	{/if}
+
+	<!-- A member's test question, as the owner sees it (U-529): whom it waits for, and why the owner
+	     does not answer. The engine refuses the owner's answer, so there is no card to answer it with,
+	     and this line repeats none of the card's fields. -->
+	{#if pendingTestQuestion}
+		<div data-pending-prompt data-prompt-kind="test-question" tabindex="-1" class="border-t border-border bg-bg-subtle px-4 py-3">
+			<p class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto text-sm text-text-muted break-words">{tf('chat.test_question_owner', { who: pendingTestQuestion.who })}</p>
 		</div>
 	{/if}
 

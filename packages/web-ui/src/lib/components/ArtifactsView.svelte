@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { linkPolicyOfThread, NO_KNOWN_TARGETS, UNCHECKED_WORDS } from '../stores/link-policy.js';
+	import type { LinkPolicy } from '../utils/allowed-targets.js';
 	import {
 		loadArtifacts,
 		getArtifacts,
@@ -204,9 +206,18 @@
 	// "Drucken" = the browser print pipeline (selectable PDF on desktop). A real
 	// one-tap mobile PDF DOWNLOAD is a server-side follow-up (client-side
 	// html2canvas can't faithfully render decks / hangs on complex HTML).
+	/** The link policy of the open artifact's conversation, loaded when it opens: a print opens a
+	 *  window in the click itself, with no time to ask first. Until it arrives, every target is text. */
+	let selectedLinks = $state<LinkPolicy>(NO_KNOWN_TARGETS);
+	$effect(() => {
+		const threadId = selected?.threadId ?? '';
+		selectedLinks = NO_KNOWN_TARGETS;
+		void linkPolicyOfThread(threadId).then((p) => { if ((selected?.threadId ?? '') === threadId) selectedLinks = p; });
+	});
+
 	function handlePrint(a: Artifact) {
 		const ok = a.type === 'markdown'
-			? printMarkdownDocument(a.content, a.title)
+			? printMarkdownDocument(a.content, a.title, selectedLinks, UNCHECKED_WORDS)
 			: printHtmlDocument(a.content);
 		if (!ok) addToast(t('artifacts.popup_blocked'), 'error', 5000);
 	}
@@ -346,12 +357,20 @@
 				{/key}
 			{:else if selected.type === 'mermaid'}
 				<div class="p-6 overflow-auto h-full">
-					<MarkdownRenderer content={'```mermaid\n' + selected.content + '\n```'} />
+					{#await linkPolicyOfThread(selected.threadId)}
+						<MarkdownRenderer links={NO_KNOWN_TARGETS} content={'```mermaid\n' + selected.content + '\n```'} />
+					{:then policy}
+						<MarkdownRenderer links={policy} content={'```mermaid\n' + selected.content + '\n```'} />
+					{/await}
 				</div>
 			{:else if selected.type === 'markdown'}
 				<div class="p-6 overflow-auto h-full bg-bg">
 					<article class="prose prose-invert max-w-3xl mx-auto">
-						<MarkdownRenderer content={selected.content} />
+						{#await linkPolicyOfThread(selected.threadId)}
+							<MarkdownRenderer links={NO_KNOWN_TARGETS} content={selected.content} />
+						{:then policy}
+							<MarkdownRenderer links={policy} content={selected.content} />
+						{/await}
 					</article>
 				</div>
 			{:else}

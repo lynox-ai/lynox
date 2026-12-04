@@ -98,7 +98,7 @@ import { deriveBusinessDomain, buildDomainSearchQuery } from '../core/onboarding
 import { appendCaptureTelemetry } from '../core/capture-telemetry.js';
 import { buildCaptureReport } from '../core/capture-telemetry-report.js';
 import { MANDATE_KEY_INPUT_REFUSAL, MandateKeyInputError, mandateCredentialInput, mandateDocumentCredential, maskSecretPatterns, GENERIC_SHAPE_MIN_TEXT, isInfraSecret, withoutTypedCredentials } from '../core/secret-store.js';
-import { promptOriginOf, parseOriginJson, originWireFields, principalOfPrompt, consentOfPayload, consentActionOfPayload, type PendingPromptRow, type PromptClosedReason, type PromptStore } from '../core/prompt-store.js';
+import { promptOriginOf, parseOriginJson, originWireFields, principalOfPrompt, isHandTestQuestion, handTestOf, consentOfPayload, consentActionOfPayload, type PendingPromptRow, type PromptClosedReason, type PromptStore } from '../core/prompt-store.js';
 import { CONSENT_UNRECOGNISED } from '../contract/prompt.js';
 import { decideConsent } from '../core/consent-ask.js';
 import { APPROVAL_PURGE_AFTER_MS, approvalQueueEnabled, type DecideAction, type DecideResult } from '../core/approval-store.js';
@@ -106,7 +106,8 @@ import { withoutForeignMarks } from '../core/foreign-marks.js';
 import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, type DisplayNameOf, type SetupMarks } from '../core/approval-view.js';
 import type { ApprovalStore } from '../core/approval-store.js';
 import type { ThreadRecord } from '../core/thread-store.js';
-import { EXPORT_PAGE_MAX } from '../core/thread-store.js';
+import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
+import { allowedTargetsOf } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
@@ -3631,10 +3632,18 @@ export class LynoxHTTPApi {
     promptId: string | undefined,
   ): boolean {
     const principal = this._principalOf(req);
-    if (isOwnerPrincipal(principal)) return false;
     const named = promptId ? ps.getById(promptId) : undefined;
     const candidates = [named?.session_id === sessionId ? named : undefined, ps.getPending(sessionId)]
       .filter((row): row is PendingPromptRow => row !== undefined);
+    // A question a mandate's test run by hand asked is that mandate's to answer, the owner's
+    // included: the owner has not confirmed the proposal, so an answer would decide a run the
+    // owner never agreed to (the test's push goes to its starter only). The same candidates as
+    // below, so the owner cannot reach it by naming another id or none.
+    if (isOwnerPrincipal(principal)) {
+      if (!candidates.some(isHandTestQuestion)) return false;
+      errorResponse(res, 403, 'This question comes from a test run another person started by hand. Only that person can answer it.', 'hand_test_question');
+      return true;
+    }
     if (candidates.length === 0) return this._refuseUnlessOwns(req, res, 'answer this question', () => [this._threadRow(sessionId)]);
     // A question names the grant it was asked under (v60). A later grant for the same address is
     // another grant (§3.13 B4): it does not answer what the earlier one left open.
@@ -6769,9 +6778,15 @@ export class LynoxHTTPApi {
       // when the question is a scheduled run's: the client reads a thread with both as having a
       // question, and would then hold back a turn that is running.
       const live = new Set(runs.filter((r) => r.status !== 'interrupted').map((r) => r.threadId));
+      const viewer = this._principalOf(req);
+      // A question of a mandate's test run by hand waits for that mandate, not for the owner, who
+      // may not answer it: for the owner the row names whom it waits for (`testQuestionOf`), so the
+      // nav does not tell the owner it waits for them. The mandate's own view is unchanged.
+      const viewerIsOwner = isOwnerPrincipal(viewer);
+      const runsWithSource: Array<(typeof runs)[number] & { testQuestionOf?: string }> = runs;
       for (const p of promptStoreForRuns?.listPendingSessions() ?? []) {
         if (live.has(p.session_id)) continue;
-        runs.push({
+        runsWithSource.push({
           runId: p.id,
           threadId: p.session_id,
           status: 'awaiting_input',
@@ -6779,10 +6794,11 @@ export class LynoxHTTPApi {
           lastActivity: p.created_at,
           lastPersistedSeq: 0,
           attachable: false,
+          ...(viewerIsOwner && p.hand_test_of !== undefined ? { testQuestionOf: p.hand_test_of } : {}),
         });
       }
-      const unreadable = this._unreadableChats(this._principalOf(req), runs.map((r) => r.threadId));
-      jsonResponse(res, 200, { runs: runs.filter((r) => !unreadable.has(r.threadId)) });
+      const unreadable = this._unreadableChats(viewer, runsWithSource.map((r) => r.threadId));
+      jsonResponse(res, 200, { runs: runsWithSource.filter((r) => !unreadable.has(r.threadId)) });
     }, READS));
 
     // DELETE /runs/:runId — abort a live run by id (AC10). Works from any
@@ -6925,6 +6941,16 @@ export class LynoxHTTPApi {
           const p = JSON.parse(row.payload_json) as { kind?: unknown };
           if (p && p.kind === 'onboarding_basics') { jsonResponse(res, 200, { pending: false }); return; }
         } catch { /* malformed payload → fall through to normal handling */ }
+      }
+      // A mandate's test run by hand asked it, and the owner may not answer it
+      // (`_refuseUnlessOwnsPrompt`): this route gives the owner no card to answer with, only that it
+      // waits and for whom (U-529). It does not repeat the question's words or options either. What
+      // the run itself wrote into its chat is that chat's to show, under the chat's read rule; this
+      // route makes no promise about it.
+      const testOf = isOwnerPrincipal(this._principalOf(_req)) ? handTestOf(row) : undefined;
+      if (testOf !== undefined) {
+        jsonResponse(res, 200, { pending: true, promptId: row.id, promptType: row.prompt_type, testQuestionOf: testOf, createdAt: row.created_at });
+        return;
       }
       // Never leak secret answers back to client
       const isTabs = row.prompt_type === 'ask_user' && !!row.questions_json;
@@ -7683,7 +7709,16 @@ export class LynoxHTTPApi {
           };
         }
       }
-      jsonResponse(res, 200, { messages, activeRun });
+      // What an answer here may show as links; every other address renders as text. A thread from
+      // before the record has none, and shows every address as text.
+      // A set that cannot be read is empty: every link renders as text, and the chat still opens.
+      let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
+      try {
+        allowedTargets = allowedTargetsOf(threadStore.ownerTypedTexts(params['id']!), threadStore.allowedTargets(allowedTargetsKey({ thread: params['id']! })));
+      } catch {
+        allowedTargets = [];
+      }
+      jsonResponse(res, 200, { messages, activeRun, allowedTargets });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     // Comprehensive thread DEBUG-EXPORT. The thin client export (AppShell
@@ -13295,6 +13330,10 @@ export class LynoxHTTPApi {
     this.addStatic('user', 'POST /api/google/revoke', async (req, res, _params, body) => {
       const google = engine.getGoogleAuth();
       if (!requireService(res, google, 'Google auth')) return;
+      // The record of this removal, by the grant held now, before anything is awaited: a consent
+      // that lands during an await below opens an epoch of its own, which this record must not
+      // close. The control plane's alias runs this same handler and is named as such.
+      engine.recordGoogleRemoval(google, 'owner_delete', this._cpAdminRequests.has(req) ? 'cp' : 'owner');
       // The Drive backups lynox uploaded go BEFORE the revoke: deleting them
       // needs the token the revoke gives up. Here and not in `disconnect()`,
       // which is also the D12 switch-back — a tenant changing brokers must not
@@ -13485,6 +13524,7 @@ export class LynoxHTTPApi {
     this.addStatic('user', 'POST /api/google/disconnect', async (_req, res) => {
       const google = engine.getGoogleAuth();
       if (!requireService(res, google, 'Google auth')) return;
+      engine.recordGoogleRemoval(google, 'client_switch', 'owner');
       google.disconnect();
       jsonResponse(res, 200, { ok: true });
     }, ownerOnly('disconnect Google'));

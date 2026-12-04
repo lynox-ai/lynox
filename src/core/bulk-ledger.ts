@@ -977,11 +977,11 @@ interface RunRow {
   cost_usd: number; cost_cap_usd: number | null;
   judge_rule: string | null; judge_rule_hash: string | null; judge_started_at: string | null;
   start_domains: string | null; planner_grants: string | null; planner_untrusted: number | null;
-  /** When the run's contents were emptied (v85); NULL: never. */
+  /** When the run's contents were emptied (v86); NULL: never. */
   purged_at: string | null;
-  /** The form its list read, kept once `list_source` is emptied (v85). */
+  /** The form its list read, kept once `list_source` is emptied (v86). */
   list_form: string | null;
-  /** The owner's last start of its read or judge (v85). */
+  /** The owner's last start of its read or judge (v86). */
   started_at: string | null;
 }
 

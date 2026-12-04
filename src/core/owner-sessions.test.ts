@@ -76,7 +76,7 @@ describe('OwnerSessions', () => {
     edb.close();
     edb = new EngineDb(join(dir, 'engine.db'));
     // The migration did run again: the database is back at the latest version.
-    expect((edb.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(85);
+    expect((edb.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(86);
     const sessions = new OwnerSessions(edb.getDb());
     expect(sessions.generation()).toBe(7);
     expect(sessions.ended(0)).toBe(true);

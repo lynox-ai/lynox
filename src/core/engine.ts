@@ -123,7 +123,8 @@ import {
 } from '../tools/builtin/index.js';
 import { BulkLedger, bulkRetentionEnabled } from './bulk-ledger.js';
 import { setPersistentCaps } from './session-budget.js';
-import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps } from './connection-erasure.js';
+import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps, type GoogleRemovalCause } from './connection-erasure.js';
+import { googleMintHandler, googleProviderRevokedHandler, recordGoogleRemoval, runGoogleEpochBoot, type GoogleGrantHolder, type GoogleRemovalOutcome } from './google-epochs.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import type { ToolContext } from './tool-context.js';
 import { hostPolicyOf, createToolContext } from './tool-context.js';
@@ -2447,6 +2448,10 @@ export class Engine {
       // Before the mail context below, which takes the credential as a value.
       this._googleAuth = await this._brokeredGoogleAuthFromVault();
     }
+    // The Google epochs, after the credential is built and before the mail context's init, which
+    // can refresh the token: a refresh before this could drop the token's grant, or be refused
+    // with no grant to name.
+    this._bootGoogleEpochs();
 
     // Provider-agnostic Mail integration (IMAP/SMTP + OAuth-Gmail).
     // Always initialised when a vault is available — the state DB is cheap
@@ -3254,7 +3259,34 @@ export class Engine {
       // built under.
       hostPolicy: hostPolicyOf(this._toolContext),
       onTokenChange: (event) => { this._onGoogleTokenChange(event); },
+      // The grant a stored token belongs to, and the record of Google's refusal of it, both in
+      // engine.db. Read through the getter: engine.db can be absent (degraded mode), and then the
+      // token is stored without a grant and the next boot with engine.db gives it one.
+      mintGrant: googleMintHandler(() => this.engineDb?.getDb() ?? null),
+      onProviderRevoked: googleProviderRevokedHandler(() => this.engineDb?.getDb() ?? null),
     });
+  }
+
+  /** The boot's Google part (`runGoogleEpochBoot`). A failure costs the record, never the boot. */
+  private _bootGoogleEpochs(): void {
+    if (this.engineDb === null) {
+      process.stderr.write('[lynox:google] engine.db is not available: the Google epochs are left as they are.\n');
+      return;
+    }
+    try {
+      runGoogleEpochBoot(this.engineDb.getDb(), this.secretVault, this._googleAuth, new Date());
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:google] The Google epoch boot failed, retried next boot: ${processErrorText(err)}\n`);
+    }
+  }
+
+  /**
+   * The record of a person's removal of the Google connection, written by its route before the
+   * removal runs, by the grant `google` holds now. Synchronous: the route calls it before its first
+   * await. Best effort: it never fails the removal (`recordGoogleRemoval`).
+   */
+  recordGoogleRemoval(google: GoogleGrantHolder, cause: GoogleRemovalCause, principal: 'owner' | 'cp'): GoogleRemovalOutcome {
+    return recordGoogleRemoval(this.engineDb?.getDb() ?? null, this.secretVault, google, cause, principal, new Date());
   }
 
   private _onGoogleTokenChange(

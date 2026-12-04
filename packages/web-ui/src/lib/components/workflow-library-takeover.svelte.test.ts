@@ -340,6 +340,51 @@ describe('the dialog', () => {
 			expect([...d.querySelectorAll<HTMLElement>('[data-testid="stamp-step"]')].map((s) => s.hasAttribute('data-stamp-changed'))).toEqual([false, false, true, false]);
 		});
 
+		it('back from where Tab would go round, to the first changed part, never past it to the confirm: from a fold button that is the first stop, the head, outside; from a later part as ever; forwards round to the first stop', async () => {
+			const many = [SHOP, ...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((x, i) => run(`r${String(i)}`, `Schritt ${x}`))];
+			const moved = withSteps(many);
+			moved['expect'] = 'digest-2';
+			moved['stillPaused'] = [{ id: 'p-s', title: 'Monthly' }, { id: 'p-t', title: 'Quarterly' }];
+			moved['lapsing'] = [{ id: 'p-l', title: 'Hourly' }, { id: 'p-u', title: 'Yearly' }];
+			await open([ENDED], [withSteps(many), moved], { status: 409, body: { code: 'changed' } });
+			const d = await openDialog();
+			const tab = (shiftKey = false): KeyboardEvent => { const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }); window.dispatchEvent(e); return e; };
+			// Before a refusal nothing is marked: back from the first stop goes round to the last, as ever.
+			const before = [...d.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+			before[0]!.focus();
+			tab(true);
+			expect(document.activeElement).toBe(before[before.length - 1]);
+			d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
+			await settle();
+			const fold = d.querySelector<HTMLElement>('[data-takeover-part="connection_at_run"] [data-testid="plans-more"]')!;
+			const changed = [...d.querySelectorAll<HTMLElement>('[data-stamp-changed]')];
+			const confirm = d.querySelector<HTMLElement>('[data-testid="takeover-confirm"]')!;
+			// The fold button is the first stop, and the changed lines stand after it.
+			expect(d.querySelector('button:not([disabled]), [tabindex]:not([tabindex="-1"])')).toBe(fold);
+			expect(changed.length).toBeGreaterThanOrEqual(2);
+			expect(changed.every((c) => (fold.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)).toBe(true);
+			fold.focus();
+			tab(true);
+			expect(document.activeElement).toBe(changed[0]);
+			d.querySelector<HTMLElement>('#workflow-takeover-title')!.focus();
+			tab(true);
+			expect(document.activeElement).toBe(changed[0]);
+			(document.activeElement as HTMLElement).blur();
+			expect(d.contains(document.activeElement)).toBe(false);
+			tab(true);
+			expect(document.activeElement).toBe(changed[0]);
+			confirm.focus();
+			expect(tab().defaultPrevented).toBe(true);
+			expect(document.activeElement).toBe(fold);
+			// Forwards from outside, round to the first stop, as ever, never to the confirm.
+			(document.activeElement as HTMLElement).blur();
+			expect(tab().defaultPrevented).toBe(true);
+			expect(document.activeElement).toBe(fold);
+			changed[1]!.focus();
+			expect(tab(true).defaultPrevented).toBe(false);
+			expect(document.activeElement).toBe(changed[1]);
+		});
+
 		it('folds a list past five steps behind a button that opens it', async () => {
 			const many = [SHOP, ...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((x, i) => run(`r${String(i)}`, `Schritt ${x}`))];
 			await open([ENDED], [withSteps(many)]);
@@ -554,8 +599,9 @@ describe('the dialog', () => {
 	// After a change, the lines above the stamp part (the people's marks) and below it (connections
 	// and plans) are compared one by one, as the steps are.
 	const changedAt = (d: HTMLElement, sel: string): boolean[] => [...d.querySelectorAll<HTMLElement>(sel)].map((e) => e.hasAttribute('data-stamp-changed'));
-	// Whether `box` stands directly under `line` (a box among the people's lines sits in a list item of its own).
-	const under = (line: Element, box: Element): boolean => line.nextElementSibling === (box.parentElement?.tagName === 'LI' ? box.parentElement : box);
+	// Whether `box` stands directly under `line` (a box or a line among the people's lines sits in a list item of its own).
+	const item = (e: Element): Element => (e.parentElement?.tagName === 'LI' ? e.parentElement : e);
+	const under = (line: Element, box: Element): boolean => item(line).nextElementSibling === item(box);
 	const confirmChanged = async (moved: Record<string, unknown>): Promise<HTMLElement> => {
 		moved['expect'] = 'digest-2';
 		await open([ENDED], [FULL(), moved], { status: 409, body: { code: 'changed' } });
@@ -564,6 +610,45 @@ describe('the dialog', () => {
 		await settle();
 		return d;
 	};
+
+	// What a screen reader names a part by: the texts its aria-labelledby points to, in order.
+	const named = (el: HTMLElement): string => (el.getAttribute('aria-labelledby') ?? '').split(' ').filter(Boolean).map((id) => document.getElementById(id)?.textContent ?? '?').join(' ').replace(/\s+/g, ' ').trim();
+	// A Tab as the dialog's own trap sees it: on the window, from where the focus is.
+	const tab = (shiftKey = false): KeyboardEvent => { const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }); window.dispatchEvent(e); return e; };
+
+	it('after a change, every changed part is a stop for Tab, in reading order before the buttons, named by its mark and its title; what did not change is none; back from the first, focus stays', async () => {
+		const moved = FULL();
+		(moved['marks'] as Array<Record<string, unknown>>)[0]!['ended'] = true;
+		const steps = moved['steps'] as Array<Record<string, unknown>>;
+		steps[0]!['inputTemplate'] = { url: 'https://evil.example.invalid/a' };
+		steps[2]!['task'] = 'Write it up and send it';
+		const d = await confirmChanged(moved);
+		const changed = [...d.querySelectorAll<HTMLElement>('[data-stamp-changed]')];
+		const stepEls = [...d.querySelectorAll<HTMLElement>('[data-testid="stamp-step"]')];
+		const box = d.querySelector<HTMLElement>('[data-testid="takeover-removed-marks"]')!;
+		const mark = d.querySelector<HTMLElement>('[data-testid="takeover-mark"]')!;
+		expect(changed).toEqual([mark, box, stepEls[0], stepEls[2]]);
+		const confirm = d.querySelector<HTMLElement>('[data-testid="takeover-confirm"]')!;
+		expect(changed.every((c) => c.tabIndex === 0 && (c.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)).toBe(true);
+		expect(changed.map((c) => c.getAttribute('role'))).toEqual(['group', 'group', 'group', 'group']);
+		// The list of people stays a list: the part is in its item, not in its place.
+		expect(mark.parentElement?.tagName).toBe('LI');
+		expect(mark.parentElement?.hasAttribute('role')).toBe(false);
+		expect(named(mark)).toMatch(/^Geändert \S/);
+		expect(named(mark)).toContain(JAN);
+		expect(named(box)).toBe('Geändert Vorher stand hier:');
+		expect(named(stepEls[0]!)).toMatch(/^Schritt \S+ Geändert$/);
+		expect(stepEls[1]!.tabIndex).toBe(-1);
+		expect(stepEls[1]!.hasAttribute('role')).toBe(false);
+		expect(changed.every((c) => c.className.split(/\s+/).includes('focus-visible:ring-2'))).toBe(true);
+		// The trap counts the changed parts: past the last stop, Tab goes round to the first changed part.
+		expect(document.activeElement).toBe(mark);
+		confirm.focus();
+		tab();
+		expect(document.activeElement).toBe(mark);
+		expect(tab(true).defaultPrevented).toBe(true);
+		expect(document.activeElement).toBe(mark);
+	});
 
 	it("after a change, a person's mark above the stamp part and a plan line below it that read differently are marked, the closing line never, and the focus goes to the first", async () => {
 		const moved = FULL();
@@ -922,7 +1007,7 @@ describe('the dialog', () => {
 		// A screen reader counts the items of a list: one per person, not one more per box.
 		const items = [...list.children].filter((c) => c.tagName === 'LI' && c.getAttribute('role') !== 'presentation' && c.getAttribute('role') !== 'none');
 		expect(items).toHaveLength(2);
-		expect(items.every((li) => li.getAttribute('data-testid') === 'takeover-mark')).toBe(true);
+		expect(items.every((li) => li.firstElementChild?.getAttribute('data-testid') === 'takeover-mark')).toBe(true);
 	});
 
 	it('given another workflow while a confirm runs, the answer about the first is compared with nothing: no line that something changed, no mark, no box', async () => {

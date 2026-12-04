@@ -6,7 +6,7 @@
 	import { newChat, resumeThread, getSessionId, getSkipExtraction, getThreadContained, getThreadContainedUnknown, toggleSkipExtraction, compactNow, getIsCompacting } from '../stores/chat.svelte.js';
 	import { containedTextKeys, readContainedUnknown } from '../stores/contained-text.js';
 	import { containedReadKey } from '../utils/contained-read.js';
-	import { loadThreads, getThreads, archiveThread, deleteThread, renameThread, toggleFavorite, onActiveThreadRemoved, startVisibilityRefresh, startActiveRunsPoll, getRunStatus, markThreadRead } from '../stores/threads.svelte.js';
+	import { loadThreads, getThreads, archiveThread, deleteThread, renameThread, toggleFavorite, onActiveThreadRemoved, startVisibilityRefresh, startActiveRunsPoll, getRunStatus, getTestQuestionOf, markThreadRead } from '../stores/threads.svelte.js';
 	import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
 	import { addToast } from '../stores/toast.svelte.js';
 	import { timeAgo } from '../utils/time.js';
@@ -683,6 +683,7 @@
 									{#each visibleThreads as thread (thread.id)}
 											{@const isThreadActive = getSessionId() === thread.id}
 											{@const runStatus = getRunStatus(thread.id)}
+											{@const testOf = runStatus === 'awaiting_input' ? getTestQuestionOf(thread.id) : undefined}
 											<li class="relative overflow-hidden rounded-[var(--radius-sm)]">
 												<!-- Swipe archive action (mobile). Icon only — the previous full
 													 "Archivieren" label clipped to "chivieren" at narrow widths. -->
@@ -718,12 +719,17 @@
 														<span
 															class="shrink-0 pl-2 flex items-center"
 															role="status"
-															aria-label={runStatusLabel(runStatus)}
-															title={runStatusLabel(runStatus)}
+															aria-label={testOf !== undefined ? tf('threads.run_awaiting_test', { who: testOf }) : runStatusLabel(runStatus)}
+															title={testOf !== undefined ? tf('threads.run_awaiting_test', { who: testOf }) : runStatusLabel(runStatus)}
 															data-run-status={runStatus}
+															data-run-waits-for={testOf !== undefined ? 'member' : undefined}
 														>
 															<span class="relative inline-flex h-2 w-2">
-																{#if runStatus === 'awaiting_input'}
+																{#if testOf !== undefined}
+																	<!-- A member's test question: it waits for them, not for the
+																	     owner, so no amber "needs you" ping (U-529). -->
+																	<span class="relative inline-flex h-2 w-2 rounded-full bg-text-subtle"></span>
+																{:else if runStatus === 'awaiting_input'}
 																	<span class="absolute inline-flex h-full w-full rounded-full bg-warning/70 opacity-75 motion-safe:animate-ping"></span>
 																	<span class="relative inline-flex h-2 w-2 rounded-full bg-warning"></span>
 																{:else if runStatus === 'interrupted'}

@@ -53,10 +53,25 @@ const MARK_START_ROOM = 8;
 const MARK_HEAD_FALLBACK = 48;
 
 /**
- * How high the head of a marked part is: from its top to the end of its second line of text (its
- * title with the changed mark, then the line after it: a label such as "Task", or the first line of
- * what it says), so border and padding count too. Read from the rendered text, as the status
- * line's lines are, so it holds at any zoom and text size; null where nothing can be measured.
+ * A marked part of a review is a stop for Tab while it is marked: from the first, Tab goes on to the
+ * next before it reaches the buttons, so no changed part lies only behind a scroll. It is a group
+ * named by its mark and its title (`labelledBy`, ids), so a screen reader says where focus landed.
+ * Spread on the part; an unmarked part keeps `tabindex="-1"`.
+ */
+export function markedPart(labelledBy: string): { 'data-stamp-changed': ''; tabindex: 0; role: 'group'; 'aria-labelledby': string } {
+	return { 'data-stamp-changed': '', tabindex: 0, role: 'group', 'aria-labelledby': labelledBy };
+}
+
+/** How a marked part shows focus: a ring from the keyboard, nothing from a click. */
+export const MARKED_PART_FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
+
+/**
+ * How high the head of a marked part is: from its top to the end of the line after the one that
+ * holds its changed mark (`[data-mark-badge]`): its title with the mark, then a label such as
+ * "Task" or the first line of what it says. A title that wraps puts the mark on a later line, and
+ * the head reaches as far. Without a mark, the second line of text. Border and padding count too.
+ * Read from the rendered text, as the status line's lines are, so it holds at any zoom and text
+ * size; null where nothing can be measured.
  */
 export function markHeadHeight(el: HTMLElement): number | null {
 	if (typeof document === 'undefined' || typeof document.createRange !== 'function') return null;
@@ -64,8 +79,14 @@ export function markHeadHeight(el: HTMLElement): number | null {
 	const range = document.createRange();
 	if (typeof range.getClientRects !== 'function') return null;
 	const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+	const badge = el.querySelector<HTMLElement>('[data-mark-badge]')?.getBoundingClientRect();
+	const badgeTop = badge !== undefined && badge.height > 0 ? badge.top : null;
 	const lineEnds: number[] = [];
-	for (let node = walker.nextNode(); node !== null && lineEnds.length <= 2; node = walker.nextNode()) {
+	// The line the mark stands on: the first that reaches below its top (-1: not read yet).
+	const markLine = (): number => (badgeTop === null ? 0 : lineEnds.findIndex((end) => end > badgeTop + 1));
+	// Read is enough once the line after the mark's line is closed by a further one.
+	const enough = (): boolean => { const at = markLine(); return at >= 0 && lineEnds.length > at + 2; };
+	for (let node = walker.nextNode(); node !== null && !enough(); node = walker.nextNode()) {
 		if ((node.textContent ?? '').trim() === '') continue;
 		range.selectNodeContents(node);
 		for (const r of Array.from(range.getClientRects())) {
@@ -76,7 +97,8 @@ export function markHeadHeight(el: HTMLElement): number | null {
 			else lineEnds.push(r.bottom);
 		}
 	}
-	const end = lineEnds[Math.min(1, lineEnds.length - 1)];
+	const at = markLine();
+	const end = lineEnds[Math.min((at < 0 ? lineEnds.length - 1 : at) + 1, lineEnds.length - 1)];
 	return end === undefined ? null : end - top;
 }
 
@@ -87,9 +109,41 @@ export function markHeadHeight(el: HTMLElement): number | null {
  * brought to the top of the frame, with the marked part below it, when the part's head (its title
  * and the line after it) then lies in sight above the foot: the mark reads best with the line that says
  * why it is there. When it does not, the marked part comes first, and the line stays above it, one
- * scroll up.
+ * scroll up. It holds there while the review lays itself out anew (reviewLayoutChanged), until the
+ * owner moves it.
  */
 export function bringIntoReview(frame: HTMLElement, el: HTMLElement): void {
+	place(frame, el);
+	holdInReview(frame, el);
+}
+
+// The part each frame holds in sight until its owner moves the review.
+const held = new WeakMap<HTMLElement, { el: HTMLElement; release: () => void }>();
+const OWNER_MOVES = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+
+// Held until the owner scrolls, touches, clicks or presses a key in the frame: what they do then is theirs.
+function holdInReview(frame: HTMLElement, el: HTMLElement): void {
+	held.get(frame)?.release();
+	const release = (): void => {
+		for (const type of OWNER_MOVES) frame.removeEventListener(type, release, true);
+		if (held.get(frame)?.release === release) held.delete(frame);
+	};
+	for (const type of OWNER_MOVES) frame.addEventListener(type, release, { capture: true, passive: true });
+	held.set(frame, { el, release });
+}
+
+/**
+ * The review laid itself out anew without its owner (its status line came to stay in sight, or
+ * stopped): a part brought into sight is brought again, as long as the owner has not moved since.
+ */
+export function reviewLayoutChanged(frame: HTMLElement): void {
+	const hold = held.get(frame);
+	if (hold === undefined) return;
+	if (!frame.contains(hold.el)) { hold.release(); return; }
+	place(frame, hold.el);
+}
+
+function place(frame: HTMLElement, el: HTMLElement): void {
 	syncScrollPadding(frame);
 	const status = frame.querySelector<HTMLElement>(':scope > [data-dialog-status]');
 	// Offsets in the frame's content, from its padding edge inside its border.

@@ -139,7 +139,7 @@ describe('runs.client_key (v77)', () => {
 
     const upgraded = new RunHistory(path);
     histories.push(upgraded);
-    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(77);
+    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(78);
     expect(upgraded.getDb().prepare('SELECT client_key, client_author FROM runs WHERE id = ?').get(old)).toEqual({ client_key: null, client_author: null });
     expect(upgraded.getDb().prepare('SELECT client_key FROM thread_messages WHERE thread_id = ?').get('thread-a')).toEqual({ client_key: null });
     expect(upgraded.getLatestRunByClientKey('thread-a', KEY, null)).toBeNull();

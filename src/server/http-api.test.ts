@@ -204,6 +204,8 @@ const mockGoogleStartRedirectAuth = vi.fn().mockReturnValue({ authUrl: 'https://
 const mockGoogleExchangeRedirectCode = vi.fn().mockResolvedValue(undefined);
 const mockGoogleRevoke = vi.fn().mockResolvedValue({ revokedAtGoogle: true });
 const mockGoogleDisconnect = vi.fn();
+// The record of a Google removal, which the routes write before the removal runs.
+const mockRecordGoogleRemoval = vi.fn().mockReturnValue('nothing to record');
 const mockGoogleHasUserScope = vi.fn().mockReturnValue(true);
 const mockGoogleGetAccessToken = vi.fn().mockResolvedValue('access-token');
 const DRIVE_DELETED = { status: 'deleted', deleted: 3, foldersKept: 2, problems: [] };
@@ -511,6 +513,7 @@ vi.mock('../core/engine.js', () => ({
       delete: vi.fn().mockReturnValue(false),
     });
     this.getGoogleAuth = vi.fn().mockReturnValue(mockGoogleAuth);
+    this.recordGoogleRemoval = mockRecordGoogleRemoval;
     // The pair resolver is the truth for "is Google configured": the secret NAMES
     // can both be present while no single source holds a pair (env id + vault
     // secret), and the engine then builds nothing. Routes read the resolved source.
@@ -19663,9 +19666,13 @@ describe('LynoxHTTPApi', () => {
       mockGoogleDisconnect.mockClear();
       mockDeleteUploadedBackups.mockClear();
 
+      mockRecordGoogleRemoval.mockClear();
       const res = await jsonFetch('/api/google/disconnect', { method: 'POST' });
       expect(res.status).toBe(200);
       expect(mockGoogleDisconnect).toHaveBeenCalledTimes(1);
+      // Recorded as the switch back, by the owner, before the grant is dropped.
+      expect(mockRecordGoogleRemoval.mock.calls).toEqual([[mockGoogleAuth, 'client_switch', 'owner']]);
+      expect(mockRecordGoogleRemoval.mock.invocationCallOrder[0]!).toBeLessThan(mockGoogleDisconnect.mock.invocationCallOrder[0]!);
       // The grant is the USER's and revoking it is irreversible. A test written
       // on the old trigger (`/revoke`) goes green against an implementation
       // that revokes on the switch-back path anyway.
@@ -19746,6 +19753,8 @@ describe('LynoxHTTPApi', () => {
       });
       // The deletion needs the token the revoke gives up, so it must run first.
       mockGoogleRevoke.mockImplementationOnce(async () => { order.push('revoke'); return { revokedAtGoogle: true }; });
+      // The removal is recorded before anything is awaited, the Drive deletion included.
+      mockRecordGoogleRemoval.mockImplementationOnce(() => { order.push('record'); return 'nothing to record'; });
       mockDeleteUploadedBackups.mockImplementationOnce(async (
         shim: { hasScope(s: string): boolean; getAccessToken(): Promise<string> },
         isUploading: () => boolean,
@@ -19763,7 +19772,7 @@ describe('LynoxHTTPApi', () => {
       const res = await jsonFetch('/api/google/revoke', {
         method: 'POST', body: JSON.stringify({ delete_drive_backups: true }),
       });
-      expect(order).toEqual(['pause', 'drive', 'revoke', 'release']);
+      expect(order).toEqual(['record', 'pause', 'drive', 'revoke', 'release']);
       expect(mockGoogleHasUserScope).toHaveBeenCalledWith('https://www.googleapis.com/auth/drive.file');
       // A throw is reported as degraded with its reason, never as nothing to delete,
       // and the disconnect the user asked for still happens.
@@ -28456,9 +28465,13 @@ describe('the control plane\'s admin bearer (cp-admin, §3.4)', () => {
       expect(cpStatus.status).toBe(200);
       expect(await cpStatus.json()).toEqual(await ownerStatus.json());
       mockGoogleRevoke.mockClear();
+      mockRecordGoogleRemoval.mockClear();
       const cpRevoke = await as(ADMIN, '/api/admin/google/revoke', { method: 'POST', body: '{}' });
       expect(mockGoogleRevoke).toHaveBeenCalledTimes(1);
       const ownerRevoke = await as(TEST_SECRET, '/api/google/revoke', { method: 'POST', body: '{}' });
+      // Each revoke is recorded before it runs, the alias's as the control plane's.
+      expect(mockRecordGoogleRemoval.mock.calls).toEqual([[mockGoogleAuth, 'owner_delete', 'cp'], [mockGoogleAuth, 'owner_delete', 'owner']]);
+      expect(mockRecordGoogleRemoval.mock.invocationCallOrder[0]!).toBeLessThan(mockGoogleRevoke.mock.invocationCallOrder[0]!);
       expect(cpRevoke.status).not.toBe(403);
       expect(cpRevoke.status).toBe(ownerRevoke.status);
       expect(await cpRevoke.json()).toEqual(await ownerRevoke.json());
@@ -28498,10 +28511,12 @@ describe('the control plane\'s admin bearer (cp-admin, §3.4)', () => {
       for (const flag of [true, 'true', 1, null]) {
         mockGoogleRevoke.mockClear();
         mockDeleteUploadedBackups.mockClear();
+        mockRecordGoogleRemoval.mockClear();
         const refused = await as(ADMIN, '/api/admin/google/revoke', { method: 'POST', body: JSON.stringify({ delete_drive_backups: flag }) });
-        // What the refusal is for comes first: nothing deleted, nothing revoked.
+        // What the refusal is for comes first: nothing deleted, nothing revoked, nothing recorded.
         expect(mockDeleteUploadedBackups).not.toHaveBeenCalled();
         expect(mockGoogleRevoke).not.toHaveBeenCalled();
+        expect(mockRecordGoogleRemoval).not.toHaveBeenCalled();
         expect(refused.status).toBe(400);
         expect(((await refused.json()) as { code?: string }).code).toBe('drive_deletion_owner_only');
       }

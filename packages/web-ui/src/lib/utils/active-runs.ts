@@ -22,6 +22,8 @@ export type ActiveRunStatus = 'running' | 'awaiting_input' | 'interrupted';
 export interface ActiveRun {
 	threadId: string;
 	status: ActiveRunStatus;
+	/** For the owner: the member a test question waits for, who alone may answer it (U-529). */
+	testQuestionOf?: string;
 }
 
 function isActiveRunStatus(s: unknown): s is ActiveRunStatus {
@@ -41,9 +43,11 @@ export function parseActiveRuns(body: unknown): ActiveRun[] {
 	const out: ActiveRun[] = [];
 	for (const r of runs) {
 		if (typeof r !== 'object' || r === null) continue;
-		const { threadId, status } = r as { threadId?: unknown; status?: unknown };
+		const { threadId, status, testQuestionOf } = r as { threadId?: unknown; status?: unknown; testQuestionOf?: unknown };
 		if (typeof threadId === 'string' && threadId.length > 0 && isActiveRunStatus(status)) {
-			out.push({ threadId, status });
+			out.push(status === 'awaiting_input' && typeof testQuestionOf === 'string' && testQuestionOf.length > 0
+				? { threadId, status, testQuestionOf }
+				: { threadId, status });
 		}
 	}
 	return out;
@@ -197,8 +201,9 @@ export function selectReattachTarget(body: unknown, threadId: string): ReattachT
 }
 
 /**
- * Whether a scheduled run's question waits in `threadId`: the entry `selectReattachTarget`
- * leaves out. Same envelope tolerance; never throws.
+ * Whether a scheduled run's question waits in `threadId` for this reader: the entry
+ * `selectReattachTarget` leaves out. A member's test question, as the owner is told of it, is not
+ * one. Same envelope tolerance; never throws.
  */
 export function scheduledQuestionWaits(body: unknown, threadId: string): boolean {
 	if (typeof body !== 'object' || body === null) return false;
@@ -206,7 +211,10 @@ export function scheduledQuestionWaits(body: unknown, threadId: string): boolean
 	if (!Array.isArray(runs)) return false;
 	return runs.some((r: unknown) => {
 		if (typeof r !== 'object' || r === null) return false;
-		const { threadId: tid, status, attachable } = r as { threadId?: unknown; status?: unknown; attachable?: unknown };
+		const { threadId: tid, status, attachable, testQuestionOf } = r as { threadId?: unknown; status?: unknown; attachable?: unknown; testQuestionOf?: unknown };
+		// A member's test question does not wait for the owner, who may not answer it (U-529): the
+		// owner's message is not held behind it.
+		if (typeof testQuestionOf === 'string' && testQuestionOf.length > 0) return false;
 		return tid === threadId && status === 'awaiting_input' && attachable === false;
 	});
 }

@@ -138,6 +138,10 @@ describe('Engine boot — the Google client pair is resolved from ONE source', (
       // fails), behaviour on its own below — presence alone is satisfied by
       // `() => {}`, which is the whole failure mode this wave exists against.
       onTokenChange: expect.any(Function),
+      // The grant a stored token is minted under, and the record of Google's
+      // refusal of it: presence here, behaviour in `google-epochs.test.ts`.
+      mintGrant: expect.any(Function),
+      onProviderRevoked: expect.any(Function),
     });
     // Identity, not equality: a `{ ...this._toolContext }` snapshot deep-equals
     // the context and would pass the block above, while freezing the policy at

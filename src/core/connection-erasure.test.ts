@@ -546,6 +546,9 @@ describe('T3 — the fallback blanks every content column it names and keeps the
   /** The history.db tables the fallback does not touch, each with why it holds no run content. */
   const NOT_RUN_CONTENT: Record<string, string> = {
     active_runs: 'ids, status and times of runs in flight',
+    // Keyed by `thread:<id>`: the addresses an answer in that chat may link to (search results it
+    // listed, pages it read). Deleted with the chat, as its messages are; no run id to blank by.
+    allowed_link_targets: 'link targets of a chat: deleted with the chat',
     bulk_cost_days: 'costs per day',
     chat_turn_author_secret: 'one random key, no content',
     compaction_events: 'counts and the trigger kind',

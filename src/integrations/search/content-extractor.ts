@@ -12,7 +12,10 @@ import type { ToolContext } from '../../core/tool-context.js';
 export interface ExtractedContent {
   title: string;
   content: string;
+  /** The address that was asked for. */
   url: string;
+  /** The address the page was read from, after redirects: the one a server answered with 2xx. */
+  finalUrl: string;
   wordCount: number;
   truncated: boolean;
 }
@@ -220,7 +223,7 @@ export async function extractContent(
   if (!isMarkupContentType(contentType)) {
     const truncated = body.length > limit;
     const content = truncated ? body.slice(0, limit) : body;
-    return { title: new URL(url).hostname, content, url, wordCount: countWords(content), truncated };
+    return { title: new URL(url).hostname, content, url, finalUrl, wordCount: countWords(content), truncated };
   }
 
   const extracted = extractHtmlText(body, { maxChars: limit, baseUrl: finalUrl });
@@ -239,13 +242,14 @@ export async function extractContent(
   if (extracted.bodyChars < MIN_USEFUL_EXTRACT_CHARS && body.length > DEFAULT_HTML_EXTRACT_THRESHOLD_CHARS) {
     const truncated = body.length > limit;
     const content = truncated ? body.slice(0, limit) : body;
-    return { title: extracted.title || new URL(url).hostname, content, url, wordCount: countWords(content), truncated };
+    return { title: extracted.title || new URL(url).hostname, content, url, finalUrl, wordCount: countWords(content), truncated };
   }
 
   return {
     title: extracted.title || new URL(url).hostname,
     content: extracted.text,
     url,
+    finalUrl,
     wordCount: countWords(extracted.text),
     truncated: extracted.truncated,
   };
