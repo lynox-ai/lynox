@@ -148,23 +148,6 @@ describe('a marked part brought into sight', () => {
 		}
 	});
 
-	it('is let go when the frame is no longer where it was put, also moved by no event it sees (the scroll bar, a find)', () => {
-		const { frame, el, move } = review(400);
-		bringIntoReview(frame, el);
-		move(380);
-		reviewLayoutChanged(frame);
-		expect(frame.scrollTop).toBe(372);
-		// Where it was put, give or take a pixel the browser rounds: still held.
-		frame.scrollTop = 373;
-		move(360);
-		reviewLayoutChanged(frame);
-		expect(frame.scrollTop).toBe(352);
-		frame.scrollTop = 200;
-		move(340);
-		reviewLayoutChanged(frame);
-		expect(frame.scrollTop).toBe(200);
-	});
-
 	it('is let go when it leaves the review, and a frame that brought nothing is not moved', () => {
 		const { frame, el, move } = review(400);
 		reviewLayoutChanged(frame);

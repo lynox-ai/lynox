@@ -569,7 +569,7 @@ describe('the dialog', () => {
 	// What a screen reader names a part by: the texts its aria-labelledby points to, in order.
 	const named = (el: HTMLElement): string => (el.getAttribute('aria-labelledby') ?? '').split(' ').filter(Boolean).map((id) => document.getElementById(id)?.textContent ?? '?').join(' ').replace(/\s+/g, ' ').trim();
 	// A Tab as the dialog's own trap sees it: on the window, from where the focus is.
-	const tab = (shiftKey = false): void => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })); };
+	const tab = (shiftKey = false): KeyboardEvent => { const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }); window.dispatchEvent(e); return e; };
 
 	it('after a change, every changed part is a stop for Tab, in reading order before the buttons, named by its mark and its title; what did not change is none', async () => {
 		const moved = FULL();
@@ -602,8 +602,16 @@ describe('the dialog', () => {
 		tab();
 		expect(document.activeElement).toBe(mark);
 		// Back from it, focus stays: round to the last stop would be the confirm, past the parts after it.
+		expect(tab(true).defaultPrevented).toBe(true);
+		expect(document.activeElement).toBe(mark);
+		// Back from the head (focused by a click on it), it goes to the first changed part, not to the confirm.
+		d.querySelector<HTMLElement>('#workflow-takeover-title')!.focus();
 		tab(true);
 		expect(document.activeElement).toBe(mark);
+		// Back from a later changed part, the browser goes back as ever: the trap does not step in.
+		stepEls[2]!.focus();
+		expect(tab(true).defaultPrevented).toBe(false);
+		expect(document.activeElement).toBe(stepEls[2]);
 	});
 
 	it("after a change, a person's mark above the stamp part and a plan line below it that read differently are marked, the closing line never, and the focus goes to the first", async () => {

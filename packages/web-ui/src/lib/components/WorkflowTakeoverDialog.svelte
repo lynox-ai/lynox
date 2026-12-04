@@ -87,9 +87,12 @@
 		const first = stops[0]!;
 		const last = stops[stops.length - 1]!;
 		const at = document.activeElement;
-		// Back from a changed part that is the first stop, focus stays: going round to the last stop
-		// would put it on the confirm, past the changed parts after it.
-		if (e.shiftKey && at === first && first.hasAttribute('data-stamp-changed')) { e.preventDefault(); return; }
+		// Going round backwards would put the focus on the confirm, past changed parts not yet read: back
+		// from a changed part that is the first stop, focus stays; from the head or from outside, it
+		// goes to the first changed part.
+		const firstChanged = stops.find((s) => s.hasAttribute('data-stamp-changed'));
+		if (e.shiftKey && at === first && first === firstChanged) { e.preventDefault(); return; }
+		if (e.shiftKey && firstChanged !== undefined && (at === heading || !dialog.contains(at))) { e.preventDefault(); firstChanged.focus(); return; }
 		if (e.shiftKey && (at === first || at === heading || !dialog.contains(at))) { e.preventDefault(); last.focus(); }
 		else if (!e.shiftKey && (at === last || !dialog.contains(at))) { e.preventDefault(); first.focus(); }
 	}
