@@ -256,6 +256,49 @@ describe('google_drive tool', () => {
       expect(body).not.toContain('Content-Transfer-Encoding');
       expect(body).toContain('Hello World');
     });
+
+    /**
+     * ⚠ A TRIPWIRE, not a feature test. Drive converts an upload only when the file's type and the
+     * type of the uploaded content differ (CSV content into a Google spreadsheet, say). Here both
+     * come from the one `mime_type`, so an upload never becomes a spreadsheet, and its cells never
+     * meet Google's formula reading past the Sheets formula question (measured: Google refuses the
+     * spreadsheet type for such an upload with 400). Should the two ever be set apart, or a convert
+     * switch be added, that question has to be put back in front of the upload.
+     */
+    it.each([
+      ['a Google spreadsheet', 'application/vnd.google-apps.spreadsheet', undefined],
+      ['CSV', 'text/csv', undefined],
+      ['no type at all', undefined, undefined],
+      ['base64 content as a Google spreadsheet', 'application/vnd.google-apps.spreadsheet', 'base64'],
+      ['base64 content without a type', undefined, 'base64'],
+    ] as const)('uploads %s with the same type for the file and for its content, and never asks Drive to convert', async (_label, mimeType, encoding) => {
+      const fallback = encoding === 'base64' ? 'application/octet-stream' : 'text/plain';
+      const auth = createMockAuth(['https://www.googleapis.com/auth/drive.file']);
+      const tool = createDriveTool(() => auth);
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 'u1', name: 'sheet', mimeType: mimeType ?? fallback }),
+      });
+
+      await tool.handler({
+        action: 'upload',
+        file_name: 'sheet',
+        content: encoding === 'base64' ? Buffer.from('label,value\nplain,=1+1').toString('base64') : 'label,value\nplain,=1+1',
+        ...(mimeType !== undefined ? { mime_type: mimeType } : {}),
+        ...(encoding !== undefined ? { content_encoding: encoding } : {}),
+      }, createMockAgent('confirm'));
+
+      const upload = mockFetch.mock.calls.find(([u]) => String(u).includes('uploadType=multipart'));
+      expect(upload, 'the upload request was not sent').toBeDefined();
+      const [url, init] = upload!;
+      expect(String(url)).not.toContain('convert');
+      // Multipart: boundary, the metadata part's header, a blank line, the metadata, then the media part.
+      const parts = String(init?.body ?? '').split('\r\n');
+      const metadata = JSON.parse(parts[3]!) as { mimeType: string };
+      const contentType = parts.find((line, i) => i > 4 && line.startsWith('Content-Type: '));
+      expect(contentType).toBe(`Content-Type: ${metadata.mimeType}`);
+      expect(metadata.mimeType).toBe(mimeType ?? fallback);
+    });
   });
 
   describe('list', () => {
