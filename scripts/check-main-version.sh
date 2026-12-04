@@ -8,7 +8,8 @@
 # It reads `version` from package.json and packages/web-ui/package.json at the ref (default HEAD)
 # and compares both with the newest plain release tag (vX.Y.Z; a tag with a pre-release part such
 # as -rc.1 is not a release). Exit 0: both match. Exit 1: a field differs (each one is named).
-# Exit 2: no release tag, or a field could not be read.
+# Exit 2: the check could not run — no release tag, a field that could not be read, a ref that
+# starts with "-", no git repository here, or git or python3 missing.
 #
 # What this does not hold against: a bare vX.Y.Z tag pushed by hand counts as a release here.
 # Fetch the tags first (`git fetch --tags`), or the newest one may be missing.
@@ -16,8 +17,12 @@ set -euo pipefail
 export LC_ALL=C
 ref="${1:-HEAD}"
 case "$ref" in
-  ''|-*) echo "check-main-version: not a ref: '$ref'" >&2; exit 2 ;;
+  -*) echo "check-main-version: not a ref: '$ref'" >&2; exit 2 ;;
 esac
+if ! command -v git >/dev/null 2>&1; then
+  echo "check-main-version: git is needed" >&2
+  exit 2
+fi
 if ! git rev-parse --git-dir >/dev/null 2>&1; then
   echo "check-main-version: not inside a git repository" >&2
   exit 2
