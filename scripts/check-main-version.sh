@@ -15,6 +15,17 @@
 set -euo pipefail
 export LC_ALL=C
 ref="${1:-HEAD}"
+case "$ref" in
+  ''|-*) echo "check-main-version: not a ref: '$ref'" >&2; exit 2 ;;
+esac
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+  echo "check-main-version: not inside a git repository" >&2
+  exit 2
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "check-main-version: python3 is needed to read the package files" >&2
+  exit 2
+fi
 RELEASE_TAG='^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
 newest=""
 while IFS= read -r tag; do
@@ -27,11 +38,11 @@ fi
 want="${newest#v}"
 fail=0
 for f in package.json packages/web-ui/package.json; do
-  if ! raw=$(git show "$ref:$f" 2>/dev/null); then
+  if ! raw=$(git cat-file blob "$ref:$f" 2>/dev/null); then
     echo "check-main-version: $f is not readable at $ref" >&2
     exit 2
   fi
-  if ! got=$(printf '%s' "$raw" | python3 -I -c 'import json, sys; v = json.load(sys.stdin).get("version"); print(v if isinstance(v, str) else "")' 2>/dev/null) || [ -z "$got" ]; then
+  if ! got=$(printf '%s' "$raw" | python3 -I -c 'import json, re, sys; v = json.load(sys.stdin).get("version"); sys.stdout.write(v if isinstance(v, str) and re.fullmatch(r"[0-9A-Za-z.+-]{1,64}", v) else "")' 2>/dev/null) || [ -z "$got" ]; then
     echo "check-main-version: $f at $ref has no readable version" >&2
     exit 2
   fi

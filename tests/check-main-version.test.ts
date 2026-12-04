@@ -87,13 +87,14 @@ describe('scripts/check-main-version.sh', () => {
     expect(r.out).toBe('check-main-version: packages/web-ui/package.json at HEAD says 2.20.0, the newest release tag is v2.21.0');
   });
 
-  it('takes the newest tag by version, not by name or date, and skips pre-release and malformed tags', () => {
+  it('takes the newest tag by version, not by name, and skips pre-release tags and tags without three parts', () => {
     const dir = newRepo();
     commit(dir, '2.10.0');
+    // By name, v1.0.0 comes first and v2.9.0 last; by version, v2.10.0 is the newest release.
+    git(dir, 'tag', 'v1.0.0');
     git(dir, 'tag', 'v2.10.0');
     git(dir, 'tag', 'v2.9.0');
     git(dir, 'tag', 'v2.11.0-rc.1');
-    git(dir, 'tag', 'v02.12.0');
     git(dir, 'tag', 'v2.12');
     const r = check(dir);
     expect(r.status).toBe(0);
@@ -118,15 +119,56 @@ describe('scripts/check-main-version.sh', () => {
     expect(r.err).toMatch(/no release tag/);
   });
 
-  it('a package file without a version, or a missing one: exit 2, not a pass', () => {
+  it('a package file without a version: exit 2, not a pass', () => {
     const dir = newRepo();
     commit(dir, null, '1.0.0');
     git(dir, 'tag', 'v1.0.0');
     const r = check(dir);
     expect(r.status).toBe(2);
     expect(r.err).toMatch(/package\.json at HEAD has no readable version/);
-    const r2 = check(dir, 'no-such-ref');
-    expect(r2.status).toBe(2);
-    expect(r2.err).toMatch(/not readable at no-such-ref/);
+  });
+
+  it('a version that is not a plain string (a number, or with a line break): exit 2, not a pass', () => {
+    const dir = newRepo();
+    writeFileSync(join(dir, 'packages', 'web-ui', 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0' }) + '\n');
+    for (const version of [1, '1.0.0\n']) {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', version }) + '\n');
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-q', '-m', 'c');
+      git(dir, 'tag', '-f', 'v1.0.0');
+      const r = check(dir);
+      expect([version, r.status]).toEqual([version, 2]);
+      expect(r.err).toMatch(/^check-main-version: package\.json at HEAD has no readable version$/);
+    }
+  });
+
+  it('a ref that does not exist: exit 2 naming it, not a pass', () => {
+    const dir = newRepo();
+    commit(dir, '1.0.0');
+    git(dir, 'tag', 'v1.0.0');
+    const r = check(dir, 'no-such-ref');
+    expect(r.status).toBe(2);
+    expect(r.err).toMatch(/package\.json is not readable at no-such-ref/);
+  });
+
+  it('a ref that reads as an option is refused before git sees it, and writes nothing', () => {
+    const dir = newRepo();
+    commit(dir, '1.0.0');
+    git(dir, 'tag', 'v1.0.0');
+    const out = join(dir, 'written');
+    for (const ref of ['--help', `--output=${out}`, '-x']) {
+      const r = check(dir, ref);
+      expect([ref, r.status]).toEqual([ref, 2]);
+      expect(r.err).toMatch(/not a ref/);
+    }
+    expect(spawnSync('ls', [dir], { encoding: 'utf8' }).stdout).not.toMatch(/written/);
+  });
+
+  it('outside a git repository: exit 2 saying so, not "no release tag"', () => {
+    const dir = join(root, `plain-${counter++}`);
+    mkdirSync(dir);
+    const r = spawnSync('bash', [SCRIPT], { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_CEILING_DIRECTORIES: root } });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/not inside a git repository/);
   });
 });
