@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { _resetRestoreLockForTests } from './restore-lock.js';
 
 /**
  * A one-shot hook on reading a backup's source file: the restore reads an entry's bytes after its
@@ -125,9 +126,9 @@ describe('two restores at once', () => {
     const done = await first;
     expect(done.success, String(done.error)).toBe(true);
     expect(readFileSync(join(data, 'memory', 'x.md'), 'utf8')).toBe('backed up');
-    // Control: once the first has finished, a restore runs again.
+    // The first succeeded, and the instance restarts after it: until then a restore stays refused.
     const third = await m.restoreBackup(created.path, { allowUnverified: true });
-    expect(third.success, String(third.error)).toBe(true);
+    expect(third.code).toBe('restore_in_progress');
   });
 
   it('lets a restore run again after one that failed', async () => {
@@ -776,6 +777,9 @@ describe('the bound on manifest.json is the same for writing and for reading', (
 describe('the verify pass reads each file once, without following a link or waiting', () => {
   it('a backup as createBackup makes it (an empty file, a skipped link, a database, a manifest at its bound) is made, verified and restored unchanged', async () => {
     for (const encrypt of [false, true]) {
+      // A successful restore keeps the restore lock until the process exits; each pass stands for
+      // its own process.
+      _resetRestoreLockForTests();
       rmSync(backupDir, { recursive: true, force: true });
       writeFileSync(join(data, 'memory', 'x.md'), 'backed up');
       writeFileSync(join(data, 'memory', 'empty.md'), '');

@@ -42,7 +42,7 @@ import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConn
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
-import { workflowAwaitsStampResult } from '../core/workflow-stamp.js';
+import { newPlanRefusalKind, workflowAwaitsStampResult, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
 import type { StampEntry } from '../core/plan-run-context.js';
 import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
 import { scopesBeyondAsked, scopesOfAnswer } from '../core/oauth-presets.js';
@@ -80,7 +80,7 @@ import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
 import { getRerankerCapability } from '../integrations/search/search-reranker.js';
-import { searxngUrlProblem } from '../integrations/search/search-provider.js';
+import { searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
 import { resolveProviderApiKey, mayFallBackToStoredKey, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
 import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, providerIdentity, type ProviderIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet } from '../core/llm/catalog.js';
 import type { LLMProvider } from '../types/models.js';
@@ -112,7 +112,7 @@ import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, Promp
 import { isTierSlot } from '../types/config.js';
 import { acquireSlot, readSlot, sweepSlot, type HeldSlot } from '../core/export-slot.js';
 import { sweepStaleExports } from '../core/export-archive.js';
-import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase } from '../types/index.js';
+import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
 import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
@@ -145,7 +145,7 @@ import type {
   OAuthDeclineCode,
   MandateRevocationResponse,
 } from '../contract/http.js';
-import { readMandateRevocation, MANDATE_REVOCATION_MAX } from '../contract/http.js';
+import { readMandateRevocation, MANDATE_REVOCATION_MAX, isChatRunClientKey, type ChatRunConflictCode } from '../contract/http.js';
 import { WallClockBudget } from './wall-clock-budget.js';
 import { resolveClientIp } from './client-ip.js';
 import { awaitsOwnQuestion } from './own-question.js';
@@ -165,7 +165,7 @@ import { InboundEventStore } from '../core/inbound-events.js';
 import { isFeatureEnabled } from '../core/features.js';
 import { WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
 import { requestLogUrl } from './request-log-url.js';
-import { PAUSED_DONE_FOREIGN_API, PAUSED_DONE_UNREADABLE_API, isPaused, pausedDoneReaderOf, pausedDoneWorkflow, pausedDoneWorkflowText, pausedForOf, planPauseOn, type PausedDoneWorkflowReader } from '../core/plan-pause.js';
+import { isPaused, pausedDoneRefusedApi, pausedDoneReaderOf, pausedDoneWorkflow, pausedDoneWorkflowText, pausedForOf, planPauseOn, type PausedDoneWorkflowReader } from '../core/plan-pause.js';
 import { takeOver, takeoverPreview, workflowsCoveredByTakeover, type TakeoverDeps, type TakeoverRefusal } from '../core/plan-takeover.js';
 import { takeOverWorkflow, workflowTakeoverPreview, type WorkflowTakeoverDeps, type WorkflowTakeoverRefusal } from '../core/workflow-takeover.js';
 import { EngineLessRefused } from '../core/engine-less-refusal.js';
@@ -180,6 +180,7 @@ import { InputRequiredError, isInputRequired } from '../core/input-required.js';
 import { parseAcknowledged, removeBackupsOutside, removeOwedEntries, sameUnknownSet, scanDataDir, type WorkspaceErasure, type WorkspaceWalk } from '../core/data-dir-erase.js';
 import type { WorkspaceAccess } from '../core/workspace-access.js';
 import type { StagedArchive, WorkspaceManifest } from '../core/workspace-export.js';
+import { releaseRestoreLock, restoreLockCode, restoreLockHolder, restoreLockRefusal, takeRestoreLock } from '../core/restore-lock.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { quiesceBoundedJsonl } from '../core/bounded-jsonl-log.js';
 import { ArtifactFileRefusedError, ArtifactPlaceholderError } from '../core/artifact-store.js';
@@ -540,24 +541,45 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
  * be read), whatever a takeover would say (U-489). Absent for
  * any other plan, with the pause off, and when the case could not be read.
  */
-export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDoneWorkflowReader | null | undefined): { paused_done_workflow?: { name: string | null; refused?: 'foreign' | 'unreadable' } | null } {
+export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDoneWorkflowReader | null | undefined): { paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null } {
   if (trigger.status !== 'completed' || !isPaused(trigger)) return {};
   const c = pausedDoneWorkflow(trigger, reader);
-  // `refused`: for a person with access, a new plan of theirs on that workflow would be refused (U-489).
-  if (c.kind === 'foreign' || c.kind === 'unreadable') return { paused_done_workflow: { name: c.name, refused: c.kind } };
+  // `refused`: for a person with access, a new plan of theirs on that workflow would be refused (U-489);
+  // for anyone, a new plan on it would be refused for what the workflow is (U-522).
+  if (c.kind === 'foreign' || c.kind === 'unreadable' || c.kind === 'not_saved' || c.kind === 'asks_more' || c.kind === 'awaits_stamp') {
+    return { paused_done_workflow: { name: c.name, refused: c.kind } };
+  }
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
+/** Why a new plan on a completed paused plan's workflow would be refused, as the trigger list says it. */
+export type PausedDoneRefused = 'foreign' | 'unreadable' | NewPlanRefusalKind;
+
 /**
  * The reader for a completed paused plan's case, as `principal` reads it: for a person with access
- * it also asks whether a new plan of theirs on its workflow would be refused (U-489).
+ * it also asks whether a new plan of theirs on its workflow would be refused (U-489), and for anyone
+ * whether `POST /api/tasks` would refuse one for what the workflow is (U-522): a workflow that waits
+ * for the owner's stamp only to the owner, as that route does.
  */
 export function pausedDoneReaderFor(
   history: RunHistory | null | undefined,
   ends: { isLive(mandateId: string): boolean } | null | undefined,
   principal: RequestPrincipal,
 ): PausedDoneWorkflowReader | null {
-  return pausedDoneReaderOf(history, ends, isOwnerPrincipal(principal) ? undefined : (id) => foreignWorkflowScheduleRefusalKind(principal, id, history));
+  const owner = isOwnerPrincipal(principal);
+  return pausedDoneReaderOf(
+    history, ends,
+    owner ? undefined : (id) => foreignWorkflowScheduleRefusalKind(principal, id, history),
+    (id) => {
+      if (!history) return null;
+      const planned = history.getWorkflowExact(id);
+      if (planned === undefined) return null;
+      // As POST /api/tasks: a workflow not in the library is not found there before this rule is asked.
+      if (planned.template !== true) return 'not_saved';
+      return newPlanRefusalKind(planned, () => history.workflowStampState(planned), owner);
+    },
+    owner,
+  );
 }
 
 /** A trigger's setup marks from its stored columns, as an approval card and the trigger list read them. */
@@ -1870,6 +1892,127 @@ export function decideHeldRunClaim(claim: HeldRunClaim): HeldRunClaimVerdict {
 }
 
 /**
+ * How long a client waits before it sends a keyed message again whose turn is still being
+ * prepared (reserved, no run yet). Sent in the body as `retryAfterMs`: the route sets no headers
+ * on a refusal. The window it covers is the reading of the uploads and a takeover's drain.
+ */
+export const CHAT_TURN_RESERVED_RETRY_MS = 1000;
+
+/**
+ * Everything the chat run route knows about a thread when a message arrives with the chat
+ * client's key (`ChatRunIdempotency`), read synchronously in one tick.
+ */
+export type ChatTurnKeyState = {
+  /** The key of the message sent with this request. */
+  clientKey: string;
+  /** Who sends it, as a digest (`LynoxHTTPApi._turnAuthorOf`): a key counts only with its sender. */
+  author: string;
+  /** The keyed request that holds the thread while it prepares its run, or null. */
+  reservation: { clientKey: string; author: string } | null;
+  /** The thread's run slot, or null. `stale` is the route's own takeover condition. */
+  slot: { stale: boolean; clientKey: string | undefined; author: string | undefined; runId: string | undefined } | null;
+  /** The status of the thread's newest run with this key and this sender, null when it has none,
+   *  `'no-history'` when the engine keeps no run history. Read when no reservation holds the
+   *  thread and no live slot does (none, or a stale one). */
+  latestRun: string | null | 'no-history';
+};
+
+export type ChatTurnKeyVerdict =
+  /** The same message is still being prepared by another request: send it again shortly. */
+  | { kind: 'reserved' }
+  /** The same message is running: attach to its stream. */
+  | { kind: 'in-progress'; runId: string }
+  /** Another message holds the thread: the 409 a busy thread has always had. */
+  | { kind: 'busy' }
+  /** The thread's run is stale: taken over as before, then this message runs. */
+  | { kind: 'take-over' }
+  /** The same message has run to its end: nothing starts. */
+  | { kind: 'already-ran' }
+  /** Nothing holds the thread and the message has not run to its end: it runs as before. */
+  | { kind: 'run' };
+
+/**
+ * What a keyed message gets. Pure and exported for the reason
+ * {@link decideHeldRunClaim} is: every row of the table can be driven without a request.
+ *
+ * A message is the same message only under the same key AND from the same sender: the same key
+ * from another sender is read as another message (busy), never as one to wait for or attach to.
+ *
+ * In this order:
+ * 1. A reservation answers first, before any slot: while one request takes over a stale run it
+ *    waits for the old run to drain, and in that wait a second request must get the reservation's
+ *    answer, never a second takeover. Same message: reserved; any other: busy.
+ * 2. A live slot: the same message attaches to it (in progress); any other gets busy.
+ * 3. No live slot (none, or a stale one): a run of the same message that ended `completed`
+ *    refuses a new one (already ran), with no takeover of a stale slot.
+ * 4. Otherwise a stale slot is taken over whatever key it carries (refusing it would hold the
+ *    thread until the old run's wall-clock ran out), and with no slot the message runs. A failed
+ *    or aborted turn, and a `running` row without a slot (its process is gone), run again as a
+ *    resend does today.
+ * Without a run history a key never reads as run: it protects a running turn only.
+ */
+export function decideChatTurnKey(state: ChatTurnKeyState): ChatTurnKeyVerdict {
+  const same = (other: { clientKey: string | undefined; author: string | undefined }): boolean =>
+    other.clientKey === state.clientKey && other.author === state.author;
+  if (state.reservation !== null) return same(state.reservation) ? { kind: 'reserved' } : { kind: 'busy' };
+  if (state.slot !== null && !state.slot.stale) {
+    if (same(state.slot) && state.slot.runId !== undefined) return { kind: 'in-progress', runId: state.slot.runId };
+    return { kind: 'busy' };
+  }
+  if (state.latestRun === 'completed') return { kind: 'already-ran' };
+  return state.slot !== null ? { kind: 'take-over' } : { kind: 'run' };
+}
+
+/** How long a client waits before it sends a keyed message again whose run history could not be read. */
+export const CHAT_TURN_UNKNOWN_RETRY_MS = 2000;
+
+/**
+ * The refusal a {@link ChatTurnKeyVerdict} that starts nothing is answered with, as
+ * `errorResponse` takes it, and `unknown` (the run history could not be read: 503). `busy` keeps
+ * the sentence and the missing code of the thread's busy answer. Exported so the golden fixtures
+ * are produced from exactly what the route sends.
+ */
+export function chatTurnConflict(verdict: Extract<ChatTurnKeyVerdict, { kind: 'reserved' | 'in-progress' | 'busy' | 'already-ran' }> | { kind: 'unknown' }): {
+  status: 409 | 503;
+  message: string;
+  code?: ChatRunConflictCode;
+  extra?: { runId?: string; retryAfterMs?: number };
+} {
+  switch (verdict.kind) {
+    case 'reserved':
+      return { status: 409, message: 'This message is already being started', code: 'turn_in_progress', extra: { retryAfterMs: CHAT_TURN_RESERVED_RETRY_MS } };
+    case 'in-progress':
+      return { status: 409, message: 'This message is already running', code: 'turn_in_progress', extra: { runId: verdict.runId } };
+    case 'already-ran':
+      return { status: 409, message: 'This message has already been run', code: 'turn_already_ran' };
+    case 'busy':
+      return { status: 409, message: CHAT_RUN_BUSY };
+    case 'unknown':
+      // Not knowing whether the message ran is no reason to run it again.
+      return { status: 503, message: 'The message could not be checked, so it was not run. Send it again in a moment.', code: 'turn_unknown', extra: { retryAfterMs: CHAT_TURN_UNKNOWN_RETRY_MS } };
+  }
+}
+
+/** The 409 of a thread whose run slot is held, unchanged since before message keys. */
+const CHAT_RUN_BUSY = 'A run is already in progress for this session';
+
+/** How long a run's engine must have been silent, its stream gone, before a new message may take it over. */
+const STALE_RUN_SILENCE_MS = 60_000;
+
+/**
+ * Whether a run slot may be taken over by a new message: its stream is gone, and its engine has
+ * been silent past the stale window while it neither waits on its own question nor works a tool.
+ * The one condition both the takeover and a keyed message's decision read.
+ */
+function chatSlotIsStale(slot: { streamAlive: boolean; lastEventAt: number; parked?: () => boolean; streamGone?: () => boolean; toolWorking?: () => boolean }): boolean {
+  if (slot.streamAlive && slot.streamGone?.() !== true) return false;
+  // A scheduled run's question in this thread is not the run's: it does not hold it back.
+  return slot.parked?.() !== true
+    && slot.toolWorking?.() !== true
+    && Date.now() - slot.lastEventAt > STALE_RUN_SILENCE_MS;
+}
+
+/**
  * Constant-time secret comparison that does NOT leak length via early return.
  * Use this in auth paths instead of `a.length === b.length && timingSafeEqual(a, b)`
  * — the latter short-circuits on length mismatch in a way that an attacker can
@@ -2190,8 +2333,9 @@ const pausedRefusal = (t: TriggerRecord | undefined, reader: PausedDoneWorkflowR
   const c = pausedDoneWorkflow(t, reader);
   // A person with access whose new plan on its workflow would be refused reads that way instead, as
   // the reader of the answer (U-489 N).
-  if (c.kind === 'foreign') return PAUSED_DONE_FOREIGN_API;
-  if (c.kind === 'unreadable') return PAUSED_DONE_UNREADABLE_API;
+  // So does anyone whose new plan would be refused for what the workflow is (U-522).
+  const refused = pausedDoneRefusedApi(c);
+  if (refused !== null) return refused;
   return `completed and paused because an access ended; it cannot be taken over or run again. Create a new plan to run it again.${pausedDoneWorkflowText(c)}`;
 };
 /**
@@ -2237,7 +2381,24 @@ export class LynoxHTTPApi {
    *  says whether the run's own stream has dropped. `toolWorking` says whether one of its tool
    *  calls is still within its own limit (`ToolSilenceClock`). A slot without them is read as
    *  not parked and not working a tool, with `streamAlive` as its stream. */
-  private readonly runningSessions = new Map<string, { streamAlive: boolean; takeover: (reason: PromptClosedReason) => void; lastEventAt: number; parked?: () => boolean; streamGone?: () => boolean; toolWorking?: () => boolean }>();
+  /** `clientKey` is the chat client's key of the message the run was started for, when it sent
+   *  one, `author` its sender (`_turnAuthorOf`), and `runId` the run's stream id: a repeat of
+   *  that message from the same sender attaches to it. */
+  private readonly runningSessions = new Map<string, { streamAlive: boolean; takeover: (reason: PromptClosedReason) => void; lastEventAt: number; parked?: () => boolean; streamGone?: () => boolean; toolWorking?: () => boolean; clientKey?: string; author?: string; runId?: string }>();
+  /**
+   * The thread a keyed message holds while its request prepares its run (uploads, a takeover's
+   * drain), before the run takes the slot. Set in the same tick as the decision, so a repeat of
+   * the message that arrives meanwhile is answered from here and never starts a second run. One
+   * entry per thread; it is freed only by the request that set it (`token`), when its run takes
+   * the slot or when the request ends without one. A message without a key neither reads nor
+   * sets it.
+   */
+  private readonly turnReservations = new Map<string, { token: symbol; clientKey: string; author: string }>();
+  /** The key the in-memory author digests of `turnReservations` and the slots are made with
+   *  (`_turnAuthorOf`): per process, as those entries are. */
+  private readonly turnAuthorKey = randomBytes(32);
+  /** Frees the reservation a run request took, however that request ends (`_freeTurnReservation`). */
+  private readonly turnReservationRelease = new WeakMap<ServerResponse, () => void>();
   /**
    * True while `DELETE /api/data` stops the running chat runs and wipes the stores.
    * `/run` refuses while it is set, checked right before it takes a slot with no
@@ -2347,7 +2508,9 @@ export class LynoxHTTPApi {
         error: 'An inbox backfill is running. Wait until it has finished, then erase.' + restart,
       };
     }
-    if (engine.getBackupManager()?.busy === true) {
+    // The restore lock too: after a successful restore or import it stays held until the exit,
+    // which would cut off an erasure started in between.
+    if (engine.getBackupManager()?.busy === true || restoreLockHolder() !== null) {
       return {
         code: 'backup_running',
         error: 'A backup or restore is running. Wait until it has finished, then erase.',
@@ -3332,6 +3495,28 @@ export class LynoxHTTPApi {
   private _ownerTokenWords(req: IncomingMessage): UntrustedCause | undefined {
     if (!isOwnerPrincipal(this._principalOf(req))) return undefined;
     return this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) === 'none' ? 'external-tool' : undefined;
+  }
+
+  /**
+   * Who sends a keyed chat message, as the reservation and the slot hold it: an HMAC of the
+   * request principal's tag under a key that lives only in this process, so the in-memory
+   * entries carry no address in clear. Only compared, never stored or sent.
+   */
+  private _turnAuthorOf(req: IncomingMessage): string {
+    return createHmac('sha256', this.turnAuthorKey).update(principalTag(this._principalOf(req)), 'utf8').digest('hex');
+  }
+
+  /**
+   * Frees the thread reservation a chat run request took (`turnReservations`) once its handler is
+   * done, whichever way: an early refusal, a thrown error, or the end of its run. A run frees it
+   * itself when it takes the slot, so this frees only what is still held then, and only its own
+   * (`token`). Not on the response's close: a client that dropped its connection leaves the
+   * handler preparing its run, and that is the moment a repeat of the message must still find the
+   * thread held. A request that took none passes through.
+   */
+  private _freeTurnReservation(res: ServerResponse): void {
+    this.turnReservationRelease.get(res)?.();
+    this.turnReservationRelease.delete(res);
   }
 
   /** The route a request matches, as registered (`/api/x/:id`), or null for none. */
@@ -4853,7 +5038,7 @@ export class LynoxHTTPApi {
           if (this._refusedByStance(req, res, route.stance)) return;
           if (!this._recordedMandateRead(req, res, method, route.path, pathname, url.searchParams, route.stance, params)) return;
           if (!this._beganMandateChange(req, res, method, route.path, pathname)) return;
-          try { await route.handler(req, res, params, body); } finally { this._closeTrail(req, res); }
+          try { await route.handler(req, res, params, body); } finally { this._closeTrail(req, res); this._freeTurnReservation(res); }
           return;
         }
       }
@@ -5372,33 +5557,79 @@ export class LynoxHTTPApi {
       // a new message gets the 409 the chat shows as blocked by that question. Nor is a run
       // one of whose tools is still within its own limit: a shell command can work silently for
       // up to fifteen minutes, and the run taken over in the middle of it was lost.
-      const STALE_RUN_SILENCE_MS = 60_000;
+      // (`chatSlotIsStale`, `STALE_RUN_SILENCE_MS`.)
       const existingSlot = this.runningSessions.get(sessionId);
-      if (existingSlot && (!existingSlot.streamAlive || existingSlot.streamGone?.() === true)) {
-        // A scheduled run's question in this thread is not the run's: it does not hold it back.
-        const stale = existingSlot.parked?.() !== true
-          && existingSlot.toolWorking?.() !== true
-          && Date.now() - existingSlot.lastEventAt > STALE_RUN_SILENCE_MS;
-        if (stale) {
-          // Taking over ends the run: only that run's principal (or the owner) may, even in the
-          // mandate's own conversation (§3.13 E7).
-          if (this._refuseUnlessOwns(req, res, 'take over a run of this conversation', () => [this._lastRunRow(session)])) return;
-          existingSlot.takeover('run_taken_over');
-          // Wait for the previous handler's `finally` to clear the slot.
-          // Realistic drain after takeover() is sub-100 ms (one tick to
-          // resolve waitForSettled, then session.run unwinds); the 1 s cap
-          // bounds worker-tying if the previous handler is unexpectedly slow
-          // to unwind. Falls through to a 409 if the slot still hasn't drained.
-          const drainStart = Date.now();
-          while (this.runningSessions.has(sessionId) && Date.now() - drainStart < 1000) {
-            await new Promise<void>((r) => setTimeout(r, 25));
+
+      // A message the chat client sent with its key (`ChatRunIdempotency`): a repeat of a message
+      // whose answer was lost must not run and be paid a second time. Decided here, after the
+      // ownership check and the refusal of a mandate's key above (which answer first, whatever
+      // the key), and before the takeover and the busy check below. In one tick with the slot read
+      // above and the reservation set below: no await in between. A message without a key
+      // reads and sets nothing here, and goes on exactly as before.
+      const rawClientKey = (body as Record<string, unknown> | null)?.['client_key'];
+      const clientKey = isChatRunClientKey(rawClientKey) ? rawClientKey : undefined;
+      if (rawClientKey !== undefined && clientKey === undefined) {
+        errorResponse(res, 400, 'Invalid client_key');
+        return;
+      }
+      // Read once: the decision below and the takeover after it act on the same reading.
+      const existingSlotStale = existingSlot !== undefined && chatSlotIsStale(existingSlot);
+      // Who sends the message, as the reservation and the slot compare it.
+      const turnAuthor = clientKey !== undefined ? this._turnAuthorOf(req) : undefined;
+      if (clientKey !== undefined && turnAuthor !== undefined) {
+        const reservation = this.turnReservations.get(sessionId);
+        let latestRun: string | null | 'no-history' = null;
+        // Read only when nothing in memory holds the thread (no reservation, no live slot): that
+        // answer comes first anyway. A stale slot is read past: its turn may have finished.
+        if (reservation === undefined && (existingSlot === undefined || existingSlotStale)) {
+          const history = engine.getRunHistory();
+          try {
+            latestRun = history ? (history.getLatestRunByClientKey(sessionId, clientKey, principalTag(this._principalOf(req)))?.status ?? null) : 'no-history';
+          } catch {
+            const unknown = chatTurnConflict({ kind: 'unknown' });
+            errorResponse(res, unknown.status, unknown.message, unknown.code, unknown.extra);
+            return;
           }
+        }
+        const verdict = decideChatTurnKey({
+          clientKey,
+          author: turnAuthor,
+          reservation: reservation !== undefined ? { clientKey: reservation.clientKey, author: reservation.author } : null,
+          slot: existingSlot !== undefined ? { stale: existingSlotStale, clientKey: existingSlot.clientKey, author: existingSlot.author, runId: existingSlot.runId } : null,
+          latestRun,
+        });
+        if (verdict.kind !== 'run' && verdict.kind !== 'take-over') {
+          const conflict = chatTurnConflict(verdict);
+          errorResponse(res, conflict.status, conflict.message, conflict.code, conflict.extra);
+          return;
+        }
+        // Held from here until this request's run takes the slot, or the request ends without one.
+        const token = Symbol('turn-reservation');
+        this.turnReservations.set(sessionId, { token, clientKey, author: turnAuthor });
+        this.turnReservationRelease.set(res, () => {
+          if (this.turnReservations.get(sessionId)?.token === token) this.turnReservations.delete(sessionId);
+        });
+      }
+
+      if (existingSlot && existingSlotStale) {
+        // Taking over ends the run: only that run's principal (or the owner) may, even in the
+        // mandate's own conversation (§3.13 E7).
+        if (this._refuseUnlessOwns(req, res, 'take over a run of this conversation', () => [this._lastRunRow(session)])) return;
+        existingSlot.takeover('run_taken_over');
+        // Wait for the previous handler's `finally` to clear the slot.
+        // Realistic drain after takeover() is sub-100 ms (one tick to
+        // resolve waitForSettled, then session.run unwinds); the 1 s cap
+        // bounds worker-tying if the previous handler is unexpectedly slow
+        // to unwind. Falls through to a 409 if the slot still hasn't drained.
+        const drainStart = Date.now();
+        while (this.runningSessions.has(sessionId) && Date.now() - drainStart < 1000) {
+          await new Promise<void>((r) => setTimeout(r, 25));
         }
       }
 
       // Guard: reject concurrent runs on the same session
       if (this.runningSessions.has(sessionId)) {
-        errorResponse(res, 409, 'A run is already in progress for this session');
+        errorResponse(res, 409, CHAT_RUN_BUSY);
         return;
       }
 
@@ -5419,7 +5650,7 @@ export class LynoxHTTPApi {
         && mayAnswerReview(heldBy, this._principalOf(req))
         && heldBy.hasChanges()
       ) {
-        errorResponse(res, 409, 'The changes of the last run wait for a review', 'review_pending', { runId: heldBy.runId });
+        errorResponse(res, 409, 'The changes of the last run wait for a review', 'review_pending' satisfies ChatRunConflictCode, { runId: heldBy.runId });
         return;
       }
       // A review the sender may not answer (a mandate, under the owner's review in its own
@@ -5428,7 +5659,7 @@ export class LynoxHTTPApi {
       // way back. Refused instead, whatever the client, with the way on: the owner answers, or
       // the mandate starts a new conversation, which has a review of its own.
       if (heldBy !== null && !mayAnswerReview(heldBy, this._principalOf(req)) && heldBy.hasChanges()) {
-        errorResponse(res, 409, 'This conversation still has changes waiting for the owner\'s review', 'review_pending_owner');
+        errorResponse(res, 409, 'This conversation still has changes waiting for the owner\'s review', 'review_pending_owner' satisfies ChatRunConflictCode);
         return;
       }
 
@@ -5613,6 +5844,8 @@ export class LynoxHTTPApi {
         // "Confirm recipients" takes it: a token's client (a script, an integration) passes on
         // text it did not have typed, and it must not make an address in it the owner's.
         ...(this._ambientOf(req, process.env['LYNOX_HTTP_SECRET']) !== 'none' ? (typedOf(b?.['typed'], taskText) ?? {}) : {}),
+        // The message's key, recorded with the turn's run and user row (`decideChatTurnKey` above).
+        ...(clientKey !== undefined ? { clientKey } : {}),
       };
       // Every question this run asks carries who runs it (§3.13 E2): taken from the request
       // that started the run, never read later from the session, whose principal moves on
@@ -6372,7 +6605,9 @@ export class LynoxHTTPApi {
         const pending = promptStore?.getPending(sessionId);
         if (pending) promptStore?.expirePrompt(pending.id, endedBy);
       };
-      this.runningSessions.set(sessionId, { streamAlive: true, takeover, lastEventAt: Date.now(), parked: () => hasActivePendingPrompt, streamGone: () => aborted, toolWorking: () => toolClock.holds() });
+      this.runningSessions.set(sessionId, { streamAlive: true, takeover, lastEventAt: Date.now(), parked: () => hasActivePendingPrompt, streamGone: () => aborted, toolWorking: () => toolClock.holds(), runId, ...(clientKey !== undefined && turnAuthor !== undefined ? { clientKey, author: turnAuthor } : {}) });
+      // The message's key passes from the reservation to the slot: a repeat now attaches to this run.
+      this.turnReservationRelease.get(res)?.();
       // A client that left while this request was still being set up (a file being read, a
       // takeover draining) closed the response before anyone listened: its close is past, so
       // the drop is taken now, once the slot it marks exists.
@@ -8277,7 +8512,15 @@ export class LynoxHTTPApi {
         llmConfigured = !!anthropicKey;
       }
       const searxngUrl = userConfig.searxng_url ?? process.env['SEARXNG_URL'];
-      const searxngProblem = searxngUrl ? searxngUrlProblem(searxngUrl) : undefined;
+      // The boot's two rules: the URL itself (read live, so a stored URL's own problem shows at
+      // once), then the egress settings, as the boot found them: until a
+      // restart the engine keeps that decision, and the page says what the engine does.
+      // The boot's code holds only for the URL it was found for: a URL saved since is not judged by it.
+      const bootRefusal = typeof engine.getSearxngBootRefusal === 'function' ? engine.getSearxngBootRefusal() : null;
+      const searxngProblem = searxngUrl
+        ? searxngUrlProblem(searxngUrl)
+          ?? (bootRefusal !== null && bootRefusal.url === searxngUrl && bootRefusal.code.startsWith('policy') ? { code: bootRefusal.code } : undefined)
+        : undefined;
       jsonResponse(res, 200, {
         provider,
         // Emit the CANONICAL billing tier (hosted/managed/managed_pro/managed_max). Legacy
@@ -8515,6 +8758,14 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Blocked: cloud metadata endpoint');
         return;
       }
+      // A URL this instance's network settings refuse for every search answers this check but is
+      // never searched, so the check refuses it with the rule, as the boot does (the page
+      // shows the rule's text for the code). Read against the settings as they are now.
+      const policy = searxngPolicyRefusal(url, this.engine?.getToolContext());
+      if (policy !== undefined) {
+        errorResponse(res, 400, policy.message, `searxng-${policy.rule === 'policy' ? 'policy' : `policy-${policy.rule}`}`);
+        return;
+      }
       // On an instance the control plane provisions, a private address is the tenant host's
       // network, not the owner's LAN: answering "reachable?" for any of them makes this route a
       // probe into it. There the URL is either the search endpoint the control plane gave this
@@ -8714,6 +8965,19 @@ export class LynoxHTTPApi {
             contact_cta: { href: 'mailto:support@lynox.ai?subject=Model%20preset%20availability', label: 'Contact support' },
           };
         }
+      }
+      // On an instance connected to a Shopify store Mistral is off the provider list
+      // (`contained-providers.ts`): its tile is locked, and a pick of it went back to Anthropic at
+      // boot. `provider_reset` is that change, for the line the chat and the settings show until the
+      // owner dismisses it or picks a provider (`exchange-provider-reset.ts`).
+      {
+        const { providerListApplies } = await import('../core/contained-providers.js');
+        const listApplies = providerListApplies();
+        if (listApplies) locks.mistral_provider = { reason: 'shopify-exchange' };
+        const { readProviderResetNotice } = await import('../core/exchange-provider-reset.js');
+        // Only while the exchange is on: turned off again, Mistral is available and the line would be false.
+        const notice = listApplies ? readProviderResetNotice() : null;
+        redacted['provider_reset'] = notice === null ? null : { from: notice.from };
       }
       redacted['locks'] = locks;
       // Settings v3 Item 6 (model-aware context-window radios): resolve the
@@ -9210,6 +9474,18 @@ export class LynoxHTTPApi {
           merged['accepted_custom_endpoints'] = [...prior, { host: acceptedHostToRecord, accepted_at: new Date().toISOString() }];
         }
       }
+      // On an instance connected to a Shopify store Mistral is off the provider list
+      // (`contained-providers.ts`); the page locks its tile, and this refuses the same pick sent
+      // another way. Only a request that names the provider or its endpoint: a stored Mistral pick
+      // goes back to Anthropic at the next boot and does not block saving the rest.
+      if ('provider' in update || 'api_base_url' in update) {
+        const { providerListApplies } = await import('../core/contained-providers.js');
+        const base = merged['api_base_url'];
+        if (providerListApplies() && merged['provider'] === 'openai' && typeof base === 'string' && isMistralHost(base)) {
+          errorResponse(res, 400, 'Mistral is not available on this instance. Choose Anthropic.');
+          return;
+        }
+      }
       // Checked BEFORE the write, by the loader itself: a file the loader refuses would answer
       // every later GET here with a 500 and stop the next boot, and on a managed instance every
       // PUT too (its lock gate loads the stored file above), so only a hand edit in the container
@@ -9237,6 +9513,12 @@ export class LynoxHTTPApi {
       saveUserConfig(merged);
       reloadConfig();
       await engine.reloadUserConfig();
+      // A provider the owner picks ends the line about the one the engine picked for them. The LLM
+      // page sends `provider` with every save, so only a change counts, not a resent value.
+      if (typeof update['provider'] === 'string' && update['provider'] !== existing['provider']) {
+        const { clearProviderResetNotice } = await import('../core/exchange-provider-reset.js');
+        clearProviderResetNotice();
+      }
 
       // PRD-IA-V2 P3-PR-B (Security S4) — structured audit-log per
       // saveUserConfig write. Keys-only (no values) → safe for self-host
@@ -9263,6 +9545,14 @@ export class LynoxHTTPApi {
 
       jsonResponse(res, 200, { ok: true });
     }, ownerOnly('change the configuration'));
+
+    // "Got it" on the line that says the engine put the provider back on Anthropic
+    // (`exchange-provider-reset.ts`): it ends for every page of the instance.
+    this.addStatic('user', 'POST /api/config/provider-reset/dismiss', async (_req, res) => {
+      const { clearProviderResetNotice } = await import('../core/exchange-provider-reset.js');
+      clearProviderResetNotice();
+      jsonResponse(res, 200, { ok: true });
+    }, ownerOnly('dismiss this notice'));
 
     // ── History ──
     this.addStatic('user', 'GET /api/history/runs', async (req, res) => {
@@ -10345,7 +10635,10 @@ export class LynoxHTTPApi {
           else errorResponse(res, 403, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL, 'unreadable_workflow');
           return;
         }
-        if (!isSchedulableWorkflow(planned)) {
+        // What the workflow is, by the rule every create path asks (`newPlanRefusalKind`); not saved is
+        // the 404 above. The page refuses a workflow that waits for the owner's stamp to the owner only.
+        const planRefusal = newPlanRefusalKind(planned, () => history.workflowStampState(planned), byOwner);
+        if (planRefusal === 'asks_more') {
           errorResponse(res, 400, `Workflow "${planned.id}" asks for more than an answer from its owner and cannot be scheduled — remove its ask_secret / ask_human steps first.`); return;
         }
         // A workflow that waits for the owner's stamp (a mandate shaped it, or its steps changed
@@ -10354,7 +10647,7 @@ export class LynoxHTTPApi {
         // nor a write grant is made on it, so no schedule shows a next run that never comes. The
         // client opens the stamp view of `pipelineId`. Only the owner's own never-stamped workflow
         // is stamped by scheduling, as before.
-        if (byOwner && history.workflowStampState(planned) === 'awaits_owner_stamp') {
+        if (planRefusal === 'awaits_stamp') {
           errorResponse(res, 409, workflowAwaitsStampResult(planned.id), 'workflow_awaits_stamp', { pipelineId: planned.id });
           return;
         }
@@ -14947,12 +15240,14 @@ export class LynoxHTTPApi {
         // asks before it sends this.
         const allowUnverified = (body as { allow_unverified?: unknown } | null)?.allow_unverified === true;
         const result = await bm.restoreBackup(backupPath, { allowUnverified });
-        // `backup_path`: where an entry the restore left out (`skipped`) can still be taken from by hand.
-        jsonResponse(res, result.success ? 200 : result.code !== undefined ? 409 : 500, result.success ? { ...result, backup_path: backupPath } : result);
-        // Auto-restart after successful restore so restored data takes effect
+        // Auto-restart after successful restore so restored data takes effect. Scheduled before the
+        // answer is written: a successful restore holds the restore lock until the exit, so a throw
+        // while writing the answer must not skip it.
         if (result.success) {
           setTimeout(() => { process.exit(0); }, 500);
         }
+        // `backup_path`: where an entry the restore left out (`skipped`) can still be taken from by hand.
+        jsonResponse(res, result.success ? 200 : result.code !== undefined ? 409 : 500, result.success ? { ...result, backup_path: backupPath } : result);
       } catch (err: unknown) {
         errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
       }
@@ -17372,6 +17667,10 @@ export class LynoxHTTPApi {
         return;
       }
 
+      // Whether this request took the restore lock, and whether it has scheduled the exit after a
+      // success: a failure before that releases the lock, one after it leaves it to the exit.
+      let lockTaken = false;
+      let exitScheduled = false;
       try {
         const importer = this._getMigrationImporter();
         if (!importer) {
@@ -17399,12 +17698,21 @@ export class LynoxHTTPApi {
           jsonResponse(res, 409, { error: importRefusal(), code: 'workspace_sidecar_mode' });
           return;
         }
+        // The restore lock is taken here, synchronously, before the shutdown: while a backup restore
+        // or another import holds it, this import is refused and nothing is shut down. The lock is
+        // handed to `importer.restore` (`lockHeld`), which does not take it again.
+        const lockHeldBy = takeRestoreLock('import');
+        if (lockHeldBy !== null) {
+          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy, 'import'), code: restoreLockCode(lockHeldBy) });
+          return;
+        }
+        lockTaken = true;
         this._restoring = true;
         // Mails waiting for the inbox classifier are surfaced unclassified rather than classified
         // first, so a backlog does not hold the restore.
         await this.engine?.shutdown({ inboxBacklog: 'dead-letter' }); // a throw ends here, before the restore: it must not run under an open store
 
-        const verification = importer.restore();
+        const verification = importer.restore(undefined, { lockHeld: true });
 
         // Cleanup crypto material
         importer.cleanup();
@@ -17413,16 +17721,18 @@ export class LynoxHTTPApi {
         // Invalidate the migration token (one-time use)
         delete process.env['LYNOX_MIGRATION_TOKEN'];
 
-        jsonResponse(res, 200, { success: true, verification });
-
-        // Auto-restart so engine loads the imported data
+        // Auto-restart so engine loads the imported data. Scheduled before the answer is written, so
+        // a throw while writing it cannot leave the lock held without an exit.
         setTimeout(() => { process.exit(0); }, 1000);
+        exitScheduled = true;
+        jsonResponse(res, 200, { success: true, verification });
       } catch (err: unknown) {
         this._migrationImporter?.cleanup();
         this._migrationImporter = null;
+        if (lockTaken && !exitScheduled) releaseRestoreLock('import');
         errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
         // The engine is closed: a restart opens what the restore left.
-        if (this._restoring) setTimeout(() => { process.exit(1); }, 1000);
+        if (this._restoring && !exitScheduled) setTimeout(() => { process.exit(1); }, 1000);
       }
     });
 

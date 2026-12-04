@@ -1,5 +1,5 @@
 import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerStatus, MemoryScopeRef } from '../../types/index.js';
-import { workflowStampState } from '../../core/workflow-stamp.js';
+import { newPlanRefusalKind, workflowStampState } from '../../core/workflow-stamp.js';
 import { parseScopeString } from '../../core/scope-resolver.js';
 import { detectInjectionAttempt } from '../../core/data-boundary.js';
 import { findHiddenChar, hiddenCharRefusal, stripHidden } from '../../core/hidden-text.js';
@@ -16,8 +16,8 @@ import { BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
 import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
 import { otherRunTextBlock, setUpByPhrase, withheldRunTextNote, type OtherRun } from '../../core/other-run-text.js';
 import type { NoticeLanguage } from '../../core/notice-language.js';
+import type { BudgetCapName } from '../../core/session-budget.js';
 import { planMakerOf } from './diagnose-workflow.js';
-import { isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
 import { TriggerFieldsNotCarriedError, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type BeforeTriggerWrite } from '../../core/task-manager.js';
 import { readAddressWrites } from '../../core/outbound-write.js';
@@ -291,6 +291,9 @@ function otherRunPhrase(run: OtherRun): string {
   return 'the last run of a trigger whose workflow\'s author cannot be read';
 }
 
+/** Every set of caps a stop's way out can name (`budgetCapsToWaitFor`): one, the other, or both. */
+const BUDGET_WAIT_CAPS: readonly (readonly BudgetCapName[])[] = [['daily'], ['monthly'], ['daily', 'monthly']];
+
 /**
  * The worker's notices that are functions. Each is either listed with every sentence it can
  * return, all fixed (out of a closed set, never a value from a run), or named as one that
@@ -300,6 +303,7 @@ function otherRunPhrase(run: OtherRun): string {
 export const FIXED_NOTICE_SENTENCES: { readonly [K in keyof WorkerNotices]?: (notices: WorkerNotices) => readonly string[] } = {
   memberEndForMandates: (notices) => MEMBER_ENDS.map((end) => notices.memberEndForMandates(end)),
   resumedRunNotContained: (notices) => [true, false].map((provisioned) => notices.resumedRunNotContained(provisioned)),
+  budgetCutWaitWayOut: (notices) => BUDGET_WAIT_CAPS.flatMap((caps) => [true, false].map((canRaise) => notices.budgetCutWaitWayOut(caps, canRaise))),
 };
 export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
   'consentManyTitle', 'consentOneBody', 'failed', 'workflowRefUnresolved',
@@ -380,14 +384,24 @@ export function otherRunOf(
 /**
  * What a completed paused plan's line reads its workflow's case with (`pausedDoneWorkflow`). For a
  * person with access it also asks whether a new plan of theirs on that workflow would be refused,
- * by the rule `task_create` refuses by (U-489).
+ * by the rule `task_create` refuses by (U-489); for anyone, whether one would be refused for what
+ * the workflow is (U-522).
  */
 function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
   const principal = agent.principal;
   const history = agent.toolContext.runHistory;
   // Asked only at a completed paused workflow plan, as `owner` in taskReaderOf is: the owner may plan on any workflow.
+  const owner = isOwnerPrincipal(principal);
   return pausedDoneReaderOf(history, agent.toolContext.mandateEnds,
-    (id) => (isOwnerPrincipal(principal) ? null : foreignWorkflowScheduleRefusalKind(principal, id, history)));
+    (id) => (owner ? null : foreignWorkflowScheduleRefusalKind(principal, id, history)),
+    // What the workflow is, by the rule `task_create` refuses by: in chat, a workflow that waits for
+    // the owner's stamp is refused to anyone (U-522).
+    (id) => {
+      if (!history) return null;
+      const planned = history.getWorkflowExact(id);
+      return planned === undefined ? null : newPlanRefusalKind(planned, () => history.workflowStampState(planned), true);
+    },
+    owner);
 }
 
 // Accepts both a TODO (TaskRecord: has priority + due_date) and an agent-trigger
@@ -783,9 +797,12 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         }
         if (planned) {
           const stampState = agent.toolContext.runHistory?.workflowStampState(planned) ?? workflowStampState(null, planned, undefined);
-          const unschedulable = !isSchedulableWorkflow(planned)
+          // What the workflow is decides first, by the rule every create path asks (`newPlanRefusalKind`):
+          // the chat refuses a workflow that waits for the owner's stamp to anyone.
+          const refusal = newPlanRefusalKind(planned, () => stampState, true);
+          const unschedulable = refusal === 'asks_more'
             ? `is '${planned.mode}' and may ask for something other than an answer from its owner; a schedule runs an 'autonomous' workflow, or one whose only question tool is ask_user. Remove its ask_secret / ask_human steps before scheduling it.`
-            : planned.template !== true
+            : refusal === 'not_saved'
               ? 'is not a saved workflow. Save it to the workflow library first; scheduling it from there confirms it and creates the task.'
               // A workflow that asks its owner is scheduled only where the confirmation names
               // the steps that ask: the library. A `confirmedAt` alone does not show that the
@@ -794,7 +811,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
                 ? 'asks its owner while it runs. Ask the user to schedule it from the workflow library: its confirmation names the steps that ask, and it creates the task. Do not create it here.'
               // The owner's stamp is bound to the steps (`workflow-stamp.ts`): one over other steps,
               // or a workflow someone the owner let in shaped, waits for the owner to review it.
-              : stampState === 'awaits_owner_stamp'
+              : refusal === 'awaits_stamp'
                 ? 'waits for its owner to review its steps: they were set up or changed by someone the owner let in, or changed after the owner stamped them. Ask the user to review its steps under Automation → Workflows and stamp them; then schedule it there. Do not create the task here.'
               : stampState === 'unconfirmed'
                 ? 'has not been confirmed for unattended runs, so a task for it would be disabled at its first run. Ask the user to schedule it from the workflow library: that confirms it and creates the task. Do not create it again here.'

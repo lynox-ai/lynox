@@ -123,7 +123,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
   },
   'history.db': {
     include: {
-      runs: { about: 'every assistant run: your request, the answer, cost and time', encrypted: ['task_text', 'response_text', 'error_text'] },
+      runs: { about: 'every assistant run: your request, the answer, cost and time', strip: ['client_author'], encrypted: ['task_text', 'response_text', 'error_text'] },
       run_tool_calls: { about: 'each tool the assistant used in a run, with its input and output', encrypted: ['input_json', 'output_json'] },
       run_spawns: { about: 'helper assistants a run started' },
       wire_snapshots: { about: 'the message a run started from', encrypted: ['user_message'] },
@@ -158,6 +158,9 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       contained_threads: MARKER,
       exact_marker_mirror: MARKER,
       thread_read_outside: 'a note per conversation that it read content from outside, and when; it holds none of that content',
+      // The key of `runs.client_author`: with it, a candidate author could be tested against the
+      // digests, so it stays on the instance, as the digests do.
+      chat_turn_author_secret: 'a random key the software keeps for itself; it holds none of your content',
       schema_version: MARKER,
     },
   },
@@ -222,6 +225,8 @@ export const KEYED_COLUMNS: ReadonlyArray<{ readonly store: ExportedStore; reado
   { store: 'engine.db', table: 'bulk_runs', column: 'judge_rule_hash' },
   { store: 'engine.db', table: 'bulk_runs', column: 'approval_checksum' },
   { store: 'engine.db', table: 'workflow_grants', column: 'checksum' },
+  // An HMAC of a chat turn's author under this database's own key (`RunHistory.chatTurnAuthorDigest`).
+  { store: 'history.db', table: 'runs', column: 'client_author' },
   { store: 'engine.db', table: 'workflows', column: 'definition_json', jsonPath: '$.reviewedGrant' },
   { store: 'engine.db', table: 'workflows', column: 'definition_json', jsonPath: '$.stamp' },
   ...GRANT_RECORD_PATHS.map(jsonPath => ({ store: 'engine.db' as const, table: 'connections', column: 'config_json', jsonPath })),

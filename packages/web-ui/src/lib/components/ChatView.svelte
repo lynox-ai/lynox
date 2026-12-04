@@ -87,6 +87,7 @@
 	import { footerChipSeparator, footerStatParts } from '../stores/chat-usage.js';
 	import { formatCompactionDelta } from '../stores/compaction-result.js';
 	import { taskPreview } from '../stores/follow-ups.js';
+	import { bulkRunHref, followUpsWithoutRun } from '../stores/planned-bulk-run.js';
 	import { batchTotals, foldToolRows, worstStatus } from '../stores/chat-attribution.js';
 	import { approvalNoteLines } from './approvals.js';
 	import { getApprovalsViewer } from '../stores/approvals.svelte.js';
@@ -125,6 +126,7 @@
 	import ThreadModelControl from './ThreadModelControl.svelte';
 	import OnboardingBasics from './OnboardingBasics.svelte';
 	import { canChooseModel, isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
+	import ProviderResetLine from './ProviderResetLine.svelte';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { tierName } from '../utils/tier-words.js';
 	import { budgetNoteLines, splitAtLink, type BudgetNoteRef } from '../utils/budget-note.js';
@@ -3325,6 +3327,17 @@
 							     sentence names this button. -->
 							<div class="pt-1">{@render planNewChatButton()}</div>
 						{/if}
+						{#if msg.plannedBulkRunId}
+							<!-- bulk_plan recorded a run: open its page. The id is the ledger's, from the
+							     stream, never the model's text (U-361). -->
+							<div class="pt-1">
+								<a
+									href={bulkRunHref(msg.plannedBulkRunId)}
+									class="inline-flex items-center rounded-[var(--radius-sm)] border border-accent/30 bg-accent/10 px-2.5 py-1 text-[13px] md:text-xs text-accent-text hover:bg-accent/20"
+									data-open-bulk-run
+								>{t('bulk.chat.open_run')}</a>
+							</div>
+						{/if}
 					</div>
 				{/if}
 			{/each}
@@ -3337,7 +3350,8 @@
 			<!-- Follow-up suggestion chips -->
 			{#if !isStreaming && messages.length > 0}
 				{@const lastAssistant = messages[messages.length - 1]}
-				{#if lastAssistant?.role === 'assistant' && lastAssistant.followUps?.length}
+				{@const shownFollowUps = lastAssistant?.role === 'assistant' ? followUpsWithoutRun(lastAssistant.followUps ?? [], lastAssistant.plannedBulkRunId) : []}
+				{#if shownFollowUps.length > 0}
 					<!-- The chip shows what it will SEND, not only what it is called.
 					     Clicking runs `task` as a full agent turn with the whole tool
 					     set and no second confirmation, so the click is the only
@@ -3358,7 +3372,7 @@
 					     When the task only restates the label there is no second line:
 					     a line that always repeats itself is one people stop reading. -->
 					<div class="flex flex-wrap gap-2 mt-1">
-						{#each lastAssistant.followUps as fu}
+						{#each shownFollowUps as fu}
 							{@const preview = taskPreview(fu)}
 							<button
 								onclick={() => takeFollowUp(fu)}
@@ -4111,6 +4125,10 @@
 		     the same split — its full "Läuft auf: […]" row cost a composer line on
 		     every running thread, so on desktop it now renders compact in the header
 		     (AppShell) and only mobile keeps the row here. -->
+		<!-- The engine put the provider back on Anthropic while the Shopify exchange is on. -->
+		<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto empty:hidden mb-2">
+			<ProviderResetLine />
+		</div>
 		{#if currentSessionId === null}
 			<div class="sm:hidden">
 				<ComposerModelPicker />

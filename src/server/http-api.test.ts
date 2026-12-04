@@ -8683,6 +8683,21 @@ describe('LynoxHTTPApi', () => {
       expect((await res.json() as { code?: string }).code).toBe(code);
     });
 
+    // A URL the network settings refuse for every search answers its health check but is
+    // never searched, so the check refuses it with the rule (the page shows the rule's text), read now.
+    it.each([
+      ['enforce_https', { networkPolicy: undefined, enforceHttps: true }, 'http://searxng:8080', 'searxng-policy-https'],
+      ['allow-list without it', { networkPolicy: 'allow-list', enforceHttps: false, allowedHosts: new Set(['api.example.com']) }, 'http://searxng:8080', 'searxng-policy-allowlist'],
+      ['deny-all', { networkPolicy: 'deny-all', enforceHttps: false }, 'http://searxng:8080', 'searxng-policy-deny'],
+    ] as const)('refuses a URL the network settings refuse (%s) with %s', async (_name, egress, url, code) => {
+      repayRateWindow();
+      const engineRef = (api as unknown as { engine: { getToolContext: ReturnType<typeof vi.fn> } }).engine;
+      engineRef.getToolContext.mockReturnValueOnce({ tools: [], allowedWildcards: [], ...egress });
+      const res = await jsonFetch('/api/searxng/check', { method: 'POST', body: JSON.stringify({ url }) });
+      expect(res.status).toBe(400);
+      expect((await res.json() as { code?: string }).code).toBe(code);
+    });
+
     it('refuses a metadata host name without a code: the page\'s metadata text names the 169.254 range', async () => {
       repayRateWindow();
       const res = await jsonFetch('/api/searxng/check', { method: 'POST', body: JSON.stringify({ url: 'http://metadata.google.internal' }) });
@@ -8704,6 +8719,32 @@ describe('LynoxHTTPApi', () => {
         }
       } finally {
         if (before === undefined) delete process.env['SEARXNG_URL']; else process.env['SEARXNG_URL'] = before;
+      }
+    });
+
+    // A URL the egress settings refuse for every search is not search set up.
+    it('names a stored URL the network settings refuse for every search', async () => {
+      repayRateWindow();
+      // The boot's decision, not a live check: the engine keeps it until a restart.
+      const engineRef = (api as unknown as { engine: { getSearxngBootRefusal?: () => { url: string; code: string } | null } }).engine;
+      const before = engineRef.getSearxngBootRefusal;
+      const shown = 'http://searxng:8080';
+      try {
+        for (const [boot, problem] of [
+          [{ url: shown, code: 'policy-allowlist' }, 'policy-allowlist'],
+          [{ url: shown, code: 'policy' }, 'policy'],
+          // Found for another URL (the one before a save): it says nothing about this one.
+          [{ url: 'http://old.example:8080', code: 'policy-https' }, null],
+          [null, null],
+        ] as const) {
+          engineRef.getSearxngBootRefusal = () => boot;
+          mockGetUserConfig.mockReturnValueOnce({ searxng_url: shown });
+          const body = await (await jsonFetch('/api/secrets/status')).json() as { configured: { search: boolean }; searxng_problem: string | null };
+          expect(body.searxng_problem).toBe(problem);
+          expect(body.configured.search).toBe(problem === null);
+        }
+      } finally {
+        engineRef.getSearxngBootRefusal = before;
       }
     });
 

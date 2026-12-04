@@ -3,7 +3,7 @@ import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, statSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, NO_PLACE_NOTE } from './bulk.js';
+import { BULK_RUNS_PLACE, bulkPlanTool, bulkStatusTool, formatStatus, nothingToApprove, NOTHING_TO_APPROVE_NOTE, RUN_PLACE_NOTE } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { DataStore } from '../../core/data-store.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
@@ -447,9 +447,46 @@ describe('bulk_plan over data-store rows', () => {
 });
 
 // A walk found the model sending the user to the run under a label and a menu the interface does
-// not show. The result the model writes its reply from asks it not to name a place: in every plan
-// the user is to start or approve, and in none with nothing to approve.
+// not show. The result the model writes its reply from names the real place, as fixed text: in every
+// plan the user is to start or approve, and in none with nothing to approve.
 describe('where the user finds a planned run', () => {
+  // The labels the note names are the web UI's, per language: a renamed menu or tab fails here.
+  const i18n = readFileSync(new URL('../../../packages/web-ui/src/lib/i18n.svelte.ts', import.meta.url), 'utf8');
+  const label = (key: string, lang: 'de' | 'en'): string => {
+    const line = i18n.split('\n').find((l) => l.trimStart().startsWith(`'${key}':`));
+    const m = line?.match(new RegExp(`${lang}: '((?:[^'\\\\]|\\\\.)*)'`));
+    if (!m) throw new Error(`no ${lang} label for ${key}`);
+    return m[1]!;
+  };
+
+  it('names the menu and the tab exactly as the web UI shows them, in each language', () => {
+    for (const lang of ['de', 'en'] as const) {
+      expect(BULK_RUNS_PLACE[lang].menu).toBe(label('nav.activity', lang));
+      expect(BULK_RUNS_PLACE[lang].tab).toBe(label('activity.tab.bulk', lang));
+      expect(RUN_PLACE_NOTE).toContain(`${BULK_RUNS_PLACE[lang].menu} › ${BULK_RUNS_PLACE[lang].tab}`);
+    }
+  });
+
+  it('gives no link, no advice to approve, and says only the owner can start or approve', () => {
+    expect(RUN_PLACE_NOTE).not.toMatch(/https?:|\/app\b|\?tab=|www\./i);
+    expect(RUN_PLACE_NOTE).not.toMatch(/\b(should|recommend|go ahead and)\b/i);
+    expect(RUN_PLACE_NOTE).not.toMatch(/\bapprove it there\b|\bthen approve\b/i);
+    // A list or external plan has read no target yet, so the before and after come only once read.
+    expect(RUN_PLACE_NOTE).toContain('once its targets are read, they see each target\'s before and after, can take single targets out of the run and approve the rest.');
+    // Measured: a bare "decide" was filled with editing values.
+    expect(RUN_PLACE_NOTE).toContain('They cannot change a value on that page.');
+    // The run's page offers the owner a way to discard a planned or previewed run, before its targets
+    // are read too: the note names it on its own, and says nowhere that the run cannot be discarded.
+    expect(RUN_PLACE_NOTE).toContain('Until it is approved, they can also discard it there.');
+    expect(RUN_PLACE_NOTE).not.toMatch(/cannot[^.]*discard/i);
+    expect(RUN_PLACE_NOTE).toContain('Only the owner of this lynox can start, approve or discard it.');
+    // Measured: a model wrote the labels as a link, built a URL to the run on a domain it guessed, and
+    // named buttons the page does not have. The note gives the reason (every lynox has its own address).
+    expect(RUN_PLACE_NOTE).toContain('as plain text and not as a link.');
+    expect(RUN_PLACE_NOTE).toContain('Each lynox has its own address and you do not know this one, so write no URL, not even one that looks likely, and name no other tab, page, menu or button.');
+    expect(RUN_PLACE_NOTE).toContain('You do not know what the run\'s page shows step by step, so give no steps beyond this.');
+  });
+
   // The model reads the HTML bound from the constant, and the cost of a larger bound only where it
   // applies (a list run); the eval measured this wording, so a change to it is a change to measure.
   it('tells the model the HTML fields\' shared bound from the constant, and the list run\'s cost of a larger one', async () => {
@@ -465,28 +502,65 @@ describe('where the user finds a planned run', () => {
     expect(bulkPlanTool.definition.description).toContain('you cannot apply it.');
   });
 
-  it('is left unnamed in a local plan the user approves, and not mentioned where there is nothing to approve', async () => {
+  it('is named in a local plan the user approves, and not mentioned where there is nothing to approve', async () => {
     writeFileSync(join(ws, 'plan.json'), JSON.stringify([{ target: 'inside.txt', after: 'y' }]));
-    expect(await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'plan.json' }, agent())).toContain(NO_PLACE_NOTE);
+    expect(await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'plan.json' }, agent())).toContain(RUN_PLACE_NOTE);
     writeFileSync(join(dir, 'outside.txt'), 'x');
     writeFileSync(join(ws, 'none.json'), JSON.stringify([{ target: '../outside.txt', after: 'y' }]));
-    expect(await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'none.json' }, agent())).not.toContain(NO_PLACE_NOTE);
+    expect(await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'none.json' }, agent())).not.toContain(RUN_PLACE_NOTE);
   });
 
-  it('is left unnamed in an external plan the user starts, and not mentioned where no target was valid', async () => {
+  it('is named in an external plan the owner starts, and not mentioned where no target was valid', async () => {
     writeFileSync(join(ws, 'src.json'), JSON.stringify([{ target: 'https://shop.example.com/products/1', after: { price: '1' } }]));
     const started = await bulkPlanTool.handler({ target_system: 'http', target_host: 'shop.example.com', source_file: 'src.json' }, agent());
     expect(started).toContain('External dry run recorded');
-    expect(started).toContain(NO_PLACE_NOTE);
+    expect(started).toContain('Only the owner can start and approve it, outside this chat.');
+    expect(started).toContain(RUN_PLACE_NOTE);
     writeFileSync(join(ws, 'bad.json'), JSON.stringify([{ target: 'not a url', after: { price: '1' } }]));
-    expect(await bulkPlanTool.handler({ target_system: 'http', target_host: 'shop.example.com', source_file: 'bad.json' }, agent())).not.toContain(NO_PLACE_NOTE);
+    expect(await bulkPlanTool.handler({ target_system: 'http', target_host: 'shop.example.com', source_file: 'bad.json' }, agent())).not.toContain(RUN_PLACE_NOTE);
+  });
+});
+
+// The chat opens a recorded run's page with a button; the engine tells it the run's id on the stream.
+describe('the id the chat gets for the button that opens a planned run', () => {
+  const watched = (events: unknown[]): IAgent => ({
+    toolContext: { bulkLedger: ledger, dataStore: store, streamHandler: (e: unknown) => { events.push(e); } },
+    currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL,
+  }) as unknown as IAgent;
+
+  it('is the id the ledger gave a local plan, sent once, and the result names it in the line the web UI looks for', async () => {
+    const events: unknown[] = [];
+    writeFileSync(join(ws, 'plan.json'), JSON.stringify([{ target: 'inside.txt', after: 'y' }]));
+    const result = await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'plan.json' }, watched(events));
+    const id = runIdOf(result);
+    // After a reload mid-answer the web UI finds the answer by this line (packages/web-ui planned-bulk-run.ts).
+    expect(result).toContain(`Bulk run ${id} (`);
+    expect(ledger.getStatus(id)).not.toBeNull();
+    expect(events).toEqual([{ type: 'bulk_run_planned', runId: id }]);
+  });
+
+  it('is the id the ledger gave an external plan, sent once', async () => {
+    const events: unknown[] = [];
+    writeFileSync(join(ws, 'src.json'), JSON.stringify([{ target: 'https://shop.example.com/products/1', after: { price: '1' } }]));
+    const id = runIdOf(await bulkPlanTool.handler({ target_system: 'http', target_host: 'shop.example.com', source_file: 'src.json' }, watched(events)));
+    expect(ledger.getStatus(id)).not.toBeNull();
+    expect(events).toEqual([{ type: 'bulk_run_planned', runId: id }]);
+  });
+
+  it('is not sent when the plan is refused and no run is recorded', async () => {
+    const events: unknown[] = [];
+    expect(await bulkPlanTool.handler({ target_system: 'workspace' }, watched(events))).toMatch(/^Error: /);
+    writeFileSync(join(ws, 'bad.json'), 'not json');
+    expect(await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'bad.json' }, watched(events))).toMatch(/^Error: /);
+    expect(ledger.listRuns()).toEqual([]);
+    expect(events).toEqual([]);
   });
 });
 
 // 1223 (ux, 1130 eval run 4): with every target refused, the model told the owner that approving
 // would write. The status says in one line that there is nothing to approve, and only then.
 describe('a previewed run in which nothing can be written', () => {
-  const APPROVE = 'Only the user can approve and apply it';
+  const APPROVE = 'Only the owner can approve and apply it';
   const plan = async (entries: { target: string; after: string }[]): Promise<{ result: string; runId: string }> => {
     writeFileSync(join(ws, 'plan.json'), JSON.stringify(entries));
     const result = await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'plan.json' }, agent());
@@ -538,7 +612,7 @@ describe('a previewed run in which nothing can be written', () => {
     expect(result).toContain('no target was valid, so there is nothing to read');
     expect(result).toContain('invalid 1 (bad_url 1)');
     expect(result).toContain(NOTHING_TO_APPROVE_NOTE);
-    expect(result).not.toContain('Only the user can start and approve it');
+    expect(result).not.toContain('Only the owner can start and approve it');
     expect(result).not.toContain('Once the user has started it');
     // Nor that it writes with a method, one target first.
     expect(result).not.toMatch(/Writes with|applied to one target first/);
