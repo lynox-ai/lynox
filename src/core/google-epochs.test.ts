@@ -7,7 +7,7 @@ import { ConnectionStore } from './connection-store.js';
 import { GrantLedger } from './grant-ledger.js';
 import { ApiStore, type ApiProfile } from './api-store.js';
 import {
-  ERASURE_DEADLINE_MS, closeGoogleEndedUnseen, closeGoogleOnProviderRefusal, closeGoogleRemoval, endedGrants,
+  ERASURE_DEADLINE_MS, closeGoogleEndedUnseen, closeGoogleOnProviderRefusal, closeGoogleRemoval, endedGrants, mintGoogleGrant,
   setErasureOnDeleteForTests, setProviderErasureForTests, writeConnectionRecord,
 } from './connection-erasure.js';
 import { googleMintHandler, googleProviderRevokedHandler, recordGoogleRemoval, runGoogleEpochBoot } from './google-epochs.js';
@@ -194,12 +194,17 @@ describe('Google epochs', () => {
     const a = auth();
     await consent(a, { expired: true });
     const stale = auth();
+    const first = stale.grantId!;
     await consent(a); // the stale instance's grant is now in a closed epoch
     mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-stale-xxxxx', expires_in: 3600, scope: `${READ} ${DRIVE}` }));
     await stale.getAccessToken();
     expect(stale.grantId).toBeUndefined();
     expect(storedGrant()).toBeUndefined();
     expect((raw.prepare("SELECT COUNT(*) AS c FROM connection_grants WHERE reason = 'scope-change'").get() as { c: number }).c).toBe(0);
+    // The membership test decides it, not a join the closed epoch refuses: no mint was tried and failed.
+    expect(vi.mocked(console.warn).mock.calls.map((c) => String(c[0])).some((l) => l.includes('Google grant mint failed'))).toBe(false);
+    expect(mintGoogleGrant(raw, 'scope-change', first, new Date())).toBeNull();
+    expect(mintGoogleGrant(raw, 'scope-change', 'a-grant-in-no-epoch', new Date())).toBeNull();
   });
 
   it('reload, re-consent on the new instance, the stale one writes the first token back, reboot: one open epoch holds the loaded token\'s grant', async () => {
