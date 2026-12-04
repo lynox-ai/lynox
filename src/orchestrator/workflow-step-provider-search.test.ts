@@ -54,6 +54,7 @@ import { Agent } from '../core/agent.js';
 import { applyNetworkPolicy, createToolContext } from '../core/tool-context.js';
 import type { ToolContext } from '../core/tool-context.js';
 import { STEP_NO_WEB_STRUCTURED_PROMPT_BLOCK, SUBAGENT_NO_WEB_PROMPT_BLOCK } from '../core/prompts.js';
+import { FAIL_STEP_PROMPT } from './runtime-adapter.js';
 
 const config: LynoxUserConfig = { api_key: 'test-key', durable_memory_enabled: false };
 
@@ -172,6 +173,22 @@ describe('the provider-side web search in a workflow step', () => {
   it.each([['an inline step', runInline], ['a named agent\'s step', runNamed]] as const)('%s with no web tool under an allow-list: told it cannot reach the web', async (_name, run) => {
     await run(engineContext('allow-list'));
     expect(toldNoWeb()).toBe(true);
+  });
+
+  // The sentence is added after the step's own instructions: the instruction to end a step as
+  // failed stays whole and once, and the no-web sentence follows it once.
+  it.each([['an inline step', runInline], ['a named agent\'s step', runNamed]] as const)('%s under deny-all keeps the fail-step instruction whole, then the no-web sentence', async (_name, run) => {
+    await run(engineContext('deny-all'));
+    const systems = sent.requests.map((r) => (typeof r.system === 'string' ? r.system : JSON.stringify(r.system ?? '')));
+    const inJson = (text: string): string => JSON.stringify(text).slice(1, -1);
+    const step = systems.find((sys) => sys.includes(FAIL_STEP_PROMPT) || sys.includes(inJson(FAIL_STEP_PROMPT)));
+    expect(step).toBeDefined();
+    const plain = step!.includes(FAIL_STEP_PROMPT);
+    const fail = plain ? FAIL_STEP_PROMPT : inJson(FAIL_STEP_PROMPT);
+    const noWeb = plain ? SUBAGENT_NO_WEB_PROMPT_BLOCK : inJson(SUBAGENT_NO_WEB_PROMPT_BLOCK);
+    expect(step!.split(fail).length - 1).toBe(1);
+    expect(step!.split(noWeb).length - 1).toBe(1);
+    expect(step!.indexOf(fail)).toBeLessThan(step!.indexOf(noWeb));
   });
 
   // The sentence is read from the tools the step is left with, after the tool toggles: a web tool

@@ -1046,10 +1046,12 @@ export async function spawnViaAgent(
     // A2: ground the named-agent pipeline path too. Prepend the block to the
     // agent definition's prompt (or use it standalone when none is defined).
     // A step the network settings keep off the web is told so, as a spawned child is
-    // (`withNoWebSentence`).
+    // (`withNoWebSentence`). Read from the step's tools without its own fail_step, which is the
+    // engine's and reaches nothing: counted among the definition's tools it would always read as one
+    // that runs its own code.
     systemPrompt: withNoWebSentence(`${agentDef.systemPrompt
       ? `${GROUNDING_PROMPT_BLOCK}\n\n${agentDef.systemPrompt}`
-      : GROUNDING_PROMPT_BLOCK}\n\n${FAIL_STEP_PROMPT}`, tools, parentToolContext, { step: true, ownCodeTools: true }),
+      : GROUNDING_PROMPT_BLOCK}\n\n${FAIL_STEP_PROMPT}`, tools.filter(t => t !== failStep.entry), parentToolContext, { step: true, ownCodeTools: true }),
     tools,
     stepFailTool: failStep.entry,
     thinking,
@@ -1563,7 +1565,7 @@ export async function spawnInline(
     model: agentModel,
     modelPinnedByProfile: pinnedModel !== undefined,
     // The same sentence for an inline step, read from the tools it is left with.
-    systemPrompt: withNoWebSentence(failStep !== undefined ? `${systemPrompt}\n\n${FAIL_STEP_PROMPT}` : systemPrompt, tools, parentToolContext, { step: true }),
+    systemPrompt: withNoWebSentence(failStep !== undefined ? `${systemPrompt}\n\n${FAIL_STEP_PROMPT}` : systemPrompt, tools.filter(t => t !== failStep?.entry), parentToolContext, { step: true }),
     tools,
     stepFailTool: failStep?.entry,
     thinking,
