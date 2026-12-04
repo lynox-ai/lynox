@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { basename, join, dirname } from 'node:path';
 import { renameSync } from 'node:fs';
-import { hkdfSync, randomBytes, randomUUID, createCipheriv } from 'node:crypto';
+import { hkdfSync, randomBytes, randomUUID, createCipheriv, createHmac } from 'node:crypto';
 import { sha256Short } from './utils.js';
 import { getLynoxDir } from './config.js';
 import { CRYPTO_ALGORITHM, CRYPTO_KEY_LENGTH, CRYPTO_IV_LENGTH, CRYPTO_TAG_LENGTH } from './crypto-constants.js';
@@ -1695,6 +1695,25 @@ const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO schema_version (version) VALUES (76);
    INSERT OR IGNORE INTO conversation_grants (thread_id, grant_id)
      SELECT id, 'unknown' FROM threads WHERE id LIKE 'escalation-%' AND EXISTS (SELECT 1 FROM thread_messages m WHERE m.thread_id = threads.id);`,
+  // v77: the key a chat client gives one message (`ChatRunIdempotency`), so a send repeated after
+  // its answer was lost is recognised instead of run and paid a second time. On `runs` it gives
+  // the turn's status; it counts only with the thread (`session_id`, the chat's thread id) and the
+  // author (`client_author`, the run's `runAuthorTag`), which is why the lookup reads all three and
+  // the index starts with the thread. On `thread_messages` it only lets the client recognise its
+  // message among the thread's rows. Nullable: every older row, every run without a key and every
+  // row the engine writes itself read NULL, and NULL matches no key. No backfill.
+  // `client_author` holds an HMAC of the author tag, not the tag (`chatTurnAuthorDigest`), keyed by
+  // the secret in `chat_turn_author_secret`: one random value per database, written once on first
+  // use, so it changes only together with the rows it keys.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (77);
+   ALTER TABLE runs ADD COLUMN client_key TEXT;
+   ALTER TABLE runs ADD COLUMN client_author TEXT;
+   ALTER TABLE thread_messages ADD COLUMN client_key TEXT;
+   CREATE INDEX IF NOT EXISTS idx_runs_client_key ON runs(session_id, client_key);
+   CREATE TABLE IF NOT EXISTS chat_turn_author_secret (
+     id INTEGER PRIMARY KEY CHECK (id = 1),
+     secret BLOB NOT NULL
+   );`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */
@@ -1958,11 +1977,18 @@ export class RunHistory {
      *  legacy row. A SEPARATE dimension from `run_type` (the closed structural
      *  union) so automation is auditable without polluting the billing filters. */
     triggerOrigin?: string | undefined;
+    /** The key the chat client gave this turn's message (v77, `ChatRunIdempotency`). Only on the
+     *  turn's own run, never on a child or a spawned run: a repeat of the message asks for the
+     *  status of the turn, and a child's status is not it. */
+    clientKey?: string | undefined;
+    /** Who sent the keyed message (v77): the run's `runAuthorTag`. A key is read only together
+     *  with its author, so another principal in the same thread never sees this turn by its key. */
+    clientAuthor?: string | undefined;
   }): string {
     const id = generateId();
     this.db.prepare(`
-      INSERT INTO runs (id, session_id, task_hash, task_text, model_tier, model_id, prompt_hash, run_type, batch_parent_id, spawn_parent_id, spawn_depth, context_id, status, tenant_id, archetype_id, kind, units, provider, trigger_origin)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)
+      INSERT INTO runs (id, session_id, task_hash, task_text, model_tier, model_id, prompt_hash, run_type, batch_parent_id, spawn_parent_id, spawn_depth, context_id, status, tenant_id, archetype_id, kind, units, provider, trigger_origin, client_key, client_author)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       params.sessionId ?? '',
@@ -1982,8 +2008,49 @@ export class RunHistory {
       params.units ?? 0,
       params.provider ?? '',
       params.triggerOrigin ?? null,
+      params.clientKey ?? null,
+      params.clientKey !== undefined && params.clientAuthor !== undefined ? this.chatTurnAuthorDigest(params.clientAuthor) : null,
     );
     return id;
+  }
+
+  /** The key `chatTurnAuthorDigest` signs with, derived once per open database. */
+  private _chatTurnAuthorKey: Buffer | null = null;
+
+  /**
+   * What `runs.client_author` stores for an author tag (a `runAuthorTag`, which names a mandate by
+   * its e-mail): an HMAC-SHA256 under a key derived (HKDF, own label) from this database's own
+   * random secret (`chat_turn_author_secret`). The one function both the write and the lookup use,
+   * so they always agree.
+   *
+   * What it protects and what not: the tag does not appear in clear in the row, in a run read
+   * from this class, or in an export, and a digest from another database does not match. The
+   * secret lies in the same file as the digests, so whoever holds a copy of the database can
+   * still test candidate tags (an e-mail address, say) against it. The secret is neither the vault
+   * key nor derived from it: it exists on an instance without one, and it changes only together
+   * with the rows it keys, so a finished turn is always found again by its key.
+   */
+  chatTurnAuthorDigest(author: string): string {
+    if (this._chatTurnAuthorKey === null) {
+      this.db.prepare('INSERT OR IGNORE INTO chat_turn_author_secret (id, secret) VALUES (1, ?)').run(randomBytes(32));
+      const row = this.db.prepare('SELECT secret FROM chat_turn_author_secret WHERE id = 1').get() as { secret: Buffer };
+      this._chatTurnAuthorKey = Buffer.from(hkdfSync('sha256', row.secret, Buffer.alloc(0), 'chat-turn-author/v1', 32));
+    }
+    return createHmac('sha256', this._chatTurnAuthorKey).update(author, 'utf8').digest('hex');
+  }
+
+  /**
+   * The newest run of a thread recorded under a chat message's key (v77), as only its sender may
+   * read it: the same thread (`session_id`), the same key and the same author, compared as
+   * `chatTurnAuthorDigest` stores it. `IS` compares the author null-safely, so a run whose author
+   * is unknown matches only a lookup for an unknown author. Newest by insertion (`rowid`): a failed turn sent again leaves two rows with the key,
+   * and the second one is the turn's status. Null when the thread has no run with this key.
+   */
+  getLatestRunByClientKey(sessionId: string, clientKey: string, clientAuthor: string | null): { id: string; status: string } | null {
+    const row = this.db.prepare(
+      'SELECT id, status FROM runs WHERE session_id = ? AND client_key = ? AND client_author IS ? ORDER BY rowid DESC LIMIT 1',
+    ).get(sessionId, clientKey, clientAuthor === null ? null : this.chatTurnAuthorDigest(clientAuthor)) as { id: string; status: string } | undefined;
+    return row ?? null;
   }
 
   updateRun(id: string, params: {
@@ -2091,7 +2158,15 @@ export class RunHistory {
 
   // === Read Path (Sprint 4) ===
 
+  /** A run row as this class hands it out: without `client_author`, which only the key lookup
+   *  reads (`getLatestRunByClientKey`) and no reader of a run needs. */
+  private _runOut(r: RunRecord): RunRecord {
+    delete (r as RunRecord & { client_author?: unknown }).client_author;
+    return r;
+  }
+
   private _decRun(r: RunRecord): RunRecord {
+    this._runOut(r);
     r.task_text = this._dec(r.task_text);
     r.response_text = this._dec(r.response_text);
     // error_text is encrypted at rest (may echo request fragments); composition_json
@@ -2982,9 +3057,9 @@ export class RunHistory {
   // === Batch queries (Sprint 11) ===
 
   getBatchRuns(parentId: string): RunRecord[] {
-    return this.db.prepare(
+    return (this.db.prepare(
       'SELECT * FROM runs WHERE batch_parent_id = ? ORDER BY created_at'
-    ).all(parentId) as RunRecord[];
+    ).all(parentId) as RunRecord[]).map((r) => this._runOut(r));
   }
 
   getBatchSummary(parentId: string): { total: number; succeeded: number; failed: number; totalCost: number } {
@@ -3015,9 +3090,9 @@ export class RunHistory {
     const tree = this.getSpawnTree(runId);
     const ids = [runId, ...tree.map(t => t.child_run_id)];
     const placeholders = ids.map(() => '?').join(',');
-    return this.db.prepare(
+    return (this.db.prepare(
       `SELECT * FROM runs WHERE id IN (${placeholders}) ORDER BY created_at`
-    ).all(...ids) as RunRecord[];
+    ).all(...ids) as RunRecord[]).map((r) => this._runOut(r));
   }
 
   /**
@@ -4200,6 +4275,10 @@ export class RunHistory {
       }
       this.db.prepare("INSERT OR IGNORE INTO scopes (id, type, name) VALUES ('global', 'global', 'Global')").run();
     })();
+    // The wipe took the secret of the author digests with the runs. A key kept from before it
+    // would sign the next turns under a secret no table holds any more, and the secret made at
+    // the next start would not find them again by their key: a finished turn would run twice.
+    this._chatTurnAuthorKey = null;
   }
 
   close(): void {

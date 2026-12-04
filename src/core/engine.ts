@@ -22,6 +22,7 @@ import type { Memory } from './memory.js';
 import { BatchIndex } from './batch-index.js';
 import { ToolRegistry } from '../tools/registry.js';
 import { loadConfig, getLynoxDir } from './config.js';
+import { resetProviderOffList } from './exchange-provider-reset.js';
 import { readEnvAlias } from './env.js';
 import { RunHistory } from './run-history.js';
 import { pruneWireSinks, isProvisionedInstance } from './wire-capture.js';
@@ -121,12 +122,14 @@ import {
   bulkStatusTool,
 } from '../tools/builtin/index.js';
 import { BulkLedger } from './bulk-ledger.js';
+import { setPersistentCaps } from './session-budget.js';
 import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps } from './connection-erasure.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import type { ToolContext } from './tool-context.js';
 import { hostPolicyOf, createToolContext } from './tool-context.js';
 import {
   configureBudgetAndRateLimits,
+  budgetCapsFromConfig,
   applyEgressSettings,
   generateInitBriefing,
   initSecrets,
@@ -397,6 +400,13 @@ export class Engine {
    *  so the agent doesn't silently fabricate search results when search
    *  is unavailable. */
   private _webSearchStatus: 'configured' | 'fallback' | 'none' = 'none';
+  /**
+   * Why the boot did not use the configured SearXNG URL, by its code (`searxngUrlProblem`) or the
+   * egress rule that refused it (`policy-<rule>`), with the URL it was found for, or null. The
+   * settings status reads this, not a live check: until a restart the engine keeps what the boot
+   * decided, and only for that URL.
+   */
+  private _searxngBootRefusal: { readonly url: string; readonly code: string } | null = null;
   /** The web-search provider that landed in the registry (SearXNG or the DDG
    *  fallback), kept for direct non-agent callers (e.g. onboarding domain derive). */
   private _searchProvider: import('../integrations/search/index.js').SearchProvider | null = null;
@@ -549,6 +559,13 @@ export class Engine {
   private _modelDerivedFromDefaultTier = false;
 
   constructor(config: LynoxConfig) {
+    // Before the first load: with the Shopify exchange on, a Mistral pick goes back to Anthropic
+    // (`exchange-provider-reset.ts`). A failed write leaves the pick, which the provider list refuses.
+    try {
+      if (resetProviderOffList() !== null) process.stderr.write('[lynox] Shopify exchange is on: the provider pick went from Mistral back to Anthropic.\n');
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] Could not move the provider pick off Mistral: ${processErrorText(err)}\n`);
+    }
     this.userConfig = loadConfig();
     // Apply user config defaults if not already set in LynoxConfig. The
     // main-chat tier comes from `default_tier` (the "Main chat model" picker),
@@ -694,6 +711,10 @@ export class Engine {
     // `network_policy`, host floor or `enforce_https` changed at runtime is stored and
     // reported back while the tools keep enforcing the boot value until a restart.
     applyEgressSettings(this.userConfig, this._toolContext);
+    // The same for the session/daily/monthly caps: a cap raised or lowered under
+    // Settings → Limits holds from the next admission or budget check on, not after
+    // the next restart. An env value still wins over the config, as at boot.
+    setPersistentCaps(budgetCapsFromConfig(this.userConfig));
     // Bulk runs follow the config live: no restart, and a run under way when they go
     // off is stopped as by its owner.
     this._applyBulkSwitch(bulkRunsOn(this.userConfig, readEnvAlias('LYNOX_BILLING_TIER')));
@@ -762,6 +783,7 @@ export class Engine {
     // This path installs a freshly loaded config as well, so the tools must read its egress
     // settings too (see `reloadUserConfig`).
     applyEgressSettings(this.userConfig, this._toolContext);
+    setPersistentCaps(budgetCapsFromConfig(this.userConfig));
     // The fresh config may switch bulk runs too (a config.json edited by hand, then a secret
     // written): the tools and the ledger follow it here as in `reloadUserConfig`.
     this._applyBulkSwitch(bulkRunsOn(this.userConfig, readEnvAlias('LYNOX_BILLING_TIER')));
@@ -2321,10 +2343,23 @@ export class Engine {
     // fallback-quality prompt suffix so the agent never silently
     // fabricates search results when search is unavailable.
     this._webSearchStatus = 'none';
+    // A URL the boot refuses (`searxngUrlProblem`), as against one that is not reachable.
+    let searxngRefused = false;
     if (searxngUrl) {
       try {
-        const { SearXNGProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        const { SearXNGProvider, createWebSearchTool, searxngUrlProblem, searxngPolicyRefusal } = await import('../integrations/search/index.js');
+        const problem = searxngUrlProblem(searxngUrl);
+        searxngRefused = problem !== undefined;
+        this._searxngBootRefusal = problem === undefined ? null : { url: searxngUrl, code: problem.code };
         const searxng = new SearXNGProvider(searxngUrl);
+        // The egress settings every `web_research` runs under (set above, `configureBudgetAndRateLimits`):
+        // a URL they refuse for every search is not search set up either.
+        const policy = searxngPolicyRefusal(searxngUrl, this._toolContext);
+        if (policy !== undefined) {
+          searxngRefused = true;
+          this._searxngBootRefusal = { url: searxngUrl, code: policy.rule === 'policy' ? 'policy' : `policy-${policy.rule}` };
+          throw new Error(`SearXNG URL ${new URL(searxngUrl).origin} is refused for every search by this instance's network settings: ${policy.message}`);
+        }
         let healthy = await searxng.healthCheck();
         if (!healthy) {
           // SearXNG may still be starting (Docker Compose race) — retry with backoff
@@ -2355,11 +2390,17 @@ export class Engine {
     if (this._webSearchStatus === 'none') {
       try {
         const { DuckDuckGoProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        // Registered even when the egress settings refuse it too (deny-all, an allow-list without
+        // it): each call is then refused with the reason. Leaving `web_research` out instead would
+        // hand the agent the provider-side web_search, which runs outside `network_policy`
+        // (agent.ts, `builtinTools`).
         const ddg = new DuckDuckGoProvider();
         this.registry.register(createWebSearchTool(ddg));
         this._searchProvider = ddg;
         this._webSearchStatus = 'fallback';
-        process.stderr.write('[lynox] No SearXNG configured — using DuckDuckGo HTML-scrape fallback (best-effort). Set SEARXNG_URL or run via `docker compose up` for higher-quality results.\n');
+        // A URL the boot refused is configured, just not usable, so the line says so.
+        const lead = searxngRefused ? '[lynox] SearXNG URL refused, using' : '[lynox] No SearXNG configured — using';
+        process.stderr.write(`${lead} DuckDuckGo HTML-scrape fallback (best-effort). Set SEARXNG_URL or run via \`docker compose up\` for higher-quality results.\n`);
       } catch (err) {
         process.stderr.write(`[lynox] DuckDuckGo fallback init failed: ${err instanceof Error ? err.message : String(err)}\n`);
         process.stderr.write('[lynox] No web search configured. Use docker-compose for built-in SearXNG, or set SEARXNG_URL.\n');
@@ -3449,6 +3490,8 @@ export class Engine {
    *                   told to refuse search and ask for SEARXNG_URL.
    *  Drives the honesty-fallback / fallback-quality prompt suffixes. */
   getWebSearchStatus(): 'configured' | 'fallback' | 'none' { return this._webSearchStatus; }
+  /** Why the boot did not use the configured SearXNG URL (`_searxngBootRefusal`), or null. */
+  getSearxngBootRefusal(): { readonly url: string; readonly code: string } | null { return this._searxngBootRefusal; }
   /** The web-search provider (SearXNG or DDG fallback), or null if none landed.
    *  For direct non-agent search (onboarding domain derive). */
   getSearchProvider(): import('../integrations/search/index.js').SearchProvider | null { return this._searchProvider; }

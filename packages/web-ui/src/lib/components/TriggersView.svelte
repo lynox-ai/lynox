@@ -23,6 +23,10 @@
 	import { visibleText } from '../visible-text.js';
 	import { clockTime, isCustomSchedule, localSchedule, monthDay } from '../utils/cron-human.js';
 
+	// Why a new plan on a completed, paused plan's workflow would be refused (`GET /api/triggers`).
+	const PAUSED_DONE_REFUSED = ['foreign', 'unreadable', 'not_saved', 'asks_more', 'awaits_stamp'] as const;
+	type PausedDoneRefused = (typeof PAUSED_DONE_REFUSED)[number];
+
 	// An agent-trigger (cron/watch/pipeline/reminder/backup) — the `triggers`
 	// table split out of `tasks` in v42. This is the editable *home* for them:
 	// glanceable status + the controls a trigger needs (confirm/pause/run-now/
@@ -82,7 +86,7 @@
 		// A completed plan that keeps its pause: the workflow whose takeover comes before a new plan,
 		// or null when none does (U-275 N6). Absent when the engine could not read it, or is older:
 		// the line then gives the condition.
-		paused_done_workflow?: { name: string | null; refused?: 'foreign' | 'unreadable' } | null;
+		paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null;
 		// Whose ended access paused it, for the owner only (a helper is not told about another's).
 		paused_who?: string[];
 		// How and when each of those accesses ended, for the owner only: the notices above the list.
@@ -383,24 +387,47 @@
 	// no workflow sentence; or, when the engine could not say, the condition as before.
 	// `foreign` / `unreadable` (U-489): the engine says so only to a person with access, whose new
 	// plan on that workflow it would refuse; the owner reads `none` there.
-	function pausedDoneCase(trigger: Trigger): 'workflow' | 'none' | 'unknown' | 'foreign' | 'unreadable' {
+	// `not_saved` / `asks_more` / `awaits_stamp` (U-522): a new plan on the workflow would be refused
+	// for what it is, for anyone; a workflow that waits for the review of its steps only for the
+	// owner, as the page creates the plan for a person with access.
+	function pausedDoneCase(trigger: Trigger): 'workflow' | 'none' | 'unknown' | PausedDoneRefused {
 		const wf = trigger.paused_done_workflow;
-		if (wf !== undefined && wf !== null && wf.refused !== undefined && ownerActs) return 'none';
-		return wf === undefined ? 'unknown' : wf === null ? 'none' : wf.refused ?? 'workflow';
+		if (wf === undefined) return 'unknown';
+		if (wf === null) return 'none';
+		const refused = wf.refused;
+		if (refused === undefined) return 'workflow';
+		if ((refused === 'foreign' || refused === 'unreadable') && ownerActs) return 'none';
+		if (refused === 'awaits_stamp' && !ownerActs) return 'none';
+		// A value a newer engine sends that this view does not know: no way it cannot name.
+		return PAUSED_DONE_REFUSED.includes(refused) ? refused : 'none';
 	}
 	function pausedDoneHint(trigger: Trigger): string {
 		const wf = trigger.paused_done_workflow;
 		const takeover = { tab: t('hub.automation.workflows'), button: t('workflow_library.takeover.button') };
 		if (wf === undefined) return ownerActs ? tf('triggers.paused_done_hint', takeover) : t('triggers.paused_done_hint_helper');
-		if (wf === null) return t('triggers.paused_done_hint_none');
-		if (wf.refused !== undefined && !ownerActs) {
-			if (wf.refused === 'foreign') return wf.name === null ? t('triggers.paused_done_hint_foreign_its_workflow_helper') : tf('triggers.paused_done_hint_foreign_workflow_helper', { workflow: shownWhole(wf.name) });
-			return wf.name === null ? t('triggers.paused_done_hint_unreadable_its_workflow_helper') : tf('triggers.paused_done_hint_unreadable_workflow_helper', { workflow: shownWhole(wf.name) });
-		}
-		if (wf.refused !== undefined) return t('triggers.paused_done_hint_none');
+		const c = pausedDoneCase(trigger);
+		if (wf === null || c === 'none') return t('triggers.paused_done_hint_none');
 		// Without a name its workflow is "its workflow", in lynox's own words.
-		if (wf.name === null) return ownerActs ? tf('triggers.paused_done_hint_its_workflow', takeover) : t('triggers.paused_done_hint_its_workflow_helper');
-		return ownerActs ? tf('triggers.paused_done_hint_workflow', { ...takeover, workflow: shownWhole(wf.name) }) : tf('triggers.paused_done_hint_workflow_helper', { workflow: shownWhole(wf.name) });
+		const named = wf.name !== null;
+		const workflow = { workflow: shownWhole(wf.name ?? '') };
+		switch (c) {
+			case 'foreign':
+				return named ? tf('triggers.paused_done_hint_foreign_workflow_helper', workflow) : t('triggers.paused_done_hint_foreign_its_workflow_helper');
+			case 'unreadable':
+				return named ? tf('triggers.paused_done_hint_unreadable_workflow_helper', workflow) : t('triggers.paused_done_hint_unreadable_its_workflow_helper');
+			case 'not_saved':
+				return named ? tf('triggers.paused_done_hint_not_saved_workflow', workflow) : t('triggers.paused_done_hint_not_saved_its_workflow');
+			case 'asks_more':
+				if (ownerActs) return named ? tf('triggers.paused_done_hint_asks_more_workflow', workflow) : t('triggers.paused_done_hint_asks_more_its_workflow');
+				return named ? tf('triggers.paused_done_hint_asks_more_workflow_helper', workflow) : t('triggers.paused_done_hint_asks_more_its_workflow_helper');
+			case 'awaits_stamp': {
+				const review = { tab: t('hub.automation.workflows'), button: t('workflow_library.stamp.review') };
+				return named ? tf('triggers.paused_done_hint_awaits_stamp_workflow', { ...review, ...workflow }) : tf('triggers.paused_done_hint_awaits_stamp_its_workflow', review);
+			}
+			default:
+				if (!named) return ownerActs ? tf('triggers.paused_done_hint_its_workflow', takeover) : t('triggers.paused_done_hint_its_workflow_helper');
+				return ownerActs ? tf('triggers.paused_done_hint_workflow', { ...takeover, ...workflow }) : tf('triggers.paused_done_hint_workflow_helper', workflow);
+		}
 	}
 
 	// At a paused plan, open or completed, Delete is the owner's: the route refuses it to a helper
