@@ -15,6 +15,7 @@ import { GOOGLE_DIALOG, SHEETS_NOTE_DIALOG, type DialogLanguage, type SheetsNote
 import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
+import { documentTargets } from '../../core/send-target.js';
 import { isOwnerPrincipal } from '../../core/request-principal.js';
 
 // === Types ===
@@ -373,6 +374,11 @@ const SHEETS_OUTWARD_ACTIONS = new Set<string>([...SHEETS_WRITE_ACTIONS, 'create
 export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<SheetsInput> {
   return {
     outwardWrite: (input) => (SHEETS_OUTWARD_ACTIONS.has(input.action) ? input.action : null),
+    // The spreadsheet a write, an append or a format call writes to: checked once foreign content
+    // is in the conversation, before the handler's own question (an ID the owner did not name, or
+    // that this conversation did not create, is asked about first). Read from `spreadsheet_id` as
+    // the handler writes to it; an ID in any other shape is unknown.
+    writeTargetsWhenLatched: (input) => ((SHEETS_WRITE_ACTIONS as Set<string>).has(input.action) ? documentTargets(input.spreadsheet_id) : null),
     // The spreadsheet and the range a write lands in, as the read row names them; never a value.
     outwardWriteTarget: (input) => (SHEETS_WRITE_ACTIONS.has(input.action)
       ? namedTarget([['spreadsheet', input.spreadsheet_id === undefined ? undefined : withoutAddresses(input.spreadsheet_id)], ['range', input.action === 'format' || input.range === undefined ? undefined : withoutAddresses(input.range)]]) || null
@@ -507,7 +513,7 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
           case 'read': return await handleRead(auth, call);
           case 'write': return await handleWrite(auth, call);
           case 'append': return await handleAppend(auth, call);
-          case 'create': return await handleCreate(auth, call);
+          case 'create': return await handleCreate(auth, call, agent);
           case 'list': return await handleList(auth);
           case 'format': return await handleFormat(auth, call);
           default: return `Error: Unknown action "${input.action}". Valid: read, write, append, create, list, format.`;
@@ -595,7 +601,7 @@ async function handleAppend(auth: GoogleAuth, input: SheetsInput): Promise<strin
   return `Data appended successfully.\nRange: ${result.updates.updatedRange}\nRows added: ${result.updates.updatedRows}`;
 }
 
-async function handleCreate(auth: GoogleAuth, input: SheetsInput): Promise<string> {
+async function handleCreate(auth: GoogleAuth, input: SheetsInput, agent: IAgent): Promise<string> {
   const title = input.title ?? 'New Spreadsheet';
   const sheetNames = input.sheet_names ?? ['Sheet1'];
 
@@ -615,6 +621,8 @@ async function handleCreate(auth: GoogleAuth, input: SheetsInput): Promise<strin
   }
 
   const result = await response.json() as SpreadsheetResponse;
+  // A write to this spreadsheet later in the conversation is to a file lynox made here.
+  agent.createdDocuments?.note(result.spreadsheetId);
   return `Spreadsheet created.\nTitle: ${result.properties.title}\nID: ${result.spreadsheetId}\nURL: ${result.spreadsheetUrl}`;
 }
 

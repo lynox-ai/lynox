@@ -1,4 +1,5 @@
 import type { ToolEntry, IAgent, PromptText } from '../../types/index.js';
+import { isFileId } from '../../core/created-documents.js';
 import { currentCallSignal } from '../../core/call-connection.js';
 import type { GoogleAuth } from './google-auth.js';
 import { SCOPES } from './google-auth.js';
@@ -259,10 +260,10 @@ export function createDriveTool(getAuth: () => GoogleAuth | null): ToolEntry<Dri
         switch (input.action) {
           case 'search': return withScopeNote(auth, await handleSearch(auth, input));
           case 'read': return await handleRead(auth, input);
-          case 'upload': return await handleUpload(auth, input);
-          case 'create_doc': return await handleCreateDoc(auth, input);
+          case 'upload': return await handleUpload(auth, input, agent);
+          case 'create_doc': return await handleCreateDoc(auth, input, agent);
           case 'list': return withScopeNote(auth, await handleList(auth, input));
-          case 'move': return await handleMove(auth, input);
+          case 'move': return await handleMove(auth, input, agent);
           case 'share': return await handleShare(auth, input);
           default: return `Error: Unknown action "${input.action}".`;
         }
@@ -376,7 +377,7 @@ async function handleRead(auth: GoogleAuth, input: DriveInput): Promise<string> 
   return `**${meta.name}** is a binary file (${meta.mimeType}, ${formatFileSize(meta.size)}). Use the Google Drive web UI to download.`;
 }
 
-async function handleUpload(auth: GoogleAuth, input: DriveInput): Promise<string> {
+async function handleUpload(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.content) return 'Error: "content" is required for action "upload".';
   // `upload` writes files. A folder made through it would be a folder lynox created, and
   // disconnecting Google deletes the user's lynox-created files in every lynox-created
@@ -435,10 +436,14 @@ async function handleUpload(auth: GoogleAuth, input: DriveInput): Promise<string
   }
 
   const result = await response.json() as DriveFile;
+  // A write to this file later in the conversation (a converted document) is to a file lynox made
+  // here, unless it went into a folder: the model can choose the folder, and a folder someone else
+  // shared makes the file readable to them, so a write to it is asked about like any other.
+  if (!input.folder_id) agent.createdDocuments?.note(result.id);
   return `File uploaded.\nName: ${result.name}\nID: ${result.id}\nMIME: ${result.mimeType}`;
 }
 
-async function handleCreateDoc(auth: GoogleAuth, input: DriveInput): Promise<string> {
+async function handleCreateDoc(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.content) return 'Error: "content" is required for action "create_doc".';
 
   // Create the doc via Drive API with conversion
@@ -476,6 +481,10 @@ async function handleCreateDoc(auth: GoogleAuth, input: DriveInput): Promise<str
   }
 
   const result = await response.json() as DriveFile;
+  // A write to this document later in the conversation is to a file lynox made here, unless it
+  // went into a folder: the model can choose the folder, and a folder someone else shared makes
+  // the file readable to them, so a write to it is asked about like any other.
+  if (!input.folder_id) agent.createdDocuments?.note(result.id);
   return `Google Doc created.\nName: ${result.name}\nID: ${result.id}\nURL: https://docs.google.com/document/d/${result.id}/edit`;
 }
 
@@ -512,9 +521,16 @@ async function handleList(auth: GoogleAuth, input: DriveInput): Promise<string> 
   return `Files (${data.files.length}):\n\n${lines.join('\n\n')}`;
 }
 
-async function handleMove(auth: GoogleAuth, input: DriveInput): Promise<string> {
+async function handleMove(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.file_id) return 'Error: "file_id" is required for action "move".';
   if (!input.target_folder_id) return 'Error: "target_folder_id" is required for action "move".';
+  // Both go into the address as written: a path in one (`./<id>`) reaches the file under a value
+  // no record of this conversation matches, and a `?` adds parameters to the request. So only a
+  // bare ID is sent, before any request and before the file is forgotten. The target may also be
+  // `root`, Drive's name for the top of My Drive: it goes only into the query (`addParents`), never
+  // into a path, and it is never a file ID of this conversation.
+  if (!isFileId(input.file_id)) return 'Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.';
+  if (input.target_folder_id !== 'root' && !isFileId(input.target_folder_id)) return 'Error: "target_folder_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.';
 
   // Get current parents. A read before the write: it ends with the call, and a stopped read
   // sends no move.
@@ -543,6 +559,10 @@ async function handleMove(auth: GoogleAuth, input: DriveInput): Promise<string> 
     fields: 'id,name,parents',
   });
 
+  // A file lynox moved lies where the model put it: a folder someone else shared makes it readable
+  // to them. So it no longer counts as a file this conversation made, before the move is sent: a
+  // move that fails is forgotten too, which asks more, not less (`CreatedDocuments`).
+  agent.createdDocuments?.forget(input.file_id);
   const response = await driveFetch(auth, `${DRIVE_BASE}/files/${input.file_id}?${params}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },

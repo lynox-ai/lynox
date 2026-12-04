@@ -2093,6 +2093,18 @@ describe('RunTaint — cross-step untrusted inheritance', () => {
     expect(bare['searchResultAddresses']).toBeUndefined();
   });
 
+  it('a step shares the calling conversation\'s record of the files its create calls made', async () => {
+    const created = { has: () => false, note: () => {} };
+    const taint = newRunTaint({ createdDocuments: created } as unknown as Parameters<typeof newRunTaint>[0]);
+    expect(taint.createdDocuments).toBe(created);
+    await runInline(taint);
+    const config = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    expect(config['createdDocuments']).toBe(created);
+    await runInline(newRunTaint());
+    const bare = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    expect(bare['createdDocuments']).toBeUndefined();
+  });
+
   it('CONTROL: a run with no calling conversation hands its steps no owner-known targets', async () => {
     await runInline(newRunTaint());
     const config = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;

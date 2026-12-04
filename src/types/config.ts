@@ -226,6 +226,8 @@ export interface AgentConfig {
   toolResultBlobStore?: import('../core/tool-result-blob-store.js').ToolResultBlobStore | undefined;
   /** The conversation's search results; the session and a spawning parent pass theirs. */
   searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
+  /** The files the conversation's create calls made; the session and a spawning parent pass theirs. */
+  createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
   /**
    * Eager-persist hook fired at every stable point in the agent loop (after
    * assistant message, after tool_results). Lets the Session checkpoint

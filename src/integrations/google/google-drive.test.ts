@@ -308,6 +308,25 @@ describe('google_drive tool', () => {
     });
   });
   describe('move', () => {
+    it('sends nothing for an ID that is not bare: a path or a query in file_id or target_folder_id', async () => {
+      const auth = createMockAuth();
+      const tool = createDriveTool(() => auth);
+      for (const [fileId, folderId, field] of [
+        ['./File_0123456789', 'Destination_0123456789', 'file_id'],
+        ['x/../File_0123456789', 'Destination_0123456789', 'file_id'],
+        ['File_0123456789?fields=*', 'Destination_0123456789', 'file_id'],
+        ['File_0123456789', 'Destination_0123456789?addParents=x', 'target_folder_id'],
+        ['File_0123456789', '../Destination_0123456789', 'target_folder_id'],
+        // `root` names a folder, never a file: only the target may be it.
+        ['root', 'Destination_0123456789', 'file_id'],
+        ['File_0123456789', 'root?addParents=x', 'target_folder_id'],
+      ] as const) {
+        const result = await tool.handler({ action: 'move', file_id: fileId, target_folder_id: folderId }, createMockAgent('confirm'));
+        expect(result, `${fileId} ${folderId}`).toBe(`Error: "${field}" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.`);
+      }
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
     // Register row 828: the read before the move can come back without `parents`. A PATCH with
     // only `addParents` is then not a move, so the tool must stop before it.
     it.each([
@@ -321,7 +340,7 @@ describe('google_drive tool', () => {
       const tool = createDriveTool(() => auth);
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => meta });
 
-      const result = await tool.handler({ action: 'move', file_id: 'f1', target_folder_id: 'dst' }, createMockAgent('confirm'));
+      const result = await tool.handler({ action: 'move', file_id: 'File_0123456789', target_folder_id: 'Destination_0123456789' }, createMockAgent('confirm'));
 
       expect(result).toMatch(/did not say which folder this file is in now/);
       expect(result).toMatch(/Nothing was changed/);
@@ -336,13 +355,13 @@ describe('google_drive tool', () => {
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ parents: ['src'] }) });
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'f1', name: 'Plan.pdf', parents: ['dst'] }) });
 
-      const result = await tool.handler({ action: 'move', file_id: 'f1', target_folder_id: 'dst' }, createMockAgent('confirm'));
+      const result = await tool.handler({ action: 'move', file_id: 'File_0123456789', target_folder_id: 'Destination_0123456789' }, createMockAgent('confirm'));
 
-      expect(result).toBe('File "Plan.pdf" moved to folder dst.');
+      expect(result).toBe('File "Plan.pdf" moved to folder Destination_0123456789.');
       const patch = mockFetch.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PATCH');
       expect(patch).toBeDefined();
       const url = new URL(String(patch![0]));
-      expect(url.searchParams.get('addParents')).toBe('dst');
+      expect(url.searchParams.get('addParents')).toBe('Destination_0123456789');
       expect(url.searchParams.get('removeParents')).toBe('src');
     });
   });

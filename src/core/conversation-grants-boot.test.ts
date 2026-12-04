@@ -97,6 +97,19 @@ describe('Engine boot — the conversation grant set', () => {
     expect((other as unknown as { agent: Agent }).agent.searchResultAddresses.has('https://news.example/a')).toBe(false);
   });
 
+  it('every agent of a conversation, a rebuilt one included, shares one record of the files its create calls made; another conversation has its own', async () => {
+    const engine = await boot();
+    const session = engine.createSession({ sessionId: 'created-thread' });
+    const agentOf = (): Agent => (session as unknown as { agent: Agent }).agent;
+    const created = agentOf().createdDocuments;
+    created.note('CreatedHere_0123456789');
+    session._recreateAgent();
+    expect(agentOf().createdDocuments).toBe(created);
+    expect(agentOf().createdDocuments.has('CreatedHere_0123456789')).toBe(true);
+    const other = engine.createSession({ sessionId: 'other-created-thread' });
+    expect((other as unknown as { agent: Agent }).agent.createdDocuments.has('CreatedHere_0123456789')).toBe(false);
+  });
+
   it('a new thread starts with an empty set', async () => {
     const engine = await boot();
     const session = engine.createSession({ sessionId: 'fresh-thread' });
