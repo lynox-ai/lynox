@@ -146,7 +146,7 @@ export interface ChatMessage {
 	held?: boolean;
 	/** What a held message sends when it is not its shown text (a chip's prompt). */
 	heldTask?: string;
-	/** The run options a held message is sent with (effort, thinking, typed). */
+	/** The run options a held message is sent with (effort, thinking, typed, context). */
 	heldOptions?: RunOptions;
 	/** Agent-generated follow-up suggestions (parsed from <follow_ups> block) */
 	followUps?: FollowUpSuggestion[];
