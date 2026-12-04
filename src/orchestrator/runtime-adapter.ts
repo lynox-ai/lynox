@@ -20,6 +20,7 @@ import { resolveTools } from '../tools/resolve-tools.js';
 import { isHumanInTheLoopTool } from './human-in-the-loop.js';
 import type { PromptBudget } from './prompt-budget.js';
 import { withCurrentTimePrefix, GROUNDING_PROMPT_BLOCK } from '../core/prompts.js';
+import { withNoWebSentence } from '../core/sub-agent-web.js';
 import { describeTurnUntrusted } from '../core/untrusted-signals.js';
 import type { UntrustedCause, UntrustedSignals } from '../core/untrusted-signals.js';
 import { ConversationGrants } from '../core/conversation-grants.js';
@@ -117,6 +118,8 @@ export interface RunTaint {
   ownerKnown?: import('../core/owner-known-targets.js').OwnerKnownReader | undefined;
   /** The calling conversation's record of what its searches listed, by reference. */
   searchResults?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
+  /** The calling conversation's record of the files its create calls made, by reference. */
+  createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
   /** The calling conversation's record that it read outside content, by reference. */
   latch?: import('../core/conversation-latch.js').ConversationLatch | undefined;
   /** The language of the steps' own questions: the calling conversation's. */
@@ -137,6 +140,7 @@ export function newRunTaint(caller?: (UntrustedSignals & {
   readonly conversationGrants?: ConversationGrants | undefined;
   readonly ownerKnown?: import('../core/owner-known-targets.js').OwnerKnownReader | undefined;
   readonly searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
+  readonly createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
   readonly conversationLatch?: import('../core/conversation-latch.js').ConversationLatch | undefined;
   readonly noticeLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
   readonly onOriginRefused?: ((refusal: import('../core/origin-notices.js').OriginRefusal) => void) | undefined;
@@ -145,6 +149,7 @@ export function newRunTaint(caller?: (UntrustedSignals & {
   if (caller?.conversationGrants !== undefined) taint.grants = caller.conversationGrants;
   if (caller?.ownerKnown !== undefined) taint.ownerKnown = caller.ownerKnown;
   if (caller?.searchResultAddresses !== undefined) taint.searchResults = caller.searchResultAddresses;
+  if (caller?.createdDocuments !== undefined) taint.createdDocuments = caller.createdDocuments;
   if (caller?.conversationLatch !== undefined) taint.latch = caller.conversationLatch;
   if (caller?.noticeLanguage !== undefined) taint.noticeLanguage = caller.noticeLanguage;
   if (caller?.onOriginRefused !== undefined) taint.onOriginRefused = caller.onOriginRefused;
@@ -162,6 +167,7 @@ export function runGrantSet(taint: RunTaint | undefined): ConversationGrants | u
 function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgentPromptHandles | undefined): {
   ownerKnown?: import('../core/owner-known-targets.js').OwnerKnownReader;
   searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses;
+  createdDocuments?: import('../core/created-documents.js').CreatedDocuments;
   conversationLatch?: import('../core/conversation-latch.js').ConversationLatch;
   noticeLanguage?: import('../core/notice-language.js').NoticeLanguage;
   sendOrigin?: import('../core/origin-notices.js').SendOrigin;
@@ -171,6 +177,7 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
   return {
     ...(runTaint?.ownerKnown !== undefined ? { ownerKnown: runTaint.ownerKnown } : {}),
     ...(runTaint?.searchResults !== undefined ? { searchResultAddresses: runTaint.searchResults } : {}),
+    ...(runTaint?.createdDocuments !== undefined ? { createdDocuments: runTaint.createdDocuments } : {}),
     ...(runTaint?.latch !== undefined ? { conversationLatch: runTaint.latch } : {}),
     ...(runTaint?.noticeLanguage !== undefined ? { noticeLanguage: runTaint.noticeLanguage } : {}),
     ...(runTaint?.onOriginRefused !== undefined ? { onOriginRefused: runTaint.onOriginRefused } : {}),
@@ -1044,9 +1051,13 @@ export async function spawnViaAgent(
     modelPinnedByProfile: pinnedModel !== undefined,
     // A2: ground the named-agent pipeline path too. Prepend the block to the
     // agent definition's prompt (or use it standalone when none is defined).
-    systemPrompt: `${agentDef.systemPrompt
+    // A step the network settings keep off the web is told so, as a spawned child is
+    // (`withNoWebSentence`). Read from the step's tools without its own fail_step, which is the
+    // engine's and reaches nothing: counted among the definition's tools it would always read as one
+    // that runs its own code.
+    systemPrompt: withNoWebSentence(`${agentDef.systemPrompt
       ? `${GROUNDING_PROMPT_BLOCK}\n\n${agentDef.systemPrompt}`
-      : GROUNDING_PROMPT_BLOCK}\n\n${FAIL_STEP_PROMPT}`,
+      : GROUNDING_PROMPT_BLOCK}\n\n${FAIL_STEP_PROMPT}`, tools.filter(t => t !== failStep.entry), parentToolContext, { step: true, ownCodeTools: true }),
     tools,
     stepFailTool: failStep.entry,
     thinking,
@@ -1559,7 +1570,8 @@ export async function spawnInline(
     changesetManager: parentChangeset,
     model: agentModel,
     modelPinnedByProfile: pinnedModel !== undefined,
-    systemPrompt: failStep !== undefined ? `${systemPrompt}\n\n${FAIL_STEP_PROMPT}` : systemPrompt,
+    // The same sentence for an inline step, read from the tools it is left with.
+    systemPrompt: withNoWebSentence(failStep !== undefined ? `${systemPrompt}\n\n${FAIL_STEP_PROMPT}` : systemPrompt, tools, parentToolContext, { step: true }),
     tools,
     stepFailTool: failStep?.entry,
     thinking,

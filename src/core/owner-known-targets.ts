@@ -15,7 +15,9 @@
 //  (`withInstruction`).
 //
 // Matching is by exact normalized token (`send-target.ts`): a host never matches a subdomain or a
-// suffix, an address never a substring. A source that throws says nothing; no source's failure
+// suffix, an address never a substring, a document ID never part of another. A document ID counts
+// from the typed words and the instruction only, as a bare token or in the address of the document
+// on docs.google.com; contacts and the send log are mail sources and name no document. A source that throws says nothing; no source's failure
 // makes a target known.
 
 import type { RowSource } from './data-store.js';
@@ -54,6 +56,31 @@ const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+/giu;
 /** A bare host name: labels joined by dots, at least one dot. */
 const HOST_IN_TEXT = /(?<![\p{L}\p{N}@.-])[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?)+(?![\p{L}\p{N}@-])/gu;
 
+/** A bare token in the shape of a Google file ID; compared exactly, so a word of that shape is harmless. */
+const DOCUMENT_ID_IN_TEXT = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g;
+/**
+ * The path of a document or a spreadsheet on docs.google.com, for its ID: `/document/d/<id>`, with
+ * an account index (`/u/<n>/`) or a Workspace domain (`/a/<domain>/`) where Google puts one.
+ */
+const DOCS_PATH = /^\/(?:a\/[^/]+\/)?(?:document|spreadsheets)\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
+const DOCS_HOST = 'docs.google.com';
+/** The path of a file on drive.google.com, for its ID: `/file/d/<id>`. */
+const DRIVE_PATH = /^\/file\/d\/([A-Za-z0-9_-]{10,})(?:\/|$)/;
+const DRIVE_HOST = 'drive.google.com';
+
+/** The ID the address of a document, a spreadsheet or a Drive file holds, on Google's own host, or `null`. */
+function documentIdOfUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    const host = normalizeHostName(parsed.hostname);
+    if (host === DOCS_HOST) return DOCS_PATH.exec(parsed.pathname)?.[1] ?? null;
+    if (host === DRIVE_HOST) return DRIVE_PATH.exec(parsed.pathname)?.[1] ?? null;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** Punctuation a sentence puts right after a token, which is not part of it. */
 function trimTrailing(token: string): string {
   return token.replace(/[.,;:!?)\]}>'"]+$/u, '');
@@ -61,14 +88,20 @@ function trimTrailing(token: string): string {
 
 /**
  * The send targets a text names, as exact tokens: each mail address, the host of each URL, and
- * each bare host name that is not part of an address or a URL.
+ * each bare host name that is not part of an address or a URL; and each document ID, from the
+ * address of a document or a spreadsheet on docs.google.com or as a bare token outside any
+ * address or URL.
  */
-export function targetsInText(text: string): { mail: Set<string>; host: Set<string> } {
+export function targetsInText(text: string): { mail: Set<string>; host: Set<string>; document: Set<string> } {
   const mail = new Set<string>();
   const host = new Set<string>();
+  const document = new Set<string>();
   let rest = text.replace(URL_IN_TEXT, (url) => {
-    const target = normalizeHostTarget(trimTrailing(url));
+    const trimmed = trimTrailing(url);
+    const target = normalizeHostTarget(trimmed);
     if (target !== null) host.add(target.value);
+    const id = documentIdOfUrl(trimmed);
+    if (id !== null) document.add(id);
     return ' ';
   });
   rest = rest.replace(MAIL_IN_TEXT, (addr) => {
@@ -80,14 +113,15 @@ export function targetsInText(text: string): { mail: Set<string>; host: Set<stri
     const name = normalizeHostName(m[0]);
     if (name !== null) host.add(name);
   }
-  return { mail, host };
+  for (const m of rest.matchAll(DOCUMENT_ID_IN_TEXT)) document.add(m[0]);
+  return { mail, host, document };
 }
 
 /** Whether `target` is among the tokens of `texts`. */
 function namedIn(texts: readonly string[], target: SendTarget): boolean {
   for (const text of texts) {
     const found = targetsInText(text);
-    if ((target.kind === 'mail' ? found.mail : found.host).has(target.value)) return true;
+    if ((target.kind === 'mail' ? found.mail : target.kind === 'document' ? found.document : found.host).has(target.value)) return true;
   }
   return false;
 }

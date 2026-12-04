@@ -62,6 +62,7 @@ import {
 } from './pipeline.js';
 import { targetPairs } from '../../core/audit-trail-view.js';
 import { ConversationGrants, UNKNOWN_GRANT } from '../../core/conversation-grants.js';
+import { CreatedDocuments } from '../../core/created-documents.js';
 import type { RunTaint } from '../../orchestrator/runtime-adapter.js';
 import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
@@ -2651,7 +2652,8 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
-    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', onOriginRefused: expect.any(Function) });
+    // Its own record of the files its create calls make, empty: nothing from outside is in it.
+    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', onOriginRefused: expect.any(Function), createdDocuments: expect.any(CreatedDocuments) });
   });
 
   it('seeds the headless run from what the scheduling session had taken in', async () => {
@@ -2964,6 +2966,18 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
 
 describe('headlessRunTaint: the parameters of a run with no conversation', () => {
   const params = { customer: 'from outside' };
+
+  it('a run with no conversation has its own record of the files its create calls make, shared by its steps and empty at the start', () => {
+    const run = headlessRunTaint(undefined, undefined, 'schedule:t1');
+    const created = run.createdDocuments;
+    expect(created).toBeDefined();
+    expect(created?.has('MadeByStepOne_0123456789')).toBe(false);
+    created?.note('MadeByStepOne_0123456789');
+    // The same holder, so a later step's agent reads what an earlier step's create noted.
+    expect(run.createdDocuments?.has('MadeByStepOne_0123456789')).toBe(true);
+    // Another run starts empty.
+    expect(headlessRunTaint(undefined, undefined, 'schedule:t1').createdDocuments?.has('MadeByStepOne_0123456789')).toBe(false);
+  });
 
   it('a run a person started in the library with typed parameters starts clean', () => {
     expect(headlessRunTaint(undefined, params, 'library:cookie:owner').grants).toBeUndefined();

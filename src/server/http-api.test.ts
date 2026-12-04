@@ -548,6 +548,7 @@ vi.mock('../core/config.js', async (importOriginal) => ({
   // The REAL pre-write check: it is the loader run on the candidate, and the route under test refuses by it.
   checkCandidateConfig: vi.fn((await importOriginal<typeof import('../core/config.js')>()).checkCandidateConfig),
   replacedTierSlots: vi.fn().mockReturnValue([]),
+  lockedTierSlots: vi.fn().mockReturnValue([]),
   POOL_MISTRAL_ENDPOINTS: (await importOriginal<typeof import('../core/config.js')>()).POOL_MISTRAL_ENDPOINTS,
   POOL_ANTHROPIC_ENDPOINT: (await importOriginal<typeof import('../core/config.js')>()).POOL_ANTHROPIC_ENDPOINT,
   // Not a stub: the REAL escaper, so this suite tests the same rendering the
@@ -2312,6 +2313,34 @@ describe('LynoxHTTPApi', () => {
   });
 
   describe('sessions', () => {
+    it('a locked saved tier answers 409 with its own way out, not a bare 500', async () => {
+      repayRateWindow();
+      const { LockedSlotError } = await vi.importActual<typeof import('../core/config.js')>('../core/config.js');
+      const locked = new LockedSlotError([{ tier: 'deep', model_id: 'x' }]);
+      mockGetOrCreate.mockImplementationOnce(() => { throw locked; });
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        const res = await jsonFetch('/api/sessions', { method: 'POST', body: '{}' });
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { error: string }).error).toBe(locked.message);
+      } finally {
+        stderr.mockRestore();
+      }
+    });
+
+    it('any other failure there stays a bare 500', async () => {
+      repayRateWindow();
+      mockGetOrCreate.mockImplementationOnce(() => { throw new Error('boom'); });
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        const res = await jsonFetch('/api/sessions', { method: 'POST', body: '{}' });
+        expect(res.status).toBe(500);
+        expect(((await res.json()) as { error: string }).error).toBe('Internal server error');
+      } finally {
+        stderr.mockRestore();
+      }
+    });
+
     it('creates a session', async () => {
       const res = await jsonFetch('/api/sessions', { method: 'POST', body: '{}' });
       expect(res.status).toBe(201);
@@ -8929,6 +8958,27 @@ describe('LynoxHTTPApi', () => {
         const { saveUserConfig } = await import('../core/config.js');
         const last = (saveUserConfig as unknown as { mock: { calls: Array<[Record<string, unknown>]> } }).mock.calls.at(-1)![0];
         expect(last['tier_set']).toEqual({});
+      });
+
+      it('GET reports the slots that hold the instance back, and none without one', async () => {
+        repayRateWindow();
+        const { lockedTierSlots } = await import('../core/config.js');
+        (lockedTierSlots as unknown as { mockReturnValueOnce: (v: unknown) => void }).mockReturnValueOnce([{ tier: 'deep', model_id: 'my-local-model' }]);
+        const res = await jsonFetch('/api/config');
+        expect(res.status).toBe(200);
+        expect(((await res.json()) as Record<string, unknown>)['locked_tier_slots']).toEqual([{ tier: 'deep', model_id: 'my-local-model' }]);
+        const plain = await jsonFetch('/api/config');
+        expect(((await plain.json()) as Record<string, unknown>)['locked_tier_slots']).toBeUndefined();
+      });
+
+      it('a stored file that locks the instance: a PUT of another field keeps the slot and is refused', async () => {
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED, tier_preset: 'balanced', tier_set: { deep: { provider: 'openai', model_id: 'my-local-model', api_base_url: 'https://llm.example.internal/v1' } } });
+        const before = await saves();
+        const res = await jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify({ thinking_mode: 'disabled' }) });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { error: string }).error).toContain("'my-local-model'");
+        expect(await saves()).toBe(before);
       });
 
       it('GET reports a slot whose model the load replaced', async () => {
@@ -15927,8 +15977,8 @@ describe('LynoxHTTPApi', () => {
         mockSecretResolve.mockReturnValue(null);
       }
       const blockOf = async (): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { probeBlock: unknown }).probeBlock;
-      // Only a run halted for want of a probe carries the reason on its page; this one halted at its maximum.
-      expect(await blockOf()).toBeNull();
+      // A run halted at its maximum carries it too: where it stands towards its probe, read now.
+      expect(await blockOf()).toEqual(block);
       bulkLedger.halt(id, BULK_HALT_REASONS.probeRequired);
       expect(await blockOf()).toEqual(block);
       const ownOf = async (runId: string): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${runId}`)).json()) as { probeOwn: unknown }).probeOwn;
@@ -15938,6 +15988,61 @@ describe('LynoxHTTPApi', () => {
       // Confirmed, the probe stays this run's step, and only this run's.
       expect(await ownOf(id)).toBe(true);
       expect(await ownOf(planRun())).toBe(false);
+    });
+
+    it("the page's way on after a run's one unprobed send was answered is the engine's, served at the maximum's halt", async () => {
+      const { bulkResumeKind, bulkResumeText } = await import('../../packages/web-ui/src/lib/components/bulk-runs.js');
+      // Keys stand for the sentence: what the page says is the key it picks.
+      const i18n = { t: (k: string) => k, tf: (k: string) => k } as unknown as Parameters<typeof bulkResumeText>[2];
+      const host = 'shop.example.com';
+      // A run of three targets, approved for one without a probe, halted at that maximum after the
+      // targets got the outcomes given; what the route serves decides what the page offers.
+      const halted = async (outcomes: (id: string) => void): Promise<{ kind: unknown; step: unknown }> => {
+        const keys = [1, 2, 3].map((i) => `https://${host}/products/${String(i)}`);
+        const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, targets: keys.map((key) => ({ key, after: { price: '1' } })), contract: mintBulkContract(host, keys) });
+        if (!planned.ok) throw new Error('not planned');
+        const id = planned.status.id;
+        bulkLedger.resumePreview(id);
+        for (const seq of [0, 1, 2]) bulkLedger.recordRead(id, seq, { before: { price: '2' } });
+        bulkLedger.finishPreview(id);
+        expect(bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)!, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
+        bulkLedger.setPhase(id, ['approved'], 'writing');
+        outcomes(id);
+        bulkLedger.halt(id, BULK_HALT_REASONS.maxTargets);
+        const run = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Parameters<typeof bulkResumeKind>[0] & Parameters<typeof bulkResumeText>[0] & { probeBlock: { step: unknown; stuck?: unknown } | null };
+        const check = bulkResumeText(run, true, i18n, true)?.check ?? null;
+        return { kind: bulkResumeKind(run), step: run.probeBlock?.step, ...(run.probeBlock?.stuck === undefined ? {} : { stuck: run.probeBlock.stuck }), check };
+      };
+      const refused = (id: string, seq: number): void => {
+        expect(bulkLedger.claimTarget(id, seq)).toBe(true);
+        bulkLedger.markSent(id, seq);
+        bulkLedger.markRefused(id, seq);
+        bulkLedger.recordFailed(id, seq, 'write_failed');
+      };
+      // The provider refused the one send: writing on sends it again.
+      expect(await halted((id) => refused(id, 0))).toEqual({ kind: 'write', step: 'write_one', check: null });
+      // A target found changed before any send takes no place: the refused one still goes again.
+      expect(await halted((id) => {
+        expect(bulkLedger.claimTarget(id, 0)).toBe(true);
+        bulkLedger.recordFailed(id, 0, 'conflict');
+        refused(id, 1);
+      })).toEqual({ kind: 'write', step: 'write_one', check: null });
+      // Refused, then found changed at the provider: the run sends it nothing more.
+      expect(await halted((id) => {
+        refused(id, 0);
+        // Writing on clears the failure; the next pass reads the target again.
+        expect(bulkLedger.resume(id, { checksum: bulkLedger.computeChecksum(id)! }).ok).toBe(true);
+        expect(bulkLedger.claimTarget(id, 0)).toBe(true);
+        bulkLedger.recordFailed(id, 0, 'conflict');
+      })).toEqual({ kind: 'nothing', step: null, check: 'bulk.resume.nothing_left' });
+      // Refused, then failing on what it would send: a resume does not try it, and nothing else may go.
+      expect(await halted((id) => {
+        refused(id, 0);
+        // Writing on clears the failure; the next pass reads the target again.
+        expect(bulkLedger.resume(id, { checksum: bulkLedger.computeChecksum(id)! }).ok).toBe(true);
+        expect(bulkLedger.claimTarget(id, 0)).toBe(true);
+        bulkLedger.recordFailed(id, 0, 'secret');
+      })).toEqual({ kind: 'nothing', step: null, stuck: 'secret', check: 'bulk.resume.nothing_left_secret' });
     });
 
     it('offers no probe for a target found already holding its value, and names the halt and what an undo takes back', async () => {
@@ -25288,7 +25393,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       engineRef['getWorkerLoop'] = (): unknown => loop;
       engineRef['getTaskManager'] = (): unknown => ({
         ...tm,
-        getTrigger: (id: string) => (id === 'trg' || id === 'trg-1' ? { id: 'trg-1', created_by: createdBy } : undefined),
+        getTrigger: (id: string) => (id === 'trg' || id === 'trg-1' ? { id: 'trg-1', created_by: createdBy, effect: 'run_agent' } : undefined),
       });
       // A mandate's hand start is recorded before it runs (H2h); what the rows hold is pinned
       // in the actor-trail block. Here the log only has to accept them.
@@ -25307,7 +25412,8 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
         expect(res.status).toBe(202);
         expect(mint).toHaveBeenCalledWith('trg-1', MANDATE);
         expect(run).toHaveBeenCalledTimes(1);
-        expect(run.mock.calls[0]![0]).toBe('trg');
+        // The run gets the row the checks resolved, not the prefix a second time.
+        expect(run.mock.calls[0]![0]).toBe('trg-1');
         expect(run.mock.calls[0]![1]).toBe(mint.mock.results[0]!.value);
       });
     });
@@ -26512,7 +26618,7 @@ describe('actor trail — what a mandate\'s request leaves in audit_log', () => 
   });
 
   describe('POST /api/triggers/:id/run', () => {
-    const own = { id: 'trg-full-id', edited_by: TAG, created_by: TAG };
+    const own = { id: 'trg-full-id', edited_by: TAG, created_by: TAG, effect: 'run_agent' };
     function loop(run: () => Promise<unknown>): { loop: Record<string, unknown>; mint: ReturnType<typeof vi.fn>; runTriggerNow: ReturnType<typeof vi.fn> } {
       const mint = vi.fn().mockReturnValue({});
       const runTriggerNow = vi.fn(run);

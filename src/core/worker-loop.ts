@@ -47,14 +47,14 @@ import { planOfTrigger, stampFromRow } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
-import { HandRunDoor, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
+import { HAND_TEST_EFFECTS, HandRunDoor, inAnyTestRun, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, runAsTestRun, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fetchPinned } from './network-guard.js';
 import { RunAbortedError } from './agent.js';
 import { readBodyCapped, stripUntrustedSeparators, collapseToSingleLine } from './sanitize.js';
 import type { Engine } from './engine.js';
 import type { Session } from './session.js';
-import type { DeliverySummary, NotificationRouter, NotificationMessage } from './notification-router.js';
+import type { DeliverySummary, NotificationRouter, NotificationMessage, NotifyReport } from './notification-router.js';
 import { deliveryCase, inquiryOptions, summarizeDelivery, type DeliveryDetail } from './notification-router.js';
 import { stripHidden } from './hidden-text.js';
 import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './run-task-turn.js';
@@ -71,6 +71,7 @@ import { persistentBudgetHeadroom, reservePersistentBudget, releaseReservation, 
 // is precedented rather than novel.
 import { WallClockBudget } from '../server/wall-clock-budget.js';
 import type { AbortScope } from '../types/config.js';
+import { lockedTierSlots } from './config.js';
 import { WORKFLOW_STOPPED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR } from '../orchestrator/workflow-stop.js';
 import { WORKFLOW_ENDED_MID_RUN_ERROR } from '../orchestrator/run-source.js';
 import { runStepIds, stepRunNames, storedStepOrder } from '../orchestrator/step-id.js';
@@ -765,9 +766,15 @@ export { mandateNeedsOwnerStamp };
  * it. The door lets the person who set up or last changed a proposal test it; it does not
  * let a mandate run what someone else wrote — the owner's own unstamped agent action least
  * of all, whose consent stamp the door would otherwise step over.
+ *
+ * And only an effect whose run can be a test: an agent run or a workflow. A reminder's run is a
+ * notification on the owner's devices and a backup's run is a backup on the owner's disk; their
+ * "test" is the real result, reached without the owner's stamp. An effect this list does not
+ * name is refused, so a new effect starts closed (`HAND_TEST_EFFECTS`, hand-run-door.ts).
  */
-export function handRunCovers(grant: HandRunGrant | null, t: { created_by?: string | undefined; edited_by?: string | undefined }): boolean {
+export function handRunCovers(grant: HandRunGrant | null, t: { created_by?: string | undefined; edited_by?: string | undefined; effect: string }): boolean {
   if (grant === null) return false;
+  if (!HAND_TEST_EFFECTS.has(t.effect)) return false;
   const lastParty = t.edited_by ?? t.created_by;
   return isMandateTag(lastParty) && lastParty === principalTag(grant.principal);
 }
@@ -793,6 +800,8 @@ export class WorkerLoop {
   readonly #dueOnlyByAnswer = new Set<string>();
   /** Per schedule, the steps' digest it last told the owner it waits on (`#tellAwaitsStampOnce`). */
   readonly #awaitsStampTold = new Map<string, string>();
+  /** The tier each held-back trigger was last told about (`#holdForLockedSlot`). */
+  readonly #slotLockedTold = new Map<string, string>();
   /** The one-time door for a mandate's hand run. Private: its minter goes out once. */
   readonly #handRunDoor = new HandRunDoor();
   /**
@@ -1123,7 +1132,9 @@ export class WorkerLoop {
     if (told) return;
     // Bounded, and only a new trigger can grow it: a trigger told again replaces its own key.
     if (!this.#notRunTold.has(task.id) && this.#notRunTold.size >= NOT_RUN_KEYS_MAX) this.#notRunTold.clear();
-    this.#notRunTold.set(task.id, key);
+    // Not marked told from inside a test run by hand: its push to the owner is dropped there
+    // (`#notify`), and the owner who stamps the proposal must still hear of the same refusal.
+    if (!inAnyTestRun()) this.#notRunTold.set(task.id, key);
     if (!this.notificationRouter.hasChannels()) return;
     const notice = {
       title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(task.title)}`,
@@ -1133,9 +1144,9 @@ export class WorkerLoop {
     };
     // To the owner, and inside a run to the mandate it ran for (`questionMandate`). Refused at
     // admission there is no run yet, so no mandate it was for: the owner alone.
-    void this.notificationRouter.notify({ ...notice, audience: 'owner' });
+    void this.#notify({ ...notice, audience: 'owner' });
     const forMandate = runAs === null ? null : questionMandate(runAs);
-    if (forMandate !== null) void this.notificationRouter.notify({ ...notice, ...forMandate });
+    if (forMandate !== null) void this.#notify({ ...notice, ...forMandate });
   }
 
   /** A trigger that runs once: no schedule, no watch, not started by events. */
@@ -1179,6 +1190,34 @@ export class WorkerLoop {
   }
 
   /**
+   * A run held back by a locked tier (`assertNoLockedSlot`). The lock lasts until the owner picks a
+   * model in Settings, so the run waits instead of failing: a schedule stays on and is recorded
+   * halted (no retry; it is skipped until its next occurrence); a one-shot — a webhook trigger too —
+   * is switched off with its time kept, as one recorded halted would be written done. The owner is told once per tier, not at every run.
+   * A run started by hand is answered like any refusal before dispatch.
+   */
+  async #holdForLockedSlot(task: TriggerRecord, entry: ActiveTask, tier: string): Promise<void> {
+    const notice = this.#notices().slotLocked(tier);
+    if (isStartedByHand(task.id)) {
+      await this.#refuseBeforeDispatch(task, entry, notice);
+      return;
+    }
+    const tm = this.engine.getTaskManager();
+    if (!task.schedule_cron && !task.watch_config) {
+      tm?.setEnabled?.(task.id, false);
+      this.#recordRun(tm, task.id, `${notice} ${this.#notices().slotLockedSwitchedOff}`, 'halted', undefined, { keepSchedule: true });
+    } else {
+      this.#recordRun(tm, task.id, notice, 'halted');
+    }
+    if (this.#slotLockedTold.get(task.id) === tier) return;
+    if (this.#slotLockedTold.size >= 1024) this.#slotLockedTold.clear();
+    this.#slotLockedTold.set(task.id, tier);
+    if (!this.notificationRouter.hasChannels()) return;
+    // Only the owner can pick the tier's model, so only the owner's devices are told.
+    void this.notificationRouter.notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: notice, taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' });
+  }
+
+  /**
    * Tell the owner once that a schedule waits for its workflow's stamp: again only when the
    * steps changed since (a new digest), so a schedule that meets the same wait at every run is
    * recorded each time, not pushed each time. Kept in memory: after a restart it is told once more.
@@ -1189,7 +1228,7 @@ export class WorkerLoop {
     if (this.#awaitsStampTold.size >= 1024) this.#awaitsStampTold.clear();
     this.#awaitsStampTold.set(task.id, key);
     if (!this.notificationRouter.hasChannels()) return;
-    void this.notificationRouter.notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: workflowAwaitsStampResult(planned.id), taskId: task.id, priority: RUN_END_LOOK.halted.priority });
+    void this.#notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: workflowAwaitsStampResult(planned.id), taskId: task.id, priority: RUN_END_LOOK.halted.priority });
   }
 
   /**
@@ -1821,7 +1860,7 @@ export class WorkerLoop {
           const claimed = taskManager.getAwaitingConsentUnreminded()
             .filter((waiting) => taskManager.markConsentReminded(waiting.id));
           for (const message of consentReminderMessages(claimed, this.#notices())) {
-            void this.notificationRouter.notify(message);
+            void this.#notify(message);
           }
         }
       } catch (err: unknown) {
@@ -1837,7 +1876,7 @@ export class WorkerLoop {
         if (apiStore && this.notificationRouter.hasChannels()) {
           const { getLynoxDir } = await import('./config.js');
           for (const message of claimStoreReconnectHints(apiStore, join(getLynoxDir(), 'apis'), noticeLanguage(this.engine.config?.language))) {
-            void this.notificationRouter.notify(message);
+            void this.#notify(message);
           }
         }
       } catch (err: unknown) {
@@ -1853,7 +1892,7 @@ export class WorkerLoop {
         if (planPauseOn() && this.notificationRouter.hasChannels()) {
           const db = this.engine.getEngineDb()?.getDb();
           if (db !== undefined) {
-            for (const message of claimPauseNotices(db, undefined, noticeLanguage(this.engine.config?.language))) void this.notificationRouter.notify(message);
+            for (const message of claimPauseNotices(db, undefined, noticeLanguage(this.engine.config?.language))) void this.#notify(message);
           }
         }
       } catch (err: unknown) {
@@ -1871,7 +1910,7 @@ export class WorkerLoop {
           const db = this.engine.getEngineDb()?.getDb();
           if (db !== undefined) {
             for (const { message, keys } of claimAdvanceWarnings(db, undefined, noticeLanguage(this.engine.config?.language))) {
-              void this.notificationRouter.notify(message)
+              void this.#notify(message)
                 .then((report) => { if (summarizeDelivery(report) === 'delivered') markWarningsDelivered(db, keys); })
                 .catch((err: unknown) => {
                   process.stderr.write(`[lynox:worker] advance warning: sending it or recording it as delivered failed: ${processErrorText(err)}\n`);
@@ -2223,7 +2262,7 @@ export class WorkerLoop {
   #sayEvent(triggerId: string, title: string, sentence: string): void {
     process.stderr.write(`[lynox:worker] ${scheduleInLog(title, triggerId)} ${sentence}\n`);
     if (!this.notificationRouter.hasChannels()) return;
-    void this.notificationRouter.notify({ title: `\u26a0 ${title}`, body: sentence, taskId: triggerId, priority: 'normal' });
+    void this.#notify({ title: `\u26a0 ${title}`, body: sentence, taskId: triggerId, priority: 'normal' });
   }
 
   /**
@@ -2298,7 +2337,7 @@ export class WorkerLoop {
     if (!handRun || !grant) return this.#executeTask(task, capUSD, false, starter, hold, capBy);
     // One line per hand start, naming who started it. A process log, not a record.
     process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} test run by hand by ${principalTag(grant.principal)}\n`);
-    return runAsHandRun(task.id, () => this.#executeTask(task, capUSD, true, grant.principal, hold, capBy));
+    return runAsHandRun(task.id, () => runAsTestRun(task.id, () => this.#executeTask(task, capUSD, true, grant.principal, hold, capBy)));
   }
 
   async #executeTask(task: TriggerRecord, capUSD: number | null, handRun: boolean, starter?: RequestPrincipal, hold?: PersistentBudgetReservation, capBy: readonly BudgetCapName[] = []): Promise<void> {
@@ -2494,6 +2533,18 @@ export class WorkerLoop {
           && principalTag(entry.starter) !== principalTag(entry.planOf)) {
           await this.#refuseBeforeDispatch(task, entry, this.#notices().planOfAnother);
           return;
+        }
+        // Nothing that calls a model runs while a saved tier holds a model this engine does not
+        // know (`assertNoLockedSlot`): its band has nowhere safe to go, and the run's session would
+        // carry its content to the other bands. The deterministic effects (backup, reminder, the
+        // bulk reads and writes) call no model and go on. Checked before a mandate's trail opens,
+        // so a run that does not start leaves no start there.
+        if (effect === 'run_agent' || effect === 'run_workflow' || effect === 'bulk_judge') {
+          const locked = lockedTierSlots()[0];
+          if (locked !== undefined) {
+            await this.#holdForLockedSlot(task, entry, locked.tier);
+            return;
+          }
         }
         // A run that acts for a mandate is on that mandate's trail from start to end, and it does
         // not start when its start cannot be written there.
@@ -2753,11 +2804,11 @@ export class WorkerLoop {
         // The run's title, error and task can name what the owner's mail holds: to the owner's
         // devices, and to the mandate the run is for, whose run it is. A push skips the access
         // trail and lands on a lock screen.
-        await this.notificationRouter.notify({ ...failure, audience: 'owner' });
+        await this.#notify({ ...failure, audience: 'owner' });
         // The captured ENTRY, not a lookup (above): a shutdown may have cleared the map, and a
         // mandate's answer may have made the run its own since it started (`starter`).
         const failedFor = questionMandate(entry.planOf ?? entry.starter ?? OWNER_PRINCIPAL);
-        if (failedFor !== null) await this.notificationRouter.notify({ ...failure, ...failedFor });
+        if (failedFor !== null) await this.#notify({ ...failure, ...failedFor });
       }
     } finally {
       // Clear the deadline timer before dropping the entry, off the captured ENTRY: a
@@ -3178,7 +3229,7 @@ export class WorkerLoop {
     // The title can name a correspondent and a subject: the owner's devices only, as the inbox's
     // pushes. A push skips the access trail and lands on a lock screen. A mandate's mark on the
     // trigger does not say who wrote the title, so it chooses no other reader.
-    await this.notificationRouter.notify({
+    await this.#notify({
       title: this.#notices().reminderTitle,
       body: task.title,
       taskId: task.id,
@@ -3497,7 +3548,6 @@ export class WorkerLoop {
       // Whether the question reached anyone goes onto the trigger and, through the engine as a
       // workflow question's does, to the hooks: on a managed instance a push that reached nobody
       // then mails the owner a fixed text that names neither the question nor the task.
-      const recordDelivery = this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: session.sessionId, kind: 'question' }), 'question');
       const notices = this.#notices();
       const asked = {
         title: `\u2753 ${task.title}`,
@@ -3514,12 +3564,17 @@ export class WorkerLoop {
           : { question: offBoxQuestion, options: meta?.consent !== undefined ? consentInquiryOptions(meta.consent, noticeLanguage(this.engine.config?.language), meta.consentAction) : inquiryOptions(options)?.map((o) => (secretStore ? secretStore.maskAll(o) : maskEngineEnvSecrets(o))) },
       };
       // To whoever can answer it (`questionMandate`); whether it reached the owner is what is recorded.
-      void this.notificationRouter.notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
-        process.stderr.write(`[lynox:worker] recording a task question's delivery failed: ${processErrorText(err)}\n`);
-      });
+      // A test run's question is its starter's alone: no push to the owner, and no delivery
+      // recorded, which on a managed instance would mail the owner that it reached nobody.
+      if (active?.handRun !== true) {
+        const recordDelivery = this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: session.sessionId, kind: 'question' }), 'question');
+        void this.#notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
+          process.stderr.write(`[lynox:worker] recording a task question's delivery failed: ${processErrorText(err)}\n`);
+        });
+      }
       // The principal the question's row was stored for: who can answer it is who it goes to.
       const askedOf = questionMandate(runAs);
-      if (askedOf !== null) void this.notificationRouter.notify({ ...asked, ...askedOf }).catch(() => { /* best effort, as every push */ });
+      if (askedOf !== null) void this.#notify({ ...asked, ...askedOf }).catch(() => { /* best effort, as every push */ });
       try {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
@@ -3926,9 +3981,9 @@ export class WorkerLoop {
         // The run's title and result can name what the owner's mail holds: to the owner's devices,
         // and to the mandate the run is for, whose run it is. A push skips the access trail and
         // lands on a lock screen.
-        await this.notificationRouter.notify({ ...message, audience: 'owner' });
+        await this.#notify({ ...message, audience: 'owner' });
         const endedFor = questionMandate(runAs);
-        if (endedFor !== null) await this.notificationRouter.notify({ ...message, ...endedFor });
+        if (endedFor !== null) await this.#notify({ ...message, ...endedFor });
       }
     }
   }
@@ -4290,6 +4345,10 @@ export class WorkerLoop {
     // The plan is the trigger and, for `run_workflow`, its workflow: an owner's schedule of a
     // workflow a mandate wrote runs that mandate's steps, read at dispatch (`planOf`).
     const { othersTrigger, othersPlan } = this.#othersPlan(task);
+    // A test run by hand escalates nothing: the escalation wakes the owner and every device past
+    // `#notify`, bumps the owner's chat and records a delivery (hand-run-door.ts, `inAnyTestRun`).
+    // The run's own record holds the failure, for the starter to read.
+    if (inAnyTestRun()) return;
     this.engine.escalateToUser({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
@@ -4346,7 +4405,7 @@ export class WorkerLoop {
       // The vault's mask only, as on the task path: the generic pattern fallback mangles text a
       // human has to read and answer.
       maskOffBox: (text) => this.engine.getSecretStore()?.maskAll(text) ?? maskEngineEnvSecrets(text),
-      notify: (msg) => this.notificationRouter.notify(msg),
+      notify: (msg) => this.#notify(msg),
       // Through the engine, as an escalation's is, so the hooks hear of a question that reached nobody.
       recordDelivery: () => this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: runId, kind: 'question' }), 'question'),
       ownerStop,
@@ -4478,11 +4537,16 @@ export class WorkerLoop {
         void this.#notifyMemberEnd(message, WORKER_NOTICES[lang].memberEndForMandates(memberEnd));
         return;
       }
-      void this.notificationRouter.notify({
+      void this.#notify({
         ...message,
         // Only the owner can take the way this sentence names: no other device reads it.
         ...(readers === null ? {} : { audience: 'owner' as const }),
       });
+      // A test run by hand: the push above leaves nowhere (`#notify`), so its end goes to the
+      // starter, as a run's end and failure do on the standard path.
+      const tester = inAnyTestRun() ? this.activeTasks.get(task.id)?.starter : undefined;
+      const forTester = tester === undefined ? null : questionMandate(tester);
+      if (forTester !== null) void this.#notify({ ...message, ...forTester });
       // Every live grant reads the same end in the mandates' sentence, not only the planning one:
       // a mandate gets the notices the owner gets, in the sentence that is true for it. It reads
       // the fact without the member-connection lines: they are the owner's, naming another
@@ -4491,7 +4555,7 @@ export class WorkerLoop {
       // finds a part only where `readers` found one too.
       const forMandate = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, said ?? resultSummary, lang);
       if (forMandate !== null) {
-        void this.notificationRouter.notify({
+        void this.#notify({
           title,
           body: forMandate.mandate,
           taskId: task.id,
@@ -4500,6 +4564,18 @@ export class WorkerLoop {
         });
       }
     }
+  }
+
+  /**
+   * Every push of the worker loop goes through here. Inside a test run by hand only a push
+   * addressed to mandates leaves (`questionMandate` adds the starter's address beside the owner's):
+   * one to the owner or to every device is dropped, and its report names no channel. A test runs on
+   * text the owner never confirmed; under lynox's heading on the owner's lock screen, repeatable
+   * by the test, it would read as lynox's own (hand-run-door.ts, `inAnyTestRun`).
+   */
+  #notify(msg: NotificationMessage): Promise<NotifyReport> {
+    if (inAnyTestRun() && msg.audience !== 'mandates') return Promise.resolve([]);
+    return this.notificationRouter.notify(msg);
   }
 
   /**
@@ -4512,10 +4588,10 @@ export class WorkerLoop {
    * audience would reach every live grant's devices with the lines.
    */
   async #notifyMemberEnd(message: Omit<NotificationMessage, 'audience' | 'mandateId'>, forMandates: string): Promise<void> {
-    const owner = this.notificationRouter.notify({ ...message, audience: 'owner' });
+    const owner = this.#notify({ ...message, audience: 'owner' });
     // Only what names the end: no deep link into the run's thread and no follow-ups, which would
     // lead a mandate back to the reply this sentence stands in for.
-    void this.notificationRouter.notify({
+    void this.#notify({
       title: message.title,
       body: forMandates,
       taskId: message.taskId,
@@ -4824,7 +4900,8 @@ export class WorkerLoop {
     // push into the void. The user opens it to see what changed + can act on it
     // in chat. Not on the first run (baseline only). escalateToUser fires its own
     // push-as-wakeup (pointing at the thread).
-    if (!isFirstRun) {
+    // Nor a test run by hand (see the workflow failure's escalation): its finding stays in its record.
+    if (!isFirstRun && !inAnyTestRun()) {
       // A watch someone the owner let in set up: the address and the analysis stay out (PRD B6).
       const othersWatch = setUpByOther(task);
       const notices = this.#notices();

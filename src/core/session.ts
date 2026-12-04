@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { assertNoLockedSlot } from './config.js';
 import { consentMeta, consentOptions, decideConsent } from './consent-ask.js';
 import { runTaskTitle } from './run-task-turn.js';
 import { CONTENT_FLAG_DIALOG, contentFlagFound, contentFlagRefusal } from '../tools/dialog-text.js';
@@ -103,6 +104,7 @@ import type { RequestPrincipal } from './request-principal.js';
 import { turnIsLocked } from './mandate-tool-lock.js';
 import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
+import { CreatedDocuments } from './created-documents.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError } from './error-egress.js';
 import { webSearchPromptCase } from './web-search-prompt.js';
@@ -655,6 +657,7 @@ export class Session {
    * (or, in the Set/Map's case, leaked) for the lifetime of the process.
    */
   private readonly _searchResultAddresses = new SearchResultAddresses();
+  private readonly _createdDocuments = new CreatedDocuments();
   private readonly _sessionCounters: import('../types/agent.js').SessionCounters = {
     httpRequests: 0,
     writeBytes: 0,
@@ -731,6 +734,10 @@ export class Session {
   };
 
   constructor(engine: Engine, opts?: SessionOptions) {
+    // Nothing runs while a saved tier holds a model this engine does not know: its band has
+    // nowhere safe to go, and a session would carry its content to the other bands. The settings
+    // that change the slot load without a session; the next session after that change starts.
+    assertNoLockedSlot(opts?.principal?.kind === 'mandate');
     this.engine = engine;
     this.sessionId = opts?.sessionId ?? randomUUID();
     // Copy config from engine — session mutates its own copy, not the shared config.
@@ -3423,6 +3430,8 @@ export class Session {
       sessionCounters: this._sessionCounters,
       // The same record of what this conversation's searches listed, for every agent built for it.
       searchResultAddresses: this._searchResultAddresses,
+      // The same record of the files this conversation's create calls made.
+      createdDocuments: this._createdDocuments,
       // Phase 2: same blob-store reference across every Agent recreation so
       // `recall_tool_result` resolves handles minted by a prior `compact()`.
       toolResultBlobStore: this._toolResultBlobStore,

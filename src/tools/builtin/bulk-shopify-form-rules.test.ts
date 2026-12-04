@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } 
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bulkPlanTool, connectionsPlace } from './bulk.js';
+import { bulkPlanTool, bulkPlanAnswer, connectionsPlace } from './bulk.js';
 import { reloadConfig } from '../../core/config.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
@@ -50,7 +50,7 @@ afterEach(() => {
 
 const agent = (): IAgent => ({ toolContext: { bulkLedger: ledger, apiStore: IMAGE_WRITING_STORE }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL }) as unknown as IAgent;
 const plan = (input: Record<string, unknown>): Promise<string> =>
-  bulkPlanTool.handler({ target_system: 'http', target_host: HOST, ...input } as Parameters<typeof bulkPlanTool.handler>[0], agent());
+  bulkPlanAnswer({ target_system: 'http', target_host: HOST, ...input } as Parameters<typeof bulkPlanTool.handler>[0], agent());
 
 describe('a refused bulk_plan in a Shopify form', () => {
   it.each([
@@ -230,7 +230,7 @@ describe('an image plan on a store connection that may not write image alt texts
   // that needs an instance which cannot tie a connection to its store swaps it.
   let bindingDigest: ((profileId: string, origin: string, value: string) => string | null) | null = () => 'digest';
   const planOn = (store: unknown, input: Record<string, unknown>, principal: unknown = OWNER_PRINCIPAL): Promise<string> =>
-    bulkPlanTool.handler({ target_system: 'http', target_host: HOST, ...input } as Parameters<typeof bulkPlanTool.handler>[0],
+    bulkPlanAnswer({ target_system: 'http', target_host: HOST, ...input } as Parameters<typeof bulkPlanTool.handler>[0],
       ({ toolContext: { bulkLedger: ledger, apiStore: store, storeBindingDigest: bindingDigest }, currentThreadId: 'thread-1', principal }) as unknown as IAgent);
   // An instance lynox runs: the control plane's three values, as the managed image sets them.
   const MANAGED_ENV = { LYNOX_MANAGED_CONTROL_PLANE_URL: 'https://control.example', LYNOX_MANAGED_INSTANCE_ID: 'inst-1', LYNOX_HTTP_SECRET: 'secret' } as const;
@@ -321,14 +321,14 @@ describe('an image plan on a store connection that may not write image alt texts
 
   // Without a host no connection can be read: the note says that, of no store in particular.
   it('gives a product plan without target_host the note that no single connection is known', async () => {
-    const answer = await bulkPlanTool.handler({ target_system: 'http', source_list: { form: 'shopify', after: { seo_title: 'x' } } } as Parameters<typeof bulkPlanTool.handler>[0],
+    const answer = await bulkPlanAnswer({ target_system: 'http', source_list: { form: 'shopify', after: { seo_title: 'x' } } } as Parameters<typeof bulkPlanTool.handler>[0],
       ({ toolContext: { bulkLedger: ledger, apiStore: connection(null) }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL }) as unknown as IAgent);
     expect(answer.endsWith(` ${NOTE_U('this store')}`), answer).toBe(true);
   });
 
   // A host that is no store is refused for that: the scope reason would send the user the wrong way.
   it('refuses an image plan on a host that is no store for the host, not for the scope', async () => {
-    const answer = await bulkPlanTool.handler({ target_system: 'http', target_host: 'shop.acme.ch', source_list: { form: 'shopify_media', after: { alt: 'x' } } } as Parameters<typeof bulkPlanTool.handler>[0],
+    const answer = await bulkPlanAnswer({ target_system: 'http', target_host: 'shop.acme.ch', source_list: { form: 'shopify_media', after: { alt: 'x' } } } as Parameters<typeof bulkPlanTool.handler>[0],
       ({ toolContext: { bulkLedger: ledger, apiStore: connection(null) }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL }) as unknown as IAgent);
     expect(answer.startsWith('Error: source_list.form shopify_media reads a store: target_host must be <store>.myshopify.com.'), answer).toBe(true);
     expect(answer).not.toContain('write_files');

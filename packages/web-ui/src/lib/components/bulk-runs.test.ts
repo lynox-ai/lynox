@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
-	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
+	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
 	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
@@ -898,6 +898,52 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeKind(w('checksum', { probeConfirmed: false }))).toBe('none');
 	});
 
+	it("follows the engine's step after the one send of a run without a probe was answered (U-520)", () => {
+		// Halted at its maximum of one, nothing written, nothing unclear. Whether writing on sends a
+		// target is the engine's answer (`probeBlock.step`), judged per target; the page counts nothing.
+		const block = (step: 'write_one' | 'confirm' | 'too_many' | 'already_first' | null) => ({ probeBlock: { missing: [{ kind: '/products/', cause: 'none' }], step } });
+		const answered = { probeConfirmed: false, maxTargets: 1, applied: 0, failed: 1, sentUnknown: 0, conflicts: 1, resumeOpen: 999, resumeTries: 1, resumeSends: 1 };
+		const refused = { ...answered, ...block('write_one') };
+		expect(bulkFirstSendWay(w('maxTargets', refused))).toBe('write');
+		expect(bulkResumeKind(w('maxTargets', refused))).toBe('write');
+		const de = bulkResumeText(w('maxTargets', refused), true, DE, true)!;
+		expect(de.cause).toBe('shop.example.invalid hat die eine Änderung abgelehnt, die dieser Lauf schreiben durfte. Den Grund siehst du unten beim Ziel. Liegt er bei shop.example.invalid, behebe ihn dort; Weiterschreiben schickt dieselbe Änderung dann noch einmal, ein weiteres Ziel schreibt der Lauf nicht. Liegt er am Wert, bitte lynox im Chat, den Lauf neu zu planen.');
+		// "lynox now tries the remaining targets" would contradict "no other target".
+		expect(de.kept).toBeNull();
+		expect(bulkResumeText(w('maxTargets', refused), true, EN, true)!.cause).toBe('shop.example.invalid refused the one change this run was allowed to write. You can see why below, at the target. If the cause is at shop.example.invalid, fix it there; Continue writing then sends the same change again, and the run writes no other target. If the cause is the value, ask lynox in the chat to plan the run again.');
+		// Writing on would send nothing: the page says so, not an empty end.
+		const none = { ...answered, ...block(null) };
+		expect(bulkResumeKind(w('maxTargets', none))).toBe('nothing');
+		expect(bulkResumeText(w('maxTargets', none), true, DE, true)!.check).toBe(DE.tf('bulk.resume.nothing_left', { provider: 'shop.example.invalid', host: 'shop.example.invalid' }));
+		expect(bulkResumeText(w('maxTargets', none), true, DE, true)!.cause).toBe(DE.t('bulk.halt.maxTargets_one'));
+		// Every target it could still send failed on what it would send: that reason, not the change at the provider (U-520 N1).
+		const stuck = { ...none, probeBlock: { ...none.probeBlock, stuck: 'secret' as const } };
+		expect(bulkResumeKind(w('maxTargets', stuck))).toBe('nothing');
+		expect(bulkResumeText(w('maxTargets', stuck), true, DE, true)!.check).toBe('Dieser Lauf schickt nichts mehr. Steht in der Regel oder einem Wert etwas wie ein Passwort oder Schlüssel, nimm es heraus und bitte lynox dann im Chat, den Lauf neu zu planen.');
+		expect(bulkResumeText(w('maxTargets', stuck), true, EN, true)!.check).toBe('This run sends nothing more. If the rule or a value contains something like a password or key, take it out, then ask lynox in the chat to plan the run again.');
+		// Only where the page follows the engine's step: elsewhere the sentence stays.
+		expect(bulkResumeText(w('maxTargets', { ...stuck, maxTargets: 2 }), true, DE, true)?.check ?? null).not.toBe(DE.t('bulk.resume.nothing_left_secret'));
+		expect(bulkResumeText(w('maxTargets', { ...stuck, kind: 'undo' }), true, DE, true)?.check ?? null).not.toBe(DE.t('bulk.resume.nothing_left_secret'));
+		// Any other step, or no answer from the engine, keeps the old answer: nothing offered.
+		for (const step of ['confirm', 'too_many', 'already_first'] as const) expect(bulkResumeKind(w('maxTargets', { ...answered, ...block(step) })), step).toBeNull();
+		expect(bulkResumeKind(w('maxTargets', { ...answered, probeBlock: null }))).toBeNull();
+		expect(bulkResumeKind(w('maxTargets', answered))).toBeNull();
+		// Each condition on the run keeps it too.
+		expect(bulkResumeKind(w('maxTargets', { ...refused, applied: 1 }))).toBeNull();
+		expect(bulkResumeKind(w('maxTargets', { ...refused, maxTargets: 2 }))).toBeNull();
+		expect(bulkResumeKind(w('maxTargets', { ...refused, kind: 'undo' }))).toBeNull();
+		expect(bulkResumeKind(w('maxTargets', { ...refused, applied: undefined }))).toBeNull();
+		expect(bulkFirstSendWay(w('unavailable', refused))).toBeNull();
+		// A target found already holding its value counts as applied but was not written by the run.
+		expect(bulkResumeKind(w('maxTargets', { ...refused, applied: 1, heads: { deselected: 0, invalid: 0, unchanged: 1, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 3 } }))).toBe('write');
+		// With an unclear send the page offers the check, as before.
+		expect(bulkResumeKind(w('maxTargets', { ...refused, sentUnknown: 1, resumeSends: 0 }))).toBe('check');
+		expect(bulkFirstSendWay(w('maxTargets', { ...refused, sentUnknown: 1 }))).toBeNull();
+		// With a probe, the maximum's own way on stays.
+		expect(bulkResumeKind(w('maxTargets', { ...refused, probeConfirmed: true }))).toBe('max');
+		expect(bulkResumeText(w('maxTargets', { ...refused, probeConfirmed: true }), true, DE, true)!.cause).toBe(DE.t('bulk.halt.maxTargets_one'));
+	});
+
 	it('offers to check, not to write on, where the next pass would only read targets an earlier send left unclear', () => {
 		// The measured case: one target, its send unclear, the failure halt. Writing on sends nothing.
 		const unclear = { probeConfirmed: false, maxTargets: 1, applied: 0, sentUnknown: 1, resumeOpen: 3, resumeTries: 1, resumeSends: 0 };
@@ -987,6 +1033,9 @@ describe('going on from a run that halted', () => {
 		// The check found a third value: a conflict, never sent again, and no longer unclear.
 		const changed = { probeConfirmed: false, maxTargets: 1, applied: 0, sentUnknown: 0, conflicts: 1, resumeOpen: 1, resumeTries: 1, resumeSends: 0 };
 		expect(bulkResumeKind(w('failureRate', changed))).toBe('nothing');
+		// The sentence for a run held only by the password check belongs to the answered first send;
+		// a conflict 'nothing' keeps its own, whatever the engine says beside it.
+		expect(bulkResumeText(w('failureRate', { ...changed, probeBlock: { missing: [], step: null, stuck: 'secret' as const } }), true, DE, true)!.check).toBe(DE.tf('bulk.resume.nothing_left', { provider: 'shop.example.invalid', host: 'shop.example.invalid' }));
 		const text = bulkResumeText(w('blocked', changed), true, DE, true);
 		expect([text?.check, text?.before, text?.kept, text?.soFar, text?.allows]).toEqual([
 			'Dieser Lauf schickt nichts mehr. Für Ziele, die sich bei shop.example.invalid inzwischen geändert hatten, bitte lynox im Chat, einen neuen Lauf zu planen; er liest den aktuellen Stand.', null, null, null, null]);
@@ -1005,6 +1054,8 @@ describe('going on from a run that halted', () => {
 		// Targets the maximum holds back never changed: writing on, then a higher maximum, sends them.
 		expect(bulkResumeKind(w('stoppedByOwner', { ...changed, probeConfirmed: true, maxTargets: 2, resumeOpen: 3 }))).toBe('write');
 		expect(bulkResumeKind(w('failureRate', { ...changed, sentUnknown: 1 }))).toBe('check');
+		// At the maximum of one without a probe, the page follows the engine's step there (see the
+		// test on the answered first send); without it, nothing is offered, as before.
 		expect(bulkResumeKind(w('maxTargets', changed))).toBeNull();
 		expect(bulkResumeKind(w('maxTargets', { ...changed, probeConfirmed: true }))).toBe('max');
 	});
@@ -1623,19 +1674,62 @@ describe('what the preview says about a target lynox leaves out', () => {
 	const code = ledger.slice(ledger.indexOf('export type BulkInvalidReason =')).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 	const union = /^export type BulkInvalidReason =([^;]*);/.exec(code)![1]!;
 	const reasons = [...union.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]!);
-	// Reasons no Shopify run can record: a workspace file, a data store row, an effect field
-	// (WooCommerce and bexio only).
-	const NOT_SHOPIFY = new Set(['path_outside_workspace', 'unreadable', 'target_too_large', 'after_not_text', 'not_text',
-		'unknown_column', 'subject_column', 'bad_value', 'bad_key', 'effect_field']);
+	// Reasons a workspace, data-store or WooCommerce/bexio run records: worded on every run.
+	const LOCAL = ['path_outside_workspace', 'unreadable', 'target_too_large', 'after_not_text', 'not_text',
+		'unknown_column', 'subject_column', 'bad_value', 'bad_key'];
 	const i18nSource = readFileSync(`${HERE}../i18n.svelte.ts`, 'utf8');
 
 	it('has a sentence of its own for every reason a Shopify run can record, in both languages', () => {
 		expect(reasons.length).toBeGreaterThan(25);
-		for (const reason of reasons.filter((r) => !NOT_SHOPIFY.has(r))) {
+		for (const reason of reasons) {
 			const key = bulkInvalidText(reason, true, false, i18n);
 			expect(key, reason).toMatch(/^bulk\.invalid\.[a-z_]+$/);
 			expect(key, reason).not.toBe('bulk.invalid.other');
 			expect(i18nSource, reason).toMatch(new RegExp(`'${key.replace(/\./g, '\\.')}': \\{ de: .+, en: .+ \\}`));
+		}
+	});
+	it('has a sentence for every workspace and data-store reason on any run, in both languages', () => {
+		for (const reason of LOCAL) {
+			expect(reasons, reason).toContain(reason);
+			for (const shopify of [false, true]) {
+				const key = bulkInvalidText(reason, shopify, true, i18n, { field: undefined, host: null, dataStore: true });
+				expect(key, reason).toBe(`bulk.invalid.${reason}`);
+			}
+			expect(i18nSource, reason).toMatch(new RegExp(`'bulk\\.invalid\\.${reason}': \\{ de: .+, en: .+ \\}`));
+		}
+	});
+	it('names the program an effect field belongs to, and says "the app" where the host is not known', () => {
+		const table: Record<string, string> = {
+			'bulk.invalid.effect_field': 'more {in_app}; do it {in_app}', 'bulk.invalid.in_app_bexio': 'in bexio',
+			'bulk.invalid.in_app_woocommerce': 'in WooCommerce', 'bulk.invalid.in_app_unknown': 'in the app',
+		};
+		const own: BulkI18n = { t: (k) => table[k] ?? k, tf: (k, v) => Object.entries(v).reduce((x, [n, w]) => x.replaceAll(`{${n}}`, w), table[k] ?? k) };
+		const at = (host: string | null): string => bulkInvalidText('effect_field', false, true, own, { field: undefined, host, dataStore: false });
+		expect(at('api.bexio.com')).toBe('more in bexio; do it in bexio');
+		expect(at('API.bexio.com')).toBe('more in bexio; do it in bexio');
+		expect(at('shop.example.com')).toBe('more in WooCommerce; do it in WooCommerce');
+		expect(at(null)).toBe('more in the app; do it in the app');
+		for (const key of ['effect_field', 'in_app_bexio', 'in_app_woocommerce', 'in_app_unknown']) {
+			expect(i18nSource, key).toMatch(new RegExp(`'bulk\\.invalid\\.${key}': \\{ de: .+, en: .+ \\}`));
+		}
+		// The program twice in each language: where it reacts, and where to make the change.
+		const line = i18nSource.split('\n').find((l) => l.trimStart().startsWith("'bulk.invalid.effect_field':"))!;
+		const [de, en] = line.split(", en: ");
+		expect(de!.split('{in_app}').length - 1).toBe(2);
+		expect(en!.split('{in_app}').length - 1).toBe(2);
+	});
+	it('reads the program from the host as core\'s effect fields are bound: bexio by its host, the rest WooCommerce paths', () => {
+		// A new provider added to the table turns this red, instead of being named WooCommerce.
+		const outbound = readFileSync(`${HERE}../../../../../src/core/outbound-write.ts`, 'utf8');
+		const table = outbound.slice(outbound.indexOf('export const OUTBOUND_EFFECT_FIELDS'));
+		const body = table.slice(0, table.indexOf('\n];'));
+		const entries = body.split('\n').filter((l) => /^\s*\{ /.test(l));
+		expect(entries.length).toBeGreaterThan(5);
+		// Every entry is one line here: one written over several would not be read, so it fails.
+		expect(entries.length, 'an entry over several lines').toBe(body.split('effect:').length - 1);
+		for (const e of entries) {
+			if (e.includes('host:')) expect(e, e).toContain("host: 'api.bexio.com'");
+			else expect(e, e).toMatch(/path: WOO\(/);
 		}
 	});
 	it('names the reason by its code with the next step on a run that is not Shopify', () => {

@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
+	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import Icon from '../primitives/Icon.svelte';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import { addToast } from '../stores/toast.svelte.js';
@@ -159,7 +160,7 @@
 		if (!quiet) { loading = true; error = ''; }
 		try {
 			const res = await fetch(`${getApiBase()}/triggers`);
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			const data = (await res.json()) as { triggers: Trigger[]; viewer?: 'owner' | 'mandate' | 'none' };
 			if (load < shownLoad) return;
 			shownLoad = load;
@@ -174,9 +175,9 @@
 			triggers = data.triggers;
 			error = '';
 			loading = false;
-		} catch {
+		} catch (e) {
 			if (quiet) return;
-			if (load > shownLoad) error = t('common.load_failed');
+			if (load > shownLoad) error = loadFailedText(e);
 			loading = false;
 		}
 	}
@@ -214,7 +215,7 @@
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ enabled: nextEnabled }),
 			});
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			await loadTriggers();
 		} catch {
 			addToast(t('common.save_failed'), 'error');
@@ -298,6 +299,13 @@
 					: t('triggers.run_already'), 'info');
 				// "Already running" — so show it running, and offer its stop.
 				await loadTriggers(true);
+			} else if (res.status === 403) {
+				// A proposal the owner has not confirmed yet, whose start would be its real
+				// result (a reminder, a backup): refused on purpose, so it is not a failure. Any
+				// other 403 keeps the plain line.
+				const code = await res.json().then((b: { code?: string }) => b.code).catch(() => undefined);
+				if (code === 'no_hand_test') addToast(t('triggers.run_needs_stamp'), 'info');
+				else addToast(t('triggers.run_failed'), 'error');
 			} else {
 				addToast(t('triggers.run_failed'), 'error');
 			}
@@ -346,7 +354,7 @@
 		busy[trigger.id] = true;
 		try {
 			const res = await fetch(`${getApiBase()}/tasks/${trigger.id}`, { method: 'DELETE' });
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			await loadTriggers();
 		} catch {
 			addToast(t('common.save_failed'), 'error');
@@ -484,7 +492,7 @@
 		try {
 			const res = await fetch(`${getApiBase()}/triggers/${trigger.id}/takeover-preview`);
 			if (!currentPreview(n, trigger)) return;
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			const data = (await res.json()) as TakeoverPreview & { refusal: string | null; message?: string };
 			if (!currentPreview(n, trigger)) return;
 			if (data.refusal !== null) {

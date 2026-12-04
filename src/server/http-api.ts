@@ -115,7 +115,7 @@ import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -132,7 +132,7 @@ import {
 import { durableMemoryState } from '../core/memory-tool-set.js';
 import { migrationCeiling } from '../core/migration-ceiling.js';
 import { MIGRATION_STOP_RETRY, MigrationStop, type MigrationStopCode, type MigrationStopParams } from '../core/migration-stop.js';
-import type { HandRunMarker, HandRunMinter } from '../core/hand-run-door.js';
+import { HAND_TEST_EFFECTS, type HandRunMarker, type HandRunMinter } from '../core/hand-run-door.js';
 import type { WorkerLoop } from '../core/worker-loop.js';
 import type {
   AuditRetentionState,
@@ -4460,7 +4460,11 @@ export class LynoxHTTPApi {
         await this._handleRequest(req, res, secret, clientIp, trustProxy);
       } catch (err: unknown) {
         if (!res.headersSent) {
-          errorResponse(res, 500, 'Internal server error');
+          // A saved tier that holds a model this engine does not know holds every session back
+          // (`assertNoLockedSlot`): its own sentence names the tier and the way out in Settings.
+          // Matched by name: some suites stand in for the config module.
+          if (err instanceof Error && err.name === 'LockedSlotError') errorResponse(res, 409, err.message);
+          else errorResponse(res, 500, 'Internal server error');
         }
         // No thread is known here: on an instance that holds an exact connection every route's
         // error goes out as class and status (`error-egress.ts`).
@@ -8812,7 +8816,7 @@ export class LynoxHTTPApi {
 
     // ── Config ──
     this.addStatic('user', 'GET /api/config', async (req, res) => {
-      const { readUserConfig, loadConfig: loadEffectiveConfig, replacedTierSlots } = await import('../core/config.js');
+      const { readUserConfig, loadConfig: loadEffectiveConfig, replacedTierSlots, lockedTierSlots } = await import('../core/config.js');
       const config = readUserConfig();
       // The loader's OWN output. `readUserConfig()` above is the raw file;
       // `loadConfig()` additionally merges the CP-pinned env layers and applies
@@ -9209,6 +9213,9 @@ export class LynoxHTTPApi {
       // ignored pin above, so the replacement does not read as the user's choice.
       const replacedSlots = replacedTierSlots();
       if (replacedSlots.length > 0) redacted['replaced_tier_slots'] = replacedSlots;
+      // The slots that keep this lynox from running anything until they are changed here.
+      const lockedSlots = lockedTierSlots();
+      if (lockedSlots.length > 0) redacted['locked_tier_slots'] = lockedSlots;
       if (wireCaptureEnvOn) {
         redacted['debug_wire_capture'] = true;
       } else if (wireCaptureEnvOff) {
@@ -9497,7 +9504,7 @@ export class LynoxHTTPApi {
       if (candidate.error !== undefined) {
         // To the log, not the client: the first line only, masked like an error sent to a client,
         // since a loader message may quote an environment value and operators read these logs.
-        if (candidate.unknownModel === undefined) process.stderr.write(`[lynox] PUT /api/config refused a configuration the loader rejects: ${maskForClient(candidate.error.split('\n')[0] ?? '', { includeGeneric: true })}\n`);
+        if (candidate.unknownModel === undefined) process.stderr.write(`[lynox] PUT /api/config refused a configuration the loader rejects: ${maskForClient(candidate.error.split(/[\r\n\v\f\u0085\u2028\u2029]/)[0] ?? '', { includeGeneric: true })}\n`);
         errorResponse(res, 400, candidate.unknownModel !== undefined
           ? `A tier names the model '${candidate.unknownModel}', which this version does not know. Choose a listed model for that tier.`
           : 'This configuration could not be loaded, so it was not saved.');
@@ -11187,6 +11194,8 @@ export class LynoxHTTPApi {
       // passes the stamp checks as it always has, or not at all.
       const principal = this._principalOf(_req);
       let marker: HandRunMarker | undefined;
+      // The mandate's start runs the row the checks below resolved, never a second resolution of a prefix.
+      let runId = params['id']!;
       if (!isOwnerPrincipal(principal)) {
         // Bound to the CANONICAL id: the route accepts an id prefix, and the dispatch
         // checks the marker against the row it resolved.
@@ -11198,6 +11207,15 @@ export class LynoxHTTPApi {
           errorResponse(res, 403, 'Only the owner of this instance can start a schedule by hand that someone else set up.');
           return;
         }
+        // Before the owner's stamp, only a run that can be a test: a reminder would notify the
+        // owner with text they never confirmed and a backup would write one, so their "test" is
+        // the real result. Refused before a marker exists. Once stamped, the owner has confirmed
+        // it, and the mandate may start it like any stamped plan. `handRunCovers` holds the same
+        // list for the dispatch.
+        if (mandateNeedsOwnerStamp(trigger) && !HAND_TEST_EFFECTS.has(trigger.effect)) {
+          errorResponse(res, 403, 'This schedule cannot be tested by hand before the owner confirms it: its run would be its real result, not a test.', 'no_hand_test');
+          return;
+        }
         const mint = this.#handRunMinterFor(workerLoop);
         if (!mint) { errorResponse(res, 503, 'Test runs by hand are not available on this instance right now.'); return; }
         // Every hand start of a mandate is in its trail (PRD §3.13 E4, G1), written by the
@@ -11205,8 +11223,9 @@ export class LynoxHTTPApi {
         // The path may carry only a prefix of the id, so the closing row names the trigger.
         this._requestTrailNotes.set(_req, `trigger:${trigger.id}`);
         marker = mint(trigger.id, principal);
+        runId = trigger.id;
       }
-      const outcome = await workerLoop.runTriggerNow(params['id']!, marker);
+      const outcome = await workerLoop.runTriggerNow(runId, marker);
       if (!outcome.ok) {
         if (outcome.reason === 'already_running') {
           // After a deploy the lease of the lost run holds until its TTL; say from when a start
@@ -11505,7 +11524,9 @@ export class LynoxHTTPApi {
         probe: bulkProbeOf(status, ledger),
         // Why a run halted for want of a probe cannot go past one target, read now: the effect
         // checks the probe again when it starts, so a resume the route let through can halt here.
-        probeBlock: bulkHaltKey(status.haltReason) === 'probeRequired' ? ledger.probeBlockFor(status.id) : null,
+        // And at a halt at the maximum: whether writing on under it sends anything (`step`), which
+        // the page follows for a run without a probe whose one send was answered.
+        probeBlock: bulkHaltKey(status.haltReason) === 'probeRequired' || bulkHaltKey(status.haltReason) === 'maxTargets' ? ledger.probeBlockFor(status.id) : null,
         // The fields a connection confirmed under no or another text does not cover, for the halt's
         // sentence: the same check the apply ran, read under no grant.
         consentFields: bulkHaltKey(status.haltReason) === 'consentOutdated' ? bulkConsentFieldsOf(ledger, status.id) : null,

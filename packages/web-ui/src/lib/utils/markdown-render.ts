@@ -67,6 +67,9 @@ import { externalizeLinksInDom, wrapTablesInDom } from './external-links.js';
 export function renderSanitizedMarkdown(src: string): string {
 	const html = marked.parse(repairCodeFences(fixMarkdownPreprocessing(src)), { async: false }) as string;
 	const fragment = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true });
+	// DOMPurify answers null for input it cannot parse. Nothing of it is rendered: the raw text
+	// would carry its markup, and this module has no escaped plain-text fallback to show instead.
+	if (fragment === null) return '';
 	externalizeLinksInDom(fragment);
 	wrapTablesInDom(fragment);
 	// `ownerDocument` rather than the ambient `document`: the fragment belongs to

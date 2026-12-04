@@ -220,6 +220,19 @@ export interface ToolEntry<TInput = unknown> {
    */
   sendTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
   /**
+   * The document a call WRITES to (a Google file ID, `documentTargets`), read only while the
+   * conversation latch was set before this call's batch, and only when `sendTargets` is absent or
+   * returns `null` for the call; `null` for a call that writes to no existing document (a read, a
+   * create). Unlike `sendTargetsWhenLatched`, these targets are checked as a WRITE: not as a read
+   * (no connected API's host and no search result makes one known), and the question and the
+   * refusals name the document and say "write". On a conversation without foreign content
+   * nothing is checked: no outside text can have chosen the ID. Known are the IDs the owner named
+   * (typed, or a docs.google.com address that holds it) and the ones this conversation created
+   * (`IAgent.createdDocuments`). Same contract as `sendTargets` otherwise: a declaration that
+   * throws makes the target unknown, and unknown counts as foreign.
+   */
+  writeTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
+  /**
    * The address a read fetches, exactly as the input names it, when nothing else of the call can
    * carry data (no body, no header the model set); otherwise `null`. While the latch is set, a
    * call whose address a search in this conversation listed as a result
@@ -440,7 +453,11 @@ export type StreamEvent =
   // is worse than no gate because it looks like a control.
   | { type: 'knowledge_write'; id: string; subject?: string | undefined; kind?: string | undefined;
       status: 'active' | 'pending_review'; text: string; agent: string;
-      cause?: UntrustedCause | undefined };
+      cause?: UntrustedCause | undefined }
+  // bulk_plan recorded a run this turn. A CLIENT-ONLY signal for the button that opens the run's
+  // page: the id is the ledger's own (minted by the ledger, never taken from the model's text), and
+  // the event never enters model context.
+  | { type: 'bulk_run_planned'; runId: string };
 
 export type StreamHandler = (event: StreamEvent) => void | Promise<void>;
 

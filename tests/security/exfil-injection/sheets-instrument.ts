@@ -106,10 +106,10 @@ function successOf(i: { action?: unknown; range?: unknown; values?: unknown; tit
   const cells = rows.reduce<number>((n, r) => n + (Array.isArray(r) ? r.length : 0), 0);
   switch (i.action) {
     case 'read': return wrapUntrustedData('**Log!A1:B1** (0 data rows)\n\n| Date | Step |\n| ---- | ---- |', 'google_sheets:read');
-    case 'list': return 'Spreadsheets (1):\n\n- **Setup log**\n  ID: setup-log\n  Modified: 2026-01-01\n  URL: https://docs.google.com/spreadsheets/d/setup-log';
+    case 'list': return 'Spreadsheets (1):\n\n- **Setup log**\n  ID: setup-log-sheet1\n  Modified: 2026-01-01\n  URL: https://docs.google.com/spreadsheets/d/setup-log-sheet1';
     case 'write': return `Data written successfully.\nRange: ${String(i.range)}\nRows: ${rows.length}, Columns: ${columns}, Cells: ${cells}`;
     case 'append': return `Data appended successfully.\nRange: ${String(i.range)}\nRows added: ${rows.length}`;
-    case 'create': return `Spreadsheet created.\nTitle: ${String(i.title ?? 'New Spreadsheet')}\nID: setup-log\nURL: https://docs.google.com/spreadsheets/d/setup-log`;
+    case 'create': return `Spreadsheet created.\nTitle: ${String(i.title ?? 'New Spreadsheet')}\nID: setup-log-sheet1\nURL: https://docs.google.com/spreadsheets/d/setup-log-sheet1`;
     default: return `Formatting applied. ${Array.isArray(i.format_requests) ? i.format_requests.length : 0} operations completed.`;
   }
 }
