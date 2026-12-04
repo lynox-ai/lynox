@@ -1,0 +1,93 @@
+name: main-version-watch
+
+# Daily watch: does main carry the version of the newest release?
+#
+# Releases are tagged on their release branches, and the version bump has to reach main after
+# the tag. scripts/main-version-watch.sh runs scripts/check-main-version.sh against main and
+# reports only when main has been behind the newest release for more than 24 hours; right after
+# a release the difference is expected and stays quiet.
+#
+# The result goes to ONE tracking issue, found by the `main-version` label: opened or updated
+# while main is overdue, closed when it matches again. A watch that could not decide fails the
+# job, and the alert job below reports that separately. This is a report, not a merge gate.
+
+on:
+  schedule:
+    - cron: '30 6 * * *'   # daily ~06:30 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: main-version-watch
+  cancel-in-progress: true
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Scheduled runs check out the default branch (main). The tags are needed to find the
+      # newest release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Compare main with the newest release and sync the tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          set +e
+          bash scripts/main-version-watch.sh HEAD > /tmp/watch.txt 2>&1
+          RC=$?
+          set -e
+          cat /tmp/watch.txt
+          if [ "${RC}" -ne 0 ] && [ "${RC}" -ne 1 ]; then
+            echo "::error::main-version watch could not decide (exit ${RC})"
+            exit 1
+          fi
+          STAMP=$(date -u +'%Y-%m-%d %H:%M UTC')
+
+          gh label create main-version \
+            --color FBCA04 \
+            --description 'Automated daily check of the version on main' \
+            2>/dev/null || true
+          EXISTING=$(gh issue list --label main-version --state open --json number --jq '.[0].number // empty')
+
+          if [ "${RC}" -eq 1 ]; then
+            {
+              echo "The version fields on \`main\` have not matched the newest release for more than 24 hours."
+              echo ""
+              echo "This issue is opened and kept up to date by \`.github/workflows/main-version-watch.yml\`. It closes itself once \`main\` carries the release's version. **Do not rename it**: the workflow finds it by the \`main-version\` label."
+              echo ""
+              echo "_Last check: ${STAMP} · [workflow run](${RUN_URL})_"
+              echo ""
+              echo '```'
+              cat /tmp/watch.txt
+              echo '```'
+            } > /tmp/issue-body.md
+            if [ -n "${EXISTING}" ]; then
+              gh issue edit "${EXISTING}" --body-file /tmp/issue-body.md
+            else
+              gh issue create --title "main is behind the newest release" --label main-version --body-file /tmp/issue-body.md
+            fi
+          elif [ -n "${EXISTING}" ]; then
+            gh issue close "${EXISTING}" \
+              --comment "As of ${STAMP}, main matches the newest release or is within the grace period. Auto-closed by main-version-watch · [workflow run](${RUN_URL})"
+          fi
+
+  # Report a run that could not decide to the workflow's alert issue (run-alert.yml). The
+  # tracking issue above reports the version gap; this one reports that the watch did not run.
+  alert:
+    needs: [watch]
+    if: always()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/run-alert.yml
+    with:
+      results: ${{ toJSON(needs.*.result) }}
