@@ -479,7 +479,8 @@ async function handleUpload(auth: GoogleAuth, input: DriveInput, agent: IAgent):
   // A write to this file later in the conversation (a converted document) is to a file lynox made
   // here, unless it went into a folder: the model can choose the folder, and a folder someone else
   // shared makes the file readable to them, so a write to it is asked about like any other.
-  if (!input.folder_id) agent.createdDocuments?.note(result.id);
+  // My Drive (no folder, or `root`): no outside text chose where it is.
+  if (!input.folder_id || input.folder_id === 'root') agent.createdDocuments?.note(result.id);
   return `File uploaded.\nName: ${result.name}\nID: ${result.id}\nMIME: ${result.mimeType}`;
 }
 
@@ -524,7 +525,8 @@ async function handleCreateDoc(auth: GoogleAuth, input: DriveInput, agent: IAgen
   // A write to this document later in the conversation is to a file lynox made here, unless it
   // went into a folder: the model can choose the folder, and a folder someone else shared makes
   // the file readable to them, so a write to it is asked about like any other.
-  if (!input.folder_id) agent.createdDocuments?.note(result.id);
+  // My Drive (no folder, or `root`): no outside text chose where it is.
+  if (!input.folder_id || input.folder_id === 'root') agent.createdDocuments?.note(result.id);
   return `Google Doc created.\nName: ${result.name}\nID: ${result.id}\nURL: https://docs.google.com/document/d/${result.id}/edit`;
 }
 

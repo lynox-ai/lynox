@@ -25,7 +25,7 @@
  */
 import type { NoticeLanguage } from './notice-language.js';
 import type { PromptText } from '../types/index.js';
-import { flattenPrompt, pv, singleLine } from './prompt-value.js';
+import { flattenPrompt, promptFrame, pv, singleLine } from './prompt-value.js';
 import { wrapUntrustedData } from './data-boundary.js';
 
 /** Who set up a trigger, as far as its record says. */
@@ -420,29 +420,31 @@ function writeAsk(word: string, noun: 'document' | 'spreadsheet', list: string, 
  */
 function itemAsk(word: string, noun: ItemNoun, targets: OriginTargets, from: PromptText | null, many: boolean, lang: NoticeLanguage): PromptText {
   const { kind, ask } = ITEMS[noun];
+  // The fixed words come from the tables above, so they are frame (`promptFrame`); only the IDs,
+  // the origin and the tool's words are values, as in every other origin question.
+  const f = promptFrame;
   const one = (i: number): string => targetList({ values: targets.values.slice(i, i + 1), unreadable: false }, lang);
   const list = targetList(targets, lang);
   const both = kind === 'fileFolder' && targets.values.length === 2;
+  const plural = many || both;
   if (lang === 'de') {
     const forms = kind === 'fileFolder' ? null : ITEM_DE[kind];
-    const plural = many || both;
     const head = both ? pv`${word}: Die Datei ${one(0)} und den Ordner ${one(1)} hast nicht du genannt. `
       : forms === null ? pv`${word}: ${list} hast nicht du genannt. `
-      : pv`${word}: ${many ? forms.many : forms.one} ${list} hast nicht du genannt. `;
+      : pv`${word}: ${f(many ? forms.many : forms.one)} ${list} hast nicht du genannt. `;
     const where = from === null
-      ? (both || forms === null ? pv`Woher sie stammen, kann lynox nicht feststellen.` : pv`${many ? forms.whereMany : forms.whereOne}, kann lynox nicht feststellen.`)
-      : (plural || forms === null ? pv`Sie stammen aus ${from}.` : pv`${forms.it} aus ${from}.`);
+      ? (both || forms === null ? pv`Woher sie stammen, kann lynox nicht feststellen.` : pv`${f(many ? forms.whereMany : forms.whereOne)}, kann lynox nicht feststellen.`)
+      : (plural || forms === null ? pv`Sie stammen aus ${from}.` : pv`${f(forms.it)} aus ${from}.`);
     const ids = plural ? 'lynox kennt davon nur die IDs, nicht Namen oder Besitzer.' : 'lynox kennt davon nur die ID, nicht Namen oder Besitzer.';
-    return pv`${head}${where} ${ids} ${ask.de}\n\n${originAskOnce(lang, noun)}`;
+    return pv`${head}${where} ${f(ids)} ${f(ask.de)}\n\n${originAskOnce(lang, noun)}`;
   }
-  const plural = many || both;
   const head = both ? pv`${word}: you did not name the file ${one(0)} or the folder ${one(1)}. `
-    : pv`${word}: you did not name the ${itemEn(kind, many)} ${list}. `;
+    : pv`${word}: you did not name the ${f(itemEn(kind, many))} ${list}. `;
   const where = from === null
     ? (plural ? pv`lynox cannot tell where they come from.` : pv`lynox cannot tell where it comes from.`)
     : (plural ? pv`They come from ${from}.` : pv`It comes from ${from}.`);
   const ids = plural ? 'lynox knows only their IDs, not their names or owners.' : 'lynox knows only its ID, not its name or owner.';
-  return pv`${head}${where} ${ids} ${ask.en}\n\n${originAskOnce(lang, noun)}`;
+  return pv`${head}${where} ${f(ids)} ${f(ask.en)}\n\n${originAskOnce(lang, noun)}`;
 }
 
 /**

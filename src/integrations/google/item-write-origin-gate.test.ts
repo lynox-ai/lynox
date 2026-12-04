@@ -24,7 +24,7 @@ import { installPinnedFetchBridge, dnsLookupStub } from '../../../tests/helpers/
 import { Agent } from '../../core/agent.js';
 import { OwnerKnownTargets } from '../../core/owner-known-targets.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
-import { flattenPrompt } from '../../core/prompt-value.js';
+import { flattenPrompt, promptSegments } from '../../core/prompt-value.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../core/prompt-store.js';
 import type { RequestPrincipal } from '../../core/request-principal.js';
 import { originAsk, originRunNotice, type OriginRefusal } from '../../core/origin-notices.js';
@@ -419,6 +419,23 @@ describe('the owner\'s question in German (U-536)', () => {
       `Google Drive: move file: you did not name the file "${FILE}" or the folder "${FOLDER}". lynox cannot tell where they come from. lynox knows only their IDs, not their names or owners. Move it anyway?\n\nA yes applies to this one action only.`);
   });
 
+  it('the fixed words are lynox\'s own text, never shown as a value: only the tool\'s words, the IDs and the line on the yes are', () => {
+    for (const [tool, input, noun, values] of [
+      ['google_drive', { action: 'move' }, 'fileFolderMove', [FILE, FOLDER]],
+      ['google_drive', { action: 'move' }, 'folderMove', [FOLDER]],
+      ['google_calendar', { action: 'delete_event' }, 'calendarDelete', [CALENDAR]],
+      ['google_drive', { action: 'share' }, 'fileShare', [FILE]],
+    ] as const) {
+      for (const lang of ['de', 'en'] as const) {
+        for (const origin of [read, unknown]) {
+          const shown = promptSegments(originAsk(tool, { ...input }, noun, { values: [...values], unreadable: false }, origin, lang)).filter((p) => p.kind === 'value').map((p) => p.text);
+          expect(shown.slice(1, -1), `${noun} ${lang} ${origin.kind}`).toEqual(values.map((v) => `"${v}"`));
+          expect(shown).toHaveLength(values.length + 2);
+        }
+      }
+    }
+  });
+
   it('Docs and Sheets keep the word for a write', () => {
     expect(flattenPrompt(originAsk('google_docs', { action: 'append' }, 'document', { values: [FILE], unreadable: false }, read, 'de'))).toContain('Ein Ja gilt nur für diesen einen Schreibvorgang.');
   });
@@ -443,7 +460,9 @@ describe('an ID the calendar puts into the request path', () => {
     ['list_events', '..'],
     ['delete_event', '.'],
     ['create_event', ''],
-  ] as const)('rejects a calendar id that is empty or a dot segment (%s %o), before any request', async (action, calendarId) => {
+    ['update_event', 'team/../x@group.calendar.google.com'],
+    ['delete_event', 'x%40group.calendar.google.com'],
+  ] as const)('rejects a calendar id that is empty, a dot segment or holds a slash or a percent sign (%s %o), before any request', async (action, calendarId) => {
     expect(await handler({ action, calendar_id: calendarId, event_id: 'ev1', summary: 'Call', start: START, end: END })).toBe(
       'Error: "calendar_id" is not a calendar ID. Pass the calendar ID as Google gives it, or leave it out for the main calendar. Nothing was done.');
     expect(sent).toEqual([]);
@@ -491,17 +510,20 @@ describe('a move whose file or folder ID cannot be read', () => {
     await call(agent, 'google_drive', { action: 'move', file_id: FILE, target_folder_id: `https://drive.google.com/drive/folders/${FOLDER}` });
     expect(sent).toEqual([]);
     expect(refused).toHaveLength(1);
+    expect(refused[0]!.targets.unreadable).toBe(true);
     expect(refused[0]!.noun).toBe('fileFolderMove');
     expect(originRunNotice('Ablage', refused[0]!, 'de')).toBe('Der Trigger "Ablage" hat nichts ausgeführt: lynox konnte die ID der Datei oder des Ordners nicht lesen. Prüfe den Trigger mit lynox im Chat.');
   });
 });
 
 describe('an upload into root', () => {
-  it('is My Drive, never a folder to ask about', async () => {
+  it('is My Drive, never a folder to ask about, and the file is one this conversation created', async () => {
     const ask = ownerAt('deny');
     const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner() });
     const result = await call(agent, 'google_drive', { action: 'upload', file_name: 'n.txt', content: 'x', folder_id: 'root' });
     expect(ask.origin()).toEqual([]);
     expect(result.is_error).not.toBe(true);
+    expect(sent.some((r) => r.body.includes('"parents":["root"]'))).toBe(true);
+    expect(agent.createdDocuments.has('NewUpload_0123456789abcd')).toBe(true);
   });
 });

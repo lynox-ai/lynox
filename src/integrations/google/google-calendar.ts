@@ -293,7 +293,8 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
         }
 
         // Each ID goes into the request's path as one segment; one that is not a plain identifier
-        // is refused before any question or request.
+        // is refused before the handler's questions and any request (the origin check before the
+        // handler may already have asked about the calendar; nothing went out then either).
         const idProblem = pathIdProblem(input);
         if (idProblem !== null) return idProblem;
 
@@ -494,12 +495,12 @@ const UPDATABLE_EVENT_FIELDS: ReadonlySet<string> = new Set([
 /**
  * Why an ID of the call cannot go into the request's path, or `null`. Each is put in as one
  * segment (`encodeURIComponent`), which leaves `.` as it is. A calendar ID has the form of an
- * address, dots included, so only one that is empty or is `.` or `..` is refused; an event ID is
- * an opaque identifier, refused when it is empty or holds `.`, `/` or `%`.
+ * address, dots included, so one that is empty, is `.` or `..`, or holds `/` or `%` is refused; an
+ * event ID is an opaque identifier, refused when it is empty or holds `.`, `/` or `%`.
  */
 function pathIdProblem(input: CalendarInput): string | null {
   const calendarId: unknown = input.calendar_id;
-  if (calendarId !== undefined && (typeof calendarId !== 'string' || calendarId === '' || calendarId === '.' || calendarId === '..')) {
+  if (calendarId !== undefined && (typeof calendarId !== 'string' || calendarId === '' || calendarId === '.' || calendarId === '..' || /[/%]/.test(calendarId))) {
     return 'Error: "calendar_id" is not a calendar ID. Pass the calendar ID as Google gives it, or leave it out for the main calendar. Nothing was done.';
   }
   const eventId: unknown = input.event_id;
