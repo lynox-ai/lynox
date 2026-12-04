@@ -4,8 +4,8 @@ name: main-version-watch
 #
 # Releases are tagged on their release branches, and the version bump has to reach main after
 # the tag. scripts/main-version-watch.sh runs scripts/check-main-version.sh against main and
-# reports only when main has been behind the newest release for more than 24 hours; right after
-# a release the difference is expected and stays quiet.
+# reports only when main has been behind for at least 24 hours, counted from the first release
+# main is missing; right after a release the difference is expected and stays quiet.
 #
 # The result goes to ONE tracking issue, found by the `main-version` label: opened or updated
 # while main is overdue, closed when it matches again. A watch that could not decide fails the
@@ -29,12 +29,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # Scheduled runs check out the default branch (main). The tags are needed to find the
-      # newest release.
+      # The full history brings the tags (to find the releases) and origin/main. The watch always
+      # checks origin/main, so a manual run started on another branch still checks main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          fetch-tags: true
+          persist-credentials: false
 
       - name: Compare main with the newest release and sync the tracking issue
         env:
@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           set +e
-          bash scripts/main-version-watch.sh HEAD > /tmp/watch.txt 2>&1
+          bash scripts/main-version-watch.sh origin/main > /tmp/watch.txt 2>&1
           RC=$?
           set -e
           cat /tmp/watch.txt
@@ -61,7 +61,7 @@ jobs:
 
           if [ "${RC}" -eq 1 ]; then
             {
-              echo "The version fields on \`main\` have not matched the newest release for more than 24 hours."
+              echo "The version fields on \`main\` have been behind a published release for at least 24 hours."
               echo ""
               echo "This issue is opened and kept up to date by \`.github/workflows/main-version-watch.yml\`. It closes itself once \`main\` carries the release's version. **Do not rename it**: the workflow finds it by the \`main-version\` label."
               echo ""
