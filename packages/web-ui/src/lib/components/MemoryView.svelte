@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf } from '../i18n.svelte.js';
+	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
@@ -99,7 +100,7 @@
 			// refreshes. Telling them to try again would be advice that can never succeed, next
 			// to a row that stays on screen. Reload instead; the row disappears and they see why.
 			if (res.status === 404) { await loadDurable(); return; }
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			await loadDurable();
 		} catch {
 			dkError = t('knowledge.active.retire_failed');
@@ -118,14 +119,15 @@
 				fetch(`${getApiBase()}/knowledge/entries`),
 				fetch(`${getApiBase()}/knowledge/blocks`)
 			]);
-			if (!eRes.ok || !bRes.ok) throw new Error();
+			ensureOk(eRes);
+			ensureOk(bRes);
 			const eBody = (await eRes.json()) as { entries: DkEntry[] };
 			const bBody = (await bRes.json()) as { profile: string; playbook: string };
 			dkEntries = eBody.entries;
 			dkProfile = bBody.profile;
 			dkPlaybook = bBody.playbook;
-		} catch {
-			dkError = t('common.load_failed');
+		} catch (e) {
+			dkError = loadFailedText(e);
 		}
 		dkLoading = false;
 	}
@@ -135,11 +137,11 @@
 		error = '';
 		try {
 			const res = await fetch(`${getApiBase()}/memory/${selectedNs}`);
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			const data = (await res.json()) as { content: string | null };
 			content = data.content;
-		} catch {
-			error = t('common.load_failed');
+		} catch (e) {
+			error = loadFailedText(e);
 		}
 		loading = false;
 		editing = false;

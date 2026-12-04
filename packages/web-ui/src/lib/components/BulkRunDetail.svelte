@@ -9,6 +9,7 @@
 	import { tick } from 'svelte';
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
+	import { loadFailedText } from '../load-failed.js';
 	import { isMandateSession, isOwnerSession, viewerNote } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import BulkRefusedValue from './BulkRefusedValue.svelte';
@@ -235,7 +236,7 @@
 			}
 			// A short page ends the loading early: fewer targets than the run's count are not the whole.
 			if (left()) return false;
-			if (whole && shown.length !== r.body.total) { if (!quiet) error = t('common.load_failed'); loading = false; return false; }
+			if (whole && shown.length !== r.body.total) { if (!quiet) error = loadFailedText(); loading = false; return false; }
 			const deleted = r.body.kind === 'undo' ? await loadCreates(r.body) : [];
 			// A load for a run the page no longer shows, or that a later load replaced, writes nothing.
 			if (left()) return false;
@@ -301,7 +302,7 @@
 				else await load();
 			}
 		} catch {
-			if (runId === id) actionError = t('common.load_failed');
+			if (runId === id) actionError = loadFailedText();
 		}
 		busy = false;
 	}
@@ -327,21 +328,24 @@
 		const key = bulkReachRefusalKey(hopeless.code);
 		return key !== null ? t(key) : null;
 	});
-	const refusalOf = (r: { ok: boolean; body: { error?: string; code?: string; title?: string } }): string | null => {
+	const refusalOf = (r: { ok: boolean; status: number; body: { error?: string; code?: string; title?: string } }): string | null => {
 		if (r.ok) return null;
+		// A 429 is the engine's rate limit, answered before the route ran: the act was not carried out
+		// and can be tried again. Its own sentence, not the engine's English.
+		if (r.status === 429) return t('common.rate_limited_action');
 		const code = r.body.code;
 		const title = code === 'rule_source_unreadable' ? null : bulkArtifactTitle(r.body.title);
 		const ruleSourceKey = bulkRuleSourceKey(code, title !== null);
 		if (ruleSourceKey !== null) return title !== null ? tf(ruleSourceKey, { title: shownValue(title) }) : t(ruleSourceKey);
 		const key = code !== undefined && Object.hasOwn(REFUSAL_KEYS, code) ? REFUSAL_KEYS[code] : code !== undefined ? bulkReachRefusalKey(code) ?? undefined : undefined;
-		if (key === undefined) return r.body.error ?? t('common.load_failed');
+		if (key === undefined) return r.body.error ?? loadFailedText();
 		const way = refusalWayOf(code);
 		return way !== null ? `${t(key)} ${way}` : t(key);
 	};
 
 	function approve(oneFirst: boolean): Promise<void> {
 		return act(async (id) => {
-			if (!run?.checksum) return t('common.load_failed');
+			if (!run?.checksum) return loadFailedText();
 			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/approve`, {
 				checksum: run.checksum,
 				maxTargets: oneFirst ? 1 : maxTargets,
@@ -387,7 +391,7 @@
 		actionError = '';
 		try {
 			if (!run.checksum) {
-				actionError = t('common.load_failed');
+				actionError = loadFailedText();
 			} else {
 				const deselect = target.deselected !== true;
 				const r = await post(`/bulk/runs/${encodeURIComponent(id)}/targets/${target.seq}/${deselect ? 'deselect' : 'reselect'}`, { checksum: run.checksum });
@@ -395,7 +399,7 @@
 					// The refusals the owner can meet here are worded by their code; the engine's English is the fallback.
 					const code = r.body.code;
 					if (!r.ok && code !== undefined && BULK_DESELECT_REFUSALS.includes(code)) actionError = t(`bulk.deselect.refused.${code}`);
-					else if (!r.ok) actionError = refusalOf(r) ?? t('common.load_failed');
+					else if (!r.ok) actionError = refusalOf(r) ?? loadFailedText();
 					else {
 						// A run that could not be read after the toggle is loaded whole, so the page
 						// shows no checksum from before a toggle that went through.
@@ -405,7 +409,7 @@
 				}
 			}
 		} catch {
-			if (runId === id) actionError = t('common.load_failed');
+			if (runId === id) actionError = loadFailedText();
 		}
 		busy = false;
 	}
@@ -422,7 +426,7 @@
 
 	function approveUndo(): Promise<void> {
 		return act(async (id) => {
-			if (!run?.checksum) return t('common.load_failed');
+			if (!run?.checksum) return loadFailedText();
 			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/approve`, { checksum: run.checksum });
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
 		});
@@ -447,7 +451,7 @@
 	 *  not move it; a run that changed since it was shown is refused, never resumed. */
 	function confirmProbeAndResume(): Promise<void> {
 		return act(async (id) => {
-			if (!run?.checksum) return t('common.load_failed');
+			if (!run?.checksum) return loadFailedText();
 			const shown = run.checksum;
 			const confirmed = await post(`/bulk/runs/${encodeURIComponent(id)}/confirm-probe`);
 			if (!confirmed.ok) return refusalOf(confirmed);
@@ -463,16 +467,16 @@
 	 *  it has spent, and only a second click with its id ends it. */
 	function start(supersedes?: string): Promise<void> {
 		return act(async (id) => {
-			if (!run) return t('common.load_failed');
+			if (!run) return loadFailedText();
 			const kind = bulkStartKind(run);
 			let body: Record<string, unknown> = {};
 			if (kind === 'list') {
-				if (!run.listStartChecksum) return t('common.load_failed');
+				if (!run.listStartChecksum) return loadFailedText();
 				body = { listChecksum: run.listStartChecksum };
 			} else if (kind === 'judge') {
 				const cap = bulkCostCap(capInput);
 				if (cap === null) return t('bulk.start.cap_invalid');
-				if (!run.judgeRuleHash) return t('common.load_failed');
+				if (!run.judgeRuleHash) return loadFailedText();
 				body = {
 					judgeRuleHash: run.judgeRuleHash, costCapUsd: cap,
 					// Sent only when the owner gave some: without a list the run has none, as before.
@@ -480,7 +484,7 @@
 					...(supersedes !== undefined ? { supersedes } : {}),
 				};
 			} else if (kind !== 'read') {
-				return t('common.load_failed');
+				return loadFailedText();
 			}
 			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/resume`, body);
 			// The page moved to another run meanwhile: nothing of this answer is that run's.
@@ -497,8 +501,9 @@
 				if (runId !== id) return null;
 				// A refusal that names a value is not put in the run's place, where it would be drawn
 				// without its value set apart: the page says loading failed, and the refusal shows
-				// below the run once it loads.
-				if (error && !refusal.includes(VALUE_OPEN)) error = refusal;
+				// below the run once it loads. Nor is the rate limit's: it asks to try the act again,
+				// and in the run's place there is no button to try it with, only the reload.
+				if (error && !refusal.includes(VALUE_OPEN) && r.status !== 429) error = refusal;
 			} else {
 				// A started run that halts on its limit later offers an empty field, not this one.
 				capInput = '';
@@ -513,14 +518,14 @@
 	 *  with. A judged restart ends another started judged run only as a start does: named first. */
 	function restart(supersedes?: string): Promise<void> {
 		return act(async (id) => {
-			if (!run) return t('common.load_failed');
+			if (!run) return loadFailedText();
 			const kind = bulkRestartKind(run);
 			let body: Record<string, unknown> = {};
 			if (kind === 'list') {
-				if (!run.listStartChecksum) return t('common.load_failed');
+				if (!run.listStartChecksum) return loadFailedText();
 				body = { listChecksum: run.listStartChecksum };
 			} else if (kind === 'judge' || kind === 'judge_cap') {
-				if (!run.judgeRuleHash) return t('common.load_failed');
+				if (!run.judgeRuleHash) return loadFailedText();
 				body = { judgeRuleHash: run.judgeRuleHash, ...(supersedes !== undefined ? { supersedes } : {}) };
 				if (kind === 'judge_cap') {
 					const cap = bulkRestartCap(capInput, run.costCapUsd);
@@ -528,7 +533,7 @@
 					body['costCapUsd'] = cap;
 				}
 			} else if (kind !== 'read') {
-				return t('common.load_failed');
+				return loadFailedText();
 			}
 			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/resume`, body);
 			// The page moved to another run meanwhile: nothing of this answer is that run's.
@@ -543,8 +548,9 @@
 				if (runId !== id) return null;
 				// A refusal that names a value is not put in the run's place, where it would be drawn
 				// without its value set apart: the page says loading failed, and the refusal shows
-				// below the run once it loads.
-				if (error && !refusal.includes(VALUE_OPEN)) error = refusal;
+				// below the run once it loads. Nor is the rate limit's: it asks to try the act again,
+				// and in the run's place there is no button to try it with, only the reload.
+				if (error && !refusal.includes(VALUE_OPEN) && r.status !== 429) error = refusal;
 			} else {
 				capInput = '';
 			}
@@ -558,7 +564,7 @@
 	 *  the same resume: its pass would send nothing and only reads the unclear targets. */
 	function resume(): Promise<void> {
 		return act(async (id) => {
-			if (!run?.checksum) return t('common.load_failed');
+			if (!run?.checksum) return loadFailedText();
 			const kind = bulkResumeKind(run);
 			const body: Record<string, unknown> = { checksum: run.checksum };
 			if (kind === 'max') {
@@ -566,7 +572,7 @@
 				if (max === null) return tf('bulk.resume.max_more', { max: String(run.maxTargets ?? 0), all: String(bulkWriting(run)) });
 				body['maxTargets'] = max;
 			} else if (kind !== 'write' && kind !== 'check') {
-				return t('common.load_failed');
+				return loadFailedText();
 			}
 			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/resume`, body);
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
@@ -848,7 +854,7 @@
 	{#if loading && run === null}
 		<p class="text-text-subtle text-sm">{t('common.loading')}</p>
 	{:else if error || run === null}
-		<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger">{error || t('common.load_failed')}</div>
+		<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger">{error || loadFailedText()}</div>
 	{:else}
 		<section class="rounded-[var(--radius-md)] border border-border bg-bg-subtle p-4 space-y-4">
 			<h1 class="text-lg font-medium" data-testid="bulk-title">{#each bulkLabelParts(run, i18n, bulkCountsPending(workingStep), listUnread) as part, i (i)}{#if 'slot' in part}{@render hostBox()}{:else}{part.text}{/if}{/each}</h1>
