@@ -420,8 +420,12 @@
 			case 'unreadable':
 				return named ? tf('triggers.paused_done_hint_unreadable_workflow_helper', workflow) : t('triggers.paused_done_hint_unreadable_its_workflow_helper');
 			case 'not_saved':
+				// From a chat this person cannot read, their lynox does not see the workflow to save it:
+				// the way left is the owner, or a workflow of their own (U-528).
+				if (trigger.chat_unreadable === true) return t('triggers.paused_done_hint_not_saved_hidden');
 				return named ? tf('triggers.paused_done_hint_not_saved_workflow', workflow) : t('triggers.paused_done_hint_not_saved_its_workflow');
 			case 'asks_more':
+				if (trigger.chat_unreadable === true) return t('triggers.paused_done_hint_asks_more_hidden');
 				if (ownerActs) return named ? tf('triggers.paused_done_hint_asks_more_workflow', workflow) : t('triggers.paused_done_hint_asks_more_its_workflow');
 				return named ? tf('triggers.paused_done_hint_asks_more_workflow_helper', workflow) : t('triggers.paused_done_hint_asks_more_its_workflow_helper');
 			case 'awaits_stamp': {

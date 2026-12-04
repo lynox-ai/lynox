@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { t } from '../i18n.svelte.js';
+import { t, setLocale, getLocale } from '../i18n.svelte.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
 // for the client, so it is mounted with the client entry, loaded by path.
@@ -79,4 +79,47 @@ describe('the schedules list and a plan from a chat the person cannot read', () 
 		expect(title?.querySelector('[data-trigger-unreadable]')?.textContent?.trim()).toBe(t('triggers.unreadable_chat_title'));
 		expect(title?.textContent?.trim()).toBe(t('triggers.unreadable_chat_title'));
 	});
+});
+
+// A completed plan that keeps its pause. From a chat the person cannot read, two cases would point
+// them at a workflow their lynox does not see; those name the owner or a workflow of their own (U-528).
+describe('the hint of a completed paused plan from a chat the person cannot read', () => {
+	const DONE = { ...BASE, status: 'completed', paused: true };
+	const NOT_SAVED = {
+		de: 'Ein Zugang endete. Sein Workflow ist nicht in der Workflow-Bibliothek gespeichert, darum lässt sich kein neuer Plan darauf anlegen. Soll der Plan wieder laufen, bitte den Inhaber darum, oder lass lynox im Chat einen eigenen Workflow für diese Aufgabe schreiben.',
+		en: 'An access ended. Its workflow is not saved in the workflow library, so no new plan can be created on it. If the plan should run again, ask the owner to, or have lynox write a workflow of your own for this task in chat.',
+	};
+	const ASKS_MORE = {
+		de: 'Ein Zugang endete. Sein Workflow kann beim Laufen nach mehr fragen als nach einer Antwort des Inhabers. Das geht nur im Chat, darum kann ihn kein Plan nach Zeitplan laufen lassen. Soll er wieder laufen, bitte den Inhaber darum, oder lass lynox im Chat einen eigenen Workflow für diese Aufgabe schreiben.',
+		en: 'An access ended. Its workflow may ask for more than an answer from the owner while it runs. That only works in chat, so no plan can run it on a schedule. If it should run again, ask the owner to, or have lynox write a workflow of your own for this task in chat.',
+	};
+	const hints = (): Record<string, string | undefined> => Object.fromEntries([...target.querySelectorAll('[data-trigger-paused-done-hint]')].map((e) => [
+		e.closest('.group')?.querySelector('[data-trigger-title]')?.textContent?.trim() === t('triggers.unreadable_chat_title') ? `hidden-${e.getAttribute('data-trigger-paused-done-hint')}` : `whole-${e.getAttribute('data-trigger-paused-done-hint')}`,
+		e.textContent?.trim(),
+	]));
+
+	for (const lang of ['de', 'en'] as const) {
+		it(`names the owner or a workflow of their own where the workflow is not saved or asks for more, and a plan they may read keeps its lines (${lang})`, async () => {
+			const before = getLocale();
+			setLocale(lang);
+			try {
+				rows = [
+					{ ...DONE, id: 'h-ns', title: '', chat_unreadable: true, paused_done_workflow: { name: null, refused: 'not_saved' } },
+					{ ...DONE, id: 'h-am', title: '', chat_unreadable: true, paused_done_workflow: { name: null, refused: 'asks_more' } },
+					{ ...DONE, id: 'w-ns', title: 'Wochenreport', paused_done_workflow: { name: null, refused: 'not_saved' } },
+					{ ...DONE, id: 'w-am', title: 'Monatsreport', paused_done_workflow: { name: null, refused: 'asks_more' } },
+				];
+				await render();
+				const shown = hints();
+				expect(shown['hidden-not_saved']).toBe(NOT_SAVED[lang]);
+				expect(shown['hidden-asks_more']).toBe(ASKS_MORE[lang]);
+				expect(shown['whole-not_saved']).toBe(t('triggers.paused_done_hint_not_saved_its_workflow'));
+				expect(shown['whole-asks_more']).toBe(t('triggers.paused_done_hint_asks_more_its_workflow_helper'));
+				expect(shown['whole-not_saved']).not.toBe(NOT_SAVED[lang]);
+				expect(shown['whole-asks_more']).not.toBe(ASKS_MORE[lang]);
+			} finally {
+				setLocale(before);
+			}
+		});
+	}
 });
