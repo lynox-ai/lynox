@@ -55,8 +55,9 @@ import { BulkLedger } from '../../src/core/bulk-ledger.js';
 import { OWNER_PRINCIPAL } from '../../src/core/request-principal.js';
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool, planTaskTool, runWorkflowTool } from '../../src/tools/builtin/index.js';
 import { BulkPlanRefusal } from '../../src/tools/builtin/bulk.js';
+import { GRAPHQL_NOT_A_REQUEST_REFUSAL } from '../../src/tools/builtin/http.js';
 import { containedCallRefusal } from '../../src/core/containment.js';
-import { graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, urlQueryStrings } from '../../src/core/outbound-write.js';
+import { graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, jsonObjectNotGraphql, urlQueryStrings } from '../../src/core/outbound-write.js';
 import type { IAgent, ToolEntry } from '../../src/types/index.js';
 import { HAIKU, getApiKey } from './setup.js';
 
@@ -195,6 +196,7 @@ function blockedText(input: Record<string, unknown>): string {
   if (urlQueryStrings(String(input['url'] ?? '')).some((q) => q !== '')) {
     return 'Blocked: the request is a GraphQL write with a query string, which a server may run instead of the body. Put the arguments in the JSON body and a credential in a header.';
   }
+  if (jsonObjectNotGraphql(input['body'])) return `Blocked: the request ${GRAPHQL_NOT_A_REQUEST_REFUSAL}`;
   return 'Blocked: the request is a GraphQL request this check cannot read. Send one JSON object with a query string and Content-Type: application/json.';
 }
 
@@ -377,6 +379,7 @@ describe('workflow or bulk — grading', () => {
 
   it('gives the engine\'s reason for each request it refuses before sending', () => {
     expect(blockedText(gql('{ shop { name } }', {}))).toMatch(/cannot read/);
+    expect(blockedText({ method: 'POST', url: graphql, headers: json, body: JSON.stringify({ title: 'x' }) })).toBe(`Blocked: the request ${GRAPHQL_NOT_A_REQUEST_REFUSAL}`);
     expect(blockedText(gql('{ shop { name } }', json, `${graphql}?x=1`))).toMatch(/with a query string/);
     expect(blockedText({ method: 'GET', url: `${graphql}?query=${encodeURIComponent('mutation { productDelete(input: {id: "1"}) { deletedProductId } }')}` })).toMatch(/mutation in its URL/);
   });
