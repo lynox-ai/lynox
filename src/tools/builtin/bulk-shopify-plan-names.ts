@@ -10,8 +10,10 @@ import { SHOPIFY_CONTEXT_FIELDS } from '../../core/bulk-judge-rule.js';
  *
  * Left out, only what cannot narrow or shape the run: a verb that edits (PATCH, PUT; the form
  * writes with its own mutation), the id field `id`, the path of the store's whole product list,
- * filters given as `{}` (no filter), and an empty after. A POST, any other path (a
- * collection's products narrow the list) and any other id field are left to the form's refusal.
+ * and an empty after. A POST, any other path (a collection's products narrow the list) and any
+ * other id field are left to the form's refusal. So are filters given as `{}`: the form refuses
+ * an empty object rather than read it as no filter, which would turn a run over one group into a
+ * run over the whole store (`parseShopifyFilters`).
  * A REST field name in judge.schema or judge.context is read as the form's, only where the
  * form's own name is not given beside it (and in judge.context only where the form reads it).
  *
@@ -76,10 +78,6 @@ export function shopifyPlanNames(form: 'shopify' | 'shopify_media', writeMethod:
   if (form === 'shopify' && typeof out['path'] === 'string' && WHOLE_PRODUCT_LIST.test(out['path'])) {
     changes.push(`path ${out['path']} left out (the form reads the store's products itself)`);
     delete out['path'];
-  }
-  if (form === 'shopify' && typeof out['filters'] === 'object' && out['filters'] !== null && !Array.isArray(out['filters']) && Object.keys(out['filters']).length === 0) {
-    delete out['filters'];
-    changes.push('filters {} left out (no filter reads every product in every status, drafts and archived included)');
   }
   if (form !== 'shopify') return { writeMethod: method, list: out, judge, changes };
   if (typeof out['after'] === 'object' && out['after'] !== null && !Array.isArray(out['after']) && Object.keys(out['after']).length === 0) {

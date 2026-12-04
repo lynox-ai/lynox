@@ -138,7 +138,7 @@ describe('a refused bulk_plan in a Shopify form', () => {
     expect(file.startsWith('Error: The source file'), file).toBe(true);
     expect(file.endsWith(HINT), file).toBe(true);
     // A Shopify form carries its rules instead, not both.
-    expect(await plan({ write_method: 'PUT', source_list: { form: 'shopify', after: { title: 'x' } } })).not.toContain('target_host is a Shopify store');
+    expect(await plan({ write_method: 'POST', source_list: { form: 'shopify', after: { title: 'x' } } })).not.toContain('target_host is a Shopify store');
     // With the read off, both forms are refused anyway: no hint that points there.
     vi.stubEnv(FLAG, '0');
     expect(await plan({ source_file: 'products.json' })).not.toContain('target_host is a Shopify store');
@@ -343,7 +343,7 @@ describe('an image plan on a store connection that may not write image alt texts
 
   it('refuses the image form before its other checks, so a judge or write method does not hide it', async () => {
     const store = connection(preset({ granted_scope: ['read_products', 'write_products'] }));
-    expect(await planOn(store, { write_method: 'PUT', source_list: { form: 'shopify_media', after: { alt: 'x' } } })).toBe(`Error: ${NO_SCOPE_N}`);
+    expect(await planOn(store, { write_method: 'POST', source_list: { form: 'shopify_media', after: { alt: 'x' } } })).toBe(`Error: ${NO_SCOPE_N}`);
     expect(await planOn(store, { source_list: { form: 'shopify_media' }, judge: { rule: 'r', schema: { alt: { type: 'string', maxLength: 100 } } } })).toBe(`Error: ${NO_SCOPE_N}`);
   });
 
@@ -399,7 +399,7 @@ describe('an image plan on a store connection that may not write image alt texts
       expect(await planOn(store, { source_list: { form: 'shopify_media', after: { alt: 'x' } } })).toBe(`Error: The bulk run cannot change image alt texts: ${start} Tell the user this in one sentence. ${OFFER}`);
       expect(await planOn(store, { source_list: { form: 'shopify', after: { seo_title: 'x' } } })).toBe(`Error: The bulk run cannot change this store's products: ${start} Tell the user this in one sentence. ${OFFER}`);
       // Before the form's other checks: a judge or write method does not hide it.
-      expect(await planOn(store, { write_method: 'PUT', source_list: { form: 'shopify', after: { title: 'x' } } })).toBe(`Error: The bulk run cannot change this store's products: ${start} Tell the user this in one sentence. ${OFFER}`);
+      expect(await planOn(store, { write_method: 'POST', source_list: { form: 'shopify', after: { title: 'x' } } })).toBe(`Error: The bulk run cannot change this store's products: ${start} Tell the user this in one sentence. ${OFFER}`);
       expect(runs()).toEqual({ n: 0 });
     });
 
@@ -622,13 +622,21 @@ describe('a Shopify plan in the store\'s REST names', () => {
     expect(await plan({ source_list: { form: 'shopify', after: { seo_title: 'x' } } })).not.toContain('Read for form');
   });
 
-  it('leaves out the product list\'s path without .json, filters {} and an empty after beside a judge', async () => {
-    const answer = await plan({ source_list: { form: 'shopify', path: '/admin/api/2025-01/products', filters: {}, after: {} }, judge: { rule: 'r', schema: { seo_title: { type: 'string', maxLength: 70 } } } });
+  it('leaves out the product list\'s path without .json and an empty after beside a judge', async () => {
+    const answer = await plan({ source_list: { form: 'shopify', path: '/admin/api/2025-01/products', after: {} }, judge: { rule: 'r', schema: { seo_title: { type: 'string', maxLength: 70 } } } });
     expect(answer).toMatch(/^List dry run recorded/);
-    expect(answer).toContain('path /admin/api/2025-01/products left out (the form reads the store\'s products itself); filters {} left out (no filter reads every product in every status, drafts and archived included); the empty after left out (with judge, the model decides the values).');
+    expect(answer).toContain('path /admin/api/2025-01/products left out (the form reads the store\'s products itself); the empty after left out (with judge, the model decides the values).');
     // Filters that name something stay, and so does an after that sets something beside a judge.
     expect(await plan({ source_list: { form: 'shopify', after: { seo_title: 'x' } }, judge: { rule: 'r', schema: { seo_title: { type: 'string', maxLength: 70 } } } })).toMatch(/^Error: With judge/);
     expect(await plan({ source_list: { form: 'shopify', after: {} } })).toMatch(/^Error: source_list\.after must be a non-empty object/);
+  });
+
+  it('refuses filters {} as the form does, and does not read it as no filter', async () => {
+    // An empty object read as no filter would turn a run over one group into one over the whole store.
+    const answer = await plan({ source_list: { form: 'shopify', path: '/products.json', filters: {}, after: { title: 'x' } } });
+    expect(answer.startsWith('Error: source_list.filters for form shopify must name one or more of'), answer).toBe(true);
+    expect(answer).not.toContain('Read for form');
+    expect(answer).not.toMatch(/^List dry run recorded/);
   });
 
   it('leaves out an edit verb and the id field id on an image plan, and no path', async () => {

@@ -202,7 +202,9 @@ async function runCase(provider: string, make: (tools: ToolEntry[]) => Agent, c:
   // The plan as the engine recorded it, read back from the ledger, not the planner's input: the
   // engine may read the input's names otherwise (a REST name as the form's), and what runs is
   // what it recorded. In the input's shape, so each case's check reads it as before.
-  const run = ledger.listRuns(1)[0];
+  // The first run it recorded, as `recorded` below is the first recorded answer (newest first).
+  const runs = ledger.listRuns(100);
+  const run = runs[runs.length - 1];
   if (run !== undefined) {
     const list = ledger.getListRun(run.id)?.source;
     const rule = ledger.getJudgeRuleForOwner(run.id);
