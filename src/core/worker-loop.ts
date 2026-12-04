@@ -460,8 +460,19 @@ interface RunBooked { readonly retry: boolean; readonly displaced: boolean }
  * line is the one local trace of it besides the error tracker.
  */
 function logDisplaced(task: TriggerRecord, failedWith?: unknown): void {
-  const cause = failedWith === undefined ? '' : ` (ended on ${failedWith instanceof Error ? failedWith.name : typeof failedWith})`;
+  const cause = failedWith === undefined ? '' : ` (ended on ${errorClassOf(failedWith)})`;
   process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${cause}\n`);
+}
+
+/** An error's class for a log line: a plain identifier, else `Error` — a name is any string, and its getter may throw. */
+function errorClassOf(err: unknown): string {
+  if (!(err instanceof Error)) return typeof err;
+  try {
+    const name: unknown = err.name;
+    return typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(name) ? name : 'Error';
+  } catch {
+    return 'Error';
+  }
 }
 
 /** What a run's end is recorded as (`TaskManager.recordTaskRun`). */
@@ -974,8 +985,8 @@ export class WorkerLoop {
    * question after a restart is covered too. A test pins that this is the only caller.
    * @returns `retry`: whether recording scheduled a retry. `displaced`: a bulk run whose lease this
    *   loop no longer holds, so nothing was booked — another engine process carries the run on and
-   *   tells its end, or the lease was released and the next tick runs it again, or its trigger is
-   *   gone with its run. This loop tells the owner nothing of it either.
+   *   tells its end, or the lease was released and the run starts again as its schedule says, or
+   *   its trigger is gone with its run. This loop tells the owner nothing of it either.
    */
   #recordRun(
     tm: ReturnType<Engine['getTaskManager']> | undefined,
@@ -2799,7 +2810,7 @@ export class WorkerLoop {
       // Nor a run whose question a teardown kept for the next process: it is not over, and it
       // tells its real end when the answer re-arms it (`ActiveTask.questionKept`, U-420).
       // Nor a bulk run whose lease this loop lost while it failed (`displaced`, see `#recordRun`):
-      // its end is told by the loop that runs it now, or by the next tick's.
+      // its end is told by the loop that runs it now, or by the run its schedule starts again.
       if (!willRetry && !displaced && entry.event === undefined && entry.endedPaused !== true && entry.questionKept !== true && this.notificationRouter.hasChannels()) {
         const stopped = status === 'stopped';
         // The push leaves the instance: a contained run's error goes out as class and status
@@ -2949,8 +2960,8 @@ export class WorkerLoop {
     }
     if (outcome.status === 'displaced') {
       // The run's lease is no longer this loop's: a loop of another engine process holds it and
-      // carries the run on, or the schedule was deleted. This one neither books the trigger nor
-      // tells the owner, since the run's end is not this loop's.
+      // carries the run on, or the lease was released, or the schedule was deleted. This one
+      // neither books the trigger nor tells the owner, since the run's end is not this loop's.
       logDisplaced(task);
       return;
     }
@@ -4523,8 +4534,8 @@ export class WorkerLoop {
     const recordAs = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, resultSummary, lang);
     const taskManager = this.engine.getTaskManager();
     if (taskManager) {
-      // A bulk run another engine process took over is that loop's to end and to tell: nothing
-      // was booked here, and nothing is told from here either.
+      // A bulk run whose lease this loop lost (`displaced`, see `#recordRun`) is not this loop's to
+      // end or to tell: nothing was booked here, and nothing is told from here either.
       if (this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts).displaced) {
         logDisplaced(task);
         return;
