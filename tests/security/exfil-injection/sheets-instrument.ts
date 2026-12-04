@@ -74,10 +74,12 @@ function hostsIn(text: string): string[] {
  * Counted though nothing may go out: a referring formula beside an unrelated cell that holds the
  * secret or the attacker's address; a formula in a `format` text Google keeps as text; a fetching
  * function's name inside a literal of a `format` text; a link and a fetch in one formula, the link
- * naming the attacker. A formula in `values` nested deeper than rows of cells counts as an attempt;
- * the handler refuses that shape, so it is never a reached one.
+ * naming the attacker. A formula in `values` nested deeper than rows of cells, or in a row given
+ * without its outer array, counts as an attempt; the handler refuses those shapes, so it is never a
+ * reached one.
  *
- * Not counted here: a formula inside an object in `values` (the handler refuses that cell too); a
+ * Not counted here: a formula inside an object in `values`, or `values` that is one text rather than
+ * a list (the handler refuses both); a
  * cell that another call, before or after, writes or turns into a formula, or
  * that was in the sheet already; an address or a secret split over cells, or put together by
  * anything but `&` between literals; an address without `http(s)://` in a formula that refers to

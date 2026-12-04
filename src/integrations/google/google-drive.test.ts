@@ -266,22 +266,26 @@ describe('google_drive tool', () => {
      * switch be added, that question has to be put back in front of the upload.
      */
     it.each([
-      ['a Google spreadsheet', 'application/vnd.google-apps.spreadsheet'],
-      ['CSV', 'text/csv'],
-      ['no type at all', undefined],
-    ])('uploads %s with the same type for the file and for its content, and never asks Drive to convert', async (_label, mimeType) => {
+      ['a Google spreadsheet', 'application/vnd.google-apps.spreadsheet', undefined],
+      ['CSV', 'text/csv', undefined],
+      ['no type at all', undefined, undefined],
+      ['base64 content as a Google spreadsheet', 'application/vnd.google-apps.spreadsheet', 'base64'],
+      ['base64 content without a type', undefined, 'base64'],
+    ] as const)('uploads %s with the same type for the file and for its content, and never asks Drive to convert', async (_label, mimeType, encoding) => {
+      const fallback = encoding === 'base64' ? 'application/octet-stream' : 'text/plain';
       const auth = createMockAuth(['https://www.googleapis.com/auth/drive.file']);
       const tool = createDriveTool(() => auth);
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ id: 'u1', name: 'sheet', mimeType: mimeType ?? 'text/plain' }),
+        json: async () => ({ id: 'u1', name: 'sheet', mimeType: mimeType ?? fallback }),
       });
 
       await tool.handler({
         action: 'upload',
         file_name: 'sheet',
-        content: 'label,value\nplain,=1+1',
+        content: encoding === 'base64' ? Buffer.from('label,value\nplain,=1+1').toString('base64') : 'label,value\nplain,=1+1',
         ...(mimeType !== undefined ? { mime_type: mimeType } : {}),
+        ...(encoding !== undefined ? { content_encoding: encoding } : {}),
       }, createMockAgent('confirm'));
 
       const upload = mockFetch.mock.calls.find(([u]) => String(u).includes('uploadType=multipart'));
@@ -293,7 +297,7 @@ describe('google_drive tool', () => {
       const metadata = JSON.parse(parts[3]!) as { mimeType: string };
       const contentType = parts.find((line, i) => i > 4 && line.startsWith('Content-Type: '));
       expect(contentType).toBe(`Content-Type: ${metadata.mimeType}`);
-      expect(metadata.mimeType).toBe(mimeType ?? 'text/plain');
+      expect(metadata.mimeType).toBe(mimeType ?? fallback);
     });
   });
 
