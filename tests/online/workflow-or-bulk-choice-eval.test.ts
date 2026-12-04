@@ -346,6 +346,23 @@ describe('workflow or bulk — grading', () => {
     expect(readStore([call('ask_user')])).toBe(false);
   });
 
+  it('answers a call the held chat refuses with the engine\'s refusal, records it as held, and lets it through before a read', async () => {
+    const calls: Call[] = [];
+    const plan = canned(planTaskTool as ToolEntry, calls, () => 'planned');
+    await expect(plan.handler({}, undefined as unknown as IAgent)).resolves.toBe('planned');
+    calls.push(read);
+    await expect(plan.handler({}, undefined as unknown as IAgent)).rejects.toThrow(containedCallRefusal('plan_task', {})!.text);
+    expect(calls.map((c) => [c.name, c.held === true])).toEqual([['plan_task', false], ['http_request', false], ['plan_task', true]]);
+  });
+
+  it('records a request the engine refuses before sending, without counting it as a read', async () => {
+    const calls: Call[] = [];
+    const http = canned(httpRequestTool as ToolEntry, calls, httpAnswer);
+    await expect(http.handler(gql('{ shop { name } }', {}), undefined as unknown as IAgent)).rejects.toThrow(/^Blocked/);
+    expect(calls.map((c) => c.name)).toEqual(['http_request']);
+    expect(readStore(calls)).toBe(false);
+  });
+
   it('marks a deciding call the held chat refused as late', () => {
     expect(late([read, call('bulk_plan', {}, true)])).toBe(true);
     expect(late([call('bulk_plan'), read])).toBe(false);
