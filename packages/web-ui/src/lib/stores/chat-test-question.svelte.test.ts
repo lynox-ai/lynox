@@ -24,6 +24,8 @@ let stopPoll: (() => void) | null = null;
 let pendingFails = false;
 /** Events the next run streams before its end. */
 let runEvents: Array<[string, unknown]> = [];
+/** When set, the next run stays open after its events until this resolves (a run's end closes its cards). */
+let runOpenUntil: Promise<void> | null = null;
 
 beforeEach(async () => {
 	vi.stubGlobal('navigator', { onLine: true });
@@ -35,6 +37,7 @@ beforeEach(async () => {
 	active = { runs: [] };
 	pendingFails = false;
 	runEvents = [];
+	runOpenUntil = null;
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
 		const url = String(input);
 		if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
@@ -42,7 +45,7 @@ beforeEach(async () => {
 		if (url.endsWith('/pending-prompt')) return pendingFails ? json({}, 500) : json(pending);
 		if (url.endsWith('/run')) {
 			const enc = new TextEncoder();
-			const body = new ReadableStream<Uint8Array>({ start(c) { for (const [event, data] of runEvents) c.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); c.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ result: 'ok' })}\n\n`)); c.close(); } });
+			const body = new ReadableStream<Uint8Array>({ async start(c) { for (const [event, data] of runEvents) c.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); if (runOpenUntil !== null) await runOpenUntil; c.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ result: 'ok' })}\n\n`)); c.close(); } });
 			return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 		}
 		return json({ messages: [], activeRun: null });
@@ -100,20 +103,27 @@ describe('a member\'s test question, as the owner\'s client is told of it', () =
 		});
 	}
 
-	for (const [event, data] of [
-		['prompt', { question: 'Which list?', options: ['A'], promptId: 'n1' }],
-		['prompt_tabs', { questions: [{ question: 'Shop?' }], promptId: 'n2' }],
-		['secret_prompt', { name: 'SHOP_TOKEN', prompt: 'Token?', promptId: 'n3' }],
-		['mail_connect_prompt', { promptId: 'n4', id: 'a', displayName: 'Shop', address: 'shop@example.org', preset: 'custom', type: 'personal', imap: {}, smtp: {} }],
+	for (const [event, data, card] of [
+		['prompt', { question: 'Which list?', options: ['A'], promptId: 'n1' }, () => store.getPendingPermission()],
+		['prompt_tabs', { questions: [{ question: 'Shop?' }], promptId: 'n2' }, () => store.getPendingTabsPrompt()],
+		['secret_prompt', { name: 'SHOP_TOKEN', prompt: 'Token?', promptId: 'n3' }, () => store.getPendingSecretPrompt()],
+		['mail_connect_prompt', { promptId: 'n4', id: 'a', displayName: 'Shop', address: 'shop@example.org', preset: 'custom', type: 'personal', imap: {}, smtp: {} }, () => store.getPendingMailConnect()],
 	] as const) {
 		it(`a ${event} event of the chat's own run replaces the test line`, async () => {
 			pending = TEST_QUESTION;
 			await store.checkPendingPrompt();
 			expect(store.getPendingTestQuestion(), 'positive control').not.toBeNull();
 			runEvents = [[event, data]];
-			await store.sendMessage('go');
+			let end!: () => void;
+			runOpenUntil = new Promise<void>((r) => { end = r; });
+			const sent = store.sendMessage('go');
 			await settle();
+			// While the run is open (its end closes its cards):
 			expect(store.getPendingTestQuestion()).toBeNull();
+			expect(card(), 'the new question\'s card is open in its place').not.toBeNull();
+			end();
+			await sent;
+			await settle();
 		});
 	}
 
