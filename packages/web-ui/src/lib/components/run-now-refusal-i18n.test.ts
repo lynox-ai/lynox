@@ -86,4 +86,18 @@ describe('the Run-now refusal reaches its owner', () => {
     expect(answers.length, 'an errorResponse in the branch has a form this check cannot read').toBe(branch.split('errorResponse(').length - 1);
     for (const m of answers) expect(m[1] === undefined || m[1].trim() === 'undefined', `a 409 in the already-running branch stamps a code: ${m[0]}`).toBe(true);
   });
+
+  it('a wait on another person\'s test question has its own code, and the view names the tester from it', () => {
+    // The engine half: its own code, and the address in its own field rather than in the text.
+    expect(ROUTE).toMatch(/errorResponse\(res, 409, '[^']+', 'awaiting_hand_test', outcome\.tester !== undefined \? \{ tester: outcome\.tester \} : undefined\)/);
+    // The view half: it switches on that code and builds the line from the body's tester and
+    // whether this row offers "Stop run" now.
+    expect(VIEW).toMatch(/res\.json\(\)[\s\S]{0,200}?code === 'awaiting_hand_test' \? handTestWaitText\(testerOf\(body\), trigger\.stoppable === true\)/);
+    for (const key of ['triggers.run_awaiting_hand_test', 'triggers.run_awaiting_hand_test_anon', 'triggers.run_awaiting_hand_test_stop']) {
+      const line = new RegExp(`'${key.replace(/\./g, '\\.')}':\\s*\\{([\\s\\S]*?)\\},`).exec(I18N);
+      expect(line, `${key} has to exist`).not.toBeNull();
+      expect(line![1]).toMatch(/\bde:\s*'[^']{20,}'/);
+      expect(line![1]).toMatch(/\ben:\s*'[^']{20,}'/);
+    }
+  });
 });

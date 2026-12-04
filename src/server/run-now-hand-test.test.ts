@@ -13,7 +13,8 @@ import type { RequestPrincipal } from '../core/request-principal.js';
  * "Run now" on a plan that waits for an answer from a mandate's test run by hand, through a real
  * engine, the real route and the real worker loop. Only that mandate answers such a question, so
  * the owner is told whose answer the start waits for (`awaiting_hand_test`, the address in its
- * own field), while the mandate that tests it keeps "waiting for your answer". An ordinary
+ * own field), whether the test run still waits in this process or not, while the mandate that
+ * tests it, under the grant it asked under, keeps "waiting for your answer". An ordinary
  * question keeps `awaiting_answer` for the owner. Every refusal leaves the plan and its question
  * as they were.
  */
@@ -34,6 +35,7 @@ describe('Run now on a plan waiting for a mandate\'s test question (real engine)
   let engine: Engine;
   let ownerCookie: string;
   let mandateCookie: string;
+  let laterGrantCookie: string;
 
   beforeAll(async () => {
     for (const k of ENV) saved[k] = process.env[k];
@@ -58,9 +60,15 @@ describe('Run now on a plan waiting for a mandate\'s test question (real engine)
       kind: 'mandate', email: IDA.kind === 'mandate' ? IDA.email : '', display: 'IDA', mandate_id: 'TEST-MANDATE-RUN-NOW',
       mandate_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
     })?.token;
+    // The same address under a later grant: another grant, which the answer routes refuse.
+    const later = loginSession(SECRET, {
+      kind: 'mandate', email: 'ida@example.invalid', display: 'IDA', mandate_id: 'TEST-MANDATE-RUN-NOW-LATER',
+      mandate_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    })?.token;
     const o = loginSession(SECRET, null)?.token;
-    if (m === undefined || o === undefined) throw new Error('fixture: no cookie');
+    if (m === undefined || o === undefined || later === undefined) throw new Error('fixture: no cookie');
     mandateCookie = m;
+    laterGrantCookie = later;
     ownerCookie = o;
   }, 120_000);
 
@@ -126,6 +134,40 @@ describe('Run now on a plan waiting for a mandate\'s test question (real engine)
     const res = await ask(`/api/triggers/${id}/run`, mandateCookie);
     expect([res.status, res.json['code'], res.json['error'], res.json['tester']]).toEqual([409, 'awaiting_answer', OWN_TEXT, undefined]);
     expect(state(id, promptId)).toEqual(UNTOUCHED);
+  }, 60_000);
+
+  it('the same address under a later grant cannot answer it either, so it is told whose answer the start waits for', async () => {
+    const { id, promptId } = waitingPlan(true);
+    const res = await ask(`/api/triggers/${id}/run`, laterGrantCookie);
+    expect([res.status, res.json['code'], res.json['error'], res.json['tester']]).toEqual([409, 'awaiting_hand_test', OWNER_TEXT, 'ida@example.invalid']);
+    expect(state(id, promptId)).toEqual(UNTOUCHED);
+  }, 60_000);
+
+  /** A run of this process parked on the plan's question: it stays in `activeTasks` while it waits. */
+  const live = (id: string): () => void => {
+    const active = (engine.getWorkerLoop() as unknown as { activeTasks: Map<string, unknown> }).activeTasks;
+    active.set(id, { effect: 'run_agent' });
+    return () => { active.delete(id); };
+  };
+
+  it('while the test run still waits in this process, the owner is told whose answer it waits for, not "already running"', async () => {
+    const { id, promptId } = waitingPlan(true);
+    const end = live(id);
+    try {
+      const res = await ask(`/api/triggers/${id}/run`, ownerCookie);
+      expect([res.status, res.json['code'], res.json['tester']]).toEqual([409, 'awaiting_hand_test', 'ida@example.invalid']);
+      expect(state(id, promptId)).toEqual(UNTOUCHED);
+    } finally { end(); }
+  }, 60_000);
+
+  it('control: a live run waiting on an ordinary question still answers "already running"', async () => {
+    const { id, promptId } = waitingPlan(false);
+    const end = live(id);
+    try {
+      const res = await ask(`/api/triggers/${id}/run`, ownerCookie);
+      expect([res.status, res.json['code'], res.json['error']]).toEqual([409, undefined, 'Trigger is already running']);
+      expect(state(id, promptId)).toEqual(UNTOUCHED);
+    } finally { end(); }
   }, 60_000);
 
   it('control: an ordinary question of the same mandate keeps awaiting_answer for the owner', async () => {

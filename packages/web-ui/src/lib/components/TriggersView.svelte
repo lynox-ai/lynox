@@ -293,14 +293,14 @@
 				// PARKED on a question is also refused, and there the owner's next move is
 				// to answer it — a sentence they never saw while this branch showed one
 				// fixed string and never read the body.
-				const body: unknown = await res.json().catch(() => undefined);
-				const code = body !== null && typeof body === 'object' ? (body as { code?: unknown }).code : undefined;
+				// A question from another person's test run by hand (`awaiting_hand_test`): only
+				// that person answers it, so the toast names whose answer the start waits for, and
+				// points to "Stop run" only when this row offers it right now.
+				const body: { code?: unknown } | null | undefined = await res.json().catch(() => undefined);
+				const code = body?.code;
 				const who = pausedWhoText(trigger.paused_who);
-				// A question from another person's test run by hand: only that person answers it,
-				// so the toast names whose answer the start waits for, and points to "Stop run"
-				// only when this row offers it right now.
-				addToast(code === 'awaiting_hand_test' ? handTestWaitText(testerOf(body), trigger.stoppable === true)
-					: code === 'awaiting_answer' ? t('triggers.run_awaiting_answer')
+				addToast(code === 'awaiting_answer' ? t('triggers.run_awaiting_answer')
+					: code === 'awaiting_hand_test' ? handTestWaitText(testerOf(body), trigger.stoppable === true)
 					: code === 'paused' ? (who !== '' ? tf('triggers.run_paused', { who }) : t('triggers.run_paused_anon'))
 					: t('triggers.run_already'), 'info');
 				// "Already running" — so show it running, and offer its stop.

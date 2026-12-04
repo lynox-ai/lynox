@@ -663,13 +663,14 @@ export interface ActiveTask {
 /** What `runTriggerNow` answers. `leaseUntil` on `already_running` is when the run lease runs
  *  out, the earliest a new run can start; absent when the store could not say.
  *  `awaiting_hand_test`: the open question was asked by a mandate's test run by hand, which only
- *  that mandate answers (`isHandTestQuestion`). `asker` is the question's `created_by` tag, so
- *  the caller can tell the tester from anyone else; `tester` is its address, for the line that
- *  names who the start waits for, absent when the tag carries none. */
+ *  that mandate answers (`isHandTestQuestion`). `asker` and `askerGrant` are the question's
+ *  `created_by` tag and `mandate_id`, so the caller can tell the tester from anyone else, a later
+ *  grant for the same address included; `tester` is its address, for the line that names who
+ *  the start waits for, absent when the tag carries none. */
 export type RunTriggerNowOutcome =
   | { ok: true }
   | { ok: false; reason: 'already_running'; leaseUntil?: string }
-  | { ok: false; reason: 'awaiting_hand_test'; asker: string; tester?: string }
+  | { ok: false; reason: 'awaiting_hand_test'; asker: string; askerGrant: string | null; tester?: string }
   | { ok: false; reason: 'not_found' | 'awaiting_answer' | 'awaits_owner_stamp' | 'runs_on_events' | 'paused' };
 
 export type StopHandle = 'wait' | 'session' | 'signal';
@@ -1603,6 +1604,15 @@ export class WorkerLoop {
     // A webhook trigger runs with an event's values. Started
     // by hand it would have none, and run with the trigger's own instead.
     if (trigger.source === 'webhook') return { ok: false, reason: 'runs_on_events' };
+    // A question from a mandate's test run by hand is answered only by that mandate, so for
+    // anyone else neither "already running" nor "answer it" names a step they can take. Asked
+    // before the running check: a parked run of this process stays in `activeTasks` while it
+    // waits, and that is when the owner's row offers "Stop run". A read, before any lease.
+    const handTest = trigger.status === 'waiting' ? this.engine.getPromptStore()?.getPendingForTrigger(trigger.id) : undefined;
+    if (handTest !== undefined && isHandTestQuestion(handTest) && handTest.created_by !== null) {
+      const tester = handTestOf(handTest);
+      return { ok: false, reason: 'awaiting_hand_test', asker: handTest.created_by, askerGrant: handTest.mandate_id, ...(tester !== undefined ? { tester } : {}) };
+    }
     if (this.activeTasks.has(trigger.id)) return this.#alreadyRunning(trigger.id);
     // ⛔ A trigger with an OPEN QUESTION is running too, and after a restart
     // `activeTasks` cannot say so. In-process the guard above covers it; in the next
@@ -1640,15 +1650,7 @@ export class WorkerLoop {
     // repair and not a courtesy.
     const promptStore = this.engine.getPromptStore();
     const open = promptStore?.getPendingForTrigger(trigger.id);
-    if (open && trigger.status === 'waiting') {
-      // A mandate's test question is not the caller's to answer unless the caller is that
-      // mandate: say whose answer the start waits for, and let the route tell the two apart.
-      if (isHandTestQuestion(open) && open.created_by !== null) {
-        const tester = handTestOf(open);
-        return { ok: false, reason: 'awaiting_hand_test', asker: open.created_by, ...(tester !== undefined ? { tester } : {}) };
-      }
-      return { ok: false, reason: 'awaiting_answer' };
-    }
+    if (open && trigger.status === 'waiting') return { ok: false, reason: 'awaiting_answer' };
     if (open) promptStore?.expirePendingForTrigger(trigger.id, 'plan_ended');
     // A run another engine process holds counts as running too. A lost run does not stop
     // a manual one: running it again is what the person asked for.
