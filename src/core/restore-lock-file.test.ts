@@ -1,0 +1,243 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BackupManager } from './backup.js';
+import { reloadConfig } from './config.js';
+import {
+  RESTORE_LOCK_FILE,
+  RESTORE_LOCK_GARBLED_MS,
+  RESTORE_LOCK_UNCHECKED,
+  RESTORE_RUNNING,
+  SYSTEM_PROCESS_FACTS,
+  _resetRestoreLockForTests,
+  _setRestoreLockFactsForTests,
+  releaseRestoreLock,
+  restoreLockHolder,
+  restoreLockRefusal,
+  startTicksFromStat,
+  takeRestoreLock,
+  type ProcessFacts,
+} from './restore-lock.js';
+
+// The restore lock across processes: a lock file in the data dir that a second process on the same
+// data dir finds held, and that a holder proven gone does not keep held.
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const CHILD = join(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'restore-lock-child.ts');
+const LINUX = process.platform === 'linux';
+
+let tmp: string;
+let data: string;
+const saved: Record<string, string | undefined> = {};
+
+beforeEach(() => {
+  _resetRestoreLockForTests();
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), 'lynox-restore-lock-file-')));
+  data = join(tmp, 'data');
+  mkdirSync(join(data, 'memory'), { recursive: true });
+  for (const k of ['LYNOX_DATA_DIR', 'LYNOX_DIR', 'LYNOX_MANAGED_INSTANCE_ID']) saved[k] = process.env[k];
+  process.env['LYNOX_DATA_DIR'] = data;
+  delete process.env['LYNOX_DIR'];
+  delete process.env['LYNOX_MANAGED_INSTANCE_ID'];
+  reloadConfig();
+});
+
+afterEach(() => {
+  _resetRestoreLockForTests();
+  for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  reloadConfig();
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+const lockPath = (): string => join(data, RESTORE_LOCK_FILE);
+
+/** A lock file as another process would have written it. */
+function writeForeignLock(over: Partial<Record<string, unknown>> = {}): void {
+  writeFileSync(lockPath(), JSON.stringify({
+    who: 'restore', identity: SYSTEM_PROCESS_FACTS.identity(), bootId: 'boot-a', pid: 4242,
+    startTicks: '1000', token: 'someone-else', at: Date.now(), ...over,
+  }));
+}
+
+/** Process facts that answer as given; the defaults describe the foreign lock above as alive. */
+function facts(over: Partial<ProcessFacts> = {}): ProcessFacts {
+  return {
+    identity: () => SYSTEM_PROCESS_FACTS.identity(),
+    bootId: () => 'boot-a',
+    alive: () => true,
+    startTicks: (pid) => (pid === 4242 ? '1000' : '2000'),
+    ...over,
+  };
+}
+
+/** A child process on the same data dir that takes the lock; resolves once it has. */
+function childTakes(mode: 'hold' | 'exit'): Promise<{ child: ChildProcessWithoutNullStreams; line: string; closed: Promise<number | null> }> {
+  return new Promise((resolve, reject) => {
+    // TMPDIR too: the child's tsx keeps its cache there, and it goes with the test's directory.
+    const env: NodeJS.ProcessEnv = { ...process.env, NODE_NO_WARNINGS: '1', HOME: tmp, TMPDIR: tmp };
+    delete env['ANTHROPIC_API_KEY'];
+    delete env['MISTRAL_API_KEY'];
+    const child = spawn(process.execPath, ['--import', 'tsx', CHILD, data, mode], { env });
+    const closed = new Promise<number | null>((res) => child.on('close', (code) => res(code)));
+    let out = '';
+    let err = '';
+    let done = false;
+    child.stdout.on('data', (d: Buffer) => {
+      out += d.toString();
+      const nl = out.indexOf('\n');
+      if (!done && nl >= 0) { done = true; resolve({ child, line: out.slice(0, nl), closed }); }
+    });
+    child.stderr.on('data', (d: Buffer) => { err += d.toString(); });
+    child.on('error', reject);
+    void closed.then((code) => { if (!done) reject(new Error(`child ended (${String(code)}) before taking the lock: ${out} ${err}`)); });
+  });
+}
+
+describe('restore lock across processes', () => {
+  it('refuses a restore and an import while another process on the same data dir holds the lock, and takes it once that process is killed', async () => {
+    const { child, line, closed } = await childTakes('hold');
+    try {
+      expect(line).toBe(`taken restore ${RESTORE_LOCK_FILE}`);
+      expect(existsSync(lockPath())).toBe(true);
+      // Checked on Linux (the same process, started at the recorded time); elsewhere not checkable.
+      expect(takeRestoreLock('restore', data)).toEqual({ holder: 'restore', unchecked: !LINUX });
+      expect(takeRestoreLock('import', data)).toEqual({ holder: 'restore', unchecked: !LINUX });
+      expect(restoreLockHolder()).toBeNull();
+
+      const m = new BackupManager(data, { backupDir: join(tmp, 'backups'), retentionDays: 30, encrypt: false }, null);
+      const refused = await m.restoreBackup(join(tmp, 'no-such-backup'));
+      expect(refused.code).toBe('restore_in_progress');
+      expect(refused.error).toBe(restoreLockRefusal('restore', 'restore', !LINUX));
+    } finally {
+      child.kill('SIGKILL');
+      await closed;
+    }
+    // Killed outright: its file is still there, and its holder is proven gone.
+    expect(existsSync(lockPath())).toBe(true);
+    expect(takeRestoreLock('import', data)).toBeNull();
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ who: 'import', pid: process.pid });
+  });
+
+  it('a process that exits after taking the lock removes its lock file on the way out', async () => {
+    const { line, closed } = await childTakes('exit');
+    expect(line).toBe(`taken restore ${RESTORE_LOCK_FILE}`);
+    expect(await closed).toBe(0);
+    expect(existsSync(lockPath())).toBe(false);
+  });
+});
+
+describe('restore lock file: when a holder counts as gone', () => {
+  it('takes the file, removes it on release, and leaves no file after a refusal in this process', () => {
+    expect(takeRestoreLock('restore', data)).toBeNull();
+    const info = JSON.parse(readFileSync(lockPath(), 'utf8')) as Record<string, unknown>;
+    expect(info).toMatchObject({ who: 'restore', pid: process.pid, identity: SYSTEM_PROCESS_FACTS.identity() });
+    expect(takeRestoreLock('import', data)).toEqual({ holder: 'restore', unchecked: false });
+    releaseRestoreLock('restore');
+    expect(existsSync(lockPath())).toBe(false);
+  });
+
+  it('a holder alive under the same identity, boot and start time holds it', () => {
+    writeForeignLock();
+    _setRestoreLockFactsForTests(facts());
+    expect(takeRestoreLock('restore', data)).toEqual({ holder: 'restore', unchecked: false });
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ token: 'someone-else' });
+  });
+
+  it('reports the holder the file names', () => {
+    writeForeignLock({ who: 'import' });
+    _setRestoreLockFactsForTests(facts());
+    expect(takeRestoreLock('restore', data)).toEqual({ holder: 'import', unchecked: false });
+  });
+
+  it('a holder whose PID is gone is taken over', () => {
+    writeForeignLock();
+    _setRestoreLockFactsForTests(facts({ alive: (pid) => pid !== 4242 }));
+    expect(takeRestoreLock('restore', data)).toBeNull();
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ pid: process.pid, who: 'restore' });
+  });
+
+  it('a PID alive again under a later process (another start time), as after a container is recreated, is taken over', () => {
+    writeForeignLock();
+    _setRestoreLockFactsForTests(facts({ startTicks: () => '9999' }));
+    expect(takeRestoreLock('restore', data)).toBeNull();
+  });
+
+  it('a lock from another boot is taken over', () => {
+    writeForeignLock({ bootId: 'boot-old' });
+    _setRestoreLockFactsForTests(facts());
+    expect(takeRestoreLock('restore', data)).toBeNull();
+  });
+
+  it('a lock of another identity is held and unchecked, and the refusal names the way out', () => {
+    writeForeignLock({ identity: 'host:elsewhere' });
+    _setRestoreLockFactsForTests(facts({ alive: () => false, bootId: () => 'boot-other' }));
+    const held = takeRestoreLock('restore', data);
+    expect(held).toEqual({ holder: 'restore', unchecked: true });
+    expect(restoreLockRefusal(held!.holder, 'restore', held!.unchecked)).toBe(`${RESTORE_RUNNING} ${RESTORE_LOCK_UNCHECKED}`);
+    expect(RESTORE_LOCK_UNCHECKED).toContain(RESTORE_LOCK_FILE);
+  });
+
+  it('a holder alive whose start time cannot be read is held and unchecked', () => {
+    writeForeignLock();
+    _setRestoreLockFactsForTests(facts({ startTicks: () => null }));
+    expect(takeRestoreLock('restore', data)).toEqual({ holder: 'restore', unchecked: true });
+    writeForeignLock({ startTicks: null });
+    _setRestoreLockFactsForTests(facts());
+    expect(takeRestoreLock('restore', data)).toEqual({ holder: 'restore', unchecked: true });
+  });
+
+  it('a garbled lock file holds while fresh and is taken over once old', () => {
+    writeFileSync(lockPath(), '{"who":"rest');
+    expect(takeRestoreLock('restore', data)).toEqual({ holder: 'restore', unchecked: true });
+    const old = (Date.now() - RESTORE_LOCK_GARBLED_MS - 60_000) / 1000;
+    utimesSync(lockPath(), old, old);
+    expect(takeRestoreLock('restore', data)).toBeNull();
+  });
+
+  it('release removes only its own file, never one another process wrote in its place', () => {
+    expect(takeRestoreLock('restore', data)).toBeNull();
+    writeForeignLock();
+    releaseRestoreLock('restore');
+    expect(restoreLockHolder()).toBeNull();
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ token: 'someone-else' });
+  });
+
+  it('a failed restore removes its lock file', async () => {
+    const m = new BackupManager(data, { backupDir: join(tmp, 'backups'), retentionDays: 30, encrypt: false }, null);
+    const failed = await m.restoreBackup(join(tmp, 'no-such-backup'));
+    expect(failed.success).toBe(false);
+    expect(restoreLockHolder()).toBeNull();
+    expect(existsSync(lockPath())).toBe(false);
+  });
+});
+
+describe('restore lock: process facts', () => {
+  it('the identity is the managed instance id when set, the host name otherwise', () => {
+    process.env['LYNOX_MANAGED_INSTANCE_ID'] = 'inst123';
+    expect(SYSTEM_PROCESS_FACTS.identity()).toBe('instance:inst123');
+    process.env['LYNOX_MANAGED_INSTANCE_ID'] = '  ';
+    expect(SYSTEM_PROCESS_FACTS.identity()).toMatch(/^host:/);
+    delete process.env['LYNOX_MANAGED_INSTANCE_ID'];
+    expect(SYSTEM_PROCESS_FACTS.identity()).toMatch(/^host:/);
+  });
+
+  it('reads the start time after the last parenthesis of the command name', () => {
+    const tail = ['S', ...Array.from({ length: 18 }, (_, i) => String(i + 4)), '777', '23', '24'].join(' ');
+    expect(startTicksFromStat(`12 (node) ${tail}`)).toBe('777');
+    expect(startTicksFromStat(`12 (a) b (c d)) ${tail}`)).toBe('777');
+    expect(startTicksFromStat('12 node S 1')).toBeNull();
+    expect(startTicksFromStat('12 (node) S 1 2')).toBeNull();
+  });
+
+  it.runIf(LINUX)('on Linux, this process has a boot id and a stable start time, and a PID nobody holds is not alive', () => {
+    expect(SYSTEM_PROCESS_FACTS.bootId()).toMatch(/^[0-9a-f-]{36}$/);
+    const ticks = SYSTEM_PROCESS_FACTS.startTicks(process.pid);
+    expect(ticks).toMatch(/^[0-9]+$/);
+    expect(SYSTEM_PROCESS_FACTS.startTicks(process.pid)).toBe(ticks);
+    expect(SYSTEM_PROCESS_FACTS.alive(process.pid)).toBe(true);
+    expect(SYSTEM_PROCESS_FACTS.alive(2 ** 22 + 1)).toBe(false);
+  });
+});

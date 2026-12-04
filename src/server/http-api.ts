@@ -17722,9 +17722,9 @@ export class LynoxHTTPApi {
         // The restore lock is taken here, synchronously, before the shutdown: while a backup restore
         // or another import holds it, this import is refused and nothing is shut down. The lock is
         // handed to `importer.restore` (`lockHeld`), which does not take it again.
-        const lockHeldBy = takeRestoreLock('import');
+        const lockHeldBy = takeRestoreLock('import', getLynoxDir());
         if (lockHeldBy !== null) {
-          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy, 'import'), code: restoreLockCode(lockHeldBy) });
+          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy.holder, 'import', lockHeldBy.unchecked), code: restoreLockCode(lockHeldBy.holder) });
           return;
         }
         lockTaken = true;

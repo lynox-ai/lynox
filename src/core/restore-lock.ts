@@ -1,3 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { closeSync, lstatSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
+
 /**
  * One lock for everything that replaces the data dir in place: a backup restore
  * (`BackupManager.restoreBackup`) and a migration import (`MigrationImporter.restore`).
@@ -8,17 +13,53 @@
  * replaced files; in that window nothing may start a replacement of its own. A taker that failed
  * releases it.
  *
- * Scope: one process (the lock lives in process memory). A restore taken from another process,
- * including a library user running `BackupManager` in its own process, needs a cross-process lock,
- * for example a lock file in the data dir.
+ * Two layers, taken in this order:
+ * - in process memory, so a second taker in the same process is refused without touching the disk;
+ * - a lock file in the data dir (`RESTORE_LOCK_FILE`), so a taker in ANOTHER process on the same
+ *   data dir is refused too (a second engine, or a library user running `BackupManager` in its own
+ *   process).
+ *
+ * A lock file left by a holder that died is taken over only when its holder is PROVEN gone, never
+ * on a guess. A PID alone proves nothing: in a container the engine starts under the same PID
+ * every time, so a dead holder's PID is very likely alive again. The file records who wrote it:
+ * - `identity`: the managed instance id when there is one (stable across a container that is
+ *   recreated), otherwise the host name;
+ * - `bootId`: the kernel's boot id (Linux), which changes when the machine restarts;
+ * - `pid` and `startTicks`: the process and when it started (Linux, `/proc/<pid>/stat`), so a PID
+ *   used again by a later process does not count as the holder.
+ * Gone means: the same identity, and a different boot, or no process under that PID, or one that
+ * started at another time. Anything else (another identity, or a platform where the start time
+ * cannot be read) is held, and the refusal says the lock cannot be checked from here.
+ *
+ * The holder removes its file when it releases the lock, and on process exit, each time only while
+ * the file is still its own. A holder killed outright (out of memory, `kill -9`) leaves it behind;
+ * the next taker with the same identity proves it gone and takes it over.
+ *
+ * Named remainder: two processes that both find the same dead holder's file at the same instant can
+ * both remove it, and the second can remove the first's fresh one. It takes a holder that died and
+ * two starts in one instant. Two processes with the same managed instance id in two containers at
+ * once, on one data dir, see each other as gone: their PIDs live in separate namespaces.
  *
  * Library callers: `BackupManager` is exported from the package entry (`src/index.ts`). A caller
  * that does not end its process after a successful `restoreBackup` keeps the lock held: every later
- * restore and import in that process is refused for the rest of its life.
+ * restore and import on that data dir is refused until that process exits.
  */
 
 /** Who holds the lock. */
 export type RestoreLockHolder = 'restore' | 'import';
+
+/** The lock was held: by whom, and whether by a process this one could not check. */
+export interface RestoreLockRefused {
+  readonly holder: RestoreLockHolder;
+  /**
+   * Held through the lock file by a process this one cannot check: another machine or container, a
+   * platform without a readable process start time, or a lock file that could not be read.
+   */
+  readonly unchecked: boolean;
+}
+
+/** The lock file in the data dir. */
+export const RESTORE_LOCK_FILE = '.restore-lock';
 
 /** A restore refused because a restore is running. */
 export const RESTORE_RUNNING = 'A restore is already running, so this one was not started. Wait for the running restore: when it succeeds, the instance restarts. ' +
@@ -36,20 +77,207 @@ export const IMPORT_RUNNING = 'A migration import is already running, so this im
 export const IMPORT_REFUSED_FOR_RESTORE = 'A restore is running, so this import was not started. Wait for the restore: when it succeeds, the instance restarts. ' +
   'If the instance does not restart, the restore did not succeed. Either way, you can then start the import again.';
 
+/** Added to a refusal when the holder could not be checked from this process. */
+export const RESTORE_LOCK_UNCHECKED = 'The lock is held by a process this one cannot check, on another machine or in another container. ' +
+  `If no restore or import is running there, remove the file ${RESTORE_LOCK_FILE} in the data directory, then start again.`;
+
+/** A lock file that does not parse (a writer that died between creating and writing it) is gone after this long. */
+export const RESTORE_LOCK_GARBLED_MS = 10 * 60 * 1000;
+
 /**
  * Kept on `globalThis` under a registered symbol rather than in a module variable: a second copy of
  * this module in the same process (two bundles, or a test runner that loads modules afresh) shares
- * the one lock instead of holding a lock of its own.
+ * the one lock, and the one token its lock files carry, instead of holding its own.
  */
 const SLOT = Symbol.for('lynox.restore-lock');
-type Slot = { holder: RestoreLockHolder | null };
-const slot: Slot = ((globalThis as Record<symbol, unknown>)[SLOT] as Slot | undefined) ?? { holder: null };
+type Slot = { holder: RestoreLockHolder | null; file: string | null; token: string; exitHook: boolean };
+const found = (globalThis as Record<symbol, unknown>)[SLOT] as Partial<Slot> | undefined;
+// A copy of an older version of this module may have left a slot without the file fields.
+const slot: Slot = Object.assign(found ?? {}, {
+  holder: found?.holder ?? null,
+  file: found?.file ?? null,
+  token: found?.token ?? randomUUID(),
+  exitHook: found?.exitHook ?? false,
+});
 (globalThis as Record<symbol, unknown>)[SLOT] = slot;
 
+interface LockInfo {
+  readonly who: RestoreLockHolder;
+  readonly identity: string;
+  readonly bootId: string | null;
+  readonly pid: number;
+  readonly startTicks: string | null;
+  readonly token: string;
+  readonly at: number;
+}
+
+/** What tells this process apart from another one; a seam for tests. */
+export interface ProcessFacts {
+  identity(): string;
+  bootId(): string | null;
+  /** Whether a process with this PID exists, as far as this process can see. */
+  alive(pid: number): boolean;
+  /** When the process with this PID started, in clock ticks since boot, or null when it cannot be read. */
+  startTicks(pid: number): string | null;
+}
+
+function readTrimmed(path: string): string | null {
+  try {
+    const text = readFileSync(path, 'utf8').trim();
+    return text === '' ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+export const SYSTEM_PROCESS_FACTS: ProcessFacts = {
+  identity(): string {
+    const instance = process.env['LYNOX_MANAGED_INSTANCE_ID']?.trim() ?? '';
+    return instance !== '' ? `instance:${instance}` : `host:${hostname()}`;
+  },
+  bootId(): string | null {
+    return readTrimmed('/proc/sys/kernel/random/boot_id');
+  },
+  alive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      // EPERM: it exists, under another user.
+      return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+    }
+  },
+  startTicks(pid: number): string | null {
+    const stat = readTrimmed(`/proc/${String(pid)}/stat`);
+    return stat === null ? null : startTicksFromStat(stat);
+  },
+};
+
+/**
+ * The start time out of a `/proc/<pid>/stat` line, or null when the line is not one. `pid (comm)
+ * state ppid …`: comm may hold spaces and parentheses, so the fields after it are counted from its
+ * LAST closing parenthesis. Start time is field 22, the 20th after comm.
+ */
+export function startTicksFromStat(stat: string): string | null {
+  const close = stat.lastIndexOf(')');
+  if (close < 0) return null;
+  const ticks = stat.slice(close + 2).split(' ')[19];
+  return ticks !== undefined && /^[0-9]+$/.test(ticks) ? ticks : null;
+}
+
+let facts: ProcessFacts = SYSTEM_PROCESS_FACTS;
+
+function parse(text: string): LockInfo | null {
+  try {
+    const v = JSON.parse(text) as Partial<LockInfo>;
+    if ((v.who === 'restore' || v.who === 'import') && typeof v.identity === 'string'
+      && (v.bootId === null || typeof v.bootId === 'string')
+      && typeof v.pid === 'number' && Number.isInteger(v.pid) && v.pid > 0
+      && (v.startTicks === null || typeof v.startTicks === 'string')
+      && typeof v.token === 'string' && typeof v.at === 'number' && Number.isFinite(v.at)) {
+      return { who: v.who, identity: v.identity, bootId: v.bootId, pid: v.pid, startTicks: v.startTicks, token: v.token, at: v.at };
+    }
+  } catch { /* garbled: decided by its mtime */ }
+  return null;
+}
+
+/** The lock file as it is on disk; `null` when there is none. */
+function readLock(path: string): { info: LockInfo } | { garbled: number } | null {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  const info = parse(text);
+  if (info !== null) return { info };
+  try {
+    return { garbled: lstatSync(path).mtimeMs };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/** Whether the holder of `info` is proven gone, or else whether it could be checked at all. */
+function judge(info: LockInfo): 'gone' | 'held' | 'unchecked' {
+  if (info.token === slot.token) return 'gone'; // this process's own, and the slot no longer holds it
+  if (info.identity !== facts.identity()) return 'unchecked';
+  const bootId = facts.bootId();
+  if (info.bootId !== null && bootId !== null && info.bootId !== bootId) return 'gone';
+  if (!facts.alive(info.pid)) return 'gone';
+  const ticks = facts.startTicks(info.pid);
+  if (info.startTicks === null || ticks === null) return 'unchecked';
+  return ticks === info.startTicks ? 'held' : 'gone';
+}
+
+function unlinkQuiet(path: string): void {
+  try { unlinkSync(path); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+}
+
+/** Remove the lock file at `path`, only while it is this process's own. */
+function removeOwn(path: string): void {
+  const lock = readLock(path);
+  if (lock !== null && 'info' in lock && lock.info.token === slot.token) unlinkQuiet(path);
+}
+
+/** Take the lock file at `path`, or say who holds it. A file whose holder is proven gone is removed first. */
+function takeFile(path: string, who: RestoreLockHolder): RestoreLockRefused | null {
+  const info: LockInfo = {
+    who,
+    identity: facts.identity(),
+    bootId: facts.bootId(),
+    pid: process.pid,
+    startTicks: facts.startTicks(process.pid),
+    token: slot.token,
+    at: Date.now(),
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let fd: number;
+    try {
+      fd = openSync(path, 'wx', 0o600);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      const lock = readLock(path);
+      if (lock === null) continue; // released between the two calls: try again
+      if ('garbled' in lock) {
+        if (Date.now() - lock.garbled <= RESTORE_LOCK_GARBLED_MS) return { holder: 'restore', unchecked: true };
+      } else {
+        const verdict = judge(lock.info);
+        if (verdict !== 'gone') return { holder: lock.info.who, unchecked: verdict === 'unchecked' };
+      }
+      unlinkQuiet(path);
+      continue;
+    }
+    try {
+      writeSync(fd, JSON.stringify(info));
+    } catch (err) {
+      closeSync(fd);
+      unlinkQuiet(path);
+      throw err;
+    }
+    closeSync(fd);
+    return null;
+  }
+  // Twice removed and taken by someone else in between: report what is there now.
+  const lock = readLock(path);
+  return { holder: lock !== null && 'info' in lock ? lock.info.who : 'restore', unchecked: true };
+}
+
+function onExit(): void {
+  if (slot.file === null) return;
+  try { removeOwn(slot.file); } catch { /* exiting: nothing more to do */ }
+}
+
 /** The refusal text for `taker`, which found the lock held by `holder`. */
-export function restoreLockRefusal(holder: RestoreLockHolder, taker: RestoreLockHolder): string {
-  if (taker === 'restore') return holder === 'restore' ? RESTORE_RUNNING : RESTORE_REFUSED_FOR_IMPORT;
-  return holder === 'import' ? IMPORT_RUNNING : IMPORT_REFUSED_FOR_RESTORE;
+export function restoreLockRefusal(holder: RestoreLockHolder, taker: RestoreLockHolder, unchecked = false): string {
+  const text = taker === 'restore'
+    ? (holder === 'restore' ? RESTORE_RUNNING : RESTORE_REFUSED_FOR_IMPORT)
+    : (holder === 'import' ? IMPORT_RUNNING : IMPORT_REFUSED_FOR_RESTORE);
+  return unchecked ? `${text} ${RESTORE_LOCK_UNCHECKED}` : text;
 }
 
 /** The result code of a refusal because `holder` holds the lock. */
@@ -58,29 +286,58 @@ export function restoreLockCode(holder: RestoreLockHolder): 'restore_in_progress
 }
 
 /**
- * Take the lock for `who`. Returns null when taken, or who holds it when refused; never waits.
- * Synchronous, so nothing runs between the check and the take.
+ * Take the lock for `who` on the data dir `dataDir`. Returns null when taken, or who holds it when
+ * refused; never waits. Synchronous, so nothing in this process runs between the check and the take.
+ * Throws when the lock file cannot be written for another reason than being held; the lock is then
+ * not taken.
  */
-export function takeRestoreLock(who: RestoreLockHolder): RestoreLockHolder | null {
-  if (slot.holder !== null) return slot.holder;
+export function takeRestoreLock(who: RestoreLockHolder, dataDir: string): RestoreLockRefused | null {
+  if (slot.holder !== null) return { holder: slot.holder, unchecked: false };
+  const path = join(dataDir, RESTORE_LOCK_FILE);
+  const refused = takeFile(path, who);
+  if (refused !== null) return refused;
   slot.holder = who;
+  slot.file = path;
+  if (!slot.exitHook) {
+    slot.exitHook = true;
+    process.on('exit', onExit);
+  }
   return null;
 }
 
-/** Release the lock, if `who` holds it. */
+/** Release the lock, if `who` holds it, and remove its lock file. */
 export function releaseRestoreLock(who: RestoreLockHolder): void {
-  if (slot.holder === who) slot.holder = null;
+  if (slot.holder !== who) return;
+  slot.holder = null;
+  const file = slot.file;
+  slot.file = null;
+  // A file that cannot be removed stays this process's: another process finds it held until this
+  // one exits (the exit hook tries again), this process takes it over as its own.
+  if (file !== null) {
+    try { removeOwn(file); } catch { /* see above */ }
+  }
 }
 
-/** Who holds the lock now, or null. */
+/** Who holds the lock in this process now, or null. */
 export function restoreLockHolder(): RestoreLockHolder | null {
   return slot.holder;
 }
 
 /**
- * TEST ONLY: free the lock. A successful restore or import holds it until the process exits, which a
- * test worker running several cases does not do.
+ * TEST ONLY: free the lock and remove this process's lock file. A successful restore or import holds
+ * it until the process exits, which a test worker running several cases does not do.
  */
 export function _resetRestoreLockForTests(): void {
+  const file = slot.file;
   slot.holder = null;
+  slot.file = null;
+  if (file !== null) {
+    try { removeOwn(file); } catch { /* the test's directory may be gone already */ }
+  }
+  facts = SYSTEM_PROCESS_FACTS;
+}
+
+/** TEST ONLY: answer the process questions from `next` until the next reset. */
+export function _setRestoreLockFactsForTests(next: ProcessFacts): void {
+  facts = next;
 }

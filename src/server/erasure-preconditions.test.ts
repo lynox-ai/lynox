@@ -469,13 +469,13 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
   }, 60_000);
 
   it('refuses while the restore lock is held, as after a successful restore before its exit', async () => {
-    expect(takeRestoreLock('restore')).toBeNull();
+    expect(takeRestoreLock('restore', dir)).toBeNull();
     try {
       await expectRefused('backup_running');
     } finally {
       releaseRestoreLock('restore');
     }
-    expect(takeRestoreLock('import')).toBeNull();
+    expect(takeRestoreLock('import', dir)).toBeNull();
     try {
       await expectRefused('backup_running');
     } finally {

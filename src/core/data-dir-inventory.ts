@@ -170,6 +170,11 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
     why: 'who holds the one slot an export and an erasure share (`export-slot.ts`): across processes, since the export command runs beside the HTTP API. Bound to this container\'s running jobs, so it never travels',
   },
   {
+    name: '.restore-lock', kind: 'file', secret: false, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
+    erase: keep('the lock a restore or a migration import holds while it replaces the data dir; it names a process and a time, no content'),
+    why: 'who holds the restore lock (`restore-lock.ts`) for other processes on the same data dir: a restore or import running elsewhere refuses this one. Bound to a running process, so it never travels',
+  },
+  {
     name: 'owner-sessions-generation', kind: 'file', secret: true, backup: false, migrate: false, export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
     erase: keep('the live generation of the owner\'s sessions; it names a number, no content, and erasing it would let ended sessions back in'),
     why: 'a copy of the live generation of the owner\'s sessions kept beside engine.db (`owner-sessions.ts`), so a restored, imported or missing engine.db cannot bring an older generation back and with it the sessions ended since. Carried by a backup it would go back with the backup, which is the one thing it is for not doing. `secret`, though it holds no secret: so the shell tool is refused it and a file tool asks first, as for every file the sessions rest on',

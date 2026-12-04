@@ -165,7 +165,7 @@ describe('the restore lock', { timeout: 30_000 }, () => {
   });
 
   it('refuses an import while another import holds the lock, with the import text', () => {
-    expect(takeRestoreLock('import')).toBeNull();
+    expect(takeRestoreLock('import', data)).toBeNull();
     expect(() => receivedImporter().restore()).toThrow(IMPORT_RUNNING);
     expect(restoreLockHolder()).toBe('import');
   });
@@ -183,7 +183,7 @@ describe('the restore lock', { timeout: 30_000 }, () => {
   });
 
   it('with lockHeld, runs under the lock its caller took, does not take it again, and keeps it on success', () => {
-    expect(takeRestoreLock('import')).toBeNull();
+    expect(takeRestoreLock('import', data)).toBeNull();
     const importer = receivedImporter();
     let inside: unknown = 'not called';
     importer.restore(() => { if (inside === 'not called') inside = restoreLockHolder(); }, { lockHeld: true });
@@ -194,13 +194,13 @@ describe('the restore lock', { timeout: 30_000 }, () => {
   it('with lockHeld, refuses when the caller does not hold the lock for an import, and leaves a restore\'s lock alone', () => {
     expect(() => receivedImporter().restore(undefined, { lockHeld: true })).toThrow('does not hold the restore lock');
     expect(restoreLockHolder()).toBeNull();
-    expect(takeRestoreLock('restore')).toBeNull();
+    expect(takeRestoreLock('restore', data)).toBeNull();
     expect(() => receivedImporter().restore(undefined, { lockHeld: true })).toThrow('does not hold the restore lock');
     expect(restoreLockHolder()).toBe('restore');
   });
 
   it('with lockHeld, frees the lock when the import throws', () => {
-    expect(takeRestoreLock('import')).toBeNull();
+    expect(takeRestoreLock('import', data)).toBeNull();
     const importer = receivedImporter();
     vi.spyOn(importer as unknown as { restoreLocked: () => unknown }, 'restoreLocked').mockImplementation(() => { throw new Error('import failed'); });
     expect(() => importer.restore(undefined, { lockHeld: true })).toThrow('import failed');
