@@ -4289,6 +4289,7 @@ export class BulkLedger {
   private familyRoot(runId: string): string {
     let root = runId;
     const seen = new Set<string>();
+    // run-group-starter: a synchronous walk up this ledger's own rows; it ends within this call and reports no spend.
     for (;;) {
       seen.add(root);
       const up = this.runRow(root)?.source_run_id ?? null;
