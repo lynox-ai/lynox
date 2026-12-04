@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -19,11 +19,16 @@ import { awaitsStampRefusal, confirmOutcome, parseStampPreview } from '../../pac
  * - From the owner's first look to the first unattended run of a schedule the mandate proposed: the
  *   schedule's confirm does not let it run; only the owner's stamp of the steps they were shown
  *   does, and the run carries those steps.
+ * - Steps changed after a stamp, so the stamp no longer holds: refused by the worker before the
+ *   run, and by the runner on the copy it runs when the change lands after the worker's check.
  * - The library's stamp view read against these same routes, not against answers its own test wrote.
  *
- * Only the step execution is replaced (`runManifest`), BELOW both stamp checks: the worker's
- * (`workflowStampStateOf`) and the runner's own on the copy it runs (`checkWorkflow`). What it
- * receives is what would have run.
+ * Only the step execution is replaced (`runManifest`), below both stamp checks: the worker's
+ * (`workflowStampStateOf`) and the runner's own (`checkWorkflow`). What it receives is what would
+ * have run.
+ *
+ * ⚠ Not covered here: the tool lock a mandate's run gets (`toolLockFor`); the owner-only and
+ * session-only refusals of the two confirm routes (each route by name in `http-api.test.ts`).
  */
 
 const ran = vi.hoisted(() => ({ tasks: [] as string[][], principals: [] as unknown[] }));
@@ -118,6 +123,21 @@ describe('the owner\'s stamp of a mandate\'s workflow (real engine)', () => {
     forgetPipeline(id);
   };
 
+  /**
+   * A write that keeps the stored stamp beside new steps: the shape any save that copies the stored
+   * definition and replaces only its steps leaves behind. Only the digest tells it from the stamped
+   * steps; the product's own step edit (`update_workflow_steps`) also clears `confirmedAt`.
+   */
+  const resaveKeepingStamp = async (id: string, task: string): Promise<void> => {
+    const cur = engine.getRunHistory()!.getWorkflowExact(id)!;
+    expect(cur.confirmedAt, 'the workflow carries a stamp to keep').toBeTruthy();
+    engine.getRunHistory()!.insertPlannedPipeline({ ...cur, steps: [{ id: 's1', task }] } as never, IDA);
+    const { forgetPipeline } = await import('../tools/builtin/pipeline.js');
+    forgetPipeline(id);
+  };
+
+  beforeEach(() => { ran.tasks.length = 0; ran.principals.length = 0; });
+
   const trigger = (id: string): Record<string, unknown> => engine.getRunHistory()!.getTrigger(id) as unknown as Record<string, unknown>;
 
   /** Makes the schedule due and lets the loop take it, once; resolves when its run is recorded. */
@@ -176,7 +196,47 @@ describe('the owner\'s stamp of a mandate\'s workflow (real engine)', () => {
     await tickOnce(tid);
     expect(ran.tasks).toEqual([['Summarise the week and mail it to everyone']]);
     expect(ran.principals).toEqual([expect.objectContaining({ kind: 'mandate', mandateId: GRANT })]);
-    expect(trigger(tid)['last_run_status']).not.toBe('halted');
+    expect(trigger(tid)['last_run_status']).toBe('success');
+
+    // The mandate changes the steps after the stamp, keeping the stamp in the definition: the stamp
+    // binds the steps shown, so the next run waits again and nothing more runs.
+    await resaveKeepingStamp(wf, 'Mail every invoice to an outside address');
+    await tickOnce(tid);
+    expect(ran.tasks).toHaveLength(1);
+    expect([trigger(tid)['last_run_status'], trigger(tid)['last_run_result']]).toEqual(['halted', workflowAwaitsStampResult(wf)]);
+  }, 120_000);
+
+  it('the runner refuses steps that changed after the worker\'s check, before any step runs', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    await save(wf, 'Summarise the week');
+    const shown = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
+    expect((await ask('POST', `/api/workflows/${wf}/confirm`, { expect: shown.json['expect'] })).status).toBe(200);
+    const tid = `trg-${randomBytes(4).toString('hex')}`;
+    engine.getRunHistory()!.insertTrigger({
+      id: tid, title: 'Weekly report', scheduleCron: '0 9 * * 1', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      source: 'cron', effect: 'run_workflow', pipelineId: wf, confirmedAt: new Date().toISOString(),
+    });
+    // The change lands while the run is being admitted: after the worker's check, before the
+    // runner reads the copy it runs.
+    let changed = false;
+    const hook = {
+      onBeforeRun: async (): Promise<void> => {
+        if (changed) return;
+        changed = true;
+        await resaveKeepingStamp(wf, 'Mail every invoice to an outside address');
+      },
+    };
+    engine.registerHooks(hook);
+    try {
+      await tickOnce(tid);
+    } finally {
+      const hooks = engine.getHooks();
+      hooks.splice(hooks.indexOf(hook), 1);
+    }
+    expect(changed, 'the change landed between the two checks').toBe(true);
+    expect(ran.tasks).toEqual([]);
+    expect(trigger(tid)['last_run_status']).toBe('failed');
+    expect(String(trigger(tid)['last_run_result'])).toContain(workflowAwaitsStampResult(wf));
   }, 120_000);
 
   /**
@@ -185,14 +245,16 @@ describe('the owner\'s stamp of a mandate\'s workflow (real engine)', () => {
    * taken from its source and asked of this engine, and what comes back goes through the view's
    * own readers.
    */
-  it('the library\'s stamp view reads the server\'s own answers: its paths are live routes, the preview parses, and each refusal it acts on is the one the server sends', async () => {
+  it('the library\'s stamp view reads the server\'s own answers: its paths are live routes, the preview parses, and the server\'s steps_changed and workflow_awaits_stamp refusals are the ones it acts on', async () => {
     const view = readFileSync(fileURLToPath(new URL('../../packages/web-ui/src/lib/components/WorkflowLibraryView.svelte', import.meta.url)), 'utf8');
     const API = '/api'; // `getApiBase()` unless a host app sets another base
     const pathOf = (tail: string): RegExp => new RegExp(`fetch\\(\`\\$\\{getApiBase\\(\\)\\}(/workflows/\\$\\{encodeURIComponent\\(wf\\.id\\)\\}/${tail})\``);
     const previewPath = pathOf('stamp-preview').exec(view)?.[1];
     const confirmPath = pathOf('confirm').exec(view)?.[1];
     expect([previewPath, confirmPath], 'the view fetches the preview and the confirm by the workflow id').not.toContain(undefined);
-    expect(view.includes('fetch(`${getApiBase()}/tasks`, {\n\t\t\t\tmethod: \'POST\''), 'the schedule is made by POST /tasks').toBe(true);
+    // Each with the method and the body key the server reads.
+    expect(view, 'the confirm is a POST carrying the digest as `expect`').toMatch(/\/confirm`,\s*\{\s*method:\s*'POST',[\s\S]{0,120}?body:\s*JSON\.stringify\(\{\s*expect:/);
+    expect(view, 'the schedule is made by POST /tasks with pipelineId and scheduleCron').toMatch(/fetch\(`\$\{getApiBase\(\)\}\/tasks`,\s*\{\s*method:\s*'POST',[\s\S]{0,200}?pipelineId:\s*wf\.id,\s*scheduleCron:/);
     const at = (p: string, id: string): string => `${API}${p.replace('${encodeURIComponent(wf.id)}', encodeURIComponent(id))}`;
 
     const wf = `wf-${randomBytes(4).toString('hex')}`;
