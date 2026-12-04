@@ -163,6 +163,17 @@ describe('a marked part brought into sight', () => {
 		expect(frame.scrollTop).toBe(392);
 	});
 
+	it('a part brought later lets go of the one held before, and leaves none of its listeners behind', () => {
+		const { frame, el } = review(400);
+		const removed: string[] = [];
+		const realRemove = frame.removeEventListener.bind(frame);
+		frame.removeEventListener = ((type: string, fn: EventListenerOrEventListenerObject, o?: boolean | EventListenerOptions) => { removed.push(type); realRemove(type, fn, o); }) as typeof frame.removeEventListener;
+		bringIntoReview(frame, el);
+		expect(removed).toEqual([]);
+		bringIntoReview(frame, el);
+		expect(removed.sort()).toEqual(['keydown', 'pointerdown', 'touchstart', 'wheel']);
+	});
+
 	it('a part brought later replaces the one held before', () => {
 		const { frame, el, move } = review(400);
 		bringIntoReview(frame, el);
