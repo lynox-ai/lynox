@@ -1,62 +1,88 @@
-import { describe, it, expect } from 'vitest';
+// @vitest-environment jsdom
+import { describe, it, expect, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { compile } from 'svelte/compiler';
+import { checkedFragment, type UncheckedWords } from '../utils/allowed-targets.js';
+import { renderSanitizedMarkdown } from '../utils/markdown-render.js';
 
 /**
- * Links in chat answers had no affordance and no target.
+ * A link in a chat answer must read as one at a glance.
  *
- * There is no component renderer in this package's tests, so a source assertion
- * is the only instrument for a Svelte template — the same reasoning, and the
- * same file, as `secret-prompt-frame.test.ts`. What is left in here is the
- * TEMPLATE half: the ABSENCE of the style that caused the complaint, and the
- * presence of the one that answers it. The render pipeline's own assertions
- * moved to `utils/markdown-render.test.ts` when the pipeline became a module —
- * see the note below.
+ * Measured, not read from the source: this file used to assert that the template
+ * carried `prose-a:underline` and no `prose-a:no-underline`. Both held, and the
+ * rendered link still had the body colour and no underline at all, because the
+ * package loads no typography plugin and every `prose-*` class compiles to nothing.
+ * A class in the source says nothing about what reaches the screen. So the
+ * component's own stylesheet is compiled here, put into a document, and the
+ * computed style of a real rendered link is read.
  */
-const RENDERER = readFileSync(
-	fileURLToPath(new URL('./MarkdownRenderer.svelte', import.meta.url)),
-	'utf-8',
-);
+const SOURCE = readFileSync(join(__dirname, 'MarkdownRenderer.svelte'), 'utf-8');
+const WORDS: UncheckedWords = {
+	link: (text, address) => `${text} (${address}, nicht geprüft)`,
+	bare: (address) => `${address} (nicht geprüft)`,
+	image: (address) => `(Bild: ${address}, nicht geprüft)`,
+};
+let scope = '';
+let css = '';
 
-describe('MarkdownRenderer link affordance', () => {
-	/**
-	 * ⚠ THREE TESTS MOVED OUT OF THIS FILE, and this note is here so a reader who
-	 * remembers them does not conclude the requirements were dropped. Names as
-	 * they read NOW, because a note whose point is findability has to be greppable:
-	 *
-	 *   · "⭐ sanitizes to a DOM fragment and mutates nodes, never a string"
-	 *     → became "⭐ asks the sanitizer for NODES, which is what makes the
-	 *       passes node passes" — and it is now an OBSERVED call option rather
-	 *       than a string found in the source.
-	 *   · "runs no string replace inside the sanitized pipeline"
-	 *     → became "⭐ keeps a raw `>` in an attribute inside that attribute —
-	 *       the string rewrite did not". The old one asserted on source text; the
-	 *       new one runs the pipeline and measures the breakout.
-	 *   · "imports the helper it calls" → the component no longer imports the
-	 *     passes, the pipeline does, so the assertion followed the import and the
-	 *     witnesses above cover that the passes actually run.
-	 *
-	 * All three now live in `utils/markdown-render.test.ts`. The reason for the
-	 * move is NOT that the regex slice they used was broken — for this shape a
-	 * de-indented function makes the slice empty, which its own guard caught. It
-	 * is that the property turned out to be RUNNABLE once the pipeline was
-	 * importable, and a witness beats an assertion about text.
-	 *
-	 * What stays here is what is genuinely about the component's template.
-	 */
+beforeAll(() => {
+	css = compile(SOURCE, { filename: 'MarkdownRenderer.svelte', css: 'external', generate: 'client' }).css?.code ?? '';
+	scope = /div\.(svelte-[a-z0-9]+)/.exec(css)?.[1] ?? '';
+	const style = document.createElement('style');
+	style.textContent = css;
+	document.head.append(style);
+});
 
-	/**
-	 * ⭐ The complaint itself. `prose-a:no-underline` left a link distinguishable
-	 * from body text by colour alone — which is also the one channel a
-	 * colour-blind reader may not have. Asserting its ABSENCE is the assertion
-	 * that matters; a fix that adds an underline while leaving the override in
-	 * place would change nothing on screen.
-	 */
-	it('⭐ no longer strips the underline from links', () => {
-		expect(RENDERER).not.toContain('prose-a:no-underline');
+/** A rendered answer with one known link and one address shown as text, as the chat inserts it. */
+function answer(): HTMLElement {
+	const root = document.createElement('div');
+	root.className = `markdown-root ${scope}`;
+	const md = 'Gefunden auf [gold.de](https://www.gold.de/kurse/goldpreis/), dazu [LBMA](https://www.lbma.org.uk).';
+	root.append(checkedFragment(renderSanitizedMarkdown(md), { links: 'checked', allowed: new Set(['https://www.gold.de/kurse/goldpreis/']) }, WORDS, document));
+	document.body.replaceChildren(root);
+	return root;
+}
+
+describe('a link in a chat answer', () => {
+	it('positive control: the component\'s stylesheet compiled and scopes the root', () => {
+		expect(scope).not.toBe('');
+		expect(css).toContain('a[href]');
 	});
 
-	it('gives links a visible underline', () => {
-		expect(RENDERER).toMatch(/prose-a:underline\b/);
+	it('⭐ has the accent colour and an opaque one-pixel underline two pixels below the text, unlike the body text', () => {
+		const root = answer();
+		const links = root.querySelectorAll('a[href]');
+		expect(links).toHaveLength(1);
+		const link = getComputedStyle(links[0]!);
+		const body = getComputedStyle(root.querySelector('p')!);
+		expect(link.color).toBe('var(--color-accent-text)');
+		expect(link.color).not.toBe(body.color);
+		expect(link.textDecorationLine).toBe('underline');
+		expect(body.textDecorationLine).not.toBe('underline');
+		expect(link.textDecorationThickness).toBe('1px');
+		expect(link.textUnderlineOffset).toBe('2px');
+	});
+
+	/** The declared rules, where jsdom cannot compute a value (it does not resolve `currentColor` nor apply `:hover`). */
+	function linkRule(selector: RegExp): CSSStyleRule {
+		const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules])
+			.filter((r): r is CSSStyleRule => r instanceof CSSStyleRule && selector.test(r.selectorText));
+		expect(rules).toHaveLength(1);
+		return rules[0]!;
+	}
+
+	it('draws the underline in the link\'s own colour, opaque', () => {
+		expect(linkRule(/a\[href\]$/).style.textDecorationColor.toLowerCase()).toBe('currentcolor');
+	});
+
+	it('thickens the underline to two pixels on hover', () => {
+		expect(linkRule(/a\[href\]:hover$/).style.textDecorationThickness).toBe('2px');
+	});
+
+	it('the "not checked" note beside it is plain text: no link, no underline', () => {
+		const root = answer();
+		expect(root.textContent).toContain('LBMA (lbma.org.uk, nicht geprüft)');
+		expect(getComputedStyle(root.querySelector('p')!).textDecorationLine).not.toBe('underline');
 	});
 });

@@ -939,6 +939,22 @@
 		letter-spacing: 0.01em;
 	}
 
+	/* A link must read as one at a glance, beside an address shown as text with its "not checked"
+	   note. The `prose-a:*` classes above have no effect: this package loads no typography plugin.
+	   So the link is styled here: the accent colour and an opaque underline (the colour alone sits
+	   too close to the body text), two pixels on hover. The note is text and gets neither. */
+	div :global(a[href]) {
+		color: var(--color-accent-text);
+		text-decoration-line: underline;
+		text-decoration-thickness: 1px;
+		text-decoration-color: currentColor;
+		text-underline-offset: 2px;
+	}
+
+	div :global(a[href]:hover) {
+		text-decoration-thickness: 2px;
+	}
+
 	/* Override Shiki's inline styles to match our theme */
 	:global(.shiki) {
 		background-color: transparent !important;
