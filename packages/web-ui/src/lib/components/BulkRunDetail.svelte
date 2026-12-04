@@ -881,6 +881,9 @@
 				</p>
 			{/if}
 
+			{#if run.retentionBlocked === 'no_vault_key'}
+				<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-retention-blocked">{t('bulk.retention.no_vault_key')}</p>
+			{/if}
 			{#if run.purged}
 				<div class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2 space-y-1" data-testid="bulk-purged">
 					<p class="font-medium">{t('bulk.purged.marker')}</p>

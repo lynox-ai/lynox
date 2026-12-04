@@ -193,6 +193,8 @@ export interface BulkRunDetailData extends BulkRun {
 	/** Until when what the run wrote can be taken back (its last activity plus 90 days). Null or
 	 *  absent where nothing empties it, nothing is to undo, or it was emptied. */
 	undoUntil?: string | null | undefined;
+	/** Emptying idle runs is on and has no effect on this instance (no vault key). Absent on an older engine. */
+	retentionBlocked?: 'no_vault_key' | null | undefined;
 	/** The engine's note on a list read page by page (English). */
 	listNote: string | null;
 	/** A judged run's rule as the owner starts it (owner only), and its hash the start presents. */

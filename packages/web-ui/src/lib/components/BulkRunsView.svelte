@@ -26,6 +26,8 @@
 	// Whether the last load read the run list. Only then does an empty list mean "no runs": a list
 	// that could not be read shows its error alone.
 	let runsRead = $state(false);
+	// Emptying idle runs is on and has no effect here (no vault key): said under the intro.
+	let retentionBlocked = $state<'no_vault_key' | null>(null);
 	let mergeAnswer = $state<{ text: string; ok: boolean; goTo: string | null } | null>(null);
 	// The merge a refusal sent the owner to, marked in the list until the next action.
 	let markedMerge = $state<string | null>(null);
@@ -79,7 +81,9 @@
 			// Bulk runs ship off; a 404 here means the feature is off, not a failure. Any other
 			// failure keeps the list as it was, as for the merges below.
 			if (runRes.ok) {
-				runs = ((await runRes.json()) as { runs: BulkRun[] }).runs;
+				const body = (await runRes.json()) as { runs: BulkRun[]; retentionBlocked?: 'no_vault_key' | null };
+				runs = body.runs;
+				retentionBlocked = body.retentionBlocked ?? null;
 				read = true;
 			} else if (runRes.status === 404) {
 				runs = [];
@@ -148,6 +152,9 @@
 		<section>
 			<h1 class="text-xl font-light tracking-tight mb-2">{t('bulk.title')}</h1>
 			<p class="text-sm text-text-muted mb-4">{t(mandate ? 'bulk.intro_mandate' : 'bulk.intro')}</p>
+			{#if retentionBlocked === 'no_vault_key'}
+				<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2 mb-4" data-testid="bulk-retention-blocked">{t('bulk.retention.no_vault_key')}</p>
+			{/if}
 
 			{#if error}
 				<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger mb-4">{error}</div>

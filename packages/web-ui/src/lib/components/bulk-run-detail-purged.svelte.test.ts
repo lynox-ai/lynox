@@ -121,3 +121,17 @@ describe('an undoable run’s deadline', () => {
 		expect(target.querySelector('[data-testid="bulk-undo-until"]')).toBeNull();
 	});
 });
+
+describe('the note when emptying has no effect', () => {
+	it('stands on the run page without a vault key, and not with one', async () => {
+		run = makeRun({ purged: false, retentionBlocked: 'no_vault_key' });
+		await render();
+		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toBe('Alte Läufe werden nicht nach 90 Tagen geleert: Diese Instanz hat keinen Vault-Schlüssel. Sobald einer gesetzt ist, holt lynox das nach.');
+		unmount(component!);
+		component = undefined;
+		run = makeRun({ purged: false, retentionBlocked: null });
+		await render();
+		expect(target.querySelector('[data-testid="bulk-counts"]')).not.toBeNull();
+		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')).toBeNull();
+	});
+});
