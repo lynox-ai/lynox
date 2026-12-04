@@ -340,7 +340,7 @@ describe('the dialog', () => {
 			expect([...d.querySelectorAll<HTMLElement>('[data-testid="stamp-step"]')].map((s) => s.hasAttribute('data-stamp-changed'))).toEqual([false, false, true, false]);
 		});
 
-		it('back from where Tab would go round, to the first changed part, never past it to the confirm: from a fold button that is the first stop, the head, outside; from a later part as ever', async () => {
+		it('back from where Tab would go round, to the first changed part, never past it to the confirm: from a fold button that is the first stop, the head, outside; from a later part as ever; forwards round to the first stop', async () => {
 			const many = [SHOP, ...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((x, i) => run(`r${String(i)}`, `Schritt ${x}`))];
 			const moved = withSteps(many);
 			moved['expect'] = 'digest-2';
@@ -374,6 +374,10 @@ describe('the dialog', () => {
 			tab(true);
 			expect(document.activeElement).toBe(changed[0]);
 			confirm.focus();
+			expect(tab().defaultPrevented).toBe(true);
+			expect(document.activeElement).toBe(fold);
+			// Forwards from outside, round to the first stop, as ever, never to the confirm.
+			(document.activeElement as HTMLElement).blur();
 			expect(tab().defaultPrevented).toBe(true);
 			expect(document.activeElement).toBe(fold);
 			changed[1]!.focus();
