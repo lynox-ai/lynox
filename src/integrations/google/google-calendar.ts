@@ -292,6 +292,11 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
           if (refusal) return refusal;
         }
 
+        // Each ID goes into the request's path as one segment; one that is not a plain identifier
+        // is refused before any question or request.
+        const idProblem = pathIdProblem(input);
+        if (idProblem !== null) return idProblem;
+
         // Built once: the confirmation shows this object and the request sends it.
         const built = input.action === 'update_event' ? buildEventUpdates(input) : { ok: true as const, updates: {} };
         if (!built.ok) return built.error;
@@ -485,6 +490,24 @@ const UPDATABLE_EVENT_FIELDS: ReadonlySet<string> = new Set([
   'summary', 'description', 'location', 'start', 'end', 'attendees',
   'colorId', 'transparency', 'visibility', 'reminders', 'recurrence', 'status',
 ]);
+
+/**
+ * Why an ID of the call cannot go into the request's path, or `null`. Each is put in as one
+ * segment (`encodeURIComponent`), which leaves `.` as it is. A calendar ID has the form of an
+ * address, dots included, so only one that is empty or is `.` or `..` is refused; an event ID is
+ * an opaque identifier, refused when it is empty or holds `.`, `/` or `%`.
+ */
+function pathIdProblem(input: CalendarInput): string | null {
+  const calendarId: unknown = input.calendar_id;
+  if (calendarId !== undefined && (typeof calendarId !== 'string' || calendarId === '' || calendarId === '.' || calendarId === '..')) {
+    return 'Error: "calendar_id" is not a calendar ID. Pass the calendar ID as Google gives it, or leave it out for the main calendar. Nothing was done.';
+  }
+  const eventId: unknown = input.event_id;
+  if (eventId !== undefined && (typeof eventId !== 'string' || eventId === '' || /[./%]/.test(eventId))) {
+    return 'Error: "event_id" is not a plain event identifier. Pass the event ID as list_events gives it. Nothing was done.';
+  }
+  return null;
+}
 
 /** The guest addresses a create or update would invite; `null` for an action that invites no one. */
 function calendarSendTargets(input: CalendarInput): SendTarget[] | null {

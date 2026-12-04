@@ -127,7 +127,7 @@ function formatFileSize(bytes: string | undefined): string {
 
 /**
  * The files and folders a write action goes to, as the handler writes to them: the folder an upload
- * or a new document lands in (none: My Drive), the file a move takes and the folder it puts it in
+ * or a new document lands in (none or `root`: My Drive), the file a move takes and the folder it puts it in
  * (`root`: My Drive, never a target), and the file a share gives away. `null` for a read. A missing
  * or malformed ID cannot be read (`documentTargets` throws), and unknown counts as foreign.
  */
@@ -135,7 +135,8 @@ function driveWriteTargets(input: DriveInput): SendTarget[] | null {
   const as = (role: 'file' | 'folder', id: unknown): SendTarget[] => documentTargets(id).map((t) => ({ ...t, role }));
   switch (input.action) {
     case 'upload': case 'create_doc':
-      return input.folder_id === undefined ? [] : as('folder', input.folder_id);
+      // `root` is My Drive, as for a move: never a target.
+      return input.folder_id === undefined || input.folder_id === 'root' ? [] : as('folder', input.folder_id);
     case 'move':
       return [...as('file', input.file_id), ...(input.target_folder_id === 'root' ? [] : as('folder', input.target_folder_id))];
     case 'share':

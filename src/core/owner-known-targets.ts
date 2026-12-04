@@ -17,7 +17,9 @@
 // Matching is by exact normalized token (`send-target.ts`): a host never matches a subdomain or a
 // suffix, an address never a substring, a document ID never part of another. A document ID counts
 // from the typed words and the instruction only, as a bare token or in the address of the document
-// on docs.google.com; contacts and the send log are mail sources and name no document. A source that throws says nothing; no source's failure
+// on docs.google.com or of the file or folder on drive.google.com; a calendar ID counts from them
+// only too, as the address it is written as (an address the owner typed as a recipient therefore
+// counts as a calendar as well); contacts and the send log are mail sources and name neither. A source that throws says nothing; no source's failure
 // makes a target known.
 
 import type { RowSource } from './data-store.js';

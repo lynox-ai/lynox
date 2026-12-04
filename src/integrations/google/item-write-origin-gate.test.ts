@@ -423,3 +423,85 @@ describe('the owner\'s question in German (U-536)', () => {
     expect(flattenPrompt(originAsk('google_docs', { action: 'append' }, 'document', { values: [FILE], unreadable: false }, read, 'de'))).toContain('Ein Ja gilt nur für diesen einen Schreibvorgang.');
   });
 });
+
+describe('an ID the calendar puts into the request path', () => {
+  const handler = (input: Record<string, unknown>): Promise<string> =>
+    (createCalendarTool(() => auth()).handler as (i: unknown, a: unknown) => Promise<string>)(input, { promptUser: async (_q: unknown, o?: string[]) => o?.[0] ?? 'allow' });
+  it.each([
+    ['update_event', { event_id: '..' }],
+    ['delete_event', { event_id: '.' }],
+    ['delete_event', { event_id: 'ev1/../x' }],
+    ['delete_event', { event_id: 'ev1%2e' }],
+    ['delete_event', { event_id: '' }],
+    ['update_event', { event_id: 'ev.1', summary: 'x' }],
+  ] as const)('rejects an event id that is not a plain identifier (%s %o), before any request', async (action, extra) => {
+    expect(await handler({ action, summary: 'x', ...extra })).toBe('Error: "event_id" is not a plain event identifier. Pass the event ID as list_events gives it. Nothing was done.');
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    ['list_events', '..'],
+    ['delete_event', '.'],
+    ['create_event', ''],
+  ] as const)('rejects a calendar id that is empty or a dot segment (%s %o), before any request', async (action, calendarId) => {
+    expect(await handler({ action, calendar_id: calendarId, event_id: 'ev1', summary: 'Call', start: START, end: END })).toBe(
+      'Error: "calendar_id" is not a calendar ID. Pass the calendar ID as Google gives it, or leave it out for the main calendar. Nothing was done.');
+    expect(sent).toEqual([]);
+  });
+
+  it('CONTROL: an instance id of a recurring event and a calendar address with dots are taken', async () => {
+    await handler({ action: 'delete_event', calendar_id: CALENDAR, event_id: 'abc123def456_20261210T100000Z' });
+    expect(sent.map((r) => r.method)).toEqual(['DELETE']);
+    expect(sent[0]!.url).toBe(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(CALENDAR)}/events/abc123def456_20261210T100000Z`);
+  });
+});
+
+describe('the account\'s own calendar for an event with guests: the second pass', () => {
+  it.each([
+    ['primary', { calendar_id: 'primary' }],
+    ['the connected account\'s own address', { calendar_id: OWN_ADDRESS }],
+  ] as const)('%s: only the guests are asked about', async (_name, extra) => {
+    const ask = ownerAt('allow');
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner() });
+    const result = await call(agent, 'google_calendar', { action: 'create_event', summary: 'Call', start: START, end: END, attendees: [ADDRESS], ...extra });
+    expect(ask.origin()).toHaveLength(1);
+    expect(ask.origin()[0]!.question).toContain('recipient');
+    expect(result.is_error).not.toBe(true);
+    expect(sent.some((r) => r.method === 'POST')).toBe(true);
+  });
+});
+
+describe('where the guard refuses unasked', () => {
+  it('a headless share of a file the owner did not name to an address they named: the second pass reports the file, and nothing is sent', async () => {
+    const refused: OriginRefusal[] = [];
+    const agent = agentOf({ autonomy: 'autonomous', sendOrigin: { kind: 'workflowRun', name: 'Ablage' }, ownerKnown: owner(OWNER_WORDS), onOriginRefused: (r: OriginRefusal) => refused.push(r) });
+    agent.noteUntrustedData();
+    const result = await call(agent, 'google_drive', { action: 'share', file_id: FILE, email: ADDRESS, role: 'reader' });
+    expect(sent).toEqual([]);
+    expect(result.is_error).toBe(true);
+    expect(refused).toEqual([{ targets: { values: [FILE], unreadable: false }, noun: 'fileShare', origin: { kind: 'workflowRun', name: 'Ablage' } }]);
+  });
+});
+
+describe('a move whose file or folder ID cannot be read', () => {
+  it('reports both as possible to the run, since which one failed is not known', async () => {
+    const refused: OriginRefusal[] = [];
+    const ask = ownerAt('allow');
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(), onOriginRefused: (r: OriginRefusal) => refused.push(r) });
+    await call(agent, 'google_drive', { action: 'move', file_id: FILE, target_folder_id: `https://drive.google.com/drive/folders/${FOLDER}` });
+    expect(sent).toEqual([]);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.noun).toBe('fileFolderMove');
+    expect(originRunNotice('Ablage', refused[0]!, 'de')).toBe('Der Trigger "Ablage" hat nichts ausgeführt: lynox konnte die ID der Datei oder des Ordners nicht lesen. Prüfe den Trigger mit lynox im Chat.');
+  });
+});
+
+describe('an upload into root', () => {
+  it('is My Drive, never a folder to ask about', async () => {
+    const ask = ownerAt('deny');
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner() });
+    const result = await call(agent, 'google_drive', { action: 'upload', file_name: 'n.txt', content: 'x', folder_id: 'root' });
+    expect(ask.origin()).toEqual([]);
+    expect(result.is_error).not.toBe(true);
+  });
+});

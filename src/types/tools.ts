@@ -220,14 +220,18 @@ export interface ToolEntry<TInput = unknown> {
    */
   sendTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
   /**
-   * The document a call WRITES to (a Google file ID, `documentTargets`), read only while the
-   * conversation latch was set before this call's batch, and only when `sendTargets` is absent or
-   * returns `null` for the call; `null` for a call that writes to no existing document (a read, a
-   * create). Unlike `sendTargetsWhenLatched`, these targets are checked as a WRITE: not as a read
+   * The item a call WRITES to or acts on: a Google file or folder ID (`documentTargets`), or a
+   * calendar (`calendarTargets`). Read only while the conversation latch was set before this call's
+   * batch: where `sendTargets` is absent or returns `null` for the call, in place of it; where
+   * `sendTargets` returns a list (a share's address, an event's guests), in a pass of its own after
+   * that list passed, with its own question, and never as a filed call (`Agent._writeTargetsAfterSend`).
+   * `null` for a call that acts on no existing item (a read, a create); `[]` for one whose item is
+   * the account's own (My Drive, the main calendar). Unlike `sendTargetsWhenLatched`, these targets are checked as a WRITE: not as a read
    * (no connected API's host and no search result makes one known), and the question and the
-   * refusals name the document and say "write". On a conversation without foreign content
-   * nothing is checked: no outside text can have chosen the ID. Known are the IDs the owner named
-   * (typed, or a docs.google.com address that holds it) and the ones this conversation created
+   * refusals name the item and the call's act (`writeTargetNoun`). On a conversation without
+   * foreign content nothing is checked: no outside text can have chosen the ID. Known are the IDs
+   * the owner named (typed, or a docs.google.com or drive.google.com address that holds it; a
+   * calendar as the address it is written as) and the files this conversation created
    * (`IAgent.createdDocuments`). Same contract as `sendTargets` otherwise: a declaration that
    * throws makes the target unknown, and unknown counts as foreign.
    */

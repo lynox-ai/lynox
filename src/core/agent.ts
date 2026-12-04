@@ -5403,6 +5403,20 @@ export class Agent implements IAgent {
     return this.noticeLanguage ?? noticeLanguage(undefined);
   }
 
+  /** Whether the call's write target still needs its own pass: the tool declares one, the
+   *  conversation had taken in foreign content before this batch, and the first pass read the
+   *  call's own targets (a list), not the write target. A `sendTargets` that throws reads as "no
+   *  second pass": the first pass refused it as unreadable, or, where the guard refuses unasked,
+   *  left it to the guard. */
+  private _writeTargetsAfterSend(tc: BetaToolUseBlock, tool: ToolEntry, taintedBefore: boolean): boolean {
+    if (!taintedBefore || tool.writeTargetsWhenLatched === undefined || tool.sendTargets === undefined) return false;
+    try {
+      return tool.sendTargets(tc.input) !== null;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * The check before a send: are the call's targets ones the owner named (`OwnerKnownReader`)?
    *
@@ -5417,19 +5431,6 @@ export class Agent implements IAgent {
    *   asked with a blocked question, which a run nobody watches refuses before it is stored. A
    *   yes holds for this call only: nothing is added, and the slot is not `allKnown`.
    */
-  /** Whether the call's write target still needs its own pass: the tool declares one, the
-   *  conversation had taken in foreign content before this batch, and the first pass read the
-   *  call's own targets (a list), not the write target. A `sendTargets` that throws was refused by
-   *  the first pass already; here it reads as "no second pass". */
-  private _writeTargetsAfterSend(tc: BetaToolUseBlock, tool: ToolEntry, taintedBefore: boolean): boolean {
-    if (!taintedBefore || tool.writeTargetsWhenLatched === undefined || tool.sendTargets === undefined) return false;
-    try {
-      return tool.sendTargets(tc.input) !== null;
-    } catch {
-      return false;
-    }
-  }
-
   private async _checkSendOrigin(tc: BetaToolUseBlock, tool: ToolEntry, filingCall: boolean, guardRefuses: boolean, taintedBefore: boolean, pass: 'send' | 'write' = 'send'): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
     // `sendTargetsWhenLatched` counts only when the conversation had taken in foreign content BEFORE
     // this call's batch: a reading tool arms the latch for its own call before this check runs, so
@@ -5498,7 +5499,8 @@ export class Agent implements IAgent {
     // empty one, a recipient field that yields none) refuses the whole call, in every session and
     // without a question: a yes to a target nobody can see would hold for anything.
     if (targetsUnread) {
-      const unreadNoun: TargetNoun = writing ? writeTargetNoun(tc.name, tc.input) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : 'mail';
+      // Which ID failed is not known: a move names its file and its folder.
+      const unreadNoun: TargetNoun = writing ? writeTargetNoun(tc.name, tc.input, ['file', 'folder']) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : 'mail';
       try { this.onOriginRefused?.({ targets: { values: [], unreadable: true }, noun: unreadNoun, origin: this.originOfTargets() }); } catch { /* the refusal stands */ }
       if (guardRefuses) return {};
       const text = saving ? originTokenUrlUnreadable() : originUnreadable(unreadNoun);
@@ -5743,7 +5745,9 @@ export class Agent implements IAgent {
     // file or a calendar the first pass did not read: checked after it, as a write, with its own
     // question. Never added to the first pass's list, whose texts name recipients.
     if (this._writeTargetsAfterSend(tc, tool, taintedBeforeThisCall)) {
-      const writeCheck = await this._checkSendOrigin(tc, tool, filingCall, guardRefusesUnasked, taintedBeforeThisCall, 'write');
+      // Never as a filed call: its card and its later send name only the first pass's targets, so
+      // a file or a calendar is asked about here, whatever the tool's queue.
+      const writeCheck = await this._checkSendOrigin(tc, tool, false, guardRefusesUnasked, taintedBeforeThisCall, 'write');
       if ('refusal' in writeCheck) return writeCheck.refusal;
     }
     if (effectiveSignal && !filingCall) {
