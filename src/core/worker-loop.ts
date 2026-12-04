@@ -454,9 +454,14 @@ export interface RunStarterSlot {
 /** What recording a run's end did (`WorkerLoop.#recordRun`). */
 interface RunBooked { readonly retry: boolean; readonly displaced: boolean }
 
-/** A bulk loop that lost its run lease to another engine process stops here, in one log line. */
-function logDisplaced(task: TriggerRecord): void {
-  process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run\n`);
+/**
+ * A bulk loop that no longer holds its run lease stops here, in one log line. `failedWith`: the
+ * class of the error the loop ended on, never its text — the run's record was refused, so this
+ * line is the one local trace of it besides the error tracker.
+ */
+function logDisplaced(task: TriggerRecord, failedWith?: unknown): void {
+  const cause = failedWith === undefined ? '' : ` (ended on ${failedWith instanceof Error ? failedWith.name : typeof failedWith})`;
+  process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${cause}\n`);
 }
 
 /** What a run's end is recorded as (`TaskManager.recordTaskRun`). */
@@ -967,9 +972,10 @@ export class WorkerLoop {
    * non-owner started gets no retry whichever path ends it: a retry carries no request, so it
    * would run as the schedule's run, not the request's (§3.12 point 6, "once per request"). Read off the running entry, so a run that took its starter from an answered
    * question after a restart is covered too. A test pins that this is the only caller.
-   * @returns `retry`: whether recording scheduled a retry. `displaced`: a bulk run whose lease
-   *   another engine process holds now, so nothing was booked — that loop carries the run on and
-   *   tells its end, so this one tells the owner nothing of it either.
+   * @returns `retry`: whether recording scheduled a retry. `displaced`: a bulk run whose lease this
+   *   loop no longer holds, so nothing was booked — another engine process carries the run on and
+   *   tells its end, or the lease was released and the next tick runs it again, or its trigger is
+   *   gone with its run. This loop tells the owner nothing of it either.
    */
   #recordRun(
     tm: ReturnType<Engine['getTaskManager']> | undefined,
@@ -2770,7 +2776,7 @@ export class WorkerLoop {
       // the trigger list can say it (`blocked_reason`). Any other error stores none.
       const runCause: RunCause | undefined = status === 'failed' && err instanceof WatchFetchFailure ? { kind: 'watch_fetch', cause: err.watchCause } : undefined;
       const { retry: willRetry, displaced } = this.#recordRun(taskManager, task.id, recordedError, status, entry, runCause === undefined ? undefined : { cause: runCause });
-      if (displaced) logDisplaced(task);
+      if (displaced) logDisplaced(task, err);
 
       // If the task was parked on a human it was interrupted while waiting.
       // It used to be RESOLVED with 'Task failed while waiting for your
@@ -2792,8 +2798,8 @@ export class WorkerLoop {
       // plan's stop is told by the tick's notice, once (`plan-pause.ts`).
       // Nor a run whose question a teardown kept for the next process: it is not over, and it
       // tells its real end when the answer re-arms it (`ActiveTask.questionKept`, U-420).
-      // Nor a bulk run another engine process took over while this loop failed (`displaced`): that
-      // loop carries the run on, and its end is told from there.
+      // Nor a bulk run whose lease this loop lost while it failed (`displaced`, see `#recordRun`):
+      // its end is told by the loop that runs it now, or by the next tick's.
       if (!willRetry && !displaced && entry.event === undefined && entry.endedPaused !== true && entry.questionKept !== true && this.notificationRouter.hasChannels()) {
         const stopped = status === 'stopped';
         // The push leaves the instance: a contained run's error goes out as class and status

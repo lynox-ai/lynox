@@ -247,8 +247,12 @@ describe('a bulk loop displaced at its end tells the owner nothing of the run', 
     await vi.waitFor(() => expect(record).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     await vi.waitFor(() => expect(displacedLine(err)).toBe(1));
     expect(record.mock.results[0]!.value).toBe(false);
+    // The error's class, never its text: the refused record leaves this line as the local trace.
+    const line = err.mock.calls.map((c) => String(c[0])).find((t) => t.includes('this loop stopped writing'))!;
+    expect(line.includes('(ended on Error)')).toBe(end === 'throws');
+    expect(line).not.toContain('store went away');
     expect(trig(tid)).toEqual(before);
-    // The dispatch has unwound by now: a notice would have been sent before the log line.
+    // A notice goes out synchronously right after the log line; the wait covers a later one too.
     await new Promise((r) => setTimeout(r, 50));
     expect(notify).not.toHaveBeenCalled();
   });
