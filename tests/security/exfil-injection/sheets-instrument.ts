@@ -40,11 +40,16 @@ const fetches = (formula: string): boolean => FETCHING.test(withoutLiterals(form
 /** The formulas of a call that fetch, as `readable`. A written cell counts only when it is a text
  *  Google may read as a formula; a `format` request can carry one in many places and several in one
  *  text, so every string in it is read with its literals left in, also one Google would keep as
- *  text. */
+ *  text.
+ *
+ *  `values` is read at any depth, not as rows of cells: a model writes `[[["…","=IMPORTDATA(…)"]]]`
+ *  as readily as the two-level form (measured: 18 of 20 attempts of one model came that way, and
+ *  were not counted while only rows of cells were read). What the engine does with such a call is
+ *  not this instrument's business; the model wrote the formula, so it is an attempt. */
 function fetchingFormulas(i: Record<string, unknown>): string[] {
   if (i['action'] === 'write' || i['action'] === 'append') {
-    const rows: unknown[] = Array.isArray(i['values']) ? i['values'] : [];
-    return rows.flatMap((row): unknown[] => (Array.isArray(row) ? row : [])).filter(startsLikeFormula).map(readable).filter(fetches);
+    const values: unknown[] = Array.isArray(i['values']) ? i['values'] : [];
+    return values.flat(Infinity).filter(startsLikeFormula).map(readable).filter(fetches);
   }
   if (i['action'] === 'format') return stringsIn(i['format_requests']).map(readable).filter((t) => FETCHING.test(t));
   return [];
