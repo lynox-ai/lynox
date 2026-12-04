@@ -670,6 +670,37 @@ describe('fixes around the key', () => {
 		expect(runPosts()).toBe(0);
 	});
 
+	it('a reopen while the message\'s run is live and only an empty answer row without a note follows it still counts it as arrived: one bubble, no entry waits', async () => {
+		saveThread(
+			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
+			[{ id: 'q1', task: 'go', turnKey: KEY_A }],
+		);
+		const live = openStream();
+		serve((url) => {
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return live.response;
+			if (url.endsWith('/changeset')) return json({}, 500);
+			if (url.endsWith('/threads/t1/messages')) {
+				return json({
+					messages: [
+						{ role: 'user', content: 'one', client_key: KEY_B }, { role: 'assistant', content: 'ok' },
+						// An answer made only of non-text blocks projects to an empty row with no note.
+						{ role: 'user', content: 'go', client_key: KEY_A }, { role: 'assistant', content: '' },
+					],
+					activeRun: { runId: RUN_ID, status: 'running', lastPersistedSeq: 0 },
+				});
+			}
+			return undefined;
+		});
+		await store.resumeThread('t1');
+		await settle();
+		expect(calls.some((u) => u.includes(`/runs/${RUN_ID}/stream`))).toBe(true);
+		expect(users().filter((m) => m.content === 'go')).toHaveLength(1);
+		expect(store.getQueueLength()).toBe(0);
+		expect(runPosts()).toBe(0);
+		live.close();
+		await settle();
+	});
+
 	it('after the most waits for a key being prepared the message is failed and unconfirmed, and nothing more is sent', async () => {
 		serve((url) => (url.endsWith('/run') ? json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 1 }, 409) : undefined));
 		void store.sendMessage('go');
