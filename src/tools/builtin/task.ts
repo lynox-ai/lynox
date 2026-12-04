@@ -1,13 +1,29 @@
 import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerStatus, MemoryScopeRef } from '../../types/index.js';
+import { workflowStampState } from '../../core/workflow-stamp.js';
 import { parseScopeString } from '../../core/scope-resolver.js';
 import { detectInjectionAttempt } from '../../core/data-boundary.js';
 import { findHiddenChar, hiddenCharRefusal, stripHidden } from '../../core/hidden-text.js';
-import { describeTurnUntrusted } from '../../core/untrusted-signals.js';
+import { describeTurnUntrusted, type UntrustedCause } from '../../core/untrusted-signals.js';
 import { logErrorChain } from '../../core/utils.js';
-import { isOwnerPrincipal, mandateIdOf, principalTag } from '../../core/request-principal.js';
-import { PAUSED_MODEL_TEXT, isPaused } from '../../core/plan-pause.js';
+import { OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
+import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isPaused, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedModelText, type PausedDoneWorkflowReader } from '../../core/plan-pause.js';
+import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
+import { lastRunResultFor } from '../../core/member-connection-notes.js';
+import { noticeLanguage } from '../../core/notice-language.js';
+import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, MEMBER_ENDS, memberEndOfStatus, type WorkerNotices } from '../../core/worker-notices.js';
+import { BULK_NOTICES } from '../../core/bulk-notices.js';
+import { BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
+import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
+import { otherRunTextBlock, setUpByPhrase, withheldRunTextNote, type OtherRun } from '../../core/other-run-text.js';
+import type { NoticeLanguage } from '../../core/notice-language.js';
+import { planMakerOf } from './diagnose-workflow.js';
 import { isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
+import { TriggerFieldsNotCarriedError, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type BeforeTriggerWrite } from '../../core/task-manager.js';
+import { readAddressWrites } from '../../core/outbound-write.js';
+import { carriesAddress, hostTargets } from '../../core/send-target.js';
+import type { HostPolicyContext } from '../../core/network-guard.js';
+import { extractSecretRefNames } from '../../core/secret-store.js';
 
 // TaskManager accessed via agent.toolContext.taskManager
 
@@ -56,7 +72,23 @@ const ENDED_LABEL: ReadonlyMap<string, string> = new Map([
   ['stopped', 'STOPPED BY ITS OWNER'],
   ['halted', 'HALTED AS PLANNED, waiting for the owner to continue it'],
   ['interrupted', 'INTERRUPTED (the engine stopped mid-run; it was not resumed)'],
+  // Not a failure to repair: the spending cap or a check before the run kept it from starting.
+  ['not_run', 'DID NOT RUN (the spending cap or a check before the run did not let it start; nothing of it happened)'],
 ]);
+/** The results of a stop lynox made, not the owner: an access that ended, an answer from another
+ *  chat it would not take. Read by the whole stored sentence, as {@link engineRunResults} reads it;
+ *  a bulk pass whose access ended before its approval is stored in the instance's language, so its
+ *  sentence is built here from the same parts, for each language and each stage it can end in. */
+const LYNOX_STOP_RESULTS: ReadonlySet<string> = new Set([
+  PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT,
+  FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT,
+  ...Object.values(BULK_NOTICES).flatMap((say) => (['preview', 'judge'] as const).map((phase) => say.halted(phase, BULK_HALT_REASONS.mandateEnded))),
+]);
+/** The label of a recorded run's end: a stop is lynox's when its stored sentence is lynox's own. */
+function endedLabel(status: string | undefined, result: string | undefined): string {
+  if (status === 'stopped' && LYNOX_STOP_RESULTS.has(result ?? '')) return 'STOPPED BY LYNOX';
+  return ENDED_LABEL.get(status ?? '') ?? 'FAILED';
+}
 
 /** How much of the stored parameter set is rendered. Shorter than the reason:
  *  it is a pointer to what was configured, not the configuration itself. */
@@ -111,11 +143,22 @@ export function triggerDetailLine(t: {
   next_run_at?: string | undefined;
   status?: string | undefined;
   paused_at?: number | undefined;
-}): string {
+  paused_for?: string | null | undefined;
+},
+// Reads the workflow of a completed plan that keeps its pause, to say whether its takeover comes
+// first (`pausedDoneWorkflow`). Without it the sentence names the condition instead.
+reader?: PausedDoneWorkflowReader | null,
+// Set when someone else set up or changed the plan (`otherRunOf`), with the language of the note
+// that stands in for the stored result: that result is not shown at all (`withheldRunTextNote`).
+// `fence`: the run also left lynox's lines on a connection it could not use. Then the stored result
+// and its lines stay in the fenced block as before, so the owner still reads the lines.
+otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefined): string {
+  let withheld = false;
+  let fenced: string | undefined;
   const parts: string[] = [];
-  // A paused plan says so first; it has no next run until it is taken over (`plan-pause.ts`).
+  // A paused plan says so first; it has no next run while it is paused (`plan-pause.ts`).
   const paused = isPaused(t);
-  if (paused) parts.push(`PAUSED — ${PAUSED_MODEL_TEXT}`);
+  if (paused) parts.push(`PAUSED — ${pausedModelText(t, reader)}`);
   // `enabled` is a 0/1 column and ABSENT means enabled — the column defaults to
   // 1, so `=== 0` is the test, not falsiness. A todo has no such field at all.
   if (t.enabled === 0) parts.push('SCHEDULE OFF — it will not fire');
@@ -150,9 +193,26 @@ export function triggerDetailLine(t: {
     // as another field — two workflow attributions on one line, at the moment
     // the reader is deciding which workflow a repair must preserve. It costs a
     // middle dot in a provider's prose and removes the ambiguity entirely.
-    const raw = clean(t.last_run_result ?? '').split(FIELD_SEPARATOR).join(' - ').trim();
+    // A stop that paused the plan stored "paused until the owner takes it over". That half holds only
+    // while the plan is paused and open: taken over or with the switch off it is not paused, and
+    // completed it has no takeover (`pausedModelText`). Otherwise the stored sentence is read without
+    // it; the stored value stays, the takeover reads it (`scheduleOf`, `stopResults` in `takeover-core.ts`).
+    const stored = (!paused || t.status === 'completed') && t.last_run_result === ACCESS_ENDED_PAUSED_RESULT
+      ? ACCESS_ENDED_RESULT
+      : t.last_run_result;
+    const raw = clean(stored ?? '').split(FIELD_SEPARATOR).join(' - ').trim();
+    // Someone else's plan: its run's text is that person's or from outside, and none of it reaches
+    // the model. A fence around it named whose it was and still drew offers to do what it asked;
+    // what the context holds gets offered. The line says there is text and the note below says
+    // whose and where the owner reads it. A sentence lynox itself stores stays here.
+    // Not yet for a run that also left lynox's lines on a connection it could not use (`fence`):
+    // the result and its lines stay in the fenced block, so the owner still reads the lines.
+    const foreign = otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '');
+    withheld = foreign && otherRun !== undefined && !otherRun.fence;
     const reason = raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
-    parts.push(`last run ${ENDED_LABEL.get(t.last_run_status ?? '') ?? 'FAILED'}${when}: ${reason}`);
+    if (foreign && !withheld) fenced = reason;
+    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below'
+      : fenced !== undefined ? 'its text is in the block below' : reason}`);
     // …and whether that failure was the last word. `last run FAILED` alone does
     // not say: a cron row keeps its next run through a failure and tries again, a
     // one-shot loses it (`task-manager.ts` nulls the column) and does not. That is
@@ -163,7 +223,7 @@ export function triggerDetailLine(t: {
     // dropped before it ever fired, is not a broken one. `waiting`, `completed` and
     // `stopped` are then excluded by name, because those rows DID run: a parked one
     // comes back when its answer lands (`worker-loop.ts` re-arms it), a triaged one is
-    // finished, a stopped one ended where its owner ended it — telling the model it
+    // finished, a stopped one ended where its owner, or lynox, ended it — telling the model it
     // "will not try again" there invites the repair of a stop.
     //
     // KNOWN RESIDUAL, pinned by a test rather than left to be found: a schedule that
@@ -217,20 +277,133 @@ export function triggerDetailLine(t: {
   // broken one and something about the healthy ones.
   else if (t.effect === 'run_workflow') parts.push('NO WORKFLOW LINKED — it dispatches to one and has none');
   if (t.pipeline_params) parts.push(`params ${cut(clean(t.pipeline_params), PARAMS_CHARS)}`);
-  return parts.length === 0 ? '' : `\n    ↳ ${parts.join(FIELD_SEPARATOR)}`;
+  if (parts.length === 0) return '';
+  const below = otherRun === undefined ? ''
+    : withheld ? `\n    ${withheldRunTextNote(otherRun.language, otherRun.run)}`
+      : fenced !== undefined ? `\n${otherRunTextBlock(otherRunPhrase(otherRun.run), fenced)}` : '';
+  return `\n    ↳ ${parts.join(FIELD_SEPARATOR)}${below}`;
+}
+
+/** Which run the fenced block names, as it did before the text was withheld. */
+function otherRunPhrase(run: OtherRun): string {
+  if (run.of === 'trigger') return `the last run of a trigger ${setUpByPhrase(run.by)}`;
+  if (run.of === 'workflow') return `the last run of a trigger whose workflow was ${setUpByPhrase(run.by)}`;
+  return 'the last run of a trigger whose workflow\'s author cannot be read';
+}
+
+/**
+ * The worker's notices that are functions. Each is either listed with every sentence it can
+ * return, all fixed (out of a closed set, never a value from a run), or named as one that
+ * puts in a value and so stays out of the results lynox shows freely. A new notice that is a
+ * function must be put in one of the two; a test fails until it is.
+ */
+export const FIXED_NOTICE_SENTENCES: { readonly [K in keyof WorkerNotices]?: (notices: WorkerNotices) => readonly string[] } = {
+  memberEndForMandates: (notices) => MEMBER_ENDS.map((end) => notices.memberEndForMandates(end)),
+  resumedRunNotContained: (notices) => [true, false].map((provisioned) => notices.resumedRunNotContained(provisioned)),
+};
+export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
+  'consentManyTitle', 'consentOneBody', 'failed', 'workflowRefUnresolved',
+  'workflowStepIdReserved', 'stoppedWith', 'titleWithNote', 'workflowIncomplete',
+  'helperPlanFailedTitle', 'helperWorkflowIncomplete', 'helperWatchTitle', 'questionFrom',
+  'helperQuestionTitle', 'budgetCut', 'stepReported', 'stepReportedItem', 'unnamedStep',
+  'stepReportedUnnamed', 'stepFailedUnnamed', 'stepDeclinedUnnamed', 'stepFailed',
+  'stepFailedItem', 'stepDeclined', 'stepDeclinedItem', 'workflowRef', 'workflowReply',
+  'workflowCompleted', 'workflowGone', 'eventReason', 'eventsNotRun', 'unknownEffect',
+  'watchChanged', 'watchFetchFailed', 'watchFetchReason',
+  'watchPolicyRefused',
+  // A run that never started: the task's title, the budget's amounts, the times it names.
+  // `hookBlocked` puts in nothing, but is only ever stored with its next step after it.
+  'notRunTitle', 'capReached', 'periodStarts', 'notRunRetryAt', 'capTooSmall', 'hookBlocked',
+  'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn',
+]);
+
+/**
+ * The results lynox itself stores on a plan's run: its own sentences, shown as they are. Only
+ * fixed sentences, matched whole: every fixed notice of the worker in every language (it records
+ * them in the instance's language, and one of another language is lynox's own just the same),
+ * and the fixed English results. A notice that puts in a name, an id or any other value is not
+ * here, so a result built from one stays in the block. Built on first use, after the modules it
+ * reads have loaded.
+ */
+/**
+ * The worker's sentences that are only ever part of a result, never one whole: the reason and the
+ * next step of a run that did not start are stored joined. Kept out of {@link engineRunResults}, so
+ * a run's own text that reads exactly like one of them is not shown as lynox's.
+ */
+export const FRAGMENT_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof WorkerNotices>([
+  'capUnverifiable', 'holdExhausted', 'capNextSelf', 'capRestart', 'capSupportIfStays',
+  'notRunWaits', 'notRunWaitsCheck', 'notRunSkipped', 'notRunWatchNext', 'notRunWatchFirst',
+  'notRunByHand', 'notRunEventNotAgain', 'waitingNext', 'contentRefused', 'contentNextTask',
+  'contentNextWatch', 'logNamesReason',
+]);
+
+let engineResults: ReadonlySet<string> | undefined;
+export function engineRunResults(): ReadonlySet<string> {
+  engineResults ??= new Set([
+    ...Object.values(WORKER_NOTICES).flatMap((notices) => Object.entries(notices)
+      .filter((e): e is [string, string] => typeof e[1] === 'string' && !FRAGMENT_NOTICES.has(e[0] as keyof WorkerNotices))
+      .map(([, v]) => v)),
+    ...Object.values(WORKER_NOTICES).flatMap((notices) => Object.values(FIXED_NOTICE_SENTENCES).flatMap((sentences) => sentences?.(notices) ?? [])),
+    ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, PLAN_ENDED_RESULT,
+    MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WEBHOOK_ASKS_RESULT,
+    WAIT_EXPIRED_RESULT, MANDATE_ENDED_RESULT, WATCH_URL_MISSING_RESULT, WATCH_READ_UNRECORDED_RESULT,
+    FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT,
+  ]);
+  return engineResults;
+}
+
+/**
+ * Which run a trigger's stored result comes from, when someone other than the owner set up or
+ * changed the plan: the trigger itself (`setUpByOther`, the test the failure escalation applies),
+ * else the workflow it runs (`planMakerOf`, the test the diagnosis applies; a record that cannot
+ * be read counts too, without a person). `undefined` for the owner's plan, whose line stays as it is.
+ */
+export function otherRunOf(
+  t: { created_by?: string | null | undefined; mandate_editor?: string | null | undefined; pipeline_id?: string | undefined; effect?: string | undefined },
+  workflowAuthorship?: ((id: string) => { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined) | undefined,
+  // The reader's own tag: a plan they set up or last changed is their own (`own`).
+  self?: string | undefined,
+): OtherRun | undefined {
+  // Where the owner reads the text: a trigger that runs a workflow records it there. Its effect says
+  // so also after the workflow was deleted, when the link to it is gone.
+  const runsWorkflow = t.effect === 'run_workflow' || (t.pipeline_id !== undefined && t.pipeline_id !== '');
+  if (setUpByOther(t)) return { of: 'trigger', by: shownMandate(t), runsWorkflow, own: self !== undefined && (t.mandate_editor ?? t.created_by) === self };
+  if (t.pipeline_id === undefined || workflowAuthorship === undefined) return undefined;
+  const id = t.pipeline_id;
+  let read: { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined;
+  const maker = planMakerOf(() => (read = workflowAuthorship(id)));
+  if (maker.kind === 'other') return { of: 'workflow', by: maker.by, runsWorkflow, own: self !== undefined && (read?.mandateEditor ?? read?.createdBy) === self };
+  if (maker.kind === 'unknown') return { of: 'unreadable', runsWorkflow };
+  return undefined;
+}
+
+/**
+ * What a completed paused plan's line reads its workflow's case with (`pausedDoneWorkflow`). For a
+ * person with access it also asks whether a new plan of theirs on that workflow would be refused,
+ * by the rule `task_create` refuses by (U-489).
+ */
+function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
+  const principal = agent.principal;
+  const history = agent.toolContext.runHistory;
+  // Asked only at a completed paused workflow plan, as `owner` in taskReaderOf is: the owner may plan on any workflow.
+  return pausedDoneReaderOf(history, agent.toolContext.mandateEnds,
+    (id) => (isOwnerPrincipal(principal) ? null : foreignWorkflowScheduleRefusalKind(principal, id, history)));
 }
 
 // Accepts both a TODO (TaskRecord: has priority + due_date) and an agent-trigger
 // (TriggerRecord: neither) since v42 split them — priority/due_date are optional
 // so a trigger renders without them.
 function formatTaskLine(
-  t: { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined },
+  t: { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined },
   // Callers used to append their own suffix to the RESULT of this function.
   // That was harmless while the result was one line; with a detail line it put
   // "— next run: …" underneath "workflow <id>", where it reads as a property of
   // the workflow. The suffix belongs on the head line, so it is passed in
   // rather than concatenated on.
+  reader: TaskReader,
   suffix = '',
+  // Reads the workflow of a completed plan that keeps its pause (`triggerDetailLine`).
+  workflowReader?: PausedDoneWorkflowReader | null,
 ): string {
   // Title, assignee, scope and due date as stored, without the characters that render as nothing
   // (`hidden-text.ts`): the model's write tools refuse them, but a plan saved before, or through
@@ -239,7 +412,52 @@ function formatTaskLine(
   const due = t.due_date ? ` — due ${stripHidden(t.due_date)}` : '';
   const assign = t.assignee ? ` @${stripHidden(t.assignee)}` : '';
   const prio = t.priority ? `[${t.priority.toUpperCase()}] ` : '';
-  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine(t)}`;
+  // Whose plan the run's text comes from is read only for a run whose result the line shows.
+  const ended = t.last_run_status !== undefined && t.last_run_status !== 'success';
+  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, last_run_result: (t.last_run_member_notes ?? []).length === 0 ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t.last_run_status)) }, workflowReader, otherRunFor(t, reader, ended))}`;
+}
+
+function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_notes?: readonly string[] | undefined }, reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefined {
+  const run = ended ? otherRunOf(t, reader.workflowAuthorship, reader.self) : undefined;
+  return run === undefined ? undefined : { run, language: reader.language, fence: (t.last_run_member_notes ?? []).length > 0 };
+}
+
+/**
+ * Who reads a task line: the owner reads a last run's member-connection lines under its result;
+ * anyone else, for a run that has them, the fixed sentence in its place (`lastRunResultFor`).
+ */
+interface TaskReader {
+  readonly owner: () => boolean;
+  /** The sentence for the last run's end, by its stored status (`memberEndOfStatus`). */
+  readonly forMandates: (status: string | null | undefined) => string;
+  /** The language of lynox's own sentences in the listing (`withheldRunTextNote`). */
+  readonly language: NoticeLanguage;
+  /** Who made a workflow, for a trigger that runs one (`otherRunOf`); absent without a run history. */
+  readonly workflowAuthorship?: ((id: string) => { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined) | undefined;
+  /** The reader's own tag (`otherRunOf`). The owner's never matches: a plan read here as another's carries a mandate's tag. */
+  readonly self?: string | undefined;
+}
+
+/** Asked only for a row whose last run has lines. */
+function taskReaderOf(agent: IAgent): TaskReader {
+  return {
+    owner: () => isOwnerPrincipal(agent.principal),
+    forMandates: (status) => WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].memberEndForMandates(memberEndOfStatus(status)),
+    language: agent.noticeLanguage ?? noticeLanguage(undefined),
+    workflowAuthorship: workflowAuthorshipOf(agent),
+    self: principalTag(agent.principal),
+  };
+}
+
+/**
+ * The run history's workflow record reader, when the context has one that reads it. A person with
+ * access reads a workflow's marks as they read a trigger's (`workflowAuthorshipFor`): another
+ * mandate's tag says only that a mandate made it, never which one.
+ */
+function workflowAuthorshipOf(agent: IAgent): TaskReader['workflowAuthorship'] {
+  const history = agent.toolContext.runHistory;
+  if (!history || typeof history.getWorkflowAuthorship !== 'function') return undefined;
+  return (id) => workflowAuthorshipFor(history.getWorkflowAuthorship(id), agent.principal);
 }
 
 // Catches an LLM output failure mode where the model emits an escaped close-quote
@@ -266,6 +484,27 @@ function detectEmbeddedParams(field: string, value: string | undefined): string 
 }
 
 /**
+ * What a turn had taken in, recorded on a trigger instruction it creates or rewrites. The
+ * instruction is the model's text, and it can carry what the conversation took in: a turn in a
+ * thread someone the owner let in started, or one whose conversation read outside content
+ * earlier (the latch, also after a compaction summarized the read away), counts as taken in from
+ * the conversation, so it never counts as the owner's own instruction.
+ */
+function instructionTakenIn(agent: IAgent): UntrustedCause {
+  const turnCause = describeTurnUntrusted(agent);
+  return turnCause === 'none'
+    && (agent.sendOrigin?.kind === 'helperThread' || agent.conversationLatch?.isSet() === true)
+    ? 'conversation'
+    : turnCause;
+}
+
+/** The tag a write under the owner's principal records when the owner did not write the turn: the
+ *  run's own (`trigger:<id>`, `workflow:<id>`), or the unknown run's tag, never the owner's. */
+function runTagOf(agent: IAgent): string {
+  return isRunTag(agent.writeAuthor) ? agent.writeAuthor! : UNKNOWN_RUN_TAG;
+}
+
+/**
  * The sentence a reported row owes the reader when the scheduler will NOT run it
  * yet.
  *
@@ -280,18 +519,82 @@ function detectEmbeddedParams(field: string, value: string | undefined): string 
  * (its consent sits on the workflow), and an edit that changes what a trigger
  * runs clears the stamp, so the update path needs it too.
  */
-function pendingConsent(task: object): string {
+function pendingConsent(task: object, byOwner: boolean): string {
   // Takes the union both creators return (a TODO has neither field) and reads
   // the two fields the gate reads. Narrowed here rather than cast per call site:
   // a caller that has to shape its argument is a caller that can shape it wrong.
-  const row = task as { effect?: unknown; confirmed_at?: unknown };
-  return row.effect === 'run_agent' && !row.confirmed_at
-    ? ' — it runs once you confirm it in Triggers.'
-    : '';
+  const row = task as { effect?: unknown; confirmed_at?: string | undefined; created_by?: string | undefined; edited_by?: string | undefined };
+  // Held back: an agent run nobody confirmed (`getDue`), or any row a mandate created or last
+  // changed that the owner has not stamped, whatever its effect (`mandateNeedsOwnerStamp`, the
+  // test the worker applies).
+  const held = (row.effect === 'run_agent' && !row.confirmed_at) || ('effect' in row && mandateNeedsOwnerStamp(row));
+  if (!held) return '';
+  // Only the owner confirms (`POST /api/tasks/:id/confirm`): a mandate's session is told who does,
+  // so it does not ask the person it works for to confirm what they cannot.
+  return byOwner
+    ? ' — it runs once you confirm it under Automation › Triggers.'
+    : ' — it runs only after the owner of this lynox confirms it under Automation › Triggers. The person in this chat has delegated access and cannot confirm it: tell them the owner has to.';
+}
+
+/**
+ * What a created row's report ends with: the consent it waits for, which names where it stands,
+ * or else where the web UI lists it. The place is read off the row the store returned, not off
+ * the branch that made it: a to-do assigned to lynox becomes a trigger (`createsTrigger`), and
+ * only a trigger carries `effect`. The Automation hub lists triggers under Triggers
+ * (`GET /api/triggers`) and to-dos under Tasks (`GET /api/tasks`).
+ */
+function createdNote(task: object, byOwner: boolean): string {
+  const consent = pendingConsent(task, byOwner);
+  if (consent !== '') return consent;
+  return `. It is listed under Automation › ${'effect' in task ? 'Triggers' : 'Tasks'}.`;
+}
+
+/**
+ * The page a `task_create` call sets up a watch on, or `null`: the handler takes `workflow_id`
+ * first, then `schedule`, and only then `watch_url`, so a call with one of those creates no watch.
+ */
+function watchedUrl(input: TaskCreateInput): string | null {
+  if (input.workflow_id || input.schedule) return null;
+  return input.watch_url ? input.watch_url : null;
+}
+
+/**
+ * Why no watch is created on `url`, as the call's error, or `null`. A watch only reads its page,
+ * unattended and again and again: an address a server may run as a write (`?_method=DELETE`, a
+ * GraphQL mutation) would send that write on every check, and a page the network policy forbids
+ * is not watched only to fail on every poll.
+ */
+function watchRefusal(url: string, ctx: HostPolicyContext): string | null {
+  if (readAddressWrites(url)) return `Error: watch_url ${WATCH_OVERRIDE_REFUSAL} No watch was created. Pass the address of the page without the override or the mutation.`;
+  const refusedBy = watchPolicyRefusal(url, ctx);
+  if (refusedBy !== null) return `Error: watch_url not watched: ${refusedBy.why} No watch was created.${refusedBy.wayOut === '' ? '' : ` ${refusedBy.wayOut}`}`;
+  return null;
 }
 
 export const taskCreateTool: ToolEntry<TaskCreateInput> = {
   undo: 'compensatable',
+  // After content from outside, the page a watch reads goes through the origin check as a read: the
+  // model chose its address, and once the owner confirms the watch under Automation → Triggers the
+  // worker reads it unattended and again and again, so data in its path or host name would leave on
+  // every check. It is checked like `http_request`'s GET, once, when the watch is created; its
+  // question says how often the page is read, and that the yes does not confirm the watch
+  // (`watchEveryMinutes`). A page a search listed needs no question (`readAddress`).
+  // A watch the handler would refuse (`watchRefusal`) is refused before that question: a yes to
+  // it could not create the watch. An address with a `secret:` reference is left to the handler,
+  // which checks it with the reference resolved.
+  refusesUnasked: (input, ctx) => {
+    const url = watchedUrl(input);
+    return url === null || extractSecretRefNames(url).length > 0 ? null : watchRefusal(url, ctx);
+  },
+  sendTargetsWhenLatched: (input) => {
+    const url = watchedUrl(input);
+    return url === null ? null : hostTargets(url);
+  },
+  readCarriesAddress: (input) => {
+    const url = watchedUrl(input);
+    return url !== null && carriesAddress(url);
+  },
+  readAddress: (input) => watchedUrl(input),
   definition: {
     name: 'task_create',
     description: 'Create a task for a concrete deliverable with a deadline or assignee. Not for general notes (use memory_store with status namespace). Only create tasks when the user requests it or a clear action item emerges.',
@@ -394,8 +697,9 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       // What the turn had taken in, on every trigger it files, not only a workflow one: the
       // reminder to confirm it says so (worker-loop `consentOneBody`), and what its run files for
       // approval counts as after outside content (`executeStandard` → `afterUntrusted`). Only a
-      // workflow run is also seeded tainted (`executePipeline`); a run_agent run is not.
-      const createdUntrusted = describeTurnUntrusted(agent);
+      // workflow run is also seeded tainted (`executePipeline`); a run_agent run is not. Also what
+      // the conversation took in (`instructionTakenIn`).
+      const createdUntrusted = instructionTakenIn(agent);
       const baseParams = {
         title: input.title,
         description: input.description,
@@ -408,10 +712,17 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         parentTaskId: input.parent_task_id,
         // A mandate's turn writes under the mandate's name, so what it schedules waits for the
         // owner's stamp exactly as it does when created over HTTP (PRD customer-granted-operator-
-        // access §3.12, H2). The owner's turns leave it absent, as before.
-        ...(isOwnerPrincipal(agent.principal) ? {} : { createdBy: principalTag(agent.principal), createdMandateId: mandateIdOf(agent.principal) }),
+        // access §3.12, H2). A turn the owner typed records the owner; any other turn under the
+        // owner's principal (a trigger's or a workflow's run) records the run's tag, which never
+        // reads as the owner's and keeps the trigger apart from one from before creators were
+        // recorded, the only kind "Confirm recipients" takes (`recipientsConfirmable`).
+        ...(isOwnerPrincipal(agent.principal)
+          ? { createdBy: agent.writeAuthor === principalTag(OWNER_PRINCIPAL) ? principalTag(OWNER_PRINCIPAL) : runTagOf(agent) }
+          : { createdBy: principalTag(agent.principal), createdMandateId: mandateIdOf(agent.principal) }),
         ...(createdUntrusted !== 'none' ? { createdUntrusted } : {}),
       };
+      // Whose session reads the report: only the owner confirms a held-back row.
+      const byOwner = isOwnerPrincipal(agent.principal);
 
       if (input.workflow_id) {
         // The tool param is `workflow_id`; the TaskManager + DB column remain
@@ -471,6 +782,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           if (refusal !== null) return `Error: workflow ${planned?.id ?? input.workflow_id}: ${refusal}`;
         }
         if (planned) {
+          const stampState = agent.toolContext.runHistory?.workflowStampState(planned) ?? workflowStampState(null, planned, undefined);
           const unschedulable = !isSchedulableWorkflow(planned)
             ? `is '${planned.mode}' and may ask for something other than an answer from its owner; a schedule runs an 'autonomous' workflow, or one whose only question tool is ask_user. Remove its ask_secret / ask_human steps before scheduling it.`
             : planned.template !== true
@@ -480,7 +792,11 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
               // owner saw them (an old template carries one from its content migration).
               : planned.mode === 'interactive'
                 ? 'asks its owner while it runs. Ask the user to schedule it from the workflow library: its confirmation names the steps that ask, and it creates the task. Do not create it here.'
-              : !planned.confirmedAt
+              // The owner's stamp is bound to the steps (`workflow-stamp.ts`): one over other steps,
+              // or a workflow someone the owner let in shaped, waits for the owner to review it.
+              : stampState === 'awaits_owner_stamp'
+                ? 'waits for its owner to review its steps: they were set up or changed by someone the owner let in, or changed after the owner stamped them. Ask the user to review its steps under Automation → Workflows and stamp them; then schedule it there. Do not create the task here.'
+              : stampState === 'unconfirmed'
                 ? 'has not been confirmed for unattended runs, so a task for it would be disabled at its first run. Ask the user to schedule it from the workflow library: that confirms it and creates the task. Do not create it again here.'
                 : null;
           if (unschedulable !== null) return `Error: workflow ${planned.id} ${unschedulable}`;
@@ -500,7 +816,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           w.created('create', task.id);
           const nextRun = task.next_run_at ? ` — next run: ${task.next_run_at}` : '';
           const scheduleInfo = input.schedule ? ` (schedule: ${input.schedule})` : '';
-          return `Workflow task created: ${formatTaskLine(task, `${nextRun}${scheduleInfo}${pendingConsent(task)}`)}`;
+          return `Workflow task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${scheduleInfo}${createdNote(task, byOwner)}`)}`;
         });
       }
 
@@ -513,11 +829,15 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           }), ifReturned);
           w.created('create', task.id);
           const nextRun = task.next_run_at ? ` — next run: ${task.next_run_at}` : '';
-          return `Scheduled task created: ${formatTaskLine(task, `${nextRun}${pendingConsent(task)}`)}`;
+          return `Scheduled task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${createdNote(task, byOwner)}`)}`;
         });
       }
 
       if (input.watch_url) {
+        // Read before anyone is asked too (`refusesUnasked`), but on the address as the model wrote
+        // it: checked here again with `secret:` references resolved.
+        const refused = watchRefusal(input.watch_url, agent.toolContext);
+        if (refused !== null) return refused;
         // Floor the interval at 5 min: the JSON-schema `minimum` is only advisory
         // for an LLM-supplied arg, so clamp defensively to bound fetch + LLM spend.
         const intervalMinutes = Math.max(5, input.watch_interval_minutes ?? 60);
@@ -529,7 +849,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
             watchIntervalMinutes: intervalMinutes,
           }), ifReturned);
           w.created('create', task.id);
-          return `Watch task created: ${formatTaskLine(task, ` — it checks ${input.watch_url} every ${String(intervalMinutes)}min${pendingConsent(task)}`)}`;
+          return `Watch task created: ${formatTaskLine(task, taskReaderOf(agent), ` — it checks ${input.watch_url} every ${String(intervalMinutes)}min${createdNote(task, byOwner)}`)}`;
         });
       }
 
@@ -540,7 +860,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         return withInstanceWrite(agent, { site: 'task_create#one-shot', kind: 'create', store: 'tasks', target: () => [['type', 'one-shot']], main: ['create'] }, (w) => {
           const task = w.run('create', () => managerRef.create({ ...baseParams, nextRunAt: input.run_at }), ifReturned);
           w.created('create', task.id);
-          return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, pendingConsent(task))}`;
+          return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}`;
         });
       }
 
@@ -549,7 +869,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       return withInstanceWrite(agent, { site: 'task_create#todo', kind: 'create', store: 'tasks', target: () => [['type', 'todo']], main: ['create'] }, (w) => {
         const task = w.run('create', () => managerRef.create(baseParams), ifReturned);
         w.created('create', task.id);
-        return `Task created: ${formatTaskLine(task, pendingConsent(task))}`;
+        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_create', e);
@@ -619,18 +939,21 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         }
       }
       // A mandate's change of a schedule — any field, the schedule, completion — takes the
-      // owner's stamp off it, the rule the HTTP routes apply (`_markMandateEdit`), so a stamped
-      // schedule stops until the owner stamps it again (PRD §3.12 point 3, H2). Resolved under
-      // the same scope as the write below, and before it: the mark must land on the trigger
-      // the write changes. A TODO is not a trigger and carries no mark: a mandate changes only a
-      // to-do of its own, which `complete` and `update` check on the row they resolve, as the
-      // HTTP routes do.
+      // owner's stamp off it, the rule the HTTP routes apply, so a stamped schedule stops until
+      // the owner stamps it again (PRD §3.12 point 3, H2). The manager calls the mark with the
+      // trigger it is about to write, after its own checks and before the write: the mark lands
+      // on the trigger the write changes, and a change it refuses (an invalid cron or status,
+      // fields a trigger does not carry) leaves the owner's stamp where it was. A TODO is not a
+      // trigger and carries no mark: a mandate changes only a to-do of its own, which `complete`
+      // and `update` check on the row they resolve, as the HTTP routes do.
       // A paused plan (`plan-pause.ts`) changes only by its takeover: a mandate changes nothing on
       // it, and the owner may complete it but not edit it. Before the mark, so a refusal marks nothing.
       const pausedTarget = managerRef.getTrigger(input.task_id, scopeFilter);
       if (pausedTarget !== undefined && isPaused(pausedTarget)
         && !(isOwnerPrincipal(agent.principal) && input.status === 'completed')) {
-        return `Error: this plan is ${PAUSED_MODEL_TEXT}. It cannot be changed until then.`;
+        return pausedTarget.status === 'completed'
+          ? pausedDoneUpdateRefusal(pausedDoneWorkflow(pausedTarget, doneReader(agent)))
+          : `Error: this plan is ${pausedModelText(pausedTarget)}. It cannot be changed until then.`;
       }
       return withInstanceWrite(agent, {
         site: 'task_update#change', kind: 'change', store: 'tasks',
@@ -638,14 +961,21 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         target: () => [['task', managerRef.getTrigger(input.task_id, scopeFilter)?.id]],
         main: ['apply'],
       }, (w) => {
-        if (!isOwnerPrincipal(agent.principal)) {
-          const trigger = managerRef.getTrigger(input.task_id, scopeFilter);
-          if (trigger) w.run('mark', () => managerRef.markEditedBy(trigger.id, agent.principal, true), ifTrue);
-        }
+        // A mandate's change marks the trigger with its principal; a change under the owner's
+        // principal but not the owner's own turn (a trigger's or a workflow's run) that rewrites the
+        // instruction (its title or description) marks it with the run's tag, an unknown author as
+        // such, never as the owner. A change that leaves the instruction as it is (its status, its
+        // schedule) keeps it the owner's. Either mark is set only once the write has passed its
+        // checks (`BeforeTriggerWrite`), so a refused change marks nothing.
+        const mark: BeforeTriggerWrite | undefined = !isOwnerPrincipal(agent.principal)
+          ? (trigger) => { w.run('mark', () => managerRef.markEditedBy(trigger.id, agent.principal, true), ifTrue); }
+          : agent.writeAuthor !== principalTag(OWNER_PRINCIPAL) && (input.title !== undefined || input.description !== undefined)
+            ? (trigger) => { w.run('mark', () => managerRef.markEditedByRun(trigger.id, runTagOf(agent)), ifTrue); }
+            : undefined;
         if (input.status === 'completed') {
-          const task = w.run('apply', () => managerRef.complete(input.task_id, scopeFilter, agent.principal), ifNonNull);
+          const task = w.run('apply', () => managerRef.complete(input.task_id, scopeFilter, agent.principal, mark), ifNonNull);
           if (!task) return `Task not found: ${input.task_id}`;
-          return `Task completed: ${formatTaskLine(task)}`;
+          return `Task completed: ${formatTaskLine(withoutForeignMarks(task, agent.principal), taskReaderOf(agent), '', doneReader(agent))}`;
         }
 
         const task = w.run('apply', () => managerRef.update(input.task_id, {
@@ -659,10 +989,14 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
           nextRunAt: input.run_at,
           scheduleCron: input.schedule,
           // A trigger's instruction rewritten here carries what this turn had taken in, as one
-          // created here does; the manager records it only with a title or description change.
-          untrusted: describeTurnUntrusted(agent),
-        }, scopeFilter, agent.principal), ifNonNull);
+          // created here does (`instructionTakenIn`, the same rule); the manager records it only
+          // with a title or description change.
+          untrusted: instructionTakenIn(agent),
+        }, scopeFilter, agent.principal, mark), ifNonNull);
         if (!task) return `Task not found: ${input.task_id}`;
+        // A run's earlier rewrite keeps its tag after a later change in the owner's own turn: a
+        // change of the title or of part of the description leaves the run's words in place, and
+        // nothing here can tell which. Only a trigger the owner sets up anew counts as theirs.
         // Surface the new schedule when it changed so the agent can confirm
         // the reschedule landed (mirrors the create path's "scheduled for …"
         // string, which the LLM is already trained to read back).
@@ -676,10 +1010,13 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         // An edit can re-open consent: changing what a trigger RUNS clears the stamp
         // (`trigger-store.ts`), so the row just edited may be held back again — and
         // this report is the only place that says so.
-        return `Task updated: ${formatTaskLine(task, `${scheduleNote}${pendingConsent(task)}`)}`;
+        // A mandate may change another mandate's schedule; the report reads it as the trigger list does.
+        return `Task updated: ${formatTaskLine(withoutForeignMarks(task, agent.principal), taskReaderOf(agent), `${scheduleNote}${pendingConsent(task, isOwnerPrincipal(agent.principal))}`)}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_update', e);
+      // A plan's missing fields: the model also reads what it can change instead (U-284).
+      if (e instanceof TriggerFieldsNotCarriedError) return `Error: ${e.forModel}`;
       return `Error: ${e instanceof Error ? e.message : String(e)}`;
     }
   },
@@ -718,19 +1055,19 @@ export const taskListTool: ToolEntry<TaskListInput> = {
         // Use the history directly for overdue
         const overdue = managerRef.getWeekSummary(scopes).overdue;
         if (overdue.length === 0) return 'No overdue tasks.';
-        return overdue.map(t => formatTaskLine(t)).join('\n');
+        return overdue.map(t => formatTaskLine(t, taskReaderOf(agent), '', doneReader(agent))).join('\n');
       }
       if (input.due === 'today') {
         const summary = managerRef.getWeekSummary(scopes);
         const tasks = [...summary.overdue, ...summary.dueToday];
         if (tasks.length === 0) return 'No tasks due today (and none overdue).';
-        return tasks.map(t => formatTaskLine(t)).join('\n');
+        return tasks.map(t => formatTaskLine(t, taskReaderOf(agent), '', doneReader(agent))).join('\n');
       }
       if (input.due === 'week') {
         const summary = managerRef.getWeekSummary(scopes);
         const tasks = [...summary.overdue, ...summary.dueToday, ...summary.dueThisWeek];
         if (tasks.length === 0) return 'No tasks due this week.';
-        return tasks.map(t => formatTaskLine(t)).join('\n');
+        return tasks.map(t => formatTaskLine(t, taskReaderOf(agent), '', doneReader(agent))).join('\n');
       }
     }
 
@@ -769,12 +1106,13 @@ export const taskListTool: ToolEntry<TaskListInput> = {
     // with ≥20 TODOs truncate every trigger off the default-20 slice below;
     // putting them first guarantees they're never starved by the limit. Any
     // overflowing TODOs are still accounted for by the "... and N more" line.
-    const tasks = [...triggers, ...todos];
+    // A mandate's chat reads another mandate's schedules as the trigger list does (`withoutForeignMarks`).
+    const tasks = [...triggers.map((t) => withoutForeignMarks(t, agent.principal)), ...todos];
 
     const limited = tasks.slice(0, input.limit ?? 20);
     if (limited.length === 0) return 'No tasks found.';
 
-    const lines = limited.map(t => formatTaskLine(t));
+    const lines = limited.map(t => formatTaskLine(t, taskReaderOf(agent), '', doneReader(agent)));
     if (tasks.length > limited.length) {
       lines.push(`... and ${tasks.length - limited.length} more`);
     }
