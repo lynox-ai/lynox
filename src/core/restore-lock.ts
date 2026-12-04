@@ -349,6 +349,7 @@ export function takeRestoreLock(who: RestoreLockHolder, dataDir: string): Restor
   slot.file = path;
   if (!slot.exitHook) {
     slot.exitHook = true;
+    // run-group-starter: runs once as the process exits, only removes the lock file, never spends
     process.on('exit', onExit);
   }
   return null;
