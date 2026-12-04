@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 
@@ -38,8 +38,9 @@ import { join } from 'node:path';
  * by a holder killed outright before that stays held, and the refusal names the file to remove.
  *
  * The file is opened without following a link, and only a regular file of a lock's size counts as a
- * lock: anything else under that name (a link, a pipe, a device, an oversized file) is no lock and
- * is removed; a directory is left alone and holds, unchecked.
+ * lock: anything else under that name (a link, a socket, a pipe, a device, an oversized file) is no
+ * lock and is removed, the name itself and never what a link points to; a directory is left alone
+ * and holds, unchecked. A name that cannot be opened and is none of these fails the take.
  *
  * Named remainder: two processes that both find the same dead holder's file at the same instant can
  * both remove it, and the second can remove the first's fresh one. It takes a holder that died and
@@ -198,6 +199,15 @@ function parse(text: string): LockInfo | null {
  */
 type OnDisk = { info: LockInfo } | { garbled: number } | { foreign: 'dir' | 'other' } | null;
 
+function isLinkOrSocket(path: string): boolean {
+  try {
+    const st = lstatSync(path);
+    return st.isSymbolicLink() || st.isSocket();
+  } catch {
+    return false;
+  }
+}
+
 function readLock(path: string): OnDisk {
   let fd: number;
   try {
@@ -205,9 +215,10 @@ function readLock(path: string): OnDisk {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return null;
-    // A link (ELOOP; EMLINK on FreeBSD) or a socket (ENXIO; EOPNOTSUPP on macOS): no lock.
-    if (code === 'ELOOP' || code === 'EMLINK' || code === 'ENXIO' || code === 'EOPNOTSUPP') return { foreign: 'other' };
     if (code === 'EISDIR') return { foreign: 'dir' };
+    // A link or a socket cannot be opened this way, and the code that says so differs between
+    // systems: ask what the name itself is. Anything else, and a name that cannot be asked, throws.
+    if (isLinkOrSocket(path)) return { foreign: 'other' };
     throw err;
   }
   try {

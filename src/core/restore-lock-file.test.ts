@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
@@ -216,6 +216,7 @@ describe('restore lock file: when a holder counts as gone', () => {
     symlinkSync(target, lockPath());
     expect(takeRestoreLock('restore', data)).toBeNull();
     expect(readFileSync(target, 'utf8')).toBe('keep me');
+    expect(lstatSync(lockPath()).isFile()).toBe(true);
     expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ pid: process.pid });
   });
 
@@ -233,6 +234,29 @@ describe('restore lock file: when a holder counts as gone', () => {
     } finally {
       // Closing the server removes its path, which by now is the lock file: assert before this.
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a lock file that cannot be opened fails the take and stays', () => {
+    writeForeignLock();
+    chmodSync(lockPath(), 0o000);
+    try {
+      expect(() => takeRestoreLock('restore', data)).toThrow(/^The restore lock file in the data directory could not be taken \(EACCES\)\.$/);
+      expect(existsSync(lockPath())).toBe(true);
+      expect(restoreLockHolder()).toBeNull();
+    } finally {
+      chmodSync(lockPath(), 0o600);
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)('a lock name that cannot even be looked at counts as held and fails the take', () => {
+    chmodSync(data, 0o600);
+    try {
+      expect(restoreLockHeld(data)).toBe(true);
+      expect(() => takeRestoreLock('restore', data)).toThrow(/^The restore lock file in the data directory could not be taken \(EACCES\)\.$/);
+      expect(restoreLockHolder()).toBeNull();
+    } finally {
+      chmodSync(data, 0o700);
     }
   });
 
