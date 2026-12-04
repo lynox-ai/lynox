@@ -83,6 +83,8 @@ import type { OwnerKnownReader, OwnerKnownVerdict } from './owner-known-targets.
 import { policyNamesHost } from './network-guard.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
 import { CreatedDocuments } from './created-documents.js';
+import type { AllowedTargets } from './allowed-targets.js';
+import { providerSearchResults } from './provider-search-results.js';
 import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage } from './notice-language.js';
@@ -730,6 +732,8 @@ export class Agent implements IAgent {
   readonly searchResultAddresses: SearchResultAddresses;
   /** See `IAgent.createdDocuments`. The conversation's: the session and a spawning parent pass theirs. */
   readonly createdDocuments: CreatedDocuments;
+  /** See `IAgent.allowedTargets`. The conversation's: the session and a spawning parent pass theirs. */
+  readonly allowedTargets: AllowedTargets | undefined;
   /** See `IAgent.sendOrigin`. Set per run by the session. */
   sendOrigin?: SendOrigin | undefined;
   /** See `IAgent.noticeLanguage`. */
@@ -1880,6 +1884,7 @@ export class Agent implements IAgent {
     this.toolResultBlobStore = config.toolResultBlobStore;
     this.searchResultAddresses = config.searchResultAddresses ?? new SearchResultAddresses();
     this.createdDocuments = config.createdDocuments ?? new CreatedDocuments();
+    this.allowedTargets = config.allowedTargets;
     this.toolCallTracker = config.toolCallTracker;
     this.userTimezone = config.userTimezone;
     this.changesetManager = config.changesetManager;
@@ -3188,6 +3193,10 @@ export class Agent implements IAgent {
         this._turnToolNames.add(PROVIDER_SEARCH_TOOL);
         this._armConversationLatch();
         this.conversationGrants?.add(UNKNOWN_GRANT);
+        // Its result entries, never the answer's text, are addresses an answer may link to. Only
+        // into the set the chat renders against: the read gate's record of search results stays
+        // as it is (`SearchResultAddresses`).
+        for (const search of providerSearchResults(response.content)) this.allowedTargets?.noteListed(search.addresses);
       }
       // A thinking-only response (entire output budget spent on extended
       // thinking before max_tokens) strips to an empty array. Anthropic rejects

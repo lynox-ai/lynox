@@ -228,6 +228,8 @@ export interface AgentConfig {
   searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
   /** The files the conversation's create calls made; the session and a spawning parent pass theirs. */
   createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
+  /** The conversation's allowed link targets (`AllowedTargets`); the session and a spawning parent pass theirs. */
+  allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
   /**
    * Eager-persist hook fired at every stable point in the agent loop (after
    * assistant message, after tool_results). Lets the Session checkpoint

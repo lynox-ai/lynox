@@ -79,7 +79,7 @@ import { approvalChatTitle } from './approval-chat-title.js';
 import { noticeLanguage, type NoticeLanguage } from './notice-language.js';
 import type { Engine, RunContext, AccumulatedUsage, LynoxHooks } from './engine.js';
 import { capSecretsListing, setupHistorySubscriptions } from './engine-init.js';
-import { ReadOutsideUnrecordedError } from './thread-store.js';
+import { ReadOutsideUnrecordedError, allowedTargetsKey } from './thread-store.js';
 import { persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
 import { buildDisplayNoteContent, type BudgetNoteRef } from './render-projection.js';
 import { buildPostCompactionMessages } from './compaction-messages.js';
@@ -105,6 +105,7 @@ import { turnIsLocked } from './mandate-tool-lock.js';
 import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
 import { CreatedDocuments } from './created-documents.js';
+import { AllowedTargets, conversationTargetSink } from './allowed-targets.js';
 import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError } from './error-egress.js';
 import { webSearchPromptCase } from './web-search-prompt.js';
@@ -658,6 +659,13 @@ export class Session {
    */
   private readonly _searchResultAddresses = new SearchResultAddresses();
   private readonly _createdDocuments = new CreatedDocuments();
+  /** The conversation's allowed link targets, written to its thread as they are noted. */
+  // The live chat learns each target as it happens, so the answer that cites it renders it as a link.
+  private readonly _allowedTargets = new AllowedTargets(conversationTargetSink(
+    () => this.engine.getThreadStore(),
+    () => allowedTargetsKey({ thread: this.sessionId }),
+    (event) => this.onStream?.(event),
+  ));
   private readonly _sessionCounters: import('../types/agent.js').SessionCounters = {
     httpRequests: 0,
     writeBytes: 0,
@@ -3432,6 +3440,7 @@ export class Session {
       searchResultAddresses: this._searchResultAddresses,
       // The same record of the files this conversation's create calls made.
       createdDocuments: this._createdDocuments,
+      allowedTargets: this._allowedTargets,
       // Phase 2: same blob-store reference across every Agent recreation so
       // `recall_tool_result` resolves handles minted by a prior `compact()`.
       toolResultBlobStore: this._toolResultBlobStore,

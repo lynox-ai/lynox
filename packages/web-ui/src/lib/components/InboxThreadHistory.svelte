@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { FOREIGN_MAIL } from '../stores/link-policy.js';
 	import { t, getLocale } from '../i18n.svelte.js';
 	import type { InboxThreadResponse } from '../stores/inbox.svelte.js';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
@@ -132,7 +133,7 @@
 						<div class="border-t border-border px-3 py-3">
 							{#if msg.bodyMd}
 								<article class="prose prose-sm max-w-none text-[13px]">
-									<MarkdownRenderer content={msg.bodyMd} streaming={false} />
+									<MarkdownRenderer links={FOREIGN_MAIL} content={msg.bodyMd} streaming={false} />
 								</article>
 							{:else if msg.snippet}
 								<p class="text-[12px] text-text-muted whitespace-pre-wrap">{msg.snippet}</p>

@@ -1714,6 +1714,19 @@ const MIGRATIONS: string[] = [
      id INTEGER PRIMARY KEY CHECK (id = 1),
      secret BLOB NOT NULL
    );`,
+  // v78: the link targets an answer may show as links (`AllowedTargets`): result addresses of a
+  // search (`listed`) and final addresses of reads a server answered with 2xx (`read`), in the form
+  // they are fetched in. Keyed `thread:<id>` for a conversation and `run:<id>` for a run without
+  // one. Only ever inserted; a thread's rows go with the thread (`ThreadStore.deleteThread`). No
+  // backfill: a thread from before has no rows, and its answers show every address as text.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (78);
+   CREATE TABLE IF NOT EXISTS allowed_link_targets (
+     key TEXT NOT NULL,
+     address TEXT NOT NULL,
+     source TEXT NOT NULL CHECK (source IN ('listed', 'read')),
+     at TEXT NOT NULL DEFAULT (datetime('now')),
+     PRIMARY KEY (key, address)
+   );`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */

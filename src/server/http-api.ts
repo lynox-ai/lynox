@@ -106,7 +106,8 @@ import { withoutForeignMarks } from '../core/foreign-marks.js';
 import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, type DisplayNameOf, type SetupMarks } from '../core/approval-view.js';
 import type { ApprovalStore } from '../core/approval-store.js';
 import type { ThreadRecord } from '../core/thread-store.js';
-import { EXPORT_PAGE_MAX } from '../core/thread-store.js';
+import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
+import { allowedTargetsOf } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
@@ -7683,7 +7684,16 @@ export class LynoxHTTPApi {
           };
         }
       }
-      jsonResponse(res, 200, { messages, activeRun });
+      // What an answer here may show as links; every other address renders as text. A thread from
+      // before the record has none, and shows every address as text.
+      // A set that cannot be read is empty: every link renders as text, and the chat still opens.
+      let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
+      try {
+        allowedTargets = allowedTargetsOf(threadStore.ownerTypedTexts(params['id']!), threadStore.allowedTargets(allowedTargetsKey({ thread: params['id']! })));
+      } catch {
+        allowedTargets = [];
+      }
+      jsonResponse(res, 200, { messages, activeRun, allowedTargets });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     // Comprehensive thread DEBUG-EXPORT. The thin client export (AppShell

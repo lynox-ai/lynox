@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { FOREIGN_MAIL } from '../stores/link-policy.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { clickOutside } from '../utils/click-outside.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
@@ -485,7 +486,7 @@
 					</p>
 				{:else}
 					<article class="prose prose-sm max-w-none">
-						<MarkdownRenderer content={full.body.md} streaming={false} />
+						<MarkdownRenderer links={FOREIGN_MAIL} content={full.body.md} streaming={false} />
 					</article>
 				{/if}
 				{#if thread && (thread.messages.length > 0 || thread.partial)}

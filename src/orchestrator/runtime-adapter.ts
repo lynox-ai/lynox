@@ -120,6 +120,8 @@ export interface RunTaint {
   searchResults?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
   /** The calling conversation's record of the files its create calls made, by reference. */
   createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
+  /** The calling conversation's allowed link targets, by reference; a headless run's own. */
+  allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
   /** The calling conversation's record that it read outside content, by reference. */
   latch?: import('../core/conversation-latch.js').ConversationLatch | undefined;
   /** The language of the steps' own questions: the calling conversation's. */
@@ -141,6 +143,7 @@ export function newRunTaint(caller?: (UntrustedSignals & {
   readonly ownerKnown?: import('../core/owner-known-targets.js').OwnerKnownReader | undefined;
   readonly searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
   readonly createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
+  readonly allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
   readonly conversationLatch?: import('../core/conversation-latch.js').ConversationLatch | undefined;
   readonly noticeLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
   readonly onOriginRefused?: ((refusal: import('../core/origin-notices.js').OriginRefusal) => void) | undefined;
@@ -150,6 +153,7 @@ export function newRunTaint(caller?: (UntrustedSignals & {
   if (caller?.ownerKnown !== undefined) taint.ownerKnown = caller.ownerKnown;
   if (caller?.searchResultAddresses !== undefined) taint.searchResults = caller.searchResultAddresses;
   if (caller?.createdDocuments !== undefined) taint.createdDocuments = caller.createdDocuments;
+  if (caller?.allowedTargets !== undefined) taint.allowedTargets = caller.allowedTargets;
   if (caller?.conversationLatch !== undefined) taint.latch = caller.conversationLatch;
   if (caller?.noticeLanguage !== undefined) taint.noticeLanguage = caller.noticeLanguage;
   if (caller?.onOriginRefused !== undefined) taint.onOriginRefused = caller.onOriginRefused;
@@ -168,6 +172,7 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
   ownerKnown?: import('../core/owner-known-targets.js').OwnerKnownReader;
   searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses;
   createdDocuments?: import('../core/created-documents.js').CreatedDocuments;
+  allowedTargets?: import('../core/allowed-targets.js').AllowedTargets;
   conversationLatch?: import('../core/conversation-latch.js').ConversationLatch;
   noticeLanguage?: import('../core/notice-language.js').NoticeLanguage;
   sendOrigin?: import('../core/origin-notices.js').SendOrigin;
@@ -178,6 +183,7 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
     ...(runTaint?.ownerKnown !== undefined ? { ownerKnown: runTaint.ownerKnown } : {}),
     ...(runTaint?.searchResults !== undefined ? { searchResultAddresses: runTaint.searchResults } : {}),
     ...(runTaint?.createdDocuments !== undefined ? { createdDocuments: runTaint.createdDocuments } : {}),
+    ...(runTaint?.allowedTargets !== undefined ? { allowedTargets: runTaint.allowedTargets } : {}),
     ...(runTaint?.latch !== undefined ? { conversationLatch: runTaint.latch } : {}),
     ...(runTaint?.noticeLanguage !== undefined ? { noticeLanguage: runTaint.noticeLanguage } : {}),
     ...(runTaint?.onOriginRefused !== undefined ? { onOriginRefused: runTaint.onOriginRefused } : {}),
