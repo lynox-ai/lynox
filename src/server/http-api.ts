@@ -153,7 +153,7 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
-import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf } from '../core/bulk-ledger.js';
+import { BULK_PHASE_NOT_KEPT, BULK_PURGED_REFUSAL, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf } from '../core/bulk-ledger.js';
 import { judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
 import { shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
@@ -11321,6 +11321,7 @@ export class LynoxHTTPApi {
       atomic_undo: [409, 'This undo restores all targets of the run or none of them, so you cannot take out a single target.'],
       not_writing: [409, 'lynox does not change this target in this run, so there is nothing to take out. Reload the run to see its current state.'],
       not_taken_out: [409, 'This target is not taken out of the run. Reload the run to see its current state.'],
+      purged: [409, BULK_PURGED_REFUSAL],
     };
     // Every response a run is approved from, or whose checksum it carries, says whether
     // that checksum binds — the approver decides with it, not only a later status read.
@@ -11357,7 +11358,7 @@ export class LynoxHTTPApi {
       // Offered only where confirm-probe can succeed: a target found already holding its
       // value and never sent to by this run is no probe, and a run still writing has not
       // stopped at its probe.
-      if (status.probeConfirmed) return null;
+      if (status.probeConfirmed || status.purged) return null;
       const key = ledger.probeKey(status.id);
       const written = key === null ? undefined : ledger.listAppliedDesc(status.id).find((t) => t.key === key);
       if (!written) return null;
@@ -11435,6 +11436,13 @@ export class LynoxHTTPApi {
       }
       refuse(res, out.reason);
     };
+    /** A run whose contents were emptied after 90 days without activity: refused before any check
+     *  reads its targets, which hold nothing any more. True where it answered. */
+    const refusePurged = (res: import('node:http').ServerResponse, ledger: import('../core/bulk-ledger.js').BulkLedger, runId: string): boolean => {
+      if (!ledger.isPurged(runId)) return false;
+      refuse(res, 'purged');
+      return true;
+    };
 
     this.addStatic('user', 'GET /api/bulk/runs', async (_req, res) => {
       const ledger = bulkLedger(res);
@@ -11463,11 +11471,12 @@ export class LynoxHTTPApi {
       }
       // The checksum decrypts every target; it is only needed where it can be presented —
       // approving a preview or resuming an approved run.
-      const actionable = status.phase === 'previewed' || status.phase === 'approved' || status.phase === 'writing';
+      // An emptied run is none of these: nothing of it can be approved or resumed any more.
+      const actionable = !status.purged && (status.phase === 'previewed' || status.phase === 'approved' || status.phase === 'writing');
       // A list still to be read is started against what the owner sees here: the address its
       // first page is read at, and the checksum over its source and read contract (PRD bulk-loop §3.2).
       const listRun = status.list?.state === 'pending' ? ledger.getListRun(params['id']!) : null;
-      const judgeOutliers = status.phase === 'previewed' ? await ledger.judgeOutliersOf(params['id']!) : null;
+      const judgeOutliers = status.phase === 'previewed' && !status.purged ? await ledger.judgeOutliersOf(params['id']!) : null;
       jsonResponse(res, 200, {
         ...withBinding(status),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
@@ -11529,7 +11538,7 @@ export class LynoxHTTPApi {
         probeBlock: bulkHaltKey(status.haltReason) === 'probeRequired' || bulkHaltKey(status.haltReason) === 'maxTargets' ? ledger.probeBlockFor(status.id) : null,
         // The fields a connection confirmed under no or another text does not cover, for the halt's
         // sentence: the same check the apply ran, read under no grant.
-        consentFields: bulkHaltKey(status.haltReason) === 'consentOutdated' ? bulkConsentFieldsOf(ledger, status.id) : null,
+        consentFields: bulkHaltKey(status.haltReason) === 'consentOutdated' && !status.purged ? bulkConsentFieldsOf(ledger, status.id) : null,
         // What an undo would take back now; for an external run that includes a failed write,
         // which may have landed although its answer never came back.
         undoable: ledger.countUndoable(status.id),
@@ -11548,6 +11557,9 @@ export class LynoxHTTPApi {
           : null,
         // An undone run names the undo that took it back and when, so its page says it is no longer live.
         undoneBy: ledger.undoneBy(status.id),
+        // Until when what the run wrote can be taken back: its family's last activity plus 90 days,
+        // while emptying idle runs is on. Null where it is off, nothing is to undo, or it was emptied.
+        undoUntil: ledger.undoDeadline(status.id),
       });
     }, READS));
 
@@ -11555,6 +11567,7 @@ export class LynoxHTTPApi {
       const ledger = bulkLedger(res);
       if (!ledger) return;
       if (!ledger.getStatus(params['id']!)) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const url = new URL(req.url ?? '/', 'http://localhost');
       const num = (name: string): number | undefined => {
         const v = Number(url.searchParams.get(name));
@@ -11716,6 +11729,7 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Link domains are given when you start the judging, not when you approve.', 'not_at_this_start');
         return;
       }
+      if (refusePurged(res, ledger, params['id']!)) return;
       const checksum = checksumOf(body);
       if (!checksum) { errorResponse(res, 400, 'Missing "checksum" — approve what you were shown.'); return; }
       const rawMax = (body as Record<string, unknown>)['maxTargets'];
@@ -11759,6 +11773,7 @@ export class LynoxHTTPApi {
       this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', `/api/bulk/runs/:id/targets/:seq/${verb}`, async (_req, res, params, body) => {
         const ledger = bulkLedger(res);
         if (!ledger) return;
+        if (refusePurged(res, ledger, params['id']!)) return;
         const checksum = checksumOf(body);
         if (!checksum) { errorResponse(res, 400, 'The request does not say which version of the run you saw. Reload the run and try again.'); return; }
         const seq = Number(params['seq']);
@@ -11785,6 +11800,7 @@ export class LynoxHTTPApi {
       // Resuming re-arms the unattended write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       const checksum = checksumOf(body);
       // A halted external preview has nothing approved to confirm: resuming it reads on.
       if (ledger.getStatus(params['id']!)?.phase === 'planned') {
@@ -11885,6 +11901,7 @@ export class LynoxHTTPApi {
       // Confirming the probe releases the remaining writes: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       const out = ledger.confirmProbe(params['id']!, { confirmedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown' }) });
       if (!out.ok) { refuse(res, out.reason); return; }
       jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!));
@@ -11894,6 +11911,7 @@ export class LynoxHTTPApi {
       // An undo is itself an unattended external write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      if (refusePurged(res, ledger, params['id']!)) return;
       const out = ledger.planUndo(params['id']!);
       if (!out.ok) { refuse(res, out.reason); return; }
       // A previewed undo run: approving it is the second approval (§3.5).
