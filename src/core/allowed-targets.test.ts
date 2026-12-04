@@ -156,6 +156,11 @@ describe('the targets an artifact\'s text names', () => {
     expect(targetsNamedIn(text, set).map((t) => t.address)).toEqual(['https://www.gold.de/kurse/goldpreis/', 'https://www.lbma.org.uk/']);
   });
 
+  it('an address in an HTML text, with `&` written as `&amp;`, is named', () => {
+    const query = [{ address: 'https://x.example/p?a=1&b=2', source: 'read' as const }];
+    expect(targetsNamedIn('<a href="https://x.example/p?a=1&amp;b=2">Kurs</a>', query)).toEqual(query);
+  });
+
   it('a text that names none gets none', () => {
     expect(targetsNamedIn('no links here', set)).toEqual([]);
   });
