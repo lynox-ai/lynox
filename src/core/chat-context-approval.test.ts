@@ -184,6 +184,14 @@ describe('the approval chat context', () => {
     expect(head).toContain('In reply to, folder: CANARY-FOLDER-7f8e');
   });
 
+  it('says a reply keeps the original\'s subject, on both routes, and a new mail does not', () => {
+    const subject = 'A reply keeps the original\'s subject and mail_reply cannot change it: if the user asks for another subject, say so before sending.';
+    expect(outside(replyOut({ readAccountId: 'acc-read' }))).toContain(subject);
+    expect(outside(replyOut())).toContain(subject);
+    const fresh = load(moved(file({ filing: { kind: 'mail_send', payload: send({ subject: 'Neu' }) } })), OWNER)!;
+    expect(outside(fresh)).not.toContain('keeps the original\'s subject');
+  });
+
   it('searches for the original when the entry names no account it was read through', () => {
     const said = outside(replyOut());
     expect(said).not.toContain('call mail_reply with account');
