@@ -747,8 +747,11 @@ describe('the trail target of a Sheets write (ToolEntry.outwardWriteTarget)', ()
 describe('values that are not rows of cells', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
+  /** One row of one cell. */
+  const oneCell = (cell: unknown): unknown[][] => Array.of([cell]);
+
   it.each([
-    ['a text', [['a']]], ['a number', [[30]]], ['true', [[true]]], ['false', [[false]]], ['null', [[null]]],
+    ['a text', oneCell('a')], ['a number', oneCell(30)], ['true', oneCell(true)], ['false', oneCell(false)], ['null', oneCell(null)],
     ['an empty row', [[]]], ['no rows', []], ['rows of different length', [['a', 'b'], ['c']]],
   ])('takes %s as a cell or shape', (_what, values) => {
     expect(valuesShapeProblem(values)).toBeUndefined();
