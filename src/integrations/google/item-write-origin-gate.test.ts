@@ -420,18 +420,18 @@ describe('the owner\'s question in German (U-536)', () => {
   });
 
   it('the fixed words are lynox\'s own text, never shown as a value: only the tool\'s words, the IDs and the line on the yes are', () => {
-    for (const [tool, input, noun, values] of [
-      ['google_drive', { action: 'move' }, 'fileFolderMove', [FILE, FOLDER]],
-      ['google_drive', { action: 'move' }, 'folderMove', [FOLDER]],
-      ['google_calendar', { action: 'delete_event' }, 'calendarDelete', [CALENDAR]],
-      ['google_drive', { action: 'share' }, 'fileShare', [FILE]],
+    for (const [tool, input, noun, values, words] of [
+      ['google_drive', { action: 'move' }, 'fileFolderMove', [FILE, FOLDER], ['Google Drive: Datei verschieben', 'Google Drive: move file']],
+      ['google_drive', { action: 'move' }, 'folderMove', [FOLDER], ['Google Drive: Datei verschieben', 'Google Drive: move file']],
+      ['google_calendar', { action: 'delete_event' }, 'calendarDelete', [CALENDAR], ['Google Calendar: Termin löschen', 'Google Calendar: delete event']],
+      ['google_drive', { action: 'share' }, 'fileShare', [FILE], ['Google Drive: Datei freigeben', 'Google Drive: share file']],
     ] as const) {
       for (const lang of ['de', 'en'] as const) {
         for (const origin of [read, unknown]) {
           const shown = promptSegments(originAsk(tool, { ...input }, noun, { values: [...values], unreadable: false }, origin, lang)).filter((p) => p.kind === 'value').map((p) => p.text);
           expect(shown.slice(1, -1), `${noun} ${lang} ${origin.kind}`).toEqual(values.map((v) => `"${v}"`));
           expect(shown).toHaveLength(values.length + 2);
-          expect(shown[0]).toMatch(/^Google (Drive|Calendar): /);
+          expect(shown[0]).toBe(lang === 'de' ? words[0] : words[1]);
           expect(shown.at(-1)).toBe(lang === 'de' ? 'Ein Ja gilt nur für diesen einen Vorgang.' : 'A yes applies to this one action only.');
         }
       }
