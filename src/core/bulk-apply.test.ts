@@ -302,7 +302,7 @@ describe('approval → trigger → worker effect → handler (§7 b)', () => {
     } as unknown as Engine;
     const loop = new WorkerLoop(engine, { hasChannels: () => false, notify: vi.fn() } as unknown as NotificationRouter, 60_000);
     await loop.tick();
-    await vi.waitFor(() => expect(recordTaskRun).toHaveBeenCalledWith('bulk-x', expect.stringContaining('not available'), 'failed', { leaseHolder: expect.any(String) }), { timeout: 10_000 });
+    await vi.waitFor(() => expect(recordTaskRun).toHaveBeenCalledWith('bulk-x', expect.stringContaining('not available'), 'failed', { leaseHolder: expect.any(String), onLeaseLost: expect.any(Function) }), { timeout: 10_000 });
   });
 });
 

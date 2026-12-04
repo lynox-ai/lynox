@@ -1358,7 +1358,7 @@ describe('WorkerLoop', () => {
       (engine as unknown as Record<string, unknown>)['getBulkLedger'] = () => null;
       await loop.tick();
       await vi.advanceTimersByTimeAsync(0);
-      expect(tm.recordTaskRun).toHaveBeenCalledWith('po-bulk', expect.stringContaining('not available'), 'failed', { leaseHolder: expect.any(String) });
+      expect(tm.recordTaskRun).toHaveBeenCalledWith('po-bulk', expect.stringContaining('not available'), 'failed', { leaseHolder: expect.any(String), onLeaseLost: expect.any(Function) });
       expect(planRows(rows)).toEqual([]);
     });
 
@@ -7231,7 +7231,7 @@ describe('hand runs carry the starter\'s principal', () => {
     // that nothing records past it.
     const code = src.split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line));
     expect(code.filter((line) => line.includes('recordTaskRun')).map((line) => line.trim().slice(0, 41)))
-      .toEqual(['return tm?.recordTaskRun(id, result, stat']);
+      .toEqual(['const retry = tm?.recordTaskRun(id, resul']);
     // Positive control: the writer is in use at more than one place.
     expect([...src.matchAll(/this\.#recordRun\(/g)].length).toBeGreaterThan(10);
   });
@@ -7537,7 +7537,7 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     expect(recorded(engine).map((c) => c.slice(0, 3))).toEqual([['p-plan', expect.stringContaining('whose access has ended'), 'stopped']]);
     // A bulk run is booked only under this loop's run lease; any other effect as before.
     const bulk = ['bulk_apply', 'bulk_undo', 'bulk_preview', 'bulk_judge'].includes(effect);
-    expect(recorded(engine)[0]![3]).toEqual(bulk ? { leaseHolder: expect.any(String) } : undefined);
+    expect(recorded(engine)[0]![3]).toEqual(bulk ? { leaseHolder: expect.any(String), onLeaseLost: expect.any(Function) } : undefined);
   });
 
   it.each(Object.keys(EXECUTOR) as TriggerEffect[])('control: the same %s plan while the mandate is live reaches its executor', async (effect) => {
@@ -7796,7 +7796,7 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     const { loop, engine, bodies } = await germanLoopFor(task, () => true);
     await (loop as unknown as Exec).executeTask(task, null);
     const de = 'Massenläufe sind auf dieser Instanz nicht verfügbar; übersprungen.';
-    expect(recorded(engine)).toEqual([['p-bulk', de, 'failed', { leaseHolder: expect.any(String) }]]);
+    expect(recorded(engine)).toEqual([['p-bulk', de, 'failed', { leaseHolder: expect.any(String), onLeaseLost: expect.any(Function) }]]);
     expect(bodies()).toEqual([de]);
   });
 });
