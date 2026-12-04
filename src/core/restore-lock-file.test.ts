@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { BackupManager } from './backup.js';
 import { reloadConfig } from './config.js';
@@ -12,6 +13,7 @@ import {
   RESTORE_RUNNING,
   SYSTEM_PROCESS_FACTS,
   _resetRestoreLockForTests,
+  _restoreLockFileForTests,
   _restoreLockTokenForTests,
   _setRestoreLockFactsForTests,
   releaseRestoreLock,
@@ -222,6 +224,27 @@ describe('restore lock file: when a holder counts as gone', () => {
     expect(takeRestoreLock('restore', data)).toBeNull();
   });
 
+  it.skipIf(process.platform === 'win32')('a socket under the lock name is no lock and is taken over', async () => {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(lockPath(), resolve));
+    try {
+      expect(takeRestoreLock('restore', data)).toBeNull();
+      expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ pid: process.pid });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)('restoreLockHeld counts a lock file it cannot read as held', () => {
+    writeForeignLock();
+    chmodSync(lockPath(), 0o000);
+    try {
+      expect(restoreLockHeld(data)).toBe(true);
+    } finally {
+      chmodSync(lockPath(), 0o600);
+    }
+  });
+
   it('a directory under the lock name holds, unchecked, and is left in place', () => {
     mkdirSync(lockPath());
     expect(takeRestoreLock('restore', data)).toEqual({ holder: 'restore', unchecked: true });
@@ -242,6 +265,7 @@ describe('restore lock file: when a holder counts as gone', () => {
       releaseRestoreLock('restore');
       expect(restoreLockHolder()).toBeNull();
       expect(existsSync(lockPath())).toBe(true);
+      expect(_restoreLockFileForTests()).toBe(lockPath());
     } finally {
       chmodSync(data, 0o700);
     }

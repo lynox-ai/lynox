@@ -205,7 +205,8 @@ function readLock(path: string): OnDisk {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return null;
-    if (code === 'ELOOP') return { foreign: 'other' }; // a link
+    // A link (ELOOP; EMLINK on FreeBSD) or a socket (ENXIO): no lock.
+    if (code === 'ELOOP' || code === 'EMLINK' || code === 'ENXIO') return { foreign: 'other' };
     if (code === 'EISDIR') return { foreign: 'dir' };
     throw err;
   }
@@ -359,12 +360,16 @@ export function releaseRestoreLock(who: RestoreLockHolder): void {
 /**
  * Whether the restore lock is held for `dataDir`, here or by another process, without taking or
  * removing anything: for a caller that must not start beside a restore (the erasure). A lock whose
- * holder cannot be checked counts as held.
+ * holder cannot be checked, and a file that cannot be read, count as held.
  */
 export function restoreLockHeld(dataDir: string): boolean {
   if (slot.holder !== null) return true;
-  const lock = readLock(join(dataDir, RESTORE_LOCK_FILE));
-  return lock !== null && judgeOnDisk(lock) !== null;
+  try {
+    const lock = readLock(join(dataDir, RESTORE_LOCK_FILE));
+    return lock !== null && judgeOnDisk(lock) !== null;
+  } catch {
+    return true; // a file that cannot be read (no permission) cannot be shown free
+  }
 }
 
 /** The lock file this process holds the lock through, or null. */
@@ -389,6 +394,11 @@ export function _resetRestoreLockForTests(): void {
     try { removeOwn(file); } catch { /* the test's directory may be gone already */ }
   }
   facts = SYSTEM_PROCESS_FACTS;
+}
+
+/** TEST ONLY: the lock file this process still names, holder or not. */
+export function _restoreLockFileForTests(): string | null {
+  return slot.file;
 }
 
 /** TEST ONLY: the token this process's lock files carry. */
