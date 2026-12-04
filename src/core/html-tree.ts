@@ -376,6 +376,11 @@ export function htmlEqual(a: string, b: string): boolean {
  * finding a value a write left marked. Never to decide that a write may go ahead.
  */
 export function htmlEqualIgnoringLayout(a: string, b: string): boolean {
-  const loose = (v: string): string => JSON.stringify(normChildren(parseHtmlFragment(v), false, true, false, true));
-  return loose(a) === loose(b);
+  return htmlLayoutForm(a) === htmlLayoutForm(b);
+}
+
+/** The form {@link htmlEqualIgnoringLayout} compares: two values are equal under it exactly when
+ *  their forms are equal, so a digest of the form stands in for the value it was taken of. */
+export function htmlLayoutForm(value: string): string {
+  return JSON.stringify(normChildren(parseHtmlFragment(value), false, true, false, true));
 }

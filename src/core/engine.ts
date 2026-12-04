@@ -2128,6 +2128,7 @@ export class Engine {
       // bulk-loop §3.1): its before-images went to a model, and the prune keeps it from a
       // newer plan — so it must not depend on a plan being made to end. Nor on the flag: a run
       // started before the flag went off is deleted on time all the same.
+      let retentionBlockedSaid = false;
       const sweep = (): void => {
         if (this._toolContext.bulkLedger !== null) {
           try {
@@ -2145,6 +2146,12 @@ export class Engine {
         // switch either: a run kept from before bulk runs went off is emptied on time all the same.
         if (bulkRetentionEnabled()) {
           try {
+            // Without a vault key nothing is emptied (`retentionBlocked`): said once per process,
+            // and on the run pages; the first pass after a key is set catches up.
+            if (ledger.retentionBlocked() !== null) {
+              if (!retentionBlockedSaid) process.stderr.write('[lynox] emptying idle bulk runs is on but has no effect: this instance has no vault key\n');
+              retentionBlockedSaid = true;
+            }
             ledger.purgeIdleRuns();
           } catch (err: unknown) {
             process.stderr.write(`[lynox] emptying idle bulk runs failed: ${err instanceof Error ? err.name : 'error'}\n`);

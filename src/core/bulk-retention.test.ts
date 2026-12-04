@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -74,7 +74,8 @@ function backdate(ids: readonly string[], at: string): void {
         approved_at = CASE WHEN approved_at IS NULL THEN NULL ELSE @at END,
         expires_at = CASE WHEN expires_at IS NULL THEN NULL ELSE @at END,
         stop_requested_at = CASE WHEN stop_requested_at IS NULL THEN NULL ELSE @at END,
-        judge_started_at = CASE WHEN judge_started_at IS NULL THEN NULL ELSE @at END WHERE id = @id`).run({ at, id });
+        judge_started_at = CASE WHEN judge_started_at IS NULL THEN NULL ELSE @at END,
+        started_at = CASE WHEN started_at IS NULL THEN NULL ELSE @at END WHERE id = @id`).run({ at, id });
     db().prepare(`UPDATE bulk_targets SET
         applied_at = CASE WHEN applied_at IS NULL THEN NULL ELSE @at END,
         claimed_at = CASE WHEN claimed_at IS NULL THEN NULL ELSE @at END,
@@ -276,8 +277,8 @@ function approvedRun(after: Record<string, unknown>, befores: Record<string, unk
   return id;
 }
 
-/** A host that keeps what is written, product 1 with a script added. */
-function markingWriter(store: Map<string, Record<string, unknown>>): TargetWriter {
+/** A host that keeps what is written; the product `marks` (product 1 by default) with a script added. */
+function markingWriter(store: Map<string, Record<string, unknown>>, marks: string | null = `${LIST}/1`): TargetWriter {
   return {
     readsBack: true,
     async read(key, fields) {
@@ -287,7 +288,7 @@ function markingWriter(store: Map<string, Record<string, unknown>>): TargetWrite
     },
     async write(key, after: BeforeImage) {
       const value = after.value as Record<string, unknown>;
-      const kept = key === `${LIST}/1` ? { ...value, description: `${String(value['description'])}${SCRIPT}` } : value;
+      const kept = key === marks ? { ...value, description: `${String(value['description'])}${SCRIPT}` } : value;
       store.set(key, { ...store.get(key), ...kept });
       const back = Object.fromEntries(Object.keys(value).map((f) => [f, store.get(key)![f] ?? null]));
       const marked = Object.keys(value).some((f) => typeof value[f] === 'string' && typeof back[f] === 'string'
@@ -297,23 +298,31 @@ function markingWriter(store: Map<string, Record<string, unknown>>): TargetWrite
   };
 }
 
+const effect = (id: string, w: TargetWriter, kind: 'bulk_apply' | 'bulk_undo' = 'bulk_apply') =>
+  runBulkEffect(id, kind, { ledger, trailFor: () => null, writerFor: () => w });
+
 /** A run that wrote product 1, its read-back marked by the store, and product 2 as sent. */
 async function markedRun(): Promise<string> {
   const id = approvedRun({ description: '<p>Neu</p>' }, [{ description: '<p>Alt</p>' }, { description: '<p>Alt 2</p>' }]);
   const store = new Map<string, Record<string, unknown>>([[`${LIST}/1`, { description: '<p>Alt</p>' }], [`${LIST}/2`, { description: '<p>Alt 2</p>' }]]);
   const w = markingWriter(store);
-  const go = () => runBulkEffect(id, 'bulk_apply', { ledger, trailFor: () => null, writerFor: () => w });
-  await go();
+  await effect(id, w);
   expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)! })).toMatchObject({ ok: true });
-  await go();
+  await effect(id, w);
   expect(ledger.getStatus(id)).toMatchObject({ applied: 2, shopAddedMarkup: 1 });
   return id;
 }
 
 const byKey = (id: string, key: string) => ledger.getPreview(id).find((t) => t.key === key)!;
+const MARKED = `<p>Neu</p>${SCRIPT}`;
+/** A stored value that does not decrypt under this instance's key: encrypted under another one. */
+function foreignCiphertext(text: string): string {
+  const other = new EngineDb(join(dir, 'other.db'), 'another-vault-key');
+  try { return other.enc(text); } finally { other.close(); }
+}
 
 describe('the markup mark of an emptied run', () => {
-  it('keeps on each target only the digest of a marked key and the mark, no key or value in clear', async () => {
+  it('keeps on each target only the digests of a marked key and value and the mark, no key or value in clear', async () => {
     const id = await markedRun();
     expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
     const rows = rawTargets(id);
@@ -325,39 +334,326 @@ describe('the markup mark of an emptied run', () => {
     const marked = rows.filter((t) => t.shop_added_markup === 1);
     expect(marked).toHaveLength(1);
     expect(marked[0]!.markup_key_hmac).toMatch(/^[0-9a-f]{64}$/);
+    const values = JSON.parse(marked[0]!['markup_values'] as string) as { fp: string; fields: Record<string, string> };
+    expect(values.fp).toMatch(/^[0-9a-f]{64}$/);
+    expect(Object.keys(values.fields)).toEqual(['description']);
+    expect(values.fields['description']).toMatch(/^[0-9a-f]{64}$/);
     // The unmarked product keeps no digest at all: nothing of it is needed.
-    expect(rows.find((t) => t.shop_added_markup === 0)!.markup_key_hmac).toBeNull();
+    const plain = rows.find((t) => t.shop_added_markup === 0)!;
+    expect([plain.markup_key_hmac, plain['markup_values']]).toEqual([null, null]);
     const cells = everyCell();
-    for (const plain of [`${LIST}/1`, `${LIST}/2`, '<p>Neu</p>', '<p>Alt</p>', SCRIPT]) expect(cells).not.toContain(plain);
+    for (const text of [`${LIST}/1`, `${LIST}/2`, '<p>Neu</p>', '<p>Alt</p>', SCRIPT]) expect(cells).not.toContain(text);
   });
 
-  it('still refuses a new run on the product the store marked, and plans the other product', async () => {
+  it('still refuses a new run on the product while it holds the marked value, and plans the other product', async () => {
     await markedRun();
     expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
-    const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: `<p>Neu</p>${SCRIPT}` }, { description: '<p>Alt 2</p>' }]);
+    const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: MARKED }, { description: '<p>Alt 2</p>' }]);
     expect(byKey(next, `${LIST}/1`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
     expect(byKey(next, `${LIST}/2`).change).toBe('update');
   });
 
-  it('CONTROL: plans that product again once the digest is gone — the digest is what holds it', async () => {
-    const id = await markedRun();
+  it('refuses the marked value laid out otherwise too, as before the emptying', async () => {
+    await markedRun();
     expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
-    db().prepare('UPDATE bulk_targets SET markup_key_hmac = NULL WHERE run_id = ?').run(id);
-    const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: `<p>Neu</p>${SCRIPT}` }, { description: '<p>Alt 2</p>' }]);
+    const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: `<p>Neu</p>\n${SCRIPT}` }, { description: '<p>Alt 2</p>' }]);
+    expect(byKey(next, `${LIST}/1`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
+  });
+
+  it('plans the product once the owner changed its value since, as before the emptying', async () => {
+    await markedRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: `<p>Neu!</p>${SCRIPT}` }]);
     expect(byKey(next, `${LIST}/1`).change).toBe('update');
   });
 
-  it('keeps a probe an emptied run confirmed vouching for its kind of resource, from the kind kept on its row', async () => {
+  it('CONTROL: plans the product holding the marked value once the digests are gone — they are what holds it', async () => {
+    const id = await markedRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    db().prepare('UPDATE bulk_targets SET markup_key_hmac = NULL WHERE run_id = ?').run(id);
+    const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: MARKED }, { description: '<p>Alt 2</p>' }]);
+    expect(byKey(next, `${LIST}/1`).change).toBe('update');
+  });
+
+  it('lets the undo of a later run of another family restore the product: its value is not the marked one', async () => {
+    const id = await markedRun();
+    // The owner rewrote product 1 since; a later run writes it, its store keeping it as sent.
+    const later = approvedRun({ description: '<p>Q</p>' }, [{ description: '<p>Owner</p>' }]);
+    const store = new Map<string, Record<string, unknown>>([[`${LIST}/1`, { description: '<p>Owner</p>' }]]);
+    await effect(later, markingWriter(store, null));
+    expect(ledger.getStatus(later)).toMatchObject({ phase: 'done', applied: 1 });
+    backdate([id, 'fixture-probe'], '2020-01-01T00:00:00.000Z');
+    expect(ledger.purgeIdleRuns(Date.now())).toBe(2);
+    expect([ledger.isPurged(id), ledger.isPurged(later)]).toEqual([true, false]);
+    const undo = plannedUndo(later);
+    expect(byKey(undo, `${LIST}/1`).change).toBe('update');
+  });
+
+  it('counts an emptied mark whose key did not decrypt for every product of its store, and of no other store', async () => {
+    const id = await markedRun();
+    db().prepare('UPDATE bulk_targets SET target_key = ? WHERE run_id = ? AND shop_added_markup = 1').run(foreignCiphertext(`${LIST}/1`), id);
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    expect(rawTargets(id).find((t) => t.shop_added_markup === 1)!.markup_key_hmac).toBe('unknown');
+    // Product 2 holding the marked value is refused: the mark may be its own…
+    const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>Alt</p>' }, { description: MARKED }]);
+    expect(byKey(next, `${LIST}/2`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
+    // …a value other than the marked one is not…
+    expect(byKey(next, `${LIST}/1`).change).toBe('update');
+    // …and a mark of another store holds nothing here.
+    db().prepare(`UPDATE bulk_runs SET target_system = 'http:other.example.com' WHERE id = ?`).run(id);
+    const again = approvedRun({ description: '<p>Neuer</p>' }, [{ description: MARKED }]);
+    expect(byKey(again, `${LIST}/1`).change).toBe('update');
+  });
+
+  it('reads digests taken under another hash key as unknown: every product of the store holding an HTML field is refused', async () => {
+    const id = await markedRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const row = rawTargets(id).find((t) => t.shop_added_markup === 1)!;
+    const values = JSON.parse(row['markup_values'] as string) as Record<string, unknown>;
+    db().prepare('UPDATE bulk_targets SET markup_values = ? WHERE run_id = ? AND seq = ?')
+      .run(JSON.stringify({ ...values, fp: 'f'.repeat(64) }), id, row['seq']);
+    // Every product of the store holding the field is left out, so the run has nothing to write.
+    expect(() => approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>anything</p>' }, { description: '<p>other</p>' }])).toThrow('nothing_to_apply');
+    const next = (db().prepare('SELECT id FROM bulk_runs ORDER BY rowid DESC LIMIT 1').get() as { id: string }).id;
+    for (const key of [`${LIST}/1`, `${LIST}/2`]) expect(byKey(next, key)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
+  });
+
+  it('is emptied once: a second pass changes nothing', async () => {
+    await markedRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const snapshot = JSON.stringify([db().prepare('SELECT * FROM bulk_runs ORDER BY id').all(), db().prepare('SELECT * FROM bulk_targets ORDER BY run_id, seq').all(), db().prepare('SELECT * FROM bulk_host_probes').all()]);
+    expect(ledger.purgeIdleRuns(LATER())).toBe(0);
+    expect(JSON.stringify([db().prepare('SELECT * FROM bulk_runs ORDER BY id').all(), db().prepare('SELECT * FROM bulk_targets ORDER BY run_id, seq').all(), db().prepare('SELECT * FROM bulk_host_probes').all()])).toBe(snapshot);
+  });
+});
+
+describe('a probe of an emptied run', () => {
+  it('keeps vouching for its kind of resource from what its row kept, without the target\'s path', async () => {
     await markedRun();
     expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
     expect(ledger.isPurged('fixture-probe')).toBe(true);
-    expect(db().prepare('SELECT target_kind, target_measured FROM bulk_host_probes WHERE run_id = ?').get('fixture-probe'))
-      .toEqual({ target_kind: '/wp-json/wc/v3/products/', target_measured: 1 });
-    // A new run over two products is approved wide on that probe.
+    expect(db().prepare('SELECT kind, target_measured FROM bulk_host_probes WHERE run_id = ?').get('fixture-probe'))
+      .toEqual({ kind: '/wp-json/wc/v3/products/', target_measured: 1 });
     const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>A</p>' }, { description: '<p>B</p>' }]);
     expect(ledger.getStatus(next)).toMatchObject({ phase: 'approved', probeConfirmed: true });
     // Without what the row kept, the emptied target vouches for nothing.
-    db().prepare('UPDATE bulk_host_probes SET target_kind = NULL, target_measured = NULL').run();
+    db().prepare('UPDATE bulk_host_probes SET target_measured = NULL').run();
     expect(ledger.probeHoldsFor(next)).toBe(false);
+  });
+
+  it('reads a new confirmation of the same kind from its own target again, not from what the emptied run left', async () => {
+    await markedRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const probe = approvedRun({ description: '<p>P</p>' }, [{ description: '<p>A</p>' }]);
+    await effect(probe, markingWriter(new Map([[`${LIST}/1`, { description: '<p>A</p>' }]]), null));
+    expect(ledger.confirmProbe(probe)).toEqual({ ok: true });
+    expect(db().prepare('SELECT run_id, target_measured FROM bulk_host_probes WHERE kind = ?').get('/wp-json/wc/v3/products/'))
+      .toEqual({ run_id: probe, target_measured: null });
+  });
+
+  it('drops a probe row whose kind names one record with the run that confirmed it', () => {
+    const src = writtenLocalRun();
+    db().prepare('INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_at) VALUES (?, ?, ?, ?, ?)')
+      .run(HOST, 'PUT', '/customers/4711/addresses/', src, '2026-09-30T00:00:00.000Z');
+    db().prepare('INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_at) VALUES (?, ?, ?, ?, ?)')
+      .run(HOST, 'PUT', '/customers/', src, '2026-09-30T00:00:00.000Z');
+    expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    expect((db().prepare('SELECT kind FROM bulk_host_probes WHERE run_id = ?').all(src) as { kind: string }[]).map((r) => r.kind)).toEqual(['/customers/']);
+  });
+});
+
+describe('purgeIdleRuns: holds, failures and the vault key', () => {
+  it('empties a judged run whose judge was never started: no other sweep ever deletes it', () => {
+    const rule = normalizeJudgeRule({ rule: 'Write a short title.', schema: { title: { type: 'string', maxLength: 40 } } });
+    const id = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
+      targets: [{ key: 'A', before: { absent: false, value: { sku: 'A', title: 'old' } }, after: judgeTemplate(rule) }],
+      judge: rule,
+    }).id;
+    expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    expect(ledger.isPurged(id)).toBe(true);
+  });
+
+  it('holds a planned run while its started read goes on, and counts the start as activity once it halts', () => {
+    const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { description: '<p>x</p>' } }, 'PUT', () => null);
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    const startedAt = Date.now() + 30 * DAY;
+    expect(ledger.resumePreview(id, startedAt, { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
+    expect(rawRun(id)['started_at']).toBe(new Date(startedAt).toISOString());
+    // Reading: held whatever its age.
+    expect(ledger.purgeIdleRuns(startedAt + BULK_IDLE_RETENTION_MS + DAY)).toBe(0);
+    ledger.haltPreview(id, BULK_HALT_REASONS.expired);
+    // Halted: its start is its last activity.
+    expect(ledger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 10 * DAY)).toBe(0);
+    expect(ledger.purgeIdleRuns(startedAt + BULK_IDLE_RETENTION_MS + DAY)).toBe(1);
+    expect(ledger.isPurged(id)).toBe(true);
+  });
+
+  it('empties a run whose list source does not decrypt, without its form, and the family after it too', () => {
+    const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { description: '<p>x</p>' } }, 'PUT', () => null);
+    const list = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
+    if (!list.ok) throw new Error(list.reason);
+    db().prepare('UPDATE bulk_runs SET list_source = ?, created_at = ? WHERE id = ?').run(foreignCiphertext('{"form":"x"}'), '2020-01-01 00:00:00', list.status.id);
+    const after = writtenLocalRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBe(2);
+    expect(rawRun(list.status.id)).toMatchObject({ list_source: null, list_form: null });
+    expect(ledger.isPurged(after)).toBe(true);
+  });
+
+  it('logs a family that fails by its root, goes on with the next, and tries it again on the next pass', () => {
+    const first = writtenLocalRun();
+    const second = writtenLocalRun();
+    db().prepare('UPDATE bulk_runs SET created_at = ? WHERE id = ?').run('2020-01-01 00:00:00', first);
+    const inner = ledger as unknown as { purgeFamily: (family: readonly string[], now: number) => number };
+    const original = inner.purgeFamily.bind(ledger);
+    let fail = true;
+    const spy = vi.spyOn(inner, 'purgeFamily').mockImplementation((family, now) => {
+      if (fail && family.includes(first)) throw new TypeError('broken');
+      return original(family, now);
+    });
+    const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+      expect([ledger.isPurged(first), ledger.isPurged(second)]).toEqual([false, true]);
+      expect(said.mock.calls.map((c) => String(c[0])).join('')).toContain(`family ${first} failed`);
+      fail = false;
+      expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+      expect(ledger.isPurged(first)).toBe(true);
+    } finally {
+      spy.mockRestore();
+      said.mockRestore();
+    }
+  });
+
+  it('overwrites freed pages while it empties, and leaves the connection\'s setting as it found it', () => {
+    writtenLocalRun();
+    db().pragma('secure_delete = OFF');
+    const inner = ledger as unknown as { purgeFamily: (family: readonly string[], now: number) => number };
+    const original = inner.purgeFamily.bind(ledger);
+    const during: number[] = [];
+    const spy = vi.spyOn(inner, 'purgeFamily').mockImplementation((family, now) => {
+      during.push(db().pragma('secure_delete', { simple: true }) as number);
+      return original(family, now);
+    });
+    try {
+      expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(during).toEqual([1]);
+    expect(db().pragma('secure_delete', { simple: true })).toBe(0);
+  });
+
+  it('empties nothing without a vault key and says why while the switch is on', () => {
+    const keyless = new EngineDb(join(dir, 'keyless.db'), '');
+    const bare = new BulkLedger(keyless, null);
+    try {
+      const id = bare.recordDryRun({
+        createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+        targets: [{ key: 'k0', before: { absent: false, value: 'v0' }, after: 'w0' }],
+      }).id;
+      expect(bare.retentionBlocked()).toBeNull();
+      process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+      expect(bare.retentionBlocked()).toBe('no_vault_key');
+      expect(bare.purgeIdleRuns(LATER())).toBe(0);
+      expect(bare.isPurged(id)).toBe(false);
+      expect((keyless.getDb().prepare('SELECT target_key FROM bulk_targets WHERE run_id = ?').get(id) as { target_key: string }).target_key).toBe('k0');
+    } finally {
+      keyless.close();
+    }
+  });
+
+  it('catches up on the first pass once a vault key is set', () => {
+    const path = join(dir, 'keyless.db');
+    const keyless = new EngineDb(path, '');
+    const id = new BulkLedger(keyless, null).recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k0', before: { absent: false, value: 'v0' }, after: 'w0' }],
+    }).id;
+    process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+    expect(new BulkLedger(keyless, null).purgeIdleRuns(LATER())).toBe(0);
+    keyless.close();
+    const keyed = new EngineDb(path, 'a-vault-key-set-later');
+    try {
+      const later = new BulkLedger(keyed, null);
+      expect(later.retentionBlocked()).toBeNull();
+      expect(later.purgeIdleRuns(LATER())).toBe(1);
+      expect(later.isPurged(id)).toBe(true);
+    } finally {
+      keyed.close();
+    }
+  });
+});
+
+describe('what an emptied run keeps of its digests and collection', () => {
+  function emptiedDataStoreRun(): { id: string; checksum: string } {
+    const id = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'customers_anna',
+      targets: [{ key: 'A', before: { absent: false, value: { sku: 'A' } }, after: { sku: 'B' } }],
+    }).id;
+    const checksum = ledger.computeChecksum(id)!;
+    const ok = ledger.approve(id, { checksum });
+    if (!ok.ok) throw new Error(ok.reason);
+    ledger.halt(id, BULK_HALT_REASONS.expired);
+    expect(rawRun(id)).toMatchObject({ approval_checksum: checksum, target_collection: 'customers_anna' });
+    expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    return { id, checksum };
+  }
+
+  it('empties the rule hash', () => {
+    const { id } = emptiedDataStoreRun();
+    expect(rawRun(id)['rule_hash']).toBe('');
+  });
+
+  it('empties the approval checksum', () => {
+    const { id } = emptiedDataStoreRun();
+    expect(rawRun(id)['approval_checksum']).toBeNull();
+  });
+
+  it('empties the collection name, and keeps the host and the planner', () => {
+    const { id } = emptiedDataStoreRun();
+    expect(rawRun(id)).toMatchObject({ target_collection: null, target_system: 'data_store', created_by: 't' });
+    expect(everyCell()).not.toContain('customers_anna');
+  });
+
+  it('still refuses approve and resume without the digests', () => {
+    const { id, checksum } = emptiedDataStoreRun();
+    expect(ledger.resume(id, { checksum })).toEqual({ ok: false, reason: 'purged' });
+    expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)! })).toEqual({ ok: false, reason: 'purged' });
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)! })).toEqual({ ok: false, reason: 'purged' });
+  });
+
+  it('reads as a status and in the run list without a crash', () => {
+    const { id } = emptiedDataStoreRun();
+    expect(ledger.getStatus(id)).toMatchObject({ purged: true, phase: 'approved' });
+    expect(ledger.listRuns().find((r) => r.id === id)).toMatchObject({ purged: true });
+  });
+});
+
+describe('the status of an emptied run', () => {
+  it('shows no write form for an emptied external run and nothing unread on an emptied planned one', () => {
+    const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { description: '<p>x</p>' } }, 'PUT', () => null);
+    const list = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
+    if (!list.ok) throw new Error(list.reason);
+    const id = list.status.id;
+    expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
+    ledger.recordListPage(id, { page: 1, items: [{ key: `${LIST}/1`, id: '1' }], bytes: 1 });
+    ledger.finishList(id, (keys) => mintBulkContract(HOST, keys, 'PUT'));
+    ledger.haltPreview(id, BULK_HALT_REASONS.expired);
+    expect(ledger.getStatus(id)!.unread).toBeGreaterThan(0);
+    expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    expect(ledger.getStatus(id)).toMatchObject({ purged: true, phase: 'planned', unread: 0, writeForm: null });
+  });
+
+  it('names no deadline for a run whose family cannot be emptied now', () => {
+    process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+    const src = writtenLocalRun();
+    expect(ledger.undoDeadline(src)).not.toBeNull();
+    const undo = plannedUndo(src);
+    const ok = ledger.approve(undo, { checksum: ledger.computeChecksum(undo)! });
+    if (!ok.ok) throw new Error(ok.reason);
+    expect(ledger.undoDeadline(src)).toBeNull();
   });
 });
