@@ -3241,6 +3241,8 @@ describe('data-store runs', () => {
       expect(engineDb.getDb().prepare('SELECT planner_untrusted AS m FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ m: null });
       const undo = await undoOf(runId);
       expect(ledger.getRunForApply(undo)!.plannerUntrusted).toBe(true);
+      // Stored as a set mark, not passed on empty.
+      expect(engineDb.getDb().prepare('SELECT planner_untrusted AS m FROM bulk_runs WHERE id = ?').get(undo)).toEqual({ m: 1 });
     });
 
     it('a row a clean undo re-creates is marked, so a mark it held before its undo deleted it is not lost', async () => {
