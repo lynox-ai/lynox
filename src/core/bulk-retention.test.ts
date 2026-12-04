@@ -355,6 +355,14 @@ describe('the markup mark of an emptied run', () => {
     expect(byKey(next, `${LIST}/2`).change).toBe('update');
   });
 
+  it('plans another product of the store that holds the marked value: the key digest decides which product', async () => {
+    await markedRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>Anders</p>' }, { description: MARKED }]);
+    expect(byKey(next, `${LIST}/2`).change).toBe('update');
+    expect(byKey(next, `${LIST}/1`).change).toBe('update');
+  });
+
   it('refuses the marked value laid out otherwise too, as before the emptying', async () => {
     await markedRun();
     expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
