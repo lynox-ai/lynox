@@ -340,6 +340,47 @@ describe('the dialog', () => {
 			expect([...d.querySelectorAll<HTMLElement>('[data-testid="stamp-step"]')].map((s) => s.hasAttribute('data-stamp-changed'))).toEqual([false, false, true, false]);
 		});
 
+		it('back from where Tab would go round, to the first changed part, never past it to the confirm: from a fold button that is the first stop, the head, outside; from a later part as ever', async () => {
+			const many = [SHOP, ...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((x, i) => run(`r${String(i)}`, `Schritt ${x}`))];
+			const moved = withSteps(many);
+			moved['expect'] = 'digest-2';
+			moved['stillPaused'] = [{ id: 'p-s', title: 'Monthly' }, { id: 'p-t', title: 'Quarterly' }];
+			moved['lapsing'] = [{ id: 'p-l', title: 'Hourly' }, { id: 'p-u', title: 'Yearly' }];
+			await open([ENDED], [withSteps(many), moved], { status: 409, body: { code: 'changed' } });
+			const d = await openDialog();
+			const tab = (shiftKey = false): KeyboardEvent => { const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }); window.dispatchEvent(e); return e; };
+			// Before a refusal nothing is marked: back from the first stop goes round to the last, as ever.
+			const before = [...d.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+			before[0]!.focus();
+			tab(true);
+			expect(document.activeElement).toBe(before[before.length - 1]);
+			d.querySelector<HTMLButtonElement>('[data-testid="takeover-confirm"]')!.click();
+			await settle();
+			const fold = d.querySelector<HTMLElement>('[data-takeover-part="connection_at_run"] [data-testid="plans-more"]')!;
+			const changed = [...d.querySelectorAll<HTMLElement>('[data-stamp-changed]')];
+			const confirm = d.querySelector<HTMLElement>('[data-testid="takeover-confirm"]')!;
+			// The fold button is the first stop, and the changed lines stand after it.
+			expect(d.querySelector('button:not([disabled]), [tabindex]:not([tabindex="-1"])')).toBe(fold);
+			expect(changed.length).toBeGreaterThanOrEqual(2);
+			expect(changed.every((c) => (fold.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)).toBe(true);
+			fold.focus();
+			tab(true);
+			expect(document.activeElement).toBe(changed[0]);
+			d.querySelector<HTMLElement>('#workflow-takeover-title')!.focus();
+			tab(true);
+			expect(document.activeElement).toBe(changed[0]);
+			(document.activeElement as HTMLElement).blur();
+			expect(d.contains(document.activeElement)).toBe(false);
+			tab(true);
+			expect(document.activeElement).toBe(changed[0]);
+			confirm.focus();
+			expect(tab().defaultPrevented).toBe(true);
+			expect(document.activeElement).toBe(fold);
+			changed[1]!.focus();
+			expect(tab(true).defaultPrevented).toBe(false);
+			expect(document.activeElement).toBe(changed[1]);
+		});
+
 		it('folds a list past five steps behind a button that opens it', async () => {
 			const many = [SHOP, ...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((x, i) => run(`r${String(i)}`, `Schritt ${x}`))];
 			await open([ENDED], [withSteps(many)]);
@@ -571,7 +612,7 @@ describe('the dialog', () => {
 	// A Tab as the dialog's own trap sees it: on the window, from where the focus is.
 	const tab = (shiftKey = false): KeyboardEvent => { const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }); window.dispatchEvent(e); return e; };
 
-	it('after a change, every changed part is a stop for Tab, in reading order before the buttons, named by its mark and its title; what did not change is none', async () => {
+	it('after a change, every changed part is a stop for Tab, in reading order before the buttons, named by its mark and its title; what did not change is none; back from the first, focus stays', async () => {
 		const moved = FULL();
 		(moved['marks'] as Array<Record<string, unknown>>)[0]!['ended'] = true;
 		const steps = moved['steps'] as Array<Record<string, unknown>>;
@@ -601,17 +642,8 @@ describe('the dialog', () => {
 		confirm.focus();
 		tab();
 		expect(document.activeElement).toBe(mark);
-		// Back from it, focus stays: round to the last stop would be the confirm, past the parts after it.
 		expect(tab(true).defaultPrevented).toBe(true);
 		expect(document.activeElement).toBe(mark);
-		// Back from the head (focused by a click on it), it goes to the first changed part, not to the confirm.
-		d.querySelector<HTMLElement>('#workflow-takeover-title')!.focus();
-		tab(true);
-		expect(document.activeElement).toBe(mark);
-		// Back from a later changed part, the browser goes back as ever: the trap does not step in.
-		stepEls[2]!.focus();
-		expect(tab(true).defaultPrevented).toBe(false);
-		expect(document.activeElement).toBe(stepEls[2]);
 	});
 
 	it("after a change, a person's mark above the stamp part and a plan line below it that read differently are marked, the closing line never, and the focus goes to the first", async () => {

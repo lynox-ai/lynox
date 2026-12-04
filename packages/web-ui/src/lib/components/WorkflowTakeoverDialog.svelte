@@ -87,14 +87,13 @@
 		const first = stops[0]!;
 		const last = stops[stops.length - 1]!;
 		const at = document.activeElement;
-		// Going round backwards would put the focus on the confirm, past changed parts not yet read: back
-		// from a changed part that is the first stop, focus stays; from the head or from outside, it
-		// goes to the first changed part.
-		const firstChanged = stops.find((s) => s.hasAttribute('data-stamp-changed'));
-		if (e.shiftKey && at === first && first === firstChanged) { e.preventDefault(); return; }
-		if (e.shiftKey && firstChanged !== undefined && (at === heading || !dialog.contains(at))) { e.preventDefault(); firstChanged.focus(); return; }
-		if (e.shiftKey && (at === first || at === heading || !dialog.contains(at))) { e.preventDefault(); last.focus(); }
-		else if (!e.shiftKey && (at === last || !dialog.contains(at))) { e.preventDefault(); first.focus(); }
+		// Where Tab would leave the stops, it goes round. Backwards, round is the confirm, the last stop:
+		// while changed parts are marked, it is the first of them instead, so no way back skips one not
+		// yet read (from the first one itself, focus stays).
+		if (e.shiftKey && (at === first || at === heading || !dialog.contains(at))) {
+			e.preventDefault();
+			(stops.find((s) => s.hasAttribute('data-stamp-changed')) ?? last).focus();
+		} else if (!e.shiftKey && (at === last || !dialog.contains(at))) { e.preventDefault(); first.focus(); }
 	}
 
 	// Whether lynox hosts this instance, for the support line under a lasting failure. Unknown reads
