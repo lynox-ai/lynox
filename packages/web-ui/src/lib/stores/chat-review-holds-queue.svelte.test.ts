@@ -803,7 +803,7 @@ describe('a turn queued before a reload waits for the review the server holds', 
 			const ctx = { kind: 'approval' as const, id: 'apr-1' };
 			await reopenAndLose('aborted', ctx);
 			expect(store.getQueueLength(), 'positive control: the turn waits').toBe(1);
-			// The opening shows the server's transcript, without the waiting bubble.
+			// Made by hand: the waiting bubble is gone from the screen while its turn still waits.
 			const messages = store.getMessages();
 			const i = messages.findIndex((m) => m.content === 'then this');
 			expect(i, 'positive control: the bubble was shown').toBeGreaterThanOrEqual(0);
