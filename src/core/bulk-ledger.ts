@@ -1200,9 +1200,28 @@ function parsedMarkupValues(cell: string | null): MarkupValues | null {
   }
 }
 
-/** A path segment that names one record rather than a kind: a number, a UUID, a long hex id or an
- *  address. A probe row whose kind holds one is dropped with the run that confirmed it. */
-const RECORD_SEGMENT = /^\d+$|^[0-9a-f]{8}-[0-9a-f]{4}-|^[0-9a-f]{16,}$|@/i;
+/** A path segment that names a kind of resource: a lowercase word, joined by `_` or `-`
+ *  (`products`, `wp-json`, `line_items`), or an API version (`v3`, `2.0`, `2026-10`). Anything else
+ *  may name one record — an id of any shape, a slug, an address — and is not kept. */
+const KIND_SEGMENT = /^(?:[a-z]+(?:[_-][a-z]+)*|v\d{1,2}(?:\.\d{1,2})?|\d{1,2}\.\d{1,2}|\d{4}-\d{2}(?:-\d{2})?)$/;
+
+/**
+ * Whether a `bulk_host_probes.kind` names kinds of resource only, so an emptied run may leave it
+ * behind: every segment of its path, percent-decoded, is a {@link KIND_SEGMENT}. The marker of an
+ * unmeasured probe and the run id it carries (`unmeasured:<run>:`) are lynox's own and not read;
+ * a Shopify form is one word. Fail-closed: a segment that does not decode, or any other shape,
+ * and the row goes with the run that confirmed it (a later run probes again).
+ */
+function probeKindKeepable(kind: string): boolean {
+  const m = /^unmeasured:(?:[^:/]+:)?(.*)$/s.exec(kind);
+  const path = m === null ? kind : m[1]!;
+  return path.split('/').every((seg) => {
+    if (seg === '') return true;
+    let decoded: string;
+    try { decoded = decodeURIComponent(seg); } catch { return false; }
+    return KIND_SEGMENT.test(decoded);
+  });
+}
 
 /** The target paths an external run's stored contract grants. */
 function parseContractPaths(json: string | null): string[] {
@@ -4349,8 +4368,9 @@ export class BulkLedger {
       `SELECT id FROM bulk_runs WHERE source_run_id IS NULL AND purged_at IS NULL AND julianday(created_at) < julianday(?) ORDER BY created_at, id`,
     ).all(new Date(cutoff).toISOString()) as { id: string }[];
     if (roots.length === 0) return 0;
-    // Per connection: set for this pass and put back as it was, whatever happens in between.
-    const before = db.pragma('secure_delete', { simple: true }) as number;
+    // Per connection: set for this pass and put back exactly as it was (0, 1 or 2 = FAST), whatever
+    // happens in between.
+    const before = Number(db.pragma('secure_delete', { simple: true }));
     db.pragma('secure_delete = ON');
     let n = 0;
     try {
@@ -4359,6 +4379,9 @@ export class BulkLedger {
           // IMMEDIATE: an approve or resume in another process waits, and then finds the run emptied.
           n += db.transaction((): number => {
             const family = (db.prepare(FAMILY_SQL).all(root) as { id: string }[]).map((r) => r.id);
+            // A read whose trigger is gone (a process that died) holds nothing: halted here, as the
+            // run pages halt it, so an owner who never opens them does not keep it for good.
+            for (const id of family) this.haltDeadReads(id);
             if (this.familyHeld(root, family)) return 0;
             const last = this.familyLastActivity(root);
             if (last === null || last >= cutoff) return 0;
@@ -4369,7 +4392,8 @@ export class BulkLedger {
         }
       }
     } finally {
-      db.pragma(`secure_delete = ${before === 1 ? 'ON' : 'OFF'}`);
+      // FAST is set by its name: the pragma reads a number as a boolean.
+      db.pragma(`secure_delete = ${before === 2 ? 'FAST' : before === 1 ? 'ON' : 'OFF'}`);
     }
     return n;
   }
@@ -4385,7 +4409,7 @@ export class BulkLedger {
     for (const probe of db.prepare(
       `SELECT host, method, kind, run_id FROM bulk_host_probes WHERE run_id IN (${family.map(() => '?').join(',')})`,
     ).all(...family) as { host: string; method: string; kind: string; run_id: string }[]) {
-      if (probe.kind.split('/').some((seg) => RECORD_SEGMENT.test(seg))) {
+      if (!probeKindKeepable(probe.kind)) {
         db.prepare('DELETE FROM bulk_host_probes WHERE host = ? AND method = ? AND kind = ?').run(probe.host, probe.method, probe.kind);
         continue;
       }

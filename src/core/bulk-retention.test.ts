@@ -13,6 +13,8 @@ import { markupAddedByHost } from './bulk-html.js';
 import { runBulkEffect, type TargetWriter } from './bulk-apply.js';
 import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
+import { MARKUP_MAX_DEPTH } from './html-tree.js';
 
 // Emptying a bulk run family 90 days after its last activity: what is cleared, what stays, which
 // families are left alone, and what an emptied run refuses.
@@ -418,6 +420,44 @@ describe('the markup mark of an emptied run', () => {
     for (const key of [`${LIST}/1`, `${LIST}/2`]) expect(byKey(next, key)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
   });
 
+  /** `text` nested past the reading bounds. */
+  const deep = (text: string): string => '<span>'.repeat(MARKUP_MAX_DEPTH + 10) + text + '</span>'.repeat(MARKUP_MAX_DEPTH + 10);
+  /** The newest run, also when approving it was refused for want of a target to write. */
+  const newest = (): string => (db().prepare('SELECT id FROM bulk_runs ORDER BY rowid DESC LIMIT 1').get() as { id: string }).id;
+  const setKept = (id: string, cell: string): void => {
+    db().prepare('UPDATE bulk_targets SET after_actual = ? WHERE run_id = ? AND shop_added_markup = 1').run(cell, id);
+  };
+
+  it('counts every value of a field whose kept value lay past the reading bounds as marked', async () => {
+    const id = await markedRun();
+    setKept(id, engineDb.enc(JSON.stringify({ value: { description: deep('kept') }, estimated: false })));
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const row = rawTargets(id).find((t) => t.shop_added_markup === 1)!;
+    expect(JSON.parse(row['markup_values'] as string)).toMatchObject({ fields: { description: '*' } });
+    expect(() => approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>anything</p>' }])).toThrow('nothing_to_apply');
+    expect(byKey(newest(), `${LIST}/1`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
+  });
+
+  it('counts a value of the product past the reading bounds as marked, and plans one within them that differs', async () => {
+    await markedRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: deep('now') }, { description: '<p>Alt 2</p>' }]);
+    expect(byKey(next, `${LIST}/1`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
+    const within = approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>within</p>' }]);
+    expect(byKey(within, `${LIST}/1`).change).toBe('update');
+  });
+
+  it('counts any value of the product as marked where what the store kept did not parse, and plans the other product', async () => {
+    const id = await markedRun();
+    setKept(id, engineDb.enc('{broken'));
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const row = rawTargets(id).find((t) => t.shop_added_markup === 1)!;
+    expect(JSON.parse(row['markup_values'] as string)).toMatchObject({ all: true });
+    const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>anything</p>' }, { description: '<p>Alt 2</p>' }]);
+    expect(byKey(next, `${LIST}/1`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
+    expect(byKey(next, `${LIST}/2`).change).toBe('update');
+  });
+
   it('is emptied once: a second pass changes nothing', async () => {
     await markedRun();
     expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
@@ -449,16 +489,55 @@ describe('a probe of an emptied run', () => {
     expect(ledger.confirmProbe(probe)).toEqual({ ok: true });
     expect(db().prepare('SELECT run_id, target_measured FROM bulk_host_probes WHERE kind = ?').get('/wp-json/wc/v3/products/'))
       .toEqual({ run_id: probe, target_measured: null });
+    // Read from the new run's own target, the probe holds: a run over two products is approved wide.
+    expect(ledger.probeHoldsFor(probe)).toBe(true);
+    const wide = approvedRun({ description: '<p>W</p>' }, [{ description: '<p>A</p>' }, { description: '<p>B</p>' }]);
+    expect(ledger.getStatus(wide)).toMatchObject({ phase: 'approved', probeConfirmed: true });
   });
 
-  it('drops a probe row whose kind names one record with the run that confirmed it', () => {
+  /** The kinds of the probe rows `src` confirmed that an emptying leaves, of `kinds` filed for it. */
+  function keptKinds(kinds: readonly string[]): string[] {
     const src = writtenLocalRun();
-    db().prepare('INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_at) VALUES (?, ?, ?, ?, ?)')
-      .run(HOST, 'PUT', '/customers/4711/addresses/', src, '2026-09-30T00:00:00.000Z');
-    db().prepare('INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_at) VALUES (?, ?, ?, ?, ?)')
-      .run(HOST, 'PUT', '/customers/', src, '2026-09-30T00:00:00.000Z');
+    for (const kind of kinds) {
+      db().prepare('INSERT INTO bulk_host_probes (host, method, kind, run_id, confirmed_at) VALUES (?, ?, ?, ?, ?)')
+        .run(HOST, 'PUT', kind, src, '2026-09-30T00:00:00.000Z');
+    }
     expect(ledger.purgeIdleRuns(LATER())).toBe(1);
-    expect((db().prepare('SELECT kind FROM bulk_host_probes WHERE run_id = ?').all(src) as { kind: string }[]).map((r) => r.kind)).toEqual(['/customers/']);
+    return (db().prepare('SELECT kind FROM bulk_host_probes WHERE run_id = ? ORDER BY kind').all(src) as { kind: string }[]).map((r) => r.kind);
+  }
+
+  it('keeps a probe row whose kind names kinds of resource only, versions and lynox\'s own marker included', () => {
+    const src = 'f81d4fae-7dec-11d0-a765-00a0c91e6bf6';
+    expect(keptKinds(['/wp-json/wc/v3/products/', '/2.0/article/', '/admin/api/2026-10/line_items/', `unmeasured:${src}:/customers/`, 'shopify_media_alt']))
+      .toEqual(['/2.0/article/', '/admin/api/2026-10/line_items/', '/wp-json/wc/v3/products/', 'shopify_media_alt', `unmeasured:${src}:/customers/`]);
+  });
+
+  it('drops a probe row whose kind holds a number', () => {
+    expect(keptKinds(['/customers/4711/addresses/'])).toEqual([]);
+  });
+
+  it('drops a probe row whose kind holds a Stripe-like id', () => {
+    expect(keptKinds(['/v1/customers/cus_NffrFeUfNV2Hib/sources/'])).toEqual([]);
+  });
+
+  it('drops a probe row whose kind holds a ULID', () => {
+    expect(keptKinds(['/orders/01ARZ3NDEKTSV4RRFFQ69G5FAV/items/'])).toEqual([]);
+  });
+
+  it('drops a probe row whose kind holds a short hex id', () => {
+    expect(keptKinds(['/records/3fa9c1/fields/'])).toEqual([]);
+  });
+
+  it('drops a probe row whose kind holds a slug with a number', () => {
+    expect(keptKinds(['/collections/summer-sale-2024/products/'])).toEqual([]);
+  });
+
+  it('drops a probe row whose kind holds a percent-encoded address', () => {
+    expect(keptKinds(['/users/anna%40example.com/settings/'])).toEqual([]);
+  });
+
+  it('drops a probe row whose kind does not percent-decode', () => {
+    expect(keptKinds(['/users/%E0%A4%A/settings/'])).toEqual([]);
   });
 });
 
@@ -544,6 +623,39 @@ describe('purgeIdleRuns: holds, failures and the vault key', () => {
     }
     expect(during).toEqual([1]);
     expect(db().pragma('secure_delete', { simple: true })).toBe(0);
+  });
+
+  it('puts FAST back as FAST, and the setting back when a family fails', () => {
+    const id = writtenLocalRun();
+    db().pragma('secure_delete = FAST');
+    expect(db().pragma('secure_delete', { simple: true })).toBe(2);
+    expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    expect(db().pragma('secure_delete', { simple: true })).toBe(2);
+    writtenLocalRun();
+    const inner = ledger as unknown as { purgeFamily: (family: readonly string[], now: number) => number };
+    const spy = vi.spyOn(inner, 'purgeFamily').mockImplementation(() => { throw new TypeError('broken'); });
+    const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    db().pragma('secure_delete = ON');
+    try {
+      expect(ledger.purgeIdleRuns(LATER())).toBe(0);
+    } finally {
+      spy.mockRestore();
+      said.mockRestore();
+    }
+    expect(db().pragma('secure_delete', { simple: true })).toBe(1);
+    expect(ledger.isPurged(id)).toBe(true);
+  });
+
+  it('empties a family whose started read died with its trigger', () => {
+    const source = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after: { description: '<p>x</p>' } }, 'PUT', () => null);
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source, readContract });
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
+    expect(rawRun(id)['halt_reason']).toBeNull();
+    new TriggerStore(engineDb).remove(bulkPreviewTriggerId(id));
+    expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    expect(ledger.isPurged(id)).toBe(true);
   });
 
   it('empties nothing without a vault key and says why while the switch is on', () => {
