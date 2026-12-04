@@ -63,6 +63,7 @@ import {
 import { targetPairs } from '../../core/audit-trail-view.js';
 import { ConversationGrants, UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import { CreatedDocuments } from '../../core/created-documents.js';
+import { AllowedTargets } from '../../core/allowed-targets.js';
 import type { RunTaint } from '../../orchestrator/runtime-adapter.js';
 import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
@@ -1795,15 +1796,19 @@ describe('runSavedWorkflow', () => {
       expect((mockRunManifest.mock.calls[0]![2] as Record<string, unknown>)['hooks']).toBe(hooks);
     });
 
-    it('emits BOTH keys as undefined for a caller that holds no claim', async () => {
+    it('emits no hooks and a fresh run id of its own for a caller that holds no claim', async () => {
       // The other direction, so "always forward a fixed object" cannot satisfy the two
-      // above: the cron executor passes neither, and must keep minting its own id.
+      // above: the cron executor passes neither. The run's id is chosen here, before it
+      // starts, so its set of link targets has its key (`runTargetSink`): a new one per run.
       const id = seedSavedWorkflow();
       mockRunManifest.mockResolvedValue(makeRunState());
       await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL });
-      const ctx = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
-      expect(ctx['runId']).toBeUndefined();
-      expect(ctx['hooks']).toBeUndefined();
+      await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL });
+      const [first, second] = mockRunManifest.mock.calls.map((c) => (c[2] as Record<string, unknown>)['runId']);
+      expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(second).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(second).not.toBe(first);
+      expect((mockRunManifest.mock.calls[0]![2] as Record<string, unknown>)['hooks']).toBeUndefined();
     });
   });
 
@@ -2684,8 +2689,12 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
-    // Its own record of the files its create calls make, empty: nothing from outside is in it.
-    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', onOriginRefused: expect.any(Function), createdDocuments: expect.any(CreatedDocuments) });
+    // Its own record of the files its create calls make, and its own set of link targets,
+    // both empty: nothing from outside is in them.
+    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', onOriginRefused: expect.any(Function), createdDocuments: expect.any(CreatedDocuments), allowedTargets: expect.any(AllowedTargets) });
+    const targets = (opts['runTaint'] as { allowedTargets: AllowedTargets }).allowedTargets;
+    expect(targets.entries()).toEqual([]);
+    expect(targets.runId).toBe(opts['runId']);
   });
 
   it('seeds the headless run from what the scheduling session had taken in', async () => {
