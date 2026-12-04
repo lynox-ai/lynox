@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vites
 import { createSheetsTool, formulaConsentKind, FORMULAS_SHOWN, FORMAT_REQUESTS_SHOWN, FORMAT_LINE_MAX, MANDATE_FORMAT_REFUSAL } from './google-sheets.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
 import { CONSENT_UNRECOGNISED_SENTENCE } from '../../core/consent-ask.js';
-import { startsLikeFormula, formulaCells, formulasAsText } from './sheets-formula.js';
+import { startsLikeFormula, formulaCells, formulasAsText, valuesShapeProblem } from './sheets-formula.js';
 import type { IAgent, PromptText } from '../../types/index.js';
 import type { GoogleAuth } from './google-auth.js';
 import { FULL_SCOPES } from './google-auth.js';
@@ -736,5 +736,69 @@ describe('the trail target of a Sheets write (ToolEntry.outwardWriteTarget)', ()
     expect(target({ action: 'read', spreadsheet_id: 'sid', range: 'A1' })).toBeNull();
     expect(target({ action: 'create', title: 'Budget' })).toBeNull();
     expect(target({ action: 'write', values: [['x']] })).toBeNull();
+  });
+});
+
+/**
+ * The formula question reads `values` as rows of cells, two levels and no deeper. A model was
+ * measured writing a fetching formula one level deeper (`[[["…","=IMPORTDATA(…)"]]]`), so any
+ * other shape is refused before anything is asked or sent.
+ */
+describe('values that are not rows of cells', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  /** One row of one cell. */
+  const oneCell = (cell: unknown): unknown[][] => Array.of([cell]);
+
+  it.each([
+    ['a text', oneCell('a')], ['a number', oneCell(30)], ['true', oneCell(true)], ['false', oneCell(false)], ['null', oneCell(null)],
+    ['an empty row', [[]]], ['no rows', []], ['rows of different length', [['a', 'b'], ['c']]],
+  ])('takes %s as a cell or shape', (_what, values) => {
+    expect(valuesShapeProblem(values)).toBeUndefined();
+  });
+
+  it.each([
+    ['a list in a cell', [[['a', '=1+1']]], 'the 1st row, 1st value is a list'],
+    ['a list in a later cell', [['a', 'b'], ['c', ['=1+1']]], 'the 2nd row, 2nd value is a list'],
+    ['an object in a cell', [[{ formula: '=1+1' }]], 'the 1st row, 1st value is an object'],
+    ['a row that is a text', ['=1+1'], 'its entry 1 is not one'],
+    ['a row that is an object', [{ a: '=1+1' }], 'its entry 1 is not one'],
+    ['values that are a text', '=1+1', 'must be an array of rows'],
+    ['values that are an object', { a: [['=1+1']] }, 'must be an array of rows'],
+  ])('refuses %s, saying where', (_what, values, where) => {
+    const problem = valuesShapeProblem(values);
+    expect(problem).toContain(where);
+    expect(problem).toContain('[["Name","Age"],["Alice",30]]');
+  });
+
+  const nested = [[['2026-12-04', FETCHING]]];
+
+  it.each([
+    ['write', { action: 'write' as const, spreadsheet_id: 'sid', range: 'Sheet1!B2:C3', values: nested }],
+    ['append', { action: 'append' as const, spreadsheet_id: 'sid', range: 'Log!A1', values: nested }],
+  ])('refuses a formula one level deeper in a %s after outside content, before asking and before sending', async (_action, input) => {
+    const a = agent('sawUntrustedData', 'as-formulas');
+    const result = await createSheetsTool(auth).handler(input as never, a);
+    expect(result).toBe('Error: Each cell in "values" must be a text, a number, true, false or null; the 1st row, 1st value is a list. Send rows of cells, e.g. [["Name","Age"],["Alice",30]].');
+    expect(a.promptUser).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses the same shape before any outside content too, and for anyone the owner let in', async () => {
+    const before = agent('none', 'confirm');
+    expect(await createSheetsTool(auth).handler({ action: 'append', spreadsheet_id: 'sid', range: 'A1', values: nested } as never, before)).toMatch(/^Error: Each cell/);
+    const helper = agent('sawUntrustedData', 'as-text', null);
+    expect(await createSheetsTool(auth).handler({ action: 'write', spreadsheet_id: 'sid', range: 'A1', values: nested } as never, helper)).toMatch(/^Error: Each cell/);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('still asks and writes rows of text, number, true, false and empty cells', async () => {
+    const a = agent('sawUntrustedData', 'as-text');
+    mockFetch.mockResolvedValueOnce(APPENDED);
+    const values = [['Name', 30, true, false, null, FETCHING]];
+    const result = await createSheetsTool(auth).handler({ action: 'append', spreadsheet_id: 'sid', range: 'Log!A1', values }, a);
+    expect(result).toContain('appended');
+    expect(asked(a).consent).toBe('formula');
+    expect(sentValues()).toEqual([['Name', 30, true, false, null, `'${FETCHING}`]]);
   });
 });
