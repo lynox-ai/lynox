@@ -155,6 +155,19 @@ describe('the button that opens a bulk run bulk_plan recorded', () => {
 		expect(rows[0]!.querySelector('.sr-only')?.textContent).toBe(t('chat.tool.status_error'));
 	});
 
+	it('takes the failed mark from the engine\'s flag, not from the words of the result', async () => {
+		const { t } = await import('../i18n.svelte.js');
+		await turnThenRender('Hallo', [
+			['tool_call', { name: 'bulk_plan', input: { target_system: 'workspace' } }],
+			['tool_result', { name: 'bulk_plan', result: 'Error: these words alone do not fail a call.' }],
+		]);
+		const rows = [...target.querySelectorAll('div.border-l-2')] as HTMLElement[];
+		expect(rows).toHaveLength(1);
+		expect(rows[0]!.textContent).toContain('✓');
+		expect(rows[0]!.textContent).not.toContain('✗');
+		expect(rows[0]!.querySelector('.sr-only')?.textContent).toBe(t('chat.tool.status_done'));
+	});
+
 	it('marks the tool line of a recorded plan as done', async () => {
 		const { t } = await import('../i18n.svelte.js');
 		await turnThenRender('Plane den Lauf', planned(RUN));
