@@ -34,6 +34,18 @@ const restoreEnv = (tmp: string | undefined, token: string | undefined): void =>
   mkdirSync(tmpdir(), { recursive: true });
 };
 
+// Whether this machine has a tmpfs with room, which is where the hook makes a tmpfs root. Elsewhere
+// the hook makes none, and the tests on a stand-in mount below pin that.
+const shmUsable = ((): boolean => {
+  try { const f = statfsSync(RUN_SHM_MOUNT); return f.bavail * f.bsize >= RUN_SHM_MIN_FREE; } catch { return false; }
+})();
+
+// The run root an inner setup() makes lies under this run's root and goes with it; its tmpfs root
+// lies in the machine's /dev/shm, so a test that fails before its teardown removes it here.
+const dropShm = (shm: string | undefined): void => {
+  if (shm !== undefined && shm !== RUN_SHM) rmSync(shm, { recursive: true, force: true });
+};
+
 describe('the suite runs inside its own temp root', () => {
   it('tmpdir() is THIS run’s root — proven by a token, not by the name', () => {
     // ⛔ The prefix alone is NOT enough, measured: remove the redirect and run with `TMPDIR`
@@ -122,13 +134,16 @@ describe('the globalSetup hook', () => {
     // so this one calls the hook itself.
     const before = process.env.TMPDIR;
     const beforeToken = process.env[RUN_MARKER_ENV];
+    let shm: string | undefined;
     try {
       const teardown = setup();
+      shm = process.env[RUN_SHM_ENV];
       const root = process.env.TMPDIR as string;
       expect(existsSync(root)).toBe(true);
       teardown();
       expect(existsSync(root)).toBe(false);
     } finally {
+      dropShm(shm);
       restoreEnv(before, beforeToken);
     }
   }, 120_000);
@@ -140,8 +155,10 @@ describe('the globalSetup hook', () => {
     const before = process.env.TMPDIR;
     const beforeToken = process.env[RUN_MARKER_ENV];
     let locked = '';
+    let shm: string | undefined;
     try {
       const teardown = setup();
+      shm = process.env[RUN_SHM_ENV];
       const root = process.env.TMPDIR as string;
       locked = join(root, 'locked');
       mkdirSync(locked, { recursive: true });
@@ -150,8 +167,15 @@ describe('the globalSetup hook', () => {
       expect(() => { teardown(); }).toThrow(/survived/);
       // And it really is still there — the message is true, not just alarming.
       expect(existsSync(root)).toBe(true);
+      // ⛔ The tmpfs root went before that throw. Move its removal below the throw and every other
+      // test stays green, while each failed run leaves memory behind in /dev/shm.
+      if (shmUsable) {
+        expect(shm).toBeTruthy();
+        expect(existsSync(shm as string)).toBe(false);
+      }
     } finally {
       if (locked) { chmodSync(locked, 0o700); rmSync(dirname(locked), { recursive: true, force: true }); }
+      dropShm(shm);
       restoreEnv(before, beforeToken);
     }
   }, 120_000);
@@ -203,20 +227,15 @@ describe('the tmpfs root, for the files that ask for it', () => {
     }
   });
 
-  // Only where the machine has a tmpfs with room, which is where the hook makes one: elsewhere the
-  // hook makes none, and the tests above already pin that.
-  const shmUsable = ((): boolean => {
-    try { const f = statfsSync(RUN_SHM_MOUNT); return f.bavail * f.bsize >= RUN_SHM_MIN_FREE; } catch { return false; }
-  })();
-
   it.skipIf(!shmUsable)('the hook makes one, and its teardown removes it with the run root', () => {
     // ⛔ The mutant this exists for: a teardown that removes the run root and forgets this one. The
     // tmpfs root would outlive every run and hold memory, and no other test could see it.
     const before = process.env.TMPDIR;
     const beforeToken = process.env[RUN_MARKER_ENV];
+    let shm: string | undefined;
     try {
       const teardown = setup();
-      const shm = process.env[RUN_SHM_ENV];
+      shm = process.env[RUN_SHM_ENV];
       expect(shm).toBeTruthy();
       expect(dirname(shm as string)).toBe(RUN_SHM_MOUNT);
       expect(existsSync(shm as string)).toBe(true);
@@ -224,6 +243,7 @@ describe('the tmpfs root, for the files that ask for it', () => {
       teardown();
       expect(existsSync(shm as string)).toBe(false);
     } finally {
+      dropShm(shm);
       restoreEnv(before, beforeToken);
     }
   }, 120_000);

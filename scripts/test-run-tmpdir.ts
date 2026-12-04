@@ -88,10 +88,16 @@ export function redirectTmpdirForRun(): string {
  * Bound to the run like the run root: the teardown in `vitest-global-setup.ts` removes it with
  * `summariseRunRoot`, in the main process, so a worker that dies does not leave it behind. That
  * is the difference from a test that names `/dev/shm` itself.
+ * ⚠ Not when the main process itself is killed: then nobody removes it, as with the run root, but
+ * here it holds memory until the machine restarts. What it holds then is only what the tests
+ * running at that moment had not cleaned up yet.
  *
  * Returns the path, or `null` with the variable unset when the mount is missing, not writable, or
  * has less than `minFree` bytes free; a file then falls back to `tmpdir()`. One test in the bulk
  * tool's file peaks below 17 MB, so the default asks for four times that.
+ * ⚠ The room is checked once, at the start. Suites running side by side each take their own root,
+ * and a tmpfs that fills up during a run fails the test that hits it (ENOSPC); it does not fall
+ * back to the disk.
  */
 export const RUN_SHM_ENV = 'LYNOX_TEST_RUN_SHM';
 export const RUN_SHM_MOUNT = '/dev/shm';
