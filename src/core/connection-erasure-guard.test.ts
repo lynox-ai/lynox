@@ -54,6 +54,12 @@ export function callsOf(text: string, name: string): string[][] {
  */
 const HIDDEN = /\.remove\s+\(|\[['"]remove['"]\]|\.remove\.(call|apply|bind)\b|\{[^}\n]*\bremove\b[^}\n]*\}\s*=|\.remove\s*\?\.\s*\(|=\s*[\w$.]+\.remove\b(?!\s*\()/;
 
+/** A statement that writes a removal record row. A table of another name (the migration's rebuild) does not count. */
+const RECORD_INSERT = /INSERT\s+INTO\s+connection_records\b/;
+
+/** A call that opens, joins or closes an epoch, or mints a grant of the Google connection. */
+const EPOCH_WRITE = /\.(?:startEpoch|joinEpoch|closeEpoch)\s*\(|\.mint\s*\([^)]*'google'/;
+
 /** Whether a `.remove(` call in `text` spreads its arguments, which the scan cannot count. */
 function spreadsIntoRemove(text: string): boolean {
   return callsOf(text, '.remove').some((args) => args.some((a) => a.startsWith('...')));
@@ -147,6 +153,18 @@ describe('only the api_setup delete writes an erasure record', () => {
     ]);
     // A Google record never goes through the `api` writers, which keep their callers above.
     expect(callers('writeConnectionRecord')).toEqual(['core/api-store.ts', 'core/connection-erasure.ts', 'core/connection-store.ts']);
+    // No other file writes a record row, or opens, joins or closes an epoch, or mints a Google grant,
+    // around these functions: matched on the content of every source file.
+    expect(files.filter(({ text }) => RECORD_INSERT.test(text)).map(({ path }) => path)).toEqual(['core/connection-erasure.ts']);
+    expect(files.filter(({ text }) => EPOCH_WRITE.test(text)).map(({ path }) => path)).toEqual(['core/connection-erasure.ts']);
+  });
+
+  it('the record and epoch scans see each shape they forbid (positive control)', () => {
+    for (const shape of ['db.prepare(`INSERT INTO connection_records (kind) VALUES (?)`)', "INSERT  INTO\n connection_records(kind)"]) expect(RECORD_INSERT.test(shape), shape).toBe(true);
+    // The migration's rebuild writes a table of another name.
+    expect(RECORD_INSERT.test('INSERT INTO connection_records_v85 (id) SELECT id FROM connection_records')).toBe(false);
+    for (const shape of ['ledger.startEpoch(k, c, g, now)', 'l.joinEpoch(e, g)', 'new GrantLedger(db).closeEpoch(e, r, now)', "ledger.mint(GOOGLE_CONNECTION_ID, 'google', 'consent')", 'ledger.startEpoch (k)']) expect(EPOCH_WRITE.test(shape), shape).toBe(true);
+    for (const shape of ["ledger.mint(id, 'api', reason)", 'ledger.openEpoch(k, c)', 'ledger.epochGrants(e)']) expect(EPOCH_WRITE.test(shape), shape).toBe(false);
   });
 
   it('no call reaches remove in a shape the scan above cannot read, and the store writes a record from one place', () => {

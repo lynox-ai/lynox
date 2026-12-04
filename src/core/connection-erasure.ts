@@ -14,7 +14,7 @@
 import type Database from 'better-sqlite3';
 import { isShopifyAdminHost } from './shopify-host.js';
 import { scrubFreedPages } from './sqlite-constants.js';
-import { EPOCH_START_REASONS, GrantLedger } from './grant-ledger.js';
+import { EPOCH_OPEN_REASONS, EPOCH_START_REASONS, GrantLedger } from './grant-ledger.js';
 import type { AuditLog } from './audit-log.js';
 import { MANDATE_TAG_PREFIX, type RequestPrincipal } from './request-principal.js';
 
@@ -387,9 +387,10 @@ export type GoogleMintReason = 'consent' | 'backfill' | 'scope-change';
 export function mintGoogleGrant(engineDb: Database.Database, reason: GoogleMintReason, previousGrantId: string | undefined, now: Date, store?: (grantId: string) => void): string | null {
   const ledger = new GrantLedger(engineDb);
   return engineDb.transaction((): string | null => {
-    if (reason === 'scope-change') {
-      if (previousGrantId === undefined || !ledger.grantInOpenEpoch(previousGrantId)) return null;
-      const epochId = ledger.epochOf(previousGrantId)!;
+    if (!EPOCH_OPEN_REASONS.includes(reason)) {
+      // A reason that opens no epoch (`scope-change`) joins the open one, or mints nothing.
+      if (previousGrantId === undefined || !ledger.grantInOpenEpoch(previousGrantId, 'google')) return null;
+      const epochId = ledger.epochOf(previousGrantId, 'google')!;
       const joined = ledger.mint(GOOGLE_CONNECTION_ID, 'google', reason);
       ledger.joinEpoch(epochId, joined);
       store?.(joined);
@@ -418,8 +419,8 @@ export interface GoogleCloseResult {
 function closeGoogleByGrant(engineDb: Database.Database, cause: ConnectionRecordCause, principal: RecordPrincipal, grantId: string | undefined, now: Date): GoogleCloseResult {
   const ledger = new GrantLedger(engineDb);
   return engineDb.transaction((): GoogleCloseResult => {
-    const member = grantId !== undefined && ledger.grantInOpenEpoch(grantId);
-    const epochId = grantId === undefined ? null : ledger.epochOf(grantId) ?? null;
+    const member = grantId !== undefined && ledger.grantInOpenEpoch(grantId, 'google');
+    const epochId = grantId === undefined ? null : ledger.epochOf(grantId, 'google') ?? null;
     const recordId = writeNonApiRecord(engineDb, {
       connectionKind: 'google', connectionId: GOOGLE_CONNECTION_ID, cause, principal,
       namedGrant: grantId ?? null, epochId, closedIt: member,
@@ -608,9 +609,11 @@ function parseIds(json: string | null): string[] {
   }
 }
 
-/** The records written for `connectionId`, oldest first. */
+/** The records of the `api` connection `connectionId`, oldest first. */
 export function erasureRecords(engineDb: Database.Database, connectionId: string): readonly StoredConnectionRecord[] {
-  return (engineDb.prepare('SELECT * FROM connection_records WHERE connection_id = ? ORDER BY id').all(connectionId) as RecordRow[]).map(toRecord);
+  // The records of the `api` connection: the Google connection's share the id `google` with an
+  // `api` profile of that name, and are not that profile's.
+  return (engineDb.prepare("SELECT * FROM connection_records WHERE connection_id = ? AND connection_kind = 'api' ORDER BY id").all(connectionId) as RecordRow[]).map(toRecord);
 }
 
 /**

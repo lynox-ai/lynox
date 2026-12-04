@@ -10,6 +10,7 @@ import type { SecretVault } from './secret-vault.js';
 import type { GoogleMintRequest } from '../integrations/google/google-auth.js';
 import { GOOGLE_OAUTH_TOKENS_KEY } from '../integrations/google/vault-keys.js';
 import { GrantLedger } from './grant-ledger.js';
+import { processErrorText } from './error-egress.js';
 import {
   closeGoogleEndedUnseen, closeGoogleOnProviderRefusal, closeGoogleRemoval, googleEpochOpen, mintGoogleGrant,
   type GoogleCloseResult, type GoogleRemovalCause,
@@ -84,7 +85,7 @@ export function recordGoogleRemoval(
     if (!google.holdsGrant && !(vault?.has(GOOGLE_OAUTH_TOKENS_KEY) ?? false) && !googleEpochOpen(engineDb)) return 'nothing to record';
     return closeGoogleRemoval(engineDb, cause, principal, grantId, now);
   } catch (err: unknown) {
-    process.stderr.write(`[lynox:google] The ${cause} of the Google connection is not recorded: ${err instanceof Error ? err.message : String(err)}. The next boot closes its epoch.\n`);
+    process.stderr.write(`[lynox:google] The ${cause} of the Google connection is not recorded: ${processErrorText(err)}. The next boot closes its epoch.\n`);
     return 'not recorded';
   }
 }
@@ -131,10 +132,10 @@ export function runGoogleEpochBoot(
   }
   const grantId = google.grantId;
   const ledger = new GrantLedger(engineDb);
-  if (grantId !== undefined && ledger.grantInOpenEpoch(grantId)) return 'kept';
+  if (grantId !== undefined && ledger.grantInOpenEpoch(grantId, 'google')) return 'kept';
   closeGoogleEndedUnseen(engineDb, now);
   if (grantId !== undefined) {
-    const earlier = ledger.closedEpochOf(grantId);
+    const earlier = ledger.closedEpochOf(grantId, 'google');
     if (earlier !== undefined) {
       process.stderr.write(`[lynox:google] The stored Google token belongs to the closed epoch ${earlier.epochId} (${earlier.cause ?? 'cause unknown'}); it gets a new epoch.\n`);
     }

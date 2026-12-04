@@ -170,18 +170,20 @@ export class GrantLedger {
     return this.db.prepare(`SELECT ${EPOCH_COLUMNS} FROM connection_epochs WHERE epoch_id = ?`).get(epochId) as ConnectionEpochRow | undefined;
   }
 
-  /** The epoch `grantId` belongs to, or undefined when no epoch holds it. */
-  epochOf(grantId: string): string | undefined {
-    return (this.db.prepare('SELECT epoch_id FROM connection_epoch_grants WHERE grant_id = ?').get(grantId) as { epoch_id: string } | undefined)?.epoch_id;
+  /** The epoch of `kind` that `grantId` belongs to, or undefined when no epoch of that kind holds it. */
+  epochOf(grantId: string, kind: string): string | undefined {
+    return (this.db.prepare(`SELECT m.epoch_id FROM connection_epoch_grants m JOIN connection_epochs e ON e.epoch_id = m.epoch_id
+      WHERE m.grant_id = ? AND e.kind = ?`).get(grantId, kind) as { epoch_id: string } | undefined)?.epoch_id;
   }
 
   /**
-   * Whether `grantId` lies in an open epoch: the one membership test. A close by grant, the join of
-   * a `scope-change` and the boot's close all ask this, and none compares with `last_grant_id`.
+   * Whether `grantId` lies in an open epoch of `kind`: the one membership test. A close by grant,
+   * the join of a `scope-change` and the boot's close all ask this, and none compares with
+   * `last_grant_id`. An epoch of another kind never counts.
    */
-  grantInOpenEpoch(grantId: string): boolean {
+  grantInOpenEpoch(grantId: string, kind: string): boolean {
     return this.db.prepare(`SELECT 1 FROM connection_epoch_grants m JOIN connection_epochs e ON e.epoch_id = m.epoch_id
-      WHERE m.grant_id = ? AND e.closed_at IS NULL`).get(grantId) !== undefined;
+      WHERE m.grant_id = ? AND e.kind = ? AND e.closed_at IS NULL`).get(grantId, kind) !== undefined;
   }
 
   /** The grants the epoch holds, in the order they were mapped to it. */
@@ -212,12 +214,12 @@ export class GrantLedger {
       .run(now.toISOString(), recordId, epochId).changes > 0;
   }
 
-  /** The closed epoch `grantId` belongs to and the cause of the record that closed it; undefined when it lies in none. */
-  closedEpochOf(grantId: string): { readonly epochId: string; readonly cause: string | null } | undefined {
+  /** The closed epoch of `kind` `grantId` belongs to and the cause of the record that closed it; undefined when it lies in none. */
+  closedEpochOf(grantId: string, kind: string): { readonly epochId: string; readonly cause: string | null } | undefined {
     return this.db.prepare(`SELECT e.epoch_id AS epochId, r.cause AS cause FROM connection_epoch_grants m
       JOIN connection_epochs e ON e.epoch_id = m.epoch_id
       LEFT JOIN connection_records r ON r.id = e.closed_record_id
-      WHERE m.grant_id = ? AND e.closed_at IS NOT NULL`).get(grantId) as { epochId: string; cause: string | null } | undefined;
+      WHERE m.grant_id = ? AND e.kind = ? AND e.closed_at IS NOT NULL`).get(grantId, kind) as { epochId: string; cause: string | null } | undefined;
   }
 
   /**

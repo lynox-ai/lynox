@@ -10,9 +10,34 @@ import { join, relative } from 'node:path';
 const SRC = join(import.meta.dirname, '..');
 // grant-ledger.ts declares the ledger row's `grant_id` column; it assigns no profile's.
 // google-auth.ts writes the grant the engine minted onto the Google token (`TokenData.grant_id`),
-// and keeps it across a refresh; the mint itself is the ledger's. Every other file passes the
-// grant under another name.
+// and keeps it across a refresh; the mint itself is the ledger's. Its write sites are pinned one by
+// one below, so the entry does not free the whole file.
+//
+// What the pattern sees: `grant_id` followed by `:` or `=` (a key in a literal or type, a
+// destructured name, an assignment). What it does NOT see: a shorthand key (`{ grant_id }`),
+// bracket access (`x['grant_id'] = …`), a key in JSON text or a quoted key (`"grant_id": …`), a
+// spread that carries the field over (`{ ...token }`), or a renamed variable. Those are left to review.
 const ALLOWED = new Set(['core/api-store.ts', 'core/grant-ledger.ts', 'integrations/google/google-auth.ts']);
+
+const GRANT_ID_WRITE = /\bgrant_id\s*(?::|=(?!=))/g;
+
+/**
+ * The write sites in google-auth.ts, by content: the boot's backfill (`storeGrantId`), the minted
+ * grant put on a token before it is stored (`_withMintedGrant`), and the refresh, which takes the
+ * held grant apart from the merged token and puts it back when the scopes did not change.
+ */
+const GOOGLE_AUTH_WRITES = [
+  '{ ...before, grant_id: grantId }',
+  '{ ...data, grant_id: minted }',
+  '{ grant_id: kept, ...merged }',
+  '{ grant_id: kept }',
+];
+
+/** Whether google-auth.ts's source writes `grant_id` at exactly the pinned sites and nowhere else. */
+function googleAuthWritesPinned(text: string): boolean {
+  return (text.match(GRANT_ID_WRITE) ?? []).length === GOOGLE_AUTH_WRITES.length
+    && GOOGLE_AUTH_WRITES.every((site) => text.split(site).length === 2);
+}
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -28,6 +53,16 @@ describe('grant funnel', () => {
       .filter((path) => /\bgrant_id\s*(?::|=(?!=))/.test(readFileSync(path, 'utf-8')))
       .map((path) => relative(SRC, path));
     expect(writers).toEqual([...ALLOWED]);
+  });
+
+  it('google-auth.ts writes the grant of the Google token at its pinned sites only', () => {
+    const text = readFileSync(join(SRC, 'integrations/google/google-auth.ts'), 'utf-8');
+    expect((text.match(GRANT_ID_WRITE) ?? []).length).toBe(GOOGLE_AUTH_WRITES.length);
+    for (const site of GOOGLE_AUTH_WRITES) expect(text.split(site).length, site).toBe(2);
+    expect(googleAuthWritesPinned(text)).toBe(true);
+    // Positive control: one write more anywhere in the file turns the pin red.
+    expect(googleAuthWritesPinned(`${text}\nconst forged = { grant_id: 'forged' };\n`)).toBe(false);
+    expect(googleAuthWritesPinned(`${text}\ntoken.grant_id = 'forged';\n`)).toBe(false);
   });
 
   // The grant's credential fingerprints have the same single writer: a second one could record

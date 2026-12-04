@@ -10,6 +10,7 @@ import type { HostPolicyContext } from '../../core/network-guard.js';
 import { classifyRefreshFailure, reclassifyForeignGrant, type RefreshFailureKind } from '../../core/oauth-refresh-failure.js';
 import { tokenAnswer, tokenErrorCode } from '../../core/oauth-token-answer.js';
 import { GOOGLE_OAUTH_TOKENS_KEY } from './vault-keys.js';
+import { processErrorText } from '../../core/error-egress.js';
 
 // === Types ===
 
@@ -844,7 +845,7 @@ export class GoogleAuth {
       const minted = this.mintGrant(request);
       return minted === null ? data : { ...data, grant_id: minted };
     } catch (err: unknown) {
-      console.warn(`[lynox] Google grant mint failed (${request.reason}); the token is stored without a grant: ${err instanceof Error ? err.message : String(err)}`);
+      console.warn(`[lynox] Google grant mint failed (${request.reason}); the token is stored without a grant: ${processErrorText(err)}`);
       return data;
     }
   }
@@ -855,7 +856,7 @@ export class GoogleAuth {
     try {
       this.onProviderRevoked(grantId);
     } catch (err: unknown) {
-      console.warn(`[lynox] Recording Google's refusal of the grant failed: ${err instanceof Error ? err.message : String(err)}`);
+      console.warn(`[lynox] Recording Google's refusal of the grant failed: ${processErrorText(err)}`);
     }
   }
 
