@@ -395,8 +395,10 @@ describe('a keyed turn whose question could not be written ahead of its run', { 
     mockProcess.mockResolvedValueOnce(toolUse('t1', {})).mockResolvedValueOnce(endTurn('done'));
     await session.run('hello', { clientKey: KEY });
 
-    // Control: the write that failed is the question ahead of the run, with its key.
+    // Control: the write that failed is the question ahead of the run, with its key, and the next
+    // one is the first checkpoint, the question with the first answer.
     expect(asked[0]).toEqual({ roles: 'user', key: KEY, failed: true });
+    expect(asked[1]).toEqual({ roles: 'user,assistant', key: KEY, failed: false });
     const rows = rowsOf(engine, session);
     // Control: the turn left rows the key must not go on, a tool result (a user row) among them.
     expect(rows.map((r) => r.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
@@ -442,6 +444,48 @@ describe('a keyed turn whose question could not be written ahead of its run', { 
     expect(rows.map((r) => [r.role, r.display_only])).toEqual([['user', 0], ['assistant', 0], ['user', 0], ['assistant', 1]]);
     expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
     expect(rows[0]!.content_json).toContain('find the numbers');
+  });
+
+  it('a stop during the first model call, before any step, writes the question with the key on its row', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const asked = failWrites(engine, (n) => n === 1);
+    mockProcess.mockImplementationOnce(() => new Promise((_res, rej) => { setTimeout(() => rej(new Error('Aborted')), 30); }));
+    const turn = session.run('hello', { clientKey: KEY });
+    await untilCalls(1);
+    session.abort();
+    await expect(turn).rejects.toBeInstanceOf(RunAbortedError);
+
+    // Control: no step completed, so the question itself carries the stop and is the whole kept
+    // prefix; it reaches the disk only through the stop's own write.
+    expect(asked.map((w) => [w.roles, w.failed])).toEqual([['user', true], ['user', false]]);
+    const rows = rowsOf(engine, session);
+    expect(rows.map((r) => [r.role, r.display_only])).toEqual([['user', 0], ['assistant', 1]]);
+    expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
+  });
+
+  it('an earlier question still unwritten in the same delta does not get the later turn\'s key', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const OTHER = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
+    // Every write fails up to and including write number `failThrough`.
+    const disk = { failThrough: Number.POSITIVE_INFINITY };
+    const asked = failWrites(engine, (n) => n <= disk.failThrough);
+    // The first turn finishes, but nothing of it reaches the disk.
+    mockProcess.mockResolvedValueOnce(endTurn('first answer'));
+    await session.run('first question', { clientKey: OTHER });
+    expect(rowsOf(engine, session)).toEqual([]);
+    // The second turn's question fails ahead of the run too; its checkpoint then writes both turns.
+    disk.failThrough = asked.length + 1;
+    mockProcess.mockResolvedValueOnce(endTurn('second answer'));
+    await session.run('second question', { clientKey: KEY });
+
+    // Control: the write that put both turns on disk carried the second turn's key.
+    expect(asked.filter((w) => !w.failed)[0]).toEqual({ roles: 'user,assistant,user,assistant', key: KEY, failed: false });
+    const rows = rowsOf(engine, session);
+    expect(rows.map((r) => r.client_key)).toEqual([null, null, KEY, null]);
+    expect(rows[0]!.content_json).toContain('first question');
+    expect(rows[2]!.content_json).toContain('second question');
   });
 
   it('a stop before the agent heard the question writes the question with the key on its row', async () => {

@@ -553,8 +553,6 @@ export class Session {
   /** The tag this session's current (or last) run writes with (`runAuthorTag`). Null before the
    *  first run: nothing is written as anyone's then. */
   private _runAuthor: string | null = null;
-  /** The chat client's key of the current (or last) user run's message (`ChatRunIdempotency`). */
-  private _runClientKey: string | undefined;
   /** A run of someone other than the owner happened in this session, or its thread's row named
    *  another creator when it opened (PRD B6, see `_run`). Never reset. */
   private _foreignRunHere = false;
@@ -1117,9 +1115,6 @@ export class Session {
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
     // The chat client's key of this turn's message: only a turn a person sent carries one.
     const runClientKey = runOptions?.internal === true ? undefined : runOptions?.clientKey;
-    // For the eager checkpoint, which writes outside this frame (`_persistMessages`). An internal
-    // run leaves it alone: it persists no message rows, and the user run it serves keeps its key.
-    if (runOptions?.internal !== true) this._runClientKey = runClientKey;
 
     // Serialize user turns behind an in-flight background auto-compaction: it
     // mutates session-shared state (the message buffer + the cheap-tier
@@ -1709,6 +1704,7 @@ export class Session {
           // Tell the agent its first pushed user message is already on disk, so
           // the identity-based eager-persist delta won't write it a second time.
           userMessagePrePersisted: userTurnPrePersisted,
+          ...(runClientKey !== undefined ? { clientKey: runClientKey } : {}),
           ...(runCostCeilingUSD !== undefined ? { runCostCeilingUSD } : {}),
         },
       );
@@ -1883,7 +1879,7 @@ export class Session {
               message_count: totalCount + newMessages.length,
               total_tokens: rollupTokens,
               total_cost_usd: rollupCost,
-            }, runClientKey, agent.currentUserTurn?.());
+            }, agent.currentUserTurn?.()?.clientKey, agent.currentUserTurn?.()?.message);
             // Advance the identity mark so a back-to-back eager checkpoint (or
             // the next run) sees these rows as already durable.
             agent.markPersisted(newMessages.length);
@@ -2183,7 +2179,7 @@ export class Session {
       // the disk keeps the same rows. A stop before the send hands the question to
       // the agent first, so both cases leave the same history.
       if (!sentToAgent && failure.noteCode === 'run_interrupted' && runOptions?.internal !== true) {
-        runAgent?.keepUnsentQuestion?.(userContent as BetaMessageParam['content'], userTurnPrePersisted);
+        runAgent?.keepUnsentQuestion?.(userContent as BetaMessageParam['content'], userTurnPrePersisted, runClientKey);
       }
       const keep = runOptions?.internal === true ? null : runAgent?.takeInterruptKeep?.() ?? null;
       persistFailedTurnDisplay({
@@ -2192,7 +2188,7 @@ export class Session {
           before: keep.before,
           unpersisted: runAgent.getUnpersistedTail(),
           onPersisted: (n) => runAgent.markPersisted(n),
-          keyOn: runAgent.currentUserTurn?.() ?? null,
+          keyOn: runAgent.currentUserTurn?.()?.message ?? null,
         },
         // runStartSeq is the seq of this run's first row (the durably-persisted
         // user message). Flipping from here marks exactly this run's footprint
@@ -2715,8 +2711,8 @@ export class Session {
       sessionId: this.sessionId,
       delta: agent.getUnpersistedTail(),
       onPersisted: (count) => agent.markPersisted(count),
-      clientKey: this._runClientKey,
-      keyOn: agent.currentUserTurn?.(),
+      clientKey: agent.currentUserTurn?.()?.clientKey,
+      keyOn: agent.currentUserTurn?.()?.message,
     });
     // Stamp the durable boundary (run buffer high-water seq) into the run
     // registry so a reconnecting client replays from exactly here (Tier 2).
