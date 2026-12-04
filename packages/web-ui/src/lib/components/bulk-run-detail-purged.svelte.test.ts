@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { getLocale, setLocale } from '../i18n.svelte.js';
+import { getLocale, setLocale, t } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 
@@ -154,11 +154,23 @@ describe('the note when emptying has no effect', () => {
 		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')).toBeNull();
 	});
 
+	it('stands instead of the deadline line when both are named', async () => {
+		run = makeRun({ ...undoable, undoUntil: '2026-06-13T10:00:00.000Z', retentionBlocked: 'no_vault_key' });
+		await render();
+		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')).not.toBeNull();
+		expect(target.querySelector('[data-testid="bulk-undo-until"]')).toBeNull();
+	});
+
 	it('stands for a mandate too, the same sentence, without the undo offer', async () => {
 		viewer = 'mandate';
 		run = makeRun({ ...undoable, undoUntil: null, retentionBlocked: 'no_vault_key' });
 		await render();
-		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toContain('Diese Instanz hat keinen Vault-Schlüssel');
+		const note = target.querySelector('[data-testid="bulk-retention-blocked"]')!;
+		expect(note.textContent).toBe('Diese Instanz hat keinen Vault-Schlüssel, darum leert lynox alte Läufe nicht nach 90 Tagen. Sobald ein Schlüssel gesetzt ist, leert lynox auf einmal jeden Lauf, der dann seit 90 Tagen ruht; zurücknehmen lässt er sich danach nicht mehr.');
+		expect(note.className).not.toContain('border');
+		// Right after the owner-only notice, where the owner would see the undo offer.
+		expect(note.previousElementSibling!.textContent).toBe(t('bulk.owner_only_notice'));
+		expect(target.querySelectorAll('[data-testid="bulk-retention-blocked"]')).toHaveLength(1);
 		expect(target.querySelector('[data-testid="bulk-undo-explain"]')).toBeNull();
 	});
 

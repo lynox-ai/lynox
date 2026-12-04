@@ -635,14 +635,15 @@ describe('purgeIdleRuns: holds, failures and the vault key', () => {
     const inner = ledger as unknown as { purgeFamily: (family: readonly string[], now: number) => number };
     const spy = vi.spyOn(inner, 'purgeFamily').mockImplementation(() => { throw new TypeError('broken'); });
     const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-    db().pragma('secure_delete = ON');
+    // OFF, not the ON the pass sets itself, so only a restore brings it back.
+    db().pragma('secure_delete = OFF');
     try {
       expect(ledger.purgeIdleRuns(LATER())).toBe(0);
     } finally {
       spy.mockRestore();
       said.mockRestore();
     }
-    expect(db().pragma('secure_delete', { simple: true })).toBe(1);
+    expect(db().pragma('secure_delete', { simple: true })).toBe(0);
     expect(ledger.isPurged(id)).toBe(true);
   });
 
