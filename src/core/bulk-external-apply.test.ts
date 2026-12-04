@@ -49,6 +49,7 @@ import { bulkStatusTool } from '../tools/builtin/bulk.js';
 import type { IAgent } from '../types/index.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { shopifySeoEntityFields } from './bulk-shopify.js';
+import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 
 /**
  * Build plan B, the write half (§1.4, §2.3–§2.4, §4 F5/F7): an approved external run is
@@ -3837,8 +3838,8 @@ describe('a refusal of a request that never left takes back no send', () => {
 // An undo's `delete` comes only from a target its source created, and only a local run creates:
 // an external target is read before it can be approved, and a read finds it or refuses it, never
 // as absent. So every entry an undo removes is one a local run confirmed it wrote, and the undo's
-// `changes.delete` counts only those. These tests hold the chain together for the URL form; the
-// Shopify form records its reads through the same `recordRead`, whose type takes no absent image.
+// `changes.delete` counts only those. These tests hold the chain together for the URL form and a
+// judged run; every form records its reads through `recordRead`, whose type takes no absent image.
 describe('an external run never creates', () => {
   it('refuses a target the host does not have at its read, rather than planning a create', async () => {
     const s = shop();
@@ -3867,8 +3868,34 @@ describe('an external run never creates', () => {
       if (!undo.ok) throw new Error(undo.reason);
       expect(undo.status.total).toBe(2);
       expect(undo.status.changes.delete).toBe(0);
-      const changes = engineDb.getDb().prepare('SELECT change FROM bulk_targets WHERE run_id = ?').all(undo.status.id) as { change: string }[];
+      const changes = engineDb.getDb().prepare('SELECT change FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(undo.status.id) as { change: string }[];
       expect(changes.map((c) => c.change)).toEqual(['update', 'update']);
+    } finally {
+      restore();
+    }
+  });
+
+  // A judged run reads its targets with the rule's template as the after-state; the read decides
+  // the same way. The list and Shopify forms have their own tests beside their readers
+  // (bulk-list-read.test.ts, bulk-shopify.test.ts).
+  it('refuses a target the host does not have at a judged run\'s read, rather than planning a create', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
+      const targets = planExternal([url(0), url('x')].map((target) => ({ target, after: judgeTemplate(rule) })), HOST, detectSecretInContent);
+      const out = ledger.recordExternalPlan({
+        createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, targets, judge: rule,
+        contract: mintBulkContract(HOST, targets.filter((t) => !('invalid' in t)).map((t) => t.key)),
+      });
+      if (!out.ok) throw new Error(out.reason);
+      const runId = out.status.id;
+      expect(ledger.resumePreview(runId, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(runId)!.hash, costCapUsd: 1 }).ok).toBe(true);
+      const read = await runBulkPreview(runId, { ledger, clientFor: () => client(), budget: new BulkHostBudget(10_000, 0), sleep: noSleep });
+      expect(read.status).toBe('done');
+      const rows = engineDb.getDb().prepare('SELECT seq, change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(runId) as { seq: number; change: string; error: string | null }[];
+      expect(rows).toEqual([{ seq: 0, change: 'update', error: null }, { seq: 1, change: 'invalid', error: 'not_found' }]);
+      expect(ledger.getStatus(runId)!.changes.create).toBe(0);
     } finally {
       restore();
     }

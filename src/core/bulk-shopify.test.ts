@@ -837,6 +837,20 @@ describe('reading a listed store\'s before-images', () => {
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.shopInactive);
     expect(s.requests).toHaveLength(1);
   });
+
+  // An external run never creates (see bulk-external-apply.test.ts, „an external run never
+  // creates“): a listed product the store no longer has when it is read is refused, not planned
+  // as a product to add, so no undo of the run can remove one.
+  it('refuses a listed product the store no longer has when it is read, rather than planning a create', async () => {
+    const id = await listed(3);
+    s.productAnswer = (g) => (g === gid(20) ? { data: { product: null } } : undefined);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    const rows = engineDb.getDb().prepare('SELECT seq, change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id);
+    expect(rows).toEqual([
+      { seq: 0, change: 'update', error: null }, { seq: 1, change: 'invalid', error: 'not_found' }, { seq: 2, change: 'update', error: null },
+    ]);
+    expect(ledger.getStatus(id)!.changes.create).toBe(0);
+  });
 });
 
 describe('a listed store with an unusable id', () => {
