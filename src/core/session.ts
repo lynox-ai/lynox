@@ -80,7 +80,7 @@ import { noticeLanguage, type NoticeLanguage } from './notice-language.js';
 import type { Engine, RunContext, AccumulatedUsage, LynoxHooks } from './engine.js';
 import { capSecretsListing, setupHistorySubscriptions } from './engine-init.js';
 import { ReadOutsideUnrecordedError, allowedTargetsKey } from './thread-store.js';
-import { persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
+import { appendDelta, persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
 import { buildDisplayNoteContent, type BudgetNoteRef } from './render-projection.js';
 import { buildPostCompactionMessages } from './compaction-messages.js';
 import { buildCompactionSummaryPrompt } from './compaction-prompt.js';
@@ -1704,6 +1704,7 @@ export class Session {
           // Tell the agent its first pushed user message is already on disk, so
           // the identity-based eager-persist delta won't write it a second time.
           userMessagePrePersisted: userTurnPrePersisted,
+          ...(runClientKey !== undefined ? { clientKey: runClientKey } : {}),
           ...(runCostCeilingUSD !== undefined ? { runCostCeilingUSD } : {}),
         },
       );
@@ -1874,11 +1875,11 @@ export class Session {
           if (newMessages.length > 0) {
             // Combined append + rollup in one transaction (P1). Seqs start at
             // MAX(seq)+1 (deletion-safe), message_count tracks total rows.
-            threadStore.appendMessages(this.sessionId, newMessages, threadStore.getNextSeq(this.sessionId), {
+            appendDelta(threadStore, this.sessionId, newMessages, threadStore.getNextSeq(this.sessionId), {
               message_count: totalCount + newMessages.length,
               total_tokens: rollupTokens,
               total_cost_usd: rollupCost,
-            });
+            }, agent.currentUserTurn?.()?.clientKey, agent.currentUserTurn?.()?.message);
             // Advance the identity mark so a back-to-back eager checkpoint (or
             // the next run) sees these rows as already durable.
             agent.markPersisted(newMessages.length);
@@ -2178,7 +2179,7 @@ export class Session {
       // the disk keeps the same rows. A stop before the send hands the question to
       // the agent first, so both cases leave the same history.
       if (!sentToAgent && failure.noteCode === 'run_interrupted' && runOptions?.internal !== true) {
-        runAgent?.keepUnsentQuestion?.(userContent as BetaMessageParam['content'], userTurnPrePersisted);
+        runAgent?.keepUnsentQuestion?.(userContent as BetaMessageParam['content'], userTurnPrePersisted, runClientKey);
       }
       const keep = runOptions?.internal === true ? null : runAgent?.takeInterruptKeep?.() ?? null;
       persistFailedTurnDisplay({
@@ -2187,6 +2188,8 @@ export class Session {
           before: keep.before,
           unpersisted: runAgent.getUnpersistedTail(),
           onPersisted: (n) => runAgent.markPersisted(n),
+          keyOn: runAgent.currentUserTurn?.()?.message ?? null,
+          clientKey: runAgent.currentUserTurn?.()?.clientKey,
         },
         // runStartSeq is the seq of this run's first row (the durably-persisted
         // user message). Flipping from here marks exactly this run's footprint
@@ -2709,6 +2712,8 @@ export class Session {
       sessionId: this.sessionId,
       delta: agent.getUnpersistedTail(),
       onPersisted: (count) => agent.markPersisted(count),
+      clientKey: agent.currentUserTurn?.()?.clientKey,
+      keyOn: agent.currentUserTurn?.()?.message,
     });
     // Stamp the durable boundary (run buffer high-water seq) into the run
     // registry so a reconnecting client replays from exactly here (Tier 2).

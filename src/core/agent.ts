@@ -2052,6 +2052,18 @@ export class Agent implements IAgent {
   private _interruptKeep: { count: number; before: number } | null = null;
   /** `before` for the current run, fixed at its start. */
   private _unpersistedAheadOfQuestion = 0;
+  /** The question of the latest `send()` (or `keepUnsentQuestion`), held by identity, with the
+   *  chat client's key that run carried. Set together, so the key is always that question's. */
+  private _currentUserTurn: { message: BetaMessageParam; clientKey: string | undefined } | null = null;
+
+  /** The question of the latest `send()`, as the very object in the buffer, with the chat
+   *  client's key of its run. A writer of the persist delta passes both to
+   *  `ThreadStore.appendMessages` (`keyOn`), so the key goes on that row and no other when the
+   *  Session could not write the question ahead of the run. Identity only: a buffer rebuild that
+   *  replaced the object leaves the row without a key. */
+  currentUserTurn(): { message: BetaMessageParam; clientKey: string | undefined } | null {
+    return this._currentUserTurn;
+  }
 
   takeInterruptKeep(): { count: number; before: number } | null {
     const keep = this._interruptKeep;
@@ -2072,6 +2084,10 @@ export class Agent implements IAgent {
     const end = completedPrefixEnd(this.messages, qIdx);
     this.messages.length = end;
     this.messages[end - 1] = withRunStop(this.messages[end - 1]!, stop);
+    // With no step completed the question itself carries the stop: the copy is now the question.
+    if (end - 1 === qIdx && this._currentUserTurn?.message === userTurn) {
+      this._currentUserTurn = { message: this.messages[qIdx]!, clientKey: this._currentUserTurn.clientKey };
+    }
     this._persistedMark = Math.min(this._persistedMark, end);
     this._interruptKeep = { count: end - qIdx, before: this._unpersistedAheadOfQuestion };
     return true;
@@ -2082,8 +2098,10 @@ export class Agent implements IAgent {
    * joins the context, with the stop, so the history is the same as for a run
    * stopped one moment later. `persisted` = the Session already wrote it.
    */
-  keepUnsentQuestion(content: BetaMessageParam['content'], persisted: boolean): void {
-    this.messages.push(withRunStop({ role: 'user', content }, { code: 'run_interrupted' }));
+  keepUnsentQuestion(content: BetaMessageParam['content'], persisted: boolean, clientKey?: string | undefined): void {
+    const question = withRunStop({ role: 'user', content }, { code: 'run_interrupted' });
+    this.messages.push(question);
+    this._currentUserTurn = { message: question, clientKey };
     if (persisted) this._persistedMark = this.messages.length;
     // Nothing of this run is on disk ahead of the question: no checkpoint ran, so
     // from the run's start seq there is at most the question the Session wrote.
@@ -2956,6 +2974,9 @@ export class Agent implements IAgent {
        * is nothing to apply it to, so the run is refused before it reaches the provider.
        */
       runCostCeilingUSD?: number | undefined;
+      /** The chat client's key of this message (`ChatRunIdempotency`), kept with the question
+       *  (`currentUserTurn`). */
+      clientKey?: string | undefined;
     },
   ): Promise<string> {
     if (opts?.runCostCeilingUSD !== undefined && this.costGuard === null) {
@@ -2996,6 +3017,7 @@ export class Agent implements IAgent {
     this._unpersistedAheadOfQuestion = opts?.userMessagePrePersisted === true
       ? 0 : Math.max(0, this.messages.length - this._persistedMark);
     this.messages.push(userTurn);
+    this._currentUserTurn = { message: userTurn, clientKey: opts?.clientKey };
     this._interruptKeep = null;
     // The Session writes the user turn durably BEFORE the run (so a crash before
     // the first checkpoint can't lose it). Advance the mark over it so the
