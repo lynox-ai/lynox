@@ -264,6 +264,29 @@ describe('Google epochs', () => {
     expect(stale.isAuthenticated()).toBe(false);
   });
 
+  it('a stale instance refused while the stored grant shares an epoch that is already closed records the refusal, closing nothing', async () => {
+    const a = auth();
+    await consent(a, { expired: true });
+    const g1 = a.grantId!;
+    const e1 = ledger.epochOf(g1, 'google')!;
+    const stale = auth();
+    // A scope-change grant joins E1, then the owner's removal closes E1 by it; the token stays stored.
+    mockFetch.mockImplementationOnce(async () => ok({ access_token: 'access-scoped-xxxxx', refresh_token: 'refresh-token-scoped-x', expires_in: 3600, scope: `${READ} ${DRIVE}` }));
+    await a.getAccessToken();
+    const g2 = a.grantId!;
+    expect(ledger.epochGrants(e1)).toEqual([g1, g2]);
+    expect(removal(a)).toMatchObject({ closedIt: true });
+
+    mockFetch.mockImplementationOnce(async () => refused());
+    await expect(stale.getAccessToken()).rejects.toThrow('Token refresh failed');
+    expect(records().map((r) => [r['cause'], r['principal'], r['named_grant'], r['epoch_id'], r['closed_it']])).toEqual([
+      ['owner_delete', 'owner', g2, e1, 1],
+      ['provider_revoked', 'provider', g1, e1, 0],
+    ]);
+    expect(openEpoch()).toBeUndefined();
+    expect(storedGrant()).toBe(g2);
+  });
+
   it('a stale instance refused after a new consent records its grant in its closed epoch, closing nothing, and keeps the new token', async () => {
     const a = auth();
     await consent(a, { expired: true });
