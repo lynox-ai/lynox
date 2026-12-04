@@ -72,6 +72,37 @@ const cancelRows = (): AuditRow[] => db.getDb().prepare("SELECT actor_kind, acto
 const trailOf = (): string => { const t = store.trailIdOf('shop'); expect(t).toMatch(/^apf_[0-9a-f]{16}$/); return t!; };
 const notices = (now: Date): readonly erasure.ProviderNotice[] => erasure.providerNotices(db.getDb(), now);
 
+describe('a profile a mandate wrote: its token endpoint is no source of a revocation', () => {
+  // A profile a mandate wrote may name a token endpoint the mandate chose, which can refuse any
+  // token at will. Its refusal writes a closing record, whoever connected the grant.
+  const written = (): ApiProfile => ({ ...profile(), created_by: 'mandate:helper@example.com' });
+
+  it('the mandate\'s grant refused: a closing record, and no notice of an erasure', () => {
+    store.save(written());
+    const b = reconnectAs(HELPER);
+    expect(markRevoked()).toBe('closing');
+    expect(providerRecords().map((r) => [r.revokedGrant, r.kind])).toEqual([[b, 'closing']]);
+    expect(notices(new Date())).toEqual([]);
+  });
+
+  it('the owner\'s grant refused: a closing record, and no notice of an erasure', () => {
+    store.save(written());
+    const a = reconnectAs(OWNER_PRINCIPAL);
+    expect(markRevoked()).toBe('closing');
+    expect(providerRecords().map((r) => [r.revokedGrant, r.kind])).toEqual([[a, 'closing']]);
+    expect(notices(new Date())).toEqual([]);
+  });
+
+  it('a profile the owner wrote, a mandate\'s grant refused: an erasure, which that mandate cancels inside the hold', () => {
+    store.save(profile());
+    const b = reconnectAs(HELPER);
+    expect(markRevoked()).toBe('erasure');
+    expect(notices(new Date()).map((x) => x.connectionId)).toEqual(['shop']);
+    reconnectAs(HELPER);
+    expect(stateOf(b)).toBe('cancelled');
+  });
+});
+
 describe('who may cancel by a new consent', () => {
   it('the owner on a grant a mandate connected cancels', () => {
     store.save(profile());

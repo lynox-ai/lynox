@@ -5122,6 +5122,26 @@ describe('fetch_token — only a revocation verdict writes a provider record (T2
     expect(records().map((r) => r.kind)).toEqual(['erasure']);
   });
 
+  it('the reply names the scheduled erasure with both dates of its record, and a closing record adds no such sentence', async () => {
+    const { store, records } = await setup();
+    tokenEndpoint(400, JSON.stringify({ error: 'invalid_grant' }));
+    const reply = await fetchToken(makeAgent(store, vaultWithRefresh()));
+    const rec = records()[0] as { holdUntil?: string | null; deadline?: string };
+    const holdDay = rec.holdUntil!.slice(0, 10);
+    const deadlineDay = rec.deadline!.slice(0, 10);
+    expect(reply).toContain(`no earlier than ${holdDay} and no later than ${deadlineDay}`);
+    expect(reply).toContain(`A new consent by the owner before ${holdDay} cancels it.`);
+    expect(reply).not.toMatch(/scheduled[^.]*revoked/);
+  });
+
+  it('a refusal that writes a closing record names no erasure in the reply', async () => {
+    const { store, records } = await setup();
+    tokenEndpoint(400, JSON.stringify({ error: 'invalid_grant' }));
+    const reply = await fetchToken(makeAgent(store, vaultWithRefresh('rt-typed-in-later')));
+    expect(records().map((r) => r.kind)).toEqual(['closing']);
+    expect(reply).not.toContain('erasure');
+  });
+
   it('a working exchange after the refusal cancels the held erasure, and the audit row names the run\'s principal', async () => {
     const { store, db, records } = await setup();
     const { AuditLog } = await import('../../core/audit-log.js');

@@ -2852,7 +2852,7 @@ export class ApiStore {
       return ledger.transaction(() => {
         const saved = this.save(next, apisDir);
         if (!saved.ok) throw new SaveRefused(saved.reason);
-        return writeConnectionRecord(conn.recordDb(), id, 'erasure', revokedAt, { revokedGrant, stamped });
+        return writeConnectionRecord(conn.recordDb(), id, 'erasure', revokedAt, { revokedGrant, stamped, trustedEndpoint: !isMandateAuthored(prev) });
       });
     } catch (err: unknown) {
       if (!(err instanceof SaveRefused)) this._restoreAfterThrow(id, prev, heldBefore);

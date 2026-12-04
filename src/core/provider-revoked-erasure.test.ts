@@ -15,8 +15,8 @@ import { AuditLog } from './audit-log.js';
  * A provider's own removal of an `api` grant (a token exchange answered `grant-revoked`): the
  * record it writes, its hold, its cancel, and what it must leave alone. Written before the logic.
  *
- * The record is an erasure only while `providerErasureEnabled()` is on, a switch of its own that
- * stays off until the owner is told on the record's start; off, a revocation writes `closing`.
+ * The record is an erasure only while `providerErasureEnabled()` is on, a switch of its own, on
+ * since the owner is told on the record's start; off, a revocation writes `closing`.
  * A held record is not swept before `hold_until`; a reconnect or a lifted revocation inside the
  * hold cancels it; an owner's delete inside the hold supersedes it.
  */
@@ -554,10 +554,19 @@ describe('the Shopify condition and the open-record check carry weight of their 
   });
 
   it('with the switch off, a second refusal of the same grant writes no second closing record', () => {
+    providerOn(false);
     store.save(profile());
     markRevoked(store, 'shop', T0);
     markRevoked(store, 'shop', at(1000));
-    expect(providerRecords()).toHaveLength(1);
+    expect(providerRecords().map((r) => r.kind)).toEqual(['closing']);
+  });
+
+  it('with the switch on, a second refusal of the same grant writes no second erasure', () => {
+    providerOn(true);
+    store.save(profile());
+    markRevoked(store, 'shop', T0);
+    markRevoked(store, 'shop', at(1000));
+    expect(providerRecords().map((r) => r.kind)).toEqual(['erasure']);
   });
 });
 

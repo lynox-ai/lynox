@@ -65,10 +65,10 @@ if (PROVIDER_HOLD_MS >= ERASURE_DEADLINE_MS) throw new Error('PROVIDER_HOLD_MS m
 
 /**
  * Whether a provider's refusal of a grant writes an erasure. On: the owner is told on the record's
- * start, on the API page, with its dates, what is deleted and what stays, and the way out inside
- * the hold. A switch of its own, not the delete's: the delete asks the person, this one does not.
- * The record is still a closing one where `providerRecordKind` says so (an unstamped token, an
- * empty covered set, a Shopify grant).
+ * start, on the API page, with its dates and what is deleted and what stays. A switch of its own,
+ * not the delete's: the delete asks the person, this one does not. The record is still a closing
+ * one where `providerRecordKind` says so (an unstamped token, an endpoint a mandate chose, an empty
+ * covered set, a Shopify grant).
  */
 let providerErasure = true;
 
@@ -235,14 +235,20 @@ function shopifyGrant(engineDb: Database.Database, grantId: string): boolean {
 export interface ProviderRefusal {
   readonly revokedGrant: string;
   readonly stamped: boolean;
+  /**
+   * Whether the endpoint that refused is one a refusal can be trusted from. A profile a mandate
+   * wrote may name a token endpoint the mandate chose, which can refuse any token at will; such a
+   * refusal is no instruction to erase, whoever connected the grant, so its record is closing.
+   */
+  readonly trustedEndpoint: boolean;
 }
 
 /**
  * The one place a provider's record becomes an erasure: the switch on, the refused token the
- * stamped one, something covered, not Shopify.
+ * stamped one, the endpoint one the owner chose, something covered, not Shopify.
  */
-function providerRecordKind(covered: readonly string[], shopify: boolean, stamped: boolean): ConnectionRecordKind {
-  return providerErasureEnabled() && stamped && covered.length > 0 && !shopify ? 'erasure' : 'closing';
+function providerRecordKind(covered: readonly string[], shopify: boolean, { stamped, trustedEndpoint }: ProviderRefusal): ConnectionRecordKind {
+  return providerErasureEnabled() && stamped && trustedEndpoint && covered.length > 0 && !shopify ? 'erasure' : 'closing';
 }
 
 /**
@@ -251,9 +257,10 @@ function providerRecordKind(covered: readonly string[], shopify: boolean, stampe
  * refusal; a closing record covers nothing. A second refusal of the same grant writes nothing while
  * a record for it stands that is not cancelled; a closing one does not stop a later erasure.
  */
-function writeProviderRecord(engineDb: Database.Database, connectionId: string, { revokedGrant, stamped }: ProviderRefusal, now: Date): ConnectionRecordKind | 'none' {
+function writeProviderRecord(engineDb: Database.Database, connectionId: string, refusal: ProviderRefusal, now: Date): ConnectionRecordKind | 'none' {
+  const { revokedGrant } = refusal;
   const covered = providerCoveredSet(engineDb, connectionId, revokedGrant);
-  const kind = providerRecordKind(covered, shopifyGrant(engineDb, revokedGrant), stamped);
+  const kind = providerRecordKind(covered, shopifyGrant(engineDb, revokedGrant), refusal);
   const open = (engineDb.prepare(`SELECT kind FROM connection_records WHERE connection_id = ? AND revoked_grant IN (?)
     AND cause = 'provider_revoked' AND history_state <> 'cancelled'`).all(connectionId, revokedGrant) as Array<{ kind: ConnectionRecordKind }>).map((r) => r.kind);
   if (open.includes('erasure') || (kind === 'closing' && open.length > 0)) return 'none';

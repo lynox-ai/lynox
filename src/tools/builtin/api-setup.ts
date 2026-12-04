@@ -50,7 +50,7 @@ import { OWNER_PRINCIPAL, isOwnerPrincipal, principalTag, type RequestPrincipal,
 import { ownersCleanBatch } from '../../core/owner-clean-batch.js';
 import { OAUTH_CONNECT_PATH } from '../../core/oauth-connect-path.js';
 import { noteMemberRefusal, refuseMemberConnection, refuseSharedRefresh } from '../../core/member-connection-notes.js';
-import { erasureOnDeleteEnabled } from '../../core/connection-erasure.js';
+import { ERASURE_DEADLINE_MS, PROVIDER_HOLD_MS, erasureOnDeleteEnabled } from '../../core/connection-erasure.js';
 import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, releaseSettingsLines, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf, clientIdCredentialReader } from '../../core/profile-secret-view.js';
 import { bindingQuestion, hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import type { ReleaseAsk } from '../../core/secret-releases.js';
@@ -3922,15 +3922,20 @@ ${draftJson}
         if (kind === 'grant-revoked' && presentedFp !== undefined) {
           // The refusal and its record land together (a provider's erasure, held, or a closing
           // record); a write that fails records neither, and says so.
+          const refusedAt = new Date();
+          let recordKind: string | undefined;
           try {
-            apiStore?.markRevokedWithRecord(input.id, presentedFp, new Date(), stampApplies, apisDir);
+            recordKind = apiStore?.markRevokedWithRecord(input.id, presentedFp, refusedAt, stampApplies, apisDir);
           } catch (err: unknown) {
             // Only a refused save's own reason goes back; any other error may name a path on the
             // instance, and this reply reaches the model and the chat.
             const reason = err instanceof SaveRefused ? err.reason : 'a storage error';
             return `Token exchange failed with HTTP ${exchanged.status}: the provider refused the refresh token read from "${refreshKey}" as revoked, but storing that verdict failed (${reason}), so nothing was recorded. Do not call fetch_token again unchanged: check the profile with api_setup first. ${responseBody}`;
           }
-          return `${revokedGrantMessage(input.id, refreshKey, refreshTokenKey(input.id), undefined, tokenPreset !== undefined)}\n\n${responseBody}`;
+          // An erasure the refusal started is named with its dates, so a chat that never opens the
+          // API page still learns of it.
+          const scheduled = recordKind === 'erasure' ? ` ${scheduledErasureText(refusedAt)}` : '';
+          return `${revokedGrantMessage(input.id, refreshKey, refreshTokenKey(input.id), undefined, tokenPreset !== undefined)}${scheduled}\n\n${responseBody}`;
         }
         if (kind === 'client-misconfigured') {
           return `Token exchange failed with HTTP ${exchanged.status}: the provider rejected this API's client configuration, not the user's grant. The stored grant is kept, and retrying unchanged will not help. ${responseBody}\n\n${notOurs} Check: client_id / client_secret values, app install state on the target store, scope grants, organization-vs-store linkage.`;
@@ -4458,4 +4463,13 @@ export function connectOpensLine(host: string, pageWrites: readonly string[], he
   // page, where it is binding text; a description here is something the model would paraphrase.
   const button = `a button that continues to ${host}`;
   return `It first opens a page on this instance ${writes === '' ? `with ${button}` : `${writes}, and ${button}`}`;
+}
+
+/**
+ * The sentence `fetch_token` adds when a provider's refusal started an erasure: the two dates of
+ * the record, as `YYYY-MM-DD`, and that a new consent before the first one cancels it.
+ */
+export function scheduledErasureText(refusedAt: Date): string {
+  const day = (ms: number): string => new Date(refusedAt.getTime() + ms).toISOString().slice(0, 10);
+  return `The provider rejected the stored grant, so an erasure of the calls recorded over this connection is scheduled: no earlier than ${day(PROVIDER_HOLD_MS)} and no later than ${day(ERASURE_DEADLINE_MS)}. A new consent by the owner before ${day(PROVIDER_HOLD_MS)} cancels it.`;
 }

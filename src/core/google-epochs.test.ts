@@ -453,7 +453,7 @@ describe('Google epochs', () => {
 
   it('api records written by the unchanged writers read NULL in principal, epoch, named grant and closed_it', () => {
     writeConnectionRecord(raw, 'shop', 'closing', new Date());
-    writeConnectionRecord(raw, 'shop', 'closing', new Date(), { revokedGrant: 'g-refused', stamped: false });
+    writeConnectionRecord(raw, 'shop', 'closing', new Date(), { revokedGrant: 'g-refused', stamped: false, trustedEndpoint: true });
     const rows = raw.prepare('SELECT cause, connection_kind, principal, epoch_id, named_grant, closed_it FROM connection_records ORDER BY id').all();
     expect(rows).toEqual([
       { cause: 'owner_delete', connection_kind: 'api', principal: null, epoch_id: null, named_grant: null, closed_it: null },
