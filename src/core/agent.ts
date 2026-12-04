@@ -91,7 +91,7 @@ import { noticeLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
 import {
   originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
-  documentNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
+  writeTargetNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import type { CallTargetOrigin } from './call-connection.js';
 import { sanitizeToolPairs } from './tool-pair-sanitizer.js';
@@ -5425,6 +5425,20 @@ export class Agent implements IAgent {
     return this.noticeLanguage ?? noticeLanguage(undefined);
   }
 
+  /** Whether the call's write target still needs its own pass: the tool declares one, the
+   *  conversation had taken in foreign content before this batch, and the first pass read the
+   *  call's own targets (a list), not the write target. A `sendTargets` that throws reads as "no
+   *  second pass": the first pass refused it as unreadable, or, where the guard refuses unasked,
+   *  left it to the guard. */
+  private _writeTargetsAfterSend(tc: BetaToolUseBlock, tool: ToolEntry, taintedBefore: boolean): boolean {
+    if (!taintedBefore || tool.writeTargetsWhenLatched === undefined || tool.sendTargets === undefined) return false;
+    try {
+      return tool.sendTargets(tc.input) !== null;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * The check before a send: are the call's targets ones the owner named (`OwnerKnownReader`)?
    *
@@ -5439,7 +5453,7 @@ export class Agent implements IAgent {
    *   asked with a blocked question, which a run nobody watches refuses before it is stored. A
    *   yes holds for this call only: nothing is added, and the slot is not `allKnown`.
    */
-  private async _checkSendOrigin(tc: BetaToolUseBlock, tool: ToolEntry, filingCall: boolean, guardRefuses: boolean, taintedBefore: boolean): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
+  private async _checkSendOrigin(tc: BetaToolUseBlock, tool: ToolEntry, filingCall: boolean, guardRefuses: boolean, taintedBefore: boolean, pass: 'send' | 'write' = 'send'): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
     // `sendTargetsWhenLatched` counts only when the conversation had taken in foreign content BEFORE
     // this call's batch: a reading tool arms the latch for its own call before this check runs, so
     // the latch as it stands now would gate the first read of a clean conversation. The flags hold
@@ -5450,6 +5464,9 @@ export class Agent implements IAgent {
     // The document a call writes to, on the same condition (`writeTargetsWhenLatched`): read before
     // the read targets, and checked as a write, never as a read.
     const writeWhenLatched = taintedBefore ? tool.writeTargetsWhenLatched : undefined;
+    // The second pass (`pass: 'write'`, `_writeTargetsAfterSend`) reads only the written file, for a
+    // call whose own targets were a list and so were checked in the first.
+    if (pass === 'write' && writeWhenLatched === undefined) return {};
     if (tool.sendTargets === undefined && whenLatched === undefined && writeWhenLatched === undefined) return {};
     let targets: readonly SendTarget[] | null;
     let targetsUnread = false;
@@ -5464,14 +5481,14 @@ export class Agent implements IAgent {
     let saveAddress: string | null = null;
     let saving = false;
     try {
-      targets = tool.sendTargets !== undefined ? tool.sendTargets(tc.input) : null;
+      targets = pass === 'send' && tool.sendTargets !== undefined ? tool.sendTargets(tc.input) : null;
       if (targets === null && writeWhenLatched !== undefined) {
         // Set before the declaration runs: one that throws names a write whose document cannot be read.
         writing = true;
         targets = writeWhenLatched(tc.input);
         if (targets === null) writing = false;
       }
-      if (targets === null && whenLatched !== undefined) {
+      if (targets === null && pass === 'send' && whenLatched !== undefined) {
         // A declaration that throws names a save whose address cannot be read: refused as one.
         try {
           saveAddress = tool.credentialAddress?.(tc.input) ?? null;
@@ -5504,7 +5521,8 @@ export class Agent implements IAgent {
     // empty one, a recipient field that yields none) refuses the whole call, in every session and
     // without a question: a yes to a target nobody can see would hold for anything.
     if (targetsUnread) {
-      const unreadNoun: TargetNoun = writing ? documentNoun(tc.name) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : 'mail';
+      // Which ID failed is not known: a move names its file and its folder.
+      const unreadNoun: TargetNoun = writing ? writeTargetNoun(tc.name, tc.input, ['file', 'folder']) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : 'mail';
       try { this.onOriginRefused?.({ targets: { values: [], unreadable: true }, noun: unreadNoun, origin: this.originOfTargets() }); } catch { /* the refusal stands */ }
       if (guardRefuses) return {};
       const text = saving ? originTokenUrlUnreadable() : originUnreadable(unreadNoun);
@@ -5522,7 +5540,8 @@ export class Agent implements IAgent {
     const shown: OriginTargets = { values: shownTargets, unreadable: false };
     // A document is named by what the tool writes to (a document, a spreadsheet), never as a
     // recipient or an address.
-    const noun: TargetNoun = writing || foreign[0]!.target.kind === 'document' ? documentNoun(tc.name)
+    const noun: TargetNoun = writing || foreign[0]!.target.kind === 'document' || foreign[0]!.target.kind === 'calendar'
+      ? writeTargetNoun(tc.name, tc.input, foreign.map((v) => v.target.role))
       : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : foreign[0]!.target.kind === 'host' ? 'host' : 'mail';
     // A source that could not be read leaves where the target comes from unchecked: every report of
     // it (the run's result, the approval card, the question, the model texts) says it is not known,
@@ -5744,6 +5763,15 @@ export class Agent implements IAgent {
     }
     const originCheck = await this._checkSendOrigin(tc, tool, filingCall, guardRefusesUnasked, taintedBeforeThisCall);
     if ('refusal' in originCheck) return originCheck.refusal;
+    // A call whose own targets were a list (a share's address, an event's guests) also writes to a
+    // file or a calendar the first pass did not read: checked after it, as a write, with its own
+    // question. Never added to the first pass's list, whose texts name recipients.
+    if (this._writeTargetsAfterSend(tc, tool, taintedBeforeThisCall)) {
+      // Never as a filed call: its card and its later send name only the first pass's targets, so
+      // a file or a calendar is asked about here, whatever the tool's queue.
+      const writeCheck = await this._checkSendOrigin(tc, tool, false, guardRefusesUnasked, taintedBeforeThisCall, 'write');
+      if ('refusal' in writeCheck) return writeCheck.refusal;
+    }
     if (effectiveSignal && !filingCall) {
       if (this.promptUser) {
         // A deep-tier consent gate may offer a cheaper alternative
