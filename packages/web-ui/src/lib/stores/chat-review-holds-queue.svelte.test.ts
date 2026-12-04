@@ -183,12 +183,12 @@ beforeEach(async () => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 /** A run that streams until released, with a message typed and queued behind it. */
-async function queueBehindRun(): Promise<() => void> {
+async function queueBehindRun(context?: { kind: 'approval'; id: string }): Promise<() => void> {
 	let release!: () => void;
 	holdFirstRun = new Promise<void>((r) => { release = r; });
 	void store.sendMessage('edit the notes');
 	await settle();
-	await store.sendMessage('then this');
+	await store.sendMessage('then this', undefined, undefined, context ? { context } : undefined);
 	expect(store.getMessages().find((m) => m.content === 'then this')?.queued, 'positive control: the message is queued').toBe(true);
 	return release;
 }
@@ -735,8 +735,8 @@ describe('a turn queued before a reload waits for the review the server holds', 
 	});
 
 	describe('a turn queued behind a run, when its thread is opened again and the re-attach lets go before the run ends', () => {
-		const reopenAndLose = async (stream: 'aborted' | 'unreachable' | 'refused'): Promise<void> => {
-			const release = await queueBehindRun(); // t1's run streams on, a turn queued behind it
+		const reopenAndLose = async (stream: 'aborted' | 'unreachable' | 'refused', context?: { kind: 'approval'; id: string }): Promise<void> => {
+			const release = await queueBehindRun(context); // t1's run streams on, a turn queued behind it
 			liveRunIn = 't1';
 			liveStream = stream;
 			liveRunActive = true; // the server still runs it
@@ -796,6 +796,22 @@ describe('a turn queued before a reload waits for the review the server holds', 
 			await vi.advanceTimersByTimeAsync(10_000);
 			await settle();
 			expect(runTasks, 'nothing sent on its own').toEqual(['edit the notes']);
+		});
+
+		it('a run still going after six minutes: a queued turn whose bubble the opening no longer shows comes back failed, with the context it was opened with', async () => {
+			vi.useFakeTimers({ shouldAdvanceTime: true });
+			const ctx = { kind: 'approval' as const, id: 'apr-1' };
+			await reopenAndLose('aborted', ctx);
+			expect(store.getQueueLength(), 'positive control: the turn waits').toBe(1);
+			// Made by hand: the waiting bubble is gone from the screen while its turn still waits.
+			const messages = store.getMessages();
+			const i = messages.findIndex((m) => m.content === 'then this');
+			expect(i, 'positive control: the bubble was shown').toBeGreaterThanOrEqual(0);
+			messages.splice(i, 1);
+			await vi.advanceTimersByTimeAsync(6 * 60_000 + 10_000);
+			await settle();
+			const back = store.getMessages().filter((m) => m.content === 'then this');
+			expect(back.map((m) => [m.failed, m.context]), 'back, failed for a tap, with its context').toEqual([[true, ctx]]);
 		});
 
 		it('a run that ends within the six minutes: the queued turn goes as before (control)', async () => {
