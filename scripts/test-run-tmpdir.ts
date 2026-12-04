@@ -30,7 +30,7 @@
  * ⚠ And it is not a sandbox. A test that builds an ABSOLUTE path into `/tmp` bypasses it
  * completely — the redirect only covers code that asks `os.tmpdir()` where to go.
  */
-import { mkdtempSync, rmSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, statfsSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,6 +69,46 @@ export function redirectTmpdirForRun(): string {
   writeFileSync(join(root, RUN_MARKER_FILE), token);
   process.env.TMPDIR = root;
   process.env[RUN_MARKER_ENV] = token;
+  return root;
+}
+
+/**
+ * A second root for this run, on tmpfs, for the test files that ask for it by reading
+ * `RUN_SHM_ENV`. Nothing else moves: `TMPDIR` stays the run root above.
+ *
+ * Why it exists: opening and closing a SQLite file fsyncs it, and on a busy disk one such call
+ * was measured above 10 s, past the hook limit; the size of the write-ahead log made no
+ * difference. On tmpfs an fsync costs nothing. A file that opens a database in every test can
+ * put it here instead of on the disk.
+ *
+ * Why it is opt-in: tmpfs is memory. A file that leaves its directories behind would hold memory
+ * until the teardown, and the run root holds a whole suite's leftovers. So only a file that
+ * cleans up after itself should ask for it.
+ *
+ * Bound to the run like the run root: the teardown in `vitest-global-setup.ts` removes it with
+ * `summariseRunRoot`, in the main process, so a worker that dies does not leave it behind. That
+ * is the difference from a test that names `/dev/shm` itself.
+ *
+ * Returns the path, or `null` with the variable unset when the mount is missing, not writable, or
+ * has less than `minFree` bytes free; a file then falls back to `tmpdir()`. One test in the bulk
+ * tool's file peaks below 17 MB, so the default asks for four times that.
+ */
+export const RUN_SHM_ENV = 'LYNOX_TEST_RUN_SHM';
+export const RUN_SHM_MOUNT = '/dev/shm';
+export const RUN_SHM_MIN_FREE = 64 * 1024 * 1024;
+
+export function makeShmRootForRun(mount: string = RUN_SHM_MOUNT, minFree: number = RUN_SHM_MIN_FREE): string | null {
+  // Unset first: a value inherited from an outer run names a root this run does not own.
+  delete process.env[RUN_SHM_ENV];
+  let root: string;
+  try {
+    const fs = statfsSync(mount);
+    if (fs.bavail * fs.bsize < minFree) return null;
+    root = mkdtempSync(join(mount, RUN_ROOT_PREFIX));
+  } catch {
+    return null;
+  }
+  process.env[RUN_SHM_ENV] = root;
   return root;
 }
 

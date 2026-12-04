@@ -7,21 +7,26 @@
  * supply, and a hook whose teardown no test ever called.
  */
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, readFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, readFileSync, chmodSync, statfsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename, dirname } from 'node:path';
 import setup from '../../scripts/vitest-global-setup.js';
 import {
-  RUN_ROOT_PREFIX, RUN_MARKER_FILE, RUN_MARKER_ENV, RUN_HOME_DIR, summariseRunRoot, redirectTmpdirForRun,
+  RUN_ROOT_PREFIX, RUN_MARKER_FILE, RUN_MARKER_ENV, RUN_HOME_DIR, RUN_SHM_ENV, summariseRunRoot, redirectTmpdirForRun,
+  makeShmRootForRun, RUN_SHM_MOUNT, RUN_SHM_MIN_FREE,
 } from '../../scripts/test-run-tmpdir.js';
 
 // The hook also points `HOME` into the root it creates (`test-run-home.ts`); a test that calls it
 // has to put this run's home back, or the rest of the file runs with a home that was removed.
+// The same for the tmpfs root, which the hook replaces with one its teardown then removes.
 const RUN_HOME = process.env.HOME;
+const RUN_SHM = process.env[RUN_SHM_ENV];
 
 const restoreEnv = (tmp: string | undefined, token: string | undefined): void => {
   if (RUN_HOME === undefined) delete process.env.HOME;
   else process.env.HOME = RUN_HOME;
+  if (RUN_SHM === undefined) delete process.env[RUN_SHM_ENV];
+  else process.env[RUN_SHM_ENV] = RUN_SHM;
   if (tmp === undefined) delete process.env.TMPDIR;
   else process.env.TMPDIR = tmp;
   if (token === undefined) delete process.env[RUN_MARKER_ENV];
@@ -147,6 +152,78 @@ describe('the globalSetup hook', () => {
       expect(existsSync(root)).toBe(true);
     } finally {
       if (locked) { chmodSync(locked, 0o700); rmSync(dirname(locked), { recursive: true, force: true }); }
+      restoreEnv(before, beforeToken);
+    }
+  }, 120_000);
+});
+
+describe('the tmpfs root, for the files that ask for it', () => {
+  // A stand-in mount: a directory under this run's root, so a test can say how much room there is
+  // without depending on the machine's /dev/shm.
+  const mount = (): string => mkdtempSync(join(tmpdir(), 'shm-mount-'));
+
+  it('makes a run-bound root under the mount, names it in the variable, and summariseRunRoot removes it', () => {
+    const m = mount();
+    try {
+      const root = makeShmRootForRun(m, 0);
+      expect(root).not.toBeNull();
+      expect(dirname(root as string)).toBe(m);
+      expect(basename(root as string).startsWith(RUN_ROOT_PREFIX)).toBe(true);
+      expect(process.env[RUN_SHM_ENV]).toBe(root);
+      writeFileSync(join(root as string, 'left.txt'), 'x');
+      expect(summariseRunRoot(root as string)).toEqual({ state: 'removed', entries: 1 });
+      expect(existsSync(root as string)).toBe(false);
+    } finally {
+      rmSync(m, { recursive: true, force: true });
+      restoreEnv(process.env.TMPDIR, process.env[RUN_MARKER_ENV]);
+    }
+  });
+
+  it('makes nothing and leaves the variable unset when the mount is missing', () => {
+    // Set beforehand, as an outer run would leave it: a stale value must not survive.
+    process.env[RUN_SHM_ENV] = '/somewhere/else';
+    try {
+      expect(makeShmRootForRun(join(tmpdir(), 'no-such-mount'), 0)).toBeNull();
+      expect(process.env[RUN_SHM_ENV]).toBeUndefined();
+    } finally {
+      restoreEnv(process.env.TMPDIR, process.env[RUN_MARKER_ENV]);
+    }
+  });
+
+  it('makes nothing and leaves the variable unset when the mount has less room than asked', () => {
+    const m = mount();
+    process.env[RUN_SHM_ENV] = '/somewhere/else';
+    try {
+      expect(makeShmRootForRun(m, Number.MAX_SAFE_INTEGER)).toBeNull();
+      expect(process.env[RUN_SHM_ENV]).toBeUndefined();
+      expect(readdirSync(m), 'not even an empty directory is left').toEqual([]);
+    } finally {
+      rmSync(m, { recursive: true, force: true });
+      restoreEnv(process.env.TMPDIR, process.env[RUN_MARKER_ENV]);
+    }
+  });
+
+  // Only where the machine has a tmpfs with room, which is where the hook makes one: elsewhere the
+  // hook makes none, and the tests above already pin that.
+  const shmUsable = ((): boolean => {
+    try { const f = statfsSync(RUN_SHM_MOUNT); return f.bavail * f.bsize >= RUN_SHM_MIN_FREE; } catch { return false; }
+  })();
+
+  it.skipIf(!shmUsable)('the hook makes one, and its teardown removes it with the run root', () => {
+    // ⛔ The mutant this exists for: a teardown that removes the run root and forgets this one. The
+    // tmpfs root would outlive every run and hold memory, and no other test could see it.
+    const before = process.env.TMPDIR;
+    const beforeToken = process.env[RUN_MARKER_ENV];
+    try {
+      const teardown = setup();
+      const shm = process.env[RUN_SHM_ENV];
+      expect(shm).toBeTruthy();
+      expect(dirname(shm as string)).toBe(RUN_SHM_MOUNT);
+      expect(existsSync(shm as string)).toBe(true);
+      writeFileSync(join(shm as string, 'left.txt'), 'x');
+      teardown();
+      expect(existsSync(shm as string)).toBe(false);
+    } finally {
       restoreEnv(before, beforeToken);
     }
   }, 120_000);
