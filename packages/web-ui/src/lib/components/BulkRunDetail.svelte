@@ -786,13 +786,21 @@
 	<p class="text-sm" tabindex="-1" bind:this={filterLine}>{filtersFolded > 0 ? `${text} ` : text}{#if filtersFolded > 0}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => showAllFilters()}>{tf('bulk.list.showAll', { n: String(filtersFolded) })}</button>{/if}</p>
 {/snippet}
 
+<!-- Under an undo offer: until when it holds, or, where idle runs cannot be emptied for want of a
+     vault key, that sentence in its place. -->
+{#snippet undoLimit()}
+	{#if run?.retentionBlocked === 'no_vault_key'}
+		<p class="text-sm text-text-muted" data-testid="bulk-retention-blocked">{t('bulk.retention.no_vault_key')}</p>
+	{:else if undoUntilText}
+		<p class="text-sm text-text-muted" data-testid="bulk-undo-until">{undoUntilText}</p>
+	{/if}
+{/snippet}
+
 {#snippet undoOffer()}
 	<div class="space-y-3 border-t border-border pt-4">
 		<h2 class="text-sm font-medium">{t('bulk.undo.title')}</h2>
 		<p class="text-sm" data-testid="bulk-undo-explain">{bulkUndoExplainText(run!, i18n)}</p>
-		{#if undoUntilText}
-			<p class="text-sm text-text-muted" data-testid="bulk-undo-until">{undoUntilText}</p>
-		{/if}
+		{@render undoLimit()}
 		<button type="button" class={btnPlain} disabled={busy} onclick={planUndo}>{t('bulk.undo.prepare')}</button>
 	</div>
 {/snippet}
@@ -881,9 +889,6 @@
 				</p>
 			{/if}
 
-			{#if run.retentionBlocked === 'no_vault_key'}
-				<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2" data-testid="bulk-retention-blocked">{t('bulk.retention.no_vault_key')}</p>
-			{/if}
 			{#if run.purged}
 				<div class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2 space-y-1" data-testid="bulk-purged">
 					<p class="font-medium">{t('bulk.purged.marker')}</p>
@@ -1105,6 +1110,8 @@
 				<!-- An emptied run is neither approved, started, resumed nor undone: nothing to offer. -->
 			{:else if mandate}
 				<p class="text-sm border-t border-border pt-4">{t('bulk.owner_only_notice')}</p>
+				<!-- A mandate reads the same line where the owner would see the undo offer. -->
+				{#if canUndo}{@render undoLimit()}{/if}
 			{:else if !ownerActs}
 				<!-- Whose session it is is not known yet: no act is offered. -->
 			{:else if startKind === 'read'}

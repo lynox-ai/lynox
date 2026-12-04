@@ -85,12 +85,17 @@ describe('the note when emptying has no effect', () => {
 	it('stands under the intro without a vault key, in German and in English', async () => {
 		body = { runs: [makeRun({})], retentionBlocked: 'no_vault_key' };
 		await render();
-		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toBe('Alte Läufe werden nicht nach 90 Tagen geleert: Diese Instanz hat keinen Vault-Schlüssel. Sobald einer gesetzt ist, holt lynox das nach.');
+		const note = target.querySelector('[data-testid="bulk-retention-blocked"]')!;
+		expect(note.textContent).toBe('Diese Instanz hat keinen Vault-Schlüssel, darum leert lynox alte Läufe nicht nach 90 Tagen. Sobald ein Schlüssel gesetzt ist, leert lynox auf einmal jeden Lauf, der dann seit 90 Tagen ruht; zurücknehmen lässt er sich danach nicht mehr.');
+		// A plain line right under the intro, no box.
+		expect(note.className).toContain('text-text-muted');
+		expect(note.className).not.toContain('border');
+		expect(note.previousElementSibling!.textContent).toContain('Änderungen über viele Ziele');
 		unmount(component!);
 		component = undefined;
 		setLocale('en');
 		await render();
-		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toBe('Old runs are not cleared after 90 days: this instance has no vault key. Once one is set, lynox catches up.');
+		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toBe('This instance has no vault key, so lynox does not clear old runs after 90 days. Once a key is set, lynox clears every run that has been idle for 90 days by then, all at once; it can no longer be undone after that.');
 	});
 
 	it('stands nowhere when the engine names no reason', async () => {

@@ -153,7 +153,7 @@
 			<h1 class="text-xl font-light tracking-tight mb-2">{t('bulk.title')}</h1>
 			<p class="text-sm text-text-muted mb-4">{t(mandate ? 'bulk.intro_mandate' : 'bulk.intro')}</p>
 			{#if retentionBlocked === 'no_vault_key'}
-				<p class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2 mb-4" data-testid="bulk-retention-blocked">{t('bulk.retention.no_vault_key')}</p>
+				<p class="text-sm text-text-muted mb-4" data-testid="bulk-retention-blocked">{t('bulk.retention.no_vault_key')}</p>
 			{/if}
 
 			{#if error}

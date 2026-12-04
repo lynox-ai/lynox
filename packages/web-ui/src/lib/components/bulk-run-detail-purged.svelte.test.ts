@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { getLocale, setLocale } from '../i18n.svelte.js';
+import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 
 // A run emptied after 90 days without activity: its page says so, lists no target (the engine
@@ -38,6 +39,7 @@ let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let run: BulkRunDetailData;
 let asked: string[];
+let viewer: 'owner' | 'mandate';
 let locale: ReturnType<typeof getLocale>;
 
 beforeEach(() => {
@@ -45,13 +47,15 @@ beforeEach(() => {
 	document.body.appendChild(target);
 	run = makeRun();
 	asked = [];
+	viewer = 'owner';
+	resetSettingsViewer();
 	locale = getLocale();
 	setLocale('de');
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 		const u = String(url);
 		asked.push(u);
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-		if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+		if (u.endsWith('/config')) return reply({ managed: true, viewer });
 		if (/\/targets\?/.test(u)) {
 			return run.purged ? reply({ error: SENTENCE_EN, code: 'purged' }, 409) : reply({ targets: [written(1), written(2)] });
 		}
@@ -123,13 +127,43 @@ describe('an undoable run’s deadline', () => {
 });
 
 describe('the note when emptying has no effect', () => {
-	it('stands on the run page without a vault key, and not with one', async () => {
-		run = makeRun({ purged: false, retentionBlocked: 'no_vault_key' });
+	const undoable = { purged: false, undoable: 2, undoableParts: { written: 2, open: 0 } } as const;
+
+	it('stands in place of the deadline line under the undo offer without a vault key, as a plain line', async () => {
+		run = makeRun({ ...undoable, undoUntil: null, retentionBlocked: 'no_vault_key' });
 		await render();
-		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toBe('Alte Läufe werden nicht nach 90 Tagen geleert: Diese Instanz hat keinen Vault-Schlüssel. Sobald einer gesetzt ist, holt lynox das nach.');
-		unmount(component!);
-		component = undefined;
-		run = makeRun({ purged: false, retentionBlocked: null });
+		const note = target.querySelector('[data-testid="bulk-retention-blocked"]')!;
+		expect(note.textContent).toBe('Diese Instanz hat keinen Vault-Schlüssel, darum leert lynox alte Läufe nicht nach 90 Tagen. Sobald ein Schlüssel gesetzt ist, leert lynox auf einmal jeden Lauf, der dann seit 90 Tagen ruht; zurücknehmen lässt er sich danach nicht mehr.');
+		expect(note.className).toContain('text-text-muted');
+		expect(note.className).not.toContain('border');
+		expect(note.previousElementSibling!.getAttribute('data-testid')).toBe('bulk-undo-explain');
+		expect(target.querySelector('[data-testid="bulk-undo-until"]')).toBeNull();
+	});
+
+	it('reads in English as approved', async () => {
+		setLocale('en');
+		run = makeRun({ ...undoable, undoUntil: null, retentionBlocked: 'no_vault_key' });
+		await render();
+		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toBe('This instance has no vault key, so lynox does not clear old runs after 90 days. Once a key is set, lynox clears every run that has been idle for 90 days by then, all at once; it can no longer be undone after that.');
+	});
+
+	it('gives way to the deadline line with a vault key', async () => {
+		run = makeRun({ ...undoable, undoUntil: '2026-06-13T10:00:00.000Z', retentionBlocked: null });
+		await render();
+		expect(target.querySelector('[data-testid="bulk-undo-until"]')).not.toBeNull();
+		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')).toBeNull();
+	});
+
+	it('stands for a mandate too, the same sentence, without the undo offer', async () => {
+		viewer = 'mandate';
+		run = makeRun({ ...undoable, undoUntil: null, retentionBlocked: 'no_vault_key' });
+		await render();
+		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')!.textContent).toContain('Diese Instanz hat keinen Vault-Schlüssel');
+		expect(target.querySelector('[data-testid="bulk-undo-explain"]')).toBeNull();
+	});
+
+	it('stands nowhere on a run there is nothing to take back of', async () => {
+		run = makeRun({ purged: false, undoable: 0, retentionBlocked: 'no_vault_key' });
 		await render();
 		expect(target.querySelector('[data-testid="bulk-counts"]')).not.toBeNull();
 		expect(target.querySelector('[data-testid="bulk-retention-blocked"]')).toBeNull();
