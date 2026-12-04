@@ -449,6 +449,19 @@ function saveTokenData(data: TokenData, vault?: SecretVault | undefined): void {
   vault.set(VAULT_TOKEN_KEY, JSON.stringify(data), 'any');
 }
 
+/**
+ * Whether the vault holds a token of another grant than `held`: a second credential in the same
+ * process (the mail context keeps the one it was built with across a reload) stored a newer
+ * connection there. Compared by what refreshes the grant, the refresh token and the control
+ * plane's handle; the access token changes with every refresh of the same grant. An empty vault
+ * or an entry that does not parse holds no other grant.
+ */
+function vaultHoldsAnotherGrant(held: TokenData, vault?: SecretVault | undefined): boolean {
+  const stored = loadTokenData(vault);
+  if (stored === null) return false;
+  return stored.refresh_token !== held.refresh_token || stored.refresh_handle !== held.refresh_handle;
+}
+
 function deleteTokenData(vault?: SecretVault | undefined): void {
   if (vault) {
     vault.delete(VAULT_TOKEN_KEY);
@@ -1498,7 +1511,12 @@ export class GoogleAuth {
       if (failure === 'grant-revoked') {
         // Recorded before the drop, by the grant of the token Google refused.
         this._announceProviderRevoked(refused);
-        if (!replaced) this._dropTokens();
+        // Only this instance's copy goes when the vault already holds another grant: deleting the
+        // entry would disconnect the connection that replaced the refused one.
+        if (!replaced) {
+          if (vaultHoldsAnotherGrant(held, this.vault)) this.tokenData = null;
+          else this._dropTokens();
+        }
       } else if (failure === 'client-misconfigured') {
         // The remedy is stored with the deadline so every suppressed attempt in
         // the window repeats THIS answer, not the generic one. Two texts about
