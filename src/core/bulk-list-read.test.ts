@@ -220,6 +220,29 @@ describe('reading a list', () => {
       restore();
     }
   });
+
+  // An external run never creates (see bulk-external-apply.test.ts, „an external run never
+  // creates“): a listed element the host no longer has when it is read is refused, not planned
+  // as an entry to add, so no undo of the run can remove one.
+  it('refuses a listed target the host no longer has when it is read, rather than planning a create', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      await runBulkPreview(id, deps());
+      // Listed, then gone before its own read.
+      s.items.delete(2);
+      expect(ledger.resumePreview(id).ok).toBe(true);
+      expect((await runBulkPreview(id, deps())).status).toBe('done');
+      const rows = engineDb.getDb().prepare('SELECT seq, change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id);
+      expect(rows).toEqual([
+        { seq: 0, change: 'update', error: null }, { seq: 1, change: 'invalid', error: 'not_found' }, { seq: 2, change: 'update', error: null },
+      ]);
+      expect(ledger.getStatus(id)!.changes.create).toBe(0);
+    } finally {
+      restore();
+    }
+  });
 });
 
 describe('what stops a list read — each with a fixed reason, nothing of the provider\'s', () => {
