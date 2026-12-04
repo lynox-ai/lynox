@@ -32,8 +32,15 @@ let listeners: Record<string, () => void>;
 /** The `context` of every POST to `/run`, in order (`null` for none). */
 let runContexts: unknown[];
 
-/** The first `/run` fails offline when `failFirst`; the rest answer. */
-function serve(failFirst: boolean): void {
+/** An SSE answer that stays open until `close`. */
+function openStream(): { response: Response; close: () => void } {
+	let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+	const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
+	return { response: new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }), close: () => { try { ctrl.close(); } catch { /* closed */ } } };
+}
+
+/** The first `/run` fails offline when `failFirst`, or stays open when `holdFirst` is given; the rest answer. */
+function serve(failFirst: boolean, holdFirst?: Response): void {
 	let runs = 0;
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
 		const url = String(input);
@@ -42,6 +49,7 @@ function serve(failFirst: boolean): void {
 			const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { context?: unknown }) : {};
 			runContexts.push(body.context ?? null);
 			if (failFirst && runs === 1) return offline();
+			if (holdFirst && runs === 1) return holdFirst;
 			return doneStream();
 		}
 		if (url.endsWith('/sessions')) {
@@ -116,6 +124,21 @@ describe('a failed turn sent again keeps the context it was opened with', () => 
 });
 
 describe('a waiting message keeps its context across a reload', () => {
+	it('a message sent while a run streams is saved in the queue with its context', async () => {
+		const first = openStream();
+		serve(false, first.response);
+		void store.sendMessage('first');
+		await settle();
+		await store.sendMessage('change the date', undefined, undefined, { context: CTX });
+		await settle();
+		expect(users().find((m) => m.content === 'change the date')!.queued).toBe(true);
+		await wait(600);
+		const saved = JSON.parse(localStorage.getItem('lynox-chat') ?? '{}') as { queues?: Record<string, { task: string; context?: unknown }[]> };
+		expect(saved.queues?.['t1']?.map((q) => ({ task: q.task, context: q.context }))).toEqual([{ task: 'change the date', context: CTX }]);
+		first.close();
+		await settle();
+	});
+
 	it('a queue entry saved with a context sends it when the thread opens again', async () => {
 		localStorage.setItem('lynox-chat', JSON.stringify({
 			sessionId: 't1',
