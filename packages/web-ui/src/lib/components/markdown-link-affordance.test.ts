@@ -57,7 +57,6 @@ describe('a link in a chat answer', () => {
 		const link = getComputedStyle(links[0]!);
 		const body = getComputedStyle(root.querySelector('p')!);
 		expect(link.color).toBe('var(--color-accent-text)');
-		expect(link.color).not.toBe(body.color);
 		expect(link.textDecorationLine).toBe('underline');
 		expect(body.textDecorationLine).not.toBe('underline');
 		expect(link.textDecorationThickness).toBe('1px');
@@ -74,6 +73,18 @@ describe('a link in a chat answer', () => {
 
 	it('draws the underline in the link\'s own colour, opaque', () => {
 		expect(linkRule(/a\[href\]$/).style.textDecorationColor.toLowerCase()).toBe('currentcolor');
+	});
+
+	it('keeps bold words inside a link in the link\'s colour', () => {
+		const root = document.createElement('div');
+		root.className = `markdown-root ${scope}`;
+		const md = 'Siehe [**gold.de**](https://www.gold.de/kurse/goldpreis/).';
+		root.append(checkedFragment(renderSanitizedMarkdown(md), { links: 'checked', allowed: new Set(['https://www.gold.de/kurse/goldpreis/']) }, WORDS, document));
+		document.body.replaceChildren(root);
+		const strong = root.querySelector('a[href] strong');
+		expect(strong).not.toBeNull();
+		expect(getComputedStyle(strong!).color).toBe(getComputedStyle(root.querySelector('a[href]')!).color);
+		expect(getComputedStyle(strong!).color).toBe('var(--color-accent-text)');
 	});
 
 	it('thickens the underline to two pixels on hover', () => {

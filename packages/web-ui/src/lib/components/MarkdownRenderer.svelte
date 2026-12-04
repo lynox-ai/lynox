@@ -955,6 +955,12 @@
 		text-decoration-thickness: 2px;
 	}
 
+	/* Bold words inside a link keep the link's colour: the `strong` rule above would give them
+	   the body colour and leave only the underline to mark the link. */
+	div :global(a[href] strong) {
+		color: inherit;
+	}
+
 	/* Override Shiki's inline styles to match our theme */
 	:global(.shiki) {
 		background-color: transparent !important;
