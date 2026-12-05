@@ -162,7 +162,8 @@ describe('the account parameter takes an id or an address', () => {
     let prompt = '';
     const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'cancel'; } } as unknown as IAgent;
     await createMailSendTool(registry).handler({ account: 'office@example.ch', to: 'a@x.com', subject: 's', body: 'b' }, agent);
-    expect(prompt, 'the user sees the real sending address before approving').toContain('**From:** someone-else@example.org (account "office@example.ch")');
+    expect(prompt, 'the user sees the real sending address before approving').toContain('**From:** someone-else@example.org\n');
+    expect(prompt, 'the account id, written like an address, is not shown beside it').not.toContain('office@example.ch');
     expect(lookalike.send, 'declined, so nothing went out').not.toHaveBeenCalled();
   });
 
@@ -681,7 +682,8 @@ describe('mail_reply tool', () => {
     let prompt = '';
     const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'send'; } } as unknown as IAgent;
     await createMailReplyTool(registry).handler({ uid: 78, body: 'Thanks.' }, agent);
-    expect(prompt).toContain('**From:** rafael-gmail@example.com (account "rafael-gmail")');
+    expect(prompt).toContain(`**From:** ${provider.address}\n`);
+    expect(prompt).not.toContain('(account');
   });
 
   it('the reply confirmation shows the provider\'s live From address, and a failed lookup sends nothing', async () => {
@@ -690,7 +692,7 @@ describe('mail_reply tool', () => {
     const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'cancel'; } } as unknown as IAgent;
     Object.assign(provider, { fromAddress: vi.fn(async () => 'relinked@example.com') });
     await createMailReplyTool(registry).handler({ uid: 79, body: 'Thanks.' }, agent);
-    expect(prompt).toContain('**From:** relinked@example.com (account "rafael-gmail")\n');
+    expect(prompt).toContain('**From:** relinked@example.com\n');
     prompt = '';
     Object.assign(provider, { fromAddress: vi.fn(async () => { throw new Error('profile 503'); }) });
     const out = await createMailReplyTool(registry).handler({ uid: 79, body: 'Thanks.' }, agent);
@@ -1638,7 +1640,8 @@ describe('mail_reply — smart reply-from', () => {
     const cc = (gmail.send.mock.calls[0]![0].cc ?? []).map(a => a.address.toLowerCase());
     expect(cc, 'the live sending address is not copied on its own reply').not.toContain('new@gmail.com');
     expect(cc, 'other recipients stay, the stored old address too — it no longer sends').toEqual(['colleague@example.org', 'old@gmail.com']);
-    expect(prompt, 'the confirmation shows the same address as the sender').toContain('**From:** new@gmail.com (account "gmail-old")');
+    expect(prompt, 'the confirmation shows the same address as the sender').toContain('**From:** new@gmail.com');
+    expect(prompt).not.toContain('(account');
   });
 
   it('the read-via note quotes the mailbox id, so it cannot close the parenthesis', async () => {
@@ -1734,7 +1737,8 @@ describe('mail_reply — smart reply-from', () => {
     let prompt = '';
     const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'send'; } } as unknown as IAgent;
     const out = await tool.handler({ account: 'personal', uid: 42, body: 'Reply content' }, agent);
-    expect(prompt, 'the confirmation names the switched sender, not the account the mail was read from').toContain('**From:** user@example.com (account "business")');
+    expect(prompt, 'the confirmation names the switched sender, not the account the mail was read from').toContain('**From:** user@example.com');
+    expect(prompt).not.toContain('(account');
 
     expect(personal.send).not.toHaveBeenCalled();
     expect(business.send).toHaveBeenCalled();

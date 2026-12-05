@@ -3,6 +3,7 @@ import iconv from 'iconv-lite';
 import { OAuthGmailProvider } from './oauth-gmail.js';
 import { encodeMimeHeader } from '../mime-compose.js';
 import { previewSendingAccount } from '../send-core.js';
+import { flattenPrompt } from '../../../core/prompt-value.js';
 import { MailError, type MailAccountConfig, type MailEnvelope } from '../provider.js';
 import type { GoogleAuth } from '../../google/google-auth.js';
 
@@ -603,7 +604,7 @@ describe('OAuthGmailProvider — send', () => {
     const { fromLine } = await sendWithDisplayName('Office Desk');
     expect(fromLine).toContain('Office Desk');
     const provider = new OAuthGmailProvider({ ...makeAccount(), displayName: 'Office Desk' }, makeAuth());
-    expect(previewSendingAccount(provider, 'user@example.org')).toContain('display name "Office Desk"');
+    expect(flattenPrompt(previewSendingAccount(provider, 'user@example.org'))).toBe('user@example.org (“Office Desk”)');
   });
 });
 

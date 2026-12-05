@@ -787,11 +787,13 @@ export const CONSENT_ACTION_LABELS: Readonly<Record<DialogLanguage, Readonly<Rec
 /**
  * The confirmation before a mail goes out (`mail_send`, `mail_reply`). Every `${…}` is a value,
  * as in any `pv`: addresses, subject, body and persona are shown as they are, never translated.
+ * The sending line (`account`, `from`) comes built (`previewSendingAccount`): the address, then
+ * the display name in brackets and the marks of the language, which are frame.
  */
 export interface MailDialog {
-  readonly massSend: (count: string, account: string, persona: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
-  readonly send: (to: string, copies: PromptText, subject: string, from: string, persona: PromptText, body: PromptText) => PromptText;
-  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: string, smart: PromptText, persona: PromptText, body: PromptText) => PromptText;
+  readonly massSend: (count: string, account: PromptText, persona: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
+  readonly send: (to: string, copies: PromptText, subject: string, from: PromptText, persona: PromptText, body: PromptText) => PromptText;
+  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: PromptText, smart: PromptText, persona: PromptText, body: PromptText) => PromptText;
   readonly persona: (persona: string) => PromptText;
   readonly cc: (list: string) => PromptText;
   readonly bcc: (list: string) => PromptText;

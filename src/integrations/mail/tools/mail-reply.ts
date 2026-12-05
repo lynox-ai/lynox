@@ -406,7 +406,7 @@ export async function prepareReply(
     previewAddressList(toAddrs),
     ccAddrs.length > 0 ? said.cc(previewAddressList(ccAddrs)) : pv``,
     singleLine(subject),
-    previewSendingAccount(sendProvider, sendingAddress),
+    previewSendingAccount(sendProvider, sendingAddress, language),
     smartNote,
     personaNote,
     bodyPreview,
