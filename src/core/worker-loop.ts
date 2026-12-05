@@ -3145,8 +3145,8 @@ export class WorkerLoop {
       // Not under this loop's lease, unlike the read's own halts: the owner's stop is an instruction
       // about the run, not a state of this loop. A read phase has no stop mark in the ledger, so a
       // loop another engine process took the trigger over from reaches that loop only by this halt;
-      // that loop stops before its next target, list page or model call. The halt writes only a run still planned and unhalted
-      // (`haltPreview`); the booking stays under the lease.
+      // that loop stops before its next target, list page or model call. The halt writes only a run
+      // still planned and unhalted (`haltPreview`); the booking stays under the lease.
       if (signal.aborted && ownerStopped()) {
         ledger.haltPreview(task.bulk_run_id, BULK_HALT_REASONS.stoppedByOwner);
         if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
@@ -4854,7 +4854,8 @@ export class WorkerLoop {
    * that; the ledger knows why, and the record and the push say it (U-324). A run ended before
    * its approval (discarded by the owner, superseded, or planned under an access that ended) is
    * told as stopped with its own sentence. A run another pass left halted in this stage is told
-   * as that halt. A run that is gone or moved past this stage is recorded and not pushed: the pass
+   * as that halt, but for the owner's stop: a loop another engine process ran this run in wrote it,
+   * and it ends stopped and unpushed here as well. A run that is gone or moved past this stage is recorded and not pushed: the pass
    * that took it on reports for itself. lynox wrote nothing in any of them. A ledger that cannot
    * be read, or a run still planned and unhalted, says nothing of the kind: it is told as before.
    */
@@ -4864,8 +4865,10 @@ export class WorkerLoop {
       this.recordAndNotify(task, summary, false);
       return;
     }
-    // The owner's stop, written by a loop another engine process ran this run in before this one took
-    // it over: ended as that loop ends it, stopped and not pushed, for the owner is the one who asked.
+    // The owner's stop, written by a loop another engine process ran this run in before this one
+    // took it over: ended stopped and not pushed, as the owner's stop ends in one process. That loop
+    // knew more than the halt says (an access that ended keeps its schedule there); this one
+    // tells the stop as the owner's.
     if (row !== null && row.phase === 'planned' && row.haltReason === stoppedByOwner) {
       const taskManager = this.engine.getTaskManager();
       const said = phase === 'preview' ? 'Bulk preview stopped on your instruction.' : 'Bulk judge stopped on your instruction.';

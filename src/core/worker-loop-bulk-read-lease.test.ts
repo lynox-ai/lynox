@@ -275,6 +275,7 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop and its trigge
     const { loop, notify } = makeLoop();
     await tickUntilRecorded(loop);
     expect(trig(tid).last_run_status).toBe('stopped');
+    expect(trig(tid).last_run_result).toBe(effect === 'bulk_preview' ? 'Bulk preview stopped on your instruction.' : 'Bulk judge stopped on your instruction.');
     expect(notify).not.toHaveBeenCalled();
     expect(lostLease(err)).toBe(0);
   });
