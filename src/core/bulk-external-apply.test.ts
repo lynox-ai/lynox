@@ -1134,9 +1134,61 @@ describe('applying an external run', () => {
         const runId = await approvedRun(rows, c);
         const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
         expect(out.status).toBe('done');
-        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: null, applied: n - 1, failed: 1 });
+        // The refused send is answered: no send stays unclear.
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: null, applied: n - 1, failed: 1, sentUnknown: 0 });
         expect(ledger.getPreview(runId).map((t) => t.error)).toEqual(Array.from({ length: n }, (_, i) => (i === 1 ? 'write_failed' : null)));
         expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(Array.from({ length: n }, (_, i) => `/products/${String(i)}`));
+      } finally {
+        restore();
+      }
+    });
+
+    it('halts the run when the write before it was refused rather than accepted', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/0', { status: 422 });
+      s.special.set('PATCH /products/1', { status: 403 });
+      const restore = serve(s);
+      try {
+        const { c, rows } = forty(s);
+        const runId = await approvedRun(rows, c);
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 0, failed: 1 });
+      } finally {
+        restore();
+      }
+    });
+
+    it('halts the run on a 403 to the read before a write, also after a write of the pass was accepted', async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const { c, rows } = forty(s);
+        const runId = await approvedRun(rows, c);
+        s.special.set('GET /products/1', { status: 403 });
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 1, failed: 0 });
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+      } finally {
+        restore();
+      }
+    });
+
+    it('counts an accepted write in its own pass only: the first 403 of a resumed pass halts the run', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/1', { status: 401 });
+      const restore = serve(s);
+      try {
+        const { c, rows } = forty(s);
+        const runId = await approvedRun(rows, c);
+        expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) })).status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 1 });
+        s.special.set('PATCH /products/1', { status: 403 });
+        expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! }).ok).toBe(true);
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 1, failed: 0 });
       } finally {
         restore();
       }
