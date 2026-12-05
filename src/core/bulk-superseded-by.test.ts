@@ -8,6 +8,7 @@ import { OWNER_PRINCIPAL } from './request-principal.js';
 import { mintBulkContract } from './bulk-external.js';
 import { parseListSource } from './bulk-list.js';
 import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 
 // A judged run the owner replaces by starting another one in its place keeps the id of that run,
@@ -69,6 +70,7 @@ describe('a judged run another one replaced', () => {
     expect(ended.phase).toBe('aborted');
     expect(ended.haltReason).toBe(BULK_HALT_REASONS.superseded);
     expect(ended.supersededBy).toBe(second);
+    expect(new TriggerStore(engineDb).get(bulkPreviewTriggerId(first))).toBeUndefined();
     expect(ledger.getStatus(second)!.supersededBy).toBeNull();
     expect(ledger.getStatus(bystander)!.supersededBy).toBeNull();
     // The list carries it as the run's page does.
@@ -100,6 +102,8 @@ describe('a judged run another one replaced', () => {
     expect(kept.phase).toBe('planned');
     expect(kept.haltReason).toBe(BULK_HALT_REASONS.timeBudget);
     expect(kept.supersededBy).toBeNull();
+    // Its judge's trigger stays with it, as the one a replacing start would remove.
+    expect(new TriggerStore(engineDb).get(bulkPreviewTriggerId(first))).toBeDefined();
   });
 
   it('names no run once the newer run is deleted, instead of one that is gone', () => {

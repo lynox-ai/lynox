@@ -3857,6 +3857,8 @@ export class BulkLedger {
            judge_started_at = CASE WHEN ? = 1 THEN COALESCE(judge_started_at, ?) ELSE judge_started_at END
          WHERE id = ? AND phase = 'planned' AND halt_reason IS NOT NULL`,
       ).run(judging ? opts.costCapUsd ?? null : null, judging ? 1 : 0, new Date(now).toISOString(), runId);
+      // Held by the check above under the write lock; kept so a later change to either condition
+      // still cannot report a start that moved nothing.
       if (res.changes !== 1) return 'gone';
       if (listJudging && !frozen) {
         // The first judge start sets the list the run is approved with, or none.
