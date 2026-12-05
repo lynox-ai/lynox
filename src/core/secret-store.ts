@@ -1211,7 +1211,8 @@ export class SecretStore implements SecretStoreLike {
     return [...exact, ...vendor];
   }
 
-  /** Every value the maskers hide: the stored secrets and the engine's own env secrets. */
+  /** Every value the maskers hide: the stored secrets, the nameless mask-only values and the
+   *  engine's own env secrets. */
   private _maskedValues(): string[] {
     const values: string[] = [];
     for (const secret of this.secrets.values()) values.push(secret.value);
