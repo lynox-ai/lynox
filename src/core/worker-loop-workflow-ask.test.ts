@@ -579,7 +579,9 @@ describe('a workflow plan from a contained chat, as the people with access read 
     const h = makeHarness({ title: TITLE, mandatePlan: true, originChatBy: 'mandate:eva@kanzlei.example' });
     wf.step = async (opts) => ({ ok: true, status: 'failed', error: 'step two threw', runId: opts.runId });
     void h.loop.tick();
-    await waitUntil('the failure to be pushed', () => h.notified.some((m) => m.audience === 'mandates'));
+    // Waits for the escalation, which leaves first, so a missing push fails the assertion below.
+    await waitUntil('the escalation', () => h.escalations() > 0);
+    await new Promise((r) => setTimeout(r, 50));
     expect(h.escalationAudiences).toEqual(['owner']);
     const told = h.notified.filter((m) => m.audience === 'mandates');
     expect(told.map((m) => [m.mandateId, m.title, m.body])).toEqual([
