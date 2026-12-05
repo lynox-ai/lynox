@@ -970,7 +970,9 @@ export class TriggerStore {
       sets.push('created_untrusted = COALESCE(?, created_untrusted)');
       values.push(params.editedUntrusted ?? null);
       // The new text has a new writer. One a caller does not name is unknown, and the writer of
-      // the text it replaced would be a wrong answer, so it is cleared rather than kept.
+      // the text it replaced would be a wrong answer, so it is cleared rather than kept. A write of
+      // the same words counts as a new text too, on purpose: it moves the writer as it already
+      // takes the stamp off (above), since nothing here tells a rewrite from a repeat.
       sets.push('text_by = ?');
       values.push(params.textBy ?? null);
     }

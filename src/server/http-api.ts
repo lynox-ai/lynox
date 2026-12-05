@@ -10818,8 +10818,10 @@ export class LynoxHTTPApi {
             createdBy,
             createdMandateId,
             // A title sent here is the requester's own words. Without one the plan carries the
-            // workflow's name, which this request did not write, so no writer is recorded.
-            ...(title !== undefined ? { textBy: createdBy } : {}),
+            // workflow's name, which this request did not write, so no writer is recorded. Nor is
+            // one for the owner's token without the browser session: its client passes on text the
+            // owner did not type (`_ownerTokenWords`), so "entered by you" would be wrong.
+            ...(title !== undefined && this._ownerTokenWords(_req) === undefined ? { textBy: createdBy } : {}),
           });
           jsonResponse(res, 201, task);
         } catch (e) {
@@ -10848,8 +10850,10 @@ export class LynoxHTTPApi {
         const tokenWords = this._ownerTokenWords(_req);
         const baseParams = {
           title, description, assignee, dueDate, createdBy, createdMandateId,
-          // The title and description are the requester's own words, entered here.
-          textBy: createdBy,
+          // The title and description are the requester's own words, entered here. Not so for the
+          // owner's token without the browser session: the engine takes its text as an outside
+          // tool's (`_ownerTokenWords`), so no writer is recorded and the heading claims none.
+          ...(tokenWords === undefined ? { textBy: createdBy } : {}),
           ...(byOwner ? { confirmedAt: new Date().toISOString(), confirmedBy: createdBy } : {}),
           ...(tokenWords !== undefined ? { createdUntrusted: tokenWords } : {}),
         };
@@ -10929,12 +10933,17 @@ export class LynoxHTTPApi {
         // A workflow's schedule is not marked, as at its creation: its instruction is the stamped
         // steps, not its title, and a mark would start every run of it as after outside content.
         // Who wrote a new title or description is the requester, never what the body claims: a
-        // sent `textBy` is dropped like `untrusted`, and the manager records the requester's tag
-        // only with a title or description change.
+        // sent `textBy` is dropped like `untrusted`. That drop is the block, because the route
+        // names no writer for the owner's token without the browser session: its client passes on
+        // text the owner did not type (`_ownerTokenWords`), and the engine takes it as an outside
+        // tool's. A text change without a writer then clears the recorded one (`updateFields`),
+        // which is meant: the old writer is no longer the writer of the text. The manager records
+        // the requester's tag only with a title or description change.
         const { untrusted: _fromClient, textBy: _textByFromClient, ...edit } = body as Record<string, unknown>;
         const scheduledWorkflow = engine.getRunHistory()?.getTrigger(params['id']!)?.pipeline_id;
+        const byToken = this._ownerTokenWords(_req) !== undefined;
         const tokenWords = scheduledWorkflow ? undefined : this._ownerTokenWords(_req);
-        task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}), textBy: principalTag(this._principalOf(_req)) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
+        task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}), ...(byToken ? {} : { textBy: principalTag(this._principalOf(_req)) }) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
       } catch (err: unknown) {
         if (this._answerTodoRefusal(res, err)) return;
         if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }

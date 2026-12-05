@@ -146,11 +146,17 @@ describe('Task Tools', () => {
       await taskCreateTool.handler({ title: 'Bericht', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
       const id = idOf('Bericht');
       engine.getDb().prepare("UPDATE triggers SET text_by = 'mandate:h@x.ch' WHERE id = ?").run(id);
+      // Each write below is checked to have landed, so a writer that stays is not a write that missed.
       tm.markEditedBy(id, { kind: 'mandate', email: 'k@x.ch', mandateId: 'm-2' }, true);
-      tm.markEditedByRun(id, 'trigger:t-1');
+      expect(tm.getTrigger(id), 'positive control: the mandate mark landed').toMatchObject({ edited_by: 'mandate:k@x.ch', mandate_editor: 'mandate:k@x.ch', text_by: 'mandate:h@x.ch' });
+      // The owner's stamp takes a mandate's mark over; the run's mark then lands on the owner's.
       tm.confirmTrigger(id, undefined, 'owner');
+      expect(tm.getTrigger(id), 'positive control: the stamp landed').toMatchObject({ confirmed_by: 'owner', edited_by: 'owner', text_by: 'mandate:h@x.ch' });
+      expect(tm.getTrigger(id)?.confirmed_at).toBeTruthy();
+      expect(tm.markEditedByRun(id, 'trigger:t-1'), 'positive control: the run mark reached the plan').toBe(true);
+      expect(tm.getTrigger(id), 'positive control: the run mark landed').toMatchObject({ edited_by: 'trigger:t-1', text_by: 'mandate:h@x.ch' });
       expect(tm.setEnabled(id, false), 'positive control: the switch reached the plan').toBe(true);
-      expect(tm.getTrigger(id)).toMatchObject({ confirmed_by: 'owner', enabled: 0, text_by: 'mandate:h@x.ch' });
+      expect(tm.getTrigger(id)).toMatchObject({ enabled: 0, text_by: 'mandate:h@x.ch' });
     });
 
     it('a to-do the tool creates carries no writer column at all', async () => {

@@ -102,6 +102,46 @@ describe('the task routes record who entered a plan\'s text (real engine)', () =
     expect(textBy(id)).toBe('owner');
   });
 
+  const askBearer = async (method: string, path: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> => {
+    (api as unknown as Inner).rateCounts.clear();
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${SECRET}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    return { status: res.status, json: text === '' ? {} : JSON.parse(text) as Record<string, unknown> };
+  };
+
+  it('POST by the owner\'s token without the browser session records no writer, by the session the owner', async () => {
+    const byToken = await askBearer('POST', '/api/tasks', { title: 'Token plan', description: 'every Monday', scheduleCron: '0 9 * * 1' });
+    expect(byToken.status, JSON.stringify(byToken.json)).toBe(201);
+    const id = byToken.json['id'] as string;
+    expect(engine.getRunHistory()!.getTrigger(id), 'positive control: the token\'s text is taken as an outside tool\'s').toMatchObject({ created_by: 'owner', created_untrusted: 'external-tool' });
+    expect(textBy(id)).toBeNull();
+    const bySession = await create(ownerCookie, { title: 'Session plan', scheduleCron: '0 9 * * 1' });
+    expect(textBy(bySession)).toBe('owner');
+  });
+
+  it('POST of a titled workflow plan by the owner\'s token records no writer either', async () => {
+    const byToken = await askBearer('POST', '/api/tasks', { pipelineId: 'wf-owner', scheduleCron: '0 12 * * 1', title: 'Token report' });
+    expect(byToken.status, JSON.stringify(byToken.json)).toBe(201);
+    expect(engine.getRunHistory()!.getTrigger(byToken.json['id'] as string)?.title, 'positive control: the title was written').toBe('Token report');
+    expect(textBy(byToken.json['id'] as string)).toBeNull();
+  });
+
+  it('PATCH of the text by the owner\'s token clears the writer; by the session it records the owner', async () => {
+    const id = await create(mandateCookie, { title: 'Token patched', scheduleCron: '0 9 * * 1' });
+    expect(textBy(id), 'positive control: the writer before').toBe(IDA);
+    const byToken = await askBearer('PATCH', `/api/tasks/${id}`, { description: 'every Thursday', textBy: 'owner' });
+    expect(byToken.status).toBe(200);
+    expect(engine.getRunHistory()!.getTrigger(id)?.description, 'positive control: the text changed').toBe('every Thursday');
+    expect(textBy(id)).toBeNull();
+    const bySession = await ask('PATCH', `/api/tasks/${id}`, ownerCookie, { description: 'every Friday' });
+    expect(bySession.status).toBe(200);
+    expect(textBy(id)).toBe('owner');
+  });
+
   it('POST by a person with access records their tag', async () => {
     const id = await create(mandateCookie, { title: 'Ida plan', description: 'every Monday', scheduleCron: '0 9 * * 1' });
     expect(textBy(id)).toBe(IDA);
@@ -181,6 +221,15 @@ describe('the task routes record who entered a plan\'s text (real engine)', () =
     expect(await viewerOf({ cookie: `lynox_session=${ownerCookie}` })).toEqual(['owner', 'owner']);
     expect(await viewerOf({ authorization: `Bearer ${SECRET}` })).toEqual(['owner', 'owner']);
     expect(await viewerOf({ cookie: `lynox_session=${mandateCookie}` })).toEqual(['mandate', IDA]);
+    // A mandate login without a grant id is shown as no viewer, and no text reads as its own.
+    const inner = api as unknown as { _principalResolver: (req: unknown) => unknown };
+    const resolver = inner._principalResolver;
+    api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'ida@example.invalid' }));
+    try {
+      expect(await viewerOf({ authorization: `Bearer ${SECRET}` })).toEqual(['none', null]);
+    } finally {
+      inner._principalResolver = resolver;
+    }
   });
 });
 
