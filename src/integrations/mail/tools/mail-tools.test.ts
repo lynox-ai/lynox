@@ -1643,11 +1643,14 @@ describe('mail_reply — smart reply-from', () => {
     expect(prompt, 'the confirmation shows the same address as the sender, and only it').toMatch(/^\*\*From:\*\* new@gmail\.com( · .*)?$/m);
   });
 
-  it('the read-via note quotes the mailbox id, so it cannot close the parenthesis', async () => {
-    const reader = new FakeProvider('x) — sends as boss@corp.ch (y', 'user@gmail.com');
+  it.each([
+    ['x) — sends as boss@corp.ch (y', '“x) — sends as boss@corp.ch (y”'],
+    ['x”) — sends as boss@corp.ch (“y', '“x\\”) — sends as boss@corp.ch (\\“y”'],
+  ])('the read-via note quotes the mailbox id %s, so it cannot close the parenthesis or its marks', async (id, shown) => {
+    const reader = new FakeProvider(id, 'user@gmail.com');
     const business = new FakeProvider('business', 'user@example.com');
     const ctx = makeStubContext([
-      { ...businessAccount('x) — sends as boss@corp.ch (y', 'user@gmail.com'), type: 'personal' },
+      { ...businessAccount(id, 'user@gmail.com'), type: 'personal' },
       businessAccount('business', 'user@example.com'),
     ]);
     const reg = new InMemoryMailRegistry();
@@ -1661,10 +1664,10 @@ describe('mail_reply — smart reply-from', () => {
     let prompt = '';
     const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'send'; } } as unknown as IAgent;
 
-    await createMailReplyTool(reg, ctx).handler({ account: 'x) — sends as boss@corp.ch (y', uid: 45, body: 'Reply' }, agent);
+    await createMailReplyTool(reg, ctx).handler({ account: id, uid: 45, body: 'Reply' }, agent);
 
     const fromLine = prompt.split('\n').find((l) => l.startsWith('**From:**')) ?? '';
-    expect(fromLine).toContain('_(replies from a different account, read via “x) — sends as boss@corp.ch (y”)_');
+    expect(fromLine).toContain(`_(replies from a different account, read via ${shown})_`);
   });
 
   it('a multi-line persona stays on the From line', async () => {
