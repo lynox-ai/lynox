@@ -17857,6 +17857,9 @@ export class LynoxHTTPApi {
         }
         lockTaken = true;
         this._restoring = true;
+        // The session's expiry must not release the data while the engine shuts down for the restore;
+        // from here the restore's own cleanup or the process's end releases it.
+        importer.holdForRestore();
         // Mails waiting for the inbox classifier are surfaced unclassified rather than classified
         // first, so a backlog does not hold the restore.
         await this.engine?.shutdown({ inboxBacklog: 'dead-letter' }); // a throw ends here, before the restore: it must not run under an open store
