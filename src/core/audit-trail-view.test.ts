@@ -6,6 +6,7 @@ import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
 import { AuditLog, newCorrelationId } from './audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
+import { BULK_HALT_REASONS } from './bulk-ledger.js';
 import { buildTrail, nameReads, readTrailPage, TRAIL_NAME_MAX, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep, type TrailEvent, type TrailNames } from './audit-trail-view.js';
 
 const EVA = { email: 'eva@kanzlei.example', display: 'Eva Muster', mandateId: 'TEST-GRANT-EVA' };
@@ -25,7 +26,7 @@ const quiet: TrailSources = {
   questionOfRun: () => false,
   questionInSession: () => false,
   planRunRunning: () => false,
-  bulkRunOpen: () => false,
+  bulkRunAfterWindow: () => 'interrupted',
   approvalOf: () => undefined,
   knowledgeStatus: () => undefined,
 };
@@ -74,11 +75,27 @@ describe('a bulk run: one entry over its windows', () => {
     expect(entry.targets.atLeast).toBe(true);
   });
 
-  it('reads a run as running only while the ledger holds it open, after a pending window or one still writing', () => {
-    const open: TrailSources = { ...quiet, bulkRunOpen: (id) => id === 'b1' };
-    expect((buildTrail(window('b1', 'outcome=pending written=1 failed=0'), open)[0] as TrailBulkRun).status).toBe('running');
-    expect((buildTrail(window('b1', null), open)[0] as TrailBulkRun).status).toBe('running');
+  it('reads a run after a pending window, or one still writing, as the ledger has it: running, ended, halted or interrupted', () => {
+    const at: TrailSources = { ...quiet, bulkRunAfterWindow: (id) => (id === 'b1' ? 'running' : id === 'b2' ? 'ended' : 'halted') };
+    expect((buildTrail(window('b1', 'outcome=pending written=1 failed=0'), at)[0] as TrailBulkRun).status).toBe('running');
+    expect((buildTrail(window('b1', null), at)[0] as TrailBulkRun).status).toBe('running');
+    expect((buildTrail(window('b2', 'outcome=pending written=1 failed=0'), at)[0] as TrailBulkRun).status).toBe('ended');
+    expect((buildTrail(window('b3', null), at)[0] as TrailBulkRun).status).toBe('halted');
     expect((buildTrail(window('b1', 'outcome=pending written=1 failed=0'), quiet)[0] as TrailBulkRun).status).toBe('interrupted');
+    // A window with its own end is read from that end, whatever the ledger says now.
+    expect((buildTrail(window('b1', 'outcome=done written=1 failed=0'), at)[0] as TrailBulkRun).status).toBe('done');
+  });
+
+  it('shows a run halted by a check before its writer, after a pending window, as halted, not interrupted', () => {
+    // A run's call ended pending; its next call found the approval expired and halted it before
+    // the writer, so that call wrote no window. The trail reads the halt from the ledger.
+    const ledger = new Map<string, { phase: string; haltReason: string | null }>([
+      ['b1', { phase: 'writing', haltReason: BULK_HALT_REASONS.expired }],
+      ['b2', { phase: 'writing', haltReason: BULK_HALT_REASONS.stoppedByOwner }],
+    ]);
+    const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
+    const pending = (id: string) => buildTrail(window(id, 'outcome=pending written=2 failed=0'), src)[0] as TrailBulkRun;
+    expect([pending('b1').status, pending('b2').status]).toEqual(['halted', 'ended']);
   });
 
   it('maps each outcome of the last window to its status, and tells a planned halt from another', () => {
@@ -733,11 +750,23 @@ describe('trailSources over run history', () => {
   it('asks the worker by run, and the ledger by phase and halt', () => {
     const src = sources(null, {
       runningPlanRun: (t) => (t === 'po-1' ? 'k1' : undefined),
-      bulkState: (id) => ({ b1: { phase: 'writing', haltReason: null }, b2: { phase: 'done', haltReason: null }, b4: { phase: 'writing', haltReason: 'stopped by the owner' }, b5: { phase: 'approved', haltReason: null } } as Record<string, { phase: string; haltReason: string | null }>)[id],
+      bulkState: (id) => ({
+        b1: { phase: 'writing', haltReason: null },
+        b2: { phase: 'done', haltReason: null },
+        b4: { phase: 'writing', haltReason: BULK_HALT_REASONS.stoppedByOwner },
+        b5: { phase: 'approved', haltReason: null },
+        b6: { phase: 'writing', haltReason: BULK_HALT_REASONS.expired },
+        b7: { phase: 'approved', haltReason: BULK_HALT_REASONS.checksum },
+        b8: { phase: 'approved', haltReason: BULK_HALT_REASONS.stoppedByOwner },
+        b9: { phase: 'aborted', haltReason: BULK_HALT_REASONS.atomicStoppedRolledBack },
+        b10: { phase: 'undone', haltReason: null },
+      } as Record<string, { phase: string; haltReason: string | null }>)[id],
     });
     expect([src.planRunRunning('po-1', 'k1'), src.planRunRunning('po-1', 'k2'), src.planRunRunning('po-2', 'k1')]).toEqual([true, false, false]);
-    // A run writing with a halt is stopped (bulk-ledger.ts isStopped): no window follows.
-    expect(['b1', 'b2', 'b3', 'b4', 'b5'].map((id) => src.bulkRunOpen(id))).toEqual([true, false, false, false, true]);
+    // Open and unhalted: another window follows. Halted, approved or writing: no window follows until
+    // the owner resumes it, and the halt says how it stands. Ended, or not in the ledger: interrupted.
+    expect(['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'].map((id) => src.bulkRunAfterWindow(id)))
+      .toEqual(['running', 'interrupted', 'interrupted', 'ended', 'running', 'halted', 'halted', 'ended', 'interrupted', 'interrupted']);
   });
 });
 
