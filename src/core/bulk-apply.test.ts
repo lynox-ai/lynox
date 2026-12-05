@@ -1690,14 +1690,15 @@ describe('a run stopped before its call sends anything writes no audit row', () 
     const { writer, writes } = counting(inner);
     expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('pending');
     expect(ledger.getStatus(runId)!.phase).toBe('writing');
-    const sentBefore = writes.size;
+    const sends = (): number => [...writes.values()].reduce((a, b) => a + b, 0);
+    const sentBefore = sends();
     expect(ledger.requestStop(runId)).toBe(true);
     const t = countingTrail();
     const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail });
     expect(t.begun(), 'one row before').toBe(1);
     expect(t.ended().map((e) => e[0]), 'one row after, stopped').toEqual(['stopped']);
     expect(out.status).toBe('stopped');
-    expect(writes.size, 'nothing more sent').toBe(sentBefore);
+    expect(sends(), 'nothing more sent').toBe(sentBefore);
     expect(state.get('k000')).toBe('v0');
     const s = ledger.getStatus(runId)!;
     expect([s.phase, s.haltReason]).toEqual(['writing', BULK_HALT_REASONS.stoppedByOwner]);
