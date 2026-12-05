@@ -1270,6 +1270,20 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       }
     });
 
+    it('a part on its way when the stream closes, refused after it: stopped as a cancel, named by the refusal, and no further part', { timeout: 30_000 }, async () => {
+      setShellIsolationForTest(sidecar);
+      target.abort = 'real';
+      // The first part is answered after 300 ms, with a refusal: the cancel comes while it waits.
+      target.lagMs = 300;
+      target.chunkError = { at: 0, error: 'chunk refused' };
+      const run = await cancelWhen(() => count('chunk') >= 1);
+      expect(run.status).toBe(200);
+      expect(run.reached, 'the moment to cancel').toBe(true);
+      expect(run.stops, JSON.stringify(run.said)).toEqual(['[lynox:http] migration: stopped (cancelled, after the target took the manifest, then chunk_refused)\n']);
+      expect(count('chunk')).toBe(1);
+      expect(count('restore')).toBe(0);
+    });
+
     it('a reset connection while the parts go out: stopped as a cancel, no further part and no restore request', { timeout: 30_000 }, async () => {
       setShellIsolationForTest(sidecar);
       target.abort = 'real';
@@ -1289,6 +1303,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
         await until(() => stopsIn(said).length > 0);
         expect(reached, 'the moment to cancel').toBe(true);
         expect(stopsIn(said), JSON.stringify(said)).toEqual(ONE_CANCEL_AFTER_MANIFEST);
+        expect(target.manifest?.chunks.length).toBe(6);
         expect(count('chunk')).toBeGreaterThanOrEqual(1);
         expect(count('chunk')).toBeLessThanOrEqual(2);
         expect(count('restore')).toBe(0);

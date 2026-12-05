@@ -17658,6 +17658,9 @@ export class LynoxHTTPApi {
           ...(exportPlain !== undefined ? { plain: exportPlain } : {}),
         });
       } catch (err: unknown) {
+        // A request that was on its way when the browser closed the stream, and failed after it, is a
+        // stop after a cancel too: the socket says so, as it does to the checks between the steps.
+        if (socket.destroyed) cancelled = true;
         // Every text to the user goes through the same cleaning, the guard's and the exporter's too.
         const { askTarget, discardBody, readTargetJson, TARGET_BODY_CAPS, TARGET_BODY_TIMEOUT_MS, TARGET_REQUEST_TIMEOUTS_MS, relayedText: clean, homeAsTilde: ownHomeAsTilde } = await import('../core/migration-target-reply.js');
         // Stopped before the target took the manifest: end its session, so the next attempt is not
@@ -17686,8 +17689,8 @@ export class LynoxHTTPApi {
             process.stderr.write(`[lynox:http] migration: ending the target's session failed (${abortErr instanceof Error ? abortErr.name : 'unknown error'}); a new attempt waits for it to expire\n`);
           }
         }
-        // Nobody reads the stream any more: the browser has already said that it cancelled, or lost
-        // it. A request that was on its way and then failed is named after the cancel, by its code.
+        // Nobody reads the stream any more: the browser has cancelled, or lost it. A request that was
+        // on its way and then failed is named after the cancel, by its code.
         if (cancelled) {
           const then = err === CANCELLED ? '' : `, then ${err instanceof MigrationStop ? err.code : 'unknown'}`;
           process.stderr.write(`[lynox:http] migration: stopped (cancelled${manifestAccepted ? ', after the target took the manifest' : ''}${then})\n`);
