@@ -4411,9 +4411,12 @@ describe('api_setup: a profile on a built-in provider is saved only on the provi
     auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop } } },
   });
 
-  it('a store profile on another store than its own shop names is refused', async () => {
+  it.each([
+    ['in lower case', 'acme'],
+    ['in capitals, which the save stores in lower case', 'Acme'],
+  ])('a store profile on another store than its own shop names %s is refused', async (_label, shop) => {
     const store = new ApiStore();
-    const out = await run(store, { action: 'create', profile: shopOn('https://other.myshopify.com/admin/api/2026-10', 'acme') }, OWNER_PRINCIPAL);
+    const out = await run(store, { action: 'create', profile: shopOn('https://other.myshopify.com/admin/api/2026-10', shop) }, OWNER_PRINCIPAL);
     expect(out).toContain('Invalid base_url: a profile on the built-in "shopify" provider sends its token only to the store its own shop names');
     expect(store.storedProfile('shop')).toBeUndefined();
     // Control: on its own store, named in capitals, it is saved.
