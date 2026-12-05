@@ -167,7 +167,7 @@ describe('Run now on a plan waiting for a mandate\'s test question (real engine)
       const res = await ask(`/api/triggers/${id}/run`, ownerCookie);
       // A real parked run renews its lease, so its answer may carry the time a start can go
       // through; this fixture holds none. What has to hold is the plain "already running".
-      expect([res.status, res.json['code'], res.json['tester']]).toEqual([409, undefined, undefined]);
+      expect([res.status, res.json['code'], res.json['tester']]).toEqual([409, 'already_running', undefined]);
       expect(String(res.json['error'])).toMatch(/^Trigger is already running/);
       expect(state(id, promptId)).toEqual(UNTOUCHED);
     } finally { end(); }

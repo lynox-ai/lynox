@@ -13305,14 +13305,14 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
-    it('POST /api/triggers/:id/run still answers plain 409 for a run that IS in flight', async () => {
+    it('POST /api/triggers/:id/run answers its own code for a run that IS in flight', async () => {
       await withLoop(() => Promise.resolve({ ok: false, reason: 'already_running' }), async () => {
         const res = await jsonFetch('/api/triggers/trg-1/run', { method: 'POST' });
         expect(res.status).toBe(409);
         const body = await res.json() as { code?: string; error?: string };
-        // No code: the view's default branch is the right one here, and a code would
-        // make this case look like the other.
-        expect(body.code).toBeUndefined();
+        // Its own code: the view says "already running" for this code only, and a 409 it
+        // cannot place gets a line that claims nothing.
+        expect(body.code).toBe('already_running');
         expect(body.error).toContain('already running');
       });
     });
@@ -13323,7 +13323,7 @@ describe('LynoxHTTPApi', () => {
         const res = await jsonFetch('/api/triggers/trg-1/run', { method: 'POST' });
         expect(res.status).toBe(409);
         const body = await res.json() as { code?: string; error?: string; leaseUntil?: string };
-        expect(body.code).toBeUndefined();
+        expect(body.code).toBe('already_running');
         expect(body.leaseUntil).toBe(leaseUntil);
         expect(body.error).toContain(`at the earliest at ${leaseUntil}`);
       });
