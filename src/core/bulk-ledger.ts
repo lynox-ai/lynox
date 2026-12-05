@@ -3827,6 +3827,12 @@ export class BulkLedger {
            AND target_system LIKE 'http:%' AND id != ?`,
       ).get(runId) as { n: number };
       if (run.target_system.startsWith('http:') && reading.n > 0) return 'busy';
+      // A start that finds its run moved on since it was read ends no other run and links none:
+      // returning commits this transaction, so the check comes before anything is written for it.
+      const startable = db.prepare(
+        `SELECT 1 FROM bulk_runs WHERE id = ? AND phase = 'planned' AND halt_reason IS NOT NULL`,
+      ).get(runId) !== undefined;
+      if (!startable) return 'gone';
       if (judging) {
         // At most one started, unapproved judged run per instance (PRD bulk-loop §3.1).
         const other = db.prepare(
@@ -3851,6 +3857,8 @@ export class BulkLedger {
            judge_started_at = CASE WHEN ? = 1 THEN COALESCE(judge_started_at, ?) ELSE judge_started_at END
          WHERE id = ? AND phase = 'planned' AND halt_reason IS NOT NULL`,
       ).run(judging ? opts.costCapUsd ?? null : null, judging ? 1 : 0, new Date(now).toISOString(), runId);
+      // Held by the check above under the write lock; kept so a later change to either condition
+      // still cannot report a start that moved nothing.
       if (res.changes !== 1) return 'gone';
       if (listJudging && !frozen) {
         // The first judge start sets the list the run is approved with, or none.
