@@ -132,13 +132,13 @@
 		     opens, each value of its own lines in its box and as written (`promptBarSegments`). Other
 		     questions are plain text on their card too, and so is a confirmation that reads as nothing.
 		     The pieces wrap: what does not fit goes to the next row, which is cut off (every piece is a
-		     line high plus a box's top and bottom border, a word's border unseen, so no sliver of the
+		     line high plus a box's top and bottom border, a word's or a label's border unseen, so no sliver of the
 		     next row shows under a row of words), so a word or a label with its value leaves whole.
 		     A value's piece takes its label and a few characters' room to start with and grows to its
 		     text where the row has room; past that the box ends in its own … within its border. The tags
 		     run on without white space between them: any would show as a space in the row. -->
 		{#if pieces.length > 0}
-			<span data-prompt-anchor-question class="flex min-w-0 flex-wrap items-baseline overflow-hidden max-h-[calc(1lh+2px)] text-xs md:text-sm text-text font-medium">{#each pieces as piece, i (i)}{#if piece.kind === 'value'}<span class="flex min-w-0 grow max-w-max" style:flex-basis="{piece.lead.length + 7}ch">{#if piece.lead}<span class="shrink-0 whitespace-pre">{piece.lead}</span>{/if}{@render value(piece.seg)}</span>{:else}<span class="shrink-0 whitespace-pre border-y border-transparent">{piece.text}</span>{/if}{/each}</span>
+			<span data-prompt-anchor-question class="flex min-w-0 flex-wrap items-baseline overflow-hidden max-h-[calc(1lh+2px)] text-xs md:text-sm text-text font-medium">{#each pieces as piece, i (i)}{#if piece.kind === 'value'}<span class="flex min-w-0 grow max-w-max" style:flex-basis="{piece.lead.length + 7}ch">{#if piece.lead}<span class="shrink-0 whitespace-pre border-y border-transparent">{piece.lead}</span>{/if}{@render value(piece.seg)}</span>{:else}<span class="shrink-0 whitespace-pre border-y border-transparent">{piece.text}</span>{/if}{/each}</span>
 		{:else}
 			<span data-prompt-anchor-question class="text-xs md:text-sm text-text font-medium truncate min-w-0">{prompt.question}</span>
 		{/if}
