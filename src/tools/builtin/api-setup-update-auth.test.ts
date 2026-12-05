@@ -143,6 +143,48 @@ describe('api_setup update: the sign-in fields an update leaves out keep their s
     expect(store.storedProfile('shopapi')?.auth).toEqual({ type: 'basic', vault_keys: ['SHOP_USER', 'SHOP_PASS'] });
   });
 
+  it('a profile stored with a limit as text lends its sign-in to the update that repairs the limit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-update-auth-file-'));
+    try {
+      writeFileSync(join(dir, 'shopapi.json'), JSON.stringify({ ...shopApi(), rate_limit: '600/min' }));
+      const store = new ApiStore();
+      expect(store.loadFromDirectory(dir)).toBe(1);
+      ok((await save(store, 'update', onlyTheLimit())).result);
+      expect(store.storedProfile('shopapi')?.auth).toEqual(shopApi().auth);
+      expect(store.storedProfile('shopapi')?.rate_limit).toEqual({ requests_per_minute: 600 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('an update whose auth.oauth names another provider keeps none of the old provider\'s fields', async () => {
+    const store = new ApiStore();
+    const stored = { ...ownGrant(), auth: { ...ownGrant().auth, oauth: { ...ownGrant().auth?.oauth, scope: 'kept_scope_marker' } } } as ApiProfile;
+    ok((await save(store, 'create', stored)).result);
+    const { result } = await save(store, 'update', { ...ownGrant(), auth: { type: 'oauth2', vault_keys: ['SVC_CID', 'SVC_CSECRET'], oauth: { preset_id: 'bexio' } } });
+    // The old provider's scope is not checked against the new one's and not quoted in the refusal.
+    expect(result).toMatch(/^(Error|Blocked|Validation|Profile is incomplete)/);
+    expect(result).not.toContain('kept_scope_marker');
+  });
+
+  it.each([
+    ['auth', '{"type":"basic","vault_keys":["SHOP_USER","SHOP_PASS"],"__proto__":{"header_key":"ANTHROPIC_API_KEY"}}'],
+    ['auth.oauth', '{"type":"oauth2","vault_keys":["SVC_CID","SVC_CSECRET"],"oauth":{"scope":"read","__proto__":{"refresh_key":"ANTHROPIC_API_KEY"}}}'],
+  ])('a field named __proto__ in %s stays a field and gives the saved sign-in no key name to inherit', async (level, authJson) => {
+    const store = new ApiStore();
+    const base = level === 'auth.oauth' ? ownGrant() : shopApi();
+    ok((await save(store, 'create', base)).result);
+    // Parsed the way tool input arrives: `__proto__` is then a field of the object, not its prototype.
+    const profile = { ...base, auth: JSON.parse(authJson) as unknown } as unknown as ApiProfile;
+    const result = await apiSetupTool.handler({ action: 'update', profile }, owner(store, [])) as string;
+    expect(result).not.toContain('ANTHROPIC_API_KEY');
+    const auth = store.storedProfile(base.id)?.auth as unknown as Record<string, unknown>;
+    const saved = (level === 'auth.oauth' ? auth['oauth'] : auth) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(auth)).toBe(Object.prototype);
+    expect(Object.getPrototypeOf(saved)).toBe(Object.prototype);
+    expect(saved['header_key'] ?? saved['refresh_key']).toBeUndefined();
+  });
+
   it('a stored profile that fails validation on its own lends nothing, and its value is not repeated', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-update-auth-file-'));
     try {

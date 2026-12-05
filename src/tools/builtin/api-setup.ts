@@ -190,16 +190,16 @@ function isPlainRecord<T>(value: T): value is T & Readonly<Record<string, unknow
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** The fields `sent` names, and every field of `stored` it leaves out. A `null` in `sent` removes the field. */
+/**
+ * The fields `sent` names, and every field of `stored` it leaves out. A `null` in `sent` removes the field.
+ * Built with `Object.fromEntries`, which defines each field as the object's own: an assignment of a
+ * field named `__proto__` would set the object's prototype instead, and the key-name checks, which
+ * read own fields only, would not see what it carries.
+ */
 function keptOrSent(stored: Readonly<Record<string, unknown>> | undefined, sent: Readonly<Record<string, unknown>>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(stored ?? {})) {
-    if (sent[key] === undefined) out[key] = value;
-  }
-  for (const [key, value] of Object.entries(sent)) {
-    if (value !== undefined && value !== null) out[key] = value;
-  }
-  return out;
+  const kept = Object.entries(stored ?? {}).filter(([key]) => !Object.hasOwn(sent, key) || sent[key] === undefined);
+  const given = Object.entries(sent).filter(([, value]) => value !== undefined && value !== null);
+  return Object.fromEntries([...kept, ...given]);
 }
 
 /**
@@ -208,7 +208,9 @@ function keptOrSent(stored: Readonly<Record<string, unknown>> | undefined, sent:
  * and both key names were gone, and every later call over the connection failed. So a field the
  * update leaves out of `auth` keeps its stored value when the type stays the same, and `null`
  * removes it. `auth.oauth` is kept the same way, one level down; an object inside it (the
- * provider's parameters) is taken as sent. Another type is a new sign-in and is taken as sent.
+ * provider's parameters) is taken as sent. Another type is a new sign-in and is taken as sent, and
+ * so is an `auth.oauth` that names another provider (`preset_id`): its scope and keys belong to
+ * the old one.
  */
 function updatedAuth(stored: ApiAuth | undefined, sent: ApiAuth): ApiAuth {
   const same: unknown = stored !== undefined && stored.type === sent.type ? stored : undefined;
@@ -218,7 +220,11 @@ function updatedAuth(stored: ApiAuth | undefined, sent: ApiAuth): ApiAuth {
   const auth = keptOrSent(kept, given);
   const storedOAuth: unknown = kept?.['oauth'];
   const sentOAuth: unknown = given['oauth'];
-  if (isPlainRecord(sentOAuth)) auth['oauth'] = keptOrSent(isPlainRecord(storedOAuth) ? storedOAuth : undefined, sentOAuth);
+  if (isPlainRecord(sentOAuth)) {
+    const sameProvider = isPlainRecord(storedOAuth)
+      && (sentOAuth['preset_id'] === undefined || sentOAuth['preset_id'] === storedOAuth['preset_id']);
+    auth['oauth'] = keptOrSent(sameProvider ? storedOAuth : undefined, sentOAuth);
+  }
   return auth as unknown as ApiAuth;
 }
 
@@ -2591,15 +2597,18 @@ ${draftJson}
       // replace the whole top-level field, never mutate a nested value.
       const profile = { ...input.profile };
       // An update keeps the sign-in fields it does not name (`updatedAuth`). Only from a stored
-      // profile that passes validation on its own: a profile loaded from a file is not validated
-      // on the way in, and a refusal below quotes the value it refuses, which must be one the
-      // model wrote. And only from one this save's author made: the owner's save of a mandate's
-      // profile replaces it and says what it kept (`adoptionNote`), so it takes none of the
-      // mandate's keys without naming them; another's save of a profile is refused below anyway.
+      // sign-in that passes validation: a profile loaded from a file is not validated on the way
+      // in, and a refusal below quotes the value it refuses, which must be one the model wrote.
+      // The stored sign-in is checked inside the profile this update sends, not inside the stored
+      // one, so a stored field the update replaces (a limit saved as text) does not keep the
+      // sign-in from the very save that repairs it. And only from one this save's author made:
+      // the owner's save of a mandate's profile replaces it and says what it kept
+      // (`adoptionNote`), so it takes none of the mandate's keys without naming them; another's
+      // save of a profile is refused below anyway.
       if (input.action === 'update' && isPlainRecord(profile.auth)) {
         const stored = agent.toolContext?.apiStore?.storedProfile(profile.id);
         const author = isOwnerPrincipal(agent.principal) ? undefined : principalTag(agent.principal);
-        const lends = stored !== undefined && stored.created_by === author && validateProfile(stored) === null;
+        const lends = stored !== undefined && stored.created_by === author && validateProfile({ ...profile, auth: stored.auth }) === null;
         profile.auth = updatedAuth(lends ? stored.auth : undefined, profile.auth);
       }
       // The string "2" is read as the number it names. Models send it that way often
