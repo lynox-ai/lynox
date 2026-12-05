@@ -1141,20 +1141,26 @@ describe('the migration export route in sidecar mode (real engine)', () => {
   });
 
   describe('the stream to the browser', () => {
-    /** Waits until `holds` is true, up to five seconds. */
-    const until = async (holds: () => boolean, what: string | (() => string)): Promise<void> => {
+    /** Waits until `holds` is true, up to five seconds; says whether it came. The test asserts on it. */
+    const until = async (holds: () => boolean): Promise<boolean> => {
       for (let waited = 0; !holds(); waited += 10) {
-        if (waited > 5_000) throw new Error(`waited 5 s for ${typeof what === 'string' ? what : what()}`);
+        if (waited > 5_000) return false;
         await new Promise((r) => setTimeout(r, 10));
       }
+      return true;
     };
+    /** The stops the route logged. */
+    const stopsIn = (said: string[]): string[] => said.filter(l => l.includes('migration: stopped ('));
+    /** Stopped once, as a cancel: no error event and no stop of another kind after it. */
+    const ONE_CANCEL = [expect.stringContaining('migration: stopped (cancelled')];
     const count = (step: string): number => target.steps.filter(s => s === step).length;
 
     /**
      * Starts the export and cancels it as the browser does, by closing the stream, once `when`
-     * holds; `then` runs right after. Resolves once the route has stopped.
+     * holds; `then` runs right after. Resolves with the stops the route logged, once it has stopped
+     * (or after five seconds).
      */
-    async function cancelWhen(when: () => boolean, then: () => Promise<void> = async () => undefined): Promise<void> {
+    async function cancelWhen(when: () => boolean, then: () => Promise<void> = async () => undefined): Promise<string[]> {
       target.importer = new MigrationImporter({ lynoxDir: dst, vaultKey: 'a-dst-vault-key-for-the-route-test' });
       const said: string[] = [];
       const log = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { said.push(String(chunk)); return true; });
@@ -1168,13 +1174,12 @@ describe('the migration export route in sidecar mode (real engine)', () => {
         });
         expect(res.status).toBe(200);
         const reading = res.text().catch(() => undefined);
-        await until(when, 'the moment to cancel');
+        await until(when);
         cancel.abort();
         await then();
         await reading;
-        await until(() => said.some(l => l.includes('migration: stopped (cancelled')), () => `the route to stop on the cancel; it logged ${JSON.stringify(said)}`);
-        // Stopped once, as a cancel: no error event and no stop of another kind after it.
-        expect(said.filter(l => l.includes('migration: stopped ('))).toHaveLength(1);
+        await until(() => stopsIn(said).length > 0);
+        return stopsIn(said);
       } finally {
         log.mockRestore();
       }
@@ -1185,7 +1190,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       target.abort = 'real';
       // Each part answered after 300 ms: the cancel comes once the first is answered.
       target.lagMs = 300;
-      await cancelWhen(() => target.partsAnswered >= 1);
+      expect(await cancelWhen(() => target.partsAnswered >= 1)).toEqual(ONE_CANCEL);
       expect(target.manifest?.chunks.length).toBe(6);
       // The first part was answered when the cancel came; the second may already be on its way (it
       // is not called back), and none goes after it.
@@ -1200,7 +1205,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     it('while the last part is answered: no restore request', { timeout: 30_000 }, async () => {
       setShellIsolationForTest(sidecar);
       target.lastPartBodyLagMs = 600;
-      await cancelWhen(() => target.manifest !== null && count('chunk') === target.manifest.chunks.length);
+      expect(await cancelWhen(() => target.manifest !== null && count('chunk') === target.manifest.chunks.length)).toEqual(ONE_CANCEL);
       expect(count('chunk')).toBe(6);
       expect(count('restore')).toBe(0);
     });
@@ -1212,7 +1217,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       target.holdCompletion = new Promise<void>((r) => { answer = r; });
       // Cancelled while the target sets up the connection; it answers at once, and the export runs
       // before the manifest without a turn of the event loop of its own.
-      await cancelWhen(() => target.steps.includes('completion'), async () => { answer(); });
+      expect(await cancelWhen(() => target.steps.includes('completion'), async () => { answer(); })).toEqual(ONE_CANCEL);
       expect(count('manifest')).toBe(0);
       expect(count('chunk')).toBe(0);
       expect(target.abortCalls).toHaveLength(1);
@@ -1239,9 +1244,9 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       const log = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { said.push(String(chunk)); return true; });
       try {
         socket.write(`POST /api/migration/export HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${SECRET}\r\nContent-Type: application/json\r\nContent-Length: ${String(Buffer.byteLength(payload))}\r\n\r\n${payload}`);
-        await until(() => said.some(l => l.includes('migration: stopped (')), () => `the route to stop; it logged ${JSON.stringify(said)}`);
+        await until(() => stopsIn(said).length > 0);
         expect(packing).toHaveBeenCalledTimes(1);
-        expect(said.filter(l => l.includes('migration: stopped ('))).toEqual([expect.stringContaining('migration: stopped (cancelled)')]);
+        expect(stopsIn(said), JSON.stringify(said)).toEqual(ONE_CANCEL);
         expect(count('manifest')).toBe(0);
         expect(target.abortCalls).toHaveLength(1);
         expect(target.importer.isActive).toBe(false);
@@ -1261,10 +1266,10 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       const packed = vi.spyOn(MigrationExporter.prototype, 'export');
       try {
         // The closed connection has reached this instance before the target answers.
-        await cancelWhen(() => target.steps.includes('completion'), async () => {
+        expect(await cancelWhen(() => target.steps.includes('completion'), async () => {
           await new Promise((r) => setTimeout(r, 50));
           answer();
-        });
+        })).toEqual(ONE_CANCEL);
         expect(packed).not.toHaveBeenCalled();
         expect(count('manifest')).toBe(0);
       } finally {
@@ -1289,14 +1294,14 @@ describe('the migration export route in sidecar mode (real engine)', () => {
           signal: cancel.signal,
         }).catch(() => undefined);
         // Cancelled while the route still checks the address, before it answers with the stream.
-        await until(() => pass !== undefined, 'the address check');
+        expect(await until(() => pass !== undefined), 'the address check').toBe(true);
         cancel.abort();
         await started;
         // The connection is closed before the check passes, so before the route listens for it.
         await new Promise((r) => setTimeout(r, 50));
         pass!();
-        await until(() => said.some(l => l.includes('migration: stopped (')), () => `the route to stop; it logged ${JSON.stringify(said)}`);
-        expect(said.filter(l => l.includes('migration: stopped ('))).toEqual([expect.stringContaining('migration: stopped (cancelled)')]);
+        await until(() => stopsIn(said).length > 0);
+        expect(stopsIn(said), JSON.stringify(said)).toEqual(ONE_CANCEL);
         expect(target.steps).toEqual([]);
       } finally {
         log.mockRestore();
@@ -1316,7 +1321,7 @@ describe('the migration export route in sidecar mode (real engine)', () => {
           body: JSON.stringify({ targetUrl: 'https://target.example', migrationToken: TOKEN }),
         });
         const body = res.text();
-        await until(() => target.steps.includes('completion'), 'the handshake completion');
+        expect(await until(() => target.steps.includes('completion')), 'the handshake completion').toBe(true);
         // Quiet while the target sets up the connection: one comment line after 15 s, none before.
         expect(vi.getTimerCount()).toBe(1);
         const { ServerResponse } = await import('node:http');
