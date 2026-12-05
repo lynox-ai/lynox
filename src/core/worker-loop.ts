@@ -201,7 +201,8 @@ const BULK_EFFECTS: ReadonlySet<string> = new Set(Object.keys(BULK_EFFECT_KEYS))
  * tool call — one LLM turn may take ~40 minutes with its retries, and `ask_user`,
  * `spawn_agent` and `run_workflow` are unbounded. A timer cannot fire while synchronous
  * work blocks the event loop (`bash` ran `execSync` until it ran its command asynchronously),
- * which is why the lease is long. A lease that lapses under a live run is reported as
+ * which is why the lease is long, except a bulk run's ({@link BULK_LEASE_TTL_MS}). A lease
+ * that lapses under a live run is reported as
  * interrupted by whichever process finds it, and the run is not started a second time —
  * except for an effect that resumes after loss ({@link RESUMES_AFTER_LOSS}), which another
  * process then runs beside the live one. A bulk run's per-target claim keeps the two apart:
@@ -215,6 +216,15 @@ const BULK_EFFECTS: ReadonlySet<string> = new Set(Object.keys(BULK_EFFECT_KEYS))
  */
 const LEASE_HEARTBEAT_MS = 30_000;
 const LEASE_TTL_MS = 15 * 60_000;
+/**
+ * The run lease of a bulk run ({@link BULK_EFFECTS}): four heartbeats, so a run whose process
+ * died is taken over within minutes, not after the long lease. A bulk pass does not block the
+ * loop for long (about 2 s at most for 5000 targets, measured), and a live bulk loop that still
+ * loses its lease to another process records and sends nothing more: each send renews its
+ * target's claim under the lease right before the request leaves (`BulkLedger.markSent`), and
+ * each record holds the lease in the same statement.
+ */
+const BULK_LEASE_TTL_MS = 4 * LEASE_HEARTBEAT_MS;
 /** What a run the engine lost mid-way reads as — a RESULT; its run status is `interrupted`,
  *  the schedule's status `failed`. */
 /** How long an event that did not run keeps its values. Nothing runs it again today. */
@@ -854,9 +864,14 @@ export class WorkerLoop {
     private readonly notificationRouter: NotificationRouter,
     private readonly intervalMs: number = DEFAULT_INTERVAL_MS,
     private readonly taskTimeoutMs: number = DEFAULT_TASK_TIMEOUT_MS,
-    /** The run lease's timing; only tests shorten it. */
-    private readonly lease: { heartbeatMs: number; ttlMs: number } = { heartbeatMs: LEASE_HEARTBEAT_MS, ttlMs: LEASE_TTL_MS },
+    /** The run lease's timing; only tests shorten it. `bulkTtlMs` is a bulk run's. */
+    private readonly lease: { heartbeatMs: number; ttlMs: number; bulkTtlMs?: number | undefined } = { heartbeatMs: LEASE_HEARTBEAT_MS, ttlMs: LEASE_TTL_MS, bulkTtlMs: BULK_LEASE_TTL_MS },
   ) {}
+
+  /** How long a run lease of this effect holds without a renewal. */
+  #leaseTtl(effect: string | undefined): number {
+    return effect !== undefined && BULK_EFFECTS.has(effect) ? (this.lease.bulkTtlMs ?? BULK_LEASE_TTL_MS) : this.lease.ttlMs;
+  }
 
   /** Where a target this trigger's run sends to comes from, when its instruction does not count. */
   #triggerSendOrigin(task: TriggerRecord, instructionCounts: boolean): SendOrigin | undefined {
@@ -1659,7 +1674,7 @@ export class WorkerLoop {
     if (open) promptStore?.expirePendingForTrigger(trigger.id, 'plan_ended');
     // A run another engine process holds counts as running too. A lost run does not stop
     // a manual one: running it again is what the person asked for.
-    const lease = this.takeLease(trigger.id);
+    const lease = this.takeLease(trigger.id, trigger.effect);
     if (lease === 'not_found') return { ok: false, reason: 'not_found' };
     if (lease === 'held') return this.#alreadyRunning(trigger.id);
     // Resolve to the canonical id (getTrigger accepts an id-prefix) so the
@@ -1686,13 +1701,13 @@ export class WorkerLoop {
    * tick rather than run without the guard (two processes contending for the write
    * lock is exactly when the guard matters).
    */
-  private takeLease(triggerId: string): 'claimed' | 'interrupted' | 'held' | 'not_found' {
+  private takeLease(triggerId: string, effect: string | undefined): 'claimed' | 'interrupted' | 'held' | 'not_found' {
     const taskManager = this.engine.getTaskManager();
     if (!taskManager) return 'not_found';
     const now = Date.now();
     try {
       return taskManager.claimLease(
-        triggerId, this.leaseHolder, new Date(now + this.lease.ttlMs).toISOString(), new Date(now).toISOString(),
+        triggerId, this.leaseHolder, new Date(now + this.#leaseTtl(effect)).toISOString(), new Date(now).toISOString(),
       );
     } catch {
       return 'held';
@@ -1706,11 +1721,12 @@ export class WorkerLoop {
    * the holder renewed it within two heartbeats (another live process is running it).
    */
   resumesAt(triggerId: string, now = Date.now()): string | null {
-    const lease = this.engine.getTaskManager()?.leaseOf(triggerId) ?? null;
+    const tm = this.engine.getTaskManager();
+    const lease = tm?.leaseOf(triggerId) ?? null;
     if (!lease || lease.holder === null || lease.until === null || lease.holder === this.leaseHolder) return null;
     const until = Date.parse(lease.until);
     if (!Number.isFinite(until) || until <= now) return null;
-    const renewedAt = until - this.lease.ttlMs;
+    const renewedAt = until - this.#leaseTtl(tm?.getTrigger(triggerId)?.effect);
     return now - renewedAt > 2 * this.lease.heartbeatMs ? lease.until : null;
   }
 
@@ -2072,7 +2088,7 @@ export class WorkerLoop {
           continue;
         }
         // Taken after the reservation, so a deferred task never holds a lease it does not use.
-        const lease = this.takeLease(task.id);
+        const lease = this.takeLease(task.id, task.effect);
         if (lease === 'held' || lease === 'not_found') {
           releaseReservation(reservation);
           continue;
@@ -2226,7 +2242,7 @@ export class WorkerLoop {
         }
         let lease: ReturnType<WorkerLoop['takeLease']>;
         try {
-          lease = this.takeLease(triggerId);
+          lease = this.takeLease(triggerId, trigger.effect);
         } catch (err: unknown) {
           // Not held up by the trigger's catch below with the reservation still taken.
           releaseReservation(reservation);
@@ -2532,7 +2548,7 @@ export class WorkerLoop {
       if (scheduleGone) return;
       try {
         const tm = this.engine.getTaskManager();
-        const until = new Date(Date.now() + this.lease.ttlMs).toISOString();
+        const until = new Date(Date.now() + this.#leaseTtl(task.effect)).toISOString();
         if (tm?.renewLease(task.id, this.leaseHolder, until) === false) {
           if (!tm.getTrigger(task.id)) {
             scheduleGone = true;
