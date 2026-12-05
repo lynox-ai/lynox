@@ -232,7 +232,7 @@ describe('api_setup: a save names what it changes, and a refused change is not s
     const store = new ApiStore();
     await save(store, 'create', shop(), 'allow');
     const noStore = shop({ scope: 'read_products write_products' });
-    delete noStore.auth!.oauth!.preset_params;
+    (noStore.auth!.oauth as Record<string, unknown>)['preset_params'] = null;
     const nobody = await save(store, 'update', noStore, undefined);
     expect(nobody.result).toMatch(/^Blocked: profile "shop" /);
     expect(stored(store, 'shop')?.auth?.oauth?.scope).toBe('read_products');
@@ -274,7 +274,7 @@ describe('api_setup: a save names what it changes, and a refused change is not s
   it('basic auth: dropping username_key sends vault_keys[0] as the user instead, and that is named and asked about', async () => {
     const store = new ApiStore();
     const basic = (username?: string): ApiProfile => ({ ...keyProfile(), auth: {
-      type: 'basic', basic_format: 'user_pass_split', vault_keys: ['KP_KEY_A', 'KP_KEY_B'], ...(username === undefined ? {} : { username_key: username }),
+      type: 'basic', basic_format: 'user_pass_split', vault_keys: ['KP_KEY_A', 'KP_KEY_B'], username_key: (username ?? null) as string,
     } });
     await save(store, 'create', basic('KP_USER'), 'allow');
     const denied = await save(store, 'update', basic(), 'deny');
@@ -288,7 +288,8 @@ describe('api_setup: a save names what it changes, and a refused change is not s
     const store = new ApiStore();
     await save(store, 'create', ownGrant({ scope: 'read' }), 'allow');
     const none = ownGrant();
-    delete none.auth!.oauth!.scope;
+    // An update removes a sign-in field with null; one it leaves out keeps its stored value.
+    (none.auth!.oauth as Record<string, unknown>)['scope'] = null;
     const nobody = await save(store, 'update', none, undefined);
     expect(nobody.result).toMatch(/^Blocked: profile "svc" not saved\. The save changes its scopes/);
     const denied = await save(store, 'update', none, 'deny');
@@ -376,7 +377,7 @@ describe('api_setup: a save names what it changes, and a refused change is not s
       keyed({ type: 'basic', basic_format: 'user_pass_split', vault_keys: ['KP_KEY_A', 'KP_KEY_B'], password_key: 'KP_PASS2' }), 'kp',
       '- secret read for the password (password_key): KP_PASS → KP_PASS2'],
     ['basic password left to vault_keys[1]', keyed({ type: 'basic', basic_format: 'user_pass_split', vault_keys: ['KP_KEY_A', 'KP_KEY_B'], password_key: 'KP_PASS' }),
-      keyed({ type: 'basic', basic_format: 'user_pass_split', vault_keys: ['KP_KEY_A', 'KP_KEY_B'] }), 'kp',
+      keyed({ type: 'basic', basic_format: 'user_pass_split', vault_keys: ['KP_KEY_A', 'KP_KEY_B'], password_key: null as unknown as string }), 'kp',
       '- secret read for the password sent (basic auth): KP_PASS → KP_KEY_B'],
   ] as const)('%s: the change is named, a no keeps the stored profile, and nobody to ask refuses it', async (_n, first, next, id, line) => {
     const store = new ApiStore();

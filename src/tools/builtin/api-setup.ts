@@ -190,6 +190,38 @@ function isPlainRecord<T>(value: T): value is T & Readonly<Record<string, unknow
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** The fields `sent` names, and every field of `stored` it leaves out. A `null` in `sent` removes the field. */
+function keptOrSent(stored: Readonly<Record<string, unknown>> | undefined, sent: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(stored ?? {})) {
+    if (sent[key] === undefined) out[key] = value;
+  }
+  for (const [key, value] of Object.entries(sent)) {
+    if (value !== undefined && value !== null) out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * The sign-in an `update` saves. A model asked to change one thing (the rate limit) sent `auth`
+ * back with its type and keys only, and the save took that as the whole sign-in: the basic format
+ * and both key names were gone, and every later call over the connection failed. So a field the
+ * update leaves out of `auth` keeps its stored value when the type stays the same, and `null`
+ * removes it. `auth.oauth` is kept the same way, one level down; an object inside it (the
+ * provider's parameters) is taken as sent. Another type is a new sign-in and is taken as sent.
+ */
+function updatedAuth(stored: ApiAuth | undefined, sent: ApiAuth): ApiAuth {
+  const same: unknown = stored !== undefined && stored.type === sent.type ? stored : undefined;
+  const given: unknown = sent;
+  if (!isPlainRecord(given)) return sent;
+  const kept = isPlainRecord(same) ? same : undefined;
+  const auth = keptOrSent(kept, given);
+  const storedOAuth: unknown = kept?.['oauth'];
+  const sentOAuth: unknown = given['oauth'];
+  if (isPlainRecord(sentOAuth)) auth['oauth'] = keptOrSent(isPlainRecord(storedOAuth) ? storedOAuth : undefined, sentOAuth);
+  return auth as unknown as ApiAuth;
+}
+
 /**
  * The refusal for a `base_url` that names another API version than the one its built-in provider
  * pins (`adminApiVersion`, read under `<apiPathPrefix>api/<version>`), else `null`. A base without
@@ -477,13 +509,17 @@ function validateProfile(profile: ApiProfile): string | null {
       }
     }
   }
-  if (profile.rate_limit) {
-    const rl = profile.rate_limit;
-    if (rl.requests_per_second !== undefined && (rl.requests_per_second < 0 || !Number.isFinite(rl.requests_per_second))) {
-      return 'Invalid rate_limit.requests_per_second';
+  // A limit written as text ("600/min") was stored as text, and the limiter reads no number from it.
+  const rl: unknown = profile.rate_limit;
+  if (rl !== undefined && rl !== null) {
+    if (!isPlainRecord(rl)) {
+      return 'Invalid rate_limit: must be an object of numbers, for example {"requests_per_minute": 600}, not text';
     }
-    if (rl.requests_per_minute !== undefined && (rl.requests_per_minute < 0 || !Number.isFinite(rl.requests_per_minute))) {
-      return 'Invalid rate_limit.requests_per_minute';
+    for (const field of ['requests_per_second', 'requests_per_minute', 'requests_per_hour', 'requests_per_day'] as const) {
+      const value = rl[field];
+      if (value !== undefined && (typeof value !== 'number' || value < 0 || !Number.isFinite(value))) {
+        return `Invalid rate_limit.${field}`;
+      }
     }
   }
   if (profile.response_shape) {
@@ -2274,7 +2310,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
   },
   definition: {
     name: 'api_setup',
-    description: 'Manage API profiles. Profiles teach you how to correctly use external APIs — endpoints, auth, rate limits, common mistakes, and response shaping.\n\nActions:\n- list / view: read profiles.\n- bootstrap: draft a profile from an OpenAPI spec (`openapi_url`) or a docs page (`docs_url`), then enrich it and call `create`.\n- create / update: pass a complete `profile` object.\n- refine: pass `id` + a `refine` patch (addGuidelines / addAvoid / addNotes / addEndpoints / response_shape / rate_limit) when a call teaches you something new.\n- delete: pass `id`.\n- connect: pass `id` for a link the USER clicks to authorize — show it INSTEAD of asking for a pasted token.\n- fetch_token: pass `id` to run the profile\'s OAuth grant and store the access_token — use INSTEAD of building the token POST by hand.\n- adopt_connection / release_secret / withdraw_release: pass `id` (the last two also `secret_name`).',
+    description: 'Manage API profiles. Profiles teach you how to correctly use external APIs — endpoints, auth, rate limits, common mistakes, and response shaping.\n\nActions:\n- list / view: read profiles.\n- bootstrap: draft a profile from an OpenAPI spec (`openapi_url`) or a docs page (`docs_url`), then enrich it and call `create`.\n- create / update: pass a complete `profile` object. On update, an `auth` field you leave out keeps its stored value while auth.type stays the same; set it to null to remove it.\n- refine: pass `id` + a `refine` patch (addGuidelines / addAvoid / addNotes / addEndpoints / response_shape / rate_limit) when a call teaches you something new.\n- delete: pass `id`.\n- connect: pass `id` for a link the USER clicks to authorize — show it INSTEAD of asking for a pasted token.\n- fetch_token: pass `id` to run the profile\'s OAuth grant and store the access_token — use INSTEAD of building the token POST by hand.\n- adopt_connection / release_secret / withdraw_release: pass `id` (the last two also `secret_name`).',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -2554,6 +2590,18 @@ ${draftJson}
       // onto a reused profile reference). A shallow copy suffices — we only ever
       // replace the whole top-level field, never mutate a nested value.
       const profile = { ...input.profile };
+      // An update keeps the sign-in fields it does not name (`updatedAuth`). Only from a stored
+      // profile that passes validation on its own: a profile loaded from a file is not validated
+      // on the way in, and a refusal below quotes the value it refuses, which must be one the
+      // model wrote. And only from one this save's author made: the owner's save of a mandate's
+      // profile replaces it and says what it kept (`adoptionNote`), so it takes none of the
+      // mandate's keys without naming them; another's save of a profile is refused below anyway.
+      if (input.action === 'update' && isPlainRecord(profile.auth)) {
+        const stored = agent.toolContext?.apiStore?.storedProfile(profile.id);
+        const author = isOwnerPrincipal(agent.principal) ? undefined : principalTag(agent.principal);
+        const lends = stored !== undefined && stored.created_by === author && validateProfile(stored) === null;
+        profile.auth = updatedAuth(lends ? stored.auth : undefined, profile.auth);
+      }
       // The string "2" is read as the number it names. Models send it that way often
       // enough that the refusal below cost a round in a third of the measured runs, and
       // it is stored as the number: the loader treats anything but `=== 2` as v1.
