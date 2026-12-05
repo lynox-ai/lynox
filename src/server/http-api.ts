@@ -3603,6 +3603,16 @@ export class LynoxHTTPApi {
   }
 
   /**
+   * The key of the message a live chat run was started for. Only from the slot of this very run:
+   * a slot of another run, or a run started without a key, names none, and so does a key out of
+   * the client-key form.
+   */
+  private _liveRunClientKey(threadId: string, runId: string): string | undefined {
+    const slot = this.runningSessions.get(threadId);
+    return slot?.runId === runId && isChatRunClientKey(slot.clientKey) ? slot.clientKey : undefined;
+  }
+
+  /**
    * Register 1112, for lists: which of `threadIds` name a chat `principal` may not read (contained
    * and not theirs, as {@link _containedReadRefusal} has it). A list keeps such an entry without
    * its text, or leaves it out. Empty for the owner.
@@ -6794,6 +6804,9 @@ export class LynoxHTTPApi {
       const runs = registry.getActive().map((r) => {
         // Only the run's own question: a scheduled run's, asked before it started, is not.
         const awaiting = awaitsOwnQuestion(r, promptStoreForRuns?.getPending(r.thread_id));
+        // The key of the message the run was started for, so a reconnect does not read another
+        // message's run as the one of its failed message.
+        const clientKey = this._liveRunClientKey(r.thread_id, r.run_id);
         return {
           runId: r.run_id,
           threadId: r.thread_id,
@@ -6805,6 +6818,7 @@ export class LynoxHTTPApi {
           lastPersistedSeq: r.last_persisted_seq,
           // A registry row is a chat run: while it is live, its stream can be re-attached.
           attachable: true,
+          ...(clientKey !== undefined ? { clientKey } : {}),
         };
       });
       // A scheduled run's question (a task's, a workflow's) waits in its run's thread, and the
@@ -7744,10 +7758,8 @@ export class LynoxHTTPApi {
         if (row) {
           const awaiting = awaitsOwnQuestion(row, this.engine?.getPromptStore()?.getPending(row.thread_id));
           // The key of the message this run was started for, so the client counts only that
-          // message as arrived. Only from the slot of this very run: a slot of another run, or a
-          // run without a key, adds none, and the client keeps its rule by position.
-          const slot = this.runningSessions.get(row.thread_id);
-          const clientKey = slot?.runId === row.run_id && isChatRunClientKey(slot.clientKey) ? slot.clientKey : undefined;
+          // message as arrived. A run that names none leaves the client its rule by position.
+          const clientKey = this._liveRunClientKey(row.thread_id, row.run_id);
           activeRun = {
             runId: row.run_id,
             status: awaiting ? 'awaiting_input' : row.status,
