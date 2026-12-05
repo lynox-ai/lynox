@@ -31,7 +31,7 @@ import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, resourceKindOf, typ
 import type { StoreAttachRefusal } from './shopify-host.js';
 import type { AttachedConnection } from './bulk-connection.js';
 import {
-  BulkHostBudget, externalClient, externalWriter, mintBulkContract, parseBulkContract, planExternal, refusedAnswer, writeMethodOf,
+  BULK_RETRY_AFTER_CAP_MS, BulkHostBudget, externalClient, externalWriter, mintBulkContract, parseBulkContract, planExternal, refusedAnswer, writeMethodOf,
   type BulkWriteMethod, type ExternalClient,
 } from './bulk-external.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
@@ -126,7 +126,7 @@ function serve(s: Shop): () => void {
 
 const url = (i: number | string): string => `https://${HOST}/products/${String(i)}`;
 
-function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; methods?: string[]; contract?: CapabilityContract; rateLimit?: () => string | null; scan?: (text: string) => string | null; connectedAccount?: (url: string) => boolean; connection?: (url: string, method: string) => AttachedConnection | null; renew?: (url: string) => Promise<'renewed' | 'not-run' | 'ineligible' | 'dead' | 'client-misnamed'>; reconnect?: 'ended' | 'client-misnamed' } = {}): ExternalClient {
+function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; methods?: string[]; contract?: CapabilityContract; rateLimit?: () => string | null; rateLimitFreesInMs?: () => number | null; scan?: (text: string) => string | null; connectedAccount?: (url: string) => boolean; connection?: (url: string, method: string) => AttachedConnection | null; renew?: (url: string) => Promise<'renewed' | 'not-run' | 'ineligible' | 'dead' | 'client-misnamed'>; reconnect?: 'ended' | 'client-misnamed' } = {}): ExternalClient {
   return externalClient({
     contract: opts.contract ?? mintBulkContract(HOST, [0, 1, 2, 3, 'x'].map(url)),
     hostPolicy: createToolContext({}),
@@ -149,6 +149,7 @@ function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; methods?:
       return opts.connection ? opts.connection(u, method) : { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: opts.rateLimit ?? (() => null),
+    rateLimitFreesInMs: opts.rateLimitFreesInMs ?? (() => null),
     scan: opts.scan ?? detectSecretInContent,
     connectedAccount: opts.connectedAccount ?? (() => false),
     recordRead: null,
@@ -735,6 +736,7 @@ describe('applying an external run', () => {
         ackHosts: undefined,
         attach: async (_u, headers) => { headers['authorization'] = `Bearer ${LOOKS_LIKE_A_KEY}`; return { id: 'fixture', grantId: 'grant-1' }; },
         rateLimit: () => null,
+        rateLimitFreesInMs: () => null,
         scan: detectSecretInContent,
         connectedAccount: () => false,
         recordRead: null,
@@ -768,6 +770,7 @@ describe('applying an external run', () => {
         connectedAccount: () => false,
         recordRead: null,
         rateLimit: () => null,
+        rateLimitFreesInMs: () => null,
         scan: detectSecretInContent,
       });
       expect((await c.write(url(0), 'PATCH', { note: 'a&_method=DELETE&b' })).kind).toBe('no_credential');
@@ -789,6 +792,7 @@ describe('applying an external run', () => {
         connectedAccount: () => false,
         recordRead: null,
         rateLimit: () => null,
+        rateLimitFreesInMs: () => null,
         scan: detectSecretInContent,
       });
       expect((await c.get(url(0))).kind).toBe('no_credential');
@@ -1244,7 +1248,7 @@ describe('applying an external run', () => {
     }
   });
 
-  it('waits a second on a spent profile rate limit, then writes', async () => {
+  it('waits a second on a spent profile rate limit that cannot say when it frees up, then writes', async () => {
     const s = shop();
     const restore = serve(s);
     try {
@@ -1259,6 +1263,67 @@ describe('applying an external run', () => {
       expect(out.status).toBe('done');
       expect(slept).toEqual([1_000]);
       expect(s.items.get('/products/0')!['price']).toBe('15.00');
+    } finally {
+      restore();
+    }
+  });
+
+  it('waits for a spent per-minute profile limit to refill, so a run of 200 targets over 60 requests a minute ends done', async () => {
+    const s = shop();
+    for (let i = 4; i < 200; i++) s.items.set(`/products/${String(i)}`, { id: i, title: `Item ${String(i)}`, price: '12.00', updated_at: 't0' });
+    const restore = serve(s);
+    try {
+      const keys = Array.from({ length: 200 }, (_, i) => url(i));
+      const runId = await previewedRun(keys.map((target) => ({ target, after: { price: '15' } })), client({ contract: mintBulkContract(HOST, keys) }));
+      seedProbe('PATCH');
+      expect(ledger.approve(runId, { checksum: ledger.computeChecksum(runId)! }).ok).toBe(true);
+      // A fixed window of 60 requests a minute, as the profile limiter keeps it, on a clock that
+      // only the writer's waits move. Three requests a target (read, write, read-back) spend it
+      // after 20 targets.
+      let clock = 0;
+      let windowStart = 0;
+      let left = 60;
+      const limited = client({
+        contract: mintBulkContract(HOST, keys),
+        rateLimit: () => {
+          if (clock - windowStart >= 60_000) { windowStart = clock; left = 60; }
+          if (left <= 0) return 'spent';
+          left--;
+          return null;
+        },
+        rateLimitFreesInMs: () => (left > 0 || clock - windowStart >= 60_000 ? 0 : windowStart + 60_000 - clock),
+      });
+      const slept: number[] = [];
+      const out = await runBulkEffect(runId, 'bulk_apply', {
+        ledger, trailFor: () => null,
+        writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(limited, { sleep: async (ms) => { slept.push(ms); clock += ms; } })),
+      });
+      expect(out.status).toBe('done');
+      expect(ledger.getStatus(runId)).toMatchObject({ applied: 200, failed: 0, haltReason: null });
+      expect(targetErrors(runId)).toEqual([]);
+      // The limit was met and waited out to its refill, each time, not passed over with a second.
+      expect(slept.length).toBe(9);
+      expect(slept.every((ms) => ms > BULK_RETRY_AFTER_CAP_MS - 1_000 && ms <= BULK_RETRY_AFTER_CAP_MS + 1_000)).toBe(true);
+      expect(s.items.get('/products/199')!['price']).toBe('15.00');
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps the one-second wait on a profile limit that refills later than a Retry-After is waited for, and fails the target', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15' } }]);
+      // An hourly limit, spent: waiting it out would hold the run an hour on one request.
+      const c = client({ rateLimit: () => 'spent', rateLimitFreesInMs: () => 45 * 60_000 });
+      const slept: number[] = [];
+      await runBulkEffect(runId, 'bulk_apply', {
+        ledger, trailFor: () => null, writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(c, { sleep: async (ms) => { slept.push(ms); } })),
+      });
+      expect(slept).toEqual([1_000]);
+      expect(targetErrors(runId)).toEqual(['write_failed']);
+      expect(s.items.get('/products/0')!['price']).toBe('12.00');
     } finally {
       restore();
     }
@@ -2769,6 +2834,7 @@ describe('a run writes to a connected account only in a measured form', () => {
       ackHosts: undefined,
       attach: async (_u, headers) => { headers['authorization'] = `Bearer ${TOKEN}`; Object.assign(headers, slot); return { id: 'fixture', grantId: 'grant-1' }; },
       rateLimit: () => null,
+      rateLimitFreesInMs: () => null,
       scan: detectSecretInContent,
       connectedAccount: () => connected,
       recordRead: null,
