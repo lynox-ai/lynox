@@ -1099,6 +1099,84 @@ describe('applying an external run', () => {
     }
   });
 
+  describe('a 403 to a write', () => {
+    it('halts the run as a refused access when no write of the pass was accepted before it', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/0', { status: 403 });
+      const restore = serve(s);
+      try {
+        const c = client();
+        const runId = await approvedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '15' } })), c);
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 0, failed: 0 });
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+      } finally {
+        restore();
+      }
+    });
+
+    // Forty targets: the failure-rate halt then allows two failed targets in a pass
+    // (`bulkFailureLimit`), so one refused target does not halt the run on its own.
+    const n = 40;
+    const forty = (s: Shop): { c: ExternalClient; rows: { target: string; after: unknown }[] } => {
+      for (let i = 4; i < n; i++) s.items.set(`/products/${String(i)}`, { id: i, title: `Item ${String(i)}`, price: '12.00', updated_at: 't0' });
+      const keys = Array.from({ length: n }, (_, i) => url(i));
+      return { c: client({ contract: mintBulkContract(HOST, keys) }), rows: keys.map((target) => ({ target, after: { price: '15' } })) };
+    };
+
+    it('fails only its target after a write of the pass was accepted, and the run goes on', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/1', { status: 403 });
+      const restore = serve(s);
+      try {
+        const { c, rows } = forty(s);
+        const runId = await approvedRun(rows, c);
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status).toBe('done');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: null, applied: n - 1, failed: 1 });
+        expect(ledger.getPreview(runId).map((t) => t.error)).toEqual(Array.from({ length: n }, (_, i) => (i === 1 ? 'write_failed' : null)));
+        expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(Array.from({ length: n }, (_, i) => `/products/${String(i)}`));
+      } finally {
+        restore();
+      }
+    });
+
+    it('still halts the run on a 401 after a write of the pass was accepted', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/1', { status: 401 });
+      const restore = serve(s);
+      try {
+        const c = client();
+        const runId = await approvedRun([0, 1, 2, 3].map((i) => ({ target: url(i), after: { price: '15' } })), c);
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 1, failed: 0 });
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(2);
+      } finally {
+        restore();
+      }
+    });
+
+    it('ends a run whose access is withdrawn mid-run on the failure rules after three refused targets, not after all of them', async () => {
+      const s = shop();
+      // From target 2 on, every write is refused with a 403.
+      for (let i = 2; i < n; i++) s.special.set(`PATCH /products/${String(i)}`, { status: 403 });
+      const restore = serve(s);
+      try {
+        const { c, rows } = forty(s);
+        const runId = await approvedRun(rows, c);
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.consecutiveFailures, applied: 2, failed: 3 });
+        const patches = s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path);
+        expect(patches).toEqual([0, 1, 2, 3, 4].map((i) => `/products/${String(i)}`));
+      } finally {
+        restore();
+      }
+    });
+  });
+
   it('halts the write on a pass\'s refusal at the send with its own reason, keeps what was written before, and counts the refusal as no write', async () => {
     const s = shop();
     s.passRefuses = new Set(['PATCH /products/1']);
