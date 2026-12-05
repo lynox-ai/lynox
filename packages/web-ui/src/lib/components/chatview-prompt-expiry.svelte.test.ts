@@ -169,6 +169,11 @@ describe('after a reload', () => {
 		expect(expiry()?.textContent).toBe('Läuft ab in 5 Min.');
 	});
 
+	it('shows all the time the server says is left, with nothing ending the question sooner', async () => {
+		await reload('de', { timeoutMs: DAY, expiresInMs: 50 * 60_000 + 10_000 });
+		expect(expiry()?.textContent).toBe('Läuft ab in 50\u00a0Min.');
+	});
+
 	it('without the time left (an older engine), shows none', async () => {
 		await reload('en', { timeoutMs: DAY });
 		expect(card()).toContain('Send the offer to the customer?');
