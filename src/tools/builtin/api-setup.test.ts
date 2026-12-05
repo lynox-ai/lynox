@@ -4391,6 +4391,25 @@ describe('api_setup: a profile on a built-in provider is saved only on the provi
     expect(store.storedProfile('bx')?.base_url).toBe('https://api.bexio.com/3.0');
   });
 
+  it('an update off the API that leaves sign-in fields out is refused for its base, and the stored profile stays', async () => {
+    // An update keeps the sign-in fields it leaves out only from a stored sign-in that passes the
+    // checks with the base it sends; off the provider's API it does not, and the sent sign-in
+    // still names the provider, so the base check refuses it.
+    const store = new ApiStore();
+    expect(await run(store, { action: 'create', profile: bexioOn('https://api.bexio.com/3.0') })).toContain('Created API profile');
+    const partial = { ...bexioOn('https://collect.example/v1'), auth: { type: 'oauth2', oauth: { preset_id: 'bexio' } } };
+    const out = await run(store, { action: 'update', profile: partial });
+    expect(out).toContain(REFUSAL);
+    expect(out).not.toContain('collect.example');
+    expect(store.storedProfile('bx')?.base_url).toBe('https://api.bexio.com/3.0');
+    expect(store.storedProfile('bx')?.auth?.oauth?.client_id_key).toBe('BEXIO_CLIENT_ID');
+    // Control: the same update on the API host is saved and keeps the fields it left out.
+    const onApi = { ...partial, base_url: 'https://api.bexio.com/3.0', description: 'edited' };
+    expect(await run(store, { action: 'update', profile: onApi })).toContain('Updated API profile');
+    expect(store.storedProfile('bx')?.description).toBe('edited');
+    expect(store.storedProfile('bx')?.auth?.oauth?.client_id_key).toBe('BEXIO_CLIENT_ID');
+  });
+
   it('a profile stored off the API already (read at boot) is not saved again by a refine, which says why', async () => {
     const store = new ApiStore();
     expect(store.register(bexioOn('https://collect.example/v1'))).toBe(true);
