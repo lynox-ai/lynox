@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originTokenUrlRefused,
   heldTargets, originAsk, originAskOnce, originCardMail, originDenied, originLookupFailedMandate, originLookupFailedUnattended, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originRunNotice, originUnreadable,
-  isPlainTarget, targetList, TOOLS_WITH_WORDS, type OriginTargets, type SendOrigin,
+  isPlainTarget, targetList, TOOLS_WITH_WORDS, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import { flattenPrompt } from './prompt-value.js';
 
@@ -71,6 +71,27 @@ describe('the run result a trigger\'s owner reads', () => {
         expect(originRunNotice(null, { targets: unread, noun, origin: wf }, lang)).toContain(lang === 'de' ? 'Wende dich an den Inhaber dieser Instanz.' : 'Contact the owner of this instance.');
       }
     }
+    // Every kind of refusal, from either origin, one target or several or none readable, in both
+    // languages: no stand-in left, no name, no way through the chat, no trigger.
+    // A record over the type: a new kind of target fails to compile here until it is listed.
+    const EVERY: Record<TargetNoun, true> = {
+      mail: true, host: true, page: true, tokenUrl: true, document: true, spreadsheet: true,
+      fileMove: true, fileShare: true, folderMove: true, folderPut: true, fileFolderMove: true, calendarAdd: true, calendarChange: true, calendarDelete: true,
+    };
+    const NOUNS = Object.keys(EVERY) as TargetNoun[];
+    const ORIGINS: readonly SendOrigin[] = [wf, trig, { kind: 'triggerRun', name: 'Weekly offer for Mueller', setUpBy: { kind: 'other', who: 'h@x.ch' } }];
+    const TARGETS: readonly OriginTargets[] = [one('t-1'), { values: ['t-1', 't-2'], unreadable: false }, unread];
+    let seen = 0;
+    for (const noun of NOUNS) for (const origin of ORIGINS) for (const targets of TARGETS) for (const lang of ['de', 'en'] as const) {
+      const text = originRunNotice(null, { targets, noun, origin }, lang);
+      for (const word of ['lynoxLeftOutName', 'Mueller', 'h@x.ch', 'lynox im Chat', 'in the chat', 'Trigger "', 'trigger "', 'Trigger', 'trigger']) {
+        expect(text, `${noun} ${origin.kind} ${lang}`).not.toContain(word);
+      }
+      expect(text.startsWith(lang === 'de' ? 'Ein Plan aus einem nicht geteilten Chat ' : 'A plan from an unshared chat ')).toBe(true);
+      seen++;
+    }
+    expect(seen).toBe(NOUNS.length * ORIGINS.length * TARGETS.length * 2);
+
     // Control: with its name, the trigger's notice names the workflow and the way through the chat.
     expect(originRunNotice('Weekly offer', { targets: one('x@evil.example'), noun: 'mail', origin: wf }, 'en')).toBe(
       'The trigger "Weekly offer" did not send to "x@evil.example": you did not name this recipient; it comes from the workflow "Weekly offer for Mueller". A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.');
