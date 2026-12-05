@@ -433,7 +433,7 @@ describe('the owner\'s question in German (U-536)', () => {
       `Google Drive: move file: you did not name the file "${FILE}" or the folder "${FOLDER}". lynox cannot tell where they come from. lynox knows only their IDs, not their names or owners. Move it anyway?\n\nA yes applies to this one action only.`);
   });
 
-  it('the fixed words are lynox\'s own text, never shown as a value: only the tool\'s words, the IDs and the line on the yes are', () => {
+  it('the fixed words are lynox\'s own text, never shown as a value: only the IDs are, each without the quotes around it', () => {
     for (const [tool, input, noun, values, words] of [
       ['google_drive', { action: 'move' }, 'fileFolderMove', [FILE, FOLDER], ['Google Drive: Datei verschieben', 'Google Drive: move file']],
       ['google_drive', { action: 'move' }, 'folderMove', [FOLDER], ['Google Drive: Datei verschieben', 'Google Drive: move file']],
@@ -442,11 +442,12 @@ describe('the owner\'s question in German (U-536)', () => {
     ] as const) {
       for (const lang of ['de', 'en'] as const) {
         for (const origin of [read, unknown]) {
-          const shown = promptSegments(originAsk(tool, { ...input }, noun, { values: [...values], unreadable: false }, origin, lang)).filter((p) => p.kind === 'value').map((p) => p.text);
-          expect(shown.slice(1, -1), `${noun} ${lang} ${origin.kind}`).toEqual(values.map((v) => `"${v}"`));
-          expect(shown).toHaveLength(values.length + 2);
-          expect(shown[0]).toBe(lang === 'de' ? words[0] : words[1]);
-          expect(shown.at(-1)).toBe(lang === 'de' ? 'Ein Ja gilt nur für diesen einen Vorgang.' : 'A yes applies to this one action only.');
+          const segments = promptSegments(originAsk(tool, { ...input }, noun, { values: [...values], unreadable: false }, origin, lang));
+          const shown = segments.filter((p) => p.kind === 'value').map((p) => p.text);
+          const frame = segments.filter((p) => p.kind === 'frame').map((p) => p.text).join('');
+          expect(shown, `${noun} ${lang} ${origin.kind}`).toEqual([...values]);
+          expect(frame.startsWith(`${lang === 'de' ? words[0] : words[1]}: `)).toBe(true);
+          expect(frame.endsWith(lang === 'de' ? '\n\nEin Ja gilt nur für diesen einen Vorgang.' : '\n\nA yes applies to this one action only.')).toBe(true);
         }
       }
     }
