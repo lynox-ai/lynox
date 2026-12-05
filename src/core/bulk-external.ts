@@ -31,7 +31,7 @@ import { assertHostPolicy, fetchPinned, StoreRequestRefusedError, type HostPolic
 import type { StorePass } from './store-pass.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import { urlScanForms } from './url-scan-forms.js';
-import { BulkRedirectError, BulkSecretError, BulkWriterHalt, type TargetWriter } from './bulk-apply.js';
+import { BulkRedirectError, BulkSecretError, BulkWriterHalt, BulkWriterStopped, type TargetWriter } from './bulk-apply.js';
 import { isMailProviderTarget } from './bulk-mail-targets.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { BULK_HALT_REASONS, BULK_REQUEST_TIMEOUT_MS } from './bulk-ledger.js';
@@ -97,6 +97,8 @@ export const BULK_RETRY_AFTER_CAP_MS = 60_000;
 /** How long an external write waits on a spent profile rate limit that cannot say when it frees
  *  up, or frees up later than {@link BULK_RETRY_AFTER_CAP_MS}, before failing the target. */
 const PROFILE_LIMIT_WAIT_MS = 1_000;
+/** How often a writer's pause reads the owner's stop: the longest a stop waits on a pause. */
+export const BULK_PAUSE_STOP_CHECK_MS = 1_000;
 /** Added to a profile limit's own refill time, so the request after the wait finds it refilled. */
 const PROFILE_REFILL_MARGIN_MS = 50;
 /** One request's own deadline; defined with the claim bound derived from it. */
@@ -752,6 +754,10 @@ export function externalWriter(client: ExternalClient, opts: {
    *  own way (`shopifySavedForm`). Taken from the same answer as the image, never from a read of
    *  its own; null where the answer holds none. */
   titleOf?: (value: unknown) => string | null;
+  /** Whether the owner stopped the run: read while the writer pauses on a rate limit, which then
+   *  ends at once and sends nothing more to the target ({@link BulkWriterStopped}). A read that
+   *  fails is no stop; the loop reads the stop again between targets. */
+  stopped?: () => boolean;
 } = {}): TargetWriter {
   const method = opts.method ?? 'PATCH';
   const io: TargetIo = opts.io ?? {
@@ -759,6 +765,27 @@ export function externalWriter(client: ExternalClient, opts: {
     write: (key, value, onSend, onRefused) => client.write(key, method, value, undefined, onSend, onRefused),
   };
   const sleep = opts.sleep ?? (async (ms: number): Promise<void> => { await new Promise((r) => setTimeout(r, ms)); });
+  const stopped = (): boolean => {
+    try {
+      return opts.stopped?.() === true;
+    } catch {
+      return false;
+    }
+  };
+  // The pause in slices, the owner's stop read before each and once more before the next request.
+  const pause = async (ms: number): Promise<void> => {
+    if (opts.stopped === undefined) { await sleep(ms); return; }
+    let left = ms;
+    // run-group-starter: bounded by `ms` (at most the Retry-After cap); each slice awaits, and the
+    // loop ends at once on the owner's stop.
+    for (;;) {
+      if (stopped()) throw new BulkWriterStopped();
+      if (left <= 0) return;
+      const slice = Math.min(left, BULK_PAUSE_STOP_CHECK_MS);
+      await sleep(slice);
+      left -= slice;
+    }
+  };
   const call = async (once: () => Promise<ExternalRead>): Promise<ExternalRead> => {
     let got = await once();
     if (got.kind === 'retry_after' || got.kind === 'rate_limited') {
@@ -769,8 +796,8 @@ export function externalWriter(client: ExternalClient, opts: {
       // pass on that budget, between two targets, with a halt a resume carries on.
       // One that refills later (an hourly or daily limit), or cannot say when, keeps the short
       // wait: the target then fails and the run's failure rules decide, rather than an hour per
-      // request.
-      await sleep(got.kind === 'retry_after' ? got.ms : profileLimitWaitMs(got.ms));
+      // request. The owner's stop ends the wait within a second, and the request is not sent again.
+      await pause(got.kind === 'retry_after' ? got.ms : profileLimitWaitMs(got.ms));
       got = await once();
     }
     switch (got.kind) {
