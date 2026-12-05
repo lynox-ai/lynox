@@ -23,19 +23,21 @@ vi.mock('./bulk-write-forms.js', async (importOriginal) => {
 
 import dns from 'node:dns/promises';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
-import { BulkLedger, BULK_HALT_REASONS, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
+import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
+import type { StoreAttachRefusal } from './shopify-host.js';
 import type { AttachedConnection } from './bulk-connection.js';
 import {
-  BulkHostBudget, externalClient, externalWriter, mintBulkContract, parseBulkContract, planExternal, writeMethodOf,
+  BulkHostBudget, externalClient, externalWriter, mintBulkContract, parseBulkContract, planExternal, refusedAnswer, writeMethodOf,
   type BulkWriteMethod, type ExternalClient,
 } from './bulk-external.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { runBulkPreview } from './bulk-preview.js';
 import { bulkWriterFor, runBulkEffect, type TargetWriter } from './bulk-apply.js';
-import { setPinnedTransportForTests, type PinnedTransportInput } from './network-guard.js';
+import { setPinnedTransportForTests, StoreRequestRefusedError, type PinnedTransportInput } from './network-guard.js';
 import { createToolContext } from './tool-context.js';
 import { TriggerStore } from './trigger-store.js';
 import { WorkerLoop } from './worker-loop.js';
@@ -47,6 +49,7 @@ import { bulkStatusTool } from '../tools/builtin/bulk.js';
 import type { IAgent } from '../types/index.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { shopifySeoEntityFields } from './bulk-shopify.js';
+import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 
 /**
  * Build plan B, the write half (§1.4, §2.3–§2.4, §4 F5/F7): an approved external run is
@@ -72,6 +75,8 @@ interface Shop {
   landThenFail?: Set<string>;
   /** `METHOD path` whose request reaches the shop and whose connection then breaks. */
   dropAfter?: Set<string>;
+  /** Per `METHOD path`, the store's pass refuses the request at the send (`StoreRequestRefusedError`). */
+  passRefuses?: Set<string>;
   /** Per `METHOD path`, the answers of the next requests in order (0: the connection breaks);
    *  once used up, the shop answers as usual. */
   sequence?: Map<string, number[]>;
@@ -96,6 +101,7 @@ function serve(s: Shop): () => void {
     const body = input.body === undefined ? undefined : JSON.parse(input.body.toString('utf8')) as unknown;
     const auth = Object.entries(input.headers).find(([k]) => k.toLowerCase() === 'authorization')?.[1];
     s.requests.push({ method: input.method, path, body, auth });
+    if (s.passRefuses?.has(`${input.method} ${path}`)) throw new StoreRequestRefusedError('Blocked: request to a Shopify store refused: the body names an access token. Do not retry it with a changed body.');
     if (s.dropAfter?.has(`${input.method} ${path}`)) throw new Error('connection reset');
     const next = s.sequence?.get(`${input.method} ${path}`)?.shift();
     if (next === 0) throw new Error('connection reset');
@@ -120,15 +126,26 @@ function serve(s: Shop): () => void {
 
 const url = (i: number | string): string => `https://${HOST}/products/${String(i)}`;
 
-function client(opts: { attach?: boolean; methods?: string[]; contract?: CapabilityContract; rateLimit?: () => string | null; scan?: (text: string) => string | null; connectedAccount?: (url: string) => boolean; connection?: (url: string, method: string) => AttachedConnection | null } = {}): ExternalClient {
+function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; methods?: string[]; contract?: CapabilityContract; rateLimit?: () => string | null; scan?: (text: string) => string | null; connectedAccount?: (url: string) => boolean; connection?: (url: string, method: string) => AttachedConnection | null; renew?: (url: string) => Promise<'renewed' | 'not-run' | 'ineligible' | 'dead' | 'client-misnamed'>; reconnect?: 'ended' | 'client-misnamed' } = {}): ExternalClient {
   return externalClient({
     contract: opts.contract ?? mintBulkContract(HOST, [0, 1, 2, 3, 'x'].map(url)),
     hostPolicy: createToolContext({}),
     ackHosts: undefined,
-    attach: async (u, headers, method) => {
+    attach: async (u, headers, method, out) => {
       opts.methods?.push(method);
-      if (opts.attach === false) return null;
+      if (opts.refuse !== undefined) {
+        if (out) {
+          out.refusal = opts.refuse;
+          if (opts.reconnect !== undefined) out.reconnect = opts.reconnect;
+        }
+        return null;
+      }
+      if (opts.attach === false) {
+        if (opts.reconnect !== undefined && out !== undefined) out.reconnect = opts.reconnect;
+        return null;
+      }
       headers['authorization'] = `Bearer ${TOKEN}`;
+      if (opts.renew !== undefined && out !== undefined) out.renew = () => opts.renew!(u);
       return opts.connection ? opts.connection(u, method) : { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: opts.rateLimit ?? (() => null),
@@ -294,6 +311,249 @@ describe('applying an external run', () => {
     } finally {
       restore();
     }
+  });
+
+  it('names a send without a confirmed write apart from the written targets, and its undo finds it unchanged where it never arrived', async () => {
+    const s = shop();
+    // The second send leaves and the connection drops before the host applies it: lynox sent to
+    // the target, has no answer, and the target still holds its value from before.
+    s.dropAfter = new Set(['PATCH /products/1']);
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
+      expect(s.items.get('/products/1')!['price']).toBe('12.00');
+      // The undo still takes back both, but the page names them apart: one written, one open.
+      expect(ledger.countUndoable(runId)).toBe(2);
+      expect(ledger.countUndoableParts(runId)).toEqual({ written: 1, open: 1 });
+      // Where the head counts written targets, it counts the same one.
+      expect(ledger.getStatus(runId)!.heads?.written).toBe(1);
+
+      s.dropAfter.clear();
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted' WHERE id = ? AND phase = 'writing'`).run(runId);
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      expect(undo.status.total).toBe(2);
+      // Of the two targets it gives a value back, one takes back a write never confirmed.
+      expect(ledger.countUndoOpenTargets(undo.status.id)).toBe(1);
+      expect(ledger.countUndoOpenTargets(runId)).toBe(0);
+      // Only targets that get a value back count: one the undo removes is listed apart.
+      const openSeq = (engineDb.getDb().prepare('SELECT seq FROM bulk_targets WHERE run_id = ? AND source_seq = 1').get(undo.status.id) as { seq: number }).seq;
+      engineDb.getDb().prepare(`UPDATE bulk_targets SET change = 'delete' WHERE run_id = ? AND seq = ?`).run(undo.status.id, openSeq);
+      expect(ledger.countUndoOpenTargets(undo.status.id)).toBe(0);
+      engineDb.getDb().prepare(`UPDATE bulk_targets SET change = 'update' WHERE run_id = ? AND seq = ?`).run(undo.status.id, openSeq);
+      expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(undo.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: contractWriter })).status).toBe('done');
+      expect([s.items.get('/products/0')!['price'], s.items.get('/products/1')!['price']]).toEqual(['12.00', '12.00']);
+      // The open target never held the run's value: the undo finds it as it should be, unchanged,
+      // and does not show it as a target someone changed in between.
+      expect(ledger.getStatus(undo.status.id)).toMatchObject({ conflicts: 0 });
+      expect(ledger.getStatus(undo.status.id)!.heads).toMatchObject({ unchanged: 1, written: 1, conflict: 0 });
+      // Only the undo sent a PATCH to the first target; the open one got no second write.
+      expect(s.requests.filter((r) => r.method === 'PATCH' && r.path === '/products/1')).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('does not name a send the host refused as open, though its undo still reads it', async () => {
+    const s = shop();
+    // The host refuses the second write: it changed nothing there, and the head counts it failed.
+    s.sequence = new Map([['PATCH /products/1', [422]]]);
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
+      expect(s.items.get('/products/1')!['price']).toBe('12.00');
+      expect(ledger.getStatus(runId)!.heads).toMatchObject({ written: 1, failed: 1, unclear: 0 });
+      // The undo takes back both, as before; the page names only the written one.
+      expect(ledger.countUndoable(runId)).toBe(2);
+      expect(ledger.countUndoableParts(runId)).toEqual({ written: 1, open: 0 });
+    } finally {
+      restore();
+    }
+  });
+
+  it('counts a target as unchanged when the hung loop\'s send is refused after another loop found it as planned, and its undo leaves it alone', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }]);
+      const run = ledger.getRunForApply(runId)!;
+      const t0 = Date.now();
+      // Loop A claims the target and sends; its send hangs, without an answer yet.
+      expect(ledger.claimTarget(runId, 0, t0)).toBe(true);
+      expect(ledger.markSent(runId, 0)).toBe(true);
+      // Past the bound loop B takes the target and finds it already as planned: someone else set it.
+      const tB = t0 + BULK_CLAIM_STALE_MS + 1_000;
+      expect(ledger.claimTarget(runId, 0, tB)).toBe(true);
+      expect(ledger.recordApplied(run, 0, 'already', tB, null, null, false, false, tB)).toBe(true);
+      // A's send was open at the find, so the target still counts as written.
+      expect(ledger.getStatus(runId, tB)!.heads).toMatchObject({ written: 1, unchanged: 0 });
+      // Then the host refuses A's send: none of the run's sends landed there.
+      expect(ledger.markRefused(runId, 0)).toBe(true);
+      expect(ledger.getStatus(runId, tB)!.heads).toMatchObject({ written: 0, unchanged: 1 });
+      expect(ledger.getStatus(runId, tB)!.foundAsPlanned).toBe(1);
+      expect(ledger.countUndoable(runId)).toBe(0);
+      // Once the run is done, its undo finds nothing to take back.
+      expect(ledger.setPhase(runId, ['approved'], 'writing')).toBe(true);
+      expect(ledger.finish(run)).toBe(true);
+      expect(ledger.planUndo(runId)).toMatchObject({ ok: false, reason: 'nothing_to_undo' });
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    ['a local run', (runId: string) => { engineDb.getDb().prepare(`UPDATE bulk_runs SET target_system = 'workspace' WHERE id = ?`).run(runId); }, 0],
+    ['a run from before sends were tracked', (runId: string) => { engineDb.getDb().prepare('UPDATE bulk_runs SET unsent_tracked = 0 WHERE id = ?').run(runId); }, 0],
+    ['a target already taken back', (runId: string) => { engineDb.getDb().prepare(`UPDATE bulk_targets SET undone_at = '2026-11-28T12:00:00.000Z' WHERE run_id = ?`).run(runId); }, 0],
+    ['a target found before it was sent to', (runId: string) => { engineDb.getDb().prepare('UPDATE bulk_targets SET found_unsent = 1 WHERE run_id = ?').run(runId); }, 1],
+  ] as const)('sets no found mark on a refusal after the find for %s', async (_what, prepare, found) => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }]);
+      const run = ledger.getRunForApply(runId)!;
+      const t0 = Date.now();
+      expect(ledger.claimTarget(runId, 0, t0)).toBe(true);
+      expect(ledger.markSent(runId, 0)).toBe(true);
+      const tB = t0 + BULK_CLAIM_STALE_MS + 1_000;
+      expect(ledger.claimTarget(runId, 0, tB)).toBe(true);
+      expect(ledger.recordApplied(run, 0, 'already', tB, null, null, false, false, tB)).toBe(true);
+      prepare(runId);
+      expect(ledger.markRefused(runId, 0)).toBe(true);
+      expect(engineDb.getDb().prepare('SELECT found_unsent AS f FROM bulk_targets WHERE run_id = ? AND seq = 0').get(runId)).toEqual({ f: found });
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps a target written when a refused send leaves another send of the run counted', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }]);
+      const run = ledger.getRunForApply(runId)!;
+      const t0 = Date.now();
+      // Two sends, the second written: one refusal leaves the written one counted.
+      expect(ledger.claimTarget(runId, 0, t0)).toBe(true);
+      expect(ledger.markSent(runId, 0)).toBe(true);
+      expect(ledger.markSent(runId, 0)).toBe(true);
+      expect(ledger.recordApplied(run, 0, 'ok', t0, null, null, false, false, t0)).toBe(true);
+      expect(ledger.markRefused(runId, 0)).toBe(true);
+      // No found mark either: the readers that take a written target off `found_unsent = 0` alone
+      // (the probe step among them) keep it.
+      expect(engineDb.getDb().prepare('SELECT found_unsent AS f, unknown_sends AS u FROM bulk_targets WHERE run_id = ? AND seq = 0').get(runId)).toEqual({ f: 0, u: 1 });
+      expect(ledger.getStatus(runId, t0)!.heads).toMatchObject({ written: 1, unchanged: 0 });
+      expect(ledger.countUndoable(runId)).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('counts a target the host refused and someone else then set as planned as unchanged, and its undo leaves it alone', async () => {
+    const s = shop();
+    // The host refuses the second write: the run changed nothing there.
+    s.sequence = new Map([['PATCH /products/1', [422]]]);
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
+      expect(ledger.getStatus(runId)!.heads).toMatchObject({ written: 1, failed: 1 });
+      // Someone else sets that target to the planned value; the resume finds it so.
+      s.items.get('/products/1')!['price'] = '20.00';
+      expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! }).ok).toBe(true);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
+      const patches = (): number => s.requests.filter((r) => r.method === 'PATCH' && r.path === '/products/1').length;
+      expect(patches()).toBe(1);
+      expect(ledger.getStatus(runId)!.heads).toMatchObject({ written: 1, unchanged: 1, failed: 0 });
+      expect(ledger.getStatus(runId)!.foundAsPlanned).toBe(1);
+      expect(ledger.countUndoable(runId)).toBe(1);
+      expect(ledger.getPreview(runId).map((t) => t.written)).toEqual([true, false]);
+
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      expect(undo.status.total).toBe(1);
+      expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+      expect((await runBulkEffect(undo.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: contractWriter })).status).toBe('done');
+      // The first target gets its value back; the value someone else set stays, and no send reached it.
+      expect([s.items.get('/products/0')!['price'], s.items.get('/products/1')!['price']]).toEqual(['12.00', '20.00']);
+      expect(patches()).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('counts an applied target a stale loop sent to after another found it as written, as the head does', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
+      // A loop found the first target as planned, and a loop that had lost its claim sent to it after.
+      engineDb.getDb().prepare('UPDATE bulk_targets SET found_unsent = 1, write_sent = 1 WHERE run_id = ? AND seq = 0').run(runId);
+      expect(ledger.getStatus(runId)!.heads?.written).toBe(2);
+      expect(ledger.countUndoable(runId)).toBe(2);
+      expect(ledger.countUndoableParts(runId)).toEqual({ written: 2, open: 0 });
+    } finally {
+      restore();
+    }
+  });
+
+  it('marks in the undo\'s preview the target that takes back a write never confirmed, not the written one, and keeps the mark once it is taken out', async () => {
+    const s = shop();
+    s.dropAfter = new Set(['PATCH /products/1']);
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted' WHERE id = ? AND phase = 'writing'`).run(runId);
+      // The source's own preview marks nothing: only an undo reads first.
+      expect(ledger.getPreview(runId).filter((x) => x.undoOpen === true)).toHaveLength(0);
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      const seqOf = (sourceSeq: number): number => (engineDb.getDb().prepare('SELECT seq FROM bulk_targets WHERE run_id = ? AND source_seq = ?').get(undo.status.id, sourceSeq) as { seq: number }).seq;
+      const marks = (): Record<number, boolean> => Object.fromEntries(ledger.getPreview(undo.status.id).map((x) => [x.seq, x.undoOpen === true]));
+      expect(marks()).toEqual({ [seqOf(0)]: false, [seqOf(1)]: true });
+      expect(ledger.deselectTarget(undo.status.id, seqOf(1), { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+      // The count leaves it out; the row keeps its mark, for the owner who puts it back.
+      expect(ledger.countUndoOpenTargets(undo.status.id)).toBe(0);
+      expect(marks()).toEqual({ [seqOf(0)]: false, [seqOf(1)]: true });
+    } finally {
+      restore();
+    }
+  });
+
+  it('does not count an undo target the owner took out as one that is checked first', async () => {
+    const s = shop();
+    s.dropAfter = new Set(['PATCH /products/1']);
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted' WHERE id = ? AND phase = 'writing'`).run(runId);
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      expect(ledger.countUndoOpenTargets(undo.status.id)).toBe(1);
+      const openSeq = (engineDb.getDb().prepare('SELECT seq FROM bulk_targets WHERE run_id = ? AND source_seq = 1').get(undo.status.id) as { seq: number }).seq;
+      expect(ledger.deselectTarget(undo.status.id, openSeq, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+      expect(ledger.countUndoOpenTargets(undo.status.id)).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it('counts no open target on a local run, where a write has a known outcome', () => {
+    const run = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'w',
+      targets: [{ key: '/a', before: { absent: false, value: 'old' }, after: 'new' }, { key: '/b', before: { absent: false, value: 'old' }, after: 'new' }],
+    });
+    // One written, one marked sent without a recorded write: locally that send is not open.
+    engineDb.getDb().prepare('UPDATE bulk_targets SET applied_at = 1 WHERE run_id = ? AND seq = 0').run(run.id);
+    engineDb.getDb().prepare('UPDATE bulk_targets SET write_sent = 1 WHERE run_id = ? AND seq = 1').run(run.id);
+    expect(ledger.countUndoableParts(run.id)).toEqual({ written: 1, open: 0 });
+    expect(ledger.countUndoable(run.id)).toBe(1);
   });
 
   it('a failed write that landed stays in the undo after a resume turned its retry into a conflict', async () => {
@@ -617,6 +877,195 @@ describe('applying an external run', () => {
     }
   });
 
+  describe('a 401 to a token the engine can renew (a store connection whose token expires)', () => {
+    it('renews once and sends the same write once more, which lands', async () => {
+      const s = shop();
+      s.sequence = new Map([['PATCH /products/0', [401]]]);
+      const restore = serve(s);
+      try {
+        const renewed: string[] = [];
+        const refused: number[] = [];
+        const c = client({ renew: async (u) => { renewed.push(u); return 'renewed' as const; } });
+        expect((await c.write(url(0), 'PATCH', { price: '13.00' }, undefined, undefined, () => { refused.push(1); })).kind).toBe('ok');
+        expect(renewed).toEqual([url(0)]);
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(2);
+        expect(s.items.get('/products/0')?.['price']).toBe('13.00');
+        // The first send was refused and is reported so, once; the second landed.
+        expect(refused).toEqual([1]);
+      } finally {
+        restore();
+      }
+    });
+
+    it('a token that runs out in the middle of a run is renewed there, and the run writes every target', async () => {
+      const s = shop();
+      // Targets 0 is written on the old token; at target 1 the hour is up.
+      s.sequence = new Map([['PATCH /products/1', [401]]]);
+      const restore = serve(s);
+      try {
+        let renewals = 0;
+        const c = client({ renew: async () => { renewals++; return 'renewed' as const; } });
+        const runId = await approvedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '15' } })), c);
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status).not.toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ applied: 3, failed: 0 });
+        expect(renewals).toBe(1);
+        expect([0, 1, 2].map((i) => s.items.get(`/products/${String(i)}`)?.['price'])).toEqual(['15.00', '15.00', '15.00']);
+      } finally {
+        restore();
+      }
+    });
+
+    for (const [renewal, reason] of [['ineligible', 'storeAccessEnded'], ['not-run', 'unauthorized']] as const) {
+      it(`a 401 whose renewal says ${renewal} halts the run with ${reason}, sent once, resumable`, async () => {
+        const s = shop();
+        s.special.set('PATCH /products/0', { status: 401 });
+        const restore = serve(s);
+        try {
+          const c = client({ renew: async () => renewal });
+          const runId = await approvedRun([0, 1].map((i) => ({ target: url(i), after: { price: '15' } })), c);
+          const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+          expect(out.status).toBe('halted');
+          expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS[reason], applied: 0 });
+          expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+          expect(ledger.listPending(runId)).toEqual([0, 1]);
+        } finally {
+          restore();
+        }
+      });
+    }
+
+    it('a second 401 after the renewal halts the run as before, and nothing is renewed twice', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/0', { status: 401 });
+      const restore = serve(s);
+      try {
+        let renewals = 0;
+        const c = client({ renew: async () => { renewals++; return 'renewed' as const; } });
+        const runId = await approvedRun([0, 1].map((i) => ({ target: url(i), after: { price: '15' } })), c);
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 0 });
+        expect(renewals).toBe(1);
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(2);
+        // Both sends were refused and reported so: the target is unwritten and resumable, not unclear.
+        expect(ledger.listPending(runId)).toEqual([0, 1]);
+      } finally {
+        restore();
+      }
+    });
+
+    it('when nothing was renewed, the request is not sent again', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/0', { status: 401 });
+      const restore = serve(s);
+      try {
+        const c = client({ renew: async () => 'not-run' as const });
+        const refused: number[] = [];
+        expect((await c.write(url(0), 'PATCH', { price: '13.00' }, undefined, undefined, () => { refused.push(1); })).kind).toBe('unauthorized');
+        // A refusal that stands is reported, once.
+        expect(refused).toEqual([1]);
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+      } finally {
+        restore();
+      }
+    });
+
+    for (const [renewal, why] of [['dead', 'ended'], ['ineligible', 'ended'], ['client-misnamed', 'client-misnamed']] as const) {
+      it(`a 401 whose renewal says ${renewal} answers reconnect (${why}), sent once and reported refused once`, async () => {
+        const s = shop();
+        s.special.set('PATCH /products/0', { status: 401 });
+        const restore = serve(s);
+        try {
+          const c = client({ renew: async () => renewal });
+          const refused: number[] = [];
+          expect(await c.write(url(0), 'PATCH', { price: '13.00' }, undefined, undefined, () => { refused.push(1); })).toEqual({ kind: 'reconnect', why });
+          expect(refused).toEqual([1]);
+          expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+        } finally {
+          restore();
+        }
+      });
+    }
+
+    for (const [why, reason] of [['ended', 'storeAccessEnded'], ['client-misnamed', 'storeClientMisnamed']] as const) {
+      it(`a store connection that has to be connected again (${why}) halts the run with its own reason, nothing sent, resumable`, async () => {
+        const s = shop();
+        const restore = serve(s);
+        try {
+          const ok = client();
+          const runId = await approvedRun([0, 1].map((i) => ({ target: url(i), after: { price: '15' } })), ok);
+          const c = client({ attach: false, reconnect: why });
+          const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+          expect(out.status).toBe('halted');
+          expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS[reason], applied: 0 });
+          expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(0);
+          expect(ledger.listPending(runId)).toEqual([0, 1]);
+        } finally {
+          restore();
+        }
+      });
+    }
+
+    it('a 403 is not a token that ran out: no renewal, no second send', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/0', { status: 403 });
+      const restore = serve(s);
+      try {
+        let renewals = 0;
+        const c = client({ renew: async () => { renewals++; return 'renewed' as const; } });
+        expect((await c.write(url(0), 'PATCH', { price: '13.00' })).kind).toBe('unauthorized');
+        expect(renewals).toBe(0);
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+      } finally {
+        restore();
+      }
+    });
+  });
+
+  it('serves beside a failed target whether it was applied and whether a send to it has no clear answer', async () => {
+    // Each its own run, whose first target fails: a redirect on the write after it went out, a
+    // redirect on the read before it, a clear refusal, a server error (no clear answer).
+    const cases: [string, { status: number; headers?: Record<string, string> }, { error: string; sendUnclear: boolean }][] = [
+      ['PATCH', { status: 302, headers: { location: `https://${HOST}/products/9` } }, { error: 'redirect', sendUnclear: true }],
+      ['GET', { status: 302, headers: { location: `https://${HOST}/products/9` } }, { error: 'redirect', sendUnclear: false }],
+      ['PATCH', { status: 422 }, { error: 'write_failed', sendUnclear: false }],
+      ['PATCH', { status: 500 }, { error: 'write_failed', sendUnclear: true }],
+    ];
+    for (const [method, answer, said] of cases) {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const c = client();
+        const runId = await approvedRun([0, 1].map((i) => ({ target: url(i), after: { price: '15' } })), c);
+        s.special.set(`${method} /products/0`, answer);
+        await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(ledger.getPreview(runId)[0], `${method} ${String(answer.status)}`).toMatchObject({ ...said, applied: false });
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  it('serves neither beside a target without an error, and applied beside an error left on an applied target', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([{ target: url(0), after: { price: '15' } }], c);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+      const t = ledger.getPreview(runId)[0]!;
+      expect([t.error, 'applied' in t, 'sendUnclear' in t]).toEqual([null, false, false]);
+      // An error a loop that lost its claim left on a target another loop applied.
+      engineDb.getDb().prepare("UPDATE bulk_targets SET error = 'conflict' WHERE run_id = ? AND seq = 0").run(runId);
+      // Its send stays counted as unanswered after it was recorded; the page shows no error on an
+      // applied target, so that does not reach a sentence.
+      expect(ledger.getPreview(runId)[0]).toMatchObject({ error: 'conflict', applied: true, sendUnclear: true });
+    } finally {
+      restore();
+    }
+  });
+
   it('halts at the first target on a refused or missing credential, leaving it unwritten and resumable', async () => {
     const s = shop();
     s.special.set('PATCH /products/0', { status: 401 });
@@ -641,6 +1090,65 @@ describe('applying an external run', () => {
       expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(noCred) })).status).toBe('halted');
       expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.credential);
       expect(s.requests.length).toBe(before);
+    } finally {
+      restore();
+    }
+  });
+
+  it('halts the write on a pass\'s refusal at the send with its own reason, keeps what was written before, and counts the refusal as no write', async () => {
+    const s = shop();
+    s.passRefuses = new Set(['PATCH /products/1']);
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '15' } })), c);
+      const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+      expect(out.status).toBe('halted');
+      expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.storeRequestRefused, applied: 1, failed: 0, sentUnknown: 0 });
+      // Target 0 stays written; the refused PATCH reached the stub only as the refusal, and target 2 after it was not sent.
+      expect(s.items.get('/products/0')!['price']).toBe('15.00');
+      expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(['/products/0', '/products/1']);
+      expect(refusedAnswer({ kind: 'store_request_refused' })).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it('answers no send for a refusal at the attach, which sent nothing', () => {
+    for (const unsent of [{ kind: 'store_refused', reason: 'shopifyNotCleared' }, { kind: 'reconnect', why: 'ended' }, { kind: 'no_credential' }] as const) {
+      expect([unsent.kind, refusedAnswer(unsent)]).toEqual([unsent.kind, false]);
+    }
+  });
+
+  it('a reconnect goes before a store\'s own cause, and either before a missing credential', async () => {
+    // The attach gives at most one of the two; were it ever to give both, connecting again is
+    // what the run asks for. Nothing is sent either way.
+    const s = shop();
+    const restore = serve(s);
+    try {
+      expect(await client({ refuse: 'shopifyNotCleared', reconnect: 'ended' }).write(url(0), 'PATCH', { price: '13.00' })).toEqual({ kind: 'reconnect', why: 'ended' });
+      expect(await client({ refuse: 'shopifyNotCleared' }).write(url(0), 'PATCH', { price: '13.00' })).toEqual({ kind: 'store_refused', reason: 'shopifyNotCleared' });
+      expect(await client({ attach: false }).write(url(0), 'PATCH', { price: '13.00' })).toEqual({ kind: 'no_credential' });
+      expect(s.requests).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('halts on the store\'s own cause, not on a missing credential, leaving the targets unwritten and pending', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      for (const cause of ['shopifySelfHosted', 'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable'] as const) {
+        engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted'`).run();
+        const c = client({ refuse: cause });
+        const runId = await approvedRun([0, 1].map((i) => ({ target: url(i), after: { price: '15' } })), client());
+        const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+        expect(out.status, cause).toBe('halted');
+        expect(ledger.getStatus(runId), cause).toMatchObject({ haltReason: BULK_HALT_REASONS[cause], applied: 0, failed: 0 });
+        expect(ledger.listPending(runId), cause).toEqual([0, 1]);
+      }
+      expect(s.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
     } finally {
       restore();
     }
@@ -1330,6 +1838,76 @@ describe('the write verb and the one-target probe', () => {
     }
   });
 
+  it('a run whose refused target was found changed at the host on the next pass is not told to write one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await previewedRun([1, 2, 3].map((i) => ({ target: url(i), after: { price: '15.00' } })), c);
+      const checksum = ledger.computeChecksum(runId)!;
+      expect(ledger.approve(runId, { checksum, maxTargets: 1 }).ok).toBe(true);
+      ledger.markSent(runId, 0);
+      ledger.markRefused(runId, 0);
+      expect(ledger.probeBlockFor(runId)?.step).toBe('write_one');
+      // Someone set a third value before writing on: the pass finds a conflict and sends nothing.
+      s.items.get('/products/1')!['price'] = '99.00';
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+      expect(s.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
+      expect(ledger.getStatus(runId)).toMatchObject({ applied: 0, conflicts: 1, sentUnknown: 0 });
+      expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+      // The target is held for the change at the host, not for what it would send.
+      expect(ledger.probeBlockFor(runId)).not.toHaveProperty('stuck');
+    } finally {
+      restore();
+    }
+  });
+
+  it('a run whose refused target then fails on what it would send is not told to write one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await previewedRun([1, 2, 3].map((i) => ({ target: url(i), after: { price: '15.00' } })), c);
+      const checksum = ledger.computeChecksum(runId)!;
+      expect(ledger.approve(runId, { checksum, maxTargets: 1 }).ok).toBe(true);
+      ledger.markSent(runId, 0);
+      ledger.markRefused(runId, 0);
+      expect(ledger.probeBlockFor(runId)?.step).toBe('write_one');
+      // A resume does not try a `secret` target again, and the others find the one place taken.
+      engineDb.getDb().prepare("UPDATE bulk_targets SET error = 'secret' WHERE run_id = ? AND seq = 0").run(runId);
+      expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+      // The one target it could still send failed on what it would send; the never-sent ones only
+      // wait for a place the maximum does not give.
+      expect(ledger.probeBlockFor(runId)?.stuck).toBe('secret');
+      // A second sent target held for another reason: no longer that one reason.
+      ledger.markSent(runId, 1);
+      engineDb.getDb().prepare("UPDATE bulk_targets SET error = 'conflict' WHERE run_id = ? AND seq = 1").run(runId);
+      expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+      expect(ledger.probeBlockFor(runId)).not.toHaveProperty('stuck');
+    } finally {
+      restore();
+    }
+  });
+
+  it('a run with nothing sent whose only target fails on what it would send is not told to write one', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await previewedRun([{ target: url(1), after: { price: '15.00' } }], c);
+      const checksum = ledger.computeChecksum(runId)!;
+      expect(ledger.approve(runId, { checksum, maxTargets: 1 }).ok).toBe(true);
+      expect(ledger.probeBlockFor(runId)?.step).toBe('write_one');
+      // A target that failed on what it would send (`secret`) is not tried again by a resume, so
+      // writing on would send nothing.
+      engineDb.getDb().prepare("UPDATE bulk_targets SET error = 'secret' WHERE run_id = ? AND seq = 0").run(runId);
+      expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+      expect(ledger.probeBlockFor(runId)?.stuck).toBe('secret');
+    } finally {
+      restore();
+    }
+  });
+
   it('a run whose only send got no clear answer is not told to write one: it sends nothing more', async () => {
     const s = shop();
     const restore = serve(s);
@@ -1352,7 +1930,7 @@ describe('the write verb and the one-target probe', () => {
     }
   });
 
-  it('a run whose only send the host clearly refused is not told to write one, though writing on writes it', async () => {
+  it('a run whose only send the host clearly refused is told to write one, and writing on writes that target', async () => {
     const s = shop();
     const restore = serve(s);
     try {
@@ -1362,8 +1940,8 @@ describe('the write verb and the one-target probe', () => {
       expect(ledger.approve(runId, { checksum, maxTargets: 1 }).ok).toBe(true);
       ledger.markSent(runId, 0);
       ledger.markRefused(runId, 0);
-      // Once anything was sent, the step does not claim that writing on writes the probe; here it does.
-      expect(ledger.probeBlockFor(runId)?.step).toBeNull();
+      // The refused target goes again under the maximum of one; the others find the place taken.
+      expect(ledger.probeBlockFor(runId)?.step).toBe('write_one');
       await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
       expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(['/products/1']);
       expect(ledger.probeKey(runId)).toBe(url(1));
@@ -1386,15 +1964,15 @@ describe('the write verb and the one-target probe', () => {
       expect(s.requests.filter((r) => r.method !== 'GET')).toEqual([]);
       expect(ledger.getStatus(runId)).toMatchObject({ phase: 'done', applied: 3 });
       expect([ledger.probeKey(runId), ledger.countUndoable(runId)]).toEqual([null, 0]);
-      // What the model reads: the applied count says these were sent nothing.
+      // What the model reads: the applied count says the run did not write these.
       const agent = { toolContext: { bulkLedger: ledger } } as unknown as IAgent;
       expect(await bulkStatusTool.handler({ run_id: runId }, agent))
-        .toContain('Applied 3 (3 already held the planned value and were sent nothing), failed 0');
+        .toContain('Applied 3 (3 already held the planned value and were not written by this run), failed 0');
       // A target found so and sent to after all (a loop that stalled before its send) counts again.
       expect(ledger.sentCount(runId)).toBe(0);
       ledger.markSent(runId, 0);
       expect(ledger.sentCount(runId)).toBe(1);
-      expect(await bulkStatusTool.handler({ run_id: runId }, agent)).toContain('Applied 3 (2 already held the planned value and were sent nothing)');
+      expect(await bulkStatusTool.handler({ run_id: runId }, agent)).toContain('Applied 3 (2 already held the planned value and were not written by this run)');
     } finally {
       restore();
     }
@@ -2707,6 +3285,8 @@ describe('a send without a clear answer is not sent again', () => {
     // Unclear from the halt on, when the owner decides whether to resume: failed, and not
     // among the targets the resume sends to.
     expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.failureRate, failed: 1, sentUnknown: 1 });
+    // The halt names it as this pass's unclear send, and none as a target that failed.
+    expect(ledger.getStatus(runId)).toMatchObject({ passUnclear: 1, heads: { failed: 0, unclear: 1 } });
     s.special.delete('PATCH /products/0');
     resume(runId);
     return runId;
@@ -2723,7 +3303,7 @@ describe('a send without a clear answer is not sent again', () => {
       expect(second.summary).toContain('1 unclear: sent without a clear answer, not sent again.');
       expect(patches(s)).toEqual(['/products/0', '/products/1', '/products/2', '/products/3', '/products/4']);
       expect(s.items.get('/products/0')!['price']).toBe('12.00');
-      expect(ledger.getStatus(runId)).toMatchObject({ applied: 4, failed: 0, failedOnce: 1, sentUnknown: 1 });
+      expect(ledger.getStatus(runId)).toMatchObject({ applied: 4, failed: 0, failedOnce: 1, sentUnknown: 1, passUnclear: 0 });
       expect(targetErrors(runId)).toEqual(['sent_unknown']);
       // The model reads it too, so it does not plan the run as if that target were open.
       const agent = { toolContext: { bulkLedger: ledger } } as unknown as IAgent;
@@ -2924,11 +3504,14 @@ describe('a send without a clear answer is not sent again', () => {
       try {
         const c = client({ contract: mintBulkContract(HOST, SIXTY.map(url)) });
         const runId = await sixty(s, c);
-        const stop = new AbortController();
-        stop.abort();
         // The stop is read between targets: it takes effect once the first write went out.
         const out = await runBulkEffect(runId, 'bulk_apply', {
-          ledger, trailFor: () => null, writerFor: writerFor(c), signal: stop.signal, ownerStopped: () => patches(s).length > 0,
+          ledger, trailFor: () => null,
+          writerFor: (r) => {
+            const w = writerFor(c)(r)!;
+            // The owner stops the run once the first write went out, whatever came back.
+            return { ...w, read: w.read.bind(w), write: async (...args: Parameters<TargetWriter['write']>) => { try { return await w.write(...args); } finally { ledger.requestStop(runId); } } };
+          },
         });
         expect(out.status).not.toBe('done');
         expect(patches(s)).toEqual(['/products/0']);
@@ -3048,6 +3631,276 @@ describe('a send without a clear answer is not sent again', () => {
       } finally {
         restore();
       }
+    }
+  });
+});
+
+describe('the head counts of an external run', () => {
+  const none = { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
+
+  it('a send without an answer is counted once, as unclear, before and after a resume', async () => {
+    const s = shop();
+    s.dropAfter = new Set(['PATCH /products/0']);
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '15' } })), c);
+      expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) })).status).toBe('halted');
+      const halted = ledger.getStatus(runId)!;
+      // Before the resume the target is both failed and unclear in the counts beside the heads.
+      expect([halted.failed, halted.sentUnknown]).toEqual([1, 1]);
+      expect(halted.heads).toEqual({ ...none, unclear: 1, open: 2 });
+
+      s.dropAfter = new Set();
+      expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! }).ok).toBe(true);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+      const resumed = ledger.getStatus(runId)!;
+      expect(resumed.heads).toEqual({ ...none, unclear: 1, written: 2 });
+      expect(Object.values(resumed.heads).reduce((a, b) => a + b, 0)).toBe(resumed.total);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('a live loop past the claim bound, on its heartbeat', () => {
+  /** A client over `c` that counts the writes it lets through. */
+  const counting = (c: ExternalClient): ExternalClient & { writes: number } => {
+    const out = {
+      writes: 0,
+      get sent() { return c.sent; },
+      track: () => c.track(),
+      get: (u: string, sig?: AbortSignal) => c.get(u, sig),
+      async write(...args: Parameters<ExternalClient['write']>) { out.writes++; return c.write(...args); },
+    };
+    return out;
+  };
+
+  it('counts a send still waiting for its answer past the bound as open, not unclear, and no second loop sends it', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([{ target: url(0), after: { price: '15' } }], c);
+      let at = Date.now();
+      const late = at + 2 * BULK_CLAIM_STALE_MS;
+      const b = counting(c);
+      let heads: unknown = null;
+      let bStatus = '';
+      const a: ExternalClient = {
+        get sent() { return c.sent; },
+        track: () => c.track(),
+        get: (u, sig) => c.get(u, sig),
+        async write(u, m, body, sig, onSend, onRefused) {
+          // The request has left; its answer takes past twice the bound, and the heartbeat beats meanwhile.
+          onSend?.();
+          at = late;
+          await sleep(40);
+          heads = ledger.getStatus(runId, late + 1_000)!.heads;
+          bStatus = (await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(b), now: () => late + 1_000 })).status;
+          return c.write(u, m, body, sig, undefined, onRefused);
+        },
+      };
+      const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(a), now: () => at, claimHeartbeatMs: 5 });
+      expect(out.status).toBe('done');
+      expect(heads).toMatchObject({ unclear: 0, open: 1 });
+      expect(bStatus).toBe('pending');
+      expect(b.writes).toBe(0);
+      expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+      expect(s.items.get('/products/0')!['price']).toBe('15.00');
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps the target through a 429 whose Retry-After wait, with the send before it, runs past the bound: no second loop takes it, and the write lands once', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([{ target: url(0), after: { price: '15' } }], c);
+      s.special.set('PATCH /products/0', { status: 429, headers: { 'retry-after': '60' } });
+      let at = Date.now();
+      const late = at + 2 * BULK_CLAIM_STALE_MS;
+      const b = counting(c);
+      const slept: number[] = [];
+      let bStatus = '';
+      const waitOut = async (ms: number): Promise<void> => {
+        slept.push(ms);
+        s.special.delete('PATCH /products/0');
+        // The wait, with what came before it, runs past twice the bound; the heartbeat beats meanwhile.
+        at = late;
+        await sleep(40);
+        bStatus = (await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(b), now: () => late + 1_000 })).status;
+      };
+      const out = await runBulkEffect(runId, 'bulk_apply', {
+        ledger, trailFor: () => null, now: () => at, claimHeartbeatMs: 5,
+        writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(c, { sleep: waitOut })),
+      });
+      expect(out.status).toBe('done');
+      expect(slept).toEqual([60_000]);
+      expect(bStatus).toBe('pending');
+      expect(b.writes).toBe(0);
+      expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(2);
+      expect(s.items.get('/products/0')!['price']).toBe('15.00');
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('a refusal of a request that never left takes back no send', () => {
+  /** Loop A's client: the first write goes to the store and gets a 429; the retry, after the
+   *  wait, is refused before it leaves (as a blocked address is), so no send of A's is marked. */
+  const blockedRetry = (c: ExternalClient): ExternalClient => {
+    let calls = 0;
+    return {
+      get sent() { return c.sent; },
+      track: () => c.track(),
+      get: (u, sig) => c.get(u, sig),
+      async write(u, m, body, sig, onSend, onRefused) {
+        calls++;
+        if (calls === 1) return c.write(u, m, body, sig, onSend, onRefused);
+        onRefused?.();
+        return { kind: 'blocked' };
+      },
+    };
+  };
+  const row = (runId: string) => engineDb.getDb().prepare('SELECT unknown_sends AS unknown, found_unsent AS found, applied_at AS applied FROM bulk_targets WHERE run_id = ? AND seq = 0')
+    .get(runId) as { unknown: number; found: number; applied: string | null };
+
+  it('keeps another loop\'s written send counted, and the target written', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([{ target: url(0), after: { price: '15' } }], c);
+      s.special.set('PATCH /products/0', { status: 429, headers: { 'retry-after': '1' } });
+      let at = Date.now();
+      const late = at + 2 * BULK_CLAIM_STALE_MS;
+      const waitOut = async (): Promise<void> => {
+        s.special.delete('PATCH /products/0');
+        // A stands still past the bound; loop B takes the target and writes it.
+        at = late;
+        expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c), now: () => late + 1_000 })).status).toBe('done');
+      };
+      await runBulkEffect(runId, 'bulk_apply', {
+        ledger, trailFor: () => null, now: () => at,
+        writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(blockedRetry(c), { sleep: waitOut })),
+      });
+      expect(s.items.get('/products/0')!['price']).toBe('15.00');
+      // B's send landed and stays counted; A's refused retry never left and books nothing.
+      expect(row(runId)).toMatchObject({ unknown: 1, found: 0 });
+      expect(ledger.getStatus(runId, late + 1_000)!.heads).toMatchObject({ written: 1, unchanged: 0 });
+      expect(ledger.countUndoable(runId)).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps another loop\'s unclear send counted, so a find on the resume still counts the target written', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const c = client();
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }], c);
+      s.special.set('PATCH /products/0', { status: 429, headers: { 'retry-after': '1' } });
+      let at = Date.now();
+      const late = at + 2 * BULK_CLAIM_STALE_MS;
+      const waitOut = async (): Promise<void> => {
+        s.special.delete('PATCH /products/0');
+        // B's write lands, and the store answers it with a 502: B cannot tell it landed.
+        s.landThenFail = new Set(['/products/0']);
+        at = late;
+        await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c), now: () => late + 1_000 });
+        s.landThenFail = undefined;
+      };
+      await runBulkEffect(runId, 'bulk_apply', {
+        ledger, trailFor: () => null, now: () => at,
+        writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(blockedRetry(c), { sleep: waitOut })),
+      });
+      expect(s.items.get('/products/0')!['price']).toBe('15.00');
+      expect(row(runId)).toMatchObject({ unknown: 1, applied: null });
+      // A resume finds the target as planned. B's send may be what set it, so the find is not
+      // one the run changed nothing at: the target stays written, and its undo takes it back.
+      expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)!, now: late + 2_000 }).ok).toBe(true);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c), now: () => late + 2_000 });
+      expect(row(runId)).toMatchObject({ unknown: 1, found: 0 });
+      expect(row(runId).applied).not.toBeNull();
+      expect(ledger.getStatus(runId, late + 2_000)!.heads).toMatchObject({ written: 1, unchanged: 0 });
+      expect(ledger.countUndoable(runId)).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+});
+
+// An undo's `delete` comes only from a target its source created, and only a local run creates:
+// an external target is read before it can be approved, and a read finds it or refuses it, never
+// as absent. So every entry an undo removes is one a local run confirmed it wrote, and the undo's
+// `changes.delete` counts only those. These tests hold the chain together for the URL form (the
+// read and the undo) and for a judged run's read; every form records its reads through
+// `recordRead`, whose type takes no absent image.
+describe('an external run never creates', () => {
+  it('refuses a target the host does not have at its read, rather than planning a create', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const runId = await previewedRun([{ target: url(0), after: { price: '15.00' } }, { target: url('x'), after: { price: '20.00' } }]);
+      const rows = engineDb.getDb().prepare('SELECT seq, change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(runId) as { seq: number; change: string; error: string | null }[];
+      expect(rows).toEqual([{ seq: 0, change: 'update', error: null }, { seq: 1, change: 'invalid', error: 'not_found' }]);
+      expect(ledger.getStatus(runId)!.changes.create).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it('gives an undo with no entry to remove, also where a send got no clear answer', async () => {
+    const s = shop();
+    s.dropAfter = new Set(['PATCH /products/1']);
+    const restore = serve(s);
+    try {
+      const runId = await approvedRun([{ target: url(0), after: { price: '15.00' } }, { target: url(1), after: { price: '20.00' } }]);
+      await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted' WHERE id = ? AND phase = 'writing'`).run(runId);
+      // The undo takes back the written target and the open one: the case is not empty.
+      expect(ledger.countUndoableParts(runId)).toEqual({ written: 1, open: 1 });
+      const undo = ledger.planUndo(runId);
+      if (!undo.ok) throw new Error(undo.reason);
+      expect(undo.status.total).toBe(2);
+      expect(undo.status.changes.delete).toBe(0);
+      const changes = engineDb.getDb().prepare('SELECT change FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(undo.status.id) as { change: string }[];
+      expect(changes.map((c) => c.change)).toEqual(['update', 'update']);
+    } finally {
+      restore();
+    }
+  });
+
+  // A judged run reads its targets with the rule's template as the after-state; the read decides
+  // the same way. The list and Shopify forms have their own tests beside their readers
+  // (bulk-list-read.test.ts, bulk-shopify.test.ts).
+  it('refuses a target the host does not have at a judged run\'s read, rather than planning a create', async () => {
+    const s = shop();
+    const restore = serve(s);
+    try {
+      const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
+      const targets = planExternal([url(0), url('x')].map((target) => ({ target, after: judgeTemplate(rule) })), HOST, detectSecretInContent);
+      const out = ledger.recordExternalPlan({
+        createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, targets, judge: rule,
+        contract: mintBulkContract(HOST, targets.filter((t) => !('invalid' in t)).map((t) => t.key)),
+      });
+      if (!out.ok) throw new Error(out.reason);
+      const runId = out.status.id;
+      expect(ledger.resumePreview(runId, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(runId)!.hash, costCapUsd: 1 }).ok).toBe(true);
+      const read = await runBulkPreview(runId, { ledger, clientFor: () => client(), budget: new BulkHostBudget(10_000, 0), sleep: noSleep });
+      expect(read.status).toBe('done');
+      // Both targets were asked for at the host: the refusal is the read's answer, not the plan's.
+      expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /products/0', 'GET /products/x']);
+      const rows = engineDb.getDb().prepare('SELECT seq, change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(runId) as { seq: number; change: string; error: string | null }[];
+      expect(rows).toEqual([{ seq: 0, change: 'update', error: null }, { seq: 1, change: 'invalid', error: 'not_found' }]);
+      expect(ledger.getStatus(runId)!.changes.create).toBe(0);
+    } finally {
+      restore();
     }
   });
 });

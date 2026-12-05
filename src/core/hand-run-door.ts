@@ -25,6 +25,15 @@ import type { RequestPrincipal } from './request-principal.js';
 
 declare const handRunMarkerBrand: unique symbol;
 
+/**
+ * The effects whose run can be a test by hand: an agent run or a workflow. A reminder's run is a
+ * notification on the owner's devices and a backup's run is a backup on the owner's disk, so
+ * their test would be the real result. Not listed means refused: a new effect starts closed. The
+ * list holds only before the owner's stamp: the HTTP route refuses an unstamped proposal before
+ * it mints a marker, and `handRunCovers` refuses at the dispatch.
+ */
+export const HAND_TEST_EFFECTS: ReadonlySet<string> = new Set(['run_agent', 'run_workflow']);
+
 /** Opaque. Its only meaning is its identity in the door that minted it. */
 export interface HandRunMarker { readonly [handRunMarkerBrand]: true }
 
@@ -58,6 +67,29 @@ export function runAsHandRun<T>(triggerId: string, fn: () => Promise<T>): Promis
  * way the schedule is left as it was. */
 export function isHandRunOf(triggerId: string): boolean {
   return handRunScope.getStore() === triggerId;
+}
+
+/**
+ * A test run by hand, as decided at dispatch: set only around the run of a proposal the door let
+ * through (worker-loop.ts, `runAsTestRun` beside `runAsHandRun`). Its own scope, not the hand-run
+ * one: that one also wraps a refusal recorded for a start by another person (a mandate's start of
+ * a STAMPED plan included), whose notices still reach the owner.
+ */
+const testRunScope = new AsyncLocalStorage<string>();
+
+export function runAsTestRun<T>(triggerId: string, fn: () => Promise<T>): Promise<T> {
+  return testRunScope.run(triggerId, fn);
+}
+
+/**
+ * Whether the code running now belongs to ANY test run by hand. What leaves a test is the
+ * starter's only: no push reaches the owner or every device from inside it (worker-loop.ts,
+ * `#notify`, and the escalations it skips), and its question is put to the starter alone. The
+ * owner never confirmed the text a test runs on, so the owner's lock screen is not where its
+ * words may land.
+ */
+export function inAnyTestRun(): boolean {
+  return testRunScope.getStore() !== undefined;
 }
 
 /**

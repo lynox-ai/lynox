@@ -35,11 +35,18 @@ let isLoading = $state(false);
  * registry. `awaiting_input` is derived server-side from a pending prompt. */
 export type ThreadRunStatus = ActiveRunStatus;
 let runStatusByThread = $state<Record<string, ThreadRunStatus>>({});
+/** For the owner: the member each thread's test question waits for (U-529). */
+let testQuestionOfByThread = $state<Record<string, string>>({});
 
 /** Live-run status for a thread, or `undefined` when the thread has no active
  * run. Drives the pulsing status dot in the thread-history nav. */
 export function getRunStatus(id: string): ThreadRunStatus | undefined {
 	return runStatusByThread[id];
+}
+
+/** The member a thread's question waits for, where it is a test question the owner may not answer. */
+export function getTestQuestionOf(id: string): string | undefined {
+	return testQuestionOfByThread[id];
 }
 
 async function pollActiveRuns(): Promise<void> {
@@ -48,18 +55,22 @@ async function pollActiveRuns(): Promise<void> {
 	// dots clear rather than pulsing forever during an outage. The indicator
 	// means "runs the engine currently reports as live" — no report → none.
 	let next: Record<string, ThreadRunStatus> = {};
+	let testOf: Record<string, string> = {};
 	try {
 		const res = await fetch(`${getApiBase()}/runs/active`);
 		if (res.ok) {
 			for (const run of parseActiveRuns(await res.json())) {
 				next[run.threadId] = run.status;
+				if (run.testQuestionOf !== undefined) testOf[run.threadId] = run.testQuestionOf;
 			}
 		}
 	} catch {
 		// Non-critical — the indicator is additive; never block the UI on it.
 		next = {};
+		testOf = {};
 	}
 	runStatusByThread = next;
+	testQuestionOfByThread = testOf;
 }
 
 /** Poll GET /api/runs/active so the nav can mark threads with a live run.

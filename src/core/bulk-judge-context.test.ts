@@ -7,7 +7,7 @@ import { OWNER_PRINCIPAL } from './request-principal.js';
 import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
 import { BulkLedger } from './bulk-ledger.js';
-import { bulkPlanTool } from '../tools/builtin/bulk.js';
+import { bulkPlanTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
 import { dataStoreColumns } from './bulk-plan.js';
 import { JUDGE_MAX_FIELDS, normalizeJudgeRule } from './bulk-judge-rule.js';
@@ -75,7 +75,7 @@ afterEach(() => {
 
 async function plan(skus: string[], judge: unknown): Promise<string> {
   writeFileSync(join(dir, 'workspace', 'skus.csv'), ['target', ...skus].join('\n'));
-  const out = await bulkPlanTool.handler(
+  const out = await bulkPlanAnswer(
     { target_system: 'data_store', target_collection: 'products', source_file: 'skus.csv', judge }, agent(),
   );
   const m = /Bulk run ([0-9a-f-]{36})/.exec(out);
@@ -219,7 +219,7 @@ describe('judgeContext: the two credential checks', () => {
   // The second check's own witness is the credential spread over two fields' JSON, below: every
   // case here the first check already finds.
   it('finds one a hidden character splits, which no reading as written shows whole', () => {
-    const split = 'key sk-​live-abc';
+    const split = 'key sk-\u200Blive-abc';
     expect(hiddenCharIndexes(split).length).toBeGreaterThan(0);
     expect(scan(split)).toBeNull();
     expect(judgeContext({ d: split }, ['d'], check)).toEqual({ secretField: 0 });
@@ -279,7 +279,7 @@ describe('judgeContext: what is sent', () => {
   });
 
   it('removes hidden characters from what it sends', () => {
-    expect(sent({ a: 'Bio​-Baumwolle', t: ['x​y'] }, ['a', 't'])).toEqual({ a: 'Bio-Baumwolle', t: ['xy'] });
+    expect(sent({ a: 'Bio\u200B-Baumwolle', t: ['x\u200By'] }, ['a', 't'])).toEqual({ a: 'Bio-Baumwolle', t: ['xy'] });
   });
 
   it('cuts a text past its bound, marked', () => {

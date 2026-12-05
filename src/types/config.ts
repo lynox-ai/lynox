@@ -39,6 +39,9 @@ export interface AbortScope {
 
 export interface AgentConfig {
   name:             string;
+  /** The instance's configured language (`config.language`), from which the agent's
+   *  confirmation dialogs take theirs (`noticeLanguage`). */
+  language?:        string | undefined;
   model:            string;
   systemPrompt?:    string | undefined;
   tools?:           ToolEntry[] | undefined;
@@ -221,6 +224,12 @@ export interface AgentConfig {
    * issues the call. Undefined for ad-hoc Agents built outside a Session.
    */
   toolResultBlobStore?: import('../core/tool-result-blob-store.js').ToolResultBlobStore | undefined;
+  /** The conversation's search results; the session and a spawning parent pass theirs. */
+  searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
+  /** The files the conversation's create calls made; the session and a spawning parent pass theirs. */
+  createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
+  /** The conversation's allowed link targets (`AllowedTargets`); the session and a spawning parent pass theirs. */
+  allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
   /**
    * Eager-persist hook fired at every stable point in the agent loop (after
    * assistant message, after tool_results). Lets the Session checkpoint
@@ -743,8 +752,12 @@ export interface LynoxUserConfig {
    * inside. It does NOT gate: the LLM provider call (separate client), push
    * notifications, error reporting, IMAP/SMTP mail, voice transcribe/TTS, or
    * a shell command outside sidecar mode (in sidecar mode with the egress
-   * proxy, a shell command reaches only the exact host names this policy lets
-   * http_request reach; src/shell-sidecar/egress.ts) — each is its own
+   * proxy, a shell command reaches only what src/shell-sidecar/egress.ts
+   * registers: under allow-all and no policy every host, until a tool round
+   * starts after the conversation took in foreign content; then, and under
+   * guarded, exact host names this policy names plus hosts the owner typed,
+   * and under guarded before that round a connected API's host;
+   * under allow-list the list; under deny-all none) — each is its own
    * separately-configured egress surface. A cross-integration air-gap is a separate control.
    *
    * ⚠ What that costs you if you have already set 'deny-all': a connected
@@ -957,7 +970,7 @@ export type PluginExport = (ctx: PluginContext) => { tools?: ToolEntry[] | undef
  *  shown for self-host → managed migration). `contact_cta` points to
  *  a quota-change channel (typical for managed → support@). */
 export interface CapabilityLock {
-  reason: 'managed-tier' | 'env-override' | 'capability-missing';
+  reason: 'managed-tier' | 'env-override' | 'capability-missing' | 'shopify-exchange';
   upgrade_cta?: { href: string; label: string } | undefined;
   contact_cta?: { href: string; label: string } | undefined;
 }
@@ -972,5 +985,8 @@ export interface CapabilityLock {
  *   providers (Anthropic, Mistral) stay switchable.
  * `custom_provider_endpoints`: free-text base_url tiles disabled (Managed).
  *   Mirror in code: catalog entries with `requires_base_url === true`.
+ * `mistral_provider`: the Mistral tile disabled, on an instance connected to a Shopify store
+ *   (`contained-providers.ts`: Mistral is off its provider list, and a pick of it goes back to
+ *   Anthropic at boot, `exchange-provider-reset.ts`).
  */
-export type CapabilityLocks = Partial<Record<'provider' | 'custom_provider_endpoints' | 'limits' | 'custom_endpoints' | 'context_window' | 'thinking_effort' | 'tier_preset', CapabilityLock>>;
+export type CapabilityLocks = Partial<Record<'provider' | 'custom_provider_endpoints' | 'mistral_provider' | 'limits' | 'custom_endpoints' | 'context_window' | 'thinking_effort' | 'tier_preset', CapabilityLock>>;
