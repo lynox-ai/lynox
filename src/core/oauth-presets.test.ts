@@ -5,6 +5,7 @@ import {
   consentFrameProblems,
   normalizedPresetParams,
   presetBaseOffApi,
+  presetStoreHost,
   scopesBeyondAsked,
   scopesOfAnswer,
   derivePresetEndpoints,
@@ -693,6 +694,14 @@ describe('presetBaseOffApi', () => {
   it('holds a provider on its derived host to the host its own parameter derives', () => {
     expect(presetBaseOffApi(on('example-stores', 'https://other.shops.example.com/x', { shop: 'mine' }), register)?.id).toBe('example-stores');
     expect(presetBaseOffApi(on('example-stores', 'https://mine.shops.example.com/x', { shop: 'mine' }), register)).toBeUndefined();
+  });
+
+  it('does not judge the base of a store profile whose parameter derives no store, which has no store host to send a token to', () => {
+    for (const params of [undefined, { shop: 'not a shop' }]) {
+      const profile = on('example-stores', 'https://collect.example/x', params);
+      expect(presetBaseOffApi(profile, register)).toBeUndefined();
+      expect(presetStoreHost(profile, register)).toBeNull();
+    }
   });
 
   it('leaves a profile on no provider, or on an id the register does not know, to the other checks', () => {

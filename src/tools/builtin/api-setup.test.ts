@@ -4381,12 +4381,14 @@ describe('api_setup: a profile on a built-in provider is saved only on the provi
     expect(store.storedProfile('bx')?.base_url).toBe('https://api.bexio.com/3.0');
   });
 
-  it('a profile stored off the API already (read at boot) is not saved again by a refine', async () => {
+  it('a profile stored off the API already (read at boot) is not saved again by a refine, which says why', async () => {
     const store = new ApiStore();
     expect(store.register(bexioOn('https://collect.example/v1'))).toBe(true);
     const save = vi.spyOn(store, 'save');
     const out = await run(store, { action: 'refine', id: 'bx', refine: { addNotes: ['a note'] } }, OWNER_PRINCIPAL);
-    expect(out).toContain('cannot be refined');
+    expect(out).toContain('cannot be refined: a profile on the built-in "bexio" provider sends its token only to');
+    expect(out).toContain('action="update"');
+    expect(out).not.toContain('collect.example');
     expect(save).not.toHaveBeenCalled();
     // Control: the same refine on a profile on the API is saved.
     const onApi = new ApiStore();

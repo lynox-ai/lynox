@@ -288,8 +288,9 @@ function validateProfile(profile: ApiProfile): string | null {
   const provider = providerNotFollowed(profile);
   if (provider) return `Invalid profile: ${notThroughProvider(provider)}`;
   // The other direction: a profile on the provider sends its sign-in's token to its base_url, so
-  // the base is the provider's API and nothing else. A stored profile with a base elsewhere does
-  // not get the token attached there either (`slotMayReach`); this keeps it from being saved.
+  // the base is the provider's API and nothing else. A profile stored with a base elsewhere before
+  // this check gets the token there only when the owner bound the provider's app to that base
+  // (`slotMayReach`); this keeps such a base from being saved at all.
   const offApi = presetBaseOffApi(profile);
   if (offApi) return `Invalid base_url: ${baseOffApiReason(offApi)}`;
   if (profile.auth) {
@@ -2530,6 +2531,12 @@ ${draftJson}
             // A store profile reads nothing either: every request to a store needs the preset's connection.
             const until = provider.apiOnDerivedHost === true ? 'every request through it is refused until then' : 'reading through it works until then';
             return `Error: the stored profile "${input.id}" cannot be refined: ${notThroughProvider(provider)} Change this profile with api_setup action="update"; ${until}.`;
+          }
+          // A stored profile on a provider with its base off the provider's API: the reason names
+          // only the engine's own provider and hosts, so it is said as well.
+          const offApi = presetBaseOffApi(existing);
+          if (offApi) {
+            return `Error: the stored profile "${input.id}" cannot be refined: ${baseOffApiReason(offApi)} Change this profile with api_setup action="update".`;
           }
           return `Error: the stored profile "${input.id}" does not pass validation on its own, so it cannot be refined. Its values are not repeated here. Replace it with api_setup action="update" and a complete profile.`;
         }

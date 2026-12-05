@@ -840,8 +840,9 @@ export function presetBaseOffApi(
     // Read as the save stores it: a store name in capitals is the lower-case store.
     const params = profile.auth?.oauth?.preset_params;
     const stored = params === undefined ? undefined : normalizedPresetParams(preset, params);
-    // A parameter that derives no host is the save's to refuse, with its own reason. Such a
-    // profile has no store host, so no token is minted for it or attached anywhere (`presetStoreHost`).
+    // A parameter that derives no host leaves the profile without a store host: the save keeps it
+    // with a note on the parameter, and no token is minted for it or attached anywhere
+    // (`presetStoreHost` is null). So its base carries nothing and is not judged here.
     if ('kind' in derivePresetEndpoints(preset.id, stored, register)) return undefined;
     const asStored = { base_url: profile.base_url, auth: { type: 'oauth2', oauth: { preset_id: preset.id, preset_params: stored } } };
     return presetStoreHost(asStored, register) === null ? preset : undefined;

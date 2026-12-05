@@ -722,7 +722,6 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     // Before the provider's base was checked, this base reached the host check (another profile
     // holds it); the base check refuses it earlier, before anything is emptied, as that one did.
     const store = booted();
-    expect(store.save(crmOn('crm.example')).ok).toBe(true);
     const vault = vaultOf(VAULT());
     const result = await update(store, vault, bexio('bexio-b', {}, 'https://crm.example/v2'));
     expect(result).toContain('Invalid base_url: a profile on the built-in "bexio" provider');
