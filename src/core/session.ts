@@ -2111,15 +2111,26 @@ export class Session {
         } catch (fullErr: unknown) {
           // The full record failed (the error text's encryption, the write): record the end and
           // the spend on their own, as the success path does.
-          // An error's text goes to the log only through the egress rule: reduced for a contained thread.
-          const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
-          const fullMsg = errorText(fullErr, reduce);
+          let endErr: unknown;
+          let kept = false;
           try {
             runHistory.updateRun(this.currentRunId, failedEnd);
-            console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the error text`);
-          } catch (endErr: unknown) {
-            const msg = errorText(endErr, reduce);
-            console.warn(`[lynox] run ${this.currentRunId} ended ${failedEnd.status} but its end could not be recorded (${fullMsg}; ${msg}); it stays running`);
+            kept = true;
+          } catch (e: unknown) {
+            endErr = e;
+          }
+          // The log line must not take the place of the run's own error, which is thrown below.
+          try {
+            // An error's text goes to the log only through the egress rule: reduced for a contained thread.
+            const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
+            const fullMsg = errorText(fullErr, reduce);
+            if (kept) {
+              console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the error text`);
+            } else {
+              console.warn(`[lynox] run ${this.currentRunId} ended ${failedEnd.status} but its end could not be recorded (${fullMsg}; ${errorText(endErr, reduce)}); it stays running`);
+            }
+          } catch {
+            // Nothing to add: the run's own error still reaches the caller.
           }
         }
       }

@@ -348,7 +348,7 @@ describe('a finished turn whose end cannot be recorded in full', { timeout: 60_0
 });
 
 describe('a failed turn whose end cannot be recorded in full', { timeout: 60_000 }, () => {
-  const SPEND = 'status, tokens_in, tokens_out, tokens_cache_read, tokens_cache_write, cost_usd, tool_call_count';
+  const SPEND = 'status, stop_reason, tokens_in, tokens_out, tokens_cache_read, tokens_cache_write, cost_usd, tool_call_count';
 
   /** A turn that calls a tool, reports its usage, then fails at the provider. */
   function failAfterUsage(): void {
@@ -364,12 +364,14 @@ describe('a failed turn whose end cannot be recorded in full', { timeout: 60_000
     mockProcess.mockRejectedValue(new Error('provider went away'));
   }
 
-  /** The failed run's status and spend, and its error text. */
-  function endOf(engine: Engine, session: Session): { spend: unknown; errorText: unknown } {
+  /** The failed run's status and spend, and its texts. */
+  function endOf(engine: Engine, session: Session): { spend: unknown; errorText: unknown; responseText: unknown } {
     const db = engine.getRunHistory()!.getDb();
     const spend = db.prepare(`SELECT ${SPEND} FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1`).get(session.sessionId);
-    const { error_text: errorText } = db.prepare('SELECT error_text FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1').get(session.sessionId) as { error_text: unknown };
-    return { spend, errorText };
+    const { error_text: errorText, response_text: responseText } = db
+      .prepare('SELECT error_text, response_text FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1')
+      .get(session.sessionId) as { error_text: unknown; response_text: unknown };
+    return { spend, errorText, responseText };
   }
 
   /** The same failed turn recorded in full, as the reference. */
@@ -377,7 +379,7 @@ describe('a failed turn whose end cannot be recorded in full', { timeout: 60_000
     const engine = await boot();
     const session = engine.createSession();
     failAfterUsage();
-    await expect(session.run('question')).rejects.toThrow();
+    await expect(session.run('question')).rejects.toThrow('provider went away');
     return endOf(engine, session);
   }
 
@@ -386,6 +388,7 @@ describe('a failed turn whose end cannot be recorded in full', { timeout: 60_000
     expect(full.spend, 'control: the failed turn in full has a spend to compare').toMatchObject({ status: 'failed', tokens_out: 340, tokens_cache_read: 800, tokens_cache_write: 150, tool_call_count: 1 });
     expect((full.spend as { cost_usd: number }).cost_usd, 'control: the failed turn in full has a cost').toBeGreaterThan(0);
     expect(full.errorText, 'control: the failed turn in full has its error text').not.toBeNull();
+    expect(full.responseText, 'control: the failed turn in full has its error message as its text').not.toBe('');
 
     const engine = await boot();
     const session = engine.createSession();
@@ -397,14 +400,31 @@ describe('a failed turn whose end cannot be recorded in full', { timeout: 60_000
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     failAfterUsage();
-    await expect(session.run('question')).rejects.toThrow();
+    await expect(session.run('question')).rejects.toThrow('provider went away');
 
     expect(update.mock.calls.some(([, p]) => p.errorText !== undefined), 'the full record was tried').toBe(true);
     const end = endOf(engine, session);
     expect(end.spend).toEqual(full.spend);
     expect(end.errorText).toBeNull();
+    // The run's row starts with an empty text; the second write leaves it as it was.
+    expect(end.responseText).toBe('');
     // The reason the full record failed is logged, not swallowed.
     expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('string or blob too big') && m.includes('kept without the error text'))).toBe(true);
+  });
+
+  it('a log line that throws does not take the place of the run\'s own error: the end and spend are kept and the error reaches the caller', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.errorText !== undefined) throw new Error('string or blob too big');
+      real(id, params);
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => { throw new Error('log sink gone'); });
+    failAfterUsage();
+    await expect(session.run('question')).rejects.toThrow('provider went away');
+    expect(endOf(engine, session).spend).toMatchObject({ status: 'failed', tool_call_count: 1 });
   });
 
   it('when the end of a failed turn cannot be recorded at all, the run stays running and a warning names it', async () => {
