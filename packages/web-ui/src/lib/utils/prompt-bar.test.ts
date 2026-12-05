@@ -68,7 +68,7 @@ describe('the answer bar shows a confirmation as one line of words', () => {
 	});
 
 	it('reads a link-reference definition in the frame as its text, as the card does', () => {
-		expect(shown([f('[a]: https://example.com "\n**Senden?** '), v('x')])).toContain('Senden?');
+		expect(shown([f('[a]: https://example.com "\n**Senden?**"\n'), v('x')])).toContain('Senden?');
 	});
 
 	it('reads a list the frame builds around values, as api_setup does', () => {
@@ -77,7 +77,6 @@ describe('the answer bar shows a confirmation as one line of words', () => {
 
 	it('clears a frame of the slot too, so a slot lost in a link cannot shift a value', () => {
 		const out = promptBarSegments([f(`**A:** ${VALUE_SLOT}[x](`), v('https://example.com'), f(') **B:** '), v('Ordner')]);
-		expect(out.filter((s) => s.kind === 'value').map((s) => s.text)).toEqual(['https://example.com', 'Ordner']);
-		expect(out.map((s) => s.text).join('')).not.toContain(VALUE_SLOT);
+		expect(out.map((s) => (s.kind === 'value' ? `[${s.text}]` : s.text)).join('')).toBe('A: [x]( [https://example.com]) B: [Ordner]');
 	});
 });
