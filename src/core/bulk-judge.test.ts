@@ -923,6 +923,45 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.haltReason).toBeNull();
   });
 
+  it('a loop that no longer holds the lease does not close the run it judged, and says it was displaced', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), { underLease: () => false });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null });
+  });
+
+  it('a loop that holds the lease closes the run with the write it handed the lease', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const seen: string[] = [];
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), {
+      underLease: (write) => { seen.push(ledger.getStatus(id)!.phase); write(); seen.push(ledger.getStatus(id)!.phase); return true; },
+    });
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    expect(seen).toEqual(['planned', 'previewed']);
+  });
+
+  it('an owner\'s stop another engine process wrote while this one judges ends the judging before its next model call', async () => {
+    const id = await plan(['A', 'B', 'C']);
+    expect(start(id, 5).ok).toBe(true);
+    const other = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+    try {
+      const h = harness((user) => {
+        // The loop that lost the lease, in the other process, writes the owner's stop as it is told it.
+        new BulkLedger(other, null).haltPreview(id, BULK_HALT_REASONS.stoppedByOwner);
+        return { data: change({ title: title(user) }), costUsd: 0.01 };
+      });
+      const out = await runBulkJudge(id, h.deps);
+      expect(h.calls).toHaveLength(1);
+      expect(out.status).toBe('halted');
+      expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    } finally {
+      other.close();
+    }
+  });
+
   it('a loop that holds the lease halts with the write it handed the lease', async () => {
     const id = await plan(['A']);
     expect(start(id).ok).toBe(true);

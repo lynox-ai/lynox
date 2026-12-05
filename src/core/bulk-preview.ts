@@ -338,7 +338,10 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   // A filtered list whose every listed product fell out as `not_in_filter` matched nothing either
   // (PRD shopify-preset §22.2 item 7): it says so as a list that listed none does.
   const noneLeft = list === null ? null : shopifyNoneLeftSentence(list.source.filters, ledger.getStatus(runId), say);
-  if (!ledger.finishPreview(runId)) {
+  // Closed under the trigger's run lease, as a halt is: the loop that reads the run on closes it.
+  let finished = false;
+  if (!leased(() => { finished = ledger.finishPreview(runId); })) return displaced();
+  if (!finished) {
     return { status: 'halted', gone: true, summary: summarize(ledger, runId, say.previewStopped, say) };
   }
   return { status: 'done', summary: costed(summarize(ledger, runId, noneLeft ?? say.previewDone, say)) };
@@ -425,7 +428,8 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       if (elements.length < perPage) break;
       if (recorded.added === 0) return halt(BULK_HALT_REASONS.listNoProgress);
     }
-    const closed = ledger.finishList(runId, (keys) => mintBulkContract(host!, keys, source.method ?? undefined));
+    let closed = 'moved' as ReturnType<BulkLedger['finishList']>;
+    if (!leased(() => { closed = ledger.finishList(runId, (keys) => mintBulkContract(host!, keys, source.method ?? undefined)); })) return displaced();
     if (closed === 'moved') {
       return { status: 'halted', gone: true, summary: summarize(ledger, runId, say.listStopped, say) };
     }
@@ -529,7 +533,8 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       // would be the same one.
       if (page.lastId === current.lastId) return halt(BULK_HALT_REASONS.listNoProgress);
     }
-    const closed = ledger.finishList(runId, () => listReadContract(host!, source));
+    let closed = 'moved' as ReturnType<BulkLedger['finishList']>;
+    if (!leased(() => { closed = ledger.finishList(runId, () => listReadContract(host!, source)); })) return displaced();
     if (closed === 'moved') {
       return { status: 'halted', gone: true, summary: summarize(ledger, runId, say.listStopped, say) };
     }
@@ -544,8 +549,8 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     const held = storedHalt(reason);
     return { status: 'halted', ...goneIf(held, reason), summary: costed(summarize(ledger, runId, say.halted('preview', held), say)) };
   }
-  // A halt under the trigger's run lease: a loop another engine process took the trigger over from
-  // does not stop the run that loop reads.
+  // A halt or a close under the trigger's run lease: a loop another engine process took the trigger
+  // over from neither stops nor closes the run that loop reads.
   function leased(write: () => void): boolean {
     if (!deps.underLease) { write(); return true; }
     return deps.underLease(write);

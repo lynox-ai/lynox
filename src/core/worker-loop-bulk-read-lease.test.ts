@@ -237,15 +237,32 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop and its trigge
     expect(lostLease(err)).toBe(0);
   });
 
-  it('a read its owner stops after another process took the lease leaves the run unhalted', async () => {
+  it('a read its owner stops after another process took the lease still halts the run as stopped by its owner, and books nothing', async () => {
+    // The owner's stop reaches the loop that took the run over only by this halt: a read phase has
+    // no stop mark of its own in the ledger.
     const { runId, tid } = readRun(effect);
     const { loop, notify } = makeLoop();
-    read.during = () => { anotherProcessTakesOver(tid); expect(loop.stopTask(tid).kind).toBe('requested'); };
+    let taken: ReturnType<typeof trig> | undefined;
+    read.during = () => { anotherProcessTakesOver(tid); taken = trig(tid); expect(loop.stopTask(tid).kind).toBe('requested'); };
     const err = silenceLog();
     await untilLostLease(loop, err);
-    expect(ledger.getStatus(runId)?.haltReason).toBeNull();
+    expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    expect(trig(tid)).toEqual(taken);
     expect(notify).not.toHaveBeenCalled();
     expect(lostLease(err)).toBe(1);
+  });
+
+  it('a read its owner stops after the loop that took it over listed the run leaves it listed, for the owner to start', async () => {
+    const { runId, tid } = readRun(effect);
+    const { loop } = makeLoop();
+    read.during = () => {
+      anotherProcessTakesOver(tid);
+      other.getDb().prepare('UPDATE bulk_runs SET halt_reason = ? WHERE id = ?').run(BULK_HALT_REASONS.listed, runId);
+      expect(loop.stopTask(tid).kind).toBe('requested');
+    };
+    const err = silenceLog();
+    await untilLostLease(loop, err);
+    expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.listed);
   });
 
   it('a read its owner stops under its own lease halts the run as stopped by its owner', async () => {

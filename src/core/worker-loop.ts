@@ -3142,12 +3142,14 @@ export class WorkerLoop {
       // designed pause: the read chunks across ticks and survives a deploy. Keyed on the
       // signal, every deploy during a preview halted it as "stopped by its owner" and left
       // it for a person to resume.
-      // Under this loop's lease: a loop another engine process took the trigger over from does not
-      // stop the run that loop reads.
+      // Not under this loop's lease, unlike the read's own halts: the owner's stop is an instruction
+      // about the run, not a state of this loop. A read phase has no stop mark in the ledger, so a
+      // loop another engine process took the trigger over from reaches that loop only by this halt,
+      // and the loop stops at its next target. The halt writes only a run still planned and unhalted
+      // (`haltPreview`); the booking stays under the lease.
       if (signal.aborted && ownerStopped()) {
-        const runId = task.bulk_run_id;
-        if (!this.#underRunLease(task, () => { ledger.haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner); })) { logDisplaced(task); return; }
-        this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped');
+        ledger.haltPreview(task.bulk_run_id, BULK_HALT_REASONS.stoppedByOwner);
+        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
         return;
       }
       // A loop another engine process took the trigger over from books nothing and says so once.
@@ -3257,9 +3259,10 @@ export class WorkerLoop {
     }
     if (outcome.status === 'pending') {
       // The owner's stop, not a deadline or shutdown: see `executeBulkPreview`.
+      // Not under this loop's lease: see `executeBulkPreview`.
       if (signal.aborted && ownerStopped()) {
-        if (!this.#underRunLease(task, () => { ledger.haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner); })) { logDisplaced(task); return; }
-        this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped');
+        ledger.haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner);
+        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
         return;
       }
       if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
@@ -4867,7 +4870,7 @@ export class WorkerLoop {
       return;
     }
     const taskManager = this.engine.getTaskManager();
-    if (taskManager) this.#recordRun(taskManager, task.id, summary, 'failed');
+    if (taskManager && this.#recordRun(taskManager, task.id, summary, 'failed').displaced) logDisplaced(task);
   }
 
   /**
