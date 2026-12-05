@@ -161,6 +161,24 @@ describe('the host in the sentences of a run\'s page', () => {
 		expect(unboxedText(target)).not.toContain(HOST);
 	});
 
+	it('boxes the host in the line that says lynox reads the targets, the words around it staying text', async () => {
+		run = ext({ phase: 'planned', checksum: null, total: 4, changes: { update: 4, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		await renderDetail();
+		const line = target.querySelector('[data-testid="bulk-working"]');
+		expect(line?.textContent).toBe(tf('bulk.working.read', { provider: HOST }));
+		expect(hostBoxes(line)).toEqual([HOST]);
+		expect(ownWords(line)).toBe(tf('bulk.working.read', { provider: '' }));
+		expect(unboxedText(target)).not.toContain(HOST);
+	});
+
+	it('names a system lynox names itself as text in that line, with no box', async () => {
+		run = makeRun({ targetSystem: 'workspace', phase: 'planned', checksum: null, total: 4, changes: { update: 4, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		await renderDetail();
+		const line = target.querySelector('[data-testid="bulk-working"]');
+		expect(line?.textContent).toBe(tf('bulk.working.read', { provider: t('bulk.system.workspace') }));
+		expect(hostBoxes(line)).toEqual([]);
+	});
+
 	it('boxes the host and the list\'s address each in its own box in the sentence before reading a list', async () => {
 		const address = `https://${HOST}/api/products?page=1`;
 		run = ext({ phase: 'planned', haltKey: 'awaitingStart', haltReason: 'awaiting start', listFirstPage: address });

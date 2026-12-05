@@ -899,7 +899,8 @@
 			{#if workingStep !== null && followStopped}
 				<p class="text-sm text-text-muted" data-testid="bulk-follow-stopped">{t('bulk.follow.stopped')}</p>
 			{:else if workingLine !== null}
-				<p class="text-sm text-text-muted" data-testid="bulk-working">{tf(workingLine.key, { provider, ...workingLine.params })}</p>
+				<!-- The host stands in the same box as in the title and the target row; without a host the system's name stays text. -->
+				<p class="text-sm text-text-muted" data-testid="bulk-working">{@render hostText(tf(workingLine.key, { provider, ...workingLine.params }))}</p>
 			{/if}
 			{#if bulkWaitsForStart(run) && !run.haltReason}
 				<!-- A run waiting for its start says so in its head („Nächster Schritt“ or „Wartet“) next to
