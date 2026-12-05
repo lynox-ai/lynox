@@ -119,6 +119,7 @@ describe('decodeNameEntities (U-550)', () => {
 
   it('wooProductNameOf decodes the name and drops one that is blank after decoding', () => {
     expect(wooProductNameOf(WOO(11), { name: 'Kanne &amp; Becher' })).toBe('Kanne & Becher');
+    expect(wooProductNameOf(WOO(11), { name: 'Kanne &amp;amp; Becher' })).toBe('Kanne &amp; Becher');
     expect(wooProductNameOf(WOO(11), { name: '&nbsp;' })).toBeUndefined();
   });
 });

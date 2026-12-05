@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
-import { bulkNameWords, bulkProbeTarget, bulkVisibleText } from './bulk-runs.js';
+import { bulkBindAfter, bulkNameWords, bulkProbeTarget, bulkVisibleText } from './bulk-runs.js';
 
 // The probe sentence names its target as U-550 says: the name the store's read answered in the value
 // box, a WooCommerce product's id after it; without a name „Produkt <Zahl>“ for a Shopify product, else
@@ -118,6 +118,20 @@ describe('bulkProbeTarget', () => {
 	});
 });
 
+describe('bulkBindAfter (U-550 N1)', () => {
+	it('takes the punctuation right after a boxed value into its slot, and the rest stays text', () => {
+		expect(bulkBindAfter([{ text: 'at ' }, { slot: 'host' }, { text: '. What the run' }], ['host'])).toEqual([{ text: 'at ' }, { slot: 'host', after: '.' }, { text: ' What the run' }]);
+		expect(bulkBindAfter([{ slot: 'target' }, { text: '.' }], ['target'])).toEqual([{ slot: 'target', after: '.' }]);
+		expect(bulkBindAfter([{ slot: 'field' }, { text: '\u201C alles' }], ['field-not-boxed'])).toEqual([{ slot: 'field', after: '' }, { text: '\u201C alles' }]);
+	});
+
+	it('binds nothing when a space, a word or another slot follows, or nothing at all', () => {
+		expect(bulkBindAfter([{ slot: 'host' }, { text: ' und sieh nach.' }], ['host'])).toEqual([{ slot: 'host', after: '' }, { text: ' und sieh nach.' }]);
+		expect(bulkBindAfter([{ slot: 'host' }, { slot: 'target' }], ['host', 'target'])).toEqual([{ slot: 'host', after: '' }, { slot: 'target', after: '' }]);
+		expect(bulkBindAfter([{ slot: 'host' }], ['host'])).toEqual([{ slot: 'host', after: '' }]);
+	});
+});
+
 describe('the probe sentence (U-550)', () => {
 	it('names a WooCommerce product by its name in the value box, with its id after it', async () => {
 		await render();
@@ -133,6 +147,11 @@ describe('the probe sentence (U-550)', () => {
 		await render();
 		expect(sentence()?.textContent).toBe(expected('Teekanne Gusseisen 0,8 l\u00A0(ID 11)'));
 		expect(t('bulk.target.woo_id')).toBe('(ID {n})');
+		// The host before „. What the run …“ in the confirm sentence keeps its full stop.
+		const confirm = target.querySelector('[data-testid="bulk-probe-confirm"]');
+		const bound = [...(confirm?.querySelectorAll('[data-testid="bulk-bound"]') ?? [])];
+		expect(bound.map((b) => b.textContent)).toContain(`${HOST}.`);
+		expect(bound.find((b) => b.textContent === `${HOST}.`)?.querySelector('[data-testid="bulk-host"]')?.className).toContain('whitespace-normal');
 	});
 
 	it('names a Shopify product by its title in the value box, without an id', async () => {
@@ -141,6 +160,12 @@ describe('the probe sentence (U-550)', () => {
 		await render();
 		expect(sentence()?.textContent).toBe(expected('Kanne Gusseisen', SHOP));
 		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')?.textContent).toBe('Kanne Gusseisen');
+		// A name without an id at the end of a clause keeps the full stop on its box's last line.
+		const bound = sentence()?.querySelector('[data-testid="bulk-bound"]');
+		expect(bound?.querySelector('[data-testid="bulk-probe-name"]')).not.toBeNull();
+		expect(bound?.textContent).toBe('Kanne Gusseisen.');
+		expect(bound?.className).toContain('whitespace-nowrap');
+		expect(bound?.querySelector('[data-testid="bulk-probe-name"]')?.className).toContain('whitespace-normal');
 		expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')).toBeNull();
 	});
 
@@ -149,6 +174,9 @@ describe('the probe sentence (U-550)', () => {
 		await render();
 		expect(sentence()?.textContent).toBe(expected(KEY));
 		expect(sentence()?.querySelector('[data-testid="bulk-probe-key"]')?.textContent).toBe(KEY);
+		const bound = sentence()?.querySelector('[data-testid="bulk-bound"]');
+		expect(bound?.textContent).toBe(`${KEY}.`);
+		expect(bound?.querySelector('[data-testid="bulk-probe-key"]')?.className).toContain('whitespace-normal');
 		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')).toBeNull();
 	});
 

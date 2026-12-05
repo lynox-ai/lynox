@@ -1323,6 +1323,31 @@ export function bulkTemplateParts(template: string, slots: readonly string[], va
 	return parts;
 }
 
+export type BulkPlacedPart = { text: string } | { slot: string; after: string };
+
+/** Punctuation that closes a sentence or a quote right after a value. */
+const BULK_BOUND_AFTER = /^[.,:;!?)\]\u201C\u201D\u2019"\u00BB]+/;
+
+/** A template's parts with the punctuation that directly follows a boxed value (one of `boxed`) taken
+ *  into that slot as `after`, so the page keeps it on the box's last line (U-389 N5, U-550 N1): a full
+ *  stop never starts a line alone. The rest of the text stays a text part. */
+export function bulkBindAfter(parts: readonly BulkTemplatePart[], boxed: readonly string[]): BulkPlacedPart[] {
+	const out: BulkPlacedPart[] = [];
+	for (let i = 0; i < parts.length; i++) {
+		const part = parts[i]!;
+		if ('text' in part) { out.push(part); continue; }
+		const next = parts[i + 1];
+		const after = boxed.includes(part.slot) && next !== undefined && 'text' in next ? (BULK_BOUND_AFTER.exec(next.text)?.[0] ?? '') : '';
+		out.push({ slot: part.slot, after });
+		if (after !== '') {
+			const rest = (next as { text: string }).text.slice(after.length);
+			if (rest !== '') out.push({ text: rest });
+			i++;
+		}
+	}
+	return out;
+}
+
 // A letter, mark, digit, format character or underscore beside a name makes it part of a longer
 // name; so does a dot that a browser reads as a full stop (U+3002, U+FF0E, U+FF61) before a further
 // label, or before what joins a name on (any of HOST_JOINED, such as an escape or a hyphen, or a
