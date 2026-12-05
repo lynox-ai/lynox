@@ -191,6 +191,52 @@ function isPlainRecord<T>(value: T): value is T & Readonly<Record<string, unknow
 }
 
 /**
+ * The fields `sent` names, and every field of `stored` it leaves out. A `null` in `sent` removes the field.
+ * Built with `Object.fromEntries`, which defines each field as the object's own: an assignment of a
+ * field named `__proto__` would set the object's prototype instead, and the key-name checks, which
+ * read own fields only, would not see what it carries.
+ */
+function keptOrSent(stored: Readonly<Record<string, unknown>> | undefined, sent: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const kept = Object.entries(stored ?? {}).filter(([key]) => !Object.hasOwn(sent, key) || sent[key] === undefined);
+  const given = Object.entries(sent).filter(([, value]) => value !== undefined && value !== null);
+  return Object.fromEntries([...kept, ...given]);
+}
+
+/**
+ * The sign-in an `update` saves. A model asked to change one thing (the rate limit) sent `auth`
+ * back with its type and keys only, and the save took that as the whole sign-in: the basic format
+ * and both key names were gone, and every later call over the connection failed. So a field the
+ * update leaves out of `auth` keeps its stored value when the type stays the same, and `null`
+ * removes it. `auth.oauth` is kept the same way, one level down; an object inside it (the
+ * provider's parameters) is taken as sent. Another type is a new sign-in and is taken as sent. So
+ * is an update that sends the sign-in somewhere else (another base origin, token endpoint or
+ * provider); the caller checks that with `sameCredentialEndpoints` on what this returns.
+ */
+function updatedAuth(stored: ApiAuth | undefined, sent: ApiAuth): ApiAuth {
+  const same: unknown = stored !== undefined && stored.type === sent.type ? stored : undefined;
+  const given: unknown = sent;
+  if (!isPlainRecord(given)) return sent;
+  const kept = isPlainRecord(same) ? same : undefined;
+  const auth = keptOrSent(kept, given);
+  const storedOAuth: unknown = kept?.['oauth'];
+  const sentOAuth: unknown = given['oauth'];
+  if (isPlainRecord(sentOAuth)) auth['oauth'] = keptOrSent(isPlainRecord(storedOAuth) ? storedOAuth : undefined, sentOAuth);
+  return auth as unknown as ApiAuth;
+}
+
+/**
+ * Whether two profiles send their credentials to the same places: the origin of `base_url` and
+ * the whole token endpoint (`credentialEndpoints`, what a release is given for). A path on the
+ * same origin is not another place. A stored field kept for an update that moves either one would
+ * send a credential where the user, asked about the move, was not shown that credential going.
+ */
+function sameCredentialEndpoints(a: ApiProfile, b: ApiProfile): boolean {
+  const before = credentialEndpoints(a);
+  const after = credentialEndpoints(b);
+  return before.length > 0 && before.length === after.length && before.every((e) => after.includes(e));
+}
+
+/**
  * The refusal for a `base_url` that names another API version than the one its built-in provider
  * pins (`adminApiVersion`, read under `<apiPathPrefix>api/<version>`), else `null`. A base without
  * a version in its path passes: it names none, so it names no other one.
@@ -477,13 +523,17 @@ function validateProfile(profile: ApiProfile): string | null {
       }
     }
   }
-  if (profile.rate_limit) {
-    const rl = profile.rate_limit;
-    if (rl.requests_per_second !== undefined && (rl.requests_per_second < 0 || !Number.isFinite(rl.requests_per_second))) {
-      return 'Invalid rate_limit.requests_per_second';
+  // A limit written as text ("600/min") was stored as text, and the limiter reads no number from it.
+  const rl: unknown = profile.rate_limit;
+  if (rl !== undefined && rl !== null) {
+    if (!isPlainRecord(rl)) {
+      return 'Invalid rate_limit: must be an object of numbers, for example {"requests_per_minute": 600}, not text';
     }
-    if (rl.requests_per_minute !== undefined && (rl.requests_per_minute < 0 || !Number.isFinite(rl.requests_per_minute))) {
-      return 'Invalid rate_limit.requests_per_minute';
+    for (const field of ['requests_per_second', 'requests_per_minute', 'requests_per_hour', 'requests_per_day'] as const) {
+      const value = rl[field];
+      if (value !== undefined && (typeof value !== 'number' || value < 0 || !Number.isFinite(value))) {
+        return `Invalid rate_limit.${field}`;
+      }
     }
   }
   if (profile.response_shape) {
@@ -2274,7 +2324,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
   },
   definition: {
     name: 'api_setup',
-    description: 'Manage API profiles. Profiles teach you how to correctly use external APIs — endpoints, auth, rate limits, common mistakes, and response shaping.\n\nActions:\n- list / view: read profiles.\n- bootstrap: draft a profile from an OpenAPI spec (`openapi_url`) or a docs page (`docs_url`), then enrich it and call `create`.\n- create / update: pass a complete `profile` object.\n- refine: pass `id` + a `refine` patch (addGuidelines / addAvoid / addNotes / addEndpoints / response_shape / rate_limit) when a call teaches you something new.\n- delete: pass `id`.\n- connect: pass `id` for a link the USER clicks to authorize — show it INSTEAD of asking for a pasted token.\n- fetch_token: pass `id` to run the profile\'s OAuth grant and store the access_token — use INSTEAD of building the token POST by hand.\n- adopt_connection / release_secret / withdraw_release: pass `id` (the last two also `secret_name`).',
+    description: 'Manage API profiles. Profiles teach you how to correctly use external APIs — endpoints, auth, rate limits, common mistakes, and response shaping.\n\nActions:\n- list / view: read profiles.\n- bootstrap: draft a profile from an OpenAPI spec (`openapi_url`) or a docs page (`docs_url`), then enrich it and call `create`.\n- create / update: pass a complete `profile` object. On update, an `auth` field you leave out keeps its stored value while auth.type stays the same; set it to null to remove it.\n- refine: pass `id` + a `refine` patch (addGuidelines / addAvoid / addNotes / addEndpoints / response_shape / rate_limit) when a call teaches you something new.\n- delete: pass `id`.\n- connect: pass `id` for a link the USER clicks to authorize — show it INSTEAD of asking for a pasted token.\n- fetch_token: pass `id` to run the profile\'s OAuth grant and store the access_token — use INSTEAD of building the token POST by hand.\n- adopt_connection / release_secret / withdraw_release: pass `id` (the last two also `secret_name`).',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -2562,6 +2612,30 @@ ${draftJson}
       // `"undefined"` quoted at it. A value that is there and wrong is still refused.
       const sentVersion: unknown = profile.provenance?.schema_version;
       if (profile.provenance && (sentVersion === '2' || sentVersion === undefined)) profile.provenance = { ...profile.provenance, schema_version: 2 };
+      // Read before the sign-in below is merged: lends sees the profile as it will be saved. Every
+      // correction of a field outside `auth` belongs above that block; one below it would make
+      // the check refuse what the save accepts, and the update would drop the stored sign-in.
+      // (The corrections below it touch `auth` only, which the check replaces with the stored one.)
+      // An update keeps the sign-in fields it does not name (`updatedAuth`). Only from a stored
+      // sign-in that passes validation: a profile loaded from a file is not validated on the way
+      // in, and a refusal below quotes the value it refuses, which must be one the model wrote.
+      // The stored sign-in is checked inside the profile this update sends, not inside the stored
+      // one, so a stored field the update replaces (a limit saved as text) does not keep the
+      // sign-in from the very save that repairs it. And only from one this save's author made:
+      // the owner's save of a mandate's profile replaces it and says what it kept
+      // (`adoptionNote`), so it takes none of the mandate's keys without naming them; another's
+      // save of a profile is refused below anyway.
+      if (input.action === 'update' && isPlainRecord(profile.auth)) {
+        const stored = agent.toolContext?.apiStore?.storedProfile(profile.id);
+        const author = isOwnerPrincipal(agent.principal) ? undefined : principalTag(agent.principal);
+        const lends = stored !== undefined && stored.created_by === author && validateProfile({ ...profile, auth: stored.auth }) === null;
+        const merged = lends ? updatedAuth(stored.auth, profile.auth) : undefined;
+        // An update that moves where the sign-in goes (another base origin, token endpoint or
+        // provider parameter) is a new sign-in: it keeps no stored field, no secret slot included.
+        profile.auth = merged !== undefined && stored !== undefined && sameCredentialEndpoints(stored, { ...profile, auth: merged })
+          ? merged
+          : updatedAuth(undefined, profile.auth);
+      }
       // A built-in provider's app names are the provider's, so a profile that leaves them out gets
       // them rather than a refusal. Only a missing name is filled: one the model wrote reaches the
       // check below as written, and a different name is refused there.

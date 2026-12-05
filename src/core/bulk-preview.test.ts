@@ -98,6 +98,7 @@ function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; rateLimit
       return opts.connection?.() ?? { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: () => opts.rateLimit ?? null,
+    rateLimitFreesInMs: () => null,
     scan: detectSecretInContent,
     connectedAccount: () => false,
     recordRead: opts.recordRead ?? null,

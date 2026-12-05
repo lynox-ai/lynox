@@ -74,6 +74,7 @@ function client(): ExternalClient {
       return { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: () => null,
+    rateLimitFreesInMs: () => null,
     scan: () => null,
     connectedAccount: () => true,
     recordRead: (url) => { trailed.push(url); return true; },

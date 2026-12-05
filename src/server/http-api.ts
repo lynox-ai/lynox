@@ -49,7 +49,7 @@ import { scopesBeyondAsked, scopesOfAnswer } from '../core/oauth-presets.js';
 import { builtInPresetOf } from '../core/oauth-presets.js';
 import { buildAuthorizeUrl, decideConnect, isRefusal } from './oauth-connect-decision.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_RESULT_TEXTS, connectedText, connectedWithMoreText, engineLessPageText, exchangeRefusedText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, type OAuthBack, type OAuthLang, type OAuthText, clientIdOnFixedNameText } from './oauth-pages.js';
-import { Engine } from '../core/engine.js';
+import { Engine, RESTORE_SHUTDOWN_BOUND_MS, settlesWithinMs } from '../core/engine.js';
 import type { KnowledgeEntry, KnowledgeStatus } from '../types/memory.js';
 import { promptSegments, flattenPrompt } from '../core/prompt-value.js';
 import { MemoryFacade } from '../core/memory-facade.js';
@@ -17359,6 +17359,29 @@ export class LynoxHTTPApi {
       let restoreAsked = false;
       // One deadline for the whole transfer, set once the bundle's size is known.
       let transferTimer: ReturnType<typeof setTimeout> | undefined;
+      // The person cancelled: the browser closed the stream before the route ended it. The route then
+      // stops before its next step, so no further part and no restore request goes to the target; a
+      // stop before the manifest also ends the target's session (the catch below). A request already
+      // on its way is not called back.
+      // A dropped connection counts the same: the route cannot tell it from a cancel.
+      let cancelled = false;
+      const CANCELLED = new Error('The migration was cancelled.');
+      // Each check takes one turn of the event loop first, in which a closed connection is read: the
+      // socket is destroyed by the end of that turn, whether the browser ended it or reset it. The
+      // response's 'close' comes only in a later phase of the loop, so the check asks the socket: the
+      // export before the manifest gives no turn of its own, and the manifest would go out.
+      const socket = req.socket;
+      const goOn = async (): Promise<void> => {
+        // run-group-starter: fired once per step; it only yields to the event loop and reports no spend.
+        await new Promise<void>((resolve) => { setImmediate(resolve); });
+        if (!socket.destroyed) return;
+        throw CANCELLED;
+      };
+      // A proxy in front of this instance may close a stream that stays quiet for a while (a part may
+      // take two minutes), and a closed stream stops the migration: a comment line keeps it open.
+      // run-group-starter: cleared in the route's `finally`; it only writes a comment line to this stream and reports no spend.
+      const keepAlive = setInterval(() => { res.write(': keep-alive\n\n'); }, 15_000);
+      keepAlive.unref();
       try {
         const crypto = await import('../core/migration-crypto.js');
         const { MigrationExporter } = await import('../core/migration-export.js');
@@ -17405,6 +17428,7 @@ export class LynoxHTTPApi {
          * never reaches the user.
          */
         const ask = async (path: string, init: RequestInit, ms: number, words: (w: 'silent' | 'unreachable' | 'unsent' | 'failed') => MigrationStop): Promise<Response> => {
+          await goOn();
           try {
             return await askTarget(fetchPinned, `${targetUrl}${path}`, init, ms, transfer);
           } catch (err: unknown) {
@@ -17544,6 +17568,7 @@ export class LynoxHTTPApi {
             : null;
 
           // 3. Export + Encrypt
+          await goOn();
           sendEvent('progress', { phase: 'exporting', message: 'Exporting and encrypting data...' });
           exported = exporting(() => exporter.export(transferKey, (p) => {
             sendEvent('progress', { phase: p.phase, message: p.currentName, current: p.currentChunk, total: p.totalChunks });
@@ -17629,6 +17654,7 @@ export class LynoxHTTPApi {
         const restoreUnknown = (w: Why): MigrationStop =>
           new MigrationStop('restore_unreadable', `The target instance's report on restoring the data could not be read: ${why(w, TARGET_BODY_CAPS.restore, '', TARGET_REQUEST_TIMEOUTS_MS.restore)}. Check on the target instance whether your data arrived before you migrate again.`, {}, w);
         let rRes: Response;
+        await goOn();
         try {
           restoreAsked = true;
           rRes = await askTarget(fetchPinned, `${targetUrl}/api/migration/restore`, { method: 'POST', headers: migrationHeaders }, TARGET_REQUEST_TIMEOUTS_MS.restore, transfer);
@@ -17667,6 +17693,9 @@ export class LynoxHTTPApi {
           ...(exportPlain !== undefined ? { plain: exportPlain } : {}),
         });
       } catch (err: unknown) {
+        // A request that was on its way when the browser closed the stream, and failed after it, is a
+        // stop after a cancel too: the socket says so, as it does to the checks between the steps.
+        if (socket.destroyed) cancelled = true;
         // Every text to the user goes through the same cleaning, the guard's and the exporter's too.
         const { askTarget, discardBody, readTargetJson, TARGET_BODY_CAPS, TARGET_BODY_TIMEOUT_MS, TARGET_REQUEST_TIMEOUTS_MS, relayedText: clean, homeAsTilde: ownHomeAsTilde } = await import('../core/migration-target-reply.js');
         // Stopped before the target took the manifest: end its session, so the next attempt is not
@@ -17694,6 +17723,13 @@ export class LynoxHTTPApi {
             // The stop's own words stand. Only the error's kind: its text may carry the target's address.
             process.stderr.write(`[lynox:http] migration: ending the target's session failed (${abortErr instanceof Error ? abortErr.name : 'unknown error'}); a new attempt waits for it to expire\n`);
           }
+        }
+        // Nobody reads the stream any more: the browser has cancelled, or lost it. A request that was
+        // on its way and then failed is named after the cancel, by its code.
+        if (cancelled) {
+          const then = err === CANCELLED ? '' : `, then ${err instanceof MigrationStop ? err.code : 'unknown'}`;
+          process.stderr.write(`[lynox:http] migration: stopped (cancelled${manifestAccepted ? ', after the target took the manifest' : ''}${then})\n`);
+          return;
         }
         // This instance's home directory as ~, before the text is cut: a cut must not leave part of it.
         const message = clean(ownHomeAsTilde(err instanceof Error ? err.message : ''), 2000).trim()
@@ -17732,6 +17768,7 @@ export class LynoxHTTPApi {
         sendEvent('error', { code, params, retry, message: final });
       } finally {
         clearTimeout(transferTimer);
+        clearInterval(keepAlive);
         res.end();
       }
     });
@@ -17854,9 +17891,15 @@ export class LynoxHTTPApi {
       }
 
       // Whether this request took the restore lock, and whether it has scheduled the exit after a
-      // success: a failure before that releases the lock, one after it leaves it to the exit.
+      // success: a failure before that releases the lock (unless the shutdown is left unfinished, see
+      // below), one after it leaves it to the exit.
       let lockTaken = false;
       let exitScheduled = false;
+      // Whether the engine's shutdown began, and whether it ended. One that began and did not end (it
+      // threw, or ran out of `RESTORE_SHUTDOWN_BOUND_MS` and still runs) may leave stores open until
+      // the exit, so the lock stays held until then too.
+      let shutdownBegun = false;
+      let shutdownEnded = false;
       try {
         const importer = this._getMigrationImporter();
         if (!importer) {
@@ -17899,7 +17942,14 @@ export class LynoxHTTPApi {
         importer.holdForRestore();
         // Mails waiting for the inbox classifier are surfaced unclassified rather than classified
         // first, so a backlog does not hold the restore.
-        await this.engine?.shutdown({ inboxBacklog: 'dead-letter' }); // a throw ends here, before the restore: it must not run under an open store
+        // A throw ends here, before the restore: it must not run under an open store. Nor may a
+        // shutdown that does not end hold the instance at 503 with the session in memory: past
+        // `RESTORE_SHUTDOWN_BOUND_MS` nothing is restored and the process restarts.
+        shutdownBegun = true;
+        if (this.engine && !(await settlesWithinMs(this.engine.shutdown({ inboxBacklog: 'dead-letter' }), RESTORE_SHUTDOWN_BOUND_MS))) {
+          throw new Error(`The engine did not finish shutting down within ${String(RESTORE_SHUTDOWN_BOUND_MS / 60_000)} minutes, so nothing was restored. The instance restarts on its own data.`);
+        }
+        shutdownEnded = true;
 
         const verification = importer.restore(undefined, { lockHeld: true });
 
@@ -17918,10 +17968,13 @@ export class LynoxHTTPApi {
       } catch (err: unknown) {
         this._migrationImporter?.cleanup();
         this._migrationImporter = null;
-        if (lockTaken && !exitScheduled) releaseRestoreLock('import');
-        errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
-        // The engine is closed: a restart opens what the restore left.
+        // A shutdown that began and did not end keeps the lock until the exit removes it: nothing else
+        // may replace the data dir while this process may still hold its stores open.
+        if (lockTaken && !exitScheduled && (!shutdownBegun || shutdownEnded)) releaseRestoreLock('import');
+        // A restart opens what the restore left; after a shutdown that did not end, the data dir as it
+        // was, since nothing was restored. Scheduled before the answer is written, as after a success.
         if (this._restoring && !exitScheduled) setTimeout(() => { process.exit(1); }, 1000);
+        errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
       }
     });
 

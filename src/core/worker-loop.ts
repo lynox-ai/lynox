@@ -3318,6 +3318,7 @@ export class WorkerLoop {
           return { id: profile.id, grantId: typeof grantId === 'string' && grantId !== '' ? grantId : null };
         },
         rateLimit: (hostname) => apiStore.checkRateLimit(hostname),
+        rateLimitFreesInMs: (hostname) => apiStore.rateLimitFreesInMs(hostname),
         scan: detectSecretInContent,
         connectedAccount: (url) => connectedAccountProfiles(url, apiStore).length > 0,
         recordRead: bulkReadRecorder(run, auditLog, outwardReadRecorder, httpTarget),
