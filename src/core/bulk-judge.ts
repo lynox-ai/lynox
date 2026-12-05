@@ -59,6 +59,10 @@ export interface BulkJudgeOutcome {
    *  ended before its approval, halted by another pass, or moved on). The summary then cannot say
    *  which; the worker reads it from the ledger. */
   gone?: true | undefined;
+  /** Set on a `halted` outcome when the pass's loop no longer held its trigger's run lease at the
+   *  halt: another engine process took the trigger over and judges the run on. Nothing was
+   *  written; the worker leaves the run to that loop. */
+  displaced?: true | undefined;
 }
 
 /** The model a run's tier resolved to, and the client that reaches it. */
@@ -72,6 +76,9 @@ export interface BulkJudgeDeps {
   ledger: BulkLedger;
   /** Reads an external run's unread targets (the preview's read); asked while any are unread. */
   readTargets?: (() => Promise<BulkPreviewOutcome>) | undefined;
+  /** Runs a halt's write under the trigger's run lease; false when the loop no longer holds it,
+   *  and the write does not happen. Without it a halt is written as it comes. */
+  underLease?: ((write: () => void) => boolean) | undefined;
   /** The run's tier to a model the operator allows, or null when there is none. */
   resolveModel: (tier: ModelTier) => JudgeModel | null;
   /** The managed gate, per call (`fireBeforeRunGate`), told the call's worst case in cents
@@ -679,7 +686,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
     if (!deps.readTargets) return halt(BULK_HALT_REASONS.unavailable);
     const read = await deps.readTargets();
     // A read that found its run no longer its own says so to the worker, which reads why.
-    if (read.status !== 'done') return { status: read.status, summary: read.summary, retryAt: read.retryAt, gone: read.gone };
+    if (read.status !== 'done') return { status: read.status, summary: read.summary, retryAt: read.retryAt, gone: read.gone, displaced: read.displaced };
     if (ledger.listUnread(runId).length > 0) return pending(now() + JUDGE_RETRY_MS, 'Bulk judge has targets left to read.');
   }
 
@@ -945,7 +952,10 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
 
   if (bookingFailed) return halt(BULK_HALT_REASONS.unavailable);
   if (ledger.listUnjudged(runId).length > 0) return pending(now() + JUDGE_RETRY_MS, 'Bulk judge has targets left to judge.');
-  if (!ledger.finishJudge(runId)) {
+  // Closed under the trigger's run lease, as a halt is: the loop that judges the run on closes it.
+  let finished = false;
+  if (!leased(() => { finished = ledger.finishJudge(runId); })) return displaced();
+  if (!finished) {
     return { status: 'halted', gone: true, summary: summarize(ledger, runId, say.judgeStopped, say) };
   }
   // A filtered list whose every product fell out before the judge says that no product matched.
@@ -956,10 +966,19 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   function halt(reason: BulkHaltReason): BulkJudgeOutcome {
     // Only a run still planned and not halted: a run superseded or stopped meanwhile keeps its
     // reason, which is not this pass's to tell; the worker reads it from the ledger (`gone`).
-    ledger.haltPreview(runId, reason);
+    if (!leased(() => { ledger.haltPreview(runId, reason); })) return displaced();
     const held = ledger.getJudgeRun(runId);
     const gone = held === null || held.phase !== 'planned' || held.haltReason !== reason;
     return { status: 'halted', ...(gone ? { gone: true as const } : {}), summary: summarize(ledger, runId, say.halted('judge', reason), say) };
+  }
+  // A halt or a close under the trigger's run lease: a loop another engine process took the trigger
+  // over from neither stops nor closes the run that loop judges.
+  function leased(write: () => void): boolean {
+    if (!deps.underLease) { write(); return true; }
+    return deps.underLease(write);
+  }
+  function displaced(): BulkJudgeOutcome {
+    return { status: 'halted', displaced: true, summary: summarize(ledger, runId, say.judgeStopped, say) };
   }
   function pending(retryAt: number, lead: string): BulkJudgeOutcome {
     return { status: 'pending', summary: summarize(ledger, runId, lead), retryAt };

@@ -172,6 +172,65 @@ describe('reading a list', () => {
     }
   });
 
+  it('a loop that no longer holds its trigger\'s run lease does not close the list it read, and says it was displaced', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      const out = await runBulkPreview(id, deps({ underLease: () => false }));
+      expect(out).toMatchObject({ status: 'halted', displaced: true });
+      expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null });
+      expect(ledger.getListRun(id)!.state).toBe('pending');
+    } finally {
+      restore();
+    }
+  });
+
+  it('a loop that holds the lease closes the list with the write it handed the lease', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      const seen: Array<string | null> = [];
+      const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; } }));
+      expect(out.status).toBe('done');
+      expect(seen).toEqual([null, BULK_HALT_REASONS.listed]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('a loop that no longer holds the lease does not close the preview it read, and says it was displaced', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      await runBulkPreview(id, deps());
+      expect(ledger.resumePreview(id).ok).toBe(true);
+      const out = await runBulkPreview(id, deps({ underLease: () => false }));
+      expect(out).toMatchObject({ status: 'halted', displaced: true });
+      expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null, unread: 0 });
+    } finally {
+      restore();
+    }
+  });
+
+  it('a loop that holds the lease closes the preview with the write it handed the lease', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      await runBulkPreview(id, deps());
+      expect(ledger.resumePreview(id).ok).toBe(true);
+      const seen: string[] = [];
+      const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.phase); write(); seen.push(ledger.getStatus(id)!.phase); return true; } }));
+      expect(out.status).toBe('done');
+      expect(seen).toEqual(['planned', 'previewed']);
+    } finally {
+      restore();
+    }
+  });
+
   it('is refused by the stored contract alone: the page query is granted only on the in-memory copy', async () => {
     const s = shop(3);
     const restore = serve(s);
