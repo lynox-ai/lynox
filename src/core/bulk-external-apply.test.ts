@@ -1302,8 +1302,9 @@ describe('applying an external run', () => {
       expect(ledger.getStatus(runId)).toMatchObject({ applied: 200, failed: 0, haltReason: null });
       expect(targetErrors(runId)).toEqual([]);
       // The limit was met and waited out to its refill, each time, not passed over with a second.
-      expect(slept.length).toBe(9);
-      expect(slept.every((ms) => ms > BULK_RETRY_AFTER_CAP_MS - 1_000 && ms <= BULK_RETRY_AFTER_CAP_MS + 1_000)).toBe(true);
+      // Each time spent at its window's start (only the waits move this clock): a full window,
+      // plus the margin that lets the request after the wait find it refilled.
+      expect(slept).toEqual(Array.from({ length: 9 }, () => 60_050));
       expect(s.items.get('/products/199')!['price']).toBe('15.00');
     } finally {
       restore();
