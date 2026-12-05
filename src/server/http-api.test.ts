@@ -12341,6 +12341,7 @@ describe('LynoxHTTPApi', () => {
         const row = (id: string): { id: string; workflow_id: string; manifest_name: string; manifest_json: string } => ({ id, workflow_id: SCHED[id]![1], manifest_name: 'Order 1042 for Jane', manifest_json: '{}' });
         const originsOf = (wf: string): string[] => [...new Set(Object.values(SCHED).filter(([o, w]) => w === wf && o !== null).map(([o]) => o!))];
         const told: Array<{ hidden: string[]; hiddenWorkflows: string[] }> = [];
+        let workflowsRead: () => string[] = () => [...new Set(Object.values(SCHED).filter(([o]) => o !== null).map(([, w]) => w))];
         const withScheduled = (test: () => Promise<void>): Promise<void> => swapEngine({
           getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
           getRunHistory: () => ({
@@ -12352,7 +12353,7 @@ describe('LynoxHTTPApi', () => {
             getRecentPipelineRuns: () => Object.keys(SCHED).map(row),
             getWorkflowExact: (id: string) => (id === 'flow-saved' ? { id, template: true } : { id }),
             getWorkflowOriginChats: originsOf,
-            getWorkflowsRunFromChats: () => [...new Set(Object.values(SCHED).filter(([o]) => o !== null).map(([, w]) => w))],
+            getWorkflowsRunFromChats: () => workflowsRead(),
             getPipelineOriginChats: () => ['shop', 'notes'],
             getPipelineStepStats: (_d: number, hidden: readonly string[], hiddenWorkflows: readonly string[]) => { told.push({ hidden: [...hidden], hiddenWorkflows: [...hiddenWorkflows] }); return []; },
             getPipelineCostStats: (_d: number, hidden: readonly string[], hiddenWorkflows: readonly string[]) => { told.push({ hidden: [...hidden], hiddenWorkflows: [...hiddenWorkflows] }); return []; },
@@ -12382,6 +12383,20 @@ describe('LynoxHTTPApi', () => {
             expect(all.map((r) => r.id)).toEqual(Object.keys(SCHED));
             expect((await as(OWNER_PRINCIPAL, '/api/workflows/wf-sched')).status).toBe(200);
           });
+        });
+
+        it('fails the workflow stats for a helper when the workflows cannot be read, rather than answering them unfiltered', async () => {
+          const before = workflowsRead;
+          workflowsRead = () => { throw new Error('database is locked'); };
+          try {
+            await withScheduled(async () => {
+              for (const path of ['/api/workflows/stats/steps', '/api/workflows/stats/cost']) {
+                told.length = 0;
+                expect((await as(EVA, path)).status, path).toBe(500);
+                expect(told, path).toEqual([]);
+              }
+            });
+          } finally { workflowsRead = before; }
         });
 
         it('tells the workflow stats to leave out a helper\'s unreadable workflows, and nothing for the owner', async () => {
