@@ -31,7 +31,7 @@ import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, resourceKindOf, typ
 import type { StoreAttachRefusal } from './shopify-host.js';
 import type { AttachedConnection } from './bulk-connection.js';
 import {
-  BULK_RETRY_AFTER_CAP_MS, BulkHostBudget, externalClient, externalWriter, mintBulkContract, parseBulkContract, planExternal, refusedAnswer, writeMethodOf,
+  BULK_PAUSE_STOP_CHECK_MS, BULK_RETRY_AFTER_CAP_MS, BulkHostBudget, externalClient, externalWriter, mintBulkContract, parseBulkContract, planExternal, refusedAnswer, writeMethodOf,
   type BulkWriteMethod, type ExternalClient,
 } from './bulk-external.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
@@ -1328,6 +1328,173 @@ describe('applying an external run', () => {
     } finally {
       restore();
     }
+  });
+
+  describe("the owner's stop during a rate limit's pause", () => {
+    it('ends the pause at its next check: the run stops, the waiting target is given back unwritten and not failed', async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const runId = await approvedRun([{ target: url(0), after: { price: '15' } }, { target: url(1), after: { price: '15' } }]);
+        // A spent per-minute window, 45 s from its refill: without the stop, a 45-second wait.
+        const c = client({ rateLimit: () => 'spent', rateLimitFreesInMs: () => 45_000 });
+        s.requests.length = 0;
+        const slept: number[] = [];
+        const out = await runBulkEffect(runId, 'bulk_apply', {
+          ledger, trailFor: () => null,
+          writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(c, {
+            stopped: () => ledger.isStopRequested(runId),
+            sleep: async (ms) => { slept.push(ms); if (slept.length === 2) ledger.requestStop(runId); },
+          })),
+        });
+        expect(out.status).toBe('stopped');
+        // Two slices waited, the stop given in the second, read before the third.
+        expect(slept).toEqual([BULK_PAUSE_STOP_CHECK_MS, BULK_PAUSE_STOP_CHECK_MS]);
+        expect(ledger.getStatus(runId)).toMatchObject({ applied: 0, failed: 0, haltReason: BULK_HALT_REASONS.stoppedByOwner });
+        expect(targetErrors(runId)).toEqual([]);
+        // Given back, so a resume takes it again; nothing reached the shop.
+        expect(ledger.listPending(runId)).toEqual([0, 1]);
+        expect(engineDb.getDb().prepare('SELECT seq, claimed_at FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(runId))
+          .toEqual([0, 1].map((seq) => ({ seq, claimed_at: null })));
+        expect(s.requests).toEqual([]);
+      } finally {
+        restore();
+      }
+    });
+
+    it('sends a write refused with a 429 no second time once the owner stopped in its pause, and leaves no open send', async () => {
+      const s = shop();
+      s.sequence = new Map<string, number[]>().set('PATCH /products/0', [429]);
+      const restore = serve(s);
+      try {
+        const runId = await approvedRun([{ target: url(0), after: { price: '15' } }]);
+        s.requests.length = 0;
+        const out = await runBulkEffect(runId, 'bulk_apply', {
+          ledger, trailFor: () => null,
+          writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(client(), {
+            stopped: () => ledger.isStopRequested(runId),
+            sleep: async () => { ledger.requestStop(runId); },
+          })),
+        });
+        expect(out.status).toBe('stopped');
+        expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+        expect(ledger.getStatus(runId)).toMatchObject({ applied: 0, failed: 0, haltReason: BULK_HALT_REASONS.stoppedByOwner });
+        // The 429 answered the one send, so a resume writes the target rather than holding it as unclear.
+        expect(ledger.hasUnknownSend(runId, 0)).toBe(false);
+        expect(ledger.listPending(runId)).toEqual([0]);
+        expect(engineDb.getDb().prepare('SELECT claimed_at FROM bulk_targets WHERE run_id = ? AND seq = 0').get(runId)).toEqual({ claimed_at: null });
+        expect(s.items.get('/products/0')!['price']).toBe('12.00');
+      } finally {
+        restore();
+      }
+    });
+
+    it('keeps a target written when the stop comes in the pause before its read-back', async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const runId = await approvedRun([{ target: url(0), after: { price: '15' } }, { target: url(1), after: { price: '15' } }]);
+        // Spent at the third request: the read-back of the first target.
+        let asked = 0;
+        const c = client({ rateLimit: () => (++asked === 3 ? 'spent' : null), rateLimitFreesInMs: () => 5_000 });
+        s.requests.length = 0;
+        const out = await runBulkEffect(runId, 'bulk_apply', {
+          ledger, trailFor: () => null,
+          writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(c, {
+            stopped: () => ledger.isStopRequested(runId),
+            sleep: async () => { ledger.requestStop(runId); },
+          })),
+        });
+        expect(out.status).toBe('stopped');
+        expect(ledger.getStatus(runId)).toMatchObject({ applied: 1, failed: 0, haltReason: BULK_HALT_REASONS.stoppedByOwner });
+        // The stop ended the read-back's pause: the read-back itself never left.
+        expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /products/0', 'PATCH /products/0']);
+        expect(s.items.get('/products/0')!['price']).toBe('15.00');
+        expect(s.items.get('/products/1')!['price']).toBe('12.00');
+        expect(ledger.listPending(runId)).toEqual([1]);
+      } finally {
+        restore();
+      }
+    });
+
+    it('waits a pause out in full, slice by slice, while no stop comes', async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const runId = await approvedRun([{ target: url(0), after: { price: '15' } }]);
+        let asked = 0;
+        const c = client({ rateLimit: () => (++asked === 1 ? 'spent' : null), rateLimitFreesInMs: () => 2_500 });
+        const slept: number[] = [];
+        let checks = 0;
+        const out = await runBulkEffect(runId, 'bulk_apply', {
+          ledger, trailFor: () => null,
+          writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(c, {
+            stopped: () => { checks++; return ledger.isStopRequested(runId); },
+            sleep: async (ms) => { slept.push(ms); },
+          })),
+        });
+        expect(out.status).toBe('done');
+        // The refill and its margin, in slices no longer than the check's interval.
+        expect(slept).toEqual([1_000, 1_000, 550]);
+        expect(checks).toBe(4);
+        expect(ledger.getStatus(runId)).toMatchObject({ applied: 1, failed: 0 });
+      } finally {
+        restore();
+      }
+    });
+
+    it('leaves a target another loop took in the pause to that loop, and keeps the end that loop gave the run', async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const runId = await approvedRun([{ target: url(0), after: { price: '15' } }, { target: url(1), after: { price: '15' } }]);
+        const c = client({ rateLimit: () => 'spent', rateLimitFreesInMs: () => 45_000 });
+        const taken = new Date(Date.now() + 60_000).toISOString();
+        s.requests.length = 0;
+        const out = await runBulkEffect(runId, 'bulk_apply', {
+          ledger, trailFor: () => null,
+          writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(c, {
+            stopped: () => ledger.isStopRequested(runId),
+            // In the pause the owner stops, another loop takes the target, and that loop halts the run.
+            sleep: async () => {
+              ledger.requestStop(runId);
+              engineDb.getDb().prepare('UPDATE bulk_targets SET claimed_at = ? WHERE run_id = ? AND seq = 0').run(taken, runId);
+              ledger.halt(runId, BULK_HALT_REASONS.markupAddedByShop);
+            },
+          })),
+        });
+        expect(out.status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ failed: 0, haltReason: BULK_HALT_REASONS.markupAddedByShop });
+        expect(engineDb.getDb().prepare('SELECT claimed_at FROM bulk_targets WHERE run_id = ? AND seq = 0').get(runId)).toEqual({ claimed_at: taken });
+        expect(s.requests).toEqual([]);
+      } finally {
+        restore();
+      }
+    });
+
+    it('takes a stop it cannot read for no stop, and waits the pause out', async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const runId = await approvedRun([{ target: url(0), after: { price: '15' } }]);
+        let asked = 0;
+        const c = client({ rateLimit: () => (++asked === 1 ? 'spent' : null), rateLimitFreesInMs: () => 1_950 });
+        const slept: number[] = [];
+        const out = await runBulkEffect(runId, 'bulk_apply', {
+          ledger, trailFor: () => null,
+          writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(c, {
+            stopped: () => { throw new Error('database is locked'); },
+            sleep: async (ms) => { slept.push(ms); },
+          })),
+        });
+        expect(out.status).toBe('done');
+        expect(slept).toEqual([1_000, 1_000]);
+        expect(ledger.getStatus(runId)).toMatchObject({ applied: 1, failed: 0, haltReason: null });
+        expect(s.items.get('/products/0')!['price']).toBe('15.00');
+      } finally {
+        restore();
+      }
+    });
   });
 
   it('halts a write its contract does not grant, before anything is sent', async () => {
