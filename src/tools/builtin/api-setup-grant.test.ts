@@ -1088,6 +1088,9 @@ describe('api_setup update on a profile the boot held back', () => {
     const keep = connected('BEXIO_CLIENT_SECRET');
     keep.auth!.oauth!.client_id_key = 'BEXIO_CLIENT_ID';
     delete keep.oauth_grant;
+    // On the provider's API host as well: a save puts a profile on a provider nowhere else.
+    keep.base_url = 'https://api.bexio.com/2.0';
+    keep.custom_endpoint_ack = { ...ACK, hosts: ['api.bexio.com', 'auth.bexio.com'] };
 
     const saved = await apiSetupTool.handler({ action: 'update', profile: keep }, agent) as string;
 

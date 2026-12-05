@@ -820,6 +820,43 @@ export function presetStoreHost(
 }
 
 /**
+ * The built-in provider a profile goes through, when its `base_url` is not on that provider's API:
+ * https on one of its {@link OAuthPreset.apiHosts}, with no port or credentials of its own, or for
+ * a provider on its derived host the host the profile's own parameter derives ({@link
+ * presetStoreHost}). Undefined when the profile goes through no provider, or when its base is in
+ * order. The other direction of {@link presetNotFollowed}: that one keeps a profile without the
+ * provider off the provider's host, this one keeps a profile with the provider on it. The token a
+ * provider's sign-in mints is for its API, and a base elsewhere would carry it there. A provider
+ * that names no API host and derives none has no base in order, so its profiles are refused rather
+ * than sent anywhere.
+ */
+export function presetBaseOffApi(
+  profile: { readonly base_url: string; readonly auth?: { readonly type: string; readonly oauth?: { readonly preset_id?: string | undefined; readonly preset_params?: Readonly<Record<string, unknown>> | undefined } | undefined } | undefined },
+  register: PresetRegister = OAUTH_PRESETS,
+): OAuthPreset | undefined {
+  const preset = builtInPresetOf(profile, register);
+  if (preset === undefined) return undefined;
+  if (preset.apiOnDerivedHost === true) {
+    // Read as the save stores it: a store name in capitals is the lower-case store.
+    const params = profile.auth?.oauth?.preset_params;
+    const stored = params === undefined ? undefined : normalizedPresetParams(preset, params);
+    // A parameter that derives no host is the save's to refuse, with its own reason. Such a
+    // profile has no store host, so no token is minted for it or attached anywhere (`presetStoreHost`).
+    if ('kind' in derivePresetEndpoints(preset.id, stored, register)) return undefined;
+    const asStored = { base_url: profile.base_url, auth: { type: 'oauth2', oauth: { preset_id: preset.id, preset_params: stored } } };
+    return presetStoreHost(asStored, register) === null ? preset : undefined;
+  }
+  let base: URL;
+  try {
+    base = new URL(profile.base_url);
+  } catch {
+    return preset;
+  }
+  if (base.protocol !== 'https:' || base.port !== '' || base.username !== '' || base.password !== '') return preset;
+  return preset.apiHosts.includes(base.hostname) ? undefined : preset;
+}
+
+/**
  * The vault names a built-in provider's OAuth client is meant to live under: one pair per provider
  * and instance, derived from the preset's id the way a profile's token slots are derived from its
  * own (`BEXIO_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`). Derived rather than chosen, so the secret's name
