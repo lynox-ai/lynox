@@ -6,7 +6,7 @@ import { currentWorkerRunStart, type WorkerRunStart } from './worker-run-start.j
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
 import { PLAN_ENDED_RESULT } from './plan-pause.js';
 import { onBoxBlock, pv } from './prompt-value.js';
-import { reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
+import { isErrorTextReducedForProcess, reduceErrorTextForProcess, _resetErrorEgress } from './error-egress.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -7955,6 +7955,8 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     expect(m!.followUps).toBeUndefined();
     expect(JSON.stringify(m)).not.toContain('Quarterly');
     expect(JSON.stringify(m)).not.toContain(task.title);
+    // The contained case ran reduced: its push held the class, not the sentence.
+    if (how === 'reduced') expect(isErrorTextReducedForProcess()).toBe(true);
   });
 
   // Refused before it runs (here: who set up its workflow cannot be read): the end of a run that did not run.
