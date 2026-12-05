@@ -93,7 +93,7 @@ vi.mock('./tool-context.js', () => ({
 
 // Import AFTER mocks.
 import { Engine } from './engine.js';
-import { ANTHROPIC_KEY_PREFIX } from './llm/anthropic-key-shape.js';
+import { ANTHROPIC_KEY_PREFIX, resetEngineAnthropicEnvCopyForTests } from './llm/anthropic-key-shape.js';
 import type { LynoxConfig, LynoxUserConfig } from '../types/index.js';
 
 const FOREIGN = 'placeholder-proxy-key-0000000000000000';
@@ -127,6 +127,7 @@ describe('Engine — the resolved Anthropic key goes into the environment only w
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     mockLoadConfig.mockReset();
     mockResolveProviderApiKey.mockReset();
+    resetEngineAnthropicEnvCopyForTests();
   });
 
   afterEach(() => {
@@ -155,5 +156,19 @@ describe('Engine — the resolved Anthropic key goes into the environment only w
     vi.stubEnv('ANTHROPIC_BASE_URL', PROXY);
     await reloadWith(PROXY_CONFIG, FOREIGN);
     expect(process.env['ANTHROPIC_API_KEY']).toBe(FOREIGN);
+  });
+
+  it('a copy made for the proxy is checked as a stored value: none of it goes to api.anthropic.com', async () => {
+    vi.stubEnv('ANTHROPIC_BASE_URL', PROXY);
+    await reloadWith(PROXY_CONFIG, FOREIGN);
+    const { resolveProviderApiKey } = await vi.importActual<typeof import('./llm/provider-keys.js')>('./llm/provider-keys.js');
+    expect(resolveProviderApiKey({ provider: 'anthropic', apiBaseURL: 'https://api.anthropic.com', secretStore: null })).toBeUndefined();
+    expect(resolveProviderApiKey({ provider: 'anthropic', apiBaseURL: PROXY, secretStore: null })).toBe(FOREIGN);
+  });
+
+  it('CONTROL: a key the user set in the environment is theirs and is not checked', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', FOREIGN);
+    const { resolveProviderApiKey } = await vi.importActual<typeof import('./llm/provider-keys.js')>('./llm/provider-keys.js');
+    expect(resolveProviderApiKey({ provider: 'anthropic', apiBaseURL: 'https://api.anthropic.com', secretStore: null })).toBe(FOREIGN);
   });
 });

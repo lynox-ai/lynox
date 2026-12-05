@@ -28,6 +28,7 @@ import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, c
 import { SecretVault } from './secret-vault.js';
 import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
+import { dropStoredAnthropicKeyOfAnotherForm, anthropicKeyFitsDestination } from './llm/anthropic-key-shape.js';
 import { channels, type MemoryStoreMessage } from './observability.js';
 import type { AuditLog } from './audit-log.js';
 import { runOutsideCallSlot } from './call-connection.js';
@@ -638,10 +639,14 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         }
       }
 
-      // Inform config module about vault api_key presence. Only an Anthropic base asks
-      // (`hasApiKey`), and on a pool tier the vault key is never used.
+      // Inform config module about vault api_key presence. On a pool tier the vault key is
+      // never used; otherwise only a value that may be sent to Anthropic counts as a key.
       setVaultApiKeyExists(
-        vault.has('ANTHROPIC_API_KEY') && (pool || !configApiKeyIsAnthropicKey(userConfig.provider) || vaultKeyUsable()),
+        vault.has('ANTHROPIC_API_KEY') && (pool || !vaultApiKey || anthropicKeyFitsDestination(
+          vaultApiKey,
+          // Off an Anthropic base the flag answers for a later switch to it: no proxy then.
+          configApiKeyIsAnthropicKey(userConfig.provider) ? userConfig.api_base_url : undefined,
+        )),
       );
     } catch {
       vault = null;
@@ -654,6 +659,9 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       }
     }
     store = new SecretStore(userConfig, vault ?? undefined);
+    // A stored value of another form leaves the loaded config's `api_key` now, after the store
+    // took it in: the store keeps masking it, and its resolve is checked like the vault entry.
+    dropStoredAnthropicKeyOfAnotherForm(userConfig);
 
     // One-shot: before endpoints had their own vault slots, every
     // OpenAI-compatible one shared MISTRAL_API_KEY. A user pointing the generic

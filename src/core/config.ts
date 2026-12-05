@@ -11,6 +11,7 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { getErrorMessage } from './utils.js';
 import { jsonFault } from './json-fault.js';
 import { pinnedVaultSlotForEndpoint } from './llm/catalog.js';
+import { dropStoredAnthropicKeyOfAnotherForm } from './llm/anthropic-key-shape.js';
 import { TIER_PRESETS, expandTierPreset, FIREWORKS_API_BASE, managedFireworksEnabled } from './tier-presets.js';
 import { providerListApplies, refusedProfileClass } from './contained-providers.js';
 
@@ -1252,6 +1253,9 @@ function buildConfig(userConfig: LynoxUserConfig | null, projectConfig: LynoxUse
     const r = notes.replacedSlots[i]!;
     if (merged.tier_set?.[r.tier]?.model_id !== r.runs) notes.replacedSlots.splice(i, 1);
   }
+  // A stored value under the Anthropic name that is not an Anthropic key leaves the loaded
+  // config here, in memory only (`dropStoredAnthropicKeyOfAnotherForm`); config.json keeps it.
+  dropStoredAnthropicKeyOfAnotherForm(merged);
   return merged;
 }
 

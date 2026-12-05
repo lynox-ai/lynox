@@ -11,7 +11,7 @@ import { LLM_CATALOG, vaultSlotForEndpoint, pinnedVaultSlotForEndpoint } from '.
 import { isGuardedBaselineHost } from './endpoint-allowlist.js';
 import { cpSuppliesLLMKey } from '../../contract/vocab.js';
 import { readEnvAlias } from '../env.js';
-import { hasAnthropicKeyShape, anthropicWireTargetsAnthropicApi } from './anthropic-key-shape.js';
+import { configApiKeyIsAnthropicKey, anthropicKeyFitsDestination, isEngineAnthropicEnvCopy } from './anthropic-key-shape.js';
 
 export const VAULT_SLOT_BY_PROVIDER: Readonly<Record<LLMProvider, string | null>> = Object.freeze({
   anthropic: 'ANTHROPIC_API_KEY',
@@ -53,22 +53,9 @@ export function vaultSlotForProvider(provider: LLMProvider | undefined | null): 
   return VAULT_SLOT_BY_PROVIDER[provider] ?? null;
 }
 
-/**
- * Is the config's legacy `api_key` an Anthropic key, given the instance's BASE provider?
- *
- * Only Anthropic historically kept its key in config.json, and the field has no schema
- * saying whose key it is. On an `openai` base it is the key of that endpoint's vendor
- * (Mistral, Groq, a local runtime), on a `custom` base the proxy's own key, and on
- * `vertex` nothing Anthropic issued. So it counts as the Anthropic key only on an
- * `anthropic` base or the legacy default (no provider).
- *
- * One rule for every place that would treat `api_key` as the Anthropic key: the
- * resolver's legacy fallback, the boot move of config secrets into the vault, and the
- * secret store's load from config. Three copies of it are how they drifted apart.
- */
-export function configApiKeyIsAnthropicKey(baseProvider: LLMProvider | undefined | null): boolean {
-  return baseProvider === undefined || baseProvider === null || baseProvider === 'anthropic';
-}
+// One rule, kept in the import-free shape module so a test that mocks this module still
+// gets it: is the config's legacy `api_key` an Anthropic key, given the base provider?
+export { configApiKeyIsAnthropicKey } from './anthropic-key-shape.js';
 
 /** The vault name of the Anthropic key. */
 export const ANTHROPIC_VAULT_SLOT = 'ANTHROPIC_API_KEY';
@@ -93,7 +80,7 @@ export function resetWithheldNoticeForTests(): void {
  * The notice names the key only, never the value.
  */
 export function storedAnthropicKeyMaySend(value: string, apiBaseURL: string | undefined | null): boolean {
-  if (!anthropicWireTargetsAnthropicApi(apiBaseURL) || hasAnthropicKeyShape(value)) return true;
+  if (anthropicKeyFitsDestination(value, apiBaseURL)) return true;
   if (!withheldNoticeShown) {
     withheldNoticeShown = true;
     process.stderr.write(
@@ -185,7 +172,12 @@ export function resolveProviderApiKey(input: ResolveProviderApiKeyInput): string
 
   // Primary slot: env > vault.
   const primaryEnv = process.env[slot];
-  if (primaryEnv && primaryEnv.length > 0) return primaryEnv;
+  if (primaryEnv && primaryEnv.length > 0) {
+    // A key the user set in the environment is theirs. The engine's own copy of a stored
+    // key (put there for SDK instances without a base URL of ours) is still a stored value.
+    const engineCopy = slot === ANTHROPIC_VAULT_SLOT && isEngineAnthropicEnvCopy(primaryEnv);
+    if (!engineCopy || storedAnthropicKeyMaySend(primaryEnv, apiBaseURL)) return primaryEnv;
+  }
   const primaryVault = secretStore?.resolve(slot);
   if (primaryVault && primaryVault.length > 0) {
     // A stored value that is not an Anthropic credential counts as missing on its way to

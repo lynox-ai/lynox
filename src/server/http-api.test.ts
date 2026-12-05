@@ -20,6 +20,7 @@ import type { LynoxHooks } from '../core/engine.js';
 // Mocked below (vi.mock '../core/config.js') — imported so the model-blocklist
 // gate tests can override its return value per-test.
 import { loadConfig } from '../core/config.js';
+import { recordEngineAnthropicEnvCopy, resetEngineAnthropicEnvCopyForTests } from '../core/llm/anthropic-key-shape.js';
 import { WORKER_NOTICES } from '../core/worker-notices.js';
 import { noticeLanguage } from '../core/notice-language.js';
 import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
@@ -20345,12 +20346,21 @@ describe('LynoxHTTPApi', () => {
         const withheld = await llmTestFetch({ provider: 'anthropic' });
         expect(withheld.status).toBe(400);
         expect(sentKeys()).toEqual([]);
+        // The engine's own copy of that key in the environment (made for the proxy) is no way round.
+        process.env['ANTHROPIC_API_KEY'] = foreign;
+        recordEngineAnthropicEnvCopy(foreign);
+        const copied = await llmTestFetch({ provider: 'anthropic' });
+        expect(copied.status).toBe(400);
+        expect(sentKeys()).toEqual([]);
+        resetEngineAnthropicEnvCopyForTests();
+        delete process.env['ANTHROPIC_API_KEY'];
         // Control: a stored Anthropic key is still probed.
         mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? anthropicShaped : null));
         await (await llmTestFetch({ provider: 'anthropic' })).text();
         expect(sentKeys()).toEqual([anthropicShaped]);
       } finally {
         fetchSpy.mockRestore();
+        resetEngineAnthropicEnvCopyForTests();
         mockSecretResolve.mockReturnValue(null);
         if (keep.base === undefined) delete process.env['ANTHROPIC_BASE_URL']; else process.env['ANTHROPIC_BASE_URL'] = keep.base;
         if (keep.key === undefined) delete process.env['ANTHROPIC_API_KEY']; else process.env['ANTHROPIC_API_KEY'] = keep.key;
