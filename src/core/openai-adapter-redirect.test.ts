@@ -124,7 +124,7 @@ describe('OpenAI-compatible endpoint redirects', () => {
     expect(reducedErrorText(err)).toBe('OpenAI-compatible API error 307: the endpoint redirected to another host, port or scheme; lynox did not follow it, so neither the key nor the conversation was sent there. If the endpoint moved, set its new address as the base URL');
   });
 
-  it('reports a failed same-origin hop in fixed words, not the runtime\'s, and still retries it', async () => {
+  it('reports a failed same-origin hop in fixed words, not the runtime\'s, and classifies it as retryable', async () => {
     const endpoint = await serve((req, res) => {
       if (req.url === '/v1/chat/completions') {
         res.writeHead(307, { Location: '/v2/chat/completions' });
