@@ -325,6 +325,10 @@ describe('a long rule stays in a bounded box at every place it is shown', () => 
 		// The whole rule, every empty line kept.
 		expect(LONG.length).toBe(4000);
 		expect([...box!.querySelectorAll('[data-rule-line]')].map((l) => l.textContent).join('\n')).toBe(bulkVisibleText(LONG));
+		// An empty line keeps a line's height: it holds a line break, so a run of them cannot fold away.
+		const empty = [...box!.querySelectorAll('[data-rule-line]')].filter((l) => l.textContent === '');
+		expect(empty.length).toBeGreaterThan(0);
+		expect(empty.every((l) => l.childElementCount === 1 && l.firstElementChild?.tagName === 'BR')).toBe(true);
 		// The lines below the edge are counted, and the fade and the button say so; the button's
 		// name is its visible text, the arrow is not read out.
 		const more = target.querySelector(`[data-testid="${place}"] [data-testid="bulk-rule-read-more"]`);

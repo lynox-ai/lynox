@@ -11,7 +11,7 @@ const FIELD = read('./PromptQuestionField.svelte');
 const RULE = read('./BulkRuleBox.svelte');
 const HELPERS = read('../utils/prompt-head.ts');
 
-const classes = (tag: string): string[] => (/\bclass="([^"]*)"/.exec(tag)?.[1] ?? '').split(/\s+/).filter(Boolean);
+const classes = (tag: string): string[] => (/\bclass="([^"]*)"/.exec(tag)?.[1] ?? '').split(/\s+/).filter(Boolean).sort();
 const without = (list: string[], own: string[]): string[] => list.filter((c) => !own.includes(c));
 
 /** The fade's tag, and what follows the scrolling element up to the button's text: the fade inside
@@ -20,7 +20,15 @@ function form(source: string, fadeMarker: string, buttonMarker: string) {
 	const re = new RegExp(String.raw`</(?:div|pre)>\s*\{#if below > 0\}\s*(<div ${fadeMarker}[^>]*>)</div>\s*\{/if\}\s*</div>\s*\{#if below > 0\}\s*(<div [^>]*>)\s*<button ${buttonMarker} ([^>]*)>([^<]*<span [^>]*>[^<]*</span>)</button>\s*</div>\s*\{/if\}`);
 	const m = re.exec(source);
 	expect(m, fadeMarker).not.toBeNull();
-	return { fade: classes(m![1]!), row: m![2]!, button: m![3]!, content: m![4]! };
+	return { fade: classes(m![1]!), row: classes(m![2]!), button: m![3]!.replace(/class="([^"]*)"/, (_all, c: string) => `class="${c.split(/\s+/).sort().join(' ')}"`), content: m![4]! };
+}
+
+/** The classes of the frame around a scrolling element: the last `<div class="…">` before it. */
+function frameOf(source: string, marker: string): string[] {
+	const at = source.indexOf(marker);
+	expect(at, marker).toBeGreaterThanOrEqual(0);
+	const opens = [...source.slice(0, at).matchAll(/<div class="([^"]*)">/g)];
+	return classes(opens[opens.length - 1]![0]);
 }
 
 describe('the two scrolling boxes keep one form', () => {
@@ -35,11 +43,14 @@ describe('the two scrolling boxes keep one form', () => {
 		expect(field.fade).toEqual(expect.arrayContaining(FIELD_OWN));
 		expect(rule.fade).toEqual(expect.arrayContaining(RULE_OWN));
 		expect(without(rule.fade, RULE_OWN)).toEqual(without(field.fade, FIELD_OWN));
-		expect(without(field.fade, FIELD_OWN)).toEqual(['pointer-events-none', 'absolute', 'h-8', 'bg-gradient-to-t', 'to-transparent']);
+		expect(without(field.fade, FIELD_OWN)).toEqual(['pointer-events-none', 'absolute', 'h-8', 'bg-gradient-to-t', 'to-transparent'].sort());
+		// The fade is placed against the frame the scrolling element stands in.
+		expect(frameOf(FIELD, 'data-prompt-field')).toContain('relative');
+		expect(frameOf(RULE, 'data-testid="bulk-rule-box"')).toContain('relative');
 	});
 
 	it('the button stands on the same row, with the same look and text', () => {
-		expect(rule.row).toBe(field.row);
+		expect(rule.row).toEqual(field.row);
 		expect(rule.button).toBe(field.button);
 		expect(rule.content).toBe(field.content);
 		expect(field.content).toBe('{label} <span aria-hidden="true">↓</span>');
@@ -58,29 +69,45 @@ describe('the two scrolling boxes keep one form', () => {
 		expect(FIELD).toMatch(/below = linesBelow\(/);
 	});
 
-	it("the field's step is the shared one, statement for statement", () => {
-		// A function's body, up to the brace that closes it at its own indent.
-		const body = (source: string, head: string, end: string): string => {
-			const at = source.indexOf(head);
-			expect(at, head).toBeGreaterThanOrEqual(0);
-			return source.slice(at, source.indexOf(end, at));
+	it("the field's step is the shared one, statement for statement and in order", () => {
+		// From where the seen part ends to the step taken when no line lies below it, as written.
+		const span = (source: string, from: string, to: string): string => {
+			const a = source.indexOf(from);
+			expect(a, from).toBeGreaterThanOrEqual(0);
+			const b = source.indexOf(to, a);
+			expect(b, to).toBeGreaterThan(a);
+			return source.slice(a, b + to.length);
 		};
-		// The field names a line's box `box`, the box's top `top` and reads its height off the element.
-		const fieldStep = body(FIELD, 'function readOn(): void {', '\n\t}\n')
+		const squash = (code: string): string => code.replace(/\s+/g, ' ');
+		// The field reads each line's box inside the loop and names it `box`, the box's top `top`,
+		// and its height off the element; the shared step is given the boxes, the top and the height.
+		const fieldStep = squash(span(FIELD, 'const seenTo =', 'fadeHeight));'))
+			.replace(/for \(const line of el\.querySelectorAll<HTMLElement>\('\[data-prompt-line\]'\)\) \{ const box = line\.getBoundingClientRect\(\);/, 'for (const line of LINES) {')
 			.replace(/\bbox\./g, 'line.')
 			.replace(/(?<![.\w])top\b/g, 'boxTop')
 			.replace(/\bel\.clientHeight\b/g, 'clientHeight');
-		const sharedStep = body(HELPERS, 'export function readOnLineStep(', '\n}\n');
-		const statements = [
-			'const seenTo = boxTop + clientHeight - fadeHeight;',
-			'if (line.bottom > seenTo + 0.5) {',
-			'step = line.top - boxTop;',
-			'if (step < 0.5) step += Math.max(1, Math.floor((seenTo - line.top + 0.5) / lineHeight)) * lineHeight;',
-			'if (step < 0.5) step = Math.max(lineHeight, clientHeight - Math.max(lineHeight, fadeHeight));',
-		];
-		for (const s of statements) {
-			expect(fieldStep, s).toContain(s);
-			expect(sharedStep, s).toContain(s);
-		}
+		const sharedStep = squash(span(HELPERS, 'const seenTo =', 'fadeHeight));')).replace('for (const line of lineBoxes) {', 'for (const line of LINES) {');
+		expect(fieldStep).toBe(sharedStep);
+		expect(sharedStep).toBe(squash(`const seenTo = boxTop + clientHeight - fadeHeight;
+			let step = 0;
+			for (const line of LINES) {
+				if (line.bottom > seenTo + 0.5) {
+					step = line.top - boxTop;
+					if (step < 0.5) step += Math.max(1, Math.floor((seenTo - line.top + 0.5) / lineHeight)) * lineHeight;
+					break;
+				}
+			}
+			if (step < 0.5) step = Math.max(lineHeight, clientHeight - Math.max(lineHeight, fadeHeight));`));
+		expect(HELPERS).toContain('\treturn step;\n}');
+	});
+
+	it('both measure the step from the same places', () => {
+		// The field has no border: its top is its box's top. The rule's box has one: its seen part
+		// starts inside it. Both take the fade's height as it is drawn, and scroll by the step.
+		expect(FIELD).toContain('const fadeHeight = fade?.offsetHeight ?? 0;');
+		expect(FIELD).toContain('const top = el.getBoundingClientRect().top;');
+		expect(FIELD).toContain('el.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });');
+		expect(RULE).toContain('const step = readOnLineStep(lineBoxes(el), el.getBoundingClientRect().top + el.clientTop, el.clientHeight, fade?.offsetHeight ?? 0, lineHeight);');
+		expect(RULE).toContain('el.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });');
 	});
 });
