@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { t } from '../i18n.svelte.js';
 	import Icon from '../primitives/Icon.svelte';
+	import { promptBarSegments } from '../utils/prompt-bar.js';
+	import { VALUE_MARK_CLASS, pieceParts } from '../utils/value-box.js';
 	import type { PendingPromptHead } from '../stores/chat.svelte.js';
 	import { findPromptFormByKind, formatRunElapsed, prefersReducedMotion, promptAnchorShown, promptFormInView, promptQuestionElement, scrollBehaviorForMotion, type PromptFormSight } from '../utils/pipeline-status.js';
 
@@ -13,6 +15,11 @@
 	}
 
 	let { prompt, promptCount, runStartedAt }: Props = $props();
+
+	/** The value box of the card, inline: in a line that ends in an ellipsis a box must not stand
+	 *  as a block that is cut off without one. */
+	const BAR_VALUE_CLASS = 'rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 box-decoration-clone font-mono';
+	const line = $derived(prompt.kind === 'permission' ? promptBarSegments(prompt.segments ?? [{ kind: 'frame', text: prompt.question }]) : null);
 
 	// Tick for elapsed-time display. Every 30s matches the user-facing
 	// precision (seconds → minutes). Cleared on unmount.
@@ -117,7 +124,9 @@
 >
 	<div class="max-w-3xl mx-auto flex items-center gap-2 min-w-0">
 		<Icon name="chat" size="xs" class="flex-shrink-0" />
-		<span class="text-xs md:text-sm text-text font-medium truncate min-w-0">{prompt.question}</span>
+		<!-- A confirmation as one line of words: its frame without markdown marks, each value in its box
+		     and as written (`promptBarSegments`). Other questions are plain text on their card too. -->
+		<span data-prompt-anchor-question class="text-xs md:text-sm text-text font-medium truncate min-w-0">{#if line}{#each line as seg, i (i)}{#if seg.kind === 'value'}<bdi data-prompt-value data-foreign-value dir="ltr" class={BAR_VALUE_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{:else}{seg.text}{/if}{/each}{:else}{prompt.question}{/if}</span>
 
 		<!-- Who asked. This bar exists BECAUSE the dialog is off-screen, so it is
 		     the surface where the user has the least context — the one place the
