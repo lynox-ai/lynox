@@ -461,9 +461,9 @@ describe('writing on a halted run', () => {
 	// and at a resume, and both say in the page's language what there is to do.
 	it.each([
 		['de', 'resume', 'Der Lauf, den diese Rücknahme zurücknimmt, hat sich seit ihrer Planung geändert. Darum führt lynox sie nicht aus. Zeigt lynox ihn als zurückgenommen, kann diese Rücknahme nichts mehr tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
-		['en', 'resume', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+		['en', 'resume', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as taken back, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
 		['de', 'approve', 'Der Lauf, den diese Rücknahme zurücknimmt, hat sich seit ihrer Planung geändert. Darum führt lynox sie nicht aus. Zeigt lynox ihn als zurückgenommen, kann diese Rücknahme nichts mehr tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
-		['en', 'approve', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+		['en', 'approve', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as taken back, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
 	] as const)('words a stale undo in %s by its code where its %s is refused, never by the engine\'s English', async (lang, act, sentence) => {
 		const before = getLocale();
 		setLocale(lang);
