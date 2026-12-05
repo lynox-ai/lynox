@@ -7932,8 +7932,13 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     ['lynox\'s own stop sentence', undefined, '\u23F9', 'The run was stopped.'],
     ['a stop with no text', '', '\u23F9', 'The run was stopped.'],
     ['a timeout', null, '\u2717', 'Task failed: Task timed out after 300s'],
-  ] as const)('%s tells them lynox\'s sentence under the name, and no word of the run', async (_label, stopText, mark, body) => {
+    // A contained run pushes the error's class, not its sentence: still lynox's own stop.
+    ['lynox\'s own stop sentence, on a contained run', 'reduced', '\u23F9', 'The run was stopped.'],
+  ] as const)('%s tells them lynox\'s sentence under the name, and no word of the run', async (_label, how, mark, body) => {
     const { RunAbortedError } = await import('./agent.js');
+    const stopText = how === 'reduced' ? undefined : how;
+    if (how === 'reduced') reduceErrorTextForProcess();
+    onTestFinished(() => _resetErrorEgress());
     const { loop, router, task } = await setup('owner');
     (loop as unknown as Loop).executePipeline = async () => {
       // A timeout (`null`) carries the run's words in its message: lynox's sentence replaces them.

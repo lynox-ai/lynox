@@ -2916,11 +2916,12 @@ export class WorkerLoop {
           // A timeout's text is lynox's own sentence (the deadline above), so it stays as everyone
           // reads it. A stop says only that it stopped: "on your instruction" would be untrue for a
           // reader who did not stop it, and lynox's own stop sentence (`RunAbortedError`) adds
-          // nothing; any other stop text is left out by name (U-541 N5).
+          // nothing; any other stop text is left out by name (U-541 N5). Told by the run's own
+          // message, not the pushed one: a contained run pushes the class name, never that sentence.
           const hiddenBody = status === 'timeout'
             ? failure.body
             : stopped
-              ? (pushedMsg.length > 0 && pushedMsg !== runAbortedText() ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
+              ? (rawErrorMsg.length > 0 && rawErrorMsg !== runAbortedText() ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
               : notices.failedUnshared;
           await this.#notify(!this.#planHiddenFrom(task, failedForWho) ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(this.#planNameFor(task, failedForWho)), body: hiddenBody, ...failedFor });
         }
