@@ -3057,7 +3057,7 @@ export class WorkerLoop {
       return;
     }
     if (outcome.status === 'pending') {
-      this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success');
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
       this.engine.getRunHistory()?.updateTrigger(task.id, {
         status: 'open',
         nextRunAt: new Date(Date.now() + BULK_RETRY_DELAY_MS).toISOString(),
@@ -3099,6 +3099,7 @@ export class WorkerLoop {
         costPerCallUsd: cost?.model === 'per_call' ? cost.rate_usd : undefined,
         clientFor: (r, listQuery, shopifyRead) => clientFor(r, listQuery, shopifyRead),
         notices: this.#bulkNotices(),
+        underLease: (write) => this.#underRunLease(task, write),
       });
     } catch (err: unknown) {
       // A preview that threw would leave its run `planned` and unhalted with no trigger
@@ -3141,9 +3142,14 @@ export class WorkerLoop {
       // designed pause: the read chunks across ticks and survives a deploy. Keyed on the
       // signal, every deploy during a preview halted it as "stopped by its owner" and left
       // it for a person to resume.
+      // Not under this loop's lease, unlike the read's own halts: the owner's stop is an instruction
+      // about the run, not a state of this loop. A read phase has no stop mark in the ledger, so a
+      // loop another engine process took the trigger over from reaches that loop only by this halt;
+      // that loop stops before its next target, list page or model call. The halt writes only a run
+      // still planned and unhalted (`haltPreview`); the booking stays under the lease.
       if (signal.aborted && ownerStopped()) {
         ledger.haltPreview(task.bulk_run_id, BULK_HALT_REASONS.stoppedByOwner);
-        this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped');
+        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
         return;
       }
       // A loop another engine process took the trigger over from books nothing and says so once.
@@ -3156,7 +3162,9 @@ export class WorkerLoop {
       }, { leaseHolder: this.leaseHolder });
       return;
     }
-    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview'); return; }
+    // A halt the pass did not write: another engine process holds the trigger and reads the run on.
+    if (outcome.displaced === true) { logDisplaced(task); return; }
+    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview', BULK_HALT_REASONS.stoppedByOwner); return; }
     this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
   }
 
@@ -3200,12 +3208,14 @@ export class WorkerLoop {
         ledger,
         signal,
         notices: this.#bulkNotices(),
+        underLease: (write) => this.#underRunLease(task, write),
         readTargets: host === null ? undefined : () => runBulkPreview(runId, {
           ledger,
           signal,
           costPerCallUsd: cost?.model === 'per_call' ? cost.rate_usd : undefined,
           clientFor: (r, listQuery, shopifyRead) => clientFor(r, listQuery, shopifyRead),
           notices: this.#bulkNotices(),
+          underLease: (write) => this.#underRunLease(task, write),
         }),
         resolveModel: (tier) => resolveJudgeModel(this.engine.getUserConfig(), tier, this.engine.client, getActiveProvider()),
         gate: (tier, maxCostCents) => fireBeforeRunGate(this.engine, tier, { maxCostCents }),
@@ -3249,9 +3259,10 @@ export class WorkerLoop {
     }
     if (outcome.status === 'pending') {
       // The owner's stop, not a deadline or shutdown: see `executeBulkPreview`.
+      // Not under this loop's lease: see `executeBulkPreview`.
       if (signal.aborted && ownerStopped()) {
         ledger.haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner);
-        this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped');
+        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
         return;
       }
       if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
@@ -3262,7 +3273,8 @@ export class WorkerLoop {
       }, { leaseHolder: this.leaseHolder });
       return;
     }
-    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge'); return; }
+    if (outcome.displaced === true) { logDisplaced(task); return; }
+    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge', BULK_HALT_REASONS.stoppedByOwner); return; }
     this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
   }
 
@@ -4842,14 +4854,25 @@ export class WorkerLoop {
    * that; the ledger knows why, and the record and the push say it (U-324). A run ended before
    * its approval (discarded by the owner, superseded, or planned under an access that ended) is
    * told as stopped with its own sentence. A run another pass left halted in this stage is told
-   * as that halt. A run that is gone or moved past this stage is recorded and not pushed: the pass
-   * that took it on reports for itself. lynox wrote nothing in any of them. A ledger that cannot
+   * as that halt, but for the owner's stop: a loop another engine process ran this run in wrote it,
+   * and it ends stopped and unpushed here as well. A run that is gone or moved past this stage is
+   * recorded and not pushed: the pass that took it on reports for itself. lynox wrote nothing in any of them. A ledger that cannot
    * be read, or a run still planned and unhalted, says nothing of the kind: it is told as before.
    */
-  #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge'): void {
+  #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge', stoppedByOwner: string): void {
     const row = this.#readBulkRunRow(task);
     if (row === 'unreadable' || (row !== null && row.phase === 'planned' && row.haltReason === null)) {
       this.recordAndNotify(task, summary, false);
+      return;
+    }
+    // The owner's stop, written by a loop another engine process ran this run in before this one
+    // took it over: ended stopped and not pushed, as the owner's stop ends in one process. That loop
+    // knew more than the halt says (an access that ended is told as such there, and a paused plan
+    // keeps its schedule); this one tells the stop as the owner's.
+    if (row !== null && row.phase === 'planned' && row.haltReason === stoppedByOwner) {
+      const taskManager = this.engine.getTaskManager();
+      const said = phase === 'preview' ? 'Bulk preview stopped on your instruction.' : 'Bulk judge stopped on your instruction.';
+      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) logDisplaced(task);
       return;
     }
     if (row !== null && row.haltReason !== null && (row.phase === 'aborted' || row.phase === 'planned')) {
@@ -4858,7 +4881,7 @@ export class WorkerLoop {
       return;
     }
     const taskManager = this.engine.getTaskManager();
-    if (taskManager) this.#recordRun(taskManager, task.id, summary, 'failed');
+    if (taskManager && this.#recordRun(taskManager, task.id, summary, 'failed').displaced) logDisplaced(task);
   }
 
   /**

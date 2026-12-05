@@ -825,6 +825,63 @@ describe('the preview effect', () => {
   });
 });
 
+// ── A halt under the trigger's run lease ─────────────────────────────────────
+
+describe('a preview halt under the trigger\'s run lease', () => {
+  /** A run whose host the loop cannot reach: the preview halts it as unavailable. */
+  const unreachable = (extra: Partial<BulkPreviewDeps>): BulkPreviewDeps =>
+    ({ ledger, clientFor: () => null, budget: new BulkHostBudget(10_000, 0), sleep: noSleep, ...extra });
+
+  it('a loop that no longer holds the lease writes no halt and says it was displaced', async () => {
+    const runId = planRun([{ target: url(0), after: { price: '1.00' } }]);
+    const out = await runBulkPreview(runId, unreachable({ underLease: () => false }));
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(runId)!.haltReason).toBeNull();
+  });
+
+  it('a loop that holds the lease halts the run, with the halt written inside the lease', async () => {
+    const runId = planRun([{ target: url(0), after: { price: '1.00' } }]);
+    const seen: Array<string | null> = [];
+    const out = await runBulkPreview(runId, unreachable({
+      underLease: (write) => { seen.push(ledger.getStatus(runId)!.haltReason); write(); seen.push(ledger.getStatus(runId)!.haltReason); return true; },
+    }));
+    expect(out.status).toBe('halted');
+    expect(out.displaced).toBeUndefined();
+    // Not halted before the lease was asked, halted by the write it was handed.
+    expect(seen).toEqual([null, BULK_HALT_REASONS.unavailable]);
+  });
+});
+
+describe('an owner\'s stop another engine process wrote while this one reads', () => {
+  it('ends the read before its next request', async () => {
+    const s = shop();
+    const restore = serve(s);
+    const other = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+    try {
+      const runId = planRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '1.00' } })));
+      const real = client();
+      let gets = 0;
+      const stopping: ExternalClient = {
+        get sent() { return real.sent; },
+        track: real.track.bind(real),
+        async get(u, sig) {
+          gets++;
+          // The loop that lost the lease, in the other process, writes the owner's stop as it is told it.
+          new BulkLedger(other, null).haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner);
+          return real.get(u, sig);
+        },
+      } as ExternalClient;
+      const out = await runBulkPreview(runId, previewDeps(stopping));
+      expect(gets).toBe(1);
+      expect(out.status).toBe('halted');
+      expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    } finally {
+      other.close();
+      restore();
+    }
+  });
+});
+
 // ── The checksum ─────────────────────────────────────────────────────────────
 
 describe('the approval checksum of an external run', () => {
