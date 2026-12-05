@@ -95,7 +95,7 @@ const DISMISSED_ANSWER = '__dismissed__';
 const CONSENT_REMINDER_BATCH = 3;
 
 /** What a stop ends a run with: lynox's own sentence (`RunAbortedError`'s default), never a run's words. */
-const RUN_ABORTED_TEXT = new RunAbortedError().message;
+const runAbortedText = (): string => new RunAbortedError().message;
 
 /**
  * The reminders for the triggers whose reminder a tick just claimed.
@@ -2920,7 +2920,7 @@ export class WorkerLoop {
           const hiddenBody = status === 'timeout'
             ? failure.body
             : stopped
-              ? (pushedMsg.length > 0 && pushedMsg !== RUN_ABORTED_TEXT ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
+              ? (pushedMsg.length > 0 && pushedMsg !== runAbortedText() ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
               : notices.failedUnshared;
           await this.#notify(!this.#planHiddenFrom(task, failedForWho) ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(this.#planNameFor(task, failedForWho)), body: hiddenBody, ...failedFor });
         }

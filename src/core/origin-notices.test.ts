@@ -23,9 +23,9 @@ describe('the run result a trigger\'s owner reads', () => {
   it('leaves a plan\'s name out where the reader may not read it, as a plan from an unshared chat, in each language', () => {
     const read: SendOrigin = { kind: 'readContent' };
     expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: read }, 'de')).toBe(
-      'Ein Plan aus einem nicht geteilten Chat hat nicht an "x@evil.example" gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus Inhalten, die lynox gelesen hat. Soll es trotzdem hinaus, wende dich an den Inhaber dieser Instanz.');
+      'Ein Plan aus einem nicht geteilten Chat hat nicht an einen Empfänger gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus Inhalten, die lynox gelesen hat. Soll es trotzdem hinaus, wende dich an den Inhaber dieser Instanz.');
     expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: read }, 'en')).toBe(
-      'A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from content lynox read. If it should go out anyway, contact the owner of this instance.');
+      'A plan from an unshared chat did not send to a recipient: you did not name this recipient; it comes from content lynox read. If it should go out anyway, contact the owner of this instance.');
     // The same subject where a write or an item was refused.
     for (const noun of ['document', 'calendarAdd'] as const) {
       for (const lang of ['de', 'en'] as const) {
@@ -40,15 +40,15 @@ describe('the run result a trigger\'s owner reads', () => {
   it('where the name is left out, names neither the plan nor its workflow as the origin, and points to the owner, in each language', () => {
     const wf: SendOrigin = { kind: 'workflowRun', name: 'Weekly offer for Mueller' };
     expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: wf }, 'de')).toBe(
-      'Ein Plan aus einem nicht geteilten Chat hat nicht an "x@evil.example" gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus dem Workflow dieses Plans. Soll es trotzdem hinaus, wende dich an den Inhaber dieser Instanz.');
+      'Ein Plan aus einem nicht geteilten Chat hat nicht an einen Empfänger gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus dem Workflow dieses Plans. Soll es trotzdem hinaus, wende dich an den Inhaber dieser Instanz.');
     expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: wf }, 'en')).toBe(
-      'A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
+      'A plan from an unshared chat did not send to a recipient: you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
     // A trigger's origin is the plan itself; who set it up and its "Confirm recipients" way stay out.
     const trig: SendOrigin = { kind: 'triggerRun', name: 'Weekly offer for Mueller', setUpBy: { kind: 'owner' }, predatesRecord: true };
     expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: trig }, 'de')).toBe(
-      'Ein Plan aus einem nicht geteilten Chat hat nicht an "x@evil.example" gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus diesem Plan. Soll es trotzdem hinaus, wende dich an den Inhaber dieser Instanz.');
+      'Ein Plan aus einem nicht geteilten Chat hat nicht an einen Empfänger gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus diesem Plan. Soll es trotzdem hinaus, wende dich an den Inhaber dieser Instanz.');
     expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: trig }, 'en')).toBe(
-      'A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from this plan. If it should go out anyway, contact the owner of this instance.');
+      'A plan from an unshared chat did not send to a recipient: you did not name this recipient; it comes from this plan. If it should go out anyway, contact the owner of this instance.');
     // A target lynox could not read: the owner, not the chat.
     const unread = { values: [], unreadable: true };
     expect(originRunNotice(null, { targets: unread, noun: 'mail', origin: wf }, 'de')).toBe(
@@ -57,9 +57,9 @@ describe('the run result a trigger\'s owner reads', () => {
       'A plan from an unshared chat did not send: lynox could not read the recipient. Contact the owner of this instance.');
     // A write, an item and a page read take the same origin and the same way out.
     expect(originRunNotice(null, { targets: one('doc-1'), noun: 'document', origin: wf }, 'de')).toBe(
-      'Ein Plan aus einem nicht geteilten Chat hat nicht in das Dokument "doc-1" geschrieben: Dieses Dokument hast nicht du genannt, es stammt aus dem Workflow dieses Plans. Soll trotzdem in das Dokument geschrieben werden, wende dich an den Inhaber dieser Instanz.');
+      'Ein Plan aus einem nicht geteilten Chat hat nicht in das Dokument geschrieben: Dieses Dokument hast nicht du genannt, es stammt aus dem Workflow dieses Plans. Soll trotzdem in das Dokument geschrieben werden, wende dich an den Inhaber dieser Instanz.');
     expect(originRunNotice(null, { targets: one('doc-1'), noun: 'document', origin: wf }, 'en')).toBe(
-      'A plan from an unshared chat did not write to the document "doc-1": you did not name this document; it comes from this plan\'s workflow. If lynox should write to the document anyway, contact the owner of this instance.');
+      'A plan from an unshared chat did not write to the document: you did not name this document; it comes from this plan\'s workflow. If lynox should write to the document anyway, contact the owner of this instance.');
     for (const lang of ['de', 'en'] as const) {
       for (const noun of ['calendarAdd', 'page', 'tokenUrl', 'spreadsheet'] as const) {
         const text = originRunNotice(null, { targets: one('doc-1'), noun, origin: wf }, lang);
