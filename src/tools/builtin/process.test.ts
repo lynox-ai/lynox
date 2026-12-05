@@ -970,9 +970,11 @@ describe('save_workflow — a workflow from a chat the reader may not read', () 
     expect(getPipelineStore().size).toBe(2);
   });
 
-  it('refuses a person with access when the chats it ran from cannot be read', async () => {
+  it('refuses when the chats it ran from cannot be read, a person with access and the owner', async () => {
     mockHistory.getWorkflowOriginChats.mockImplementation(() => { throw new Error('locked'); });
     expect(await save(EVA, OPEN_ID)).toBe(PROMOTE_NOT_SHARED_REFUSAL);
+    // The owner reads every chat, and still cannot tell whether one of them was contained.
+    expect(await save(OWNER_PRINCIPAL, OPEN_ID)).toBe(PROMOTE_CONTAINED_REFUSAL);
     expect(mockHistory.insertPlannedPipeline).not.toHaveBeenCalled();
   });
 
