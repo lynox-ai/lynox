@@ -5,6 +5,7 @@ import type { RunFailure } from './provider-failure.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
 import { pinTlsFloor } from './tls-floor.js';
 import { resolveProviderApiKey, enrichTierSetCreds, enrichSlotCreds, poolSuppliesLLMKeys } from './llm/provider-keys.js';
+import { hasAnthropicKeyShape, anthropicWireTargetsAnthropicApi, recordEngineAnthropicEnvCopy } from './llm/anthropic-key-shape.js';
 import { resolveInboxMistralKey } from '../integrations/inbox/mistral-key.js';
 import { evaluateEndpointBootGate, buildBootRefusalMessage, buildBootAcceptedWarning } from './llm/endpoint-allowlist.js';
 import type {
@@ -865,8 +866,17 @@ export class Engine {
     // docs_url bootstrap, etc.) pick it up. Only for Anthropic — for
     // openai/custom the adapter consumes the key directly via constructor,
     // and we must NOT leak a Mistral/custom key into ANTHROPIC_API_KEY.
-    if (apiKey && this.userConfig.provider === 'anthropic') {
+    // Those instances take no base URL of ours: they go to `ANTHROPIC_BASE_URL`, else to
+    // api.anthropic.com. A key cleared for the configured proxy goes there only when it is
+    // an Anthropic key. A copy the engine writes is recorded, so the resolver checks it as the
+    // stored value it is and does not take it for a key the user set in the environment.
+    if (
+      apiKey && this.userConfig.provider === 'anthropic' &&
+      (hasAnthropicKeyShape(apiKey) || !anthropicWireTargetsAnthropicApi(undefined)) &&
+      process.env['ANTHROPIC_API_KEY'] !== apiKey
+    ) {
       process.env['ANTHROPIC_API_KEY'] = apiKey;
+      recordEngineAnthropicEnvCopy(apiKey);
     }
     // Vertex AI: resolve GCP credentials from env > vault > config
     const gcpProjectId = process.env['GCP_PROJECT_ID']

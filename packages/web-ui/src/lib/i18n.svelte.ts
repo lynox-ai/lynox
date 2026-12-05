@@ -1769,6 +1769,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	// No AI provider key yet (`code: 'llm_not_configured'`): one sentence per reader.
 	// {label} is the settings page's own title (`settings.config`), filled in where it is shown.
 	'chat.error_no_llm_key_owner': { de: 'Für {provider} ist noch kein Schlüssel hinterlegt. Öffne Einstellungen → {label} und füg einen hinzu.', en: 'No key is stored for {provider} yet. Open Settings → {label} and add one.' },
+	// A key is stored for {provider} but is not an Anthropic key, so it was not sent.
+	'chat.error_llm_key_not_anthropic_owner': { de: 'Der für {provider} gespeicherte Schlüssel ist kein Anthropic-Schlüssel. Öffne Einstellungen → {label} und trag deinen Anthropic-Schlüssel ein.', en: 'The key stored for {provider} is not an Anthropic key. Open Settings → {label} and enter your Anthropic key.' },
 	// The key is there, a settings field is not: {fields} is one or two of the names below.
 	'chat.error_no_llm_field_owner': { de: 'Für {provider} fehlt noch {fields}. Öffne Einstellungen → {label} und trag sie ein.', en: '{provider} is missing {fields}. Open Settings → {label} and fill it in.' },
 	'chat.llm_field.gcp_project_id': { de: 'die GCP-Projekt-ID', en: 'the GCP project ID' },

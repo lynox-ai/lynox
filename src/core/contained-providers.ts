@@ -99,16 +99,16 @@ export const PROVIDER_NOT_ON_LIST_REFUSAL =
 export const BATCH_REFUSAL =
   'Nothing was sent: on an instance connected to a Shopify store, lynox does not use the batch API.';
 
-function refuse(): never {
-  throw new FixedTextError(PROVIDER_NOT_ON_LIST_REFUSAL, PROVIDER_NOT_ON_LIST_REFUSAL);
-}
-
 /**
- * A client that sends nothing: every request method throws the refusal. Built in place of a
- * client whose provider is not on the list, so that a caller that holds it — the engine at boot,
- * a helper — fails at its first request instead of the boot failing.
+ * A client that sends nothing: every request method throws `text` (by default the refusal of a
+ * provider that is not on the list). Built in place of a client that may not send, so that a
+ * caller that holds it — the engine at boot, a helper — fails at its first request instead of
+ * the boot failing.
  */
-export function refusingClient(): Anthropic {
+export function refusingClient(text: string = PROVIDER_NOT_ON_LIST_REFUSAL): Anthropic {
+  const refuse = (): never => {
+    throw new FixedTextError(text, text);
+  };
   const messages = { create: refuse, stream: refuse, countTokens: refuse, batches: { create: refuse } };
   return { messages, beta: { messages } } as unknown as Anthropic;
 }
