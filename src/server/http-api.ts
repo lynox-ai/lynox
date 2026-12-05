@@ -3597,10 +3597,16 @@ export class LynoxHTTPApi {
       threadId = engine?.getRunRegistry()?.getByRunId(named.liveRun)?.thread_id || undefined;
       if (threadId === undefined) return { status: 403, error: RUN_CHAT_UNKNOWN_REFUSAL, code: RUN_CHAT_UNKNOWN_CODE };
     } else {
-      threadId = engine?.getRunHistory()?.getRun(named.historyRun)?.session_id || undefined;
+      // As the handler reads it: by the start of its id for the owner only.
+      threadId = engine?.getRunHistory()?.getRun(named.historyRun, principal)?.session_id || undefined;
       if (threadId === undefined) return { status: 404, error: 'Run not found' };
     }
-    // A workflow step's run names its workflow run, not a chat: the chat is the one that started it.
+    // A workflow step's run names its workflow run, not a chat: the run's workflow, if it ran from a
+    // chat the reader may not read, refuses it as that chat would, whatever started the run.
+    if (this._runWorkflowUnreadable(principal, engine?.getRunHistory()?.getPipelineRunWorkflows([threadId]).get(threadId))) {
+      return { status: 403, error: CONTAINED_THREAD_READ_REFUSAL, code: CONTAINED_THREAD_CODE };
+    }
+    // The chat is the one that started it.
     threadId = this._chatsOf([threadId]).get(threadId) ?? threadId;
     if (ownedBy(engine?.getThreadStore()?.getThread(threadId) ?? undefined, principal)) return null;
     if (!threadIsContained(engine?.getToolContext().containment ?? null, threadId)) return null;
@@ -3619,6 +3625,23 @@ export class LynoxHTTPApi {
     // A run that names no chat (`session_id` empty: a batch or inbox run, or a sub-agent recorded
     // before its run named the chat it ran for) cannot be checked, so it is not read: fail-closed.
     // Its detail route answers 404 likewise. The rule a push to one person with access follows too.
+    const out = this._unreadableChatsOnly(principal, threadIds);
+    // An id that names a workflow run (a run's own id, or the chat its step rows name) carries its
+    // workflow's words: one that ran from a chat the reader may not read is left out as that chat
+    // is, whatever started this run (a schedule names no chat).
+    const judged = new Map<string, boolean>();
+    for (const [id, workflowId] of engine?.getRunHistory()?.getPipelineRunWorkflows(threadIds) ?? new Map<string, string>()) {
+      if (out.has(id)) continue;
+      if (!judged.has(workflowId)) judged.set(workflowId, this._runWorkflowUnreadable(principal, workflowId));
+      if (judged.get(workflowId) === true) out.add(id);
+    }
+    return out;
+  }
+
+  /** {@link _unreadableChats} by the chats alone: contained and not the reader's. */
+  private _unreadableChatsOnly(principal: RequestPrincipal, threadIds: readonly string[]): Set<string> {
+    if (isOwnerPrincipal(principal) || threadIds.length === 0) return new Set();
+    const engine = this.engine;
     return chatsReaderCannotRead(principal, engine?.getRunHistory(), engine?.getToolContext().containment ?? null, engine?.getThreadStore(), threadIds);
   }
 
@@ -3633,30 +3656,12 @@ export class LynoxHTTPApi {
     return this._planChatUnreadable(principal, { effect: 'run_workflow', pipeline_id: workflowId });
   }
 
-  /**
-   * Which of `runs` `principal` may not read: started from a chat they may not read
-   * (`_unreadableChats`), or a run of a workflow that ran from one (`_runWorkflowUnreadable`).
-   * Empty for the owner.
-   */
-  private _unreadableRuns(principal: RequestPrincipal, runs: readonly { id: string; workflow_id?: string | null | undefined }[]): Set<string> {
-    if (isOwnerPrincipal(principal) || runs.length === 0) return new Set();
-    const out = this._unreadableChats(principal, runs.map((r) => r.id));
-    const judged = new Map<string, boolean>();
-    for (const r of runs) {
-      const wf = r.workflow_id;
-      if (typeof wf !== 'string' || wf === '') continue;
-      if (!judged.has(wf)) judged.set(wf, this._runWorkflowUnreadable(principal, wf));
-      if (judged.get(wf) === true) out.add(r.id);
-    }
-    return out;
-  }
-
   /** The workflows whose runs `principal` may not read by {@link _runWorkflowUnreadable}: only one
-   *  that ran from a chat can be one. Empty for the owner. */
+   *  that ran from a chat can be one. Empty for the owner; throws what the read throws. */
   private _unreadableWorkflows(principal: RequestPrincipal): string[] {
     if (isOwnerPrincipal(principal)) return [];
-    let ids: string[];
-    try { ids = this.engine?.getRunHistory()?.getWorkflowsRunFromChats() ?? []; } catch { ids = []; }
+    // A read that fails fails the route, as the chat half beside it does: never an empty list.
+    const ids = this.engine?.getRunHistory()?.getWorkflowsRunFromChats() ?? [];
     return ids.filter((id) => this._runWorkflowUnreadable(principal, id));
   }
 
@@ -3673,7 +3678,7 @@ export class LynoxHTTPApi {
     if (isOwnerPrincipal(principal)) return false;
     let history: PlanOriginReads | null | undefined;
     try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
-    return planChatUnreadable(trigger, history, (chats) => this._unreadableChats(principal, chats), known);
+    return planChatUnreadable(trigger, history, (chats) => this._unreadableChatsOnly(principal, chats), known);
   }
 
   /** `shaped`, a trigger route's answer for `trigger`, without the words `principal` may not read. */
@@ -9737,7 +9742,8 @@ export class LynoxHTTPApi {
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/history/runs/:id', async (_req, res, params) => {
       const history = engine.getRunHistory();
       if (!requireService(res, history, 'History')) return;
-      const run = history.getRun(params['id']!);
+      // A person with access names a run whole, as the read guard resolves it.
+      const run = history.getRun(params['id']!, this._principalOf(_req));
       if (!run) { errorResponse(res, 404, 'Run not found'); return; }
       jsonResponse(res, 200, run);
     }, readsThread((p) => ({ historyRun: p['id'] ?? '' }))));
@@ -9795,7 +9801,7 @@ export class LynoxHTTPApi {
       // A run's plan carries what its chat wrote into it: another person's contained chat's runs
       // are left out (register 1112).
       // So are the runs of a workflow that ran from such a chat, whatever started them.
-      const unreadable = this._unreadableRuns(this._principalOf(req), runs);
+      const unreadable = this._unreadableChats(this._principalOf(req), runs.map((r) => r.id));
       jsonResponse(res, 200, { runs: runs.filter((r) => !unreadable.has(r.id)).map((r) => ({ ...r, ...fieldsOf(r.id) })) });
     }, readsThread(() => null));
 

@@ -384,6 +384,8 @@ vi.mock('../core/engine.js', () => ({
       }),
     });
     this.getRunHistory = vi.fn().mockReturnValue({
+      getPipelineRunWorkflows: (): Map<string, string> => new Map(),
+      getWorkflowsRunFromChats: (): string[] => [],
       // No workflow run in this history: every id is a chat's own (register 1112).
       getPipelineRunOrigins: () => new Map(),
       getPipelineOriginChats: () => [],
@@ -12089,6 +12091,7 @@ describe('LynoxHTTPApi', () => {
         await swapEngine({
           getThreadStore: () => ({ getThread: () => ({ id: 't1', title: `debug ${canary}` }), getMessages: () => [], getMessageCount: () => 0 }),
           getRunHistory: () => ({
+            getPipelineRunWorkflows: (): Map<string, string> => new Map(),
             getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null,
             getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
           }),
@@ -12122,6 +12125,7 @@ describe('LynoxHTTPApi', () => {
         await swapEngine({
           getThreadStore: () => ({ getThread: () => ({ id: 't1', title: 'T' }), getMessages: () => [], getMessageCount: () => 0 }),
           getRunHistory: () => ({
+            getPipelineRunWorkflows: (): Map<string, string> => new Map(),
             getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null,
             getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
           }),
@@ -12183,6 +12187,7 @@ describe('LynoxHTTPApi', () => {
           listThreads: () => Object.values(THREADS),
         }),
         getRunHistory: () => ({
+          getPipelineRunWorkflows: (): Map<string, string> => new Map(),
           getRunsBySession: () => [], getRunToolCalls: () => [{ tool_name: 'http_request', output_json: 'Jane Roe' }], getPromptSnapshot: () => null,
           getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
           getRun: (id: string) => RUNS[id], getRecentRuns: () => Object.values(RUNS), searchRuns: () => Object.values(RUNS),
@@ -12194,6 +12199,7 @@ describe('LynoxHTTPApi', () => {
           getPipelineStepResults: () => [{ step_id: 's1', result: 'Jane Roe, 1042' }],
           getRecentPipelineRuns: () => Object.keys(PIPELINES).map(pipelineRow),
           getPipelineOriginChats: () => ['shop', 'evas-shop', 'notes'],
+          getWorkflowsRunFromChats: (): string[] => [],
           // What each stats route was told to leave out (register 1118).
           getPipelineStepStats: (_days: number, hidden: readonly string[]) => [{ hidden: [...hidden] }],
           getPipelineCostStats: (_days: number, hidden: readonly string[]) => [{ hidden: [...hidden] }],
@@ -12265,7 +12271,7 @@ describe('LynoxHTTPApi', () => {
         const rows: Record<string, { id: string; created_by?: string }> = { [SHOP]: { id: SHOP }, [NOTES]: { id: NOTES } };
         await swapEngine({
           getThreadStore: () => ({ getThread: (id: string) => rows[id] ?? null, isDeleted: (id: string) => id === GONE }),
-          getRunHistory: () => ({ getPipelineRunOrigins: () => new Map() }),
+          getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), getPipelineRunOrigins: () => new Map() }),
           getToolContext: () => ({ tools: [], containment: { ...containment, isContained: (k: { threadId?: string }) => k.threadId === SHOP || k.threadId === GONE, containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((i) => i === SHOP || i === GONE)) } }),
         }, async () => {
           const open = async (who: RequestPrincipal, threadId: string): Promise<{ status: number; body: Record<string, unknown> }> => {
@@ -12339,6 +12345,7 @@ describe('LynoxHTTPApi', () => {
           getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
           getRunHistory: () => ({
             getPipelineRunOrigin: (id: string) => (id in SCHED ? SCHED[id]![0] : undefined),
+            getPipelineRunWorkflows: (ids: readonly string[]) => new Map(ids.flatMap((id): Array<[string, string]> => (id in SCHED ? [[id, SCHED[id]![1]]] : []))),
             getPipelineRunOrigins: (ids: readonly string[]) => new Map(ids.flatMap((id): Array<[string, string]> => { const o = SCHED[id]?.[0]; return typeof o === 'string' ? [[id, o]] : []; })),
             getPipelineRun: (id: string) => (id in SCHED ? row(id) : undefined),
             getPipelineStepResults: () => [{ step_id: 's1', result: 'Jane Roe, 1042' }],
@@ -12444,7 +12451,7 @@ describe('LynoxHTTPApi', () => {
             getRunBufferManager: () => mgr,
             getRunRegistry: () => ({ getByRunId: (id: string) => rows[id] }),
             getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
-            getRunHistory: () => ({ getPipelineRunOrigins: () => new Map() }),
+            getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), getPipelineRunOrigins: () => new Map() }),
             getToolContext: () => ({ tools: [], containment }),
           }, async () => {
             /** Opens a tail and collects what it is sent, and whether the server ended it. */
@@ -12511,7 +12518,7 @@ describe('LynoxHTTPApi', () => {
           getRunBufferManager: () => mgr,
           getRunRegistry: () => ({ getByRunId: (id: string) => { if (broken) throw new Error('registry closed'); return id === 'run-notes' ? { thread_id: 'notes' } : undefined; } }),
           getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
-          getRunHistory: () => ({ getPipelineRunOrigins: () => new Map() }),
+          getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), getPipelineRunOrigins: () => new Map() }),
           getToolContext: () => ({ tools: [], containment }),
         }, async () => {
           api.setPrincipalResolverForTesting(() => EVA);
@@ -12548,6 +12555,7 @@ describe('LynoxHTTPApi', () => {
           getPromptStore: () => ({ getPending: () => undefined, listPendingSessions: () => pending }),
           getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
           getRunHistory: () => ({
+            getPipelineRunWorkflows: (): Map<string, string> => new Map(),
             getPipelineRunOrigins: (ids: readonly string[]) => new Map(ids.flatMap((id): Array<[string, string]> => { const o = PIPELINES[id]; return typeof o === 'string' ? [[id, o]] : []; })),
           }),
           getToolContext: () => ({ tools: [], containment }),
@@ -12621,7 +12629,7 @@ describe('LynoxHTTPApi', () => {
       };
       await swapEngine({
         getThreadStore: () => ({ getThread: () => ({ id: 't1', title: 'T' }), getMessages: () => [], getMessageCount: () => 0 }),
-        getRunHistory: () => ({ getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [] }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [] }),
         getKnowledgeLayer: () => kg,
       }, async () => {
         const res = await jsonFetch('/api/threads/t1/debug-export');
@@ -12651,7 +12659,7 @@ describe('LynoxHTTPApi', () => {
     function dkEngine(store: unknown): Record<string, () => unknown> {
       return {
         getThreadStore: () => ({ getThread: () => ({ id: 't1', title: 'T' }), getMessages: () => [], getMessageCount: () => 0 }),
-        getRunHistory: () => ({ getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [] }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), getRunsBySession: () => [], getRunToolCalls: () => [], getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [] }),
         getKnowledgeLayer: () => ({
           stats: async () => ({ memoryCount: 1, entityCount: 0, relationCount: 0, communityCount: 0 }),
           getDb: () => ({ listAllActiveMemories: () => [{ text: 'a legacy fact', namespace: 'knowledge', scope_type: 'context', scope_id: 'c', source_type: 'agent_inferred', source_tool_name: null, confidence: 0.75, confirmation_count: 1, created_at: '2026-07-18T08:43:54.907Z' }] }),
@@ -13669,7 +13677,7 @@ describe('LynoxHTTPApi', () => {
 
     it('POST /api/tasks/:id/stop answers 404 for a task that neither exists nor is running', async () => {
       await withEngine({
-        getRunHistory: () => ({ getTrigger: () => undefined, isAmbiguousTriggerId: () => false }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), getTrigger: () => undefined, isAmbiguousTriggerId: () => false }),
         // Present on purpose, and it must SAY not_running: the lookup is no longer what
         // produces the 404 on its own. The run is asked first, because a run outlives its
         // row — `DELETE /api/tasks/:id` removes the row and leaves the run working.
@@ -13687,7 +13695,7 @@ describe('LynoxHTTPApi', () => {
       // a lie-detector for runs.
       const stopTask = vi.fn().mockReturnValue({ kind: 'requested', via: 'session' });
       await withEngine({
-        getRunHistory: () => ({ getTrigger: () => undefined, isAmbiguousTriggerId: () => false }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), getTrigger: () => undefined, isAmbiguousTriggerId: () => false }),
         getWorkerLoop: () => ({ stopTask }),
       }, async () => {
         const res = await jsonFetch('/api/tasks/gone-but-running/stop', { method: 'POST' });
@@ -22529,7 +22537,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       const wal = { engine: vi.fn(), history: vi.fn(), memory: vi.fn(), data: vi.fn(), secrets: vi.fn() };
       await swapEngine({
         getEngineDb: () => ({ scrubFreedPages: wal.engine, deleteAllData: () => undefined }),
-        getRunHistory: () => ({ scrubFreedPages: wal.history, deleteAllData: () => undefined }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), scrubFreedPages: wal.history, deleteAllData: () => undefined }),
         getKnowledgeLayer: () => ({ getDb: () => ({ scrubFreedPages: wal.memory, deleteAllData: () => undefined }) }),
         getDataStore: () => ({ scrubFreedPages: wal.data, listCollections: () => [], dropCollection: () => undefined }),
         getSecretStore: () => ({ hasVault: true, scrubFreedPages: wal.secrets, listVaultNames: () => [], vaultRowCount: 0, listNames: () => [], deleteSecret: () => undefined }),
@@ -22550,7 +22558,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         getEngineDb: () => null,
         getDataStore: () => null,
         getKnowledgeLayer: () => null,
-        getRunHistory: () => ({ scrubFreedPages: () => undefined, deleteAllData }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), scrubFreedPages: () => undefined, deleteAllData }),
       }, async () => {
         const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
         expect(res.status).toBe(200);
@@ -22825,7 +22833,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         await swapEngine({
           ...reachableExceptEngineDb,
           getThreadStore: () => null,
-          getRunHistory: () => ({ scrubFreedPages: () => undefined, deleteAllData }),
+          getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), scrubFreedPages: () => undefined, deleteAllData }),
         }, async () => {
           const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
           const body = await res.json() as { failed?: string[]; skipped?: string[] };
@@ -22981,7 +22989,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       try {
         await swapEngine({
           getEngineDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => { throw new Error(`write failed for ${OPAQUE}`); } }),
-          getRunHistory: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
+          getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
           getThreadStore: () => ({ deleteAllThreads: () => 0 }),
           getKnowledgeLayer: () => ({
             getDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
@@ -23013,7 +23021,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       // this comment claimed every one was handed over here, which is false.
       await swapEngine({
         getEngineDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
-        getRunHistory: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
+        getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
         getThreadStore: () => ({ deleteAllThreads: () => 0 }),
         getKnowledgeLayer: () => ({
           getDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
@@ -26582,7 +26590,7 @@ describe('actor trail — what a mandate\'s request leaves in audit_log', () => 
     it('refuses a mandate with 403, erases nothing, keeps the log and records the refused attempt', async () => {
       log.record({ principal: MANDATE, action: 'earlier act', phase: 'attempt', correlationId: 'c-0' });
       const deleteAllData = vi.fn();
-      await withEngine({ getRunHistory: () => ({ deleteAllData, scrubFreedPages: vi.fn() }) }, async () => {
+      await withEngine({ getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), deleteAllData, scrubFreedPages: vi.fn() }) }, async () => {
         asMandate();
         const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
         expect(res.status).toBe(403);
@@ -26778,7 +26786,7 @@ describe('actor trail — what a mandate\'s request leaves in audit_log', () => 
     // attempted. The refusal itself is one `refused` row, so the owner sees what was tried.
     it('refuses a mandate before anything runs: nothing deleted, one refused row', async () => {
       const deletePlannedPipeline = vi.fn().mockReturnValue(true);
-      await withEngine({ getRunHistory: () => ({ deletePlannedPipeline }) }, async () => {
+      await withEngine({ getRunHistory: () => ({ getPipelineRunWorkflows: (): Map<string, string> => new Map(), deletePlannedPipeline }) }, async () => {
         asMandate();
         const res = await jsonFetch('/api/workflows/wf-1', { method: 'DELETE' });
         expect(res.status).toBe(403);
@@ -26925,13 +26933,10 @@ describe('mandate stance of every user route', () => {
     for (const end of ends) {
       const start = Math.max(source.lastIndexOf("this.addStatic('user'", end), source.lastIndexOf('this.dynamicRoutes.push(', end));
       const handler = source.slice(start, end);
-      // `_unreadableRuns` is `_unreadableChats` plus the runs of a workflow from such a chat.
-      expect(/this\._unreadable(?:Chats|Runs)\(/.test(handler), handler.slice(0, 70)).toBe(true);
+      expect(handler.includes('this._unreadableChats('), handler.slice(0, 70)).toBe(true);
       // ...and uses what it returns: the set is read again after it is made.
-      expect(/const unreadable = this\._unreadable(?:Chats|Runs)\(/.test(handler) && (handler.match(/\bunreadable\b/g) ?? []).length >= 2, handler.slice(0, 70)).toBe(true);
+      expect(/const unreadable = this\._unreadableChats\(/.test(handler) && (handler.match(/\bunreadable\b/g) ?? []).length >= 2, handler.slice(0, 70)).toBe(true);
     }
-    const runs = source.slice(source.indexOf('private _unreadableRuns('), source.indexOf('private _unreadableWorkflows('));
-    expect(runs).toContain('this._unreadableChats(principal, runs.map((r) => r.id))');
   });
 
   it('opens to a mandate exactly the routes named here — opening another is a change to this list', () => {

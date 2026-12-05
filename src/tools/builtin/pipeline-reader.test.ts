@@ -1,5 +1,6 @@
 /**
- * Census of the callers of `getPipeline`. Only the owner finds a workflow by the start of its id;
+ * Census of the callers of `getPipeline`, `getPipelineRun` and `getRun`. Only the owner finds a
+ * workflow or a run by the start of its id;
  * anyone else names it whole, because the cache and the store hold every chat's workflows. That
  * holds only where a caller says who asks: every call passes its reader, except lynox's own
  * lookups, listed here with why. A new call without a reader fails until it passes one or is
@@ -42,6 +43,13 @@ const RUN_WITHOUT_READER: readonly { file: string; call: string; why: string }[]
   { file: 'server/http-api.ts', call: 'getPipelineRun(held.runId)', why: 'the run id the run claim minted and holds' },
   { file: 'server/http-api.ts', call: 'getPipelineRun(id)', why: 'the access trail of the owner, by the ids its own rows name' },
   { file: 'orchestrator/runner.ts', call: 'getPipelineRun(options.runId)', why: 'whether the run id a caller minted is taken already' },
+];
+
+/** The `getRun` calls without a reader (a chat's run record), each a lookup of an id lynox holds. */
+const RECORD_WITHOUT_READER: readonly { file: string; call: string; why: string }[] = [
+  { file: 'tools/builtin/process.ts', call: 'getRun(runId)', why: 'the run executing save_workflow itself' },
+  { file: 'core/retrieval-engine.ts', call: 'getRun(c.sourceRunId)', why: 'the run a memory entry was written by' },
+  { file: 'server/http-api.ts', call: 'getRun(entry.sourceRunId)', why: 'the model of the run a memory entry was written by' },
 ];
 
 /** Every `name(…)` call in `text` with its arguments, nested parentheses included. */
@@ -104,10 +112,22 @@ describe('getPipeline is asked with its reader', () => {
     expect(without).toEqual(RUN_WITHOUT_READER.map((r) => `${r.file} ${r.call}`).sort());
   });
 
+  it('passes the reader at every getRun call but lynox\'s own lookups', () => {
+    const found = sources(SRC).flatMap((path) => calls(readFileSync(path, 'utf-8'), 'getRun')
+      .map((call) => `${relative(SRC, path)} ${call.replace(/\s+/g, ' ')}`))
+      .filter((c) => !/^core\/run-history\.ts getRun\(id: string/.test(c));
+    expect(found.length).toBeGreaterThanOrEqual(5);
+    const noReader = (c: string): boolean => {
+      const call = c.slice(c.indexOf(' ') + 1);
+      return argCount(call) < 2 || /,\s*(?:undefined|OWNER_PRINCIPAL)\s*\)$/.test(call);
+    };
+    expect(found.filter(noReader).sort()).toEqual(RECORD_WITHOUT_READER.map((r) => `${r.file} ${r.call}`).sort());
+  });
+
   it('is handed on as a value only where its callers read bound ids', () => {
     const found = sources(SRC).flatMap((path) => {
       const text = readFileSync(path, 'utf-8');
-      return [...handedOn(text), ...handedOn(text, 'getPipelineRun')].map((t) => `${relative(SRC, path)} ${t}`);
+      return [...handedOn(text), ...handedOn(text, 'getPipelineRun'), ...handedOn(text, 'getRun')].map((t) => `${relative(SRC, path)} ${t}`);
     });
     expect(found.sort()).toEqual(HANDED_ON.map((h) => `${h.file} ${h.text}`).sort());
   });

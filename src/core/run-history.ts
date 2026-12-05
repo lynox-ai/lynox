@@ -2239,8 +2239,17 @@ export class RunHistory {
     return results;
   }
 
-  getRun(id: string): RunRecord | undefined {
-    const row = this.db.prepare('SELECT * FROM runs WHERE id = ? OR id LIKE ?').get(id, `${id}%`) as RunRecord | undefined;
+  /**
+   * A run by its id or the start of it. `reader`: who asks. Only the owner finds one by the start
+   * of its id, and the run with exactly that id answers first; anyone else names it whole. A `%`
+   * or `_` in the id is a character, not a wildcard. Without a reader (lynox's own lookups of ids
+   * it holds) the start finds one as for the owner.
+   */
+  getRun(id: string, reader?: RequestPrincipal): RunRecord | undefined {
+    const row = (reader !== undefined && !isOwnerPrincipal(reader)
+      ? this.db.prepare('SELECT * FROM runs WHERE id = ?').get(id)
+      : this.db.prepare("SELECT * FROM runs WHERE id = ? OR id LIKE ? ESCAPE '\\' ORDER BY id = ? DESC LIMIT 1")
+        .get(id, `${id.replace(/[\\%_]/g, '\\$&')}%`, id)) as RunRecord | undefined;
     return row ? this._decRun(row) : undefined;
   }
 
@@ -3488,15 +3497,29 @@ export class RunHistory {
   }
 
   /**
-   * The chats the runs of the workflow `workflowId` were started from, each once: the chats whose
-   * reader decides whether a plan on that workflow shows its words (`GET /api/triggers`). A run
-   * started on a schedule names none. Throws what the read throws.
+   * The workflow each of `ids` that names a workflow run ran, by exact id: a chat id, or a run of
+   * no workflow, has no entry. A run's step rows name the run as their chat, so a reader of them
+   * is judged by this workflow too. Throws what the read throws.
    */
-  /** The workflows that ran from a chat at least once: only such a workflow carries a chat's words. */
+  getPipelineRunWorkflows(ids: readonly string[]): Map<string, string> {
+    if (ids.length === 0) return new Map();
+    const rows = this.db.prepare("SELECT id, workflow_id FROM pipeline_runs WHERE id IN (SELECT value FROM json_each(?)) AND workflow_id IS NOT NULL AND workflow_id != ''")
+      .all(JSON.stringify([...new Set(ids)])) as Array<{ id: string; workflow_id: string }>;
+    return new Map(rows.map((r) => [r.id, r.workflow_id]));
+  }
+
+  /** The workflows that ran from a chat at least once: only such a workflow carries a chat's words.
+   *  Throws what the read throws. */
   getWorkflowsRunFromChats(): string[] {
     return (this.db.prepare("SELECT DISTINCT workflow_id AS id FROM pipeline_runs WHERE workflow_id IS NOT NULL AND workflow_id != '' AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
       .all() as Array<{ id: string }>).map((r) => r.id);
   }
+
+  /**
+   * The chats the runs of the workflow `workflowId` were started from, each once: the chats whose
+   * reader decides whether a plan on that workflow shows its words (`GET /api/triggers`). A run
+   * started on a schedule names none. Throws what the read throws.
+   */
 
   getWorkflowOriginChats(workflowId: string): string[] {
     return (this.db.prepare("SELECT DISTINCT origin_thread_id AS id FROM pipeline_runs WHERE workflow_id = ? AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
