@@ -334,6 +334,6 @@ describe('a run halted with no way on', () => {
 		unmount(component!);
 		run = { ...run, haltKey: 'unavailable', haltReason: 'unavailable', resumeOpen: 2, resumeTries: 2, resumeSends: 2 };
 		await render();
-		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0offen');
+		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 	});
 });

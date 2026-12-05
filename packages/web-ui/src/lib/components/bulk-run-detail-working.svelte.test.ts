@@ -451,13 +451,13 @@ describe('the head names every target once', () => {
 		});
 		await render();
 		expect(label()).toBe('Stand');
-		expect(counts()).toBe('16 Ziele: 2\u00a0herausgenommen · 3\u00a0unverändert · 9\u00a0geschrieben · 0\u00a0Konflikte · 1\u00a0fehlgeschlagen · 1\u00a0offen');
+		expect(counts()).toBe('16 Ziele: 2\u00a0herausgenommen · 3\u00a0unverändert · 9\u00a0geschrieben · 0\u00a0Konflikte · 1\u00a0fehlgeschlagen · 1\u00a0ausstehend');
 		if (component) unmount(component);
 		component = undefined;
 		setLocale('en');
 		await render();
 		expect(label()).toBe('Status');
-		expect(counts()).toBe('16 targets: 2\u00a0taken\u00a0out · 3\u00a0unchanged · 9\u00a0written · 0\u00a0conflicts · 1\u00a0failed · 1\u00a0open');
+		expect(counts()).toBe('16 targets: 2\u00a0taken\u00a0out · 3\u00a0unchanged · 9\u00a0written · 0\u00a0conflicts · 1\u00a0failed · 1\u00a0pending');
 	});
 
 	it('a run halted because the store\'s access ended reads halted in its head, counts its targets, and names connecting again as the step before continuing, in DE and EN', async () => {
@@ -474,7 +474,7 @@ describe('the head names every target once', () => {
 		expect(dts()).toContain('Angehalten');
 		expect(dts()).not.toContain('Abgebrochen');
 		expect(label()).toBe('Stand');
-		expect(counts()).toBe('6 Ziele: 2\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 4\u00a0offen');
+		expect(counts()).toBe('6 Ziele: 2\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 4\u00a0ausstehend');
 		expect(shown()).not.toContain('engine English');
 		expect(shown()).toContain(tf('bulk.halt.storeAccessEnded', { provider: HOST }));
 		expect(shown()).toContain('Bitte lynox im Chat, den Shop neu zu verbinden. Danach kannst du den Lauf hier fortsetzen.');
@@ -485,25 +485,25 @@ describe('the head names every target once', () => {
 		expect(dts()).toContain('Halted');
 		expect(dts()).not.toContain('Aborted');
 		expect(shown()).not.toContain('engine English');
-		expect(counts()).toBe('6 targets: 2\u00a0written · 0\u00a0conflicts · 0\u00a0failed · 4\u00a0open');
+		expect(counts()).toBe('6 targets: 2\u00a0written · 0\u00a0conflicts · 0\u00a0failed · 4\u00a0pending');
 		expect(shown()).toContain(tf('bulk.halt.storeAccessEnded', { provider: HOST }));
 		expect(shown()).toContain('Ask lynox in the chat to connect the store again. Then you can continue the run here.');
 	});
 
 	it('names each class in the engine\'s order, a target taken back unwritten as before, apart from the ones taken back', () => {
 		const one = { deselected: 1, invalid: 1, unchanged: 1, takenBack: 1, written: 1, conflict: 1, unclear: 1, failed: 1, settled: 1, open: 1 };
-		expect(done(10, one, 'apply', 'writing')).toBe('10 Ziele: 1\u00a0herausgenommen · 1\u00a0ausgelassen · 1\u00a0unverändert · 1\u00a0geschrieben · 1\u00a0zurückgenommen · 1\u00a0wie\u00a0vorher · 1\u00a0Konflikt · 1\u00a0unklar,\u00a0ob\u00a0angekommen · 1\u00a0fehlgeschlagen · 1\u00a0offen');
+		expect(done(10, one, 'apply', 'writing')).toBe('10 Ziele: 1\u00a0herausgenommen · 1\u00a0ausgelassen · 1\u00a0unverändert · 1\u00a0geschrieben · 1\u00a0zurückgenommen · 1\u00a0wie\u00a0vorher · 1\u00a0Konflikt · 1\u00a0unklar,\u00a0ob\u00a0angekommen · 1\u00a0fehlgeschlagen · 1\u00a0ausstehend');
 		expect(done(2, { settled: 1, conflict: 1 })).toBe('2 Ziele: 0\u00a0geschrieben · 1\u00a0wie\u00a0vorher · 1\u00a0Konflikt · 0\u00a0fehlgeschlagen');
 		expect(done(3, { written: 1, conflict: 2 })).toBe('3 Ziele: 1\u00a0geschrieben · 2\u00a0Konflikte · 0\u00a0fehlgeschlagen');
 	});
 
 	it('keeps written, conflicts and failed at zero and leaves out every other empty class', () => {
-		expect(done(2, { open: 2 }, 'apply', 'writing')).toBe('2 Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0offen');
+		expect(done(2, { open: 2 }, 'apply', 'writing')).toBe('2 Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 		expect(done(2, { unclear: 2 })).toBe('2 Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 2\u00a0unklar,\u00a0ob\u00a0angekommen · 0\u00a0fehlgeschlagen');
 	});
 
 	it('calls the rest open while the run may still write it, and with no result once it has ended, never not written', () => {
-		expect(done(3, { written: 1, open: 2 }, 'apply', 'writing')).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0offen');
+		expect(done(3, { written: 1, open: 2 }, 'apply', 'writing')).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 		for (const phase of ['done', 'aborted', 'undone'] as const) {
 			expect(done(3, { written: 1, open: 2 }, 'apply', phase), phase).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ohne\u00a0Ergebnis');
 		}
@@ -566,10 +566,10 @@ describe('the head names every target once', () => {
 	it('moves the classes with each ask while the run writes', async () => {
 		run = makeRun({ phase: 'writing', total: 3, changes: UPDATES(3), applied: 1, heads: { ...NONE, written: 1, open: 2 } });
 		await render();
-		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0offen');
+		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 		run = { ...run, applied: 2, heads: { ...NONE, written: 2, open: 1 } };
 		await pass(BULK_FOLLOW_MS);
-		expect(counts()).toBe('3 Ziele: 2\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 1\u00a0offen');
+		expect(counts()).toBe('3 Ziele: 2\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 1\u00a0ausstehend');
 	});
 
 	it('moves the warning about an unclear send with the head while the run writes', async () => {
@@ -578,7 +578,7 @@ describe('the head names every target once', () => {
 		expect(shown()).not.toContain(t('bulk.sent_unknown.one'));
 		run = { ...run, failed: 1, sentUnknown: 1, heads: { ...NONE, unclear: 1, open: 2 } };
 		await pass(BULK_FOLLOW_MS);
-		expect(counts()).toBe('3 Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 1\u00a0unklar,\u00a0ob\u00a0angekommen · 0\u00a0fehlgeschlagen · 2\u00a0offen');
+		expect(counts()).toBe('3 Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 1\u00a0unklar,\u00a0ob\u00a0angekommen · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 		expect(shown()).toContain(t('bulk.sent_unknown.one'));
 	});
 });

@@ -444,7 +444,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.heads.unclear': { de: '{n}\u00a0unklar,\u00a0ob\u00a0angekommen', en: '{n}\u00a0arrivals\u00a0unclear' },
 	'bulk.heads.unclear_one': { de: '{n}\u00a0unklar,\u00a0ob\u00a0angekommen', en: '{n}\u00a0arrival\u00a0unclear' },
 	'bulk.heads.failed': { de: '{n}\u00a0fehlgeschlagen', en: '{n}\u00a0failed' },
-	'bulk.heads.open': { de: '{n}\u00a0offen', en: '{n}\u00a0open' },
+	'bulk.heads.open': { de: '{n}\u00a0ausstehend', en: '{n}\u00a0pending' },
 	'bulk.heads.no_result': { de: '{n}\u00a0ohne\u00a0Ergebnis', en: '{n}\u00a0with\u00a0no\u00a0result' },
 	'bulk.follow.stopped': { de: 'Die Seite fragt nicht mehr nach; lade sie neu, um den Stand zu sehen.', en: 'This page stopped checking; reload it to see where the run is.' },
 	'bulk.resumes_at': { de: 'Unterbrochen. lynox setzt den Lauf ab {time} fort.', en: 'Interrupted. lynox resumes the run from {time}.' },
