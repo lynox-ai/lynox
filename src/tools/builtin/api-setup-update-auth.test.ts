@@ -172,7 +172,8 @@ describe('api_setup update: the sign-in fields an update leaves out keep their s
     const store = new ApiStore();
     const stored = { ...ownGrant(), auth: { ...ownGrant().auth, oauth: { ...ownGrant().auth?.oauth, scope: 'kept_scope_marker' } } } as ApiProfile;
     ok((await save(store, 'create', stored)).result);
-    const { result } = await save(store, 'update', { ...ownGrant(), auth: { type: 'oauth2', vault_keys: ['SVC_CID', 'SVC_CSECRET'], oauth: { preset_id: 'bexio' } } });
+    // On the provider's API host: a profile on a built-in provider is saved nowhere else.
+    const { result } = await save(store, 'update', { ...ownGrant(), base_url: 'https://api.bexio.com/3.0', auth: { type: 'oauth2', vault_keys: ['SVC_CID', 'SVC_CSECRET'], oauth: { preset_id: 'bexio' } } });
     // The old provider's scope is neither kept nor quoted back.
     ok(result);
     expect(result).not.toContain('kept_scope_marker');

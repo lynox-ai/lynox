@@ -30,7 +30,7 @@ import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTo
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
-import { connectCallText, builtInPresetOf, retiredPresetIdOf, RETIRED_PRESET_IDS, derivePresetEndpoints, presetIds, presetParamsForModel, type OAuthPreset, presetScopeNeedUnmet, presetScopeRequest, OAUTH_PRESETS, PRESET_ID_PATTERN, presetStoreHost, presetTokenBodyFormat, isPresetClientSecretName, presetClientSecretGuidance, presetClientKeys, normalizedPresetParams, scopesOfAnswer } from '../../core/oauth-presets.js';
+import { connectCallText, builtInPresetOf, presetBaseOffApi, retiredPresetIdOf, RETIRED_PRESET_IDS, derivePresetEndpoints, presetIds, presetParamsForModel, type OAuthPreset, presetScopeNeedUnmet, presetScopeRequest, OAUTH_PRESETS, PRESET_ID_PATTERN, presetStoreHost, presetTokenBodyFormat, isPresetClientSecretName, presetClientSecretGuidance, presetClientKeys, normalizedPresetParams, scopesOfAnswer } from '../../core/oauth-presets.js';
 import { checkRedirectTarget } from '../../core/oauth-redirect-guard.js';
 import { isCountrySecondLevel } from '../../core/public-suffix.js';
 import { delegatedRenewalWay, fetchWithValidatedRedirects, readBodyLimited, MAX_REQUESTS_PER_SESSION, oauthGrantIsUserDelegated, providerNotFollowed } from './http.js';
@@ -298,6 +298,18 @@ function notThroughProvider(provider: OAuthPreset): string {
   return `the API of ${provider.label} is connected only through this engine's built-in "${provider.id}" provider, which shows the user what lynox may do there before a write access and asks every write with what it sends. A profile with another sign-in, a pasted token included, would reach the same account past both. Use auth.type "oauth2" with auth.oauth.preset_id "${provider.id}"${withParams}, then api_setup action "connect".`;
 }
 
+/** Why a profile on a built-in provider needs its base on the provider's API, and which base that
+ *  is. Names only the engine's own provider and hosts, never a value of the profile. */
+function baseOffApiReason(provider: OAuthPreset): string {
+  if (provider.apiOnDerivedHost === true && provider.host.kind === 'template') {
+    return `a profile on the built-in "${provider.id}" provider sends its token only to the store its own ${provider.host.param} names: base_url has to be https on ${provider.host.template}, with that ${provider.host.param}, no port and no user name. Name the ${provider.host.param} in auth.oauth.preset_params ${presetParamsForModel(provider)} and save base_url on that host.`;
+  }
+  if (provider.apiHosts.length === 0) {
+    return `the built-in "${provider.id}" provider names no API host in this engine, so no profile on it can be saved.`;
+  }
+  return `a profile on the built-in "${provider.id}" provider sends its token only to ${provider.label}'s API: base_url has to be https on ${provider.apiHosts.join(' or ')}, with no port and no user name. Save it with that host; you do not need to ask the user which one.`;
+}
+
 function validateProfile(profile: ApiProfile): string | null {
   for (const field of REQUIRED_FIELDS) {
     if (!profile[field] || (typeof profile[field] === 'string' && (profile[field] as string).trim() === '')) {
@@ -321,6 +333,12 @@ function validateProfile(profile: ApiProfile): string | null {
   // request as well (`http_request`), so a profile saved before this check holds nothing.
   const provider = providerNotFollowed(profile);
   if (provider) return `Invalid profile: ${notThroughProvider(provider)}`;
+  // The other direction: a profile on the provider sends its sign-in's token to its base_url, so
+  // the base is the provider's API and nothing else. A profile stored with a base elsewhere before
+  // this check gets the token there only when the owner bound the provider's app to that base
+  // (`slotMayReach`); this keeps such a base from being saved at all.
+  const offApi = presetBaseOffApi(profile);
+  if (offApi) return `Invalid base_url: ${baseOffApiReason(offApi)}`;
   if (profile.auth) {
     if (!VALID_AUTH_TYPES.has(profile.auth.type)) {
       return `Invalid auth.type "${profile.auth.type}": must be none, basic, bearer, header, query, or oauth2`;
@@ -2563,6 +2581,12 @@ ${draftJson}
             // A store profile reads nothing either: every request to a store needs the preset's connection.
             const until = provider.apiOnDerivedHost === true ? 'every request through it is refused until then' : 'reading through it works until then';
             return `Error: the stored profile "${input.id}" cannot be refined: ${notThroughProvider(provider)} Change this profile with api_setup action="update"; ${until}.`;
+          }
+          // A stored profile on a provider with its base off the provider's API: the reason names
+          // only the engine's own provider and hosts, so it is said as well.
+          const offApi = presetBaseOffApi(existing);
+          if (offApi) {
+            return `Error: the stored profile "${input.id}" cannot be refined: ${baseOffApiReason(offApi)} Change this profile with api_setup action="update".`;
           }
           return `Error: the stored profile "${input.id}" does not pass validation on its own, so it cannot be refined. Its values are not repeated here. Replace it with api_setup action="update" and a complete profile.`;
         }

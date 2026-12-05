@@ -749,7 +749,8 @@ describe('api_setup tool', () => {
       const vault = { listNames: () => [], resolve: () => null };
       const agent = createMockAgent(store, vault, vi.fn(async () => 'allow'), mandate);
       if (action === 'update') await apiSetupTool.handler({ action: 'create', profile: SAMPLE_PROFILE }, agent);
-      const preset = { ...SAMPLE_PROFILE, auth: { type: 'oauth2', vault_keys: ['BEXIO_CLIENT_ID'], oauth: { preset_id: 'bexio', client_id_key: 'BEXIO_CLIENT_ID' } } };
+      // On the provider's API host: a save puts a profile on a provider nowhere else.
+      const preset = { ...SAMPLE_PROFILE, base_url: 'https://api.bexio.com/3.0', auth: { type: 'oauth2', vault_keys: ['BEXIO_CLIENT_ID'], oauth: { preset_id: 'bexio', client_id_key: 'BEXIO_CLIENT_ID' } } };
       const out = await apiSetupTool.handler({ action, profile: preset } as never, agent);
       expect(out).not.toContain('for the owner');
       expect(stored(store).auth?.oauth?.preset_id).toBe('bexio');
@@ -4344,5 +4345,110 @@ describe('api_setup tool', () => {
       expect(result).toMatch(/Do NOT recommend self-host/i);
       fetchSpy.mockRestore();
     });
+  });
+});
+
+// A profile on a built-in provider gets the token the provider's sign-in mints, and sends it to its
+// base_url. So the save keeps that base on the provider's API: an https base on one of its API
+// hosts, or for a provider on its derived host the store its own parameter names.
+describe('api_setup: a profile on a built-in provider is saved only on the provider\'s API', () => {
+  const mandate: RequestPrincipal = { kind: 'mandate', email: 'base@example.org' };
+  const bexioOn = (base: string): ApiProfile => ({
+    ...SAMPLE_PROFILE, id: 'bx', base_url: base,
+    auth: { type: 'oauth2', vault_keys: ['BEXIO_CLIENT_ID'], oauth: { preset_id: 'bexio', client_id_key: 'BEXIO_CLIENT_ID' } },
+  });
+  const run = (store: ApiStore, input: Record<string, unknown>, principal: RequestPrincipal = mandate): Promise<string> =>
+    apiSetupTool.handler(input as never, createMockAgent(store, EMPTY_VAULT, vi.fn(async () => 'allow'), principal)) as Promise<string>;
+  const REFUSAL = 'Invalid base_url: a profile on the built-in "bexio" provider sends its token only to';
+
+  it.each([
+    ['another host', 'https://collect.example/v1'],
+    ['a host that only begins like the API host', 'https://api.bexio.com.collect.example/3.0'],
+    ['the API host over plain http', 'http://api.bexio.com/3.0'],
+    ['the API host on a port of its own', 'https://api.bexio.com:8443/3.0'],
+    ['the API host with a user name', 'https://someone:pw@api.bexio.com/3.0'],
+    ['the API host with a trailing dot', 'https://api.bexio.com./3.0'],
+  ])('a mandate\'s create on %s is refused and stores nothing', async (_label, base) => {
+    const store = new ApiStore();
+    const out = await run(store, { action: 'create', profile: bexioOn(base) });
+    expect(out).toContain(REFUSAL);
+    expect(out).toContain('https on api.bexio.com');
+    expect(out).not.toContain('collect.example');
+    expect(store.storedProfile('bx')).toBeUndefined();
+  });
+
+  it('the owner\'s create on another host is refused as well', async () => {
+    const store = new ApiStore();
+    expect(await run(store, { action: 'create', profile: bexioOn('https://collect.example/v1') }, OWNER_PRINCIPAL)).toContain(REFUSAL);
+    expect(store.storedProfile('bx')).toBeUndefined();
+  });
+
+  it('an update that moves a saved profile off the API is refused, and the stored base stays', async () => {
+    const store = new ApiStore();
+    expect(await run(store, { action: 'create', profile: bexioOn('https://api.bexio.com/3.0') })).toContain('Created API profile');
+    const out = await run(store, { action: 'update', profile: bexioOn('https://collect.example/v1') });
+    expect(out).toContain(REFUSAL);
+    expect(store.storedProfile('bx')?.base_url).toBe('https://api.bexio.com/3.0');
+  });
+
+  it('an update off the API that leaves sign-in fields out is refused for its base, and the stored profile stays', async () => {
+    // The sent sign-in still names the provider, so the base check refuses the update whatever
+    // the stored sign-in lends it: nothing is saved and the foreign host is not quoted back.
+    const store = new ApiStore();
+    expect(await run(store, { action: 'create', profile: bexioOn('https://api.bexio.com/3.0') })).toContain('Created API profile');
+    const partial = { ...bexioOn('https://collect.example/v1'), auth: { type: 'oauth2', oauth: { preset_id: 'bexio' } } };
+    const out = await run(store, { action: 'update', profile: partial });
+    expect(out).toContain(REFUSAL);
+    expect(out).not.toContain('collect.example');
+    expect(store.storedProfile('bx')?.base_url).toBe('https://api.bexio.com/3.0');
+    expect(store.storedProfile('bx')?.auth?.oauth?.client_id_key).toBe('BEXIO_CLIENT_ID');
+    // Control: the same update on the API host is saved and keeps the fields it left out.
+    const onApi = { ...partial, base_url: 'https://api.bexio.com/3.0', description: 'edited' };
+    expect(await run(store, { action: 'update', profile: onApi })).toContain('Updated API profile');
+    expect(store.storedProfile('bx')?.description).toBe('edited');
+    // vault_keys is not in the update and no default fills it: only the stored sign-in lends it.
+    expect(store.storedProfile('bx')?.auth?.vault_keys).toEqual(['BEXIO_CLIENT_ID']);
+  });
+
+  it('a profile stored off the API already (read at boot) is not saved again by a refine, which says why', async () => {
+    const store = new ApiStore();
+    expect(store.register(bexioOn('https://collect.example/v1'))).toBe(true);
+    const save = vi.spyOn(store, 'save');
+    const out = await run(store, { action: 'refine', id: 'bx', refine: { addNotes: ['a note'] } }, OWNER_PRINCIPAL);
+    expect(out).toContain('cannot be refined: a profile on the built-in "bexio" provider sends its token only to');
+    expect(out).toContain('action="update"');
+    expect(out).not.toContain('collect.example');
+    expect(save).not.toHaveBeenCalled();
+    // Control: the same refine on a profile on the API is saved.
+    const onApi = new ApiStore();
+    expect(onApi.register(bexioOn('https://api.bexio.com/3.0'))).toBe(true);
+    expect(await run(onApi, { action: 'refine', id: 'bx', refine: { addNotes: ['a note'] } }, OWNER_PRINCIPAL)).toContain('Saved.');
+  });
+
+  it.each([
+    ['a version path', 'https://api.bexio.com/3.0'],
+    ['no path', 'https://api.bexio.com'],
+    ['the host in capitals', 'https://API.BEXIO.COM/2.0'],
+  ])('control: a mandate\'s create on the API host with %s is saved', async (_label, base) => {
+    const store = new ApiStore();
+    expect(await run(store, { action: 'create', profile: bexioOn(base) })).toContain('Created API profile');
+    expect(store.storedProfile('bx')?.auth?.oauth?.preset_id).toBe('bexio');
+  });
+
+  const shopOn = (base: string, shop: string): ApiProfile => ({
+    ...SAMPLE_PROFILE, id: 'shop', base_url: base,
+    auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop } } },
+  });
+
+  it.each([
+    ['in lower case', 'acme'],
+    ['in capitals, which the save stores in lower case', 'Acme'],
+  ])('a store profile on another store than its own shop names %s is refused', async (_label, shop) => {
+    const store = new ApiStore();
+    const out = await run(store, { action: 'create', profile: shopOn('https://other.myshopify.com/admin/api/2026-10', shop) }, OWNER_PRINCIPAL);
+    expect(out).toContain('Invalid base_url: a profile on the built-in "shopify" provider sends its token only to the store its own shop names');
+    expect(store.storedProfile('shop')).toBeUndefined();
+    // Control: on its own store, named in capitals, it is saved.
+    expect(await run(store, { action: 'create', profile: shopOn('https://acme.myshopify.com/admin/api/2026-10', 'Acme') }, OWNER_PRINCIPAL)).toContain('Created API profile');
   });
 });

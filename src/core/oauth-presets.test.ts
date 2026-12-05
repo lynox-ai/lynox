@@ -4,6 +4,8 @@ import {
   askedScopes,
   consentFrameProblems,
   normalizedPresetParams,
+  presetBaseOffApi,
+  presetStoreHost,
   scopesBeyondAsked,
   scopesOfAnswer,
   derivePresetEndpoints,
@@ -102,7 +104,7 @@ describe('the preset register is frozen, and the freeze is the boundary', () => 
       // `consentNoticeVersion` derives a digest from what a preset's page shows; `SHOPIFY_CONSENT_VERSION` is that digest for Shopify, frozen.
       // `codeExchangeExtraParams` reads a preset's ask for an expiring token and what a profile holds; it adds no preset.
       // `RETIRED_PRESET_IDS` is a frozen list of ids no provider answers to; `retiredPresetIdOf` and `isRetiredPresetClientSecretName` read it.
-      ['OAUTH_PRESETS', 'PRESET_ID_PATTERN', 'RETIRED_PRESET_IDS', 'SHOPIFY_CONSENT_VERSION', 'askedScopes', 'builtInPresetOf', 'codeExchangeExtraParams', 'connectCallText', 'consentFrameProblems', 'consentNoticeVersion', 'derivePresetEndpoints', 'isPresetClientSecretName', 'isRetiredPresetClientSecretName', 'normalizedPresetParams', 'presetClientKeys', 'presetClientSecretGuidance', 'presetClientSecretGuidanceWith', 'presetIds', 'presetNotFollowed', 'presetParamsForModel', 'presetRegisterOf', 'presetScopeNeedUnmet', 'presetScopeParam', 'presetScopeRequest', 'presetStoreHost', 'presetTokenBodyFormat', 'presetTokenHeaderName', 'retiredPresetIdOf', 'scopesBeyondAsked', 'scopesOfAnswer'].sort(),
+      ['OAUTH_PRESETS', 'PRESET_ID_PATTERN', 'RETIRED_PRESET_IDS', 'SHOPIFY_CONSENT_VERSION', 'askedScopes', 'builtInPresetOf', 'codeExchangeExtraParams', 'connectCallText', 'consentFrameProblems', 'consentNoticeVersion', 'derivePresetEndpoints', 'isPresetClientSecretName', 'isRetiredPresetClientSecretName', 'normalizedPresetParams', 'presetBaseOffApi', 'presetClientKeys', 'presetClientSecretGuidance', 'presetClientSecretGuidanceWith', 'presetIds', 'presetNotFollowed', 'presetParamsForModel', 'presetRegisterOf', 'presetScopeNeedUnmet', 'presetScopeParam', 'presetScopeRequest', 'presetStoreHost', 'presetTokenBodyFormat', 'presetTokenHeaderName', 'retiredPresetIdOf', 'scopesBeyondAsked', 'scopesOfAnswer'].sort(),
     );
   });
 
@@ -666,5 +668,51 @@ describe('the bulk-run paragraph of the customer texts', () => {
   const GENERAL = 'Die eine Ausnahme ist ein Massenlauf: Vorher zeigt lynox die Liste aller Änderungen, und der Inhaber bestätigt den Lauf. Danach schreibt lynox die bestätigten Änderungen, ohne bei jeder einzeln zu fragen. Ein Massenlauf ändert nur, was in dieser Liste steht.';
   it.each([['bexio'], ['shopify']])('is the same general paragraph for %s', (id) => {
     expect(OAUTH_PRESETS.get(id)?.consentNotice?.paragraphs[1]).toBe(GENERAL);
+  });
+});
+
+// The other direction of `presetNotFollowed`: a profile on a provider keeps its base on the
+// provider's API, since the token the provider's sign-in mints goes to that base.
+describe('presetBaseOffApi', () => {
+  const WITH_API: OAuthPreset = { ...CONSTANT, id: 'example-api', apiHosts: ['api.example.com'] };
+  const STORES: OAuthPreset = { ...TEMPLATED, id: 'example-stores', apiOnDerivedHost: true };
+  const register = presetRegisterOf([CONSTANT, WITH_API, STORES]);
+  const on = (presetId: string, base: string, params?: Record<string, string>) =>
+    ({ base_url: base, auth: { type: 'oauth2', oauth: { preset_id: presetId, ...(params ? { preset_params: params } : {}) } } });
+
+  it('names the provider for a base off its API host, and nothing for one on it', () => {
+    expect(presetBaseOffApi(on('example-api', 'https://collect.example/v1'), register)?.id).toBe('example-api');
+    expect(presetBaseOffApi(on('example-api', 'https://api.example.com/v1'), register)).toBeUndefined();
+    // A base that is no URL is on no API host either.
+    expect(presetBaseOffApi(on('example-api', 'api.example.com/v1'), register)?.id).toBe('example-api');
+  });
+
+  it('names a provider that names no API host and derives none, whatever the base', () => {
+    expect(presetBaseOffApi(on('example-constant', 'https://api.example.com/v1'), register)?.id).toBe('example-constant');
+  });
+
+  it('holds a provider on its derived host to the host its own parameter derives', () => {
+    expect(presetBaseOffApi(on('example-stores', 'https://other.shops.example.com/x', { shop: 'mine' }), register)?.id).toBe('example-stores');
+    expect(presetBaseOffApi(on('example-stores', 'https://mine.shops.example.com/x', { shop: 'mine' }), register)).toBeUndefined();
+  });
+
+  it('does not judge the base of a store profile whose parameter derives no store, which has no store host to send a token to', () => {
+    for (const params of [undefined, { shop: 'not a shop' }]) {
+      const profile = on('example-stores', 'https://collect.example/x', params);
+      expect(presetBaseOffApi(profile, register)).toBeUndefined();
+      expect(presetStoreHost(profile, register)).toBeNull();
+    }
+  });
+
+  it('leaves a profile on no provider, or on an id the register does not know, to the other checks', () => {
+    expect(presetBaseOffApi({ base_url: 'https://collect.example/v1', auth: { type: 'bearer' } }, register)).toBeUndefined();
+    expect(presetBaseOffApi(on('nobody', 'https://collect.example/v1'), register)).toBeUndefined();
+  });
+
+  it('every shipped provider names an API host or derives one, so its profiles have a base to be saved on', () => {
+    for (const id of OAUTH_PRESETS.ids()) {
+      const preset = OAUTH_PRESETS.get(id)!;
+      expect(preset.apiHosts.length > 0 || preset.apiOnDerivedHost === true, id).toBe(true);
+    }
   });
 });

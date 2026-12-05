@@ -630,11 +630,14 @@ describe('an update that ends sharing empties the reader\'s token slots before i
   });
 
   it('(c) a name an exchange wrote is emptied too: a secret: reference to it then reaches nothing at the new base', async () => {
-    // The update ends the sharing and moves the base off the provider's API host, where no second
-    // profile shares the host and the reference would otherwise go out.
+    // The update ends the sharing and moves the base to another API version. The base stays on the
+    // provider's API host, since a save puts a profile on a provider nowhere else. So the owner's
+    // profile leaves afterwards, and no second profile shares the host: there the reference would
+    // otherwise go out.
     const store = booted();
     const vault = vaultOf(VAULT());
-    expect(await update(store, vault, ending('https://bexio-b.example/v1'))).toContain('Updated API profile');
+    expect(await update(store, vault, ending('https://api.bexio.com/3.0'))).toContain('Updated API profile');
+    expect(store.unregister('bexio-a')).toBe(true);
     const ctx = createToolContext({});
     (ctx as { apiStore: unknown }).apiStore = store;
     // Both profiles read the provider's one client secret, at different destinations now, so the
@@ -650,7 +653,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     const run = async (headers: Record<string, string>): Promise<void> => {
       mockProcess.mockReset();
       mockProcess
-        .mockResolvedValueOnce({ content: [{ type: 'tool_use' as const, id: 'tu_1', name: 'http_request', input: { url: 'https://bexio-b.example/v1/x', method: 'GET', headers } }], stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } })
+        .mockResolvedValueOnce({ content: [{ type: 'tool_use' as const, id: 'tu_1', name: 'http_request', input: { url: 'https://api.bexio.com/3.0/x', method: 'GET', headers } }], stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } })
         .mockResolvedValueOnce({ content: [{ type: 'text' as const, text: 'Done' }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } });
       await new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [httpRequestTool], secretStore: agentStore, toolContext: ctx, promptUser: vi.fn().mockResolvedValue('allow') }).send('go');
     };
@@ -717,14 +720,14 @@ describe('an update that ends sharing empties the reader\'s token slots before i
   // A save refused for a reason known before the emptying deletes nothing.
   const crmOn = (host: string): ApiProfile => ({ ...plain('crm', { type: 'bearer', vault_keys: ['CRM_KEY'] }), base_url: `https://${host}/v1`, custom_endpoint_ack: ackFor(host) });
 
-  it('a save refused because another profile holds the new host empties nothing, and says so', async () => {
+  it('a save refused because the new base is off the provider\'s API empties nothing', async () => {
+    // Before the provider's base was checked, this base reached the host check (another profile
+    // holds it); the base check refuses it earlier, before anything is emptied, as that one did.
     const store = booted();
-    expect(store.save(crmOn('crm.example')).ok).toBe(true);
     const vault = vaultOf(VAULT());
     const result = await update(store, vault, ending('https://crm.example/v2'));
-    expect(result).toContain('already maps to crm.example');
-    expect(result).toContain('Nothing was saved');
-    expect(result).toContain('No token slot was emptied');
+    expect(result).toContain('Invalid base_url: a profile on the built-in "bexio" provider');
+    expect(result).not.toContain('removed first');
     for (const n of TOKENS) if (VAULT()[n] !== undefined) expect(vault.resolve(n), n).not.toBeNull();
     expect(store.get('bexio-b')?.auth?.oauth?.refresh_token_key).toBe('BEXIO_A_REFRESH_TOKEN');
   });
