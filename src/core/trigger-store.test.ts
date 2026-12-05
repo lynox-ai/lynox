@@ -314,12 +314,13 @@ describe('TriggerStore — who wrote a trigger\'s text', () => {
     expect(textBy('t')).toBe('owner');
   });
 
-  it('a re-write without a writer (a re-armed bulk run) keeps the one recorded', () => {
+  it('a re-write of the same text without a writer (a re-armed bulk run) keeps the one recorded', () => {
+    // The same title again: a re-arm or a backfill that carries the row's text over, not a new text.
     const { store, textBy } = make();
     const id = store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk', nextRunAt: '2026-01-01T00:00:00.000Z' });
     engines[0]!.getDb().prepare("UPDATE triggers SET text_by = 'owner' WHERE id = ?").run(id);
-    expect(store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk again', nextRunAt: '2026-02-01T00:00:00.000Z' })).toBe(id);
-    expect(store.getById(id), 'positive control: the re-arm wrote the row').toMatchObject({ title: 'Bulk again', next_run_at: '2026-02-01T00:00:00.000Z' });
+    expect(store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk', nextRunAt: '2026-02-01T00:00:00.000Z' })).toBe(id);
+    expect(store.getById(id), 'positive control: the re-arm wrote the row').toMatchObject({ title: 'Bulk', next_run_at: '2026-02-01T00:00:00.000Z' });
     expect(textBy(id)).toBe('owner');
   });
 });
