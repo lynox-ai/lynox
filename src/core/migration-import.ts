@@ -293,6 +293,8 @@ interface MigrationSession {
   receivedChunks: Map<number, Buffer>;  // seq → decrypted plaintext
   tokenConsumed: boolean;
   createdAt: number;
+  /** A restore runs on this session (`holdForRestore`): its expiry no longer releases it. */
+  heldForRestore: boolean;
 }
 
 // ── Constants ──
@@ -440,7 +442,16 @@ export class MigrationImporter {
       receivedChunks: new Map(),
       tokenConsumed: false,
       createdAt: Date.now(),
+      heldForRestore: false,
     };
+    // The session ends once it has expired, whether or not a request comes in after it: the data
+    // it received is released on time, not when the next attempt arrives. One past the timeout, as
+    // `isActive` counts it. It names the session by its id only, so an ended session's keys are not
+    // kept alive by it, and a later session is left as it is.
+    // run-group-starter: fired once, unref'd; it only releases this session's data and reports no spend.
+    setTimeout(() => {
+      if (this.session?.id === id && !this.session.heldForRestore) this.cleanup();
+    }, SESSION_TIMEOUT_MS + 1).unref();
 
     return {
       serverPubKey,
@@ -743,6 +754,15 @@ export class MigrationImporter {
   isComplete(): boolean {
     if (!this.session?.manifest) return false;
     return this.session.receivedChunks.size === this.session.manifest.totalChunks;
+  }
+
+  /**
+   * Keep the session past its expiry for the restore that is about to run on it: the caller has
+   * taken the restore lock and ends with `cleanup` or with the process. Without this, the expiry
+   * could release the data while the engine shuts down for the restore.
+   */
+  holdForRestore(): void {
+    if (this.session) this.session.heldForRestore = true;
   }
 
   // ── Phase 3 continued: Restore ──
