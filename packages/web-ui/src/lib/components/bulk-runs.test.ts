@@ -2627,11 +2627,12 @@ describe('a host slot and the mark after it', () => {
 		expect(bulkHostGlued(`at ${host} and more`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '' }, { text: ' and more' }]);
 		expect(bulkHostGlued(`at ${host}`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '' }]);
 		expect(bulkHostGlued(`at ${host} …`, null)).toEqual([{ text: `at ${host} …` }]);
-		// A mark right after the host, with no space, stays text; so does the host inside a longer name.
+		// A mark right after the host, with no space, stays text.
 		expect(bulkHostGlued(`at ${host}. …`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '' }, { text: '. …' }]);
 		// Each slot takes its own mark, a second one too.
 		expect(bulkHostGlued(`${host} … and ${host} …`, host)).toEqual([{ slot: true, tail: '…' }, { text: ' and ' }, { slot: true, tail: '…' }]);
-		// A mark outside the basic plane counts as one character.
-		expect(bulkHostGlued(`at ${host} 🙂 next`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '🙂' }, { text: ' next' }]);
+		// A character outside the basic plane counts as one: two of them are a mark, three are a word.
+		expect(bulkHostGlued(`at ${host} 🙂🙂 next`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '🙂🙂' }, { text: ' next' }]);
+		expect(bulkHostGlued(`at ${host} 🙂🙂🙂 next`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '' }, { text: ' 🙂🙂🙂 next' }]);
 	});
 });
