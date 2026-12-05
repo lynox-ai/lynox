@@ -288,7 +288,8 @@ describe('a diff taken back, as a screen reader hears it', () => {
 			const afterLabels = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-after-label"]')];
 			expect(beforeLabels.map((el) => el.textContent)).toEqual([`${inPlace} `, `${inPlace} `]);
 			expect(afterLabels.map((el) => el.textContent)).toEqual([`${takenBack} `, `${takenBack} `]);
-			for (const el of [...beforeLabels, ...afterLabels]) expect(el.classList.contains('sr-only')).toBe(true);
+			// Heard, not seen, and not copied with the value.
+			for (const el of [...beforeLabels, ...afterLabels]) expect(['sr-only', 'select-none'].every((c) => el.classList.contains(c))).toBe(true);
 			// Each label stands right before the value it names.
 			expect(beforeLabels.map((el) => el.nextElementSibling?.textContent)).toEqual(['Alt 1', 'Alt 3']);
 			expect(afterLabels.map((el) => el.nextElementSibling?.textContent)).toEqual(['Neu 1', 'Neu 3']);
@@ -297,6 +298,23 @@ describe('a diff taken back, as a screen reader hears it', () => {
 			for (const el of [afters()[0]!, afters()[2]!]) expect(el.closest('ins, del')).toBeNull();
 		});
 	}
+
+	it('gives a target taken out before the write no label: never written, it was not taken back, and its mark says so', async () => {
+		const before = getLocale();
+		setLocale('de');
+		onTestFinished(() => setLocale(before));
+		const out = { ...written(1, false), written: false, deselected: true, diff: fieldsDiff('Alt 1', 'Neu 1') } as BulkTarget;
+		const outText = { ...written(2, false), written: false, deselected: true, diff: { kind: 'text', from: 0, removed: ['Alt 2'], added: ['Neu 2'] } } as BulkTarget;
+		targets = [out, outText];
+		await render();
+		expect(target.querySelectorAll('[data-testid="bulk-before-label"], [data-testid="bulk-after-label"]')).toHaveLength(0);
+		// Still grey and no insertion, as before.
+		expect(afters().map((el) => el.tagName)).toEqual(['SPAN', 'SPAN']);
+		for (const el of afters()) expect(el.closest('ins, del')).toBeNull();
+		expect(afters().every((el) => el.classList.contains('text-text-subtle'))).toBe(true);
+		// The mark beside each says what happened to it.
+		expect(target.textContent!.split(t('bulk.deselect.taken_out')).length - 1).toBe(2);
+	});
 
 	it('names the value that applies again where it was empty too', async () => {
 		const before = getLocale();
