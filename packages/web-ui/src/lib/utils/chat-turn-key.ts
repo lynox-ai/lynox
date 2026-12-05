@@ -90,7 +90,7 @@ function speaksOfAnotherMatter(note: unknown): boolean {
  * Whether a run of the thread is live, as {@link answeredKeys} reads it: `false` (none), `true`
  * (live, its message not named), or `{ key }` (live, started for the message with that key).
  */
-export type LiveRun = boolean | { key?: string };
+export type LiveRun = boolean | { key: string };
 
 /**
  * The keys of the messages a transcript shows as arrived: the last user row with the key was
