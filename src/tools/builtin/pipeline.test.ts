@@ -3282,6 +3282,17 @@ describe('the run row of a stored workflow run from a chat', () => {
     expect(getPipeline(id)).toBeDefined();
   });
 
+  it('refuses it when the reads it judges by cannot be gathered (fail-closed)', async () => {
+    const { agent, marked } = agentAs(HELPER);
+    hiddenFrom(agent, []);
+    Object.defineProperty(agent.toolContext, 'containment', { get: () => { throw new Error('store closed'); } });
+    const id = seed();
+    expect(await runWorkflowTool.handler({ workflow_id: id }, agent)).toBe(`Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`);
+    expect(mockRunManifest).not.toHaveBeenCalled();
+    expect(marked).not.toHaveBeenCalled();
+    expect(getPipeline(id)).toBeDefined();
+  });
+
   it('CONTROL: runs it for the owner, and for a person with access when it ran from an open chat or is saved', async () => {
     for (const [principal, chats, template] of [[OWNER_PRINCIPAL, ['chat-owner'], false], [HELPER, ['chat-open'], false], [HELPER, ['chat-owner'], true]] as const) {
       _resetPipelineStore();

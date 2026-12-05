@@ -150,4 +150,11 @@ describe('a plan read by a person with access in their chat', () => {
     expect(eva).not.toContain(OPEN_TITLE);
     expect(eva).toContain(BRIEFING_HIDDEN_PLAN);
   });
+
+  it('names a plan neutrally in the briefing when judging it throws', () => {
+    plan(`${OPEN_TITLE} again`, 'wf-open', false);
+    const out = tm.getBriefingSummary(undefined, () => { throw new Error('database is locked'); });
+    expect(out).toContain(BRIEFING_HIDDEN_PLAN);
+    expect(out).not.toContain(OPEN_TITLE);
+  });
 });

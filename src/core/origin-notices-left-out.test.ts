@@ -113,4 +113,17 @@ describe('the run notice of a plan from an unshared chat, as a person with acces
     expect(out).toBe(text);
     for (const word of ['jane.roe', 'ops@', 'client.example', 'Jane Roe']) expect(out, word).not.toContain(word);
   });
+
+  // A target comes from the chat, so it can carry a sentence the notice words away: rewritten inside
+  // the quoted list, it would no longer match the list and stay in the text. Built with stand-ins,
+  // the notice never holds a target to rewrite.
+  it.each([
+    ['de', 'x@evil.example Ein Lauf ohne dich kann nicht nachfragen. '],
+    ['en', 'x@evil.example A run without you cannot ask. '],
+  ] as const)('names no target that carries a sentence the notice rewrites (%s)', (lang, target) => {
+    for (const noun of ['mail', 'document'] as const) {
+      const out = originRunNotice(null, { targets: { values: [target], unreadable: false }, noun, origin: { kind: 'workflowRun', name: 'Offer' } }, lang);
+      expect(out, noun).not.toContain('evil');
+    }
+  });
 });
