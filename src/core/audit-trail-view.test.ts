@@ -104,11 +104,13 @@ describe('a bulk run: one entry over its windows', () => {
     const ledger = new Map<string, { phase: string; haltReason: string | null }>([
       ['b1', { phase: 'undone', haltReason: BULK_HALT_REASONS.stoppedByOwner }],
       ['b2', { phase: 'undone', haltReason: null }],
+      ['b3', { phase: 'undone', haltReason: BULK_HALT_REASONS.expired }],
     ]);
     const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
     const pending = (id: string) => buildTrail(window(id, 'outcome=pending written=2 failed=0'), src)[0] as TrailBulkRun;
     const noEnd = buildTrail(window('b2', null), src)[0] as TrailBulkRun;
-    expect([pending('b1').status, pending('b2').status, noEnd.status]).toEqual(['ended', 'ended', 'ended']);
+    // Taken back wins over any halt the run carried before: no window follows either way.
+    expect([pending('b1').status, pending('b2').status, pending('b3').status, noEnd.status]).toEqual(['ended', 'ended', 'ended', 'ended']);
     // A window that ended says so itself, also on a run taken back later.
     expect((buildTrail(window('b1', 'outcome=done written=2 failed=0'), src)[0] as TrailBulkRun).status).toBe('done');
   });
