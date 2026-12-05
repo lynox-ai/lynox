@@ -1,11 +1,11 @@
 /**
  * Where a workflow step's shell runs when the engine is in sidecar mode. An inline step's agent
  * gets the engine's tool context, and `bash` reads the mode from it; a step on the agent runtime
- * gets only its definition's tools and `fail_step`, so it has no shell to run.
+ * is offered its definition's tools and `fail_step`, and no `bash`, so it has no shell to run.
  *
- * A real step agent (only the provider is stubbed) and the real `bash` tool; the sidecar is a
- * daemon stand-in on a Unix socket, and a local shell would go through `child_process.spawn`,
- * which is stubbed so nothing runs here.
+ * A real step agent (the provider stream and the stream processor are stubbed) and the real `bash`
+ * tool; the sidecar is a daemon stand-in on a Unix socket, and a local shell would go through
+ * `child_process.spawn`, which is stubbed so nothing runs here.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createServer, type Server } from 'node:net';
@@ -99,7 +99,6 @@ describe('a workflow step on an engine in sidecar mode', () => {
   });
 
   it('a step on the agent runtime is offered its definition\'s tools and fail_step, and no bash', async () => {
-    const socket = await sidecar();
     mockProcess.mockResolvedValueOnce(done);
     const def: AgentDef = {
       name: 'reporter', version: '1', defaultTier: 'balanced', systemPrompt: 'Report.',
@@ -107,7 +106,7 @@ describe('a workflow step on an engine in sidecar mode', () => {
     } as unknown as AgentDef;
     await spawnViaAgent(
       { id: 'report', agent: 'reporter', runtime: 'agent', task: 'Report' }, def, { task: 'Report' }, CONFIG, undefined, 'run-1',
-      'autonomous', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, sidecarContext(socket),
+      'autonomous',
     );
     expect(streamParams.length).toBeGreaterThan(0);
     const offered = (streamParams[0]!.tools ?? []).map((t) => t.name);
