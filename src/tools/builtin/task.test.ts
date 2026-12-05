@@ -1097,6 +1097,8 @@ describe('Task Tools', () => {
       expect(await schedule('wf-theirs')).toMatch(/^Error: workflow wf-theirs: Not scheduled/);
     });
 
+    // A person with access names a workflow by its whole id: the start of one names any chat's
+    // workflow, the ones they may not read too. The owner may still name one by its start.
     it('task_create schedules the workflow it checked, not another one a prefix also names', async () => {
       const save = (id: string): void => {
         history.insertPlannedPipeline({ id, name: id, goal: 'g', steps: [], reasoning: '', estimatedCost: 0, createdAt: '2026-07-01T00:00:00.000Z', template: true }, mandate);
@@ -1105,9 +1107,15 @@ describe('Task Tools', () => {
       save('wf-dup-1');
       save('wf-dup-2');
       const { getPipeline } = await import('./pipeline.js');
-      const checked = getPipeline('wf-dup', history)!.id;
-      expect(await taskCreateTool.handler({ title: 'Dup', assignee: 'lynox', workflow_id: 'wf-dup', schedule: '0 9 * * 1' }, makeAgent(undefined, mandate))).toContain('Workflow task created');
-      expect(tm.listTriggers({}).find((x) => x.title === 'Dup')!.pipeline_id).toBe(checked);
+      expect(await taskCreateTool.handler({ title: 'Dup', assignee: 'lynox', workflow_id: 'wf-dup', schedule: '0 9 * * 1' }, makeAgent(undefined, mandate)))
+        .toMatch(/^Error: workflow wf-dup: Not scheduled: lynox found no saved workflow with this id\./);
+      expect(tm.listTriggers({}).find((x) => x.title === 'Dup')).toBeUndefined();
+      expect(await taskCreateTool.handler({ title: 'Dup', assignee: 'lynox', workflow_id: 'wf-dup-2', schedule: '0 9 * * 1' }, makeAgent(undefined, mandate))).toContain('Workflow task created');
+      expect(tm.listTriggers({}).find((x) => x.title === 'Dup')!.pipeline_id).toBe('wf-dup-2');
+      // The owner's start still finds one, and schedules the one it checked.
+      const checked = getPipeline('wf-dup', history, OWNER_PRINCIPAL)!.id;
+      expect(await taskCreateTool.handler({ title: 'Dup owner', assignee: 'lynox', workflow_id: 'wf-dup', schedule: '0 9 * * 1' }, makeAgent())).toContain('Workflow task created');
+      expect(tm.listTriggers({}).find((x) => x.title === 'Dup owner')!.pipeline_id).toBe(checked);
     });
 
     it('task_create refuses a mandate a workflow it cannot find, and lets the owner through to the worker', async () => {

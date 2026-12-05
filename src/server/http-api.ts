@@ -9979,7 +9979,7 @@ export class LynoxHTTPApi {
       // getPipeline so a prefix id + the post-confirm cache eviction are handled;
       // a not-found id falls through to runGuardedSavedWorkflow's 404.)
       const { getPipeline, workflowRunTrail, WORKFLOW_RUN_UNRECORDED_RESULT } = await import('../tools/builtin/pipeline.js');
-      const plannedForRun = getPipeline(params['id']!, history);
+      const plannedForRun = getPipeline(params['id']!, history, this._principalOf(_req));
       // A workflow that asks its owner runs only on its schedule (PRD 3b-2 §4.3): this route has
       // no question channel, so a run started here would reach a question step with nobody to ask.
       // Refused before the confirmation check, because such a workflow is confirmed once it is
@@ -10355,7 +10355,7 @@ export class LynoxHTTPApi {
       const { isValidCron } = await import('../core/cron-parser.js');
       if (!isValidCron(scheduleCron)) { errorResponse(res, 400, `Invalid cron expression: ${scheduleCron}`); return; }
       const { getPipeline } = await import('../tools/builtin/pipeline.js');
-      const planned = getPipeline(params['id']!, history);
+      const planned = getPipeline(params['id']!, history, this._principalOf(_req));
       if (!planned || planned.template !== true) { errorResponse(res, 404, 'Workflow not found'); return; }
       // The preview answers what a schedule would bind, so it is refused where the schedule is
       // (`POST /api/tasks`): a mandate does not get another mandate's workflow bound for it.
@@ -10716,7 +10716,7 @@ export class LynoxHTTPApi {
           errorResponse(res, 400, 'Invalid "params" — expected an object of name to value.'); return;
         }
         const { getPipeline, forgetPipeline } = await import('../tools/builtin/pipeline.js');
-        const planned = getPipeline(pipelineId, history);
+        const planned = getPipeline(pipelineId, history, this._principalOf(_req));
         if (!planned || planned.template !== true) { errorResponse(res, 404, `Workflow "${pipelineId}" not found.`, 'missing_workflow'); return; }
         // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
         // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`).
