@@ -1067,8 +1067,14 @@ export class SecretStore implements SecretStoreLike {
 
     for (const [name, value] of wellKnown) {
       if (!value) continue;
-      // Don't overwrite if already loaded
-      if (this.secrets.has(name)) continue;
+      // Don't overwrite if already loaded. A different value under the same name (the vault or
+      // the environment holds another key, so the move into the vault skipped this one) stays in
+      // config.json; the maskers still hide it.
+      const loaded = this.secrets.get(name);
+      if (loaded) {
+        if (loaded.value !== value) this.maskOnlyValues.push(value);
+        continue;
+      }
       this.secrets.set(name, {
         name,
         value,

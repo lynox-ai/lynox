@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 
 import { getLynoxDir } from './config.js';
+import { isCrossOriginHop } from './network-guard.js';
 import { newToolUseId } from './tool-use-id.js';
 import { modelCapability, MISTRAL_EU_HOST, toMistralEuBase } from '../types/models.js';
 
@@ -771,6 +772,42 @@ export function fireworksCacheIsolationKey(): string {
   return createHash('sha256').update(`fireworks-cache-isolation:${getCacheKeySalt()}`).digest('hex').slice(0, 32);
 }
 
+/** The most same-origin redirects one request to the endpoint follows. */
+const MAX_ENDPOINT_REDIRECTS = 5;
+
+/**
+ * POSTs to the configured endpoint and follows a redirect in lynox's own code, never the
+ * runtime's: only a 307 or 308 to the same origin is followed, with the same key and body. A
+ * redirect to another origin is refused, so neither the key nor the conversation goes there,
+ * whatever the runtime would do with the header; any other redirect is refused too, since a
+ * POST turned into a GET cannot be a completion.
+ */
+export async function postFollowingSameOrigin(url: string, init: RequestInit): Promise<Response> {
+  let current = url;
+  for (let hop = 0; ; hop++) {
+    const response = await fetch(current, { ...init, redirect: 'manual' });
+    if (response.status < 300 || response.status > 399) return response;
+    await response.body?.cancel().catch(() => undefined);
+    const location = response.headers.get('location');
+    const next = location === null ? null : (() => {
+      try { return new URL(location, current).toString(); } catch { return null; }
+    })();
+    if (next === null) {
+      throw new Error(`OpenAI-compatible API error ${response.status}: a redirect without a usable location`);
+    }
+    if (isCrossOriginHop(current, next)) {
+      throw new Error(`OpenAI-compatible API error ${response.status}: the endpoint redirected to another host; lynox did not follow it, so the key was not sent there`);
+    }
+    if (response.status !== 307 && response.status !== 308) {
+      throw new Error(`OpenAI-compatible API error ${response.status}: the endpoint answered with a redirect lynox does not follow for a completion`);
+    }
+    if (hop >= MAX_ENDPOINT_REDIRECTS) {
+      throw new Error(`OpenAI-compatible API error ${response.status}: too many redirects`);
+    }
+    current = next;
+  }
+}
+
 export class OpenAIAdapter {
   private baseURL: string;
   private apiKeyProvider: ApiKeyProvider;
@@ -1172,7 +1209,7 @@ export class OpenAIAdapter {
 
     try {
       armIdle();
-      const response = await fetch(`${this.baseURL}/chat/completions`, {
+      const response = await postFollowingSameOrigin(`${this.baseURL}/chat/completions`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${apiKey}`,
