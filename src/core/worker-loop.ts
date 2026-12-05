@@ -2913,13 +2913,14 @@ export class WorkerLoop {
           // not its title, without the follow-ups, which carry its title and instruction.
           const { followUps: _followUps, ...withoutFollowUps } = failure;
           // Where not, also without the error or the stop's result: it can carry the chat's words.
-          // A stop's text and a timeout's are lynox's own sentences (`RunAbortedError`, the deadline
-          // above), so they stay as everyone reads them.
-          const lynoxText = (stopped && pushedMsg === RUN_ABORTED_TEXT) || status === 'timeout';
-          const hiddenBody = lynoxText
+          // A timeout's text is lynox's own sentence (the deadline above), so it stays as everyone
+          // reads it. A stop says only that it stopped: "on your instruction" would be untrue for a
+          // reader who did not stop it, and lynox's own stop sentence (`RunAbortedError`) adds
+          // nothing; any other stop text is left out by name (U-541 N5).
+          const hiddenBody = status === 'timeout'
             ? failure.body
             : stopped
-              ? (pushedMsg.length > 0 ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
+              ? (pushedMsg.length > 0 && pushedMsg !== RUN_ABORTED_TEXT ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
               : notices.failedUnshared;
           await this.#notify(!this.#planHiddenFrom(task, failedForWho) ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(this.#planNameFor(task, failedForWho)), body: hiddenBody, ...failedFor });
         }
