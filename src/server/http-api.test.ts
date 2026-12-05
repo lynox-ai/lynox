@@ -40,7 +40,7 @@ import type { MailConnectPromptData } from '../types/agent.js';
 import { RunAbortedError } from '../core/agent.js';
 import { AuditLog } from '../core/audit-log.js';
 import { CpRefusalTally, CpTrail } from '../core/cp-trail.js';
-import { BulkLedger, BULK_HALT_REASONS, BULK_UNKEYED_CHECKSUM_NOTE, type BulkOwnership } from '../core/bulk-ledger.js';
+import { BulkLedger, BULK_HALT_REASONS, BULK_IDLE_RETENTION_MS, BULK_PURGED_REFUSAL, BULK_UNKEYED_CHECKSUM_NOTE, type BulkOwnership } from '../core/bulk-ledger.js';
 import { MARKUP_RULE_VERSION } from '../core/bulk-html.js';
 import { mintBulkContract } from '../core/bulk-external.js';
 import { BULK_LIST_NOTE, listReadContract, parseListSource } from '../core/bulk-list.js';
@@ -14938,6 +14938,80 @@ describe('LynoxHTTPApi', () => {
         expect(await res.json()).toMatchObject({ code: 'not_discardable' });
         expect(bulkLedger.getStatus(id)!.phase).toBe('approved');
         expect((await jsonFetch('/api/bulk/runs/no-such-run/discard', { method: 'POST', body: '{}' })).status).toBe(404);
+      });
+    });
+
+    describe('a run emptied after 90 days without activity', () => {
+      /** A local run, approved and written whole. */
+      const writtenRun = (): string => {
+        const id = planRun();
+        const ok = bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)! });
+        if (!ok.ok) throw new Error(ok.reason);
+        bulkDb.getDb().prepare('UPDATE bulk_targets SET applied_at = ? WHERE run_id = ?').run(new Date().toISOString(), id);
+        bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done', targets_applied = 2 WHERE id = ?`).run(id);
+        return id;
+      };
+      afterEach(() => { delete process.env['LYNOX_FEATURE_BULK_RETENTION']; });
+
+      it('says it is emptied, offers no undo and no probe, and refuses its targets, an undo and a resume with the sentence', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        const run = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+        expect(run).toMatchObject({ purged: true, undoable: 0, undoableParts: { written: 0, open: 0 }, probe: null, undoUntil: null, checksum: null });
+        for (const [path, method] of [[`/api/bulk/runs/${id}/targets`, 'GET'], [`/api/bulk/runs/${id}/undo`, 'POST'], [`/api/bulk/runs/${id}/resume`, 'POST']] as const) {
+          const res = await jsonFetch(path, method === 'GET' ? {} : { method, body: JSON.stringify({ checksum: 'x' }) });
+          expect(res.status, path).toBe(409);
+          expect(await res.json(), path).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+        }
+      });
+
+      it('refuses approving, deselecting a target of and confirming the probe of an emptied run with the sentence', async () => {
+        repayRateWindow();
+        const previewed = planRun();
+        const checksum = bulkLedger.computeChecksum(previewed)!;
+        const written = writtenRun();
+        bulkLedger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + 86_400_000);
+        for (const path of [`/api/bulk/runs/${previewed}/approve`, `/api/bulk/runs/${previewed}/targets/0/deselect`, `/api/bulk/runs/${written}/confirm-probe`]) {
+          const res = await jsonFetch(path, { method: 'POST', body: JSON.stringify({ checksum }) });
+          expect(res.status, path).toBe(409);
+          expect(await res.json(), path).toMatchObject({ code: 'purged', error: BULK_PURGED_REFUSAL });
+        }
+        expect(bulkLedger.getStatus(previewed)!.phase).toBe('previewed');
+      });
+
+      it('says on the run and on the list that emptying has no effect without a vault key, and nothing with one', async () => {
+        repayRateWindow();
+        const keyless = new EngineDb(join(bulkDir, 'keyless.db'), '');
+        const keylessLedger = new BulkLedger(keyless, null);
+        try {
+          const id = keylessLedger.recordDryRun({
+            createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+            targets: [{ key: 'k0', before: { absent: false, value: 'v0' }, after: 'w0' }],
+          }).id;
+          bulkHolder.ledger = keylessLedger;
+          process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+          expect(await (await jsonFetch(`/api/bulk/runs/${id}`)).json()).toMatchObject({ retentionBlocked: 'no_vault_key', purged: false });
+          expect(await (await jsonFetch('/api/bulk/runs')).json()).toMatchObject({ retentionBlocked: 'no_vault_key' });
+          bulkHolder.ledger = bulkLedger;
+          const keyed = planRun();
+          expect(await (await jsonFetch(`/api/bulk/runs/${keyed}`)).json()).toMatchObject({ retentionBlocked: null });
+        } finally {
+          bulkHolder.ledger = bulkLedger;
+          keyless.close();
+        }
+      });
+
+      it('names until when an undoable run can be taken back while the switch is on, and nothing while it is off', async () => {
+        repayRateWindow();
+        const id = writtenRun();
+        const at = '2026-03-15T10:00:00.000Z';
+        bulkDb.getDb().prepare('UPDATE bulk_runs SET created_at = ?, approved_at = ?, expires_at = ? WHERE id = ?').run(at, at, at, id);
+        bulkDb.getDb().prepare('UPDATE bulk_targets SET applied_at = ? WHERE run_id = ?').run(at, id);
+        expect(await (await jsonFetch(`/api/bulk/runs/${id}`)).json()).toMatchObject({ undoUntil: null, purged: false });
+        process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+        expect(await (await jsonFetch(`/api/bulk/runs/${id}`)).json())
+          .toMatchObject({ undoUntil: new Date(Date.parse(at) + BULK_IDLE_RETENTION_MS).toISOString() });
       });
     });
 

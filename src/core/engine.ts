@@ -122,7 +122,7 @@ import {
   bulkPlanTool,
   bulkStatusTool,
 } from '../tools/builtin/index.js';
-import { BulkLedger } from './bulk-ledger.js';
+import { BulkLedger, bulkRetentionEnabled } from './bulk-ledger.js';
 import { setPersistentCaps } from './session-budget.js';
 import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps, type GoogleRemovalCause } from './connection-erasure.js';
 import { googleMintHandler, googleProviderRevokedHandler, recordGoogleRemoval, runGoogleEpochBoot, type GoogleGrantHolder, type GoogleRemovalOutcome } from './google-epochs.js';
@@ -2139,6 +2139,7 @@ export class Engine {
       // bulk-loop §3.1): its before-images went to a model, and the prune keeps it from a
       // newer plan — so it must not depend on a plan being made to end. Nor on the flag: a run
       // started before the flag went off is deleted on time all the same.
+      let retentionBlockedSaid = false;
       const sweep = (): void => {
         if (this._toolContext.bulkLedger !== null) {
           try {
@@ -2151,6 +2152,21 @@ export class Engine {
           ledger.expireStaleJudgedRuns();
         } catch (err: unknown) {
           process.stderr.write(`[lynox] ending judged bulk runs past their retention failed: ${err instanceof Error ? err.name : 'error'}\n`);
+        }
+        // Emptying a run family idle for 90 days, only while its switch is on. Not on the bulk
+        // switch either: a run kept from before bulk runs went off is emptied on time all the same.
+        if (bulkRetentionEnabled()) {
+          try {
+            // Without a vault key nothing is emptied (`retentionBlocked`): said once per process,
+            // and on the run pages; the first pass after a key is set catches up.
+            if (ledger.retentionBlocked() !== null) {
+              if (!retentionBlockedSaid) process.stderr.write('[lynox] emptying idle bulk runs is on but has no effect: this instance has no vault key\n');
+              retentionBlockedSaid = true;
+            }
+            ledger.purgeIdleRuns();
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox] emptying idle bulk runs failed: ${err instanceof Error ? err.name : 'error'}\n`);
+          }
         }
       };
       this._bulkSweep = sweep;

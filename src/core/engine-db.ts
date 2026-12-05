@@ -1827,6 +1827,23 @@ const MIGRATIONS: string[] = [
    CREATE INDEX idx_connection_records_connection ON connection_records(connection_id);
    CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant)
      WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled';`,
+  // v86: emptying a bulk run family idle for 90 days (`BulkLedger.purgeIdleRuns`). On `bulk_runs`:
+  // `purged_at`, when its contents were cleared (NULL: never); `list_form`, the form its list read,
+  // kept when `list_source` goes, so the run's write form and HTML fields stay known; `started_at`,
+  // the owner's last start of its read or judge, an activity like any other. On `bulk_targets`, for
+  // a target whose store added markup: `markup_key_hmac`, a keyed digest of its key, and
+  // `markup_values`, keyed digests of the values the store kept marked with the fingerprint of the
+  // key they were taken under (JSON), so a later run on the same product holding that value is
+  // still refused once key and value are gone. On `bulk_host_probes`: `target_measured`, whether
+  // the probe's one target was of the row's kind and a measured write form, read from that target
+  // before it was emptied. NULL on every existing row: nothing was emptied yet.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
+   ALTER TABLE bulk_runs ADD COLUMN purged_at TEXT;
+   ALTER TABLE bulk_runs ADD COLUMN list_form TEXT;
+   ALTER TABLE bulk_runs ADD COLUMN started_at TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN markup_key_hmac TEXT;
+   ALTER TABLE bulk_targets ADD COLUMN markup_values TEXT;
+   ALTER TABLE bulk_host_probes ADD COLUMN target_measured INTEGER;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

@@ -116,7 +116,7 @@ describe('the export decides every store and every table', () => {
 const KEYED_CALLERS: Readonly<Record<string, string>> = {
   'src/core/approval-store.ts': 'stores: approval_entries.checksum, dedup_key, family_key',
   'src/core/store-token-refresh.ts': 'stores: oauth_grant.store_binding over a refreshed token (already a registered grant path); computes only: the binding check before a refresh pass',
-  'src/core/bulk-ledger.ts': 'stores: bulk_runs.rule_hash, judge_rule_hash, approval_checksum; computes only: the list-start and resume checksums',
+  'src/core/bulk-ledger.ts': 'stores: bulk_runs.rule_hash, judge_rule_hash, approval_checksum, bulk_targets.markup_key_hmac, markup_values; computes only: the list-start and resume checksums',
   'src/core/workflow-grant.ts': 'stores: workflow_grants.checksum and the reviewedGrant stamp in workflows.definition_json',
   'src/core/workflow-stamp.ts': 'stores: the owner\'s stamp digest in workflows.definition_json ($.stamp), written by workflow-store.ts',
   'src/core/engine.ts': 'stores: the grant fingerprints, handed to ApiStore.setFingerprinter, in the API profile (connections.config_json and apis/*.json)',
