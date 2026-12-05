@@ -883,10 +883,51 @@ function triggerSubject(name: string | null, lang: NoticeLanguage): string {
   return lang === 'de' ? `Der Trigger "${q(name)}"` : `The trigger "${q(name)}"`;
 }
 
+/** Stands in for a left-out name while a run notice is built, then is worded away (`leftOutRunNotice`). */
+const LEFT_OUT = 'lynoxLeftOutName';
+
 /**
- * `name` null leaves the trigger's name out (`triggerSubject`).
+ * Where the reader may not read the plan's chat (`name` null): the notice names neither the plan
+ * nor its workflow, and its way out is the owner, not the chat the reader cannot read (U-541).
+ */
+const LEFT_OUT_WORDS: Readonly<Record<NoticeLanguage, readonly (readonly [string, string])[]>> = {
+  de: [
+    [`dem Workflow "${LEFT_OUT}"`, 'dem Workflow dieses Plans'],
+    [`dem Trigger "${LEFT_OUT}"`, 'diesem Plan'],
+    ['Ein Lauf ohne dich kann nicht nachfragen. ', ''],
+    ['bitte lynox im Chat darum, dann fragt lynox dich.', 'wende dich an den Inhaber dieser Instanz.'],
+    ['Prüfe den Trigger mit lynox im Chat.', 'Wende dich an den Inhaber dieser Instanz.'],
+  ],
+  en: [
+    [`the workflow "${LEFT_OUT}"`, 'this plan\'s workflow'],
+    [`the trigger "${LEFT_OUT}"`, 'this plan'],
+    ['A run without you cannot ask. ', ''],
+    ['ask lynox in the chat, and lynox will ask you.', 'contact the owner of this instance.'],
+    ['Check the trigger with lynox in the chat.', 'Contact the owner of this instance.'],
+  ],
+};
+
+function leftOutRunNotice(refusal: OriginRefusal, lang: NoticeLanguage): string {
+  const o = refusal.origin;
+  // The origin named after the plan or its workflow: built with a stand-in, worded away below. A
+  // trigger's origin loses who set it up and its "Confirm recipients" way, both the owner's.
+  const origin: SendOrigin = o.kind === 'workflowRun' ? { kind: 'workflowRun', name: LEFT_OUT }
+    : o.kind === 'triggerRun' ? { kind: 'triggerRun', name: LEFT_OUT, setUpBy: { kind: 'unknown' } }
+      : o;
+  let out = namedRunNotice(null, { ...refusal, origin }, lang);
+  for (const [from, to] of LEFT_OUT_WORDS[lang]) out = out.split(from).join(to);
+  return out;
+}
+
+/**
+ * `name` null leaves the trigger's name out (`triggerSubject`), with the origin and the way out a
+ * reader who may not read the plan's chat reads (`leftOutRunNotice`).
  */
 export function originRunNotice(name: string | null, refusal: OriginRefusal, lang: NoticeLanguage): string {
+  return name === null ? leftOutRunNotice(refusal, lang) : namedRunNotice(name, refusal, lang);
+}
+
+function namedRunNotice(name: string | null, refusal: OriginRefusal, lang: NoticeLanguage): string {
   if (refusal.noun === 'tokenUrl') return asSavedRunNotice(name, refusal, lang);
   if (isWriteNoun(refusal.noun)) return writeRunNotice(name, refusal, refusal.noun, lang);
   if (isItemNoun(refusal.noun)) return itemRunNotice(name, refusal, refusal.noun, lang);

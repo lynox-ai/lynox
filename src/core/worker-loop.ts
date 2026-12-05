@@ -2909,7 +2909,11 @@ export class WorkerLoop {
           // That person reads the plan by the name it has for them (`#planNameFor`); where that is
           // not its title, without the follow-ups, which carry its title and instruction.
           const { followUps: _followUps, ...withoutFollowUps } = failure;
-          await this.#notify(!this.#planHiddenFrom(task, failedForWho) ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(this.#planNameFor(task, failedForWho)), ...failedFor });
+          // Where not, also without the error or the stop's result: it can carry the chat's words.
+          const hiddenBody = stopped
+            ? (pushedMsg.length > 0 ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
+            : notices.failedUnshared;
+          await this.#notify(!this.#planHiddenFrom(task, failedForWho) ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(this.#planNameFor(task, failedForWho)), body: hiddenBody, ...failedFor });
         }
       }
     } finally {

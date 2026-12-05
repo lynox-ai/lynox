@@ -114,6 +114,8 @@ function makeHarness(o?: {
   reporter?: Engine['escalationReporter'];
   /** What the push of the question reports. */
   pushOutcome?: 'delivered' | 'failed';
+  /** No push channel is set up. */
+  noChannels?: boolean;
   /** The schedule's title. */
   title?: string;
   /** The workflow ran from one contained chat, opened by this principal tag. */
@@ -197,7 +199,7 @@ function makeHarness(o?: {
   } as unknown as Engine;
   const notified: NotificationMessage[] = [];
   const router = {
-    hasChannels: () => true,
+    hasChannels: () => o?.noChannels !== true,
     notify: vi.fn(async (msg: NotificationMessage) => { notified.push(msg); return [{ channel: 'push', outcome: o?.pushOutcome ?? 'delivered' }]; }),
   } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000, o?.taskTimeoutMs);
@@ -556,7 +558,8 @@ describe('a scheduled workflow that asks its owner', () => {
 describe('a workflow plan from a contained chat, as the people with access read its end', () => {
   const TITLE = 'Quarterly invoices for Mueller';
   const NAME = WORKER_NOTICES.en.unsharedChatPlan;
-  const REFUSAL = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
+  // As a real workflow run refuses: from the workflow, by its name (`stepOriginConfig`).
+  const REFUSAL = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'workflowRun', name: TITLE } };
 
   it('every grant reads the end without the title, in its title and in the lines of a refused send', async () => {
     const h = makeHarness({ title: TITLE, originChatBy: 'owner' });
@@ -568,7 +571,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(owner.title).toBe(`\u2713 ${TITLE}`);
     expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
     expect(grants.title).toBe(`\u2713 ${NAME}`);
-    expect(grants.body).toContain('A plan from an unshared chat did not send to "x@evil.example"');
+    expect(grants.body).toContain('A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
     expect(JSON.stringify(grants)).not.toContain('Mueller');
   });
 
@@ -585,6 +588,16 @@ describe('a workflow plan from a contained chat, as the people with access read 
     // Its errors stay in the run's report to the owner; no follow-ups carry the plan's words on.
     expect(JSON.stringify(told)).not.toContain('step two threw');
     expect(told[0]!.followUps).toBeUndefined();
+  });
+
+  it('without a push channel, a failed run of such a plan pushes nothing to its planner', async () => {
+    const h = makeHarness({ title: TITLE, mandatePlan: true, originChatBy: 'mandate:eva@kanzlei.example', noChannels: true });
+    wf.step = async (opts) => ({ ok: true, status: 'failed', error: 'step two threw', runId: opts.runId });
+    void h.loop.tick();
+    await waitUntil('the escalation', () => h.escalations() > 0);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(h.escalationAudiences).toEqual(['owner']);
+    expect(h.notified.filter((m) => m.audience === 'mandates')).toEqual([]);
   });
 
   it('CONTROL: a failed run of a plan every grant may read escalates to every device, with no second push to its planner', async () => {

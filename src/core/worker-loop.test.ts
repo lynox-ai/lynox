@@ -7899,6 +7899,9 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
     const [m] = sent(router);
     expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `${mark} ${NAME}`]);
+    // A failure without its error, which can carry the chat's words.
+    if (how === 'fails') expect(m!.body).toBe(WORKER_NOTICES.en.failedUnshared);
+    expect(JSON.stringify(m)).not.toContain('boom');
     expect(JSON.stringify(m)).not.toContain(task.title);
     expect(JSON.stringify(m)).not.toContain(task.description!);
   });

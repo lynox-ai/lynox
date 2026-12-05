@@ -269,6 +269,14 @@ export interface WorkerNotices {
    * left out, not put in quotes as if it were the workflow's.
    */
   readonly questionFromUnshared: string;
+  /**
+   * A run that ended by throwing, pushed to the person it ran for where they may not read the plan's
+   * chat: no name, no error (it can carry the chat's words). Stopped: the stop, and where the push
+   * leaves its result out, that sentence.
+   */
+  readonly failedUnshared: string;
+  readonly stoppedUnshared: string;
+  readonly resultLeftOutUnshared: string;
   readonly errorLabel: string;
   /** The heading over the step lines; each line says what happened to its step (U-201). */
   readonly affectedStepsLabel: string;
@@ -577,6 +585,9 @@ const EN: WorkerNotices = Object.freeze({
     : by.changed ? `A plan changed by ${by.address} has a question` : `A plan set up by ${by.address} has a question`,
   helperQuestionFrom: 'From a scheduled workflow that someone you let in set up or changed. Its name is left out here, because it can contain text from that person:',
   questionFromUnshared: 'From one of your scheduled workflows. It comes from a chat that is not shared with you, so its name is left out here:',
+  failedUnshared: 'The run failed. Its error is left out here, because it can come from a chat that is not shared with you.',
+  stoppedUnshared: 'The run was stopped.',
+  resultLeftOutUnshared: 'Its result is left out here, because it can come from a chat that is not shared with you.',
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `Stopped at the ${kind === 'cost' ? `cost ceiling of ${value}` : `turn limit of ${value}`} with work still pending.`,
   budgetCutWayOut: 'Running it again can stop at the same point. Ask lynox in the chat to split the task into smaller plans.',
@@ -778,6 +789,9 @@ const DE: WorkerNotices = Object.freeze({
     : by.changed ? `Ein Plan, den ${by.address} geändert hat, hat eine Frage` : `Ein Plan von ${by.address} hat eine Frage`,
   helperQuestionFrom: 'Aus einem geplanten Workflow, den jemand, dem du Zugang gegeben hast, eingerichtet oder geändert hat. Der Name des Workflows steht hier nicht, weil er Text dieser Person enthalten kann:',
   questionFromUnshared: 'Aus einem deiner geplanten Workflows. Er stammt aus einem Chat, der nicht mit dir geteilt ist, darum steht sein Name hier nicht:',
+  failedUnshared: 'Der Lauf ist fehlgeschlagen. Die Fehlermeldung steht hier nicht, weil sie aus einem Chat stammen kann, der nicht mit dir geteilt ist.',
+  stoppedUnshared: 'Der Lauf wurde gestoppt.',
+  resultLeftOutUnshared: 'Sein Ergebnis steht hier nicht, weil es aus einem Chat stammen kann, der nicht mit dir geteilt ist.',
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `${kind === 'cost' ? `Gestoppt an der Kostengrenze (${value})` : `Gestoppt am Rundenlimit (${value})`}, obwohl noch Arbeit offen war.`,
   budgetCutWayOut: 'Ein Neustart kann wieder an derselben Stelle stoppen. Bitte lynox im Chat, die Aufgabe in kleinere Pläne aufzuteilen.',

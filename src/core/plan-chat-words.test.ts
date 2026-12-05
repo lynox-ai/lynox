@@ -149,6 +149,15 @@ describe('a workflow plan\'s run end, as the people with access read it', () => 
     expect(WORKER_NOTICES.de.unsharedChatPlan).toBe('Plan aus einem nicht geteilten Chat');
   });
 
+  it('words a run\'s end for a person who may not read its chat without its error or result, in both languages', () => {
+    expect(WORKER_NOTICES.en.failedUnshared).toBe('The run failed. Its error is left out here, because it can come from a chat that is not shared with you.');
+    expect(WORKER_NOTICES.de.failedUnshared).toBe('Der Lauf ist fehlgeschlagen. Die Fehlermeldung steht hier nicht, weil sie aus einem Chat stammen kann, der nicht mit dir geteilt ist.');
+    expect(WORKER_NOTICES.en.stoppedUnshared).toBe('The run was stopped.');
+    expect(WORKER_NOTICES.de.stoppedUnshared).toBe('Der Lauf wurde gestoppt.');
+    expect(WORKER_NOTICES.en.resultLeftOutUnshared).toBe('Its result is left out here, because it can come from a chat that is not shared with you.');
+    expect(WORKER_NOTICES.de.resultLeftOutUnshared).toBe('Sein Ergebnis steht hier nicht, weil es aus einem Chat stammen kann, der nicht mit dir geteilt ist.');
+  });
+
   it('words the line above a question of such a plan without its name, in both languages', () => {
     expect(WORKER_NOTICES.en.questionFromUnshared).toBe('From one of your scheduled workflows. It comes from a chat that is not shared with you, so its name is left out here:');
     expect(WORKER_NOTICES.de.questionFromUnshared).toBe('Aus einem deiner geplanten Workflows. Er stammt aus einem Chat, der nicht mit dir geteilt ist, darum steht sein Name hier nicht:');

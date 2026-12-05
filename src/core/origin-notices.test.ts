@@ -23,22 +23,57 @@ describe('the run result a trigger\'s owner reads', () => {
   it('leaves a plan\'s name out where the reader may not read it, as a plan from an unshared chat, in each language', () => {
     const read: SendOrigin = { kind: 'readContent' };
     expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: read }, 'de')).toBe(
-      'Ein Plan aus einem nicht geteilten Chat hat nicht an "x@evil.example" gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus Inhalten, die lynox gelesen hat. Ein Lauf ohne dich kann nicht nachfragen. Soll es trotzdem hinaus, bitte lynox im Chat darum, dann fragt lynox dich.');
+      'Ein Plan aus einem nicht geteilten Chat hat nicht an "x@evil.example" gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus Inhalten, die lynox gelesen hat. Soll es trotzdem hinaus, wende dich an den Inhaber dieser Instanz.');
     expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: read }, 'en')).toBe(
-      'A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from content lynox read. A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.');
-    // The same subject where a write or an item was refused: the rest of each sentence stays.
+      'A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from content lynox read. If it should go out anyway, contact the owner of this instance.');
+    // The same subject where a write or an item was refused.
     for (const noun of ['document', 'calendarAdd'] as const) {
       for (const lang of ['de', 'en'] as const) {
-        const left = originRunNotice(null, { targets: one('doc-1'), noun, origin: read }, lang);
-        const named = originRunNotice('Weekly offer', { targets: one('doc-1'), noun, origin: read }, lang);
-        const subject = lang === 'de' ? 'Ein Plan aus einem nicht geteilten Chat' : 'A plan from an unshared chat';
-        const trigger = lang === 'de' ? 'Der Trigger "Weekly offer"' : 'The trigger "Weekly offer"';
-        expect(named.startsWith(trigger)).toBe(true);
-        expect(left).toBe(`${subject}${named.slice(trigger.length)}`);
+        const subject = lang === 'de' ? 'Ein Plan aus einem nicht geteilten Chat ' : 'A plan from an unshared chat ';
+        expect(originRunNotice(null, { targets: one('doc-1'), noun, origin: read }, lang).startsWith(subject)).toBe(true);
       }
     }
     // Control: a named trigger keeps its name, quoted.
     expect(originRunNotice('Weekly offer', { targets: one('x@evil.example'), noun: 'mail', origin: read }, 'en').startsWith('The trigger "Weekly offer" did not send')).toBe(true);
+  });
+
+  it('where the name is left out, names neither the plan nor its workflow as the origin, and points to the owner, in each language', () => {
+    const wf: SendOrigin = { kind: 'workflowRun', name: 'Weekly offer for Mueller' };
+    expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: wf }, 'de')).toBe(
+      'Ein Plan aus einem nicht geteilten Chat hat nicht an "x@evil.example" gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus dem Workflow dieses Plans. Soll es trotzdem hinaus, wende dich an den Inhaber dieser Instanz.');
+    expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: wf }, 'en')).toBe(
+      'A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
+    // A trigger's origin is the plan itself; who set it up and its "Confirm recipients" way stay out.
+    const trig: SendOrigin = { kind: 'triggerRun', name: 'Weekly offer for Mueller', setUpBy: { kind: 'owner' }, predatesRecord: true };
+    expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: trig }, 'de')).toBe(
+      'Ein Plan aus einem nicht geteilten Chat hat nicht an "x@evil.example" gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus diesem Plan. Soll es trotzdem hinaus, wende dich an den Inhaber dieser Instanz.');
+    expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: trig }, 'en')).toBe(
+      'A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from this plan. If it should go out anyway, contact the owner of this instance.');
+    // A target lynox could not read: the owner, not the chat.
+    const unread = { values: [], unreadable: true };
+    expect(originRunNotice(null, { targets: unread, noun: 'mail', origin: wf }, 'de')).toBe(
+      'Ein Plan aus einem nicht geteilten Chat hat nicht gesendet: lynox konnte den Empfänger nicht lesen. Wende dich an den Inhaber dieser Instanz.');
+    expect(originRunNotice(null, { targets: unread, noun: 'mail', origin: wf }, 'en')).toBe(
+      'A plan from an unshared chat did not send: lynox could not read the recipient. Contact the owner of this instance.');
+    // A write, an item and a page read take the same origin and the same way out.
+    expect(originRunNotice(null, { targets: one('doc-1'), noun: 'document', origin: wf }, 'de')).toBe(
+      'Ein Plan aus einem nicht geteilten Chat hat nicht in das Dokument "doc-1" geschrieben: Dieses Dokument hast nicht du genannt, es stammt aus dem Workflow dieses Plans. Soll trotzdem in das Dokument geschrieben werden, wende dich an den Inhaber dieser Instanz.');
+    expect(originRunNotice(null, { targets: one('doc-1'), noun: 'document', origin: wf }, 'en')).toBe(
+      'A plan from an unshared chat did not write to the document "doc-1": you did not name this document; it comes from this plan\'s workflow. If lynox should write to the document anyway, contact the owner of this instance.');
+    for (const lang of ['de', 'en'] as const) {
+      for (const noun of ['calendarAdd', 'page', 'tokenUrl', 'spreadsheet'] as const) {
+        const text = originRunNotice(null, { targets: one('doc-1'), noun, origin: wf }, lang);
+        expect(text).not.toContain('Mueller');
+        expect(text).not.toMatch(/lynox im Chat|lynox in the chat|Trigger|trigger/);
+        expect(text).toContain(lang === 'de' ? 'wende dich an den Inhaber dieser Instanz.' : 'contact the owner of this instance.');
+      }
+      for (const noun of ['document', 'calendarAdd'] as const) {
+        expect(originRunNotice(null, { targets: unread, noun, origin: wf }, lang)).toContain(lang === 'de' ? 'Wende dich an den Inhaber dieser Instanz.' : 'Contact the owner of this instance.');
+      }
+    }
+    // Control: with its name, the trigger's notice names the workflow and the way through the chat.
+    expect(originRunNotice('Weekly offer', { targets: one('x@evil.example'), noun: 'mail', origin: wf }, 'en')).toBe(
+      'The trigger "Weekly offer" did not send to "x@evil.example": you did not name this recipient; it comes from the workflow "Weekly offer for Mueller". A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.');
   });
 
   it('says it when lynox cannot tell where the target comes from', () => {
