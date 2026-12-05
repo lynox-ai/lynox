@@ -14,7 +14,7 @@ import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
 
 /**
- * A bulk run's lease is short (four heartbeats), so a run whose engine process died mid-write is
+ * A bulk write's lease is short (four heartbeats), so a write whose engine process died mid-way is
  * taken over by another process within minutes instead of after the long lease. A loop that lost
  * the lease while it stood still sends nothing more: the send itself is fenced on the lease.
  * Two engine processes are two connections on one engine.db here, each with its own loop, task

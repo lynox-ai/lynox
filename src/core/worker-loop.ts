@@ -224,10 +224,10 @@ const LEASE_TTL_MS = 15 * 60_000;
  * The run lease of a bulk write ({@link SHORT_LEASE_EFFECTS}: apply and undo): four heartbeats,
  * so a write whose process died is taken over within minutes, not after the long lease. A live
  * write loop can lose it too, when anything in its process blocks the event loop longer (its own
- * pass, measured at about 2 s for 5000 targets; a backup's synchronous copy, about 22 s for a
- * 500 MB database). Such a loop sends and records nothing more: each send renews its target's
- * claim under the lease right before the request leaves (`BulkLedger.markSent`), and each record
- * holds the lease in the same statement. The read phase (preview, judge) keeps the long lease:
+ * pass, about 2 s for 5000 targets; a backup's synchronous copy, about 22 s for a 500 MB
+ * database; both measured locally). Such a loop sends and records nothing more: each send renews
+ * its target's claim under the lease right before the request leaves (`BulkLedger.markSent`),
+ * and each record holds the lease in the same statement. The read phase (preview, judge) keeps the long lease:
  * its reads, claims and paid calls are not fenced on the lease, so a short one would only let two
  * processes run it side by side.
  */

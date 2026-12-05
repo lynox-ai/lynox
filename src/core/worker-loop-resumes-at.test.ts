@@ -46,7 +46,7 @@ function harness(effect: 'bulk_apply' | 'bulk_preview' | 'backup' = 'bulk_apply'
   return { loop, manager, triggerId };
 }
 
-/** Another holder's lease, last renewed `ago` ms before `now`, for `ttl` (a bulk run's by default). */
+/** Another holder's lease, last renewed `ago` ms before `now`, for `ttl` (a bulk write's by default). */
 function leaseByOther(manager: TaskManager, id: string, now: number, ago: number, ttl = BULK_TTL): string {
   const until = new Date(now - ago + ttl).toISOString();
   expect(manager.claimLease(id, 'a-process-that-is-gone', until, new Date(now - ago).toISOString())).not.toBe('held');
@@ -98,14 +98,14 @@ describe('WorkerLoop.resumesAt', () => {
 });
 
 describe('WorkerLoop.resumesAt draws the line from the lease of the trigger\'s effect', () => {
-  it('a bulk run renewed just now reads as running, though a long lease would read it as standing still', () => {
+  it('a bulk write renewed just now reads as running, though a long lease would read it as standing still', () => {
     const { loop, manager, triggerId } = harness('bulk_apply');
     const now = Date.now();
     leaseByOther(manager, triggerId, now, 10_000);
     expect(loop.resumesAt(triggerId, now)).toBeNull();
   });
 
-  it('a bulk run not renewed for three heartbeats reads as standing still', () => {
+  it('a bulk write not renewed for three heartbeats reads as standing still', () => {
     const { loop, manager, triggerId } = harness('bulk_apply');
     const now = Date.now();
     const until = leaseByOther(manager, triggerId, now, 3 * HEARTBEAT);
