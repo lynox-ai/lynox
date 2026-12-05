@@ -1640,8 +1640,7 @@ describe('mail_reply — smart reply-from', () => {
     const cc = (gmail.send.mock.calls[0]![0].cc ?? []).map(a => a.address.toLowerCase());
     expect(cc, 'the live sending address is not copied on its own reply').not.toContain('new@gmail.com');
     expect(cc, 'other recipients stay, the stored old address too — it no longer sends').toEqual(['colleague@example.org', 'old@gmail.com']);
-    expect(prompt, 'the confirmation shows the same address as the sender').toContain('**From:** new@gmail.com');
-    expect(prompt).not.toContain('(account');
+    expect(prompt, 'the confirmation shows the same address as the sender, and only it').toMatch(/^\*\*From:\*\* new@gmail\.com( · .*)?$/m);
   });
 
   it('the read-via note quotes the mailbox id, so it cannot close the parenthesis', async () => {
@@ -1737,8 +1736,7 @@ describe('mail_reply — smart reply-from', () => {
     let prompt = '';
     const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'send'; } } as unknown as IAgent;
     const out = await tool.handler({ account: 'personal', uid: 42, body: 'Reply content' }, agent);
-    expect(prompt, 'the confirmation names the switched sender, not the account the mail was read from').toContain('**From:** user@example.com');
-    expect(prompt).not.toContain('(account');
+    expect(prompt, 'the confirmation names the switched sender, and the account the mail was read from in its note').toMatch(/^\*\*From:\*\* user@example\.com _\(smart reply-from, read via "personal"\)_( · .*)?$/m);
 
     expect(personal.send).not.toHaveBeenCalled();
     expect(business.send).toHaveBeenCalled();
@@ -2597,6 +2595,17 @@ describe('mail_send and mail_reply send on the `send` key only', () => {
     const out = await createMailReplyTool(registry).handler({ uid: 303, body: 'Thanks.' }, answering('cancel'));
     expect(out).toBe('mail_reply cancelled by user.');
     expect(provider.send).not.toHaveBeenCalled();
+  });
+
+  it('a German reply shows the sender\'s display name in German quotation marks', async () => {
+    const named = Object.assign(new FakeProvider('desk', 'desk@example.com'), { fromDisplayName: 'Office Desk' });
+    const reg = new InMemoryMailRegistry();
+    reg.add(named);
+    named.fetch.mockResolvedValue(makeMessage(envelope(306, { messageId: '<k306@x>', from: 'alice@example.com', subject: 'Hi' }), 'Original.'));
+    let prompt = '';
+    const agent = { ...OWNER_AGENT, dialogLanguage: 'de', promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'cancel'; } } as unknown as IAgent;
+    await createMailReplyTool(reg).handler({ account: 'desk', uid: 306, body: 'Danke.' }, agent);
+    expect(prompt).toMatch(/^\*\*Von:\*\* desk@example\.com \(„Office Desk“\)( · .*)?$/m);
   });
 
   it('a reply to a mail without a subject goes out under the same subject on every instance', async () => {

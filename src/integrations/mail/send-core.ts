@@ -499,9 +499,9 @@ const PREVIEW_VALUE_MAX = 120;
  * Without the quotes an id such as `x) — sends as boss@corp.ch (y` closed the parenthesis and
  * wrote a second sender phrase onto the line; a `”` the JSON escape leaves alone read the same
  * way to a human. Other quote-like characters (« », ❝ ❞, 〝 〞) are NOT folded — the address
- * stays first whatever follows it. Every account id
- * and display name on the From/Account line goes through here — the reply preview's
- * read-via note included.
+ * stays first whatever follows it. The reply preview's read-via note quotes the mailbox id
+ * through here; the From/Account line itself quotes in the marks of the language
+ * (`previewSendingAccount`).
  */
 export function quotedPreviewValue(value: string): string {
   const chars = [...singleLine(value).replace(/[\u201C-\u201F\uFF02]/gu, '"')];
