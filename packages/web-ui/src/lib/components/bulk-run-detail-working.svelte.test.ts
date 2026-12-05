@@ -594,6 +594,24 @@ describe('a run taken back reads the same word everywhere', () => {
 		expect(counts()).toBe('3 · taken\u00a0back\u00a01 · conflicts\u00a00 · failed\u00a00');
 	});
 
+	it('says taken back in EN wherever a sentence names the state a run or a target is in, and keeps each part of the older heads one unit', () => {
+		const before = getLocale();
+		setLocale('en');
+		onTestFinished(() => setLocale(before));
+		expect(t('bulk.halt.consentOutdated_more_undo')).toBe('lynox undoes nothing more in this run; what is already taken back stays as it is. This Shopify connection does not yet let lynox change {field}. Reconnect Shopify ({path}).');
+		expect(t('bulk.halt.consentOutdated_more_undo_mandate')).toBe('lynox undoes nothing more in this run; what is already taken back stays as it is. This Shopify connection does not yet let lynox change {field}. This only changes when the owner of this instance reconnects Shopify; ask the owner to do so. The owner can then start the undo again.');
+		expect(t('bulk.resume.kept_undo')).toBe('What is already taken back stays as it is. lynox undoes all remaining targets. Targets whose earlier content lynox may not send are left out, and so are targets where it is unclear whether an earlier send arrived.');
+		expect(t('bulk.resume.kept_undo_capped')).toBe('What is already taken back stays as it is. lynox undoes the remaining targets up to the approved maximum. Targets whose earlier content lynox may not send are left out, and so are targets where it is unclear whether an earlier send arrived.');
+		expect(t('bulk.resume.kept_undo_none')).toBe('No target is confirmed as taken back yet. lynox now undoes the remaining targets. Targets whose earlier content lynox may not send are left out, and so are targets where it is unclear whether an earlier send arrived.');
+		expect(t('bulk.resume.kept_undo_none_capped')).toBe('No target is confirmed as taken back yet. lynox now undoes the remaining targets up to the approved maximum. Targets whose earlier content lynox may not send are left out, and so are targets where it is unclear whether an earlier send arrived.');
+		expect(t('bulk.undone.sentence')).toBe('{n} targets have their previous value back. Taken back on {date} at {time}.');
+		expect(t('bulk.undone.sentence_one')).toBe('1 target has its previous value back. Taken back on {date} at {time}.');
+		expect(t('bulk.head.counts')).toBe('{n} · written\u00a0{a} · conflicts\u00a0{c} · failed\u00a0{f}');
+		expect(t('bulk.head.counts_taken_out')).toBe('{n} · written\u00a0{a} · taken\u00a0out\u00a0{d} · conflicts\u00a0{c} · failed\u00a0{f}');
+		setLocale('de');
+		expect(t('bulk.head.counts')).toBe('{n} · geschrieben\u00a0{a} · Konflikte\u00a0{c} · fehlgeschlagen\u00a0{f}');
+	});
+
 	it('keeps the number and the word of the targets together before the parts and alone, in DE and EN', () => {
 		const before = getLocale();
 		onTestFinished(() => setLocale(before));
