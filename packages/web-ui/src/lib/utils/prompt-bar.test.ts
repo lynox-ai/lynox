@@ -54,7 +54,30 @@ describe('the answer bar shows a confirmation as one line of words', () => {
 		expect(shown([f('**Datei löschen?**\n\n`report.pdf`')])).toBe('Datei löschen? report.pdf');
 	});
 
-	it('drops raw HTML and table rules, and shows an escaped mark as the mark', () => {
-		expect(shown([f('<b>Achtung</b> 5 \\* 3\n\n| Feld | Wert |\n|--|--|\n| Betrag | '), v('CHF 10'), f(' |')])).toBe('Achtung 5 * 3 Feld Wert Betrag [CHF 10]');
+	it('shows raw HTML as its characters, as the card does, reads a table by its cells and an escaped mark as the mark', () => {
+		expect(shown([f('<b>Achtung</b> 5 \\* 3\n\n| Feld | Wert |\n|--|--|\n| Betrag | '), v('CHF 10'), f(' |')])).toBe('<b>Achtung</b> 5 * 3 Feld Wert Betrag [CHF 10]');
+	});
+
+	it('keeps the rest of the line after an HTML comment or block in a question with no split', () => {
+		expect(shown([f('<!-- Hinweis\n\n**Datei löschen?** report.pdf')])).toContain('Datei löschen?');
+		expect(shown([f('<div>\nDatei löschen?')])).toContain('Datei löschen?');
+	});
+
+	it('shows a question that is one value and nothing else as plain text, as the card shows ask_user\'s question', () => {
+		expect(promptBarSegments([v('Welche **Variante** passt:\nA oder B?')])).toEqual([{ kind: 'frame', text: 'Welche **Variante** passt: A oder B?' }]);
+	});
+
+	it('reads a link-reference definition in the frame as its text, as the card does', () => {
+		expect(shown([f('[a]: https://example.com "\n**Senden?** '), v('x')])).toContain('Senden?');
+	});
+
+	it('reads a list the frame builds around values, as api_setup does', () => {
+		expect(shown([f('**Zugriffe:**\n- '), v('crm.read'), f('\n- '), v('crm.write')])).toBe('Zugriffe: [crm.read] [crm.write]');
+	});
+
+	it('clears a frame of the slot too, so a slot lost in a link cannot shift a value', () => {
+		const out = promptBarSegments([f(`**A:** ${VALUE_SLOT}[x](`), v('https://example.com'), f(') **B:** '), v('Ordner')]);
+		expect(out.filter((s) => s.kind === 'value').map((s) => s.text)).toEqual(['https://example.com', 'Ordner']);
+		expect(out.map((s) => s.text).join('')).not.toContain(VALUE_SLOT);
 	});
 });

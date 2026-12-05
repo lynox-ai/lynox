@@ -67,6 +67,39 @@ describe('the answer bar shows an open confirmation as plain words', () => {
 		expect(el.querySelector('[data-prompt-value]')).toBeNull();
 	});
 
+	it('moves the frame\'s marks around a value into its box, read only by a screen reader, and hides its escapes', async () => {
+		const el = await bar({
+			kind: 'permission',
+			question: '**Von:** a@b.ch _(gelesen über „x\\“y“)_',
+			segments: [{ kind: 'frame', text: '**Von:** ' }, { kind: 'value', text: 'a@b.ch' }, { kind: 'frame', text: ' _(gelesen über „' }, { kind: 'value', text: 'x\\“y' }, { kind: 'frame', text: '“)_' }],
+		});
+		const box = el.querySelectorAll('[data-prompt-value]')[1];
+		expect([...(box?.querySelectorAll('.sr-only') ?? [])].map((s) => s.textContent)).toEqual(['„', '\\', '“']);
+		expect(el.textContent).toBe('Von: a@b.ch (gelesen über „x\\“y“)');
+	});
+
+	it('makes no element from a value that carries markup', async () => {
+		const el = await bar({
+			kind: 'permission',
+			question: '**Betreff:** <img src=x onerror=alert(1)><!--',
+			segments: [{ kind: 'frame', text: '**Betreff:** ' }, { kind: 'value', text: '<img src=x onerror=alert(1)><!--' }],
+		});
+		expect(el.querySelector('img')).toBeNull();
+		expect([...el.querySelectorAll('*')].every((n) => n.tagName === 'BDI' || n.tagName === 'SPAN')).toBe(true);
+		expect(el.querySelector('[data-prompt-value]')?.textContent).toBe('<img src=x onerror=alert(1)><!--');
+	});
+
+	it('shows ask_user\'s question, one value, as plain text without a box', async () => {
+		const el = await bar({ kind: 'permission', question: 'Welche Variante passt?', segments: [{ kind: 'value', text: 'Welche Variante passt?' }] });
+		expect(el.textContent).toBe('Welche Variante passt?');
+		expect(el.querySelector('[data-prompt-value]')).toBeNull();
+	});
+
+	it('falls back to the question when the confirmation reads as nothing', async () => {
+		const el = await bar({ kind: 'permission', question: '---', segments: [{ kind: 'frame', text: '---' }] });
+		expect(el.textContent).toBe('---');
+	});
+
 	it('leaves a question that is plain text on its card as it is', async () => {
 		const el = await bar({ kind: 'tabs', question: 'Welche **Variante** passt?' });
 		expect(el.textContent).toBe('Welche **Variante** passt?');

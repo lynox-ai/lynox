@@ -2,7 +2,7 @@
 	import { t } from '../i18n.svelte.js';
 	import Icon from '../primitives/Icon.svelte';
 	import { promptBarSegments } from '../utils/prompt-bar.js';
-	import { VALUE_MARK_CLASS, pieceParts } from '../utils/value-box.js';
+	import { VALUE_MARK_CLASS, pieceParts, type BoxedSegment } from '../utils/value-box.js';
 	import type { PendingPromptHead } from '../stores/chat.svelte.js';
 	import { findPromptFormByKind, formatRunElapsed, prefersReducedMotion, promptAnchorShown, promptFormInView, promptQuestionElement, scrollBehaviorForMotion, type PromptFormSight } from '../utils/pipeline-status.js';
 
@@ -115,6 +115,10 @@
 	}
 </script>
 
+<!-- A value in its box, inline: the frame's marks moved into it and its escapes are read only by a
+     screen reader and kept in a copy (as on the card, PromptQuestionField). -->
+{#snippet value(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir="ltr" class={BAR_VALUE_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}
+
 {#if shown}
 <div
 	class="prompt-anchor border-t border-accent/30 bg-accent/5 px-4 py-2"
@@ -125,8 +129,10 @@
 	<div class="max-w-3xl mx-auto flex items-center gap-2 min-w-0">
 		<Icon name="chat" size="xs" class="flex-shrink-0" />
 		<!-- A confirmation as one line of words: its frame without markdown marks, each value in its box
-		     and as written (`promptBarSegments`). Other questions are plain text on their card too. -->
-		<span data-prompt-anchor-question class="text-xs md:text-sm text-text font-medium truncate min-w-0">{#if line}{#each line as seg, i (i)}{#if seg.kind === 'value'}<bdi data-prompt-value data-foreign-value dir="ltr" class={BAR_VALUE_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{:else}{seg.text}{/if}{/each}{:else}{prompt.question}{/if}</span>
+		     and as written (`promptBarSegments`). Other questions are plain text on their card too, and
+		     so is a confirmation that reads as nothing. The tags run on without white space between
+		     them: any would show as a space in the line. -->
+		<span data-prompt-anchor-question class="text-xs md:text-sm text-text font-medium truncate min-w-0">{#if line && line.length > 0}{#each line as seg, i (i)}{#if seg.kind === 'value'}{@render value(seg)}{:else}{seg.text}{/if}{/each}{:else}{prompt.question}{/if}</span>
 
 		<!-- Who asked. This bar exists BECAUSE the dialog is off-screen, so it is
 		     the surface where the user has the least context — the one place the
