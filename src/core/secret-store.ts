@@ -3,7 +3,7 @@ import { LinearJwtRegExp, JWT_SHAPE, JWT_EGRESS_WIDE, withFlags } from './jwt-sc
 import type { SecretScope, SecretStoreLike, LynoxUserConfig } from '../types/index.js';
 import { channels } from './observability.js';
 import type { SecretVault } from './secret-vault.js';
-import { PROVIDER_KEY_SLOTS } from './llm/provider-keys.js';
+import { PROVIDER_KEY_SLOTS, configApiKeyIsAnthropicKey } from './llm/provider-keys.js';
 import { LLM_CATALOG } from './llm/catalog.js';
 import { isPresetClientSecretName } from './oauth-presets.js';
 import { ENV_REGISTRY } from '../contract/env-registry.js';
@@ -973,6 +973,9 @@ export class SecretStore implements SecretStoreLike {
   private readonly consented = new Set<string>();
   /** Names whose value `_loadFromEnv` took from the process environment. */
   private readonly envNames = new Set<string>();
+  /** Values without a name: masked and detected like a secret, never listed or handed out.
+   *  Read by `_maskedValues` alone. */
+  private readonly maskOnlyValues: string[] = [];
   private readonly vault: SecretVault | null;
 
   isEnvironmentSecret(name: string): boolean {
@@ -1052,8 +1055,13 @@ export class SecretStore implements SecretStoreLike {
   }
 
   private _loadFromConfig(config: LynoxUserConfig): void {
+    // `api_key` is listed under the Anthropic name only where it is the Anthropic key. On
+    // another base it is that provider's key: under the Anthropic name it would be shown as
+    // one and, once consented to, handed out as one. There it is kept for the maskers only.
+    const anthropic = configApiKeyIsAnthropicKey(config.provider);
+    if (!anthropic && config.api_key) this.maskOnlyValues.push(config.api_key);
     const wellKnown: Array<[string, string | undefined]> = [
-      ['ANTHROPIC_API_KEY', config.api_key],
+      ['ANTHROPIC_API_KEY', anthropic ? config.api_key : undefined],
     ];
 
     for (const [name, value] of wellKnown) {
@@ -1203,10 +1211,12 @@ export class SecretStore implements SecretStoreLike {
     return [...exact, ...vendor];
   }
 
-  /** Every value the maskers hide: the stored secrets and the engine's own env secrets. */
+  /** Every value the maskers hide: the stored secrets, the nameless mask-only values and the
+   *  engine's own env secrets. */
   private _maskedValues(): string[] {
     const values: string[] = [];
     for (const secret of this.secrets.values()) values.push(secret.value);
+    values.push(...this.maskOnlyValues);
     values.push(...engineEnvSecretValues());
     return values;
   }
