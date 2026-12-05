@@ -784,6 +784,32 @@ describe('Engine + Session (Orchestrator)', () => {
       }
     });
 
+    // A plan whose words its reader may not read is named neutrally in the overview
+    // (`getBriefingSummary`): the session asks it for its own reader, not for the owner.
+    it('asks the task overview for the session\'s own reader', async () => {
+      const { engine } = await createEngineAndSession();
+      const spy = vi.spyOn(engine, 'getTaskBriefing').mockReturnValue(undefined);
+      const EVA = { kind: 'mandate' as const, email: 'eva@firm.example', mandateId: 'grant-eva' };
+      engine.createSession({ principal: EVA });
+      expect(spy).toHaveBeenCalledWith(undefined, EVA);
+    });
+
+    it('judges the overview\'s plans for the reader it is asked for: the owner reads all, another fails closed', async () => {
+      const { engine } = await createEngineAndSession();
+      const tm = (engine as unknown as { _taskManager: { getBriefingSummary: ReturnType<typeof vi.fn> } })._taskManager;
+      const EVA = { kind: 'mandate' as const, email: 'eva@firm.example', mandateId: 'grant-eva' };
+      // A workflow plan whose chats cannot be read here: hidden from a person with access, not from the owner.
+      (engine as unknown as { _toolContext: { runHistory: unknown } })._toolContext.runHistory = null;
+      const plan = { effect: 'run_workflow', pipeline_id: 'wf-1' };
+      tm.getBriefingSummary.mockClear();
+      engine.getTaskBriefing(undefined, EVA);
+      const evaHidden = tm.getBriefingSummary.mock.calls[0]![1] as (t: typeof plan) => boolean;
+      expect(evaHidden(plan)).toBe(true);
+      engine.getTaskBriefing();
+      const ownerHidden = tm.getBriefingSummary.mock.calls[1]![1] as (t: typeof plan) => boolean;
+      expect(ownerHidden(plan)).toBe(false);
+    });
+
     it('recomputes the task overview per Session (B2) — not frozen at engine boot', async () => {
       const { engine } = await createEngineAndSession();
       // getTaskBriefing() reads the live TaskManager on every call, so a later Session
