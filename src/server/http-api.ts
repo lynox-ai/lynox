@@ -7738,15 +7738,21 @@ export class LynoxHTTPApi {
       // there with no gap and no double-render. `interrupted` tells the client to
       // show a Retry banner instead of re-attaching a dead run.
       const registry = this.engine?.getRunRegistry();
-      let activeRun: { runId: string; status: string; lastPersistedSeq: number } | null = null;
+      let activeRun: { runId: string; status: string; lastPersistedSeq: number; clientKey?: string } | null = null;
       if (registry) {
         const row = registry.getActive().find((r) => r.thread_id === params['id']);
         if (row) {
           const awaiting = awaitsOwnQuestion(row, this.engine?.getPromptStore()?.getPending(row.thread_id));
+          // The key of the message this run was started for, so the client counts only that
+          // message as arrived. Only from the slot of this very run: a slot of another run, or a
+          // run without a key, adds none, and the client keeps its rule by position.
+          const slot = this.runningSessions.get(row.thread_id);
+          const clientKey = slot?.runId === row.run_id && isChatRunClientKey(slot.clientKey) ? slot.clientKey : undefined;
           activeRun = {
             runId: row.run_id,
             status: awaiting ? 'awaiting_input' : row.status,
             lastPersistedSeq: row.last_persisted_seq,
+            ...(clientKey !== undefined ? { clientKey } : {}),
           };
         }
       }

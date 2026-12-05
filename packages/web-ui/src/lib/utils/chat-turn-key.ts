@@ -87,6 +87,12 @@ function speaksOfAnotherMatter(note: unknown): boolean {
 }
 
 /**
+ * Whether a run of the thread is live, as {@link answeredKeys} reads it: `false` (none), `true`
+ * (live, its message not named), or `{ key }` (live, started for the message with that key).
+ */
+export type LiveRun = boolean | { key: string };
+
+/**
  * The keys of the messages a transcript shows as arrived: the last user row with the key was
  * answered by more than a failure note or nothing ({@link unansweredAt}). A message whose only
  * row failed is not among them: it was not run, and a local copy waiting to send it again stays.
@@ -95,10 +101,12 @@ function speaksOfAnotherMatter(note: unknown): boolean {
  * row at all, or only empty answer rows without a note (a reply made only of non-text blocks
  * projects to an empty row) or with a note about another matter (an approved mail's outcome, a
  * compaction). A failure note after it never counts: that message failed, and the
- * live run may be another message's whose row is not written yet. `keyOf` reads a row's key (a
- * server row's `client_key`, a bubble's `turnKey`).
+ * live run may be another message's whose row is not written yet. When the live run names the
+ * key of the message it was started for (`{ key }`), only a last message with that key is
+ * counted so: a last message with another key, or none, is not the one that run works on.
+ * `keyOf` reads a row's key (a server row's `client_key`, a bubble's `turnKey`).
  */
-export function answeredKeys<T>(rows: readonly T[], keyOf: (row: T) => string | undefined, runLive = false): Set<string> {
+export function answeredKeys<T>(rows: readonly T[], keyOf: (row: T) => string | undefined, runLive: LiveRun = false): Set<string> {
 	const seen = new Set<string>();
 	const answered = new Set<string>();
 	let lastUser = -1;
@@ -106,7 +114,8 @@ export function answeredKeys<T>(rows: readonly T[], keyOf: (row: T) => string | 
 	// The live run's message: the last user row, followed by nothing but empty answers without a
 	// failure note.
 	let liveRow = -1;
-	if (runLive && lastUser >= 0) {
+	const liveKey = typeof runLive === 'object' ? runLive.key : undefined;
+	if (runLive !== false && lastUser >= 0 && (liveKey === undefined || keyOf(rows[lastUser]!) === liveKey)) {
 		liveRow = lastUser;
 		for (let j = lastUser + 1; j < rows.length; j++) {
 			const r = rows[j];
