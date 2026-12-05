@@ -2059,6 +2059,40 @@ export class Session {
       });
 
       if (runHistory && this.currentRunId) {
+        // The run's end and its spend, without the error text. A run left `running` with no spend
+        // undercounts the day's and the thread's cost, and a sweep at the next boot ends it as
+        // failed without the spend.
+        const failedEnd = {
+          tokensIn: failedTokensIn,
+          tokensOut: failedTokensOut,
+          tokensCacheRead: failedCacheRead,
+          tokensCacheWrite: failedCacheWrite,
+          // Display, like the success path: the helper already debited itself, so this
+          // number must include it while `onAfterRun` below must not.
+          costUsd: failedCostUsd + (this.agent?.getHelperCostUsd?.() ?? 0),
+          // The tool calls this run made before it failed. The success path has
+          // always stamped this; the failure path did not, so a failed run
+          // reported 0 tools no matter how much work it had done. That reads as
+          // "this run did nothing and still cost money" in exactly the place the
+          // number matters most — a cost review looks at the priciest runs
+          // first, and those are disproportionately the ones that failed. A real
+          // case: a 28-minute run that made 60 http_request calls and died on
+          // the per-run cost ceiling was recorded as 0 tool calls, and the first
+          // reading of the day blamed a runaway loop rather than a ceiling that
+          // cut off genuine work (a customer instance, 2026-08-10).
+          //
+          // This is now this run's OWN tool calls and nothing else. The
+          // caveat that stood here — that the count came off a process-global
+          // channel and so could include another session's or a child's calls
+          // — was resolved by moving persistence to the injected sink: it
+          // advances this counter only for calls carrying this run's id.
+          toolCallCount: this.runToolCallSeq,
+          durationMs: Date.now() - startTime,
+          userWaitMs: this._userWaitMs,
+          status: isAbort ? 'aborted' as const : 'failed' as const,
+          // A loop guard's stop is an abort too; the reason tells it from a stop by the user.
+          ...(guardStop !== null ? { stopReason: guardStop } : {}),
+        };
         try {
           // Debug-export Tier 2: raw structured error detail (status/type/body/
           // cause) for failure-class triage. Masked for the user's KNOWN stored
@@ -2071,39 +2105,22 @@ export class Session {
           const errorDetail = extractErrorDetail(err);
           runHistory.updateRun(this.currentRunId, {
             responseText: getErrorMessage(err),
-            tokensIn: failedTokensIn,
-            tokensOut: failedTokensOut,
-            tokensCacheRead: failedCacheRead,
-            tokensCacheWrite: failedCacheWrite,
-            // Display, like the success path: the helper already debited itself, so this
-            // number must include it while `onAfterRun` below must not.
-            costUsd: failedCostUsd + (this.agent?.getHelperCostUsd?.() ?? 0),
-            // The tool calls this run made before it failed. The success path has
-            // always stamped this; the failure path did not, so a failed run
-            // reported 0 tools no matter how much work it had done. That reads as
-            // "this run did nothing and still cost money" in exactly the place the
-            // number matters most — a cost review looks at the priciest runs
-            // first, and those are disproportionately the ones that failed. A real
-            // case: a 28-minute run that made 60 http_request calls and died on
-            // the per-run cost ceiling was recorded as 0 tool calls, and the first
-            // reading of the day blamed a runaway loop rather than a ceiling that
-            // cut off genuine work (a customer instance, 2026-08-10).
-            //
-            // This is now this run's OWN tool calls and nothing else. The
-            // caveat that stood here — that the count came off a process-global
-            // channel and so could include another session's or a child's calls
-            // — was resolved by moving persistence to the injected sink: it
-            // advances this counter only for calls carrying this run's id.
-            toolCallCount: this.runToolCallSeq,
-            durationMs: Date.now() - startTime,
-            userWaitMs: this._userWaitMs,
-            status: isAbort ? 'aborted' : 'failed',
-            // A loop guard's stop is an abort too; the reason tells it from a stop by the user.
-            ...(guardStop !== null ? { stopReason: guardStop } : {}),
+            ...failedEnd,
             errorText: secretStore ? secretStore.maskSecrets(errorDetail) : maskEngineEnvSecrets(errorDetail),
           });
-        } catch {
-          // Fire-and-forget
+        } catch (fullErr: unknown) {
+          // The full record failed (the error text's encryption, the write): record the end and
+          // the spend on their own, as the success path does.
+          // An error's text goes to the log only through the egress rule: reduced for a contained thread.
+          const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
+          const fullMsg = errorText(fullErr, reduce);
+          try {
+            runHistory.updateRun(this.currentRunId, failedEnd);
+            console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the error text`);
+          } catch (endErr: unknown) {
+            const msg = errorText(endErr, reduce);
+            console.warn(`[lynox] run ${this.currentRunId} ended ${failedEnd.status} but its end could not be recorded (${fullMsg}; ${msg}); it stays running`);
+          }
         }
       }
 
