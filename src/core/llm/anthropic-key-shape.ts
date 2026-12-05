@@ -27,8 +27,8 @@ export function anthropicWireTargetsAnthropicApi(apiBaseURL: string | undefined 
     : process.env['ANTHROPIC_BASE_URL'];
   if (url === undefined || url === '') return true;
   try {
-    // A trailing dot names the same host in DNS (`api.anthropic.com.`).
-    return new URL(url).hostname.toLowerCase().replace(/\.$/, '') === 'api.anthropic.com';
+    // Trailing dots name the same host in DNS (`api.anthropic.com.`).
+    return new URL(url).hostname.toLowerCase().replace(/\.+$/, '') === 'api.anthropic.com';
   } catch {
     return true;
   }

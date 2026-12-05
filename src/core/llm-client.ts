@@ -95,6 +95,12 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
       wire: 'openai', provider, baseURL: opts.apiBaseURL, apiKey: opts.apiKey,
       googleVertexAuth: opts.openaiAuth === 'google-vertex',
     }) !== null) return { client: refusingClient(), counted: false };
+    // Anthropic also serves an OpenAI-compatible endpoint: a key of another form does not go
+    // there either. Only for a named base: a client without one (at boot, before setup) has
+    // no destination yet and is built as before.
+    if (opts.openaiAuth !== 'google-vertex' && opts.apiBaseURL && anthropicClientKeyRefused(opts.apiBaseURL, opts.apiKey)) {
+      return { client: refusingClient(STORED_KEY_NOT_ANTHROPIC), counted: false };
+    }
     // Boot-time tolerance: we DELIBERATELY do NOT throw here on missing
     // apiBaseURL / openaiModelId / apiKey. BYOK tenants legitimately reach
     // this codepath at boot with an empty vault — the customer is meant to

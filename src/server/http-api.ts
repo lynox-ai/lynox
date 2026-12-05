@@ -82,7 +82,7 @@ import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolve
 import type { RunHistory, RunRecord } from '../core/run-history.js';
 import { getRerankerCapability } from '../integrations/search/search-reranker.js';
 import { searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
-import { resolveProviderApiKey, mayFallBackToStoredKey, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
+import { resolveProviderApiKey, mayFallBackToStoredKey, poolSuppliesLLMKeys, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
 import { anthropicKeyFitsDestination } from '../core/llm/anthropic-key-shape.js';
 import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, providerIdentity, type ProviderIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet } from '../core/llm/catalog.js';
 import type { LLMProvider } from '../types/models.js';
@@ -5845,7 +5845,8 @@ export class LynoxHTTPApi {
         preflightMissing.push('key');
         // A key is stored but is not an Anthropic key, so it is not sent: say that, not that
         // none is stored, or the owner looks for a key that is already there.
-        const stored = preflightStore?.resolve('ANTHROPIC_API_KEY') ?? preflightCfg.api_key;
+        // On a pool tier the stored key is not used at all, so what is missing is the pool's key.
+        const stored = poolSuppliesLLMKeys() ? undefined : preflightStore?.resolve('ANTHROPIC_API_KEY') ?? preflightCfg.api_key;
         keyNotAnthropic = typeof stored === 'string' && stored !== ''
           && !anthropicKeyFitsDestination(stored, preflightCfg.api_base_url);
       }
@@ -12629,6 +12630,9 @@ export class LynoxHTTPApi {
         if (provider === 'openai' || provider === 'custom') {
           if (!baseUrl) { errorResponse(res, 400, 'Base URL required'); return; }
           if (!apiKey) { errorResponse(res, 400, 'API key required'); return; }
+          // A stored key of another form does not go to api.anthropic.com from this probe either
+          // (Anthropic answers both shapes); a key typed into the request is the caller's own.
+          if (!bodyKey && !anthropicKeyFitsDestination(apiKey, baseUrl)) { errorResponse(res, 400, 'API key required'); return; }
           const { fetchWithPublicRedirects } = await import('../core/network-guard.js');
           // OpenAI-compatible /v1/models is the canonical health endpoint.
           // Custom (Anthropic-compatible) proxies don't have a stable health

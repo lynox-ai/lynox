@@ -2890,6 +2890,14 @@ describe('LynoxHTTPApi', () => {
         expect(mockSessionRun).not.toHaveBeenCalled();
       });
 
+      it('on a pool tier does not blame a stored key the run would not use', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'placeholder-other-provider-key-000000000' : null));
+        const body = await (await run()).json() as Record<string, unknown>;
+        expect(body['code']).toBe('llm_not_configured');
+        expect(body['key_not_anthropic']).toBeUndefined();
+      });
+
       it('names the settings field the owner still has to fill in when the key is not what is missing', async () => {
         mockGetUserConfig.mockReturnValue({ provider: 'vertex' });
         vi.stubEnv('GCP_PROJECT_ID', '');
@@ -20385,12 +20393,44 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    const POOL_PROBE_KEY = ['sk', 'ant', 'pool', 'p'.repeat(24)].join('-');
+
+    // The OpenAI-compatible and the Anthropic-compatible probe fetch directly too. Named at
+    // api.anthropic.com, a stored key of another form is not sent there; a typed key is.
+    it.each([['openai', 'MISTRAL_API_KEY', 'authorization'], ['custom', 'CUSTOM_API_KEY', 'x-api-key']] as const)('the %s probe at api.anthropic.com sends no stored key of another form', async (provider, slot, header) => {
+      const keep = { tier: process.env['LYNOX_BILLING_TIER'], key: process.env[slot] };
+      process.env['LYNOX_BILLING_TIER'] = 'hosted';
+      const foreign = 'placeholder-other-provider-probe-key-0000';
+      process.env[slot] = foreign;
+      const { setPinnedTransportForTests } = await import('../core/network-guard.js');
+      const outbound: string[] = [];
+      const restoreTransport = setPinnedTransportForTests(async (input) => {
+        outbound.push(`${input.hostname} ${new Headers(input.headers).get(header) ?? ''}`);
+        return new Response('{}', { status: 401 });
+      });
+      try {
+        const res = await llmTestFetch({ provider, base_url: 'https://api.anthropic.com/v1' });
+        expect(res.status).toBe(400);
+        expect(outbound).toEqual([]);
+        // Control: the same key typed into the request is the caller's own and is sent.
+        await (await llmTestFetch({ provider, base_url: 'https://api.anthropic.com/v1', api_key: foreign })).text();
+        expect(outbound.some((h) => h.startsWith('api.anthropic.com ') && h.includes(foreign))).toBe(true);
+      } finally {
+        restoreTransport();
+        for (const [name, v] of [['LYNOX_BILLING_TIER', keep.tier], [slot, keep.key]] as const) {
+          if (v === undefined) delete process.env[name]; else process.env[name] = v;
+        }
+      }
+    });
+
     // On a pool tier the stored Mistral key is the pool's. A probe naming another vendor's
     // vetted host must not borrow it; off a pool tier the fallback is as before (control).
     it.each([['managed', false], ['hosted', true]] as const)('a probe of another vendor\'s host on %s sends the stored Mistral key: %s', async (tier, sent) => {
       const keep = { tier: process.env['LYNOX_BILLING_TIER'], mode: process.env['LYNOX_MANAGED_MODE'], mistral: process.env['MISTRAL_API_KEY'] };
       process.env['LYNOX_BILLING_TIER'] = tier;
-      process.env['MISTRAL_API_KEY'] = 'sk-pool-mistral-probe';
+      // In Anthropic's key form, so only the pool rule decides here; a key of another form does
+      // not go to api.anthropic.com on any tier (next test).
+      process.env['MISTRAL_API_KEY'] = POOL_PROBE_KEY;
       // The probe goes out through the pinned transport; it records what would be sent.
       const { setPinnedTransportForTests } = await import('../core/network-guard.js');
       const outbound: string[] = [];
@@ -20400,7 +20440,7 @@ describe('LynoxHTTPApi', () => {
       });
       try {
         await llmTestFetch({ provider: 'openai', base_url: 'https://api.anthropic.com' });
-        expect(outbound.some((h) => h.startsWith('api.anthropic.com ') && h.includes('sk-pool-mistral-probe'))).toBe(sent);
+        expect(outbound.some((h) => h.startsWith('api.anthropic.com ') && h.includes(POOL_PROBE_KEY))).toBe(sent);
       } finally {
         restoreTransport();
         for (const [name, v] of [['LYNOX_BILLING_TIER', keep.tier], ['LYNOX_MANAGED_MODE', keep.mode], ['MISTRAL_API_KEY', keep.mistral]] as const) {

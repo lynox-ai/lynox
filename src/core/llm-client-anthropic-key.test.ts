@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type Anthropic from '@anthropic-ai/sdk';
 import { createLLMClient, clientForTierSnapshot, STORED_KEY_NOT_ANTHROPIC } from './llm-client.js';
+import { OpenAIAdapter } from './openai-adapter.js';
 import {
   ANTHROPIC_KEY_PREFIX, recordEngineAnthropicEnvCopy, resetEngineAnthropicEnvCopyForTests,
 } from './llm/anthropic-key-shape.js';
@@ -71,6 +72,22 @@ describe('createLLMClient — a key of another form is not sent to api.anthropic
 
   it('refuses toward api.anthropic.com named with a trailing dot or in capitals', () => {
     expectRefused(createLLMClient({ provider: 'anthropic', apiKey: FOREIGN, apiBaseURL: 'https://API.anthropic.com./' }));
+  });
+
+  it('refuses a key of another form on the OpenAI-compatible wire to api.anthropic.com', () => {
+    expectRefused(createLLMClient({ provider: 'openai', apiKey: FOREIGN, apiBaseURL: 'https://api.anthropic.com/v1', openaiModelId: 'm' }));
+    const ambient = createLLMClient({ provider: 'anthropic', apiKey: ANTHROPIC_SHAPED });
+    expectRefused(clientForTierSnapshot({ provider: 'openai', modelId: 'm', apiKey: FOREIGN, apiBaseURL: 'https://api.anthropic.com/v1' }, ambient, 'anthropic'));
+  });
+
+  it('CONTROL: an OpenAI-compatible client without a base URL is built at boot, whatever the key', () => {
+    expect(createLLMClient({ provider: 'openai', apiKey: FOREIGN }) instanceof OpenAIAdapter).toBe(true);
+    expect(createLLMClient({ provider: 'openai' }) instanceof OpenAIAdapter).toBe(true);
+  });
+
+  it('CONTROL: the OpenAI-compatible wire sends a key of another form to another host, and an Anthropic key to Anthropic', () => {
+    expect(createLLMClient({ provider: 'openai', apiKey: FOREIGN, apiBaseURL: 'https://api.mistral.ai/v1', openaiModelId: 'm' }) instanceof OpenAIAdapter).toBe(true);
+    expect(createLLMClient({ provider: 'openai', apiKey: ANTHROPIC_SHAPED, apiBaseURL: 'https://api.anthropic.com/v1', openaiModelId: 'm' }) instanceof OpenAIAdapter).toBe(true);
   });
 
   it('CONTROL: sends an Anthropic key', () => {
