@@ -11,6 +11,7 @@ import { LLM_CATALOG, vaultSlotForEndpoint, pinnedVaultSlotForEndpoint } from '.
 import { isGuardedBaselineHost } from './endpoint-allowlist.js';
 import { cpSuppliesLLMKey } from '../../contract/vocab.js';
 import { readEnvAlias } from '../env.js';
+import { hasAnthropicKeyShape } from './anthropic-key-shape.js';
 
 export const VAULT_SLOT_BY_PROVIDER: Readonly<Record<LLMProvider, string | null>> = Object.freeze({
   anthropic: 'ANTHROPIC_API_KEY',
@@ -67,6 +68,51 @@ export function vaultSlotForProvider(provider: LLMProvider | undefined | null): 
  */
 export function configApiKeyIsAnthropicKey(baseProvider: LLMProvider | undefined | null): boolean {
   return baseProvider === undefined || baseProvider === null || baseProvider === 'anthropic';
+}
+
+/** The vault name of the Anthropic key. */
+export const ANTHROPIC_VAULT_SLOT = 'ANTHROPIC_API_KEY';
+
+/**
+ * Does a request on the Anthropic wire with this base URL go to api.anthropic.com?
+ * Without a base URL the SDK falls back to `ANTHROPIC_BASE_URL`, and without that to
+ * api.anthropic.com. A URL that does not parse counts as Anthropic: the only effect of
+ * that answer is that a key is withheld, never that one is sent.
+ */
+export function anthropicWireTargetsAnthropicApi(apiBaseURL: string | undefined | null): boolean {
+  const url = apiBaseURL !== undefined && apiBaseURL !== null && apiBaseURL !== ''
+    ? apiBaseURL
+    : process.env['ANTHROPIC_BASE_URL'];
+  if (url === undefined || url === '') return true;
+  try {
+    return new URL(url).hostname.toLowerCase() === 'api.anthropic.com';
+  } catch {
+    return true;
+  }
+}
+
+const withheldNoticeShown = new Set<string>();
+
+/**
+ * May the value stored in the vault under the Anthropic name be sent to `apiBaseURL`?
+ *
+ * Before the boot move of config secrets checked the base provider, it could store another
+ * provider's key (Mistral, Groq, a proxy's) under the Anthropic name. Such a value is not
+ * sent to api.anthropic.com: it counts as missing there, so the user sees a missing key
+ * instead of handing a credential to a provider it was not issued for. The entry itself is
+ * not moved or deleted. For any other destination (a proxy the user configured) the form
+ * of the value does not count. The notice names the vault entry only, never the value.
+ */
+export function vaultAnthropicKeyMaySend(value: string, apiBaseURL: string | undefined | null): boolean {
+  if (!anthropicWireTargetsAnthropicApi(apiBaseURL) || hasAnthropicKeyShape(value)) return true;
+  if (!withheldNoticeShown.has(ANTHROPIC_VAULT_SLOT)) {
+    withheldNoticeShown.add(ANTHROPIC_VAULT_SLOT);
+    process.stderr.write(
+      `[lynox] The vault entry ${ANTHROPIC_VAULT_SLOT} does not hold an Anthropic key, so it is not sent to Anthropic. ` +
+      `Save the Anthropic key under that name, or move this entry to the name of the provider it belongs to.\n`,
+    );
+  }
+  return false;
 }
 
 /**
@@ -152,7 +198,11 @@ export function resolveProviderApiKey(input: ResolveProviderApiKeyInput): string
   const primaryEnv = process.env[slot];
   if (primaryEnv && primaryEnv.length > 0) return primaryEnv;
   const primaryVault = secretStore?.resolve(slot);
-  if (primaryVault && primaryVault.length > 0) return primaryVault;
+  if (primaryVault && primaryVault.length > 0) {
+    // A stored value that is not an Anthropic credential counts as missing on its way to
+    // api.anthropic.com, and the next source is tried; the entry itself stays as it is.
+    if (slot !== ANTHROPIC_VAULT_SLOT || vaultAnthropicKeyMaySend(primaryVault, apiBaseURL)) return primaryVault;
+  }
 
   // Secondary slots: official SDK env-var aliases (OPENAI_API_KEY for
   // openai-compat callers). Same env > vault order.

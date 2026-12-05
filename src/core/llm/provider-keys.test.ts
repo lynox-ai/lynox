@@ -15,6 +15,11 @@ import {
   migrateLegacyEndpointKey,
 } from './provider-keys.js';
 import type { TierSet } from '../../types/config.js';
+import { ANTHROPIC_KEY_PREFIX } from './anthropic-key-shape.js';
+
+/** A placeholder in the form of an Anthropic key: only such a value is sent to api.anthropic.com. */
+const VAULT_ANTHROPIC_KEY = `${ANTHROPIC_KEY_PREFIX}${'v'.repeat(24)}`;
+const USER_ANTHROPIC_KEY = `${ANTHROPIC_KEY_PREFIX}${'u'.repeat(24)}`;
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -487,10 +492,10 @@ describe('resolveProviderApiKey', () => {
   it('vault wins over userConfig.api_key (legacy field) for anthropic', () => {
     const result = resolveProviderApiKey({
       provider: 'anthropic',
-      secretStore: { resolve: (n) => (n === 'ANTHROPIC_API_KEY' ? 'from-vault' : null) },
+      secretStore: { resolve: (n) => (n === 'ANTHROPIC_API_KEY' ? VAULT_ANTHROPIC_KEY : null) },
       userConfig: { api_key: 'from-userconfig' },
     });
-    expect(result).toBe('from-vault');
+    expect(result).toBe(VAULT_ANTHROPIC_KEY);
   });
 
   it('falls back to userConfig.api_key ONLY for anthropic — openai never reads it', () => {
@@ -659,10 +664,10 @@ describe('resolveProviderApiKey — legacy config.api_key is base-provider gated
     // it is correctly returned; the base-gate only guards the config.api_key leg.
     const result = resolveProviderApiKey({
       provider: 'anthropic',
-      secretStore: { resolve: (n) => (n === 'ANTHROPIC_API_KEY' ? 'sk-ant-vault' : null) },
+      secretStore: { resolve: (n) => (n === 'ANTHROPIC_API_KEY' ? VAULT_ANTHROPIC_KEY : null) },
       userConfig: { provider: 'openai', api_key: 'mistral-base-key' },
     });
-    expect(result).toBe('sk-ant-vault');
+    expect(result).toBe(VAULT_ANTHROPIC_KEY);
   });
 
   it('non-anthropic providers never read config.api_key regardless of base (unchanged)', () => {
@@ -781,7 +786,7 @@ describe('enrichTierSetCreds (hybrid per-slot vault-key injection)', () => {
 // self-host keep env > vault, because there the user supplies the key.
 describe('resolveProviderApiKey — on a pool tier only the pool key counts', () => {
   const vault = (entries: Record<string, string>) => ({ resolve: (n: string) => entries[n] ?? null });
-  const USER_KEYS = vault({ ANTHROPIC_API_KEY: 'user-anthropic', MISTRAL_API_KEY: 'user-mistral', OPENAI_API_KEY: 'user-openai' });
+  const USER_KEYS = vault({ ANTHROPIC_API_KEY: USER_ANTHROPIC_KEY, MISTRAL_API_KEY: 'user-mistral', OPENAI_API_KEY: 'user-openai' });
 
   beforeEach(() => {
     vi.stubEnv('LYNOX_BILLING_TIER', '');
@@ -821,7 +826,7 @@ describe('resolveProviderApiKey — on a pool tier only the pool key counts', ()
 
   it('managed BYOK (hosted) still uses the key the user stored', () => {
     vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
-    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: USER_KEYS })).toBe('user-anthropic');
+    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: USER_KEYS })).toBe(USER_ANTHROPIC_KEY);
     expect(resolveProviderApiKey({ provider: 'openai', apiBaseURL: 'https://api.mistral.ai/v1', secretStore: USER_KEYS })).toBe('user-mistral');
   });
 

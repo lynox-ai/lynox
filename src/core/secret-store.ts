@@ -5,6 +5,7 @@ import { channels } from './observability.js';
 import type { SecretVault } from './secret-vault.js';
 import { PROVIDER_KEY_SLOTS, configApiKeyIsAnthropicKey } from './llm/provider-keys.js';
 import { LLM_CATALOG } from './llm/catalog.js';
+import { ANTHROPIC_KEY_PREFIX, ANTHROPIC_KEY_BODY } from './llm/anthropic-key-shape.js';
 import { isPresetClientSecretName } from './oauth-presets.js';
 import { ENV_REGISTRY } from '../contract/env-registry.js';
 
@@ -183,7 +184,7 @@ export function credentialShape(prefix: string, body: string, flags?: string, en
 
 export const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
   // Anthropic
-  { label: 'Anthropic API key', kind: 'vendor', pattern: credentialShape(String.raw`sk-ant-`, String.raw`[A-Za-z0-9_-]{20,}`) },
+  { label: 'Anthropic API key', kind: 'vendor', pattern: credentialShape(ANTHROPIC_KEY_PREFIX, ANTHROPIC_KEY_BODY) },
   // OpenAI. Two rules on purpose: the plain `sk-` form is alnum-only, but the
   // prefixed forms (`sk-proj-`, `sk-svcacct-`) carry `-` and `_` INSIDE the
   // token, so the alnum rule stops at the first dash and matches four

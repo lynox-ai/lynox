@@ -24,7 +24,7 @@ import type {
 } from '../types/index.js';
 import type { RunHistory } from './run-history.js';
 import { Memory } from './memory.js';
-import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, configApiKeyIsAnthropicKey } from './llm/provider-keys.js';
+import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, configApiKeyIsAnthropicKey, vaultAnthropicKeyMaySend } from './llm/provider-keys.js';
 import { SecretVault } from './secret-vault.js';
 import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
@@ -594,6 +594,10 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       // the environment is the only one, and without it nothing is sent.
       const pool = poolSuppliesLLMKeys();
       const vaultApiKey = vault.get('ANTHROPIC_API_KEY');
+      // A value under the Anthropic name that is not an Anthropic key (one an older boot
+      // moved there from another provider's config) is not sent to api.anthropic.com: it
+      // is neither mirrored nor counted as a key below. It stays in the vault untouched.
+      const vaultKeyMaySend = Boolean(vaultApiKey) && vaultAnthropicKeyMaySend(vaultApiKey ?? '', userConfig.api_base_url);
       if (vaultApiKey && !process.env['ANTHROPIC_API_KEY']) {
         // Mirror the Anthropic-wire vault key into the legacy `api_key` field —
         // but NEVER onto a `provider:'openai'` box, whose api_base_url points at
@@ -603,7 +607,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         // change closes — and the vault is the SECOND door to it: loadConfig only
         // scoped the ENV path, and never sees this vault value. Same guard, shared
         // from config.ts, so the two paths cannot drift again.
-        if (anthropicKeyMayHoldApiKey(userConfig.provider) && !pool) {
+        if (anthropicKeyMayHoldApiKey(userConfig.provider) && !pool && vaultKeyMaySend) {
           userConfig.api_key = vaultApiKey;
         }
       } else if (vaultApiKey && process.env['ANTHROPIC_API_KEY']) {
@@ -633,7 +637,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       }
 
       // Inform config module about vault api_key presence
-      setVaultApiKeyExists(vault.has('ANTHROPIC_API_KEY'));
+      setVaultApiKeyExists(vault.has('ANTHROPIC_API_KEY') && (!vaultApiKey || vaultKeyMaySend));
     } catch {
       vault = null;
       // Warn if vault.db exists but vault key is missing
