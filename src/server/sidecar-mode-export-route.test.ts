@@ -1270,6 +1270,34 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       }
     });
 
+    it('a reset connection while the parts go out: stopped as a cancel, no further part and no restore request', { timeout: 30_000 }, async () => {
+      setShellIsolationForTest(sidecar);
+      target.abort = 'real';
+      target.lagMs = 300;
+      target.importer = new MigrationImporter({ lynoxDir: dst, vaultKey: 'a-dst-vault-key-for-the-route-test' });
+      const { connect } = await import('node:net');
+      // A reset ends the connection without an end: the route learns it from the destroyed socket.
+      const payload = JSON.stringify({ targetUrl: 'https://target.example', migrationToken: TOKEN });
+      const socket = connect(Number(new URL(baseUrl).port), '127.0.0.1');
+      socket.on('error', () => undefined);
+      const said: string[] = [];
+      const log = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { said.push(String(chunk)); return true; });
+      try {
+        socket.write(`POST /api/migration/export HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${SECRET}\r\nContent-Type: application/json\r\nContent-Length: ${String(Buffer.byteLength(payload))}\r\n\r\n${payload}`);
+        const reached = await until(() => target.partsAnswered >= 1);
+        socket.resetAndDestroy();
+        await until(() => stopsIn(said).length > 0);
+        expect(reached, 'the moment to cancel').toBe(true);
+        expect(stopsIn(said), JSON.stringify(said)).toEqual(ONE_CANCEL_AFTER_MANIFEST);
+        expect(count('chunk')).toBeGreaterThanOrEqual(1);
+        expect(count('chunk')).toBeLessThanOrEqual(2);
+        expect(count('restore')).toBe(0);
+      } finally {
+        log.mockRestore();
+        socket.destroy();
+      }
+    });
+
     it('heard before the export: the data is not even packed', { timeout: 30_000 }, async () => {
       setShellIsolationForTest(sidecar);
       target.abort = 'real';

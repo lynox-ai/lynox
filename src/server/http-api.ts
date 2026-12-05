@@ -17329,22 +17329,16 @@ export class LynoxHTTPApi {
       // A dropped connection counts the same: the route cannot tell it from a cancel.
       let cancelled = false;
       const CANCELLED = new Error('The migration was cancelled.');
-      // The flag is set by the socket's 'end', which comes in the same turn of the event loop that
-      // reads the closed connection. The response's 'close' comes only in a later phase of the loop,
-      // so a check right after one turn would miss it: the export before the manifest gives no turn of
-      // its own, and the manifest would go out. 'close' stays for a connection that breaks without an end.
+      // Each check takes one turn of the event loop first, in which a closed connection is read: the
+      // socket is destroyed by the end of that turn, whether the browser ended it or reset it. The
+      // response's 'close' comes only in a later phase of the loop, so the check asks the socket: the
+      // export before the manifest gives no turn of its own, and the manifest would go out.
       const socket = req.socket;
-      const hangUp = (): void => { if (!res.writableFinished) cancelled = true; };
-      socket.on('end', hangUp);
-      socket.on('close', hangUp);
-      // A connection closed before the listeners were attached (during the checks above) has already said so.
-      if (socket.readableEnded || socket.destroyed) cancelled = true;
-      // Each check takes one turn of the event loop first, in which a closed connection is read.
       const goOn = async (): Promise<void> => {
         // run-group-starter: fired once per step; it only yields to the event loop and reports no spend.
         await new Promise<void>((resolve) => { setImmediate(resolve); });
-        if (!cancelled && !socket.destroyed && !res.destroyed) return;
-        // Set here too: the catch below tells a cancel by the flag, whichever of the three said it.
+        if (!socket.destroyed) return;
+        // The catch below tells a cancel by this flag.
         cancelled = true;
         throw CANCELLED;
       };
@@ -17737,9 +17731,6 @@ export class LynoxHTTPApi {
       } finally {
         clearTimeout(transferTimer);
         clearInterval(keepAlive);
-        // The socket may serve the next request: these two belong to this one.
-        socket.off('end', hangUp);
-        socket.off('close', hangUp);
         res.end();
       }
     });
