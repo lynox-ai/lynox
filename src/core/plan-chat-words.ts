@@ -1,6 +1,7 @@
 import type { PlannedPipeline } from '../types/pipeline.js';
 import type { TriggerRecord } from '../types/index.js';
 import { containedThreads, type Containment } from './containment.js';
+import { isOwnerPrincipal, ownedBy, type RequestPrincipal } from './request-principal.js';
 
 /** The reads of the run history the rule needs: a workflow's definition and the chats its runs started from. */
 export interface PlanOriginReads {
@@ -54,4 +55,26 @@ export function chatsNotEveryGrantReads(
   const chats = [...new Set(ids.map((id) => chatOf.get(id) ?? id))];
   const contained = containedThreads(containment, chats);
   return new Set(ids.filter((id) => id === '' || contained.has(chatOf.get(id) ?? id)));
+}
+
+/**
+ * The chats of `threadIds` `reader` may not read: contained and not theirs. Empty for the owner.
+ * An id that names a workflow run stands for the chat that started it; an empty id cannot be
+ * checked and counts as one (fail-closed). The rule GET /api/workflows leaves runs out by, and the
+ * one a push to one named person with access is judged by.
+ */
+export function chatsReaderCannotRead(
+  reader: RequestPrincipal,
+  history: Pick<PlanOriginReads, 'getPipelineRunOrigins'> | null | undefined,
+  containment: Containment | null,
+  threads: { getThread(id: string): { readonly created_by?: string | null | undefined } | null | undefined } | null | undefined,
+  threadIds: readonly string[],
+): Set<string> {
+  if (isOwnerPrincipal(reader) || threadIds.length === 0) return new Set();
+  const ids = [...new Set(threadIds)];
+  const chatOf = history?.getPipelineRunOrigins(ids) ?? new Map<string, string>();
+  const chats = [...new Set(ids.map((id) => chatOf.get(id) ?? id))];
+  const contained = containedThreads(containment, chats);
+  const unreadable = new Set([...contained].filter((id) => !ownedBy(threads?.getThread(id) ?? undefined, reader)));
+  return new Set(ids.filter((id) => id === '' || unreadable.has(chatOf.get(id) ?? id)));
 }

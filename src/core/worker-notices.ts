@@ -218,7 +218,8 @@ export interface WorkerNotices {
    * The name a run's push gives a plan in place of its title, on the devices of the people with
    * access, where the plan's workflow ran from a chat not all of them may read (`planChatUnreadable`).
    * Short: a lock screen cuts a title, and it stands after the run's mark and after `titleWithNote`.
-   * The owner and the person the plan runs for keep the title.
+   * The owner keeps the title; so does a person a push goes to alone (the run's planner, starter or
+   * the one it asks) where they may read that chat.
    */
   readonly unsharedChatPlan: string;
   readonly chipRunAgain: string;

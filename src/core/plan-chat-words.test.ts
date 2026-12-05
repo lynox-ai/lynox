@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { WorkerLoop } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
-import { planChatUnreadable, chatsNotEveryGrantReads, type PlanOriginReads } from './plan-chat-words.js';
+import { planChatUnreadable, chatsNotEveryGrantReads, chatsReaderCannotRead, type PlanOriginReads } from './plan-chat-words.js';
+import { OWNER_PRINCIPAL } from './request-principal.js';
 import { noteMemberConnection, runCollectingMemberNotes } from './member-connection-notes.js';
 import type { Engine } from './engine.js';
 import type { Containment } from './containment.js';
@@ -69,6 +70,25 @@ describe('chatsNotEveryGrantReads', () => {
   });
 });
 
+describe('chatsReaderCannotRead, one person\'s reading', () => {
+  const EVA = { kind: 'mandate' as const, email: 'eva@kanzlei.example', mandateId: 'G-EVA' };
+  const threads = { getThread: (id: string) => ({ 'chat-closed': { created_by: 'owner' }, 'chat-eva': { created_by: 'mandate:eva@kanzlei.example' } } as Record<string, { created_by: string }>)[id] };
+  const both = { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((id) => id === CLOSED || id === 'chat-eva')) } as unknown as Containment;
+
+  it('names another\'s contained chat, an empty id, and a workflow run started from one; not their own nor an open one', () => {
+    const h = reads([], { runOf: { 'run-9': CLOSED } });
+    expect([...chatsReaderCannotRead(EVA, h, both, threads, [OPEN, CLOSED, 'chat-eva', '', 'run-9'])].sort()).toEqual(['', CLOSED, 'run-9'].sort());
+  });
+
+  it('names nothing for the owner', () => {
+    expect(chatsReaderCannotRead(OWNER_PRINCIPAL, reads([]), both, threads, [CLOSED, ''])).toEqual(new Set());
+  });
+
+  it('reads an id as its own chat when there is no history to map it', () => {
+    expect([...chatsReaderCannotRead(EVA, undefined, both, threads, [CLOSED, 'chat-eva'])]).toEqual([CLOSED]);
+  });
+});
+
 describe('the trigger routes and the worker loop\'s pushes follow the same rule', () => {
   const body = (file: string, head: string): string => {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -79,7 +99,15 @@ describe('the trigger routes and the worker loop\'s pushes follow the same rule'
 
   it('both call planChatUnreadable, and nothing else reads the chats a workflow ran from', () => {
     expect(body('../server/http-api.ts', '  private _planChatUnreadable(')).toMatch(/\bplanChatUnreadable\(trigger, /);
-    expect(body('./worker-loop.ts', '  #planNameForGrants(')).toMatch(/\bplanChatUnreadable\(task, /);
+    expect(body('./worker-loop.ts', '  #planNameFor(')).toMatch(/\bplanChatUnreadable\(task, /);
+    // One person's reading: the route's and a push's to that person alone.
+    expect(body('../server/http-api.ts', '  private _unreadableChats(')).toMatch(/\bchatsReaderCannotRead\(principal, /);
+    expect(body('./worker-loop.ts', '  #planNameFor(')).toMatch(/\bchatsReaderCannotRead\(reader, /);
+    // The question's thread and push are named for the person the run is for.
+    const questions = body('./worker-loop.ts', '  #workflowQuestions(');
+    expect(questions).toMatch(/const name = this\.#planNameFor\(task, runAs\);/);
+    expect(questions).toMatch(/\n\s+title: othersPlan \? [^\n]+ : name,\n/);
+    expect(questions).toMatch(/titleLine: othersPlan \? [^\n]+ : notices\.questionFrom\(name\),/);
     for (const file of ['../server/http-api.ts', './worker-loop.ts']) {
       expect(readFileSync(new URL(file, import.meta.url), 'utf8')).not.toMatch(/getWorkflowOriginChats\(/);
     }

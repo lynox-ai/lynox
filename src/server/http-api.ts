@@ -75,8 +75,8 @@ import { isProvisionedInstance } from '../core/wire-capture.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, type ChatApprovalReader, type ChatContextRef, type ContainedWayOutState } from '../core/chat-context.js';
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
-import { containedThreadStates, containedThreads, threadIsContained, type Containment } from '../core/containment.js';
-import { planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
+import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
+import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -3610,16 +3610,10 @@ export class LynoxHTTPApi {
   private _unreadableChats(principal: RequestPrincipal, threadIds: readonly string[]): Set<string> {
     if (isOwnerPrincipal(principal) || threadIds.length === 0) return new Set();
     const engine = this.engine;
-    const ids = [...new Set(threadIds)];
-    const chatOf = this._chatsOf(ids);
-    const chats = [...new Set(ids.map((id) => chatOf.get(id) ?? id))];
-    const contained = containedThreads(engine?.getToolContext().containment ?? null, chats);
-    const store = engine?.getThreadStore();
-    const unreadable = new Set([...contained].filter((id) => !ownedBy(store?.getThread(id) ?? undefined, principal)));
     // A run that names no chat (`session_id` empty: a batch or inbox run, or a sub-agent recorded
     // before its run named the chat it ran for) cannot be checked, so it is not read: fail-closed.
-    // Its detail route answers 404 likewise.
-    return new Set(ids.filter((id) => id === '' || unreadable.has(chatOf.get(id) ?? id)));
+    // Its detail route answers 404 likewise. The rule a push to one person with access follows too.
+    return chatsReaderCannotRead(principal, engine?.getRunHistory(), engine?.getToolContext().containment ?? null, engine?.getThreadStore(), threadIds);
   }
 
   /**

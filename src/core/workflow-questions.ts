@@ -49,6 +49,9 @@ export interface WorkflowQuestionDeps {
   opener: string;
   /** The line that names the schedule above each question in the thread, the title quoted. */
   titleLine: string;
+  /** The schedule's title on the owner's push, where the person the run is for reads it by another
+   *  name (`title`): the thread is theirs, the owner reads every plan by its title. */
+  ownerTitle?: string | undefined;
   /** Who started the run, stamped on the prompt row (tag and, for a mandate, its grant) and the thread (tag). */
   principal: RequestPrincipal;
   handRun: boolean;
@@ -300,7 +303,7 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
     // the owner and no delivery recorded, which would mail the owner that it reached nobody.
     if (!deps.handRun) {
       const record = deps.recordDelivery();
-      void deps.notify({ ...message, audience: 'owner' }).then((report) => { record(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
+      void deps.notify({ ...message, title: `\u2753 ${deps.ownerTitle ?? deps.title}`, audience: 'owner' }).then((report) => { record(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
         process.stderr.write(`[lynox:worker] recording a workflow question's delivery failed: ${err instanceof Error ? err.message : String(err)}\n`);
       });
     }

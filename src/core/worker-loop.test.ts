@@ -7846,3 +7846,79 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     expect(bodies()).toEqual([de]);
   });
 });
+
+// A person with access who switches an owner's plan on is recorded as its last editor, and may then
+// test it by hand. Its pushes reach that person alone (`questionMandate`): each names the plan by the
+// name it has for them, so a plan whose workflow ran from the owner's contained chat stays unnamed,
+// as the trigger routes leave it unnamed for them (`planChatUnreadable`, `chatsReaderCannotRead`).
+describe('a test run by hand of an owner\'s plan by a person with access who switched it on', () => {
+  const EVA = { kind: 'mandate' as const, email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' };
+  const NAME = WORKER_NOTICES.en.unsharedChatPlan;
+  /** A workflow not saved to the library, confirmed by the owner. */
+  const WF_TEMPLATE = {
+    id: 'wf-unsaved', name: 'W', goal: 'g', steps: [{ id: 's', task: 'do' }], reasoning: 'chat',
+    estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false,
+    executionMode: 'orchestrated', template: false, mode: 'autonomous', confirmedAt: '2026-06-24T00:00:00.000Z',
+  };
+  async function setup(originOwner: string, authorship: unknown = OWNER_WORKFLOW): Promise<{ loop: WorkerLoop; router: NotificationRouter; task: TriggerRecord }> {
+    const { _resetPipelineStore, storePipeline } = await import('../tools/builtin/pipeline.js');
+    _resetPipelineStore();
+    storePipeline(WF_TEMPLATE.id, JSON.parse(JSON.stringify(WF_TEMPLATE)) as PlannedPipeline);
+    const task = makeTask({
+      id: 'hr-wf', effect: 'run_workflow', pipeline_id: WF_TEMPLATE.id, created_by: 'owner', edited_by: 'mandate:eva@kanzlei.example',
+      confirmed_at: undefined, schedule_cron: undefined, next_run_at: undefined,
+    });
+    const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession('Ran.'), threadOwners: { 'c-origin': originOwner } });
+    Object.assign(engine as unknown as Record<string, unknown>, {
+      getRunHistory: () => ({
+        getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(),
+        getPlannedPipeline: () => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) }),
+        getWorkflowAuthorship: () => authorship,
+      }),
+      getToolContext: () => ({ containment: { containedThreadIds: (ids: readonly string[]) => new Set(ids) } }),
+      getBulkLedger: () => null,
+    });
+    const router = makeNotificationRouter(true);
+    return { loop: new WorkerLoop(engine, router, 60_000), router, task };
+  }
+  const sent = (router: NotificationRouter) => vi.mocked(router.notify).mock.calls.map(([m]) => m);
+  type Loop = { executePipeline: (t: TriggerRecord) => Promise<void>; recordAndNotify: (t: TriggerRecord, s: string, e: boolean) => void };
+
+  it.each([
+    ['ends', '\u2713'],
+    ['fails', '\u2717'],
+  ] as const)('a run that %s tells them under the name, not the title', async (how, mark) => {
+    const { loop, router, task } = await setup('owner');
+    (loop as unknown as Loop).executePipeline = async (t) => {
+      if (how === 'fails') throw new Error('boom');
+      (loop as unknown as Loop).recordAndNotify(t, 'Ran.', true);
+    };
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    const [m] = sent(router);
+    expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `${mark} ${NAME}`]);
+    expect(JSON.stringify(m)).not.toContain(task.title);
+    expect(JSON.stringify(m)).not.toContain(task.description!);
+  });
+
+  // Refused before it runs (here: who set up its workflow cannot be read): the end of a run that did not run.
+  it('a run refused before it starts tells them under the name, not the title', async () => {
+    const { loop, router, task } = await setup('owner', undefined);
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    const [m] = sent(router);
+    expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `\u2717 ${NAME}`]);
+    expect(JSON.stringify(m)).not.toContain(task.title);
+  });
+
+  it('CONTROL: a plan whose workflow ran from their own contained chat keeps its title for them', async () => {
+    const { loop, router, task } = await setup('mandate:eva@kanzlei.example');
+    (loop as unknown as Loop).executePipeline = async (t) => { (loop as unknown as Loop).recordAndNotify(t, 'Ran.', true); };
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    expect(sent(router)[0]!.title).toBe(`\u2713 ${task.title}`);
+  });
+});

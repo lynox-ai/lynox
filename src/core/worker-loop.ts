@@ -16,7 +16,7 @@ import { recipientsConfirmable } from './recipient-confirm.js';
 import { errorText, errorTextReduced, FixedTextError, processErrorText, scheduleInLog } from './error-egress.js';
 import { liveIn } from './mandate-ends.js';
 import { containThreadFrom, threadIsContained } from './containment.js';
-import { chatsNotEveryGrantReads, planChatUnreadable } from './plan-chat-words.js';
+import { chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
@@ -1172,7 +1172,10 @@ export class WorkerLoop {
     // admission there is no run yet, so no mandate it was for: the owner alone.
     void this.#notify({ ...notice, audience: 'owner' });
     const forMandate = runAs === null ? null : questionMandate(runAs);
-    if (forMandate !== null) void this.#notify({ ...notice, ...forMandate });
+    // That person reads the plan by the name it has for them (`#planNameFor`).
+    if (runAs !== null && forMandate !== null) {
+      void this.#notify({ ...notice, title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(this.#planNameFor(task, runAs))}`, ...forMandate });
+    }
   }
 
   /** A trigger that runs once: no schedule, no watch, not started by events. */
@@ -2322,14 +2325,31 @@ export class WorkerLoop {
   /**
    * The name the people with access read a plan by in a push to all of them: its title, or, where
    * its workflow ran from a chat not every one of them may read, `unsharedChatPlan` (the rule of the
-   * trigger routes, `planChatUnreadable`; fail-closed). The owner and the person the plan runs for
-   * keep the title.
+   * trigger routes, `planChatUnreadable`; fail-closed). The owner keeps the title; a push to one
+   * person alone names the plan for that person (`#planNameFor`).
    */
   #planNameForGrants(task: Pick<TriggerRecord, 'title' | 'effect' | 'pipeline_id'>): string {
+    return this.#planNameFor(task, undefined);
+  }
+
+  /**
+   * The name `reader` reads a plan by in a push addressed to them alone (`questionMandate`): its
+   * title, or `unsharedChatPlan` where its workflow ran from a chat that person may not read
+   * (`chatsReaderCannotRead`, the rule of the trigger routes; fail-closed). The owner reads the
+   * title. Without a reader, the name for a push to every person with access (`#planNameForGrants`).
+   * Whoever a run is for (its planner, its starter, the one it asks) is judged as a reader too: a
+   * person with access becomes one by switching an owner's plan on, without reading its chat.
+   */
+  #planNameFor(task: Pick<TriggerRecord, 'title' | 'effect' | 'pipeline_id'>, reader: RequestPrincipal | undefined): string {
+    if (reader !== undefined && isOwnerPrincipal(reader)) return task.title;
     let history: ReturnType<Engine['getRunHistory']> | undefined;
     try { history = this.engine.getRunHistory(); } catch { history = undefined; }
-    const hidden = planChatUnreadable(task, history, (chats) => (history ? chatsNotEveryGrantReads(history, this.engine.getToolContext().containment, chats) : new Set([''])));
-    return hidden ? WORKER_NOTICES[noticeLanguage(this.engine.config?.language)].unsharedChatPlan : task.title;
+    const unreadable = (chats: readonly string[]): ReadonlySet<string> => {
+      const containment = this.engine.getToolContext().containment;
+      if (reader !== undefined) return chatsReaderCannotRead(reader, history, containment, this.engine.getThreadStore(), chats);
+      return history ? chatsNotEveryGrantReads(history, containment, chats) : new Set(['']);
+    };
+    return planChatUnreadable(task, history, unreadable) ? WORKER_NOTICES[noticeLanguage(this.engine.config?.language)].unsharedChatPlan : task.title;
   }
 
   /**
@@ -2858,8 +2878,10 @@ export class WorkerLoop {
         });
         const pushedMsg = reduce && !isTimeout ? errorText(err, true) : errorMsg;
         const notices = this.#notices();
+        const failedEnd: BulkPushEnd = stopped ? 'stopped' : this.#bulkRunHalted(task) ? 'halted' : 'failed';
+        const failedTitle = (name: string): string => `${stopped ? '\u23f9' : '\u2717'} ${this.#pushTitleOf(task, failedEnd, name)}`;
         const failure: Omit<NotificationMessage, 'audience' | 'mandateId'> = {
-          title: `${stopped ? '\u23f9' : '\u2717'} ${this.#pushTitleOf(task, stopped ? 'stopped' : this.#bulkRunHalted(task) ? 'halted' : 'failed')}`,
+          title: failedTitle(task.title),
           body: stopped ? notices.stoppedWith(pushedMsg) : notices.failed(pushedMsg),
           taskId: task.id,
           priority: stopped ? 'normal' : 'high',
@@ -2877,8 +2899,15 @@ export class WorkerLoop {
         await this.#notify({ ...failure, audience: 'owner' });
         // The captured ENTRY, not a lookup (above): a shutdown may have cleared the map, and a
         // mandate's answer may have made the run its own since it started (`starter`).
-        const failedFor = questionMandate(entry.planOf ?? entry.starter ?? OWNER_PRINCIPAL);
-        if (failedFor !== null) await this.#notify({ ...failure, ...failedFor });
+        const failedForWho = entry.planOf ?? entry.starter ?? OWNER_PRINCIPAL;
+        const failedFor = questionMandate(failedForWho);
+        if (failedFor !== null) {
+          // That person reads the plan by the name it has for them (`#planNameFor`); where that is
+          // not its title, without the follow-ups, which carry its title and instruction.
+          const name = this.#planNameFor(task, failedForWho);
+          const { followUps: _followUps, ...withoutFollowUps } = failure;
+          await this.#notify(name === task.title ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(name), ...failedFor });
+        }
       }
     } finally {
       // Clear the deadline timer before dropping the entry, off the captured ENTRY: a
@@ -3644,7 +3673,8 @@ export class WorkerLoop {
       }
       // The principal the question's row was stored for: who can answer it is who it goes to.
       const askedOf = questionMandate(runAs);
-      if (askedOf !== null) void this.#notify({ ...asked, ...askedOf }).catch(() => { /* best effort, as every push */ });
+      // That person reads the plan by the name it has for them (`#planNameFor`).
+      if (askedOf !== null) void this.#notify({ ...asked, title: `\u2753 ${this.#planNameFor(task, runAs)}`, ...askedOf }).catch(() => { /* best effort, as every push */ });
       try {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
@@ -4056,7 +4086,13 @@ export class WorkerLoop {
         // lands on a lock screen.
         await this.#notify({ ...message, audience: 'owner' });
         const endedFor = questionMandate(runAs);
-        if (endedFor !== null) await this.#notify({ ...message, ...endedFor });
+        if (endedFor !== null) {
+          // That person reads the plan by the name it has for them (`#planNameFor`); where that is
+          // not its title, without the follow-ups, which carry its title and instruction.
+          const name = this.#planNameFor(task, runAs);
+          const { followUps: _followUps, ...withoutFollowUps } = message;
+          await this.#notify(name === task.title ? { ...message, ...endedFor } : { ...withoutFollowUps, title: endTitle(name), ...endedFor });
+        }
       }
     }
   }
@@ -4430,6 +4466,9 @@ export class WorkerLoop {
         ? `${notices.helperWorkflowIncomplete(result.status)}\n\n${notices.workflowReply(ref)}`
         : failedRunBody(notices, { title: task.title, status: result.status, run: result, grantLines, ref, positionOf }),
       data: { taskId: task.id, ...(result.runId ? { runId: result.runId } : {}) },
+      // A plan the people with access may not read (`#planNameForGrants`): its failure is the
+      // owner's alone. They cannot act on what they cannot read; a neutral sentence would be noise.
+      ...(this.#planNameForGrants(task) !== task.title ? { audience: 'owner' as const } : {}),
       onReported: this.#recordEscalation(task.id),
     });
   }
@@ -4465,12 +4504,16 @@ export class WorkerLoop {
     // A plan someone the owner let in set up or changed: its title stays out of the thread, the
     // push and the line above the question, where it would be called the owner's (PRD B6).
     const { othersTrigger, othersPlan } = this.#othersPlan(task);
+    // The thread and the question's push are the run's person's: they read the plan by the name it
+    // has for them (`#planNameFor`), the owner's push keeps the title.
+    const name = this.#planNameFor(task, runAs);
     const channel = new WorkflowQuestions({
       runId,
       scheduleId: task.id,
-      title: othersPlan ? notices.helperQuestionTitle(othersTrigger ? shownMandate(task) : undefined) : task.title,
+      title: othersPlan ? notices.helperQuestionTitle(othersTrigger ? shownMandate(task) : undefined) : name,
+      ...(!othersPlan && name !== task.title ? { ownerTitle: task.title } : {}),
       opener: notices.questionOpener,
-      titleLine: othersPlan ? notices.helperQuestionFrom : notices.questionFrom(task.title),
+      titleLine: othersPlan ? notices.helperQuestionFrom : notices.questionFrom(name),
       principal: runAs,
       handRun: active?.handRun === true,
       promptStore: () => this.engine.getPromptStore(),
@@ -4636,7 +4679,10 @@ export class WorkerLoop {
       // starter, as a run's end and failure do on the standard path.
       const tester = inAnyTestRun() ? this.activeTasks.get(task.id)?.starter : undefined;
       const forTester = tester === undefined ? null : questionMandate(tester);
-      if (forTester !== null) void this.#notify({ ...message, ...forTester });
+      // The starter reads the plan by the name it has for them (`#planNameFor`).
+      if (tester !== undefined && forTester !== null) {
+        void this.#notify({ ...message, title: `${toldLook.mark} ${this.#pushTitleOf(task, shownEnd, this.#planNameFor(task, tester))}`, ...forTester });
+      }
       // Every live grant reads the same end in the mandates' sentence, not only the planning one:
       // a mandate gets the notices the owner gets, in the sentence that is true for it. It reads
       // the fact without the member-connection lines: they are the owner's, naming another

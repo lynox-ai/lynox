@@ -141,6 +141,30 @@ describe('a question of a scheduled workflow run', () => {
     await expect(answer).resolves.toBe('A');
   });
 
+  // The person the run is for reads the plan by the name it has for them (the worker hands it in as
+  // `title`): their push, their thread's title and the line above the question. The owner's push
+  // keeps the plan's title (`ownerTitle`).
+  it('names the plan for the person the run is for, and by its title on the owner\'s push', async () => {
+    const h = makeHarness({
+      title: 'Plan from an unshared chat',
+      ownerTitle: 'Weekly offer',
+      titleLine: 'From your scheduled workflow "Plan from an unshared chat":',
+      principal: { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' },
+    });
+    const answer = h.q.ask('Which list, A or B?', ['A', 'B'], { stepId: 'pick', stepTask: 'pick a list', workflowName: 'Weekly offer' });
+    const id = await openQuestion(h);
+    await vi.waitFor(() => { expect(h.notified).toHaveLength(2); });
+    expect(h.notified.map((m) => [m.audience, m.mandateId, m.title])).toEqual([
+      ['owner', undefined, '\u2753 Weekly offer'],
+      ['mandates', 'TEST-GRANT-EVA', '\u2753 Plan from an unshared chat'],
+    ]);
+    expect(h.threads.getThread(RUN_ID)!.title).toBe('Plan from an unshared chat');
+    const msgs = h.threads.getMessages(RUN_ID, { apiOnly: true });
+    expect(msgs.map((m) => m.content_json).join('')).not.toContain('Weekly offer');
+    h.prompts.answerUser(id, 'A', OWNER_PRINCIPAL);
+    await expect(answer).resolves.toBe('A');
+  });
+
   it('keeps a tool confirmation\'s kind and action on the stored row, for the card it is answered on', async () => {
     const h = makeHarness();
     const answer = h.q.ask('Delete event e1', ['confirm', 'cancel'], { consent: 'google', consentAction: 'delete' });
