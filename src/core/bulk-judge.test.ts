@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type Anthropic from '@anthropic-ai/sdk';
+import { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } from '@anthropic-ai/sdk';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
@@ -669,7 +670,7 @@ describe('runBulkJudge over data-store rows', () => {
     const stop = new AbortController();
     const h = harness(() => {
       stop.abort();
-      throw Object.assign(new Error(`Request was aborted. ${MARK}`), { name: 'APIUserAbortError' });
+      throw new APIUserAbortError({ message: `Request was aborted. ${MARK}` });
     }, { signal: stop.signal });
     const out = await runBulkJudge(id, h.deps);
     expect([out.status, out.summary]).toEqual(['pending', 'Bulk judge paused. Judged 0, invalid 0, without a verdict 2 of 2 targets.']);
@@ -700,10 +701,11 @@ describe('runBulkJudge over data-store rows', () => {
   });
 
   // A timeout, and a connection the network dropped: no status, no reply — the provider may have
-  // billed it.
+  // billed it. The SDK's own errors, as its client throws them: the dropped connection carries the
+  // failed fetch as its cause.
   it.each([
-    ['a timeout', () => Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' })],
-    ['a dropped connection (ECONNRESET)', () => Object.assign(new Error(`Connection error: read ECONNRESET ${MARK}`), { name: 'APIConnectionError', cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) })],
+    ['a timeout', () => new APIConnectionTimeoutError()],
+    ['a dropped connection (ECONNRESET)', () => new APIConnectionError({ cause: Object.assign(new TypeError(`fetch failed ${MARK}`), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) }) })],
   ])('a call with no answer at all, %s: halts the run as unavailable, leaves its target unjudged and none invalid, keeps its worst case in the run\'s and the day\'s spend; the control plane is not told', async (_name, failure) => {
     const id = await plan(['A']);
     expect(start(id).ok).toBe(true);

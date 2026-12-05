@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type Anthropic from '@anthropic-ai/sdk';
+import { APIUserAbortError } from '@anthropic-ai/sdk';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
@@ -181,13 +182,15 @@ describe('bulk_judge through the worker: a run that is no longer its own', () =>
 describe('bulk_judge through the worker: the owner\'s stop while a target is judged', () => {
   it('halts the run as stopped by the owner, in the fixed sentence, and leaves every target unjudged with no claim held', async () => {
     const id = startedRun(2);
+    // Loaded first, so a report this run made could not arrive after the check below.
+    await import('./error-reporting.js');
     let calls = 0;
     model.create = async () => {
       calls++;
       // The owner stops the run while the model answers its first target; the call then ends
       // without an answer, as an aborted request does.
       expect(liveLoop!.stopTask('trg-judge')).toEqual({ kind: 'requested', via: 'signal' });
-      throw Object.assign(new Error('Request was aborted.'), { name: 'APIUserAbortError' });
+      throw new APIUserAbortError();
     };
     const { records } = await tick(id);
     expect(calls).toBe(1);
@@ -197,7 +200,8 @@ describe('bulk_judge through the worker: the owner\'s stop while a target is jud
     // The claim on the target in flight was given back, not left to expire.
     const held = engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND judge_claim_token IS NOT NULL').get(id) as { n: number };
     expect(held.n).toBe(0);
-    // Nothing of the abort reached the tracker as a failure.
+    // Nothing of the abort reached the tracker as a failure, given time to arrive.
+    await new Promise((r) => setTimeout(r, 200));
     expect(captured).toEqual([]);
   });
 });
@@ -387,6 +391,13 @@ describe('bulk_judge through the worker: a judged run over 210 targets, each wit
       // The handler reaches the tracker through a dynamic import. Loaded here first, so two reports
       // in flight both find the stand-in, whichever test of this file runs alone.
       await import('./error-reporting.js');
+      // What the engine writes to its own log while the run goes: an aborted call's line among it.
+      const logged: string[] = [];
+      const write = process.stderr.write.bind(process.stderr);
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown, ...rest: unknown[]) => {
+        logged.push(String(chunk));
+        return (write as (...a: unknown[]) => boolean)(chunk, ...rest);
+      });
       const { records, notes } = await tick(id, [], undefined, 60_000);
       // The tracker hears the refused verdict and the 400.
       await vi.waitFor(() => { if (notes.length === 0 || captured.length < 2) throw new Error(`not yet: ${String(notes.length)} notes, tracker ${JSON.stringify(captured.map((e) => e.message))}`); }, { timeout: 10_000, interval: 20 });
@@ -404,6 +415,7 @@ describe('bulk_judge through the worker: a judged run over 210 targets, each wit
       const status = await bulkStatusTool.handler({ run_id: id }, agent);
       const listed = await bulkStatusTool.handler({}, agent);
       expect(status).toContain(id);
+      expect(listed).toContain(id);
       // What the session holds after a compaction: each bulk answer parked and recalled.
       const blobs = new ToolResultBlobStore();
       const session: BetaMessageParam[] = [
@@ -428,6 +440,7 @@ describe('bulk_judge through the worker: a judged run over 210 targets, each wit
         notification: notes,
         run_result: records,
         tracker: captured.map((e) => `${e.name} ${e.message} ${String(e.stack)}`),
+        stderr: logged,
       };
       for (const [channel, texts] of Object.entries(channels)) expect(texts.length, `${channel} carried nothing`).toBeGreaterThan(0);
       // Every channel that carries a target's text, named at once.
