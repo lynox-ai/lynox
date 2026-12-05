@@ -16,9 +16,9 @@
 
 	let { prompt, promptCount, runStartedAt }: Props = $props();
 
-	/** The value box of the card, as a piece of the bar's row: it starts at a few characters' room,
-	 *  grows up to its text, and past the room it has ends in its own … inside its border. */
-	const BAR_VALUE_CLASS = 'min-w-0 basis-[6ch] grow max-w-max truncate rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono';
+	/** The value box of the card, in the bar's row: past the room its piece has, it ends in its own …
+	 *  inside its border. */
+	const BAR_VALUE_CLASS = 'min-w-0 truncate rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono';
 	const pieces = $derived(prompt.kind === 'permission' ? barPieces(promptBarSegments(prompt.segments ?? [{ kind: 'frame', text: prompt.question }])) : []);
 
 	// Tick for elapsed-time display. Every 30s matches the user-facing
@@ -132,11 +132,12 @@
 		     opens, each value of its own lines in its box and as written (`promptBarSegments`). Other
 		     questions are plain text on their card too, and so is a confirmation that reads as nothing.
 		     The pieces wrap: what does not fit goes to the next row, which is cut off, so a word or a
-		     value leaves whole. A value box takes a few characters' room to start with and grows to its
-		     text where the row has room; past that it ends in its own … within its border. The tags run
-		     on without white space between them: any would show as a space in the row. -->
+		     label with its value leaves whole. A value's piece takes its label and a few characters' room
+		     to start with and grows to its text where the row has room; past that the box ends in its own
+		     … within its border. The tags run on without white space between them: any would show as a
+		     space in the row. -->
 		{#if pieces.length > 0}
-			<span data-prompt-anchor-question class="flex min-w-0 flex-1 flex-wrap items-baseline overflow-hidden max-h-[1lh] text-xs md:text-sm text-text font-medium">{#each pieces as piece, i (i)}{#if piece.kind === 'value'}{@render value(piece.seg)}{:else}<span class="shrink-0 whitespace-pre">{piece.text}</span>{/if}{/each}</span>
+			<span data-prompt-anchor-question class="flex min-w-0 flex-1 flex-wrap items-baseline overflow-hidden max-h-[1lh] text-xs md:text-sm text-text font-medium">{#each pieces as piece, i (i)}{#if piece.kind === 'value'}<span class="flex min-w-0 grow max-w-max" style:flex-basis="{piece.lead.length + 7}ch">{#if piece.lead}<span class="shrink-0 whitespace-pre">{piece.lead}</span>{/if}{@render value(piece.seg)}</span>{:else}<span class="shrink-0 whitespace-pre">{piece.text}</span>{/if}{/each}</span>
 		{:else}
 			<span data-prompt-anchor-question class="text-xs md:text-sm text-text font-medium truncate min-w-0">{prompt.question}</span>
 		{/if}

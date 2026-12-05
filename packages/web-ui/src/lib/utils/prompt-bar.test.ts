@@ -94,6 +94,11 @@ describe('the answer bar shows a confirmation as one line of words', () => {
 describe('the answer bar lays its line out in pieces it can wrap between', () => {
 	it('splits the frame into words with the space after each, and keeps each value whole', () => {
 		const pieces = barPieces(promptBarSegments([f('**An:** '), v('anna keller@example.ch'), f(' **Betreff:** '), v('Q1')]));
-		expect(pieces.map((p) => (p.kind === 'value' ? `[${p.seg.text}]` : p.text))).toEqual(['An: ', '[anna keller@example.ch]', ' ', 'Betreff: ', '[Q1]']);
+		expect(pieces.map((p) => (p.kind === 'value' ? `${p.lead}[${p.seg.text}]` : p.text))).toEqual(['An: [anna keller@example.ch]', ' ', 'Betreff: [Q1]']);
+	});
+
+	it('gives a value no label when no word stands right before it', () => {
+		const pieces = barPieces(promptBarSegments([v('a@b.ch'), f(' und '), v('c@d.ch')]));
+		expect(pieces.map((p) => (p.kind === 'value' ? `${p.lead}|[${p.seg.text}]` : p.text))).toEqual(['|[a@b.ch]', ' ', 'und |[c@d.ch]']);
 	});
 });

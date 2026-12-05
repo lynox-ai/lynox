@@ -127,14 +127,26 @@ function blockSlots(text: string): string {
 	return (text.match(SLOTS) ?? []).map(() => BLOCK_SLOT).join('');
 }
 
-/** A piece of the bar's line as it is laid out: a frame word with the space after it, or a value. */
-export type BarPiece = { kind: 'word'; text: string } | { kind: 'value'; seg: BoxedSegment };
+/** A piece of the bar's line as it is laid out: a frame word with the space after it, or a value
+ *  with the frame word right before it (its label, as `An: `), which goes with it. */
+export type BarPiece = { kind: 'word'; text: string } | { kind: 'value'; lead: string; seg: BoxedSegment };
 
 /**
- * The line in pieces the bar can wrap between: frame words one by one, each value whole. The bar
- * shows only its first row, so where the line is too long a word or a value goes out whole, and a
- * value box that stays shortens itself, with its own ellipsis inside its border.
+ * The line in pieces the bar can wrap between: frame words one by one, each value whole and held to
+ * its label. The bar shows only its first row, so where the line is too long a word, or a label
+ * with its value, goes out whole; a value box that stays shortens itself, with its own ellipsis
+ * inside its border.
  */
 export function barPieces(line: readonly BoxedSegment[]): BarPiece[] {
-	return line.flatMap((seg): BarPiece[] => (seg.kind === 'value' ? [{ kind: 'value', seg }] : (seg.text.match(/\S+\s*|\s+/gu) ?? []).map((text) => ({ kind: 'word', text }))));
+	const out: BarPiece[] = [];
+	for (const seg of line) {
+		if (seg.kind === 'value') {
+			const last = out[out.length - 1];
+			const lead = last?.kind === 'word' && /\S/u.test(last.text) ? (out.pop(), last.text) : '';
+			out.push({ kind: 'value', lead, seg });
+		} else {
+			for (const text of seg.text.match(/\S+\s*|\s+/gu) ?? []) out.push({ kind: 'word', text });
+		}
+	}
+	return out;
 }
