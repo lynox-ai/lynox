@@ -741,6 +741,37 @@ describe('fixes around the key', () => {
 		expect(runPosts()).toBe(0);
 	});
 
+	it.each([
+		// Another message's run: the server row and the copy waiting to send it again both show.
+		['names another message\'s key', 'dddddddd-4444-4444-8444-dddddddddddd', 1, 2],
+		['names this message\'s key', KEY_A, 0, 1],
+	] as const)('a reopen while a run is live that %s: the unanswered last row counts as arrived only for its own key', async (_what, runKey, waiting, bubbles) => {
+		saveThread(
+			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
+			[{ id: 'q1', task: 'go', turnKey: KEY_A }],
+		);
+		const live = openStream();
+		serve((url) => {
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return live.response;
+			if (url.endsWith('/changeset')) return json({}, 500);
+			if (url.endsWith('/threads/t1/messages')) {
+				return json({
+					// The last row has no answer and no note, as after a crash that wrote none.
+					messages: [{ role: 'user', content: 'one', client_key: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', client_key: KEY_A }],
+					activeRun: { runId: RUN_ID, status: 'running', lastPersistedSeq: 0, clientKey: runKey },
+				});
+			}
+			return undefined;
+		});
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getQueueLength()).toBe(waiting);
+		expect(users().filter((m) => m.content === 'go')).toHaveLength(bubbles);
+		expect(users().filter((m) => m.content === 'go' && m.queued === true && m.queueId === 'q1' && m.turnKey === KEY_A)).toHaveLength(waiting);
+		live.close();
+		await settle();
+	});
+
 	it('a reopen while a run is live keeps a message waiting when a note this client does not know follows its row', async () => {
 		saveThread(
 			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
