@@ -86,7 +86,7 @@ afterEach(async () => {
   dir = '';
 });
 
-describe('a workflow step on an engine in sidecar mode', () => {
+describe('where a workflow step\'s shell runs', () => {
   it('an inline step\'s bash call goes to the sidecar socket, and no local shell is started', async () => {
     const socket = await sidecar();
     mockProcess.mockResolvedValueOnce(bashCall).mockResolvedValueOnce(done);
