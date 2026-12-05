@@ -95,7 +95,9 @@ describe('BackupsView: a restore refused by a lock holder the engine cannot chec
 		await restore();
 		expect(restoreCalls).toBe(1);
 		expect(notice()?.querySelector('p')?.textContent).toBe(t('backups.restore_lock_unchecked'));
-		expect(notice()?.textContent).toContain('.restore-lock');
+		// The file name stays on one line, and is the only part kept so.
+		const fileName = [...notice()!.querySelectorAll('[data-testid="restore-lock-file"]')];
+		expect(fileName.map((e) => [e.textContent, e.classList.contains('whitespace-nowrap')])).toEqual([['.restore-lock', true]]);
 		expect(getToasts().map((toast) => toast.message)).toEqual([]);
 
 		// Still there later: it is not a toast that times out.

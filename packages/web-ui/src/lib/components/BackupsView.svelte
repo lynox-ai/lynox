@@ -28,6 +28,8 @@
 	let skippedNotice = $state<string[] | null>(null);
 	/** A restore refused by a lock holder the engine cannot check: it names a file to remove on the host, so it stays until closed or the next restore starts. */
 	let lockNotice = $state(false);
+	/** The lock file the notice names, as the engine calls it. */
+	const LOCK_FILE_NAME = '.restore-lock';
 	let error = $state('');
 
 	// Backup settings (loaded from config)
@@ -213,7 +215,8 @@
 
 	{#if lockNotice}
 		<div class="rounded-[var(--radius-md)] bg-warning/10 border border-warning/20 px-4 py-3 text-sm mb-4" role="status" data-testid="restore-lock-unchecked">
-			<p class="break-words [overflow-wrap:anywhere]">{t('backups.restore_lock_unchecked')}</p>
+			<!-- The file name is kept on one line: broken at its hyphen it no longer reads as one name. -->
+			<p class="break-words">{#each t('backups.restore_lock_unchecked').split(LOCK_FILE_NAME) as part, i (i)}{#if i > 0}<span class="whitespace-nowrap" data-testid="restore-lock-file">{LOCK_FILE_NAME}</span>{/if}{part}{/each}</p>
 			<button onclick={() => lockNotice = false}
 				class="mt-2 rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs hover:bg-bg-subtle">
 				{t('common.dismiss')}
