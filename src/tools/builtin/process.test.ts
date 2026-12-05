@@ -930,6 +930,11 @@ describe('save_workflow — a workflow from a chat the reader may not read', () 
     return agent;
   }
 
+  it('words both refusals as they were given (U-546)', () => {
+    expect(PROMOTE_NOT_SHARED_REFUSAL).toBe('Error: this workflow comes from a chat that is not shared with you, so it cannot be saved as a reusable workflow. If it should be saved, ask the owner of this instance: they can read that chat and save it from there.');
+    expect(PROMOTE_CONTAINED_REFUSAL).toBe('Error: this workflow ran in a chat in private mode (it read data that must stay in that chat), so it cannot be saved as a reusable workflow: everyone with access can read a reusable workflow. To keep it, set it up again in a new chat that has not read that data, and save it there.');
+  });
+
   const save = (principal: RequestPrincipal, workflowId: string): Promise<string> =>
     saveWorkflowTool.handler({ name: 'Saved offer', workflow_id: workflowId }, agentFor(principal));
 
