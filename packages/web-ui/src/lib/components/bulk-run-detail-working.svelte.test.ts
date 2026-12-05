@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
-import { BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkWorkingStep, bulkWorkingLine, bulkHeadCounts, bulkConflictsText, type BulkHeads } from './bulk-runs.js';
+import { BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkWorkingStep, bulkWorkingLine, bulkHeadCounts, bulkConflictsText, bulkPhaseKey, type BulkHeads } from './bulk-runs.js';
 import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
 
 // While the engine moves a run on by itself, a line names the step it works on, with the run's
@@ -183,7 +183,7 @@ describe('a run the engine works on', () => {
 		run = makeRun({ total: 4, changes: UPDATES(4) });
 		await render();
 		expect(line()).toBe(`lynox liest die Ziele bei ${HOST} …`);
-		expect(counts()).toBe('4 Ziele');
+		expect(counts()).toBe('4\u00a0Ziele');
 		expect(title()).toMatch(/^4 Ziele · /);
 		expect(shown()).not.toContain('geschrieben 0');
 	});
@@ -195,7 +195,7 @@ describe('a run the engine works on', () => {
 		run = { ...run, judge: { tier: 'standard', unjudged: 1, judged: 4 } };
 		await pass(BULK_FOLLOW_MS);
 		expect(line()).toBe('lynox beurteilt die Ziele … 4 von 5');
-		expect(counts()).toBe('5 Ziele');
+		expect(counts()).toBe('5\u00a0Ziele');
 		expect(title()).toMatch(/^5 Ziele · /);
 	});
 
@@ -219,11 +219,11 @@ describe('a run the engine works on', () => {
 		run = makeRun({ kind: 'undo', sourceRunId: 'r0', phase: 'writing', total: 3, changes: UPDATES(3), applied: 1 });
 		await render();
 		expect(line()).toBe('lynox nimmt zurück … 1 von 3 erledigt');
-		expect(counts()).toBe('3 · zurückgenommen 1 · Konflikte 0 · fehlgeschlagen 0');
+		expect(counts()).toBe('3 · zurückgenommen\u00a01 · Konflikte\u00a00 · fehlgeschlagen\u00a00');
 		run = { ...run, applied: 2 };
 		await pass(BULK_FOLLOW_MS);
 		expect(line()).toBe('lynox nimmt zurück … 2 von 3 erledigt');
-		expect(counts()).toBe('3 · zurückgenommen 2 · Konflikte 0 · fehlgeschlagen 0');
+		expect(counts()).toBe('3 · zurückgenommen\u00a02 · Konflikte\u00a00 · fehlgeschlagen\u00a00');
 	});
 
 	it('takes the whole run once it is done, and shows no line then', async () => {
@@ -244,7 +244,7 @@ describe('a run the engine works on', () => {
 		run = { ...run, listFirstPage: null, total: 4, changes: UPDATES(4), judge: { tier: 'standard', unjudged: 3, judged: 1 } };
 		await pass(BULK_FOLLOW_MS);
 		expect(line()).toBe('lynox beurteilt die Ziele … 1 von 4');
-		expect(counts()).toBe('4 Ziele');
+		expect(counts()).toBe('4\u00a0Ziele');
 		// Loaded anew, its targets with it.
 		expect(targetAsks).toBeGreaterThan(asks);
 	});
@@ -354,7 +354,7 @@ describe('a run the engine works on', () => {
 	it('names only the targets in the head until the run writes, at the approval too, and the counts once one failed, conflicts or is written before', async () => {
 		run = makeRun({ phase: 'approved', total: 3, changes: UPDATES(3), haltKey: 'awaitingStart', haltReason: 'awaitingStart' });
 		await render();
-		expect(counts()).toBe('3 Ziele');
+		expect(counts()).toBe('3\u00a0Ziele');
 		if (component) unmount(component);
 		component = undefined;
 		// A target failed while the run was still approved: the counts stand, it has begun to write.
@@ -364,7 +364,7 @@ describe('a run the engine works on', () => {
 		// Each count on its own opens the counts: a conflict the read found, a target written.
 		const i18n = { t, tf };
 		const before = { kind: 'apply' as const, phase: 'planned' as const, total: 3, applied: 0, conflicts: 0, failed: 0, haltKey: null, probe: null, haltReason: null };
-		expect(bulkHeadCounts(null, before, i18n)).toBe('3 Ziele');
+		expect(bulkHeadCounts(null, before, i18n)).toBe('3\u00a0Ziele');
 		expect(bulkHeadCounts(null, { ...before, conflicts: 1 }, i18n)).toBe(tf('bulk.head.counts', { n: '3', a: '0', c: '1', f: '0' }));
 		expect(bulkHeadCounts(null, { ...before, phase: 'approved', applied: 1 }, i18n)).toBe(tf('bulk.head.counts', { n: '3', a: '1', c: '0', f: '0' }));
 	});
@@ -418,7 +418,7 @@ describe('a run whose list is not read yet', () => {
 		run = makeRun({ total: 40, changes: UPDATES(40), list: LIST, haltKey: 'unavailable', haltReason: 'engine English' });
 		await render();
 		expect(title()).toBe(`40 Ziele · ${HOST}`);
-		expect(counts()).toBe('40 Ziele');
+		expect(counts()).toBe('40\u00a0Ziele');
 		unmount(component!);
 		component = undefined;
 		run = makeRun({ total: 0, list: LIST, listFirstPage: `https://${HOST}/admin/api/2026-10/graphql.json` });
@@ -451,13 +451,13 @@ describe('the head names every target once', () => {
 		});
 		await render();
 		expect(label()).toBe('Stand');
-		expect(counts()).toBe('16 Ziele: 2\u00a0herausgenommen · 3\u00a0unverändert · 9\u00a0geschrieben · 0\u00a0Konflikte · 1\u00a0fehlgeschlagen · 1\u00a0ausstehend');
+		expect(counts()).toBe('16\u00a0Ziele: 2\u00a0herausgenommen · 3\u00a0unverändert · 9\u00a0geschrieben · 0\u00a0Konflikte · 1\u00a0fehlgeschlagen · 1\u00a0ausstehend');
 		if (component) unmount(component);
 		component = undefined;
 		setLocale('en');
 		await render();
 		expect(label()).toBe('Status');
-		expect(counts()).toBe('16 targets: 2\u00a0taken\u00a0out · 3\u00a0unchanged · 9\u00a0written · 0\u00a0conflicts · 1\u00a0failed · 1\u00a0pending');
+		expect(counts()).toBe('16\u00a0targets: 2\u00a0taken\u00a0out · 3\u00a0unchanged · 9\u00a0written · 0\u00a0conflicts · 1\u00a0failed · 1\u00a0pending');
 	});
 
 	it('a run halted because the store\'s access ended reads halted in its head, counts its targets, and names connecting again as the step before continuing, in DE and EN', async () => {
@@ -474,7 +474,7 @@ describe('the head names every target once', () => {
 		expect(dts()).toContain('Angehalten');
 		expect(dts()).not.toContain('Abgebrochen');
 		expect(label()).toBe('Stand');
-		expect(counts()).toBe('6 Ziele: 2\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 4\u00a0ausstehend');
+		expect(counts()).toBe('6\u00a0Ziele: 2\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 4\u00a0ausstehend');
 		expect(shown()).not.toContain('engine English');
 		expect(shown()).toContain(tf('bulk.halt.storeAccessEnded', { provider: HOST }));
 		expect(shown()).toContain('Bitte lynox im Chat, den Shop neu zu verbinden. Danach kannst du den Lauf hier fortsetzen.');
@@ -485,39 +485,39 @@ describe('the head names every target once', () => {
 		expect(dts()).toContain('Halted');
 		expect(dts()).not.toContain('Aborted');
 		expect(shown()).not.toContain('engine English');
-		expect(counts()).toBe('6 targets: 2\u00a0written · 0\u00a0conflicts · 0\u00a0failed · 4\u00a0pending');
+		expect(counts()).toBe('6\u00a0targets: 2\u00a0written · 0\u00a0conflicts · 0\u00a0failed · 4\u00a0pending');
 		expect(shown()).toContain(tf('bulk.halt.storeAccessEnded', { provider: HOST }));
 		expect(shown()).toContain('Ask lynox in the chat to connect the store again. Then you can continue the run here.');
 	});
 
 	it('names each class in the engine\'s order, a target taken back unwritten as before, apart from the ones taken back', () => {
 		const one = { deselected: 1, invalid: 1, unchanged: 1, takenBack: 1, written: 1, conflict: 1, unclear: 1, failed: 1, settled: 1, open: 1 };
-		expect(done(10, one, 'apply', 'writing')).toBe('10 Ziele: 1\u00a0herausgenommen · 1\u00a0ausgelassen · 1\u00a0unverändert · 1\u00a0geschrieben · 1\u00a0zurückgenommen · 1\u00a0wie\u00a0vorher · 1\u00a0Konflikt · 1\u00a0unklar,\u00a0ob\u00a0angekommen · 1\u00a0fehlgeschlagen · 1\u00a0ausstehend');
-		expect(done(2, { settled: 1, conflict: 1 })).toBe('2 Ziele: 0\u00a0geschrieben · 1\u00a0wie\u00a0vorher · 1\u00a0Konflikt · 0\u00a0fehlgeschlagen');
-		expect(done(3, { written: 1, conflict: 2 })).toBe('3 Ziele: 1\u00a0geschrieben · 2\u00a0Konflikte · 0\u00a0fehlgeschlagen');
+		expect(done(10, one, 'apply', 'writing')).toBe('10\u00a0Ziele: 1\u00a0herausgenommen · 1\u00a0ausgelassen · 1\u00a0unverändert · 1\u00a0geschrieben · 1\u00a0zurückgenommen · 1\u00a0wie\u00a0vorher · 1\u00a0Konflikt · 1\u00a0unklar,\u00a0ob\u00a0angekommen · 1\u00a0fehlgeschlagen · 1\u00a0ausstehend');
+		expect(done(2, { settled: 1, conflict: 1 })).toBe('2\u00a0Ziele: 0\u00a0geschrieben · 1\u00a0wie\u00a0vorher · 1\u00a0Konflikt · 0\u00a0fehlgeschlagen');
+		expect(done(3, { written: 1, conflict: 2 })).toBe('3\u00a0Ziele: 1\u00a0geschrieben · 2\u00a0Konflikte · 0\u00a0fehlgeschlagen');
 	});
 
 	it('keeps written, conflicts and failed at zero and leaves out every other empty class', () => {
-		expect(done(2, { open: 2 }, 'apply', 'writing')).toBe('2 Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
-		expect(done(2, { unclear: 2 })).toBe('2 Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 2\u00a0unklar,\u00a0ob\u00a0angekommen · 0\u00a0fehlgeschlagen');
+		expect(done(2, { open: 2 }, 'apply', 'writing')).toBe('2\u00a0Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
+		expect(done(2, { unclear: 2 })).toBe('2\u00a0Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 2\u00a0unklar,\u00a0ob\u00a0angekommen · 0\u00a0fehlgeschlagen');
 	});
 
 	it('calls the rest pending while the run may still write it, and with no result once it has ended, never not written', () => {
-		expect(done(3, { written: 1, open: 2 }, 'apply', 'writing')).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
+		expect(done(3, { written: 1, open: 2 }, 'apply', 'writing')).toBe('3\u00a0Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 		for (const phase of ['done', 'aborted', 'undone'] as const) {
-			expect(done(3, { written: 1, open: 2 }, 'apply', phase), phase).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ohne\u00a0Ergebnis');
+			expect(done(3, { written: 1, open: 2 }, 'apply', phase), phase).toBe('3\u00a0Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ohne\u00a0Ergebnis');
 		}
 		// A run that ended before it wrote anything: the three zeros and the rest, with no result.
 		expect(bulkHeadCounts(null, { kind: 'apply', phase: 'aborted', total: 4, applied: 0, conflicts: 0, failed: 0, haltKey: null, probe: null, haltReason: null, heads: { ...NONE, open: 4 } }, i18n))
-			.toBe('4 Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 4\u00a0ohne\u00a0Ergebnis');
+			.toBe('4\u00a0Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 4\u00a0ohne\u00a0Ergebnis');
 	});
 
 	it('says a target taken back and one settled unwritten as two parts in EN too, each part one unit, and the parts add up to the targets', () => {
 		const before = getLocale();
 		onTestFinished(() => setLocale(before));
 		setLocale('en');
-		expect(done(3, { written: 1, takenBack: 1, settled: 1 })).toBe('3 targets: 1\u00a0written · 1\u00a0taken\u00a0back · 1\u00a0as\u00a0before · 0\u00a0conflicts · 0\u00a0failed');
-		expect(done(3, { written: 1, takenBack: 1, settled: 1 }, 'undo')).toBe('3 targets: 1\u00a0taken\u00a0back · 1\u00a0restored · 1\u00a0as\u00a0before · 0\u00a0conflicts · 0\u00a0failed');
+		expect(done(3, { written: 1, takenBack: 1, settled: 1 })).toBe('3\u00a0targets: 1\u00a0written · 1\u00a0taken\u00a0back · 1\u00a0as\u00a0before · 0\u00a0conflicts · 0\u00a0failed');
+		expect(done(3, { written: 1, takenBack: 1, settled: 1 }, 'undo')).toBe('3\u00a0targets: 1\u00a0taken\u00a0back · 1\u00a0restored · 1\u00a0as\u00a0before · 0\u00a0conflicts · 0\u00a0failed');
 		const sum = (line: string): number => [...line.split(': ')[1]!.matchAll(/(\d+)\u00a0/g)].reduce((a, m) => a + Number(m[1]), 0);
 		expect(sum(done(3, { written: 1, takenBack: 1, settled: 1 }))).toBe(3);
 		// Each part is one unit: the line breaks only at „ · “, never inside a part.
@@ -528,8 +528,8 @@ describe('the head names every target once', () => {
 		const before = getLocale();
 		onTestFinished(() => setLocale(before));
 		setLocale('en');
-		expect(done(1, { unclear: 1 }, 'apply', 'writing')).toBe('1 target: 0\u00a0written · 0\u00a0conflicts · 1\u00a0arrival\u00a0unclear · 0\u00a0failed');
-		expect(done(3, { unclear: 3 }, 'apply', 'writing')).toBe('3 targets: 0\u00a0written · 0\u00a0conflicts · 3\u00a0arrivals\u00a0unclear · 0\u00a0failed');
+		expect(done(1, { unclear: 1 }, 'apply', 'writing')).toBe('1\u00a0target: 0\u00a0written · 0\u00a0conflicts · 1\u00a0arrival\u00a0unclear · 0\u00a0failed');
+		expect(done(3, { unclear: 3 }, 'apply', 'writing')).toBe('3\u00a0targets: 0\u00a0written · 0\u00a0conflicts · 3\u00a0arrivals\u00a0unclear · 0\u00a0failed');
 	});
 
 	it('the conflicts paragraph counts the head\'s conflicts: a written target two loops raced on is not one lynox left as it was', () => {
@@ -544,32 +544,32 @@ describe('the head names every target once', () => {
 			heads: { ...NONE, takenBack: 6, settled: 1, open: 3 },
 		});
 		await render();
-		expect(counts()).toBe('10 Ziele: 0\u00a0geschrieben · 6\u00a0zurückgenommen · 1\u00a0wie\u00a0vorher · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 3\u00a0ohne\u00a0Ergebnis');
+		expect(counts()).toBe('10\u00a0Ziele: 0\u00a0geschrieben · 6\u00a0zurückgenommen · 1\u00a0wie\u00a0vorher · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 3\u00a0ohne\u00a0Ergebnis');
 		expect(shown()).toContain(t('bulk.halt.atomicRolledBack'));
 	});
 
 	it('an undo run names its writes as taken back, what was taken back from it as restored, and what it settled unwritten as before', () => {
-		expect(done(3, { written: 2, takenBack: 1 }, 'undo')).toBe('3 Ziele: 2\u00a0zurückgenommen · 1\u00a0wiederhergestellt · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen');
-		expect(done(3, { written: 1, takenBack: 1, settled: 1 }, 'undo')).toBe('3 Ziele: 1\u00a0zurückgenommen · 1\u00a0wiederhergestellt · 1\u00a0wie\u00a0vorher · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen');
-		expect(done(3, { written: 3 }, 'undo')).toBe('3 Ziele: 3\u00a0zurückgenommen · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen');
+		expect(done(3, { written: 2, takenBack: 1 }, 'undo')).toBe('3\u00a0Ziele: 2\u00a0zurückgenommen · 1\u00a0wiederhergestellt · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen');
+		expect(done(3, { written: 1, takenBack: 1, settled: 1 }, 'undo')).toBe('3\u00a0Ziele: 1\u00a0zurückgenommen · 1\u00a0wiederhergestellt · 1\u00a0wie\u00a0vorher · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen');
+		expect(done(3, { written: 3 }, 'undo')).toBe('3\u00a0Ziele: 3\u00a0zurückgenommen · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen');
 	});
 
 	it('says one target in the singular', () => {
-		expect(done(1, { written: 1 })).toBe('1 Ziel: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen');
-		expect(bulkHeadCounts(null, { kind: 'apply', phase: 'previewed', total: 1, applied: 0, conflicts: 0, failed: 0, haltKey: null, probe: null, haltReason: null, heads: { ...NONE, open: 1 } }, i18n)).toBe('1 Ziel');
+		expect(done(1, { written: 1 })).toBe('1\u00a0Ziel: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen');
+		expect(bulkHeadCounts(null, { kind: 'apply', phase: 'previewed', total: 1, applied: 0, conflicts: 0, failed: 0, haltKey: null, probe: null, haltReason: null, heads: { ...NONE, open: 1 } }, i18n)).toBe('1\u00a0Ziel');
 	});
 
 	it('names only the targets before the run writes, the classes notwithstanding', () => {
-		expect(bulkHeadCounts(null, { kind: 'apply', phase: 'previewed', total: 3, applied: 0, conflicts: 0, failed: 0, haltKey: null, probe: null, haltReason: null, heads: { ...NONE, deselected: 1, open: 2 } }, i18n)).toBe('3 Ziele');
+		expect(bulkHeadCounts(null, { kind: 'apply', phase: 'previewed', total: 3, applied: 0, conflicts: 0, failed: 0, haltKey: null, probe: null, haltReason: null, heads: { ...NONE, deselected: 1, open: 2 } }, i18n)).toBe('3\u00a0Ziele');
 	});
 
 	it('moves the classes with each ask while the run writes', async () => {
 		run = makeRun({ phase: 'writing', total: 3, changes: UPDATES(3), applied: 1, heads: { ...NONE, written: 1, open: 2 } });
 		await render();
-		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
+		expect(counts()).toBe('3\u00a0Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 		run = { ...run, applied: 2, heads: { ...NONE, written: 2, open: 1 } };
 		await pass(BULK_FOLLOW_MS);
-		expect(counts()).toBe('3 Ziele: 2\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 1\u00a0ausstehend');
+		expect(counts()).toBe('3\u00a0Ziele: 2\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 1\u00a0ausstehend');
 	});
 
 	it('moves the warning about an unclear send with the head while the run writes', async () => {
@@ -578,7 +578,37 @@ describe('the head names every target once', () => {
 		expect(shown()).not.toContain(t('bulk.sent_unknown.one'));
 		run = { ...run, failed: 1, sentUnknown: 1, heads: { ...NONE, unclear: 1, open: 2 } };
 		await pass(BULK_FOLLOW_MS);
-		expect(counts()).toBe('3 Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 1\u00a0unklar,\u00a0ob\u00a0angekommen · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
+		expect(counts()).toBe('3\u00a0Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 1\u00a0unklar,\u00a0ob\u00a0angekommen · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 		expect(shown()).toContain(t('bulk.sent_unknown.one'));
+	});
+});
+
+describe('a run taken back reads the same word everywhere', () => {
+	it('names an undone run „taken back“ in EN, in its phase and in the head an older engine is counted by, each part one unit', async () => {
+		const before = getLocale();
+		setLocale('en');
+		onTestFinished(() => setLocale(before));
+		expect(t(bulkPhaseKey({ phase: 'undone', haltKey: null }))).toBe('taken back');
+		run = makeRun({ kind: 'undo', sourceRunId: 'r0', phase: 'writing', total: 3, changes: UPDATES(3), applied: 1 });
+		await render();
+		expect(counts()).toBe('3 · taken\u00a0back\u00a01 · conflicts\u00a00 · failed\u00a00');
+	});
+
+	it('keeps the number and the word of the targets together before the parts and alone, in DE and EN', () => {
+		const before = getLocale();
+		onTestFinished(() => setLocale(before));
+		for (const locale of ['de', 'en'] as const) {
+			setLocale(locale);
+			for (const key of ['bulk.heads.line', 'bulk.heads.line_one', 'bulk.heads.total', 'bulk.heads.total_one']) {
+				const lead = t(key).split(':')[0]!;
+				expect(lead, `${locale} ${key}`).toMatch(/^\{n}\u00a0/);
+				expect(lead, `${locale} ${key}`).not.toContain(' ');
+			}
+		}
+		// After the colon the parts may break, as each part is one unit of its own.
+		setLocale('de');
+		expect(tf('bulk.heads.line', { n: '16', parts: 'x' })).toBe('16\u00a0Ziele: x');
+		setLocale('en');
+		expect(tf('bulk.heads.line_one', { n: '1', parts: 'x' })).toBe('1\u00a0target: x');
 	});
 });
