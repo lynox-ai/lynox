@@ -17338,8 +17338,6 @@ export class LynoxHTTPApi {
         // run-group-starter: fired once per step; it only yields to the event loop and reports no spend.
         await new Promise<void>((resolve) => { setImmediate(resolve); });
         if (!socket.destroyed) return;
-        // The catch below tells a cancel by this flag.
-        cancelled = true;
         throw CANCELLED;
       };
       // A proxy in front of this instance may close a stream that stays quiet for a while (a part may
