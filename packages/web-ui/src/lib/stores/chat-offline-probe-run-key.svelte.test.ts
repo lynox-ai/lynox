@@ -57,25 +57,31 @@ afterEach(() => { vi.unstubAllGlobals(); });
 const runPosts = (): number => calls.filter((u) => u.endsWith('/run')).length;
 
 describe('the reconnect after a message failed offline, while a run is live in the chat', () => {
+	// `cleared`: the failed state goes and the chat is read again from the server, which replaces
+	// the local list; kept: the message stays failed and the chat is not read again.
 	it.each([
-		['names the key of another message', OTHER, FIRST, [[true, true]]],
-		['names the key of this message', KEY, FIRST, []],
-		['names no key', undefined, FIRST, []],
-		['names a key out of form', 'not a key', FIRST, []],
+		['names the key of another message', OTHER, FIRST, KEY, false],
+		['names the key of this message', KEY, FIRST, KEY, true],
+		['names no key', undefined, FIRST, KEY, true],
+		['names a key out of form', 'not a key', FIRST, KEY, true],
 		['names the key of another message, and the transcript holds this one by its key', OTHER,
-			[...FIRST, { role: 'user', content: 'offline turn', client_key: KEY }], []],
-	] as const)('that %s: the failed message is kept failed only when the run is another message\'s and the transcript lacks it; nothing is sent', async (_case, runKey, rows, stillFailed) => {
+			[...FIRST, { role: 'user', content: 'offline turn', client_key: KEY }], KEY, true],
+		['names the key of another message, and this message has no key', OTHER, FIRST, undefined, true],
+	] as const)('that %s: the failed message is kept failed only when the run is another message\'s and the transcript lacks it, else cleared; nothing is sent', async (_case, runKey, rows, turnKey, cleared) => {
 		await store.sendMessage('first');
 		await settle();
 		expect(runPosts(), 'positive control: a message is sent while no run is live').toBe(1);
 		active = liveRun(runKey);
 		threadMessages = { messages: rows, activeRun: null };
-		store.getMessages().push({ role: 'user', content: 'offline turn', failed: true, failedOffline: true, turnKey: KEY });
+		store.getMessages().push({ role: 'user', content: 'offline turn', failed: true, failedOffline: true, ...(turnKey !== undefined ? { turnKey } : {}) });
+		const before = calls.length;
 		listeners.online!();
 		await new Promise((r) => setTimeout(r, 700));
 		await settle();
 		expect(calls.some((u) => u.endsWith('/runs/active')), 'the reconnect asked whether a run is live').toBe(true);
-		expect(store.getMessages().filter((m) => m.content === 'offline turn' && m.failed === true).map((m) => [m.failed, m.failedOffline])).toEqual(stillFailed);
+		const transcriptReads = calls.slice(before).filter((u) => u.endsWith('/threads/t1/messages')).length;
+		expect(transcriptReads, 'the probe reads the transcript once, and a clear reads it again').toBe(cleared ? 2 : 1);
+		expect(store.getMessages().filter((m) => m.content === 'offline turn' && m.failed === true).map((m) => [m.failed, m.failedOffline])).toEqual(cleared ? [] : [[true, true]]);
 		expect(runPosts()).toBe(1);
 	});
 });
