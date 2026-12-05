@@ -324,8 +324,12 @@ export function restoreLockRefusal(holder: RestoreLockHolder, taker: RestoreLock
   return holder === 'import' ? IMPORT_RUNNING : IMPORT_REFUSED_FOR_RESTORE;
 }
 
-/** The result code of a refusal because `holder` holds the lock. */
-export function restoreLockCode(holder: RestoreLockHolder): 'restore_in_progress' | 'import_in_progress' {
+/** The result code of a refusal by a holder that could not be checked: it names no holder, as its text does. */
+export const RESTORE_LOCK_UNCHECKED_CODE = 'restore_lock_unchecked';
+
+/** The result code of a refusal because `holder` holds the lock (unchecked: one code for all, as for the text). */
+export function restoreLockCode(holder: RestoreLockHolder, unchecked = false): 'restore_in_progress' | 'import_in_progress' | typeof RESTORE_LOCK_UNCHECKED_CODE {
+  if (unchecked) return RESTORE_LOCK_UNCHECKED_CODE;
   return holder === 'restore' ? 'restore_in_progress' : 'import_in_progress';
 }
 
@@ -375,12 +379,23 @@ export function releaseRestoreLock(who: RestoreLockHolder): void {
  * holder cannot be checked, and a file that cannot be read, count as held.
  */
 export function restoreLockHeld(dataDir: string): boolean {
-  if (slot.holder !== null) return true;
+  return restoreLockState(dataDir) !== 'free';
+}
+
+/**
+ * The restore lock for `dataDir` as `restoreLockHeld` reads it, with a lock held by a process this
+ * one cannot check, and a lock file that cannot be read, told apart (`unchecked`): waiting does not
+ * end either, so the caller names the file instead.
+ */
+export function restoreLockState(dataDir: string): 'free' | 'held' | 'unchecked' {
+  if (slot.holder !== null) return 'held';
   try {
     const lock = readLock(join(dataDir, RESTORE_LOCK_FILE));
-    return lock !== null && judgeOnDisk(lock) !== null;
+    const refused = lock === null ? null : judgeOnDisk(lock);
+    if (refused === null) return 'free';
+    return refused.unchecked ? 'unchecked' : 'held';
   } catch {
-    return true; // a file that cannot be read (no permission) cannot be shown free
+    return 'unchecked'; // a file that cannot be read (no permission) cannot be shown free
   }
 }
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -498,6 +498,37 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       expect(existsSync(lockFile)).toBe(true);
     } finally {
       _resetRestoreLockForTests();
+      rmSync(lockFile, { force: true });
+    }
+  }, 60_000);
+
+  it('refuses with its own code, naming the lock file, while a holder it cannot check holds the restore lock file', async () => {
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: 'host:elsewhere', bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    try {
+      const error = await expectRefused('restore_lock_unchecked');
+      expect(error).toContain(`remove the file ${RESTORE_LOCK_FILE} in the data directory, then erase.`);
+      expect(error).not.toContain('Wait until');
+      // Read only: the check removed nothing.
+      expect(existsSync(lockFile)).toBe(true);
+    } finally {
+      rmSync(lockFile, { force: true });
+    }
+  }, 60_000);
+
+  it.skipIf(process.getuid?.() === 0)('refuses with the same code, naming the lock file, while the restore lock file cannot be read', async () => {
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: SYSTEM_PROCESS_FACTS.identity(), bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    chmodSync(lockFile, 0o000);
+    try {
+      const error = await expectRefused('restore_lock_unchecked');
+      expect(error).toContain(`remove the file ${RESTORE_LOCK_FILE} in the data directory, then erase.`);
+    } finally {
+      chmodSync(lockFile, 0o600);
       rmSync(lockFile, { force: true });
     }
   }, 60_000);

@@ -68,6 +68,14 @@ describe('the texts, as ux wrote them', () => {
 		return { de, en };
 	};
 
+	it('a restore refused by a lock holder the engine cannot check names the lock file and the way out', () => {
+		const texts = both('backups.restore_lock_unchecked');
+		expect(texts.de).toContain('entferne die Datei .restore-lock im Datenverzeichnis');
+		expect(texts.en).toContain('remove the file .restore-lock in the data directory');
+		// Not the text that tells the user to wait.
+		expect(texts.en).not.toBe(both('backups.restore_running').en);
+	});
+
 	it('a restore refused because a migration import runs', () => {
 		const texts = both('backups.restore_import_running');
 		expect(texts.de).toBe('Es l\u00e4uft gerade ein Migrations-Import, darum wurde diese Wiederherstellung nicht gestartet. Ist der Import fertig, startet die Instanz neu, ob er gelungen ist oder nicht. Danach kannst du die Wiederherstellung noch einmal starten.');

@@ -323,8 +323,9 @@ export interface RestoreResult {
    * `unverified_backup`: refused because the backup's origin is not shown; confirm with `allowUnverified`.
    * `workspace_sidecar_mode`: refused because the backup holds workspace files and the engine runs in shell sidecar mode.
    * `restore_in_progress` / `import_in_progress`: refused at once because a restore or a migration import holds the restore lock.
+   * `restore_lock_unchecked`: refused at once because the restore lock is held by a process this one cannot check; the error names the lock file.
    */
-  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | undefined;
+  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | 'restore_lock_unchecked' | undefined;
   provenance?: BackupProvenance | undefined;
   /**
    * Entries the restore did not write: a name outside the inventory, or one renamed since the
@@ -1098,7 +1099,7 @@ export class BackupManager {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, error: err instanceof Error ? err.message : 'The restore lock could not be taken.' };
     }
     if (heldBy !== null) {
-      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: restoreLockCode(heldBy.holder), error: restoreLockRefusal(heldBy.holder, 'restore', heldBy.unchecked) };
+      return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: restoreLockCode(heldBy.holder, heldBy.unchecked), error: restoreLockRefusal(heldBy.holder, 'restore', heldBy.unchecked) };
     }
     let succeeded = false;
     this._running++;

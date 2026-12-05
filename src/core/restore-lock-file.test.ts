@@ -10,6 +10,7 @@ import {
   RESTORE_LOCK_FILE,
   RESTORE_LOCK_GARBLED_MS,
   RESTORE_LOCK_UNCHECKED,
+  RESTORE_LOCK_UNCHECKED_CODE,
   RESTORE_RUNNING,
   SYSTEM_PROCESS_FACTS,
   _resetRestoreLockForTests,
@@ -17,9 +18,11 @@ import {
   _restoreLockTokenForTests,
   _setRestoreLockFactsForTests,
   releaseRestoreLock,
+  restoreLockCode,
   restoreLockHeld,
   restoreLockHolder,
   restoreLockRefusal,
+  restoreLockState,
   startTicksFromStat,
   takeRestoreLock,
   type ProcessFacts,
@@ -186,6 +189,23 @@ describe('restore lock file: when a holder counts as gone', () => {
     expect(RESTORE_LOCK_UNCHECKED).toContain(RESTORE_LOCK_FILE);
   });
 
+  it('gives a refusal by a holder it cannot check its own code, for a restore and an import alike', () => {
+    expect(restoreLockCode('restore', true)).toBe(RESTORE_LOCK_UNCHECKED_CODE);
+    expect(restoreLockCode('import', true)).toBe(RESTORE_LOCK_UNCHECKED_CODE);
+    expect(RESTORE_LOCK_UNCHECKED_CODE).toBe('restore_lock_unchecked');
+    // Control: a holder it can check keeps the code that names it.
+    expect(restoreLockCode('restore')).toBe('restore_in_progress');
+    expect(restoreLockCode('import', false)).toBe('import_in_progress');
+  });
+
+  it('a restore refused by a holder it cannot check returns that code and the text naming the file', async () => {
+    writeForeignLock({ identity: 'host:elsewhere' });
+    const m = new BackupManager(data, { backupDir: join(tmp, 'backups'), retentionDays: 30, encrypt: false }, null);
+    const refused = await m.restoreBackup(join(tmp, 'no-such-backup'));
+    expect(refused).toEqual({ success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: 0, code: RESTORE_LOCK_UNCHECKED_CODE, error: RESTORE_LOCK_UNCHECKED });
+    expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ token: 'someone-else' });
+  });
+
   it('a holder alive whose start time cannot be read is held and unchecked', () => {
     writeForeignLock();
     _setRestoreLockFactsForTests(facts({ startTicks: () => null }));
@@ -296,6 +316,34 @@ describe('restore lock file: when a holder counts as gone', () => {
     }
     expect(takeRestoreLock('import', data)).toBeNull();
     expect(JSON.parse(readFileSync(lockPath(), 'utf8'))).toMatchObject({ who: 'import', pid: process.pid });
+  });
+
+  it('restoreLockState tells a holder it cannot check from one it can, and both from a free lock', () => {
+    expect(restoreLockState(data)).toBe('free');
+    writeForeignLock();
+    _setRestoreLockFactsForTests(facts());
+    expect(restoreLockState(data)).toBe('held');
+    _setRestoreLockFactsForTests(facts({ startTicks: () => null }));
+    expect(restoreLockState(data)).toBe('unchecked');
+    writeForeignLock({ identity: 'host:elsewhere' });
+    expect(restoreLockState(data)).toBe('unchecked');
+    _setRestoreLockFactsForTests(facts({ alive: () => false }));
+    writeForeignLock();
+    expect(restoreLockState(data)).toBe('free');
+    rmSync(lockPath());
+    // Held in this process: no file to judge, and never unchecked.
+    expect(takeRestoreLock('restore', data)).toBeNull();
+    expect(restoreLockState(data)).toBe('held');
+  });
+
+  it.skipIf(process.getuid?.() === 0)('restoreLockState counts a lock file it cannot read as unchecked', () => {
+    writeForeignLock();
+    chmodSync(lockPath(), 0o000);
+    try {
+      expect(restoreLockState(data)).toBe('unchecked');
+    } finally {
+      chmodSync(lockPath(), 0o600);
+    }
   });
 
   it('restoreLockHeld reads the lock without taking or removing it', () => {

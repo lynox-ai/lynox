@@ -142,6 +142,9 @@
 				addToast(t('backups.restore_running'), 'error', 12000);
 			} else if (outcome.kind === 'import_running') {
 				addToast(t('backups.restore_import_running'), 'error', 12000);
+			} else if (outcome.kind === 'lock_unchecked') {
+				// It names a file to remove: shown longer than the notices that only say to wait.
+				addToast(t('backups.restore_lock_unchecked'), 'error', 20000);
 			} else {
 				addToast(outcome.error ?? t('backups.restore_failed'), 'error', 6000);
 			}
