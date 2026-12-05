@@ -540,8 +540,10 @@ describe('the shutdown before a migration restore', () => {
     } as ServerResponse['writeHead']);
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     try {
-      await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } }).catch(() => undefined);
+      const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
       expect(thrown, 'the failure answer threw').toBe(1);
+      expect(res.status).toBe(500);
+      expect(restoreLockHolder()).toBe('import');
       await new Promise((r) => setTimeout(r, 1100));
       expect(exit).toHaveBeenCalledWith(1);
     } finally {
