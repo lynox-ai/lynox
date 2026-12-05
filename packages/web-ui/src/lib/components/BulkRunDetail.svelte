@@ -1388,7 +1388,7 @@
 						<p class="text-sm" data-testid="bulk-unchecked-count">{uncheckedCount}</p>
 					{/if}
 					{#if probeName?.adminUrl}
-						<a class="text-sm underline hover:text-text" href={probeName.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-probe-admin">{tf('bulk.target.product', { n: probeName.number ?? '' })}<span aria-hidden="true"> ↗</span></a>
+						<a class="text-sm underline hover:text-text" href={probeName.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-probe-admin">{bulkTargetLabel(run.targetSystem, { key: run.probe.key }, i18n)}<span aria-hidden="true"> ↗</span></a>
 					{/if}
 					<label class="flex gap-2 items-start text-sm">
 						<input type="checkbox" bind:checked={probeOk} class="mt-1" />
