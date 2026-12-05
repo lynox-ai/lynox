@@ -7860,7 +7860,8 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false,
     executionMode: 'orchestrated', template: false, mode: 'autonomous', confirmedAt: '2026-06-24T00:00:00.000Z',
   };
-  async function setup(originOwner: string, authorship: unknown = OWNER_WORKFLOW): Promise<{ loop: WorkerLoop; router: NotificationRouter; task: TriggerRecord }> {
+  // `authorship` is wrapped: an explicit `undefined` would take a default parameter's value.
+  async function setup(originOwner: string, authorship: { value: unknown } = { value: OWNER_WORKFLOW }): Promise<{ loop: WorkerLoop; router: NotificationRouter; task: TriggerRecord }> {
     const { _resetPipelineStore, storePipeline } = await import('../tools/builtin/pipeline.js');
     _resetPipelineStore();
     storePipeline(WF_TEMPLATE.id, JSON.parse(JSON.stringify(WF_TEMPLATE)) as PlannedPipeline);
@@ -7873,7 +7874,7 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
       getRunHistory: () => ({
         getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(),
         getPlannedPipeline: () => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) }),
-        getWorkflowAuthorship: () => authorship,
+        getWorkflowAuthorship: () => authorship.value,
       }),
       getToolContext: () => ({ containment: { containedThreadIds: (ids: readonly string[]) => new Set(ids) } }),
       getBulkLedger: () => null,
@@ -7904,12 +7905,16 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
 
   // Refused before it runs (here: who set up its workflow cannot be read): the end of a run that did not run.
   it('a run refused before it starts tells them under the name, not the title', async () => {
-    const { loop, router, task } = await setup('owner', undefined);
+    const { loop, router, task } = await setup('owner', { value: undefined });
+    // The run must not reach its workflow: a start would be another path than the refusal.
+    (loop as unknown as Loop).executePipeline = async () => { throw new Error('the refused run started'); };
     const mint = loop.claimHandRunMinter();
     expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
     await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
     const [m] = sent(router);
     expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `\u2717 ${NAME}`]);
+    // The refusal's own words: the run ended at the gate, not in its workflow.
+    expect(m!.body).toContain(WORKER_NOTICES.en.planAuthorsUnreadable);
     expect(JSON.stringify(m)).not.toContain(task.title);
   });
 

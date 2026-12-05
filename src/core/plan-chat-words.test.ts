@@ -99,17 +99,19 @@ describe('the trigger routes and the worker loop\'s pushes follow the same rule'
 
   it('both call planChatUnreadable, and nothing else reads the chats a workflow ran from', () => {
     expect(body('../server/http-api.ts', '  private _planChatUnreadable(')).toMatch(/\bplanChatUnreadable\(trigger, /);
-    expect(body('./worker-loop.ts', '  #planNameFor(')).toMatch(/\bplanChatUnreadable\(task, /);
+    expect(body('./worker-loop.ts', '  #planHiddenFrom(')).toMatch(/\bplanChatUnreadable\(task, /);
+    expect(body('./worker-loop.ts', '  #planNameFor(')).toMatch(/this\.#planHiddenFrom\(task, reader\)/);
     // One person's reading: the route's and a push's to that person alone.
     expect(body('../server/http-api.ts', '  private _unreadableChats(')).toMatch(/\bchatsReaderCannotRead\(principal, /);
-    expect(body('./worker-loop.ts', '  #planNameFor(')).toMatch(/\bchatsReaderCannotRead\(reader, /);
+    expect(body('./worker-loop.ts', '  #planHiddenFrom(')).toMatch(/\bchatsReaderCannotRead\(reader, /);
     // The question's thread and push are named for the person the run is for.
     const questions = body('./worker-loop.ts', '  #workflowQuestions(');
     expect(questions).toMatch(/const name = this\.#planNameFor\(task, runAs\);/);
     expect(questions).toMatch(/\n\s+title: othersPlan \? [^\n]+ : name,\n/);
     // The line above the question leaves a replaced name out instead of quoting it as the workflow's;
     // a name that is the title stays quoted (`questionFrom`).
-    expect(questions).toMatch(/titleLine: othersPlan \? notices\.helperQuestionFrom : name !== task\.title \? notices\.questionFromUnshared : notices\.questionFrom\(name\),/);
+    expect(questions).toMatch(/const hidden = this\.#planHiddenFrom\(task, runAs\);/);
+    expect(questions).toMatch(/titleLine: othersPlan \? notices\.helperQuestionFrom : hidden \? notices\.questionFromUnshared : notices\.questionFrom\(name\),/);
     for (const file of ['../server/http-api.ts', './worker-loop.ts']) {
       expect(readFileSync(new URL(file, import.meta.url), 'utf8')).not.toMatch(/getWorkflowOriginChats\(/);
     }

@@ -100,6 +100,7 @@ interface Harness {
   records: Array<[string, string, string]>;
   escalations: () => number;
   escalationBodies: string[];
+  escalationAudiences: Array<string | undefined>;
   deliveries: string[];
   startChats: unknown[];
   parks: unknown[];
@@ -115,12 +116,20 @@ function makeHarness(o?: {
   pushOutcome?: 'delivered' | 'failed';
   /** The schedule's title. */
   title?: string;
+  /** The workflow ran from one contained chat, opened by this principal tag. */
+  originChatBy?: string;
 }): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-wfask-'));
   const history = new RunHistory(join(dir, 'history.db'));
   cleanups.push(() => { try { history.close(); } catch { /* closed */ } rmSync(dir, { recursive: true, force: true }); });
   const prompts = new PromptStore(history.getDb());
   const threads = new ThreadStore(history.getDb());
+  if (o?.originChatBy !== undefined) threads.createThread('c-origin', { created_by: o.originChatBy });
+  const originReads = o?.originChatBy === undefined ? {} : {
+    getWorkflowExact: () => ({ id: 'wf-asks', template: false }),
+    getWorkflowOriginChats: () => ['c-origin'],
+    getPipelineRunOrigins: () => new Map<string, string>(),
+  };
 
   // In the module cache, as `worker-loop-stop.test.ts` does: a trigger in the store would have
   // its workflow link nulled by an FK this file cannot satisfy.
@@ -160,10 +169,12 @@ function makeHarness(o?: {
   const parks: unknown[] = [];
   let escalations = 0;
   const escalationBodies: string[] = [];
+  const escalationAudiences: Array<string | undefined> = [];
   const engine = {
     getTaskManager: () => manager,
-    getToolContext: () => ({ containment: null }),
+    getToolContext: () => ({ containment: o?.originChatBy === undefined ? null : { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((id) => id === 'c-origin')) } }),
     getRunHistory: () => ({
+      ...originReads,
       getTrigger: () => task, updateTrigger: (_id: string, patch: unknown) => { parks.push(patch); },
       // The owner saved the workflow: no mandate it depends on.
       getWorkflowAuthorship: () => ({ createdBy: null, createdMandateId: null, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null, createdAt: '2026-01-01 00:00:00' }),
@@ -175,7 +186,7 @@ function makeHarness(o?: {
     getSecretStore: () => null,
     getUserConfig: () => ({}),
     workerRunModelOverride: () => ({}),
-    escalateToUser: (e: { body: string }) => { escalations++; escalationBodies.push(e.body); return null; },
+    escalateToUser: (e: { body: string; audience?: string }) => { escalations++; escalationBodies.push(e.body); escalationAudiences.push(e.audience); return null; },
     escalationReporter: o?.reporter ?? ((caller?: (d: DeliverySummary) => void) => (d: DeliverySummary) => { caller?.(d); }),
     getMandateEnds: () => ({ isLive: () => true }),
     getAuditLog: () => ({ record: () => {} }),
@@ -189,7 +200,7 @@ function makeHarness(o?: {
   } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000, o?.taskTimeoutMs);
   loops.push(loop);
-  return { loop, prompts, threads, records, escalations: () => escalations, escalationBodies, deliveries, startChats, parks, leaseReleases: () => leaseReleases, notified };
+  return { loop, prompts, threads, records, escalations: () => escalations, escalationBodies, escalationAudiences, deliveries, startChats, parks, leaseReleases: () => leaseReleases, notified };
 }
 
 const APPROVAL_STORE = { tag: 'approval-store' };
@@ -535,6 +546,52 @@ describe('a scheduled workflow that asks its owner', () => {
     await waitUntil('the run to end', () => h.records.length > 0);
     expect(wf.calls).toEqual([]);
     expect(h.records[0]![2]).toBe('failed');
+  });
+});
+
+// A plan whose workflow ran from a contained chat: the people with access read it by the name
+// `unsharedChatPlan`, in the title and in the result's lines that name the plan.
+describe('a workflow plan from a contained chat, as the people with access read its end', () => {
+  const TITLE = 'Quarterly invoices for Mueller';
+  const NAME = WORKER_NOTICES.en.unsharedChatPlan;
+  const REFUSAL = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
+
+  it('every grant reads the end without the title, in its title and in the lines of a refused send', async () => {
+    const h = makeHarness({ title: TITLE, originChatBy: 'owner' });
+    wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [REFUSAL] });
+    void h.loop.tick();
+    await waitUntil('the end to be pushed', () => h.notified.some((m) => m.audience === 'all_mandates'));
+    const owner = h.notified.find((m) => m.audience === 'owner')!;
+    const grants = h.notified.find((m) => m.audience === 'all_mandates')!;
+    expect(owner.title).toBe(`\u2713 ${TITLE}`);
+    expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
+    expect(grants.title).toBe(`\u2713 ${NAME}`);
+    expect(grants.body).toContain(`The trigger "${NAME}" did not send to "x@evil.example"`);
+    expect(JSON.stringify(grants)).not.toContain('Mueller');
+  });
+
+  it('a failed run of a plan for a person with access, from their own contained chat, tells them; the escalation stays the owner\'s', async () => {
+    const h = makeHarness({ title: TITLE, mandatePlan: true, originChatBy: 'mandate:eva@kanzlei.example' });
+    wf.step = async (opts) => ({ ok: true, status: 'failed', error: 'step two threw', runId: opts.runId });
+    void h.loop.tick();
+    await waitUntil('the failure to be pushed', () => h.notified.some((m) => m.audience === 'mandates'));
+    expect(h.escalationAudiences).toEqual(['owner']);
+    const told = h.notified.filter((m) => m.audience === 'mandates');
+    expect(told.map((m) => [m.mandateId, m.title, m.body])).toEqual([
+      ['TEST-GRANT-EVA', `\u2717 ${TITLE}`, WORKER_NOTICES.en.workflowIncomplete(TITLE, 'failed')],
+    ]);
+    // Its errors stay in the run, as the throw path leaves them out for this push.
+    expect(JSON.stringify(told)).not.toContain('step two threw');
+  });
+
+  it('CONTROL: a failed run of such a plan from a chat that person may not read tells them nothing', async () => {
+    const h = makeHarness({ title: TITLE, mandatePlan: true, originChatBy: 'owner' });
+    wf.step = async (opts) => ({ ok: true, status: 'failed', error: 'step two threw', runId: opts.runId });
+    void h.loop.tick();
+    await waitUntil('the escalation', () => h.escalations() > 0);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(h.escalationAudiences).toEqual(['owner']);
+    expect(h.notified.filter((m) => m.audience === 'mandates')).toEqual([]);
   });
 });
 
