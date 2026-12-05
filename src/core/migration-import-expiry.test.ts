@@ -61,6 +61,7 @@ describe('a migration session that expires releases the parts it received', () =
 
     // At the timeout itself the session still counts as active (`isActive` ends it only past it).
     vi.advanceTimersByTime(SESSION_MS);
+    expect(importer.isActive).toBe(true);
     expect(held(importer)).toHaveLength(parts.length);
     expect(parts.some((p) => !zeroed(p))).toBe(true);
 
@@ -87,8 +88,8 @@ describe('a migration session that expires releases the parts it received', () =
     expect(importer.isActive).toBe(true);
   });
 
-  it('keeps a session a restore runs on past its expiry', () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  it('keeps a session held for a restore past its expiry', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const importer = new MigrationImporter({ lynoxDir: tmp(), vaultKey: DST_VAULT });
     receive(importer);
     const parts = held(importer);
@@ -97,6 +98,9 @@ describe('a migration session that expires releases the parts it received', () =
     vi.advanceTimersByTime(SESSION_MS + 1);
     expect(held(importer)).toHaveLength(parts.length);
     expect(parts.some((p) => !zeroed(p))).toBe(true);
+    // Also when a request looks at the session after its time.
+    expect(importer.isActive).toBe(true);
+    expect(held(importer)).toHaveLength(parts.length);
     importer.cleanup();
     expect(parts.every(zeroed)).toBe(true);
   });

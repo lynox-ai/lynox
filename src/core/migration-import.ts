@@ -398,7 +398,8 @@ export class MigrationImporter {
   /** Whether a migration session is currently active. */
   get isActive(): boolean {
     if (!this.session) return false;
-    if (Date.now() - this.session.createdAt > SESSION_TIMEOUT_MS) {
+    // A session a restore runs on stays until the restore's own cleanup or the process's end.
+    if (!this.session.heldForRestore && Date.now() - this.session.createdAt > SESSION_TIMEOUT_MS) {
       this.cleanup();
       return false;
     }
