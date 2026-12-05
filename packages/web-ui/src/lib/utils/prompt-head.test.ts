@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { contentBottomOf, contentLeftBelow, linesBelow, type TailNode, linesLeftBelow, promptFieldTooLow, readOnStep, splitPromptHead } from './prompt-head.js';
+import { contentBottomOf, contentLeftBelow, linesBelow, type TailNode, linesLeftBelow, promptFieldTooLow, readOnLineStep, readOnStep, splitPromptHead } from './prompt-head.js';
 
 const many = Array.from({ length: 3 }, (_, i) => `rm -rf ./release/build-${i + 1}/artifacts`).join('\n');
 
@@ -78,6 +78,45 @@ describe('linesBelow', () => {
 	});
 	it('adds up a long cut line and the short lines below it', () => {
 		expect(linesBelow([box(0, 138), box(138, 161), box(161, 184), box(184, 207)], 92, 23)).toBe(2 + 3);
+	});
+	it('counts a long line cut through one of its screen lines with that one whole', () => {
+		expect(linesBelow([box(0, 240)], 90, 20)).toBe(8);
+	});
+	it('is zero once the end is in view', () => {
+		expect(linesBelow([box(-400, -380), box(-20, 0), box(0, 20)], 192, 20)).toBe(0);
+		expect(linesBelow([], 192, 20)).toBe(0);
+	});
+});
+
+describe('readOnLineStep', () => {
+	// Lines of 23 px stacked from the box's top at 40 px, moved up by `scrolled`; each value line
+	// takes `wraps` screen lines. The box shows `client` px of them.
+	const LINE = 23;
+	const TOP = 40;
+	const lines = (n: number, scrolled = 0, wraps = 1) => Array.from({ length: n }, (_, i) => box(TOP + i * wraps * LINE - scrolled, TOP + (i + 1) * wraps * LINE - scrolled));
+
+	it('goes on to the line cut at the edge, so it stands whole at the top', () => {
+		expect(readOnLineStep(lines(14), TOP, 100, 0, LINE)).toBe(4 * LINE);
+	});
+	it('goes on to the first line that reaches under the fade, even by a little', () => {
+		expect(readOnLineStep(lines(14), TOP, 100, 32, LINE)).toBe(2 * LINE);
+	});
+	it('takes a line that ends right at the edge as seen', () => {
+		expect(readOnLineStep(lines(14), TOP, 4 * LINE, 0, LINE)).toBe(4 * LINE);
+	});
+	it('goes on from where the box already stands', () => {
+		expect(readOnLineStep(lines(14, 30), TOP, 100, 0, LINE)).toBe(5 * LINE - 30);
+		expect(readOnLineStep(lines(14, 10), TOP, 30, 0, LINE)).toBe(LINE - 10);
+	});
+	it('reads one long wrapped line on by whole screen lines from its own top', () => {
+		expect(readOnLineStep(lines(1, 0, 12), TOP, 100, 0, LINE)).toBe(4 * LINE);
+		expect(readOnLineStep(lines(1, 30, 12), TOP, 100, 0, LINE)).toBe(5 * LINE - 30);
+		expect(readOnLineStep(lines(1, 0, 12), TOP, 100, 32, LINE)).toBe(2 * LINE);
+	});
+	it('without a line below, goes on by the box less the fade, at least a line', () => {
+		expect(readOnLineStep([], TOP, 100, 32, LINE)).toBe(100 - 32);
+		expect(readOnLineStep([], TOP, 100, 0, LINE)).toBe(100 - LINE);
+		expect(readOnLineStep([], TOP, 10, 0, LINE)).toBe(LINE);
 	});
 });
 

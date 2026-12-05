@@ -310,7 +310,7 @@ describe('a long rule stays in a bounded box at every place it is shown', () => 
 	});
 
 	const readMore = (): HTMLButtonElement | null => target.querySelector('[data-testid="bulk-rule-read-more"]');
-	const moreText = (n: number): string => (n === 1 ? t('bulk.rule_read_more_one') : t('bulk.rule_read_more').replace('{n}', String(n)));
+	const moreText = (n: number): string => (n === 1 ? t('common.read_more_lines_one') : t('common.read_more_lines').replace('{n}', String(n)));
 
 	function boundedBox(place: string): Element {
 		const box = target.querySelector(`[data-testid="${place}"] [data-testid="bulk-rule-box"]`);
@@ -361,17 +361,32 @@ describe('a long rule stays in a bounded box at every place it is shown', () => 
 		expect(buttonAfter(box, t('bulk.restart.judge'))).toBe(true);
 	});
 
-	it('reads on by the box less one line, counts down, and goes away at the end', async () => {
+	it('reads on to the line cut at the edge, counts down, and goes away at the end', async () => {
 		await render({ ...atStart, judgeRule: longRule });
 		const box = target.querySelector<HTMLElement>('[data-testid="bulk-rule-box"]')!;
 		readMore()!.click();
-		// 192 less one line of 20: the tenth line, cut at the edge, now stands whole at the top.
-		expect(box.scrollTop).toBe(BOX - LINE);
+		// Nine lines of 20 are whole in the box of 192; the tenth, cut at the edge, now stands whole at the top.
+		expect(box.scrollTop).toBe(9 * LINE);
 		await vi.waitFor(() => expect(readMore()?.textContent).toBe(`${moreText(LONG_LINES - 18)} ↓`));
 		box.scrollTop = box.scrollHeight;
 		box.dispatchEvent(new Event('scroll'));
 		await vi.waitFor(() => expect(readMore()).toBeNull());
 		expect(target.querySelector('[data-testid="bulk-rule-fade"]')).toBeNull();
+	});
+
+	it('reads on to the first line that reaches under the fade', async () => {
+		const realOffset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+		Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get(this: HTMLElement) { return this.getAttribute('data-testid') === 'bulk-rule-fade' ? 32 : 0; } });
+		try {
+			await render({ ...atStart, judgeRule: longRule });
+			const box = target.querySelector<HTMLElement>('[data-testid="bulk-rule-box"]')!;
+			readMore()!.click();
+			// The fade covers 160 to 192: the eighth line ends at 160 and is seen, the ninth goes to the top.
+			expect(box.scrollTop).toBe(8 * LINE);
+		} finally {
+			if (realOffset) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', realOffset);
+			else delete (HTMLElement.prototype as { offsetHeight?: unknown }).offsetHeight;
+		}
 	});
 
 	it('counts again when the lines change height while the box keeps its own, as after a font swap', async () => {
@@ -387,9 +402,8 @@ describe('a long rule stays in a bounded box at every place it is shown', () => 
 		// Ten lines: the tenth is cut at the box's edge.
 		await render({ ...atStart, judgeRule: { ...longRule!, rule: Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n') } });
 		const box = target.querySelector('[data-testid="bulk-rule-box"]')!;
-		const lines = box.querySelector('[data-rule-line]')!.parentElement!;
 		expect(watched).toContain(box);
-		expect(watched).toContain(lines);
+		for (const line of box.querySelectorAll('[data-rule-line]')) expect(watched).toContain(line);
 		expect(readMore()?.textContent).toBe(`${moreText(1)} ↓`);
 		// The new font wraps every line onto two screen lines; the box stays at its bound.
 		const plain = layout.getBoundingClientRect.value as (this: HTMLElement) => DOMRect;

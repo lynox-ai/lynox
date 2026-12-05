@@ -21,7 +21,7 @@
 	/** Lines of the value not wholly in view below the field's edge. */
 	let below = $state(0);
 
-	const label = $derived(below === 1 ? t('chat.prompt_read_more_one') : tf('chat.prompt_read_more', { n: String(below) }));
+	const label = $derived(below === 1 ? t('common.read_more_lines_one') : tf('common.read_more_lines', { n: String(below) }));
 
 	function measure(): void {
 		const el = field;
