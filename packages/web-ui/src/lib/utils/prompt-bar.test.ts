@@ -23,6 +23,15 @@ describe('the answer bar shows a confirmation as one line of words', () => {
 		expect(shown([f('**Befehl:**\n\n```\n'), v('rm -rf /tmp/x'), f('\n```\n\n**Ziel:** '), v('srv1'), f('\n\n> > '), v('tief'), f('\n\n**Ende:** '), v('ok')])).toBe('Befehl: Ziel: [srv1] Ende: [ok]');
 	});
 
+	it('clears values and frames of both slot characters, so neither can force or shift a reading', () => {
+		const block = String.fromCodePoint(0xe001);
+		expect(shown([f(`**A:** ${block}`), v(`x${block}y`), f('\n\n> '), v('Text'), f('\n\n**B:** '), v('z')])).toBe('A: [xy] B: [z]');
+	});
+
+	it('keeps a value in a list item outside any quote boxed', () => {
+		expect(shown([f('**Zugriffe:**\n\n- '), v('crm.read')])).toBe('Zugriffe: [crm.read]');
+	});
+
 	it('keeps a value in an inline code span, as the card boxes it', () => {
 		expect(shown([f('**Datei:** `'), v('report.pdf'), f('`')])).toBe('Datei: [report.pdf]');
 	});
