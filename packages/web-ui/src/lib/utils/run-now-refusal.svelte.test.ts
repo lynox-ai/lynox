@@ -5,8 +5,10 @@ import { setLocale, getLocale } from '../i18n.svelte.js';
 const before = getLocale();
 afterEach(() => setLocale(before));
 
-const OWNER: RunNowRow = { pausedWho: undefined, stoppable: false, ownerActs: true };
+const OWNER: RunNowRow = { pausedWho: undefined, stoppable: false, ownerActs: true, stampable: true };
 const HELPER: RunNowRow = { ...OWNER, ownerActs: false };
+// A bulk run's trigger: the row has no confirm button, its approval is in the run's preview.
+const BULK: RunNowRow = { ...OWNER, stampable: false };
 
 describe('Run now\'s toast for a 409', () => {
 	it.each([
@@ -16,6 +18,9 @@ describe('Run now\'s toast for a 409', () => {
 		['en', 'awaits_owner_stamp', OWNER, 'Someone you gave access set up or changed this plan. It starts only once you confirm it with “Confirm” in its row.'],
 		['de', 'awaits_owner_stamp', HELPER, 'Läuft erst, wenn der Inhaber diesen Plan bestätigt.'],
 		['en', 'awaits_owner_stamp', HELPER, 'Runs only once the owner confirms this plan.'],
+		['de', 'awaits_owner_stamp', BULK, 'Gehört zu einem Bulk-Lauf. Freigeben kannst du ihn in der Vorschau des Laufs.'],
+		['en', 'awaits_owner_stamp', BULK, "Belongs to a bulk run. You approve it in the run's preview."],
+		['de', 'awaits_owner_stamp', { ...BULK, ownerActs: false }, 'Läuft erst, wenn der Inhaber diesen Plan bestätigt.'],
 		['de', 'runs_on_events', OWNER, 'Dieser Plan startet, wenn sein Dienst ein Ereignis schickt. Von Hand lässt er sich nicht starten.'],
 		['en', 'runs_on_events', OWNER, 'This plan starts when its service sends an event. It cannot be started by hand.'],
 		['de', 'awaiting_answer', OWNER, 'Diese Aufgabe wartet auf deine Antwort — beantworte ihre Frage, statt sie neu zu starten.'],

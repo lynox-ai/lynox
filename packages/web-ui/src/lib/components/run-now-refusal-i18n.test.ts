@@ -5,10 +5,10 @@ import { fileURLToPath } from 'node:url';
 /**
  * The wire between the engine's refusal CODE and a sentence the owner can read.
  *
- * `POST /api/triggers/:id/run` has two different 409s: a run that is in flight, and a
- * trigger parked on a question the owner has not answered. They want opposite next moves
- * — wait, or go and answer it — and the engine distinguishes them with a `code` in the
- * body.
+ * `POST /api/triggers/:id/run` answers several different 409s — a run in flight, a trigger
+ * parked on a question, a plan waiting for the owner's confirmation, a plan that starts on
+ * events, a paused plan — and they want different next moves. The engine tells them apart
+ * with a `code` in the body; a code the view does not know gets a line that claims nothing.
  *
  * ⛔ WHY THIS FILE EXISTS. The view's 409 branch showed ONE fixed string and never read
  * the body, so the second sentence was composed in `http-api.ts` and shown to nobody: the
@@ -45,7 +45,9 @@ function runRoute(): string {
  * differ.
  */
 function conflictCodes(handler: string): { codes: string[]; conflicts: number } {
-  const codes = [...handler.matchAll(/errorResponse\(res, 409, [^;]*?, '([a-z_]+)'[,)]/g)].map((m) => m[1]!);
+  // The code is the literal right before the statement's end, or before one last argument:
+  // a quoted word inside the message (`f(x, 'y')`) is not read as one.
+  const codes = [...handler.matchAll(/errorResponse\(res, 409, [^;]*?, '([a-z_]+)'(?:, [^;]*)?\);/g)].map((m) => m[1]!);
   return { codes, conflicts: handler.split('errorResponse(res, 409,').length - 1 };
 }
 
@@ -109,7 +111,7 @@ describe('the Run-now refusal reaches its owner', () => {
     for (const code of lines) expect(UTIL, `the helper has a case for ${code}`).toContain(`case '${code}':`);
     // The view hands the helper what it knows of the row: who set a paused plan up, whether
     // the row offers "Stop run", and whether the reader is the owner who confirms plans.
-    expect(VIEW).toContain('runNowRefusalText(body, { pausedWho: trigger.paused_who, stoppable: trigger.stoppable === true, ownerActs })');
+    expect(VIEW).toContain('runNowRefusalText(body, { pausedWho: trigger.paused_who, stoppable: trigger.stoppable === true, ownerActs, stampable: stampable(trigger) })');
     // And "already running" is the line of that one code, not of the default.
     expect(UTIL).toMatch(/case 'already_running':\s*return t\('triggers\.run_already'\);/);
     expect(UTIL).toMatch(/default:\s*return t\('triggers\.run_not_started'\);/);
@@ -122,8 +124,8 @@ describe('the Run-now refusal reaches its owner', () => {
   });
 
   it('control: the reader of the route catches a 409 without a code', () => {
-    const read = conflictCodes("errorResponse(res, 409, 'a', 'x_y'); errorResponse(res, 409, `b ${c}`, undefined, { c }); errorResponse(res, 409, f(g['h']!), 'z');");
-    expect(read).toEqual({ codes: ['x_y', 'z'], conflicts: 3 });
+    const read = conflictCodes("errorResponse(res, 409, 'a', 'x_y'); errorResponse(res, 409, `b ${c}`, undefined, { c }); errorResponse(res, 409, f(g['h']!), 'z'); errorResponse(res, 409, m(x, 'w'), codeVar); errorResponse(res, 409, 'd', 'v', { e });");
+    expect(read).toEqual({ codes: ['x_y', 'z', 'v'], conflicts: 5 });
   });
 
   it('a wait on another person\'s test question has its own code, and the view names the tester from it', () => {

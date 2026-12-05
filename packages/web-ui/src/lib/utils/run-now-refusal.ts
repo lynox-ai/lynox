@@ -10,6 +10,8 @@ export interface RunNowRow {
 	stoppable: boolean;
 	/** The reader is the owner, who confirms plans; anyone else is told who does. */
 	ownerActs: boolean;
+	/** The row offers the confirm button (`stampable`); a bulk run's trigger is approved in its preview. */
+	stampable: boolean;
 }
 
 /**
@@ -40,8 +42,10 @@ export function runNowRefusalText(body: unknown, row: RunNowRow): string {
 			return who !== '' ? tf('triggers.run_paused', { who }) : t('triggers.run_paused_anon');
 		}
 		case 'awaits_owner_stamp':
-			// The owner confirms it with the row's own button; anyone else is told who does.
-			return row.ownerActs ? tf('triggers.run_awaits_stamp', { button: t('triggers.confirm') }) : t('triggers.confirm_owner_only_notice');
+			// The owner confirms it with the row's own button, or a bulk run's trigger in the run's
+			// preview, as the row's own hint says; anyone else is told who confirms.
+			if (!row.ownerActs) return t('triggers.confirm_owner_only_notice');
+			return row.stampable ? tf('triggers.run_awaits_stamp', { button: t('triggers.confirm') }) : t('triggers.awaiting_hint_bulk');
 		case 'runs_on_events':
 			return t('triggers.run_on_events');
 		default:
