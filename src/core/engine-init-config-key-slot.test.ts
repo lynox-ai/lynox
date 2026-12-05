@@ -6,6 +6,7 @@ import { initSecrets } from './engine-init.js';
 import { SecretVault, getVaultDbPath } from './secret-vault.js';
 import { getLynoxDir } from './config.js';
 import { resolveProviderApiKey } from './llm/provider-keys.js';
+import { SecretStore } from './secret-store.js';
 import type { LynoxUserConfig } from '../types/index.js';
 
 /**
@@ -104,6 +105,14 @@ describe('initSecrets — a config key moves into the vault only under its own p
     expect(anthropicKey).toBeUndefined();
   });
 
+  it('on a vertex base keeps the key in config.json, and an Anthropic slot gets nothing', () => {
+    const config: LynoxUserConfig = { provider: 'vertex', api_key: KEY };
+    const { anthropicKey } = boot(config);
+    expect(vaultAnthropicKey()).toBeNull();
+    expect(configFile()['api_key']).toBe(KEY);
+    expect(anthropicKey).toBeUndefined();
+  });
+
   it('on a pool tier keeps the key in config.json and out of the Anthropic name', () => {
     vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
     const config: LynoxUserConfig = { provider: 'anthropic', api_key: KEY };
@@ -127,5 +136,47 @@ describe('initSecrets — a config key moves into the vault only under its own p
     expect(vaultAnthropicKey()).toBe(KEY);
     expect(configFile()['api_key']).toBeUndefined();
     expect(anthropicKey).toBe(KEY);
+  });
+});
+
+/**
+ * The secret store lists the config's `api_key` under the Anthropic name only on an Anthropic
+ * base. On another base the value is not listed, shown or handed out under that name, but the
+ * maskers still hide it and the detectors still find it.
+ */
+describe('SecretStore — the config key of another provider is masked, never listed as the Anthropic key', () => {
+  const KEY = 'plain-config-key-for-masking';
+
+  beforeEach(() => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '');
+    vi.stubEnv('LYNOX_BILLING_TIER', '');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  for (const provider of ['openai', 'custom', 'vertex'] as const) {
+    it(`on a ${provider} base does not list, show or hand out the key as the Anthropic key, even once consented to`, () => {
+      const store = new SecretStore({ provider, api_key: KEY });
+      store.recordConsent('ANTHROPIC_API_KEY');
+      expect(store.listNames()).not.toContain('ANTHROPIC_API_KEY');
+      expect(store.getMasked('ANTHROPIC_API_KEY')).toBeNull();
+      expect(store.resolve('ANTHROPIC_API_KEY')).toBeNull();
+    });
+
+    it(`on a ${provider} base still masks and detects the key`, () => {
+      const store = new SecretStore({ provider, api_key: KEY });
+      expect(store.containsSecret(`before ${KEY} after`)).toBe(true);
+      expect(store.maskSecrets(`before ${KEY} after`)).not.toContain(KEY);
+    });
+  }
+
+  it('CONTROL: on an Anthropic base lists the key under the Anthropic name and masks it', () => {
+    const store = new SecretStore({ provider: 'anthropic', api_key: KEY });
+    store.recordConsent('ANTHROPIC_API_KEY');
+    expect(store.listNames()).toContain('ANTHROPIC_API_KEY');
+    expect(store.resolve('ANTHROPIC_API_KEY')).toBe(KEY);
+    expect(store.containsSecret(`before ${KEY} after`)).toBe(true);
   });
 });
