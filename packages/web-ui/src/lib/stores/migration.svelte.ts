@@ -119,8 +119,9 @@ function fail(code: string, from: { retry: MigrationRetry; params?: MigrationErr
 }
 
 /**
- * The retry of one of the wizard's own codes. A cancel gives `check`: the engine carries on after
- * the browser stops listening, so whether the target restored the data is not known.
+ * The retry of one of the wizard's own codes. A cancel gives `check`: the engine stops before its
+ * next step, but a restore request already on its way runs, so whether the target restored the
+ * data is not known.
  */
 function browserRetry(code: keyof typeof MIGRATION_BROWSER_CODES): MigrationRetry {
 	return MIGRATION_BROWSER_CODES[code];
@@ -208,7 +209,7 @@ export async function startMigration(): Promise<void> {
 	doneSkipped = [];
 
 	abortController = new AbortController();
-	// Set once the engine has taken the request: from then on it carries on without the browser.
+	// Set once the engine has taken the request: from then on a step already on its way runs to its end.
 	let taken = false;
 
 	try {
