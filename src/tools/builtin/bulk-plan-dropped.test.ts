@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bulkPlanTool } from './bulk.js';
+import { bulkPlanTool, formatDropped } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { BulkLedger, BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS } from '../../core/bulk-ledger.js';
 import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
@@ -44,7 +44,7 @@ const planList = (): Promise<string> => bulkPlanTool.handler({
 /** Whether the answer names `id` as dropped and the run is gone from the ledger. */
 function namedAsDropped(answer: string, id: string): boolean {
   const gone = ledger.listRuns(50).every((r) => r.id !== id);
-  return gone && new RegExp(`discarded [^\\n]*run ${id} \\(`).test(answer);
+  return gone && new RegExp(`removed [^\\n]*run ${id} \\(`).test(answer);
 }
 
 beforeEach(() => {
@@ -72,19 +72,29 @@ describe('a planning that drops unapproved runs over the cap', () => {
     const answer = await planWorkspace();
     expect(namedAsDropped(answer, firstId)).toBe(true);
     expect(answer).toContain(
-      `To keep at most ${String(BULK_MAX_PREVIEWED_RUNS)} unapproved plans, recording this one discarded an older unapproved plan: ` +
-      `run ${firstId} (workspace, 1 target, created ${createdAt.slice(0, 16)} UTC). Nothing of a discarded plan is kept: tell the user which plans are gone, ` +
+      `To keep at most ${String(BULK_MAX_PREVIEWED_RUNS)} unapproved plans, recording this one removed an older unapproved plan: ` +
+      `run ${firstId} (workspace, 1 target, created ${createdAt.slice(0, 16)} UTC). Nothing of a removed plan is kept: tell the user which plans are gone, ` +
       'described by system, size and date rather than by run id, and offer to plan again any that is still wanted and was not replaced.',
     );
     // Only the run dropped is named as one: the new run is the one the status line reports.
     expect(answer.match(/run [0-9a-f-]{36} \(workspace, 1 target, created /g)).toHaveLength(1);
   });
 
+  it('calls a plan dropped over the cap removed, never by the word for the owner discarding a run', () => {
+    const run = { id: 'run-a', targetSystem: 'workspace', targets: 3, listUnread: false, createdAt: '2000-01-01 00:00:00', replaced: false };
+    for (const dropped of [[run], [run, { ...run, id: 'run-b' }]]) {
+      const line = formatDropped(dropped).join(' ');
+      expect(line).toContain(dropped.length === 1 ? 'recording this one removed an older unapproved plan: ' : 'recording this one removed 2 older unapproved plans: ');
+      expect(line).toContain('Nothing of a removed plan is kept');
+      expect(line).not.toMatch(/discard/i);
+    }
+  });
+
   it('says nothing of dropping while the plans fit under the cap', async () => {
     for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS; i++) {
       const answer = await planWorkspace();
-      expect(answer).not.toContain('discarded');
-      expect(answer).not.toContain('Nothing of a discarded plan is kept');
+      expect(answer).not.toContain('older unapproved plan');
+      expect(answer).not.toContain('Nothing of a removed plan is kept');
     }
     expect(ledger.listRuns(50)).toHaveLength(BULK_MAX_PREVIEWED_RUNS);
   });
@@ -97,7 +107,7 @@ describe('a planning that drops unapproved runs over the cap', () => {
     );
     for (let i = BULK_MAX_PREVIEWED_RUNS; i >= 0; i--) insert.run(`old-${String(i).padStart(2, '0')}`, `2000-01-01 00:${String(i).padStart(2, '0')}:30`, 12 - i);
     const answer = await planWorkspace();
-    expect(answer).toContain('discarded 2 older unapproved plans: run old-00 (workspace, 12 targets, created 2000-01-01 00:00 UTC); ' +
+    expect(answer).toContain('removed 2 older unapproved plans: run old-00 (workspace, 12 targets, created 2000-01-01 00:00 UTC); ' +
       'run old-01 (workspace, 11 targets, created 2000-01-01 00:01 UTC).');
     expect(namedAsDropped(answer, 'old-01')).toBe(true);
     expect(ledger.listRuns(50)).toHaveLength(BULK_MAX_PREVIEWED_RUNS);
@@ -110,7 +120,7 @@ describe('a planning that drops unapproved runs over the cap', () => {
     ).run(BULK_HALT_REASONS.superseded);
     for (let i = 1; i < BULK_MAX_PREVIEWED_RUNS; i++) await planWorkspace();
     const answer = await planWorkspace();
-    expect(answer).toContain('discarded an older unapproved plan: run replaced-run (data_store, 0 targets, created 2000-01-01 00:00 UTC, already replaced by a run the user started).');
+    expect(answer).toContain('removed an older unapproved plan: run replaced-run (data_store, 0 targets, created 2000-01-01 00:00 UTC, already replaced by a run the user started).');
     expect(namedAsDropped(answer, 'replaced-run')).toBe(true);
   });
 

@@ -2148,6 +2148,25 @@ describe('the sentences the page words by the list\'s form, the judge and the re
 		expect(bulkInvalidText('comment_added', false, true, DE, ctx({ listForm: 'woocommerce', host: 'shop.example.com' }))).toBe('Der neue Text legt in der Beschreibung einen neuen Block an, etwa einen neuen Absatz. lynox schreibt das in WooCommerce nicht, weil solche Blöcke beim Anzeigen eigenen Inhalt erzeugen können. Bitte lynox im Chat, den Lauf neu zu planen, und dabei nur die bestehenden Absätze zu ändern.');
 	});
 
+	it('words the HTML check\'s refusals on a WooCommerce run as on Shopify, without the code (U-539)', () => {
+		const woo = ctx({ listForm: 'woocommerce', host: 'shop.example.com' });
+		const sentences: Record<string, { de: string; en: string }> = {
+			markup_not_allowed: { de: 'Der neue Text enthält Formatierung, die lynox nicht schreibt. Darum ändert lynox dieses Produkt nicht. Bitte lynox im Chat, den Lauf neu zu planen; die Formatierung fällt dann weg.', en: 'The new text contains formatting that lynox does not write, so lynox leaves this product unchanged. Ask lynox in the chat to plan the run again; the formatting is then left out.' },
+			content_changed: { de: 'Der neue Text verändert Code, der in der bisherigen Beschreibung steht. lynox schreibt ihn nicht. Bitte lynox im Chat, den Lauf neu zu planen; das Modell lässt den Code dann unverändert.', en: 'The new text changes code that is in the current description. lynox does not write it. Ask lynox in the chat to plan the run again; the model then leaves the code unchanged.' },
+			new_img: { de: 'Der neue Text fügt ein Bild ein, das vorher nicht drin war. lynox schreibt ihn nicht. Bitte lynox im Chat, den Lauf neu zu planen; das Modell lässt das Bild dann weg.', en: 'The new text adds an image that was not there before. lynox does not write it. Ask lynox in the chat to plan the run again; the model then leaves the image out.' },
+		};
+		const reasons: [string, string][] = [['element_not_allowed', 'markup_not_allowed'], ['attribute_not_allowed', 'markup_not_allowed'], ['content_changed', 'content_changed'], ['new_img', 'new_img']];
+		for (const [reason, key] of reasons) {
+			expect(bulkInvalidText(reason, false, true, DE, woo)).toBe(sentences[key]!.de);
+			expect(bulkInvalidText(reason, false, true, EN, woo)).toBe(sentences[key]!.en);
+			expect(bulkInvalidText(reason, false, true, DE, woo)).not.toContain(reason);
+			// The same sentence as on Shopify.
+			expect(bulkInvalidText(reason, false, true, DE, woo)).toBe(bulkInvalidText(reason, true, true, DE, ctx()));
+			// A run of another form keeps the sentence with the code: these sentences name a product.
+			expect(bulkInvalidText(reason, false, true, DE, ctx({ listForm: undefined, host: 'api.example.com' }))).toContain(reason);
+		}
+	});
+
 	it('names a refused link\'s domain in both sentences and languages, and falls back to the sentence without it (U-311)', () => {
 		const named = { de: 'Der neue Text verweist auf „fremd.example“, eine Domain, auf die dieses Produkt bisher nicht verweist: als Link, als Adresse allein auf einer Zeile oder in einem Shortcode, etwa für ein Video. Auch ein Dateiname wie „video.mp4“ in einem Shortcode zählt als Domain. Gibt es weitere solche Verweise, nennt lynox sie erst, wenn du den Lauf neu planen lässt. lynox schreibt den Text nicht. Bitte lynox im Chat, den Lauf ohne diesen Verweis neu zu planen. Gehört er so hinein, schreib den Text von Hand im Shopify-Admin.',
 			en: 'The new text points to “fremd.example”, a domain this product did not point to before: in a link, as an address on a line of its own or in a shortcode, such as a video. A file name like “video.mp4” in a shortcode also counts as a domain. If there are more such references, lynox names them only once you have the run planned again. lynox does not write the text. Ask lynox in the chat to plan the run again without it. If it belongs there as it is, write the text by hand in the Shopify admin.' };

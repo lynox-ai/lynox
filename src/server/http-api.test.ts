@@ -15104,6 +15104,15 @@ describe('LynoxHTTPApi', () => {
       expect((await jsonFetch('/api/bulk/runs/nope')).status).toBe(404);
     });
 
+    it('answers a run it does not hold with 404 and the code not_found, for the run and for its targets', async () => {
+      // The run page tells a run that is gone from bulk runs that are off by this code.
+      for (const path of ['/api/bulk/runs/nope', '/api/bulk/runs/nope/targets?offset=0&limit=1']) {
+        const res = await jsonFetch(path);
+        expect(res.status).toBe(404);
+        expect(((await res.json()) as { code?: string }).code).toBe('not_found');
+      }
+    });
+
     it('serves only the changed targets with changed=1, and every target otherwise', async () => {
       const id = bulkLedger.recordDryRun({
         createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
