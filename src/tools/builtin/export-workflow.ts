@@ -51,7 +51,7 @@ export const exportWorkflowTool: ToolEntry<ExportWorkflowInput> = {
     }
     if (!input.workflow_id) return 'Error: workflow_id is required.';
 
-    const planned = getPipeline(input.workflow_id, runHistory);
+    const planned = getPipeline(input.workflow_id, runHistory, agent.principal);
     if (!planned) {
       return `Error: Workflow "${input.workflow_id}" not found.`;
     }

@@ -14,6 +14,9 @@ import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
 import { runStepIds } from '../../orchestrator/step-id.js';
 import { isShownParamName } from '../../orchestrator/workflow-params.js';
 import { extractionFailureForModel } from '../../core/extraction-failure.js';
+import { chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
+import { containedThreadStates } from '../../core/containment.js';
+import { OWNER_PRINCIPAL, isOwnerPrincipal } from '../../core/request-principal.js';
 
 /** save_workflow's answer when the session analysis names a parameter outside the allowed form. */
 export const SESSION_PARAM_NAME_REFUSAL =
@@ -177,6 +180,45 @@ export function processToSteps(record: ProcessRecord): InlinePipelineStep[] {
   });
 }
 
+/** What `save_workflow` answers a reader who may not read the chats the workflow ran from. */
+export const PROMOTE_NOT_SHARED_REFUSAL = 'Error: this workflow comes from a chat that is not shared with you, so it cannot be saved as a reusable workflow. If it should be saved, ask the owner of this instance: they can read that chat and save it from there.';
+
+/** What `save_workflow` answers for a workflow that ran in a chat whose data stays in that chat. */
+// "Private mode" is the word the chat itself shows.
+export const PROMOTE_CONTAINED_REFUSAL = 'Error: this workflow ran in a chat in private mode (it read data that must stay in that chat), so it cannot be saved as a reusable workflow: everyone with access can read a reusable workflow. To keep it, set it up again in a new chat that has not read that data, and save it there.';
+
+/** What `save_workflow` answers where lynox cannot read whether a chat the workflow ran in was contained. */
+export const PROMOTE_CONTAINED_UNKNOWN_REFUSAL = 'Error: lynox cannot check right now whether the chat this workflow ran in read data that must stay in that chat, so it treats it as if it had, and the workflow cannot be saved as a reusable workflow. This affects all chats right now and is a fault of this instance; a new chat does not help. Try again later.';
+
+/**
+ * Why `existing`, a workflow that is not saved, may not become a saved one for `agent`'s reader,
+ * or null. A saved workflow is the tenant's and reads whole (`planChatUnreadable`), so a copy would
+ * carry what the chats it ran from held to everyone with access:
+ *  - a person with access who may not read one of those chats is refused, by the rule the trigger
+ *    routes and the worker follow; a read that fails refuses (fail-closed);
+ *  - a workflow that ran in a contained chat is refused for anyone, the owner too: a contained
+ *    chat cannot save a workflow (`CONTAINED_TOOLS`), and a save from another chat would lift that.
+ */
+function promoteRefusal(existing: PlannedPipeline, agent: IAgent): string | null {
+  const tc = agent.toolContext;
+  const history = tc.runHistory;
+  const reader = agent.principal ?? OWNER_PRINCIPAL;
+  if (!isOwnerPrincipal(reader) && planChatUnreadable({ effect: 'run_workflow', pipeline_id: existing.id }, history,
+    (chats) => chatsReaderCannotRead(reader, history, tc.containment, tc.threadStore, chats), { workflow: existing })) {
+    return PROMOTE_NOT_SHARED_REFUSAL;
+  }
+  // A chat whose state cannot be read counts as contained (enforcement), and is told apart: a new
+  // chat does not help then (U-546).
+  try {
+    const origins = history?.getWorkflowOriginChats(existing.id) ?? [];
+    const states = containedThreadStates(tc.containment, origins);
+    if (states.contained.size > 0) return PROMOTE_CONTAINED_REFUSAL;
+    return states.unknown.size > 0 ? PROMOTE_CONTAINED_UNKNOWN_REFUSAL : null;
+  } catch {
+    return PROMOTE_CONTAINED_UNKNOWN_REFUSAL;
+  }
+}
+
 /**
  * Source A — promote an existing plan_task pipeline to a reusable template.
  * Atomic: flips `template` on a fresh copy and stores it; no partial state.
@@ -186,7 +228,7 @@ function promoteExistingWorkflow(input: SaveWorkflowInput, agent: IAgent): strin
   if (!runHistory) {
     return 'Error: Workflow save not available. Run history is not initialized.';
   }
-  const existing = getPipeline(input.workflow_id!, runHistory);
+  const existing = getPipeline(input.workflow_id!, runHistory, agent.principal);
   if (!existing) {
     return `Error: Workflow "${input.workflow_id}" not found. Pass a workflow_id returned by plan_task, or omit it to save this session's work.`;
   }
@@ -201,6 +243,9 @@ function promoteExistingWorkflow(input: SaveWorkflowInput, agent: IAgent): strin
       next: `Workflow "${existing.id}" is already a reusable template. Call run_workflow with this workflow_id to run it.`,
     }, null, 2);
   }
+
+  const refusal = promoteRefusal(existing, agent);
+  if (refusal !== null) return refusal;
 
   // Store a reusable copy under a new id — keeps the original plan intact.
   const reusableId = randomUUID();

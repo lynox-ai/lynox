@@ -76,7 +76,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
+import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -3580,10 +3580,16 @@ export class LynoxHTTPApi {
     let threadId: string | undefined;
     if ('thread' in named) threadId = named.thread;
     else if ('pipelineRun' in named) {
-      // As the handlers read it: `/:id` by prefix (`getPipelineRun`), `/:id/steps` by the exact id.
+      // As the handlers read it: `/:id` by prefix for the owner and whole for anyone else
+      // (`getPipelineRun`), `/:id/steps` by the exact id.
       const history = engine?.getRunHistory();
       const exact = history?.getPipelineRunOrigin(named.pipelineRun);
-      const origin = exact !== undefined ? exact : history?.getPipelineRunOrigin(history.getPipelineRun(named.pipelineRun)?.id ?? named.pipelineRun);
+      const origin = exact !== undefined ? exact : history?.getPipelineRunOrigin(history.getPipelineRun(named.pipelineRun, principal)?.id ?? named.pipelineRun);
+      // A run of a workflow that ran from a chat the reader may not read carries that chat's words,
+      // whatever started this run (a schedule names none): refused as a run of that chat is.
+      if (origin !== undefined && this._runWorkflowUnreadable(principal, history?.getPipelineRun(named.pipelineRun, principal)?.workflow_id)) {
+        return { status: 403, error: CONTAINED_THREAD_READ_REFUSAL, code: CONTAINED_THREAD_CODE };
+      }
       // No such run is the handler's 404; a run no chat started holds no chat's text.
       if (origin === undefined || origin === null) return null;
       threadId = origin;
@@ -3591,10 +3597,16 @@ export class LynoxHTTPApi {
       threadId = engine?.getRunRegistry()?.getByRunId(named.liveRun)?.thread_id || undefined;
       if (threadId === undefined) return { status: 403, error: RUN_CHAT_UNKNOWN_REFUSAL, code: RUN_CHAT_UNKNOWN_CODE };
     } else {
-      threadId = engine?.getRunHistory()?.getRun(named.historyRun)?.session_id || undefined;
+      // As the handler reads it: by the start of its id for the owner only.
+      threadId = engine?.getRunHistory()?.getRun(named.historyRun, principal)?.session_id || undefined;
       if (threadId === undefined) return { status: 404, error: 'Run not found' };
     }
-    // A workflow step's run names its workflow run, not a chat: the chat is the one that started it.
+    // A workflow step's run names its workflow run, not a chat: the run's workflow, if it ran from a
+    // chat the reader may not read, refuses it as that chat would, whatever started the run.
+    if (this._runWorkflowUnreadable(principal, engine?.getRunHistory()?.getPipelineRunWorkflows([threadId]).get(threadId))) {
+      return { status: 403, error: CONTAINED_THREAD_READ_REFUSAL, code: CONTAINED_THREAD_CODE };
+    }
+    // The chat is the one that started it.
     threadId = this._chatsOf([threadId]).get(threadId) ?? threadId;
     if (ownedBy(engine?.getThreadStore()?.getThread(threadId) ?? undefined, principal)) return null;
     if (!threadIsContained(engine?.getToolContext().containment ?? null, threadId)) return null;
@@ -3613,7 +3625,44 @@ export class LynoxHTTPApi {
     // A run that names no chat (`session_id` empty: a batch or inbox run, or a sub-agent recorded
     // before its run named the chat it ran for) cannot be checked, so it is not read: fail-closed.
     // Its detail route answers 404 likewise. The rule a push to one person with access follows too.
+    const out = this._unreadableChatsOnly(principal, threadIds);
+    // An id that names a workflow run (a run's own id, or the chat its step rows name) carries its
+    // workflow's words: one that ran from a chat the reader may not read is left out as that chat
+    // is, whatever started this run (a schedule names no chat).
+    const judged = new Map<string, boolean>();
+    for (const [id, workflowId] of engine?.getRunHistory()?.getPipelineRunWorkflows(threadIds) ?? new Map<string, string>()) {
+      if (out.has(id)) continue;
+      if (!judged.has(workflowId)) judged.set(workflowId, this._runWorkflowUnreadable(principal, workflowId));
+      if (judged.get(workflowId) === true) out.add(id);
+    }
+    return out;
+  }
+
+  /** {@link _unreadableChats} by the chats alone: contained and not the reader's. */
+  private _unreadableChatsOnly(principal: RequestPrincipal, threadIds: readonly string[]): Set<string> {
+    if (isOwnerPrincipal(principal) || threadIds.length === 0) return new Set();
+    const engine = this.engine;
     return chatsReaderCannotRead(principal, engine?.getRunHistory(), engine?.getToolContext().containment ?? null, engine?.getThreadStore(), threadIds);
+  }
+
+  /**
+   * Whether a run of workflow `workflowId` carries the words of a chat `principal` may not read: its
+   * workflow is not saved and ran from such a chat (`planChatUnreadable`, the rule a plan on it is
+   * hidden by). Judged by the workflow, not by the run: a run a schedule started names no chat.
+   * Fail-closed. False for the owner and for a run of no workflow.
+   */
+  private _runWorkflowUnreadable(principal: RequestPrincipal, workflowId: string | null | undefined): boolean {
+    if (isOwnerPrincipal(principal) || typeof workflowId !== 'string' || workflowId === '') return false;
+    return this._planChatUnreadable(principal, { effect: 'run_workflow', pipeline_id: workflowId });
+  }
+
+  /** The workflows whose runs `principal` may not read by {@link _runWorkflowUnreadable}: only one
+   *  that ran from a chat can be one. Empty for the owner; throws what the read throws. */
+  private _unreadableWorkflows(principal: RequestPrincipal): string[] {
+    if (isOwnerPrincipal(principal)) return [];
+    // A read that fails fails the route, as the chat half beside it does: never an empty list.
+    const ids = this.engine?.getRunHistory()?.getWorkflowsRunFromChats() ?? [];
+    return ids.filter((id) => this._runWorkflowUnreadable(principal, id));
   }
 
   /**
@@ -3625,11 +3674,11 @@ export class LynoxHTTPApi {
    * what cannot be read hides the words. `known.workflow` is the definition the caller already read.
    * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
-  private _planChatUnreadable(principal: RequestPrincipal, trigger: TriggerRecord, known?: { workflow: PlannedPipeline | undefined }): boolean {
+  private _planChatUnreadable(principal: RequestPrincipal, trigger: PlanEffect, known?: { workflow: PlannedPipeline | undefined }): boolean {
     if (isOwnerPrincipal(principal)) return false;
     let history: PlanOriginReads | null | undefined;
     try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
-    return planChatUnreadable(trigger, history, (chats) => this._unreadableChats(principal, chats), known);
+    return planChatUnreadable(trigger, history, (chats) => this._unreadableChatsOnly(principal, chats), known);
   }
 
   /** `shaped`, a trigger route's answer for `trigger`, without the words `principal` may not read. */
@@ -5778,9 +5827,11 @@ export class LynoxHTTPApi {
             {
               threadId: sessionId, containment: engine.getToolContext().containment, threadStore: engine.getThreadStore(),
               wayOut: ref.kind === 'contained-origin' ? containedWayOutOf(engine) : undefined,
+              // A run loads for a person with access only where they may read its chats.
+              principal: this._principalOf(req),
             },
             // An approval entry loads for the owner, or for a mandate only when its own grant
-            // filed it — unlike the other kinds, which are the tenant's whoever reads them.
+            // filed it. A run only where the reader may read its chats (`runUnreadableFor`).
             ref.kind === 'approval' ? approvalChatReaderOf(engine.getApprovalStore(), this._principalOf(req), engine.getMailContext()) : null,
           );
           // Close the loaded-context block with an explicit boundary sentinel
@@ -9697,7 +9748,8 @@ export class LynoxHTTPApi {
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/history/runs/:id', async (_req, res, params) => {
       const history = engine.getRunHistory();
       if (!requireService(res, history, 'History')) return;
-      const run = history.getRun(params['id']!);
+      // A person with access names a run whole, as the read guard resolves it.
+      const run = history.getRun(params['id']!, this._principalOf(_req));
       if (!run) { errorResponse(res, 404, 'Run not found'); return; }
       jsonResponse(res, 200, run);
     }, readsThread((p) => ({ historyRun: p['id'] ?? '' }))));
@@ -9754,6 +9806,7 @@ export class LynoxHTTPApi {
       const fieldsOf = runContainedFields(engine.getToolContext().containment, history.getPipelineRunOrigins(runs.map((r) => r.id)));
       // A run's plan carries what its chat wrote into it: another person's contained chat's runs
       // are left out (register 1112).
+      // So are the runs of a workflow that ran from such a chat, whatever started them.
       const unreadable = this._unreadableChats(this._principalOf(req), runs.map((r) => r.id));
       jsonResponse(res, 200, { runs: runs.filter((r) => !unreadable.has(r.id)).map((r) => ({ ...r, ...fieldsOf(r.id) })) });
     }, readsThread(() => null));
@@ -9766,7 +9819,7 @@ export class LynoxHTTPApi {
       // Names and step ids are the starting chat's words: another person's contained chat's runs
       // are left out (register 1118).
       const unreadable = this._unreadableChats(this._principalOf(req), history.getPipelineOriginChats());
-      const stats = history.getPipelineStepStats(days, [...unreadable]);
+      const stats = history.getPipelineStepStats(days, [...unreadable], this._unreadableWorkflows(this._principalOf(req)));
       jsonResponse(res, 200, { stats });
     }, readsThread(() => null));
 
@@ -9776,14 +9829,15 @@ export class LynoxHTTPApi {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
       const days = Math.min(Math.max(parseInt(url.searchParams.get('days') ?? '30', 10) || 30, 1), 365);
       const unreadable = this._unreadableChats(this._principalOf(req), history.getPipelineOriginChats());
-      const stats = history.getPipelineCostStats(days, [...unreadable]);
+      const stats = history.getPipelineCostStats(days, [...unreadable], this._unreadableWorkflows(this._principalOf(req)));
       jsonResponse(res, 200, { stats });
     }, readsThread(() => null));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/workflows/:id', async (_req, res, params) => {
       const history = engine.getRunHistory();
       if (!requireService(res, history, 'History')) return;
-      const run = history.getPipelineRun(params['id']!);
+      // A person with access names a run whole, as the read guard above resolves it.
+      const run = history.getPipelineRun(params['id']!, this._principalOf(_req));
       if (!run) { errorResponse(res, 404, 'Pipeline run not found'); return; }
       const fieldsOf = runContainedFields(engine.getToolContext().containment, history.getPipelineRunOrigins([run.id]));
       jsonResponse(res, 200, { ...run, ...fieldsOf(run.id) });
@@ -9985,7 +10039,7 @@ export class LynoxHTTPApi {
       // getPipeline so a prefix id + the post-confirm cache eviction are handled;
       // a not-found id falls through to runGuardedSavedWorkflow's 404.)
       const { getPipeline, workflowRunTrail, WORKFLOW_RUN_UNRECORDED_RESULT } = await import('../tools/builtin/pipeline.js');
-      const plannedForRun = getPipeline(params['id']!, history);
+      const plannedForRun = getPipeline(params['id']!, history, this._principalOf(_req));
       // A workflow that asks its owner runs only on its schedule (PRD 3b-2 §4.3): this route has
       // no question channel, so a run started here would reach a question step with nobody to ask.
       // Refused before the confirmation check, because such a workflow is confirmed once it is
@@ -10361,7 +10415,7 @@ export class LynoxHTTPApi {
       const { isValidCron } = await import('../core/cron-parser.js');
       if (!isValidCron(scheduleCron)) { errorResponse(res, 400, `Invalid cron expression: ${scheduleCron}`); return; }
       const { getPipeline } = await import('../tools/builtin/pipeline.js');
-      const planned = getPipeline(params['id']!, history);
+      const planned = getPipeline(params['id']!, history, this._principalOf(_req));
       if (!planned || planned.template !== true) { errorResponse(res, 404, 'Workflow not found'); return; }
       // The preview answers what a schedule would bind, so it is refused where the schedule is
       // (`POST /api/tasks`): a mandate does not get another mandate's workflow bound for it.
@@ -10722,7 +10776,7 @@ export class LynoxHTTPApi {
           errorResponse(res, 400, 'Invalid "params" — expected an object of name to value.'); return;
         }
         const { getPipeline, forgetPipeline } = await import('../tools/builtin/pipeline.js');
-        const planned = getPipeline(pipelineId, history);
+        const planned = getPipeline(pipelineId, history, this._principalOf(_req));
         if (!planned || planned.template !== true) { errorResponse(res, 404, `Workflow "${pipelineId}" not found.`, 'missing_workflow'); return; }
         // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
         // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`).

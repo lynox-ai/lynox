@@ -783,7 +783,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         // cannot find is left, for the owner, to the manager, which stores the
         // task, and the worker, which reports the missing target at its tick.
         const { getPipeline } = await import('./pipeline.js');
-        const planned = getPipeline(input.workflow_id, agent.toolContext.runHistory);
+        const planned = getPipeline(input.workflow_id, agent.toolContext.runHistory, agent.principal);
         // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
         // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`). A
         // workflow this cannot find has no author to check, so a mandate's schedule on it is refused:

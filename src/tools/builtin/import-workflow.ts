@@ -35,9 +35,9 @@ function renderConsent(
     secretRefs: string[];
   },
 ): string {
-  const shortId = planned.id.slice(0, 8);
+  // The whole id: anyone but the owner names a workflow by it, and a start of it finds none for them.
   const lines: string[] = [
-    `✓ Imported "${oneLine(planned.name)}" as a new workflow (id \`${shortId}\`). It is saved but NOT yet ` +
+    `✓ Imported "${oneLine(planned.name)}" as a new workflow (id \`${planned.id}\`). It is saved but NOT yet ` +
       `confirmed for unattended runs — you re-consent before it can run on a schedule.`,
     ``,
     `What it does: ${oneLine(planned.goal) || '(no description)'} — ${String(planned.steps.length)} step` +

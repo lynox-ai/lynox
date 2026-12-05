@@ -10,6 +10,8 @@ import { stripHidden, stripHiddenInName } from './hidden-text.js';
 import { isStepIdShape, shownRunStepId, shownStepId, stepRunNames, storedSteps } from '../orchestrator/step-id.js';
 import { detectSensitiveContent } from '../integrations/inbox/sensitive-content.js';
 import { followUpsOf } from '../integrations/inbox/follow-ups.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
+import { RUN_NOT_SHARED_REFUSAL, runUnreadableFor } from './plan-chat-words.js';
 
 const REWRITABLE: ReadonlySet<ApprovalOutcome> = new Set(APPROVAL_REWRITABLE_OUTCOMES);
 
@@ -24,6 +26,9 @@ export interface ChatContextReader {
   readonly threadStore: Pick<ThreadStore, 'getThread' | 'updateThread'> | null;
   /** What a chat opened from a contained one may promise (`kind: 'contained-origin'`). */
   readonly wayOut?: ContainedWayOutState | undefined;
+  /** Who reads the chat. A run loads for the owner, or for a person with access only where they
+   *  may read its chats (`runUnreadableFor`); without one, the owner. */
+  readonly principal?: RequestPrincipal | undefined;
 }
 
 /** The state assumed when the caller gives none: nothing on, and support as the way. */
@@ -648,8 +653,14 @@ export function resolveChatContext(
 
 
   // ref.kind === 'run' — a (failed) workflow run to diagnose + fix in chat.
-  const run = runHistory.getPipelineRun(ref.id);
+  const principal = reader?.principal ?? OWNER_PRINCIPAL;
+  const run = runHistory.getPipelineRun(ref.id, principal);
   if (!run) return null;
+  // A person with access reads a run only where they may read its chats, before this chat is
+  // contained for it (`runUnreadableFor`, the rule `GET /api/workflows/:id` refuses by).
+  if (runUnreadableFor(principal, { history: runHistory, containment: reader?.containment ?? null, threads: reader?.threadStore ?? null }, run.id, run.workflow_id)) {
+    return `[Loaded workflow run — id: ${run.id}]\n${RUN_NOT_SHARED_REFUSAL}`;
+  }
   // A run started from a contained chat: the reading chat is contained before anything of the
   // run is loaded, and without a reader (or when that fails) only the refusal is.
   const origin = runHistory.getPipelineRunOrigin(run.id);

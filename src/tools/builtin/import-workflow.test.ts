@@ -122,6 +122,20 @@ describe('import_workflow', () => {
     expect(stored['schema_version']).toBe(CURRENT_PIPELINE_SCHEMA_VERSION);
   });
 
+  // A person with access names a workflow by its whole id: the import says it whole, so the next
+  // call can name what was imported.
+  it('tells a person with access the whole id, and the next call finds the workflow by it', async () => {
+    const eva: RequestPrincipal = { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' };
+    const out = await importWorkflowTool.handler({ block: asBlock(makePlanned()) }, makeAgent(history, eva));
+    const id = readStored()['id'] as string;
+    const told = /\(id `([^`]+)`\)/.exec(out)?.[1];
+    expect(told).toBe(id);
+    const exported = await exportWorkflowTool.handler({ workflow_id: told! }, makeAgent(history, eva));
+    expect(exported).not.toMatch(/^Error/);
+    // A start of it finds none for her, as for any id.
+    expect(await exportWorkflowTool.handler({ workflow_id: id.slice(0, 8) }, makeAgent(history, eva))).toMatch(/^Error/);
+  });
+
   it('an import is created by the principal of the turn (engine.db v45)', async () => {
     const eva: RequestPrincipal = { kind: 'mandate', email: 'eva@firm.example', mandateId: 'grant-eva' };
     await importWorkflowTool.handler({ block: asBlock(makePlanned()) }, makeAgent(history, eva));
