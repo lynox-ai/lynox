@@ -75,7 +75,8 @@ import { isProvisionedInstance } from '../core/wire-capture.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, type ChatApprovalReader, type ChatContextRef, type ContainedWayOutState } from '../core/chat-context.js';
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
-import { containedThreadStates, containedThreads, threadIsContained, type Containment } from '../core/containment.js';
+import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
+import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -107,7 +108,7 @@ import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, t
 import type { ApprovalStore } from '../core/approval-store.js';
 import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
-import { allowedTargetsOf } from '../core/allowed-targets.js';
+import { allowedTargetsOf, headlessRunTargets, targetsNamedIn } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
@@ -551,6 +552,24 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
     return { paused_done_workflow: { name: c.name, refused: c.kind } };
   }
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
+}
+
+/**
+ * A trigger-list row for a plan whose workflow ran from a chat the reader may not read: what GET
+ * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
+ * instruction, its parameters, its last result and its workflow's name leave (`title_workflow`,
+ * and the completed plan's hint keeps its case without the name). `chat_unreadable` tells the view
+ * to say so in place of the title.
+ */
+export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result'> & { chat_unreadable: true } {
+  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown };
+  const done = row.paused_done_workflow;
+  return {
+    ...rest,
+    title: '',
+    ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { ...done, name: null } }),
+    chat_unreadable: true,
+  };
 }
 
 /** Why a new plan on a completed paused plan's workflow would be refused, as the trigger list says it. */
@@ -3591,16 +3610,37 @@ export class LynoxHTTPApi {
   private _unreadableChats(principal: RequestPrincipal, threadIds: readonly string[]): Set<string> {
     if (isOwnerPrincipal(principal) || threadIds.length === 0) return new Set();
     const engine = this.engine;
-    const ids = [...new Set(threadIds)];
-    const chatOf = this._chatsOf(ids);
-    const chats = [...new Set(ids.map((id) => chatOf.get(id) ?? id))];
-    const contained = containedThreads(engine?.getToolContext().containment ?? null, chats);
-    const store = engine?.getThreadStore();
-    const unreadable = new Set([...contained].filter((id) => !ownedBy(store?.getThread(id) ?? undefined, principal)));
     // A run that names no chat (`session_id` empty: a batch or inbox run, or a sub-agent recorded
     // before its run named the chat it ran for) cannot be checked, so it is not read: fail-closed.
-    // Its detail route answers 404 likewise.
-    return new Set(ids.filter((id) => id === '' || unreadable.has(chatOf.get(id) ?? id)));
+    // Its detail route answers 404 likewise. The rule a push to one person with access follows too.
+    return chatsReaderCannotRead(principal, engine?.getRunHistory(), engine?.getToolContext().containment ?? null, engine?.getThreadStore(), threadIds);
+  }
+
+  /**
+   * Whether `principal` may not read the words of `trigger`: a plan on a workflow that is not saved
+   * carries the words of the chats its workflow ran from (its title, the workflow's name, its
+   * instruction), so where one of those chats is one `principal` may not read, by the rule
+   * GET /api/workflows leaves such runs out by (`_unreadableChats`), the trigger routes answer the
+   * row without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed:
+   * what cannot be read hides the words. `known.workflow` is the definition the caller already read.
+   * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
+   */
+  private _planChatUnreadable(principal: RequestPrincipal, trigger: TriggerRecord, known?: { workflow: PlannedPipeline | undefined }): boolean {
+    if (isOwnerPrincipal(principal)) return false;
+    let history: PlanOriginReads | null | undefined;
+    try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
+    return planChatUnreadable(trigger, history, (chats) => this._unreadableChats(principal, chats), known);
+  }
+
+  /** `shaped`, a trigger route's answer for `trigger`, without the words `principal` may not read. */
+  private _triggerForReader<T extends { title: string }>(principal: RequestPrincipal, trigger: TriggerRecord, shaped: T): object {
+    return this._planChatUnreadable(principal, trigger) ? withoutChatWords(shaped) : shaped;
+  }
+
+  /** `rowForRoute` for a row a task route wrote, a trigger's without the words `principal` may not read. */
+  private _rowForReader<T extends object>(principal: RequestPrincipal, row: T): object {
+    const shaped = rowForRoute(row, principal);
+    return 'effect' in row && 'title' in shaped ? this._triggerForReader(principal, row as unknown as TriggerRecord, shaped as { title: string }) : shaped;
   }
 
   /**
@@ -7698,24 +7738,40 @@ export class LynoxHTTPApi {
       // there with no gap and no double-render. `interrupted` tells the client to
       // show a Retry banner instead of re-attaching a dead run.
       const registry = this.engine?.getRunRegistry();
-      let activeRun: { runId: string; status: string; lastPersistedSeq: number } | null = null;
+      let activeRun: { runId: string; status: string; lastPersistedSeq: number; clientKey?: string } | null = null;
       if (registry) {
         const row = registry.getActive().find((r) => r.thread_id === params['id']);
         if (row) {
           const awaiting = awaitsOwnQuestion(row, this.engine?.getPromptStore()?.getPending(row.thread_id));
+          // The key of the message this run was started for, so the client counts only that
+          // message as arrived. Only from the slot of this very run: a slot of another run, or a
+          // run without a key, adds none, and the client keeps its rule by position.
+          const slot = this.runningSessions.get(row.thread_id);
+          const clientKey = slot?.runId === row.run_id && isChatRunClientKey(slot.clientKey) ? slot.clientKey : undefined;
           activeRun = {
             runId: row.run_id,
             status: awaiting ? 'awaiting_input' : row.status,
             lastPersistedSeq: row.last_persisted_seq,
+            ...(clientKey !== undefined ? { clientKey } : {}),
           };
         }
       }
       // What an answer here may show as links; every other address renders as text. A thread from
       // before the record has none, and shows every address as text.
       // A set that cannot be read is empty: every link renders as text, and the chat still opens.
+      // The thread a run with no chat asks its questions in has the run's id, and adds what that
+      // run recorded (`headlessRunTargets`); any other thread adds nothing.
+      // A run that cannot be read adds nothing, and the thread keeps its own set.
+      let ofRun: ReturnType<typeof headlessRunTargets> = [];
+      try {
+        const history = engine.getRunHistory();
+        if (history) ofRun = headlessRunTargets(params['id'], (id) => history.getPipelineRunOrigin(id), (key) => threadStore.allowedTargets(key));
+      } catch {
+        ofRun = [];
+      }
       let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
       try {
-        allowedTargets = allowedTargetsOf(threadStore.ownerTypedTexts(params['id']!), threadStore.allowedTargets(allowedTargetsKey({ thread: params['id']! })));
+        allowedTargets = allowedTargetsOf(threadStore.ownerTypedTexts(params['id']!), [...threadStore.allowedTargets(allowedTargetsKey({ thread: params['id']! })), ...ofRun]);
       } catch {
         allowedTargets = [];
       }
@@ -10564,7 +10620,7 @@ export class LynoxHTTPApi {
           if (isBulk && trigger.bulk_run_id !== undefined) {
             try { bulkSystem = bulkLedgerForList?.getRunForApply(trigger.bulk_run_id)?.targetSystem; } catch { bulkSystem = undefined; }
           }
-          return {
+          const row = {
             ...triggerForRoute(trigger, principal, chatExists),
             running: visible,
             stoppable: visible && loop?.runningStoppable(trigger.id) === true,
@@ -10589,6 +10645,7 @@ export class LynoxHTTPApi {
             // could not be read: the view then gives the condition, as before.
             ...pausedDoneWorkflowField(trigger, doneReader),
           };
+          return this._planChatUnreadable(principal, trigger, { workflow }) ? withoutChatWords(row) : row;
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.
@@ -10855,7 +10912,7 @@ export class LynoxHTTPApi {
         const updated = engine.getRunHistory()?.getTrigger(params['id']!);
         // Switching a paused plan on starts nothing until it is taken over, and the answer says so.
         const pausedNote = updated !== undefined && isPaused(updated) ? { paused: true, note: pausedRefusal(updated, pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), this._principalOf(_req))) } : {};
-        jsonResponse(res, 200, { ...(updated !== undefined ? triggerForRoute(updated, this._principalOf(_req)) : { id: params['id'], enabled: b['enabled'] ? 1 : 0 }), ...pausedNote });
+        jsonResponse(res, 200, { ...(updated !== undefined ? this._triggerForReader(this._principalOf(_req), updated, triggerForRoute(updated, this._principalOf(_req))) : { id: params['id'], enabled: b['enabled'] ? 1 : 0 }), ...pausedNote });
         return;
       }
       let task;
@@ -10878,7 +10935,7 @@ export class LynoxHTTPApi {
         throw err;
       }
       if (!task) { errorResponse(res, 404, 'Task not found'); return; }
-      jsonResponse(res, 200, rowForRoute(task, this._principalOf(_req)));
+      jsonResponse(res, 200, this._rowForReader(this._principalOf(_req), task));
     }, MARK));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/tasks/:id', async (_req, res, params) => {
@@ -10934,7 +10991,7 @@ export class LynoxHTTPApi {
         throw err;
       }
       if (!task) { errorResponse(res, 404, 'Task not found'); return; }
-      jsonResponse(res, 200, rowForRoute(task, this._principalOf(_req)));
+      jsonResponse(res, 200, this._rowForReader(this._principalOf(_req), task));
     }, MARK));
 
     // Stop a RUNNING task on its owner's explicit instruction. Pausing a SCHEDULE is
@@ -11266,10 +11323,12 @@ export class LynoxHTTPApi {
         if (outcome.reason === 'already_running') {
           // After a deploy the lease of the lost run holds until its TTL; say from when a start
           // can go through. "At the earliest": a live run renews its lease.
+          // Its own code like every other 409 here: the view says "already running" only for
+          // this code, and a 409 it cannot place gets a line that claims nothing.
           if (outcome.leaseUntil !== undefined) {
-            errorResponse(res, 409, `Trigger is already running. It can be started again at the earliest at ${outcome.leaseUntil}.`, undefined, { leaseUntil: outcome.leaseUntil });
+            errorResponse(res, 409, `Trigger is already running. It can be started again at the earliest at ${outcome.leaseUntil}.`, 'already_running', { leaseUntil: outcome.leaseUntil });
           } else {
-            errorResponse(res, 409, 'Trigger is already running');
+            errorResponse(res, 409, 'Trigger is already running', 'already_running');
           }
           return;
         }
@@ -11283,6 +11342,22 @@ export class LynoxHTTPApi {
         // UI still said "already running", which is the answer this exists to replace.
         // `code` is what the view switches on; the `error` text is for a caller that has
         // no view.
+        // The open question came from a mandate's test run by hand, and only that mandate
+        // answers it (`hand_test_question`). For that mandate it is its own question to
+        // answer; for anyone else "answer it" names a step they cannot take, so the refusal
+        // says whose answer the start waits for. "That mandate" is the address AND the grant
+        // the question was asked under: a later grant for the same address is another grant
+        // (§3.13 B4), and the answer routes refuse it. The address goes in its own field,
+        // never into the message: the text stays fixed, as the note below asks.
+        if (outcome.reason === 'awaiting_hand_test') {
+          const sameGrant = outcome.askerGrant === null || (principal.kind === 'mandate' && principal.mandateId === outcome.askerGrant);
+          if (outcome.asker === principalTag(principal) && sameGrant) {
+            errorResponse(res, 409, 'This task is waiting for your answer — answer its question instead of starting it again', 'awaiting_answer');
+          } else {
+            errorResponse(res, 409, 'This task is waiting for an answer from the person testing it — it can be started again once they have answered', 'awaiting_hand_test', outcome.tester !== undefined ? { tester: outcome.tester } : undefined);
+          }
+          return;
+        }
         if (outcome.reason === 'awaiting_answer') {
           // Through `errorResponse` like every other refusal: it is the one place a
           // client-facing message is masked and capped, and a second shape that writes
@@ -12096,7 +12171,19 @@ export class LynoxHTTPApi {
       if (!requireService(res, store, 'Artifact store')) return;
       const artifact = store.get(params['id']!);
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
-      jsonResponse(res, 200, artifact);
+      // An artifact no chat made reads its links from the run with no chat that saved it
+      // (`ArtifactMeta.runId`), only those its text names; one a chat made reads them from that
+      // chat's thread, as before.
+      if (artifact.threadId !== '') { jsonResponse(res, 200, artifact); return; }
+      let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
+      try {
+        const history = engine.getRunHistory();
+        const threads = engine.getThreadStore();
+        if (history && threads) allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(artifact.runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+      } catch {
+        allowedTargets = [];
+      }
+      jsonResponse(res, 200, { ...artifact, allowedTargets });
     }, free('re-syncs the artifact index with the files on disk before reading')));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/artifacts/:id', async (_req, res, params) => {
@@ -17770,6 +17857,9 @@ export class LynoxHTTPApi {
         }
         lockTaken = true;
         this._restoring = true;
+        // The session's expiry must not release the data while the engine shuts down for the restore;
+        // from here the restore's own cleanup or the process's end releases it.
+        importer.holdForRestore();
         // Mails waiting for the inbox classifier are surfaced unclassified rather than classified
         // first, so a backlog does not hold the restore.
         await this.engine?.shutdown({ inboxBacklog: 'dead-letter' }); // a throw ends here, before the restore: it must not run under an open store

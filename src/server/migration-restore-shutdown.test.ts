@@ -408,4 +408,34 @@ describe('the shutdown before a migration restore', () => {
     expect(versions().filter((v) => v === 'restore-drain')).toEqual([]);
     expect(versions()).toHaveLength(6);
   }, 120_000);
+
+  it('keeps the session it restores when its time runs out during the shutdown', async () => {
+    // Fake timers from the handshake on, so the session's own deadline is one the test can pass.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const importer = await session();
+    const restore = vi.spyOn(importer, 'restore');
+    const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
+    const shutdown = eng.shutdown.bind(eng);
+    // The session's 30 minutes run out while the engine shuts down for the restore.
+    const spy = vi.spyOn(eng, 'shutdown').mockImplementation(async (o) => { vi.advanceTimersByTime(30 * 60 * 1000 + 1); await shutdown(o); });
+
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      let res: Response | undefined;
+      void fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } }).then((r) => { res = r; });
+      for (let i = 0; i < 400 && res === undefined; i++) {
+        await new Promise((r) => setImmediate(r));
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(res?.status).toBe(200);
+      expect(restore).toHaveReturned();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(exit).toHaveBeenCalledWith(0);
+    } finally {
+      vi.useRealTimers();
+      exit.mockRestore();
+      spy.mockRestore();
+    }
+  }, 120_000);
 });

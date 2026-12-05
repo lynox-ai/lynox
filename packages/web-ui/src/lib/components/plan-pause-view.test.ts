@@ -12,6 +12,8 @@ const HERE = fileURLToPath(new URL('.', import.meta.url));
 const VIEW = readFileSync(`${HERE}TriggersView.svelte`, 'utf8');
 const I18N = readFileSync(`${HERE}../i18n.svelte.ts`, 'utf8');
 const ROUTE = readFileSync(`${HERE}../../../../../src/server/http-api.ts`, 'utf8');
+// Run now's 409 toast is chosen in its own helper; the view hands it the row.
+const UTIL = readFileSync(`${HERE}../utils/run-now-refusal.ts`, 'utf8');
 
 const both = (key: string): void => {
   // To the end of the entry's line: a text may hold `{workflow},` itself.
@@ -50,7 +52,8 @@ describe('a paused plan in the Triggers view', () => {
   it('Run now: the engine sends `paused`, the view switches on it, and both languages have the line', () => {
     expect(ROUTE).toContain("errorResponse(res, 409, pausedRefusal(engine.getRunHistory()?.getTrigger(params['id']!), pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), principal)), 'paused');");
     expect(ROUTE).toContain("errorResponse(res, 409, pausedRefusal(trigger, pausedDoneReaderFor(this.engine?.getRunHistory(), this.engine?.getMandateEnds(), this._principalOf(req))), 'paused');");
-    expect(VIEW).toMatch(/code === 'paused'\s*\?\s*\(who !== '' \? tf\('triggers\.run_paused', \{ who \}\) : t\('triggers\.run_paused_anon'\)\)/);
+    expect(UTIL).toMatch(/case 'paused': \{\s*const who = pausedWhoText\(row\.pausedWho\);\s*return who !== '' \? tf\('triggers\.run_paused', \{ who \}\) : t\('triggers\.run_paused_anon'\);/);
+    expect(VIEW).toMatch(/addToast\(runNowRefusalText\(body, \{ pausedWho: trigger\.paused_who, /);
     both('triggers.run_paused_anon');
   });
 
@@ -59,7 +62,8 @@ describe('a paused plan in the Triggers view', () => {
     expect(I18N).toContain(`en: "Paused: {who}'s access has ended. The plan runs again only once you take it over."`);
     expect(I18N).toContain("de: 'Pausiert: Der Zugang der Person, die ihn eingerichtet hat, ist beendet. Der Plan läuft erst wieder, wenn du ihn übernimmst.'");
     expect(I18N).toContain("en: 'Paused: the access of the person who set it up has ended. The plan runs again only once you take it over.'");
-    expect(VIEW).toContain('const who = pausedWhoText(trigger.paused_who);');
+    expect(UTIL).toContain('const who = pausedWhoText(row.pausedWho);');
+    expect(VIEW).toContain('pausedWho: trigger.paused_who,');
   });
 
   it('the list carries `paused`, and the view labels it and shows no next run', () => {

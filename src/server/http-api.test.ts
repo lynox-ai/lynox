@@ -10793,6 +10793,86 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
+    describe('the links of a run with no chat', () => {
+      const RUN = '6c1d3f0e-8a2b-4c5d-9e7f-0a1b2c3d4e5f';
+      const CHAT_RUN = '0b6f9a52-1c1e-4d43-9b7e-2f0b1c9d8e11';
+      // Run id → the chat that started it: `null` for a run no chat started, absent for no run.
+      const ORIGINS: Record<string, string | null> = { [RUN]: null, [CHAT_RUN]: 'chat-1' };
+      const RECORDED: Record<string, Array<{ address: string; source: 'listed' | 'read' }>> = {
+        [`run:${RUN}`]: [{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' }],
+        [`run:${CHAT_RUN}`]: [{ address: 'https://chat-run.example/', source: 'read' }],
+        'thread:t-own': [{ address: 'https://own.example/', source: 'read' }],
+      };
+      const threadStore = { getThread: (id: string) => ({ id }), getMessages: () => [], ownerTypedTexts: () => [], allowedTargets: (key: string) => RECORDED[key] ?? [] };
+      async function withOrigins(test: () => Promise<void>): Promise<void> {
+        const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
+        const orig = engineRef.getRunHistory;
+        engineRef.getRunHistory = () => ({ ...orig(), getPipelineRunOrigin: (id: string) => ORIGINS[id] });
+        try { await test(); } finally { engineRef.getRunHistory = orig; }
+      }
+      const servedFor = async (path: string): Promise<string[]> => {
+        const res = await jsonFetch(path);
+        expect(res.status).toBe(200);
+        return ((await res.json()) as { allowedTargets?: Array<{ address: string }> }).allowedTargets?.map((t) => t.address) ?? [];
+      };
+
+      it('the thread a run with no chat asks in reads what that run opened', async () => {
+        await withThreadStore(threadStore, () => withOrigins(async () => {
+          expect(await servedFor(`/api/threads/${RUN}/messages`)).toEqual(['https://www.gold.de/kurse/goldpreis/']);
+        }));
+      });
+
+      it('any other thread reads only its own: a chat\'s run records under its chat, and no run adds nothing', async () => {
+        await withThreadStore(threadStore, () => withOrigins(async () => {
+          expect(await servedFor(`/api/threads/${CHAT_RUN}/messages`)).toEqual([]);
+          expect(await servedFor('/api/threads/t-own/messages')).toEqual(['https://own.example/']);
+        }));
+      });
+
+      it('a history that cannot be read keeps the thread\'s own set', async () => {
+        await withThreadStore(threadStore, async () => {
+          // The default history has no origin lookup: it throws.
+          expect(await servedFor('/api/threads/t-own/messages')).toEqual(['https://own.example/']);
+        });
+      });
+
+      async function withArtifact(meta: Record<string, unknown>, test: () => Promise<void>): Promise<void> {
+        const engineRef = (api as unknown as { engine: { getArtifactStore: () => { get: ReturnType<typeof vi.fn> } } }).engine;
+        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: '[Goldpreis](https://www.gold.de/kurse/goldpreis/)', ...meta });
+        await test();
+      }
+
+      it('an artifact a run with no chat saved arrives with that run\'s links', async () => {
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual(['https://www.gold.de/kurse/goldpreis/']);
+        })));
+      });
+
+      it('an artifact gets only the addresses of its run that its own text names', async () => {
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN, content: 'A report that links nothing.' }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+      });
+
+      it('an artifact naming no run, an unknown run or a chat\'s run arrives with none', async () => {
+        await withThreadStore(threadStore, () => withOrigins(async () => {
+          for (const meta of [{ threadId: '' }, { threadId: '', runId: '' }, { threadId: '', runId: 'f00dbabe-0000-4000-8000-000000000000' }, { threadId: '', runId: CHAT_RUN }]) {
+            await withArtifact(meta, async () => {
+              const res = await jsonFetch('/api/artifacts/a1b2c3d4');
+              expect(((await res.json()) as { allowedTargets?: unknown[] }).allowedTargets).toEqual([]);
+            });
+          }
+        }));
+      });
+
+      it('a chat\'s artifact is served as before, with no set of its own (the chat\'s thread serves it)', async () => {
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: 't-own', runId: RUN }, async () => {
+          const res = await jsonFetch('/api/artifacts/a1b2c3d4');
+          expect('allowedTargets' in ((await res.json()) as object)).toBe(false);
+        })));
+      });
+    });
+
     it('GET /api/threads/:id/messages on an existing-but-empty thread omits threadMissing (distinguishes gone from empty)', async () => {
       await withThreadStore({ getThread: () => ({ id: 't1' }), getMessages: () => [] }, async () => {
         const res = await jsonFetch('/api/threads/t1/messages');
@@ -13305,14 +13385,14 @@ describe('LynoxHTTPApi', () => {
       });
     });
 
-    it('POST /api/triggers/:id/run still answers plain 409 for a run that IS in flight', async () => {
+    it('POST /api/triggers/:id/run answers its own code for a run that IS in flight', async () => {
       await withLoop(() => Promise.resolve({ ok: false, reason: 'already_running' }), async () => {
         const res = await jsonFetch('/api/triggers/trg-1/run', { method: 'POST' });
         expect(res.status).toBe(409);
         const body = await res.json() as { code?: string; error?: string };
-        // No code: the view's default branch is the right one here, and a code would
-        // make this case look like the other.
-        expect(body.code).toBeUndefined();
+        // Its own code: the view says "already running" for this code only, and a 409 it
+        // cannot place gets a line that claims nothing.
+        expect(body.code).toBe('already_running');
         expect(body.error).toContain('already running');
       });
     });
@@ -13323,7 +13403,7 @@ describe('LynoxHTTPApi', () => {
         const res = await jsonFetch('/api/triggers/trg-1/run', { method: 'POST' });
         expect(res.status).toBe(409);
         const body = await res.json() as { code?: string; error?: string; leaseUntil?: string };
-        expect(body.code).toBeUndefined();
+        expect(body.code).toBe('already_running');
         expect(body.leaseUntil).toBe(leaseUntil);
         expect(body.error).toContain(`at the earliest at ${leaseUntil}`);
       });

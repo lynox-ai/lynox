@@ -46,6 +46,23 @@ export function linkPolicyOfThread(threadId: string): Promise<LinkPolicy> {
 
 const loaded = new Map<string, Promise<LinkPolicy>>();
 
+/**
+ * The link policy of an artifact: one a chat made reads its chat's targets; one a run with no chat
+ * made arrives with its run's targets (`allowedTargets`, served with the artifact). Neither: every
+ * target is text. One promise per artifact as loaded, so a render does not wait again.
+ */
+export function linkPolicyOfArtifact(artifact: { readonly threadId: string; readonly allowedTargets?: unknown }): Promise<LinkPolicy> {
+	if (artifact.threadId !== '') return linkPolicyOfThread(artifact.threadId);
+	let pending = ofArtifact.get(artifact);
+	if (pending === undefined) {
+		pending = Promise.resolve(Array.isArray(artifact.allowedTargets) ? { links: 'checked', allowed: targetSet(artifact.allowedTargets) } : NO_KNOWN_TARGETS);
+		ofArtifact.set(artifact, pending);
+	}
+	return pending;
+}
+
+const ofArtifact = new WeakMap<object, Promise<LinkPolicy>>();
+
 async function fetchPolicy(threadId: string): Promise<LinkPolicy> {
 	try {
 		const res = await fetch(`${getApiBase()}/threads/${encodeURIComponent(threadId)}/messages?limit=1`);

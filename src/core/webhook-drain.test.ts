@@ -242,6 +242,28 @@ describe('the webhook drain', () => {
     expect(engine.escalateToUser).not.toHaveBeenCalled();
   });
 
+  // A trigger whose workflow ran from a chat not every person with access may read: the owner
+  // reads the event's report under the trigger's title, every grant under the plan's name for
+  // them (planChatUnreadable); the report itself is the same.
+  it('tells every grant of a failed event of a workflow that ran from a contained chat without the trigger\'s title', async () => {
+    history.insertPipelineRun({ id: 'run-chat', manifestName: 'Orders', status: 'completed', manifestJson: '{}', workflowId: 'wf-orders', originThreadId: 'chat-closed' });
+    const containment = { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((id) => id === 'chat-closed')), isContained: () => false };
+    (engine as unknown as { getToolContext: () => unknown }).getToolContext = () => ({ containment });
+    runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'run-f', error: 'boom' });
+    const t = sharedTrigger();
+    const id = deliver(t);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    await loop.tick();
+    const sent = notify.mock.calls.map((c) => c[0] as { audience?: string; title: string; body: string });
+    expect(sent.map((m) => [m.audience, m.title])).toEqual([
+      ['owner', '\u26a0 Tickets'],
+      ['all_mandates', `\u26a0 ${WORKER_NOTICES.en.unsharedChatPlan}`],
+    ]);
+    expect(sent[1]!.body).toBe(sent[0]!.body);
+    expect(pushes(EVENT_RUN_FAILED)).toBe(2);
+  });
+
   it('tells a German-speaking owner of a failed event in German, with the way on', async () => {
     (engine as unknown as { config: { language: string } }).config = { language: 'de' };
     runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'run-f', error: 'boom' });

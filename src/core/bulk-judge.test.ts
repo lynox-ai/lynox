@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type Anthropic from '@anthropic-ai/sdk';
+import { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } from '@anthropic-ai/sdk';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
@@ -663,6 +664,24 @@ describe('runBulkJudge over data-store rows', () => {
     expect((await runBulkJudge(id, ok.deps)).status).toBe('done');
   });
 
+  it('a call the signal aborted leaves its target unjudged, gives its claim back, and pauses the run without halting it', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const stop = new AbortController();
+    const h = harness(() => {
+      stop.abort();
+      throw new APIUserAbortError({ message: `Request was aborted. ${MARK}` });
+    }, { signal: stop.signal });
+    const out = await runBulkJudge(id, h.deps);
+    expect([out.status, out.summary]).toEqual(['pending', 'Bulk judge paused. Judged 0, invalid 0, without a verdict 2 of 2 targets.']);
+    expect(h.calls).toHaveLength(1);
+    const s = ledger.getStatus(id)!;
+    expect([s.haltReason, s.judge!.unjudged, s.changes.invalid]).toEqual([null, 2, 0]);
+    // The claim is free at once: a new loop takes the target without waiting for it to expire.
+    expect(ledger.claimJudge(id, ledger.listUnjudged(id)[0]!, 'next-loop', Date.now(), 60 * 60_000)).toBe(true);
+    expect(h.captured).toEqual([]);
+  });
+
   it('any other failure halts the run, never invalid, and reports only the class', async () => {
     const id = await plan(['A']);
     expect(start(id).ok).toBe(true);
@@ -681,18 +700,30 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
   });
 
-  it('a call with no answer at all keeps its worst case in the run\'s and the day\'s spend; the control plane is not told', async () => {
+  // A timeout, and a connection the network dropped: no status, no reply — the provider may have
+  // billed it. The SDK's own errors, as its client throws them: the dropped connection carries the
+  // failed fetch as its cause.
+  it.each([
+    ['a timeout', () => new APIConnectionTimeoutError()],
+    ['a dropped connection (ECONNRESET)', () => new APIConnectionError({ cause: Object.assign(new TypeError(`fetch failed ${MARK}`), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) }) })],
+  ])('a call with no answer at all, %s: halts the run as unavailable, leaves its target unjudged and none invalid, keeps its worst case in the run\'s and the day\'s spend; the control plane is not told', async (_name, failure) => {
     const id = await plan(['A']);
     expect(start(id).ok).toBe(true);
-    // A timeout or a dropped connection: no status, no reply — the provider may have billed it.
     const before = abortedCallCounts().notBilled['bulk_judge.unanswered'] ?? 0;
-    const h = harness(() => { throw Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }); });
-    expect((await runBulkJudge(id, h.deps)).status).toBe('halted');
+    const err = failure();
+    const h = harness(() => { throw err; });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out.status).toBe('halted');
+    const s = ledger.getStatus(id)!;
+    expect([s.haltReason, s.judge!.unjudged, s.changes.invalid]).toEqual([BULK_HALT_REASONS.unavailable, 1, 0]);
     expect(h.booked).toHaveLength(1);
     expect(h.booked[0]!.costUsd).toBeGreaterThan(0);
-    expect(ledger.getStatus(id)!.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
+    expect(s.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
     expect(h.reports).toHaveLength(0);
     expect(abortedCallCounts().notBilled['bulk_judge.unanswered']).toBe(before + 1);
+    // The tracker reads the class, never the message the error carried.
+    expect(h.captured.map((e) => e.message)).toEqual([`bulk_judge call failed: ${err.name}`]);
+    expect(out.summary).not.toContain(MARK);
   });
 
   it('a call the helper refuses before sending it is taken back', async () => {

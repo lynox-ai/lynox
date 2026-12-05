@@ -53,6 +53,23 @@ export function vaultSlotForProvider(provider: LLMProvider | undefined | null): 
 }
 
 /**
+ * Is the config's legacy `api_key` an Anthropic key, given the instance's BASE provider?
+ *
+ * Only Anthropic historically kept its key in config.json, and the field has no schema
+ * saying whose key it is. On an `openai` base it is the key of that endpoint's vendor
+ * (Mistral, Groq, a local runtime), on a `custom` base the proxy's own key, and on
+ * `vertex` nothing Anthropic issued. So it counts as the Anthropic key only on an
+ * `anthropic` base or the legacy default (no provider).
+ *
+ * One rule for every place that would treat `api_key` as the Anthropic key: the
+ * resolver's legacy fallback, the boot move of config secrets into the vault, and the
+ * secret store's load from config. Three copies of it are how they drifted apart.
+ */
+export function configApiKeyIsAnthropicKey(baseProvider: LLMProvider | undefined | null): boolean {
+  return baseProvider === undefined || baseProvider === null || baseProvider === 'anthropic';
+}
+
+/**
  * Does the control plane supply this instance's LLM keys (a pool tier: managed,
  * managed_pro, managed_max)? Then the pool key in the environment is the ONLY LLM
  * credential. A key the user stored in the vault is never read for an LLM call and
@@ -169,7 +186,7 @@ export function resolveProviderApiKey(input: ResolveProviderApiKeyInput): string
   if (
     !pool &&
     provider === 'anthropic' &&
-    (userConfig?.provider === undefined || userConfig?.provider === 'anthropic') &&
+    configApiKeyIsAnthropicKey(userConfig?.provider) &&
     userConfig?.api_key
   ) {
     return userConfig.api_key;
