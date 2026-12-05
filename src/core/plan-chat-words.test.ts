@@ -107,7 +107,9 @@ describe('the trigger routes and the worker loop\'s pushes follow the same rule'
     const questions = body('./worker-loop.ts', '  #workflowQuestions(');
     expect(questions).toMatch(/const name = this\.#planNameFor\(task, runAs\);/);
     expect(questions).toMatch(/\n\s+title: othersPlan \? [^\n]+ : name,\n/);
-    expect(questions).toMatch(/titleLine: othersPlan \? [^\n]+ : notices\.questionFrom\(name\),/);
+    // The line above the question leaves a replaced name out instead of quoting it as the workflow's;
+    // a name that is the title stays quoted (`questionFrom`).
+    expect(questions).toMatch(/titleLine: othersPlan \? notices\.helperQuestionFrom : name !== task\.title \? notices\.questionFromUnshared : notices\.questionFrom\(name\),/);
     for (const file of ['../server/http-api.ts', './worker-loop.ts']) {
       expect(readFileSync(new URL(file, import.meta.url), 'utf8')).not.toMatch(/getWorkflowOriginChats\(/);
     }
@@ -143,6 +145,14 @@ describe('a workflow plan\'s run end, as the people with access read it', () => 
   it('words the name short, for a lock screen, in both languages', () => {
     expect(WORKER_NOTICES.en.unsharedChatPlan).toBe('Plan from an unshared chat');
     expect(WORKER_NOTICES.de.unsharedChatPlan).toBe('Plan aus einem nicht geteilten Chat');
+  });
+
+  it('words the line above a question of such a plan without its name, in both languages', () => {
+    expect(WORKER_NOTICES.en.questionFromUnshared).toBe('From one of your scheduled workflows. It comes from a chat that is not shared with you, so its name is left out here:');
+    expect(WORKER_NOTICES.de.questionFromUnshared).toBe('Aus einem deiner geplanten Workflows. Er stammt aus einem Chat, der nicht mit dir geteilt ist, darum steht sein Name hier nicht:');
+    // Control: a plan read by its title keeps it, quoted.
+    expect(WORKER_NOTICES.en.questionFrom('Weekly shop report')).toBe('From your scheduled workflow "Weekly shop report":');
+    expect(WORKER_NOTICES.de.questionFrom('Weekly shop report')).toBe('Aus deinem geplanten Workflow \u201EWeekly shop report\u201C:');
   });
 
   it.each([

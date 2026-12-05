@@ -4513,7 +4513,7 @@ export class WorkerLoop {
       title: othersPlan ? notices.helperQuestionTitle(othersTrigger ? shownMandate(task) : undefined) : name,
       ...(!othersPlan && name !== task.title ? { ownerTitle: task.title } : {}),
       opener: notices.questionOpener,
-      titleLine: othersPlan ? notices.helperQuestionFrom : notices.questionFrom(name),
+      titleLine: othersPlan ? notices.helperQuestionFrom : name !== task.title ? notices.questionFromUnshared : notices.questionFrom(name),
       principal: runAs,
       handRun: active?.handRun === true,
       promptStore: () => this.engine.getPromptStore(),

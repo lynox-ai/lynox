@@ -148,7 +148,7 @@ describe('a question of a scheduled workflow run', () => {
     const h = makeHarness({
       title: 'Plan from an unshared chat',
       ownerTitle: 'Weekly offer',
-      titleLine: 'From your scheduled workflow "Plan from an unshared chat":',
+      titleLine: 'From one of your scheduled workflows. It comes from a chat that is not shared with you, so its name is left out here:',
       principal: { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' },
     });
     const answer = h.q.ask('Which list, A or B?', ['A', 'B'], { stepId: 'pick', stepTask: 'pick a list', workflowName: 'Weekly offer' });

@@ -263,6 +263,12 @@ export interface WorkerNotices {
    */
   helperQuestionTitle(by: ShownMandate | undefined): string;
   readonly helperQuestionFrom: string;
+  /**
+   * The line above a question in the thread of the person a run is for, where the plan's workflow
+   * comes from a chat that person may not read (`unsharedChatPlan` names it for them): the name is
+   * left out, not put in quotes as if it were the workflow's.
+   */
+  readonly questionFromUnshared: string;
   readonly errorLabel: string;
   /** The heading over the step lines; each line says what happened to its step (U-201). */
   readonly affectedStepsLabel: string;
@@ -570,6 +576,7 @@ const EN: WorkerNotices = Object.freeze({
     ? 'A plan someone you let in set up has a question'
     : by.changed ? `A plan changed by ${by.address} has a question` : `A plan set up by ${by.address} has a question`,
   helperQuestionFrom: 'From a scheduled workflow that someone you let in set up or changed. Its name is left out here, because it can contain text from that person:',
+  questionFromUnshared: 'From one of your scheduled workflows. It comes from a chat that is not shared with you, so its name is left out here:',
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `Stopped at the ${kind === 'cost' ? `cost ceiling of ${value}` : `turn limit of ${value}`} with work still pending.`,
   budgetCutWayOut: 'Running it again can stop at the same point. Ask lynox in the chat to split the task into smaller plans.',
@@ -770,6 +777,7 @@ const DE: WorkerNotices = Object.freeze({
     ? 'Ein Plan von jemandem, dem du Zugang gegeben hast, hat eine Frage'
     : by.changed ? `Ein Plan, den ${by.address} geändert hat, hat eine Frage` : `Ein Plan von ${by.address} hat eine Frage`,
   helperQuestionFrom: 'Aus einem geplanten Workflow, den jemand, dem du Zugang gegeben hast, eingerichtet oder geändert hat. Der Name des Workflows steht hier nicht, weil er Text dieser Person enthalten kann:',
+  questionFromUnshared: 'Aus einem deiner geplanten Workflows. Er stammt aus einem Chat, der nicht mit dir geteilt ist, darum steht sein Name hier nicht:',
   budgetCut: (kind: 'cost' | 'turns', value: string) =>
     `${kind === 'cost' ? `Gestoppt an der Kostengrenze (${value})` : `Gestoppt am Rundenlimit (${value})`}, obwohl noch Arbeit offen war.`,
   budgetCutWayOut: 'Ein Neustart kann wieder an derselben Stelle stoppen. Bitte lynox im Chat, die Aufgabe in kleinere Pläne aufzuteilen.',
