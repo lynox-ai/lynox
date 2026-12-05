@@ -871,7 +871,7 @@ export class WorkerLoop {
   }
 
   /** The result lines for the sends this run refused, or null when it refused none. */
-  #originRefusedNotice(task: TriggerRecord, refusals: readonly OriginRefusal[], name: string = task.title): string | null {
+  #originRefusedNotice(task: TriggerRecord, refusals: readonly OriginRefusal[], name: string | null = task.title): string | null {
     if (refusals.length === 0) return null;
     const lang = noticeLanguage(this.engine.config?.language);
     // One line per target and origin: a run that tried the same send again refused one thing, not two.
@@ -4406,8 +4406,9 @@ export class WorkerLoop {
     // only trace is a tool result nobody reads.
     // And each send a step refused for a target the owner did not name, in the trigger's words:
     // also when the run ended for it (a question it could not ask), so the end names the cause.
-    // The report under the plan's name for a reader: the origin lines name the plan (`resultNamed`).
-    const reportNamed = (name: string): { lines: string[]; report: string } => {
+    // The report for a reader: the origin lines name the plan, or leave its name out (`null`,
+    // `resultNamed`).
+    const reportNamed = (name: string | null): { lines: string[]; report: string } => {
       const originNotice = this.#originRefusedNotice(task, result.originRefusals ?? [], name);
       const lines = [...(originNotice !== null ? originNotice.split('\n') : []), ...(result.grantNote !== undefined ? [result.grantNote] : []), ...(result.writeNotes ?? [])];
       return { lines, report: lines.length > 0 ? `\n${lines.map((l) => `• ${l}`).join('\n')}` : '' };
@@ -4421,7 +4422,7 @@ export class WorkerLoop {
       // Still a success: the run completed. Marking it failed would retry the whole run
       // (repeating its other effects) and flip the trigger's status, on every instance.
       this.recordAndNotify(task, `${this.#notices().workflowCompleted(result.runId)}${grantReport}`, true, undefined, {
-        resultNamed: (name) => `${this.#notices().workflowCompleted(result.runId)}${reportNamed(name).report}`,
+        resultNamed: () => `${this.#notices().workflowCompleted(result.runId)}${reportNamed(null).report}`,
       });
       return;
     }
@@ -4482,11 +4483,11 @@ export class WorkerLoop {
       onReported: this.#recordEscalation(task.id),
     });
     // The person the run is for (its planner, or who started it), where they may read the plan:
-    // as the throw path tells them (`failedFor`), without its errors and follow-ups.
+    // under its title, with no errors and no follow-ups (the escalation's report stays the owner's).
     const slot = this.#runSlotOf(task.id);
     const failedForWho = slot?.planOf ?? slot?.starter;
     const failedFor = failedForWho === undefined ? null : questionMandate(failedForWho);
-    if (hiddenFromGrants && failedForWho !== undefined && failedFor !== null && !this.#planHiddenFrom(task, failedForWho)) {
+    if (hiddenFromGrants && failedForWho !== undefined && failedFor !== null && this.notificationRouter.hasChannels() && !this.#planHiddenFrom(task, failedForWho)) {
       void this.#notify({
         title: `\u2717 ${task.title}`,
         body: notices.workflowIncomplete(task.title, result.status),
@@ -4631,7 +4632,7 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: (name: string) => string }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
@@ -4674,18 +4675,19 @@ export class WorkerLoop {
       const title = `${toldLook.mark} ${this.#pushTitleOf(task, shownEnd)}`;
       // The people with access read the plan by the name #planNameForGrants gives it.
       // The end as `reader` reads it (every grant: undefined): the plan's name for them in the title,
-      // and in the result where the result names the plan (`resultNamed`, the origin lines). As the
+      // and in the result, whose origin lines leave its name out (`resultNamed`). As the
       // trigger routes leave a plan's words out for such a reader (`withoutChatWords`).
-      const forReader = (reader: RequestPrincipal | undefined): { title: string; body: string } => {
-        if (!this.#planHiddenFrom(task, reader)) return { title, body: told.result };
+      // `hidden` is passed where the caller read it already: one read decides the split and the name.
+      const forReader = (reader: RequestPrincipal | undefined, hidden = this.#planHiddenFrom(task, reader)): { title: string; body: string } => {
+        if (!hidden) return { title, body: told.result };
         const name = this.#planNameFor(task, reader);
         const body = said === undefined && opts?.resultNamed !== undefined
-          ? withMemberNotes(opts.resultNamed(name), look.status, currentMemberNotesIn(lang)).result
+          ? withMemberNotes(opts.resultNamed(), look.status, currentMemberNotesIn(lang)).result
           : told.result;
         return { title: `${toldLook.mark} ${this.#pushTitleOf(task, shownEnd, name)}`, body };
       };
       const grantsHidden = this.#planHiddenFrom(task, undefined);
-      const grants = forReader(undefined);
+      const grants = forReader(undefined, grantsHidden);
       const grantsTitle = grants.title;
       const readers = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, told.result, lang);
       const withLines = notes.length > 0;

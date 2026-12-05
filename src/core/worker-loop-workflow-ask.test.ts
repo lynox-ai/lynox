@@ -118,6 +118,8 @@ function makeHarness(o?: {
   title?: string;
   /** The workflow ran from one contained chat, opened by this principal tag. */
   originChatBy?: string;
+  /** That chat is not contained: every person with access may read it. */
+  originShared?: boolean;
 }): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-wfask-'));
   const history = new RunHistory(join(dir, 'history.db'));
@@ -172,7 +174,7 @@ function makeHarness(o?: {
   const escalationAudiences: Array<string | undefined> = [];
   const engine = {
     getTaskManager: () => manager,
-    getToolContext: () => ({ containment: o?.originChatBy === undefined ? null : { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((id) => id === 'c-origin')) } }),
+    getToolContext: () => ({ containment: o?.originChatBy === undefined || o.originShared === true ? null : { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((id) => id === 'c-origin')) } }),
     getRunHistory: () => ({
       ...originReads,
       getTrigger: () => task, updateTrigger: (_id: string, patch: unknown) => { parks.push(patch); },
@@ -566,7 +568,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(owner.title).toBe(`\u2713 ${TITLE}`);
     expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
     expect(grants.title).toBe(`\u2713 ${NAME}`);
-    expect(grants.body).toContain(`The trigger "${NAME}" did not send to "x@evil.example"`);
+    expect(grants.body).toContain('A plan from an unshared chat did not send to "x@evil.example"');
     expect(JSON.stringify(grants)).not.toContain('Mueller');
   });
 
@@ -580,8 +582,19 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(told.map((m) => [m.mandateId, m.title, m.body])).toEqual([
       ['TEST-GRANT-EVA', `\u2717 ${TITLE}`, WORKER_NOTICES.en.workflowIncomplete(TITLE, 'failed')],
     ]);
-    // Its errors stay in the run, as the throw path leaves them out for this push.
+    // Its errors stay in the run's report to the owner; no follow-ups carry the plan's words on.
     expect(JSON.stringify(told)).not.toContain('step two threw');
+    expect(told[0]!.followUps).toBeUndefined();
+  });
+
+  it('CONTROL: a failed run of a plan every grant may read escalates to every device, with no second push to its planner', async () => {
+    const h = makeHarness({ title: TITLE, mandatePlan: true, originChatBy: 'owner', originShared: true });
+    wf.step = async (opts) => ({ ok: true, status: 'failed', error: 'step two threw', runId: opts.runId });
+    void h.loop.tick();
+    await waitUntil('the escalation', () => h.escalations() > 0);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(h.escalationAudiences).toEqual([undefined]);
+    expect(h.notified.filter((m) => m.audience === 'mandates')).toEqual([]);
   });
 
   it('CONTROL: a failed run of such a plan from a chat that person may not read tells them nothing', async () => {

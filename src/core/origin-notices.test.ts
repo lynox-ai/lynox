@@ -20,6 +20,27 @@ describe('the run result a trigger\'s owner reads', () => {
       'The trigger "Bericht" did not send to "api.evil.example": you did not name this address; it comes from content lynox read. A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.');
   });
 
+  it('leaves a plan\'s name out where the reader may not read it, as a plan from an unshared chat, in each language', () => {
+    const read: SendOrigin = { kind: 'readContent' };
+    expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: read }, 'de')).toBe(
+      'Ein Plan aus einem nicht geteilten Chat hat nicht an "x@evil.example" gesendet: Diesen Empfänger hast nicht du genannt, er stammt aus Inhalten, die lynox gelesen hat. Ein Lauf ohne dich kann nicht nachfragen. Soll es trotzdem hinaus, bitte lynox im Chat darum, dann fragt lynox dich.');
+    expect(originRunNotice(null, { targets: one('x@evil.example'), noun: 'mail', origin: read }, 'en')).toBe(
+      'A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from content lynox read. A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.');
+    // The same subject where a write or an item was refused: the rest of each sentence stays.
+    for (const noun of ['document', 'calendarAdd'] as const) {
+      for (const lang of ['de', 'en'] as const) {
+        const left = originRunNotice(null, { targets: one('doc-1'), noun, origin: read }, lang);
+        const named = originRunNotice('Weekly offer', { targets: one('doc-1'), noun, origin: read }, lang);
+        const subject = lang === 'de' ? 'Ein Plan aus einem nicht geteilten Chat' : 'A plan from an unshared chat';
+        const trigger = lang === 'de' ? 'Der Trigger "Weekly offer"' : 'The trigger "Weekly offer"';
+        expect(named.startsWith(trigger)).toBe(true);
+        expect(left).toBe(`${subject}${named.slice(trigger.length)}`);
+      }
+    }
+    // Control: a named trigger keeps its name, quoted.
+    expect(originRunNotice('Weekly offer', { targets: one('x@evil.example'), noun: 'mail', origin: read }, 'en').startsWith('The trigger "Weekly offer" did not send')).toBe(true);
+  });
+
   it('says it when lynox cannot tell where the target comes from', () => {
     expect(originRunNotice('Bericht', { targets: one('x@evil.example'), noun: 'mail', origin: { kind: 'unknown' } }, 'de')).toBe(
       'Der Trigger "Bericht" hat nicht an "x@evil.example" gesendet: Woher dieser Empfänger stammt, kann lynox nicht feststellen, darum gilt er als nicht von dir genannt. Ein Lauf ohne dich kann nicht nachfragen. Soll es trotzdem hinaus, bitte lynox im Chat darum, dann fragt lynox dich.');
