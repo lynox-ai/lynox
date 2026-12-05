@@ -73,6 +73,10 @@ export interface BulkPreviewOutcome {
    *  ended before its approval, halted by another pass, or moved on). The summary then cannot say
    *  which; the worker reads it from the ledger. */
   gone?: true | undefined;
+  /** Set on a `halted` outcome when the pass's loop no longer held its trigger's run lease at the
+   *  halt: another engine process took the trigger over and reads the run on. Nothing was written;
+   *  the worker leaves the run to that loop. */
+  displaced?: true | undefined;
 }
 
 export interface BulkPreviewDeps {
@@ -94,6 +98,9 @@ export interface BulkPreviewDeps {
   costPerCallUsd?: number | undefined;
   /** The sentences of the outcome's summary, in the instance's notice language; English without. */
   notices?: BulkNotices | undefined;
+  /** Runs a halt's write under the trigger's run lease; false when the loop no longer holds it,
+   *  and the write does not happen. Without it a halt is written as it comes. */
+  underLease?: ((write: () => void) => boolean) | undefined;
 }
 
 /** A wait this short is slept through; a longer one ends the tick as `pending`. */
@@ -195,7 +202,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     // path; so does any other list whose form and path are still offered.
     const onFilters = list.source.form === SHOPIFY_FILTERED_LIST_FORM || isOfferedListPath(list.source);
     const withdrawn = onFilters ? BULK_HALT_REASONS.listFilterWithdrawn : BULK_HALT_REASONS.listFormWithdrawn;
-    ledger.halt(runId, withdrawn);
+    if (!leased(() => { ledger.halt(runId, withdrawn); })) return displaced();
     const held = storedHalt(withdrawn);
     return { status: 'halted', ...goneIf(held, withdrawn), summary: summarize(ledger, runId, say.halted('preview', held), say) };
   }
@@ -533,9 +540,18 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   }
 
   function halt(reason: BulkHaltReason): BulkPreviewOutcome {
-    ledger.halt(runId, reason);
+    if (!leased(() => { ledger.halt(runId, reason); })) return displaced();
     const held = storedHalt(reason);
     return { status: 'halted', ...goneIf(held, reason), summary: costed(summarize(ledger, runId, say.halted('preview', held), say)) };
+  }
+  // A halt under the trigger's run lease: a loop another engine process took the trigger over from
+  // does not stop the run that loop reads.
+  function leased(write: () => void): boolean {
+    if (!deps.underLease) { write(); return true; }
+    return deps.underLease(write);
+  }
+  function displaced(): BulkPreviewOutcome {
+    return { status: 'halted', displaced: true, summary: summarize(ledger, runId, say.previewStopped, say) };
   }
   // A pending outcome is recorded, never pushed, and its lead is English: so is its cost.
   function pending(retryAt: number, lead: string): BulkPreviewOutcome {

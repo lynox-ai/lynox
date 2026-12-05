@@ -3057,7 +3057,7 @@ export class WorkerLoop {
       return;
     }
     if (outcome.status === 'pending') {
-      this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success');
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
       this.engine.getRunHistory()?.updateTrigger(task.id, {
         status: 'open',
         nextRunAt: new Date(Date.now() + BULK_RETRY_DELAY_MS).toISOString(),
@@ -3099,6 +3099,7 @@ export class WorkerLoop {
         costPerCallUsd: cost?.model === 'per_call' ? cost.rate_usd : undefined,
         clientFor: (r, listQuery, shopifyRead) => clientFor(r, listQuery, shopifyRead),
         notices: this.#bulkNotices(),
+        underLease: (write) => this.#underRunLease(task, write),
       });
     } catch (err: unknown) {
       // A preview that threw would leave its run `planned` and unhalted with no trigger
@@ -3141,8 +3142,11 @@ export class WorkerLoop {
       // designed pause: the read chunks across ticks and survives a deploy. Keyed on the
       // signal, every deploy during a preview halted it as "stopped by its owner" and left
       // it for a person to resume.
+      // Under this loop's lease: a loop another engine process took the trigger over from does not
+      // stop the run that loop reads.
       if (signal.aborted && ownerStopped()) {
-        ledger.haltPreview(task.bulk_run_id, BULK_HALT_REASONS.stoppedByOwner);
+        const runId = task.bulk_run_id;
+        if (!this.#underRunLease(task, () => { ledger.haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner); })) { logDisplaced(task); return; }
         this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped');
         return;
       }
@@ -3156,6 +3160,8 @@ export class WorkerLoop {
       }, { leaseHolder: this.leaseHolder });
       return;
     }
+    // A halt the pass did not write: another engine process holds the trigger and reads the run on.
+    if (outcome.displaced === true) { logDisplaced(task); return; }
     if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview'); return; }
     this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
   }
@@ -3200,12 +3206,14 @@ export class WorkerLoop {
         ledger,
         signal,
         notices: this.#bulkNotices(),
+        underLease: (write) => this.#underRunLease(task, write),
         readTargets: host === null ? undefined : () => runBulkPreview(runId, {
           ledger,
           signal,
           costPerCallUsd: cost?.model === 'per_call' ? cost.rate_usd : undefined,
           clientFor: (r, listQuery, shopifyRead) => clientFor(r, listQuery, shopifyRead),
           notices: this.#bulkNotices(),
+          underLease: (write) => this.#underRunLease(task, write),
         }),
         resolveModel: (tier) => resolveJudgeModel(this.engine.getUserConfig(), tier, this.engine.client, getActiveProvider()),
         gate: (tier, maxCostCents) => fireBeforeRunGate(this.engine, tier, { maxCostCents }),
@@ -3250,7 +3258,7 @@ export class WorkerLoop {
     if (outcome.status === 'pending') {
       // The owner's stop, not a deadline or shutdown: see `executeBulkPreview`.
       if (signal.aborted && ownerStopped()) {
-        ledger.haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner);
+        if (!this.#underRunLease(task, () => { ledger.haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner); })) { logDisplaced(task); return; }
         this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped');
         return;
       }
@@ -3262,6 +3270,7 @@ export class WorkerLoop {
       }, { leaseHolder: this.leaseHolder });
       return;
     }
+    if (outcome.displaced === true) { logDisplaced(task); return; }
     if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge'); return; }
     this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
   }

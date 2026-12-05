@@ -16,7 +16,8 @@ import type { NotificationRouter } from './notification-router.js';
  * A bulk run's read phase (its preview or its judge) under the trigger's run lease. A loop that
  * lost that lease to another engine process (a second connection on the same engine.db here)
  * and then finds its read waiting leaves the trigger as the other loop has it; one whose read
- * threw leaves the run unhalted. A loop that still holds its lease re-arms and halts as before.
+ * threw, halted from inside, or was stopped by its owner leaves the run unhalted. A loop that
+ * still holds its lease re-arms and halts as before.
  * Real stores throughout: the run history, the task manager, the trigger store and the ledger;
  * only the read itself is stubbed, so the test decides when the lease goes and how the read ends.
  */
@@ -24,14 +25,29 @@ import type { NotificationRouter } from './notification-router.js';
 const read = vi.hoisted(() => ({
   /** Called inside the stubbed read, before it answers. */
   during: (): void => {},
-  /** How the stubbed read ends. */
-  ends: 'pending' as 'pending' | 'throws',
+  /** How the stubbed read ends. `halts`: it halts the run from inside, as the read's own halt
+   *  does (a time budget here), through the write the worker gave it; a judge with targets to
+   *  read hands that to its read of the targets. */
+  ends: 'pending' as 'pending' | 'throws' | 'halts',
   retryAt: 0,
 }));
 
-function stubbedRead(): Promise<{ status: 'pending'; summary: string; retryAt: number }> {
+interface StubDeps {
+  ledger: { haltPreview(runId: string, reason: typeof BULK_HALT_REASONS.timeBudget): void };
+  underLease?: ((write: () => void) => boolean) | undefined;
+  readTargets?: (() => Promise<unknown>) | undefined;
+}
+
+function stubbedRead(runId: string, deps: StubDeps): Promise<unknown> {
+  if (read.ends === 'halts' && deps.readTargets) return deps.readTargets();
   read.during();
   if (read.ends === 'throws') return Promise.reject(new Error('the store refused the read'));
+  if (read.ends === 'halts') {
+    const write = (): void => { deps.ledger.haltPreview(runId, BULK_HALT_REASONS.timeBudget); };
+    if (!deps.underLease) write();
+    else if (!deps.underLease(write)) return Promise.resolve({ status: 'halted', displaced: true, summary: 'stopped' });
+    return Promise.resolve({ status: 'halted', summary: 'halted' });
+  }
   return Promise.resolve({ status: 'pending', summary: 'waiting for the host', retryAt: read.retryAt });
 }
 
@@ -75,12 +91,14 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** A planned run and its read trigger, due now. */
-function readRun(effect: 'bulk_preview' | 'bulk_judge'): { runId: string; tid: string } {
+/** A planned run and its read trigger, due now. `external`: a run on a host, whose judge reads its
+ *  targets first. */
+function readRun(effect: 'bulk_preview' | 'bulk_judge', external = false): { runId: string; tid: string } {
   const targets: PlannedTarget[] = [{ key: 'k000', before: { absent: false, value: 'v0' }, after: 'w0' }];
   const s = ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem', targets });
   // `planned`, as a run stands while its read phase reads it: the only phase a halt applies to.
   engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'planned' WHERE id = ?").run(s.id);
+  if (external) engineDb.getDb().prepare("UPDATE bulk_runs SET target_system = 'http:shop.example.com' WHERE id = ?").run(s.id);
   const tid = triggers.armBulkEffect({ runId: s.id, effect, title: `Bulk read ${s.id}`, nextRunAt: new Date(Date.now() - 1000).toISOString() });
   return { runId: s.id, tid };
 }
@@ -127,7 +145,19 @@ async function tickUntilRecorded(loop: WorkerLoop): Promise<void> {
   await vi.waitFor(() => expect(record).toHaveBeenCalled(), { timeout: 10_000 });
 }
 
-function silenceLog(): ReturnType<typeof vi.spyOn> {
+/** What the tests read of the log: the lines written to stderr. */
+type LogSpy = { mock: { calls: unknown[][] } };
+
+const lostLease = (err: LogSpy): number =>
+  err.mock.calls.filter((c) => String(c[0]).includes('no longer holds its run lease')).length;
+
+/** Waits until the loop has said once that it lost its lease. */
+async function untilLostLease(loop: WorkerLoop, err: LogSpy): Promise<void> {
+  await loop.tick();
+  await vi.waitFor(() => expect(lostLease(err)).toBeGreaterThan(0), { timeout: 10_000 });
+}
+
+function silenceLog(): LogSpy {
   const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
   restores.push(() => { err.mockRestore(); });
   return err;
@@ -178,5 +208,73 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop and its trigge
     const { loop } = makeLoop();
     await tickUntilRecorded(loop);
     expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.unavailable);
+  });
+
+  it('a read that halts the run from inside after another process took the lease leaves the run unhalted and tells no one', async () => {
+    const { runId, tid } = readRun(effect);
+    read.ends = 'halts';
+    let taken: ReturnType<typeof trig> | undefined;
+    read.during = () => { anotherProcessTakesOver(tid); taken = trig(tid); };
+    const err = silenceLog();
+    const { loop, notify } = makeLoop();
+    await untilLostLease(loop, err);
+    expect(ledger.getStatus(runId)?.haltReason).toBeNull();
+    expect(trig(tid)).toEqual(taken);
+    expect(notify).not.toHaveBeenCalled();
+    expect(lostLease(err)).toBe(1);
+  });
+
+  it('a read that halts the run from inside under its own lease halts it', async () => {
+    const { runId } = readRun(effect);
+    read.ends = 'halts';
+    const err = silenceLog();
+    const { loop } = makeLoop();
+    await tickUntilRecorded(loop);
+    expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.timeBudget);
+    expect(lostLease(err)).toBe(0);
+  });
+
+  it('a read its owner stops after another process took the lease leaves the run unhalted', async () => {
+    const { runId, tid } = readRun(effect);
+    const { loop, notify } = makeLoop();
+    read.during = () => { anotherProcessTakesOver(tid); expect(loop.stopTask(tid).kind).toBe('requested'); };
+    const err = silenceLog();
+    await untilLostLease(loop, err);
+    expect(ledger.getStatus(runId)?.haltReason).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+    expect(lostLease(err)).toBe(1);
+  });
+
+  it('a read its owner stops under its own lease halts the run as stopped by its owner', async () => {
+    const { runId, tid } = readRun(effect);
+    const { loop } = makeLoop();
+    read.during = () => { expect(loop.stopTask(tid).kind).toBe('requested'); };
+    const err = silenceLog();
+    await tickUntilRecorded(loop);
+    expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    expect(lostLease(err)).toBe(0);
+  });
+});
+
+describe('a bulk judge reading its run\'s targets and the trigger\'s run lease', () => {
+  it('a read of the targets that halts after another process took the lease leaves the run unhalted and tells no one', async () => {
+    const { runId, tid } = readRun('bulk_judge', true);
+    read.ends = 'halts';
+    read.during = () => { anotherProcessTakesOver(tid); };
+    const err = silenceLog();
+    const { loop, notify } = makeLoop();
+    await untilLostLease(loop, err);
+    expect(ledger.getStatus(runId)?.haltReason).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+    expect(lostLease(err)).toBe(1);
+  });
+
+  it('a read of the targets that halts under its own lease halts the run', async () => {
+    const { runId } = readRun('bulk_judge', true);
+    read.ends = 'halts';
+    silenceLog();
+    const { loop } = makeLoop();
+    await tickUntilRecorded(loop);
+    expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.timeBudget);
   });
 });

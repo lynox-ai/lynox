@@ -914,6 +914,29 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeModel);
   });
 
+  it('a loop that no longer holds its trigger\'s run lease writes no halt and says it was displaced', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), { resolveModel: () => null, underLease: () => false });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)!.haltReason).toBeNull();
+  });
+
+  it('a loop that holds the lease halts with the write it handed the lease', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const seen: Array<string | null> = [];
+    const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), {
+      resolveModel: () => null,
+      underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; },
+    });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out.status).toBe('halted');
+    expect(out.displaced).toBeUndefined();
+    expect(seen).toEqual([null, BULK_HALT_REASONS.judgeModel]);
+  });
+
   it('refuses a run that was not started', async () => {
     const id = await plan(['A']);
     const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }));

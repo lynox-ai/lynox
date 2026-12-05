@@ -825,6 +825,33 @@ describe('the preview effect', () => {
   });
 });
 
+// ── A halt under the trigger's run lease ─────────────────────────────────────
+
+describe('a preview halt under the trigger\'s run lease', () => {
+  /** A run whose host the loop cannot reach: the preview halts it as unavailable. */
+  const unreachable = (extra: Partial<BulkPreviewDeps>): BulkPreviewDeps =>
+    ({ ledger, clientFor: () => null, budget: new BulkHostBudget(10_000, 0), sleep: noSleep, ...extra });
+
+  it('a loop that no longer holds the lease writes no halt and says it was displaced', async () => {
+    const runId = planRun([{ target: url(0), after: { price: '1.00' } }]);
+    const out = await runBulkPreview(runId, unreachable({ underLease: () => false }));
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(runId)!.haltReason).toBeNull();
+  });
+
+  it('a loop that holds the lease halts the run, with the halt written inside the lease', async () => {
+    const runId = planRun([{ target: url(0), after: { price: '1.00' } }]);
+    const seen: Array<string | null> = [];
+    const out = await runBulkPreview(runId, unreachable({
+      underLease: (write) => { seen.push(ledger.getStatus(runId)!.haltReason); write(); seen.push(ledger.getStatus(runId)!.haltReason); return true; },
+    }));
+    expect(out.status).toBe('halted');
+    expect(out.displaced).toBeUndefined();
+    // Not halted before the lease was asked, halted by the write it was handed.
+    expect(seen).toEqual([null, BULK_HALT_REASONS.unavailable]);
+  });
+});
+
 // ── The checksum ─────────────────────────────────────────────────────────────
 
 describe('the approval checksum of an external run', () => {
