@@ -571,8 +571,10 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(owner.title).toBe(`\u2713 ${TITLE}`);
     expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
     expect(grants.title).toBe(`\u2713 ${NAME}`);
-    expect(grants.body).toContain('A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
+    // Its target too can come from the chat they may not read: named by its kind only.
+    expect(grants.body).toContain('A plan from an unshared chat did not send to a recipient: you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
     expect(JSON.stringify(grants)).not.toContain('Mueller');
+    expect(JSON.stringify(grants)).not.toContain('x@evil.example');
   });
 
   it('a failed run of a plan for a person with access, from their own contained chat, tells them; the escalation stays the owner\'s', async () => {
@@ -583,6 +585,9 @@ describe('a workflow plan from a contained chat, as the people with access read 
     await waitUntil('the escalation', () => h.escalations() > 0);
     await new Promise((r) => setTimeout(r, 50));
     expect(h.escalationAudiences).toEqual(['owner']);
+    // The full list of pushes, not those to its planner alone: a second push of the title or the
+    // error to every person with access, or to every device, fails here.
+    expect(h.notified.map((m) => [m.audience, m.mandateId])).toEqual([['mandates', 'TEST-GRANT-EVA']]);
     const told = h.notified.filter((m) => m.audience === 'mandates');
     expect(told.map((m) => [m.mandateId, m.title, m.body])).toEqual([
       ['TEST-GRANT-EVA', `\u2717 ${TITLE}`, WORKER_NOTICES.en.workflowIncomplete(TITLE, 'failed')],
@@ -599,7 +604,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
     await waitUntil('the escalation', () => h.escalations() > 0);
     await new Promise((r) => setTimeout(r, 50));
     expect(h.escalationAudiences).toEqual(['owner']);
-    expect(h.notified.filter((m) => m.audience === 'mandates')).toEqual([]);
+    expect(h.notified.map((m) => m.audience)).toEqual([]);
   });
 
   it('CONTROL: a failed run of a plan every grant may read escalates to every device, with no second push to its planner', async () => {
@@ -609,7 +614,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
     await waitUntil('the escalation', () => h.escalations() > 0);
     await new Promise((r) => setTimeout(r, 50));
     expect(h.escalationAudiences).toEqual([undefined]);
-    expect(h.notified.filter((m) => m.audience === 'mandates')).toEqual([]);
+    expect(h.notified.map((m) => m.audience)).toEqual([]);
   });
 
   it('CONTROL: a failed run of such a plan from a chat that person may not read tells them nothing', async () => {
@@ -619,7 +624,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
     await waitUntil('the escalation', () => h.escalations() > 0);
     await new Promise((r) => setTimeout(r, 50));
     expect(h.escalationAudiences).toEqual(['owner']);
-    expect(h.notified.filter((m) => m.audience === 'mandates')).toEqual([]);
+    expect(h.notified.map((m) => m.audience)).toEqual([]);
   });
 });
 
