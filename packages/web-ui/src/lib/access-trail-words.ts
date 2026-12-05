@@ -288,3 +288,51 @@ export function routeText(action: string, target: string | null): string {
 	if (method !== undefined && target !== null && target.startsWith('/')) return `${method} ${target}`;
 	return target === null || target === '' ? action : `${action} · ${target}`;
 }
+
+/** The action the engine writes for each read of a bulk run a person with delegated access planned. */
+export const BULK_READ_ACTION = 'bulk:read';
+
+/**
+ * The word of a bulk run's read, by the GraphQL form its row names, each saying all the form
+ * returns (shopify-graphql.ts): `POST <host><path> <form> <value>`. A REST read (`GET <host><path>`)
+ * gets none: its row cannot tell a list page from one record (the query is not kept), and only
+ * its path says what kind of record was read, so it keeps its route.
+ */
+const BULK_READ_WORDS: Readonly<Record<string, string>> = {
+	shopify_product_read: 'access_trail.bulk_read.product',
+	shopify_media_read: 'access_trail.bulk_read.media',
+	shopify_products_list: 'access_trail.bulk_read.products_list',
+	shopify_media_list: 'access_trail.bulk_read.media_list',
+};
+
+/**
+ * What each form's query returns, field by field, as its word says it: held against the query
+ * documents themselves (`access-trail-bulk-reads.svelte.test.ts`), so a field added there turns
+ * the test red until the word says it too.
+ */
+export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
+	shopify_product_read: ['id', 'title', 'descriptionHtml', 'productType', 'vendor', 'status', 'tags', 'seo', 'seo.title', 'seo.description'],
+	shopify_media_read: ['id', 'alt'],
+	shopify_products_list: ['id'],
+	shopify_media_list: ['id', 'media', 'media.id', 'media.mediaContentType'],
+};
+
+/** What the view says of a bulk run's read: its word key and the host it read from. */
+export interface BulkRead { readonly key: string; readonly host: string }
+
+/**
+ * A bulk read as its row names it, or null for a row this view does not know: then it is shown
+ * by its route, as before. The path, the form and the value stay out of the line (they are the
+ * technical details); the host stays, as it says which system was read.
+ */
+export function bulkRead(action: string, target: string | null): BulkRead | null {
+	if (action !== BULK_READ_ACTION || target === null) return null;
+	const words = target.split(' ');
+	const at = words[1];
+	if (at === undefined || at === '') return null;
+	const slash = at.indexOf('/');
+	const host = slash < 0 ? at : at.slice(0, slash);
+	if (host === '') return null;
+	const key = words[0] === 'POST' ? BULK_READ_WORDS[words[2] ?? ''] : undefined;
+	return key === undefined ? null : { key, host };
+}

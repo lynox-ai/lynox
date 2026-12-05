@@ -10,7 +10,7 @@
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { foldInterfacePolls } from '../access-trail-fold.js';
-	import { readWord, routeText } from '../access-trail-words.js';
+	import { readWord, routeText, bulkRead, BULK_READ_ACTION } from '../access-trail-words.js';
 
 	type Status = 'running' | 'done' | 'halted' | 'ended' | 'refused' | 'failed' | 'interrupted' | 'review';
 	type Note = 'awaits-answer' | 'awaits-approval' | 'question-open' | 'approval-expired' | 'approval-rejected' | 'send-unknown' | 'no-result';
@@ -121,7 +121,7 @@
 		const a = new Date(from);
 		const b = new Date(to);
 		if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return `${from}–${to}`;
-		const locale = getLocale() === 'de' ? 'de-CH' : 'en-GB';
+		const locale = getLocale() === 'de' ? 'de-CH' : 'en-US';
 		if (Math.floor(a.getTime() / 1000) === Math.floor(b.getTime() / 1000)) return a.toLocaleString(locale);
 		const sameDay = a.toDateString() === b.toDateString();
 		return `${a.toLocaleString(locale)}–${sameDay ? b.toLocaleTimeString(locale) : b.toLocaleString(locale)}`;
@@ -129,7 +129,7 @@
 
 	function when(at: string): string {
 		const d = new Date(at);
-		return Number.isNaN(d.getTime()) ? at : d.toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-GB');
+		return Number.isNaN(d.getTime()) ? at : d.toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US');
 	}
 	function statusText(s: Status | null): string {
 		return t(`access_trail.status.${s ?? 'unknown'}`);
@@ -157,18 +157,31 @@
 		const word = wordText(e.action);
 		return word === null ? t('access_trail.refused') : tf('access_trail.refused_word', { word });
 	}
+	/** Any read of a bulk run: its kind says so, with or without a word. */
+	function isBulkRead(e: Step | Event): boolean {
+		return e.kind === 'event' && e.phase === 'read' && e.action === BULK_READ_ACTION;
+	}
+	/** A bulk run's read, said in words with its host; its route, form and key are the technical details. */
+	function bulkOf(e: Step | Event): ReturnType<typeof bulkRead> {
+		return e.kind === 'event' && e.phase === 'read' ? bulkRead(e.action, e.target) : null;
+	}
 	/** The word after the kind: a read's; a refusal carries its word in its kind already. */
 	function eventWord(e: Step | Event): string | null {
+		const bulk = bulkOf(e);
+		if (bulk !== null) return t(bulk.key);
 		return e.kind === 'event' && e.phase === 'read' ? wordText(e.action) : null;
 	}
 	/** The route, cut after each `/`, `?`, `&` and `=`, so a narrow screen breaks it there and not inside a name. */
 	function routePieces(e: Step | Event): string[] {
-		return routeText(e.action, e.target).split(/(?<=[/?&=])/);
+		// A bulk read without a word shows its row as it is: the kind already says where it came from.
+		const text = isBulkRead(e) && bulkOf(e) === null && e.target !== null ? e.target : routeText(e.action, e.target);
+		return text.split(/(?<=[/?&=])/);
 	}
 	function kindText(e: Entry): string {
 		if (e.kind === 'event') {
 			if (e.action === REVOKED_ACTION) return t('access_trail.revoked');
 			if (e.phase === 'refused') return refusedText(e);
+			if (isBulkRead(e)) return t('access_trail.kind_bulk_read');
 			return t(e.phase === 'read' ? 'access_trail.kind_read' : 'access_trail.kind_event');
 		}
 		// A workflow run started in a chat (660b) is a run like a plan's, without a trigger.
@@ -198,19 +211,29 @@
 	<span class="font-mono text-xs text-text-subtle min-w-0 [overflow-wrap:anywhere]" data-route>{#each routePieces(e) as piece, i (i)}{piece}<wbr />{/each}</span>
 {/snippet}
 
+{#snippet details(e: Step | Event)}
+	<details class="basis-full" data-technical>
+		<summary class="text-xs text-text-subtle cursor-pointer">{t('access_trail.technical_details')}</summary>
+		<div class="pt-1">{@render route(e)}</div>
+	</details>
+{/snippet}
+
 {#snippet line(e: Step | Event)}
 	{@const word = eventWord(e)}
+	{@const bulk = bulkOf(e)}
 	<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm" data-entry-kind={e.kind}>
 		<span class="text-xs text-text-subtle tabular-nums">{when(e.at)}</span>
 		<span class="text-text-muted">{kindText(e)}</span>
 		{#if word !== null}<span data-word>{word}</span>{/if}
 		{#if e.kind === 'event' && e.name !== undefined}<span class="text-text-muted min-w-0 [overflow-wrap:anywhere]" data-name>{e.name}</span>{/if}
-		{#if !isRevoke(e)}{@render route(e)}{/if}
+		{#if bulk !== null}<span class="text-xs text-text-muted" data-host>{bulk.host}</span>
+		{:else if !isRevoke(e)}{@render route(e)}{/if}
 		{#if e.kind === 'event' && e.count !== undefined}<span class="text-xs text-text-muted" data-poll-day>{e.count === 1 ? tf('access_trail.poll_day_one', { time: when(e.at) }) : tf('access_trail.poll_day', { n: String(e.count), time: when(e.until ?? e.at) })}</span>{/if}
 		{#if e.kind === 'step'}
 			<span class="text-xs" data-status>{statusText(e.status)}</span>
 			{#if e.note !== undefined}<span class="text-xs text-text-muted" data-note>{noteText(e)}</span>{/if}
 		{/if}
+		{#if bulk !== null}{@render details(e)}{/if}
 	</div>
 {/snippet}
 
@@ -267,6 +290,7 @@
 					{#if item.kind === 'repeat'}
 					{@const first = item.entries[0]!}
 					{@const word = eventWord(first)}
+					{@const bulk = bulkOf(first)}
 					<li class="py-3 space-y-1" data-entry-kind="repeat">
 						<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
 							<span class="text-sm font-medium">{personName(first.person)}</span>
@@ -275,9 +299,10 @@
 						<details>
 							<summary class="text-sm cursor-pointer" data-repeat-summary>
 								<span class="text-text-muted">{kindText(first)}</span>
-								<span class="ml-2">{tf('access_trail.repeat', { word: word ?? routeText(first.action, first.target), n: String(item.entries.length), span: span(item.from, item.to) })}</span>
+								<span class="ml-2">{tf('access_trail.repeat', { word: word ?? routePieces(first).join(''), n: String(item.entries.length), span: span(item.from, item.to) })}</span>
 								{#if first.name !== undefined}<span class="ml-2 text-text-muted" data-name>{first.name}</span>{/if}
-								{#if word !== null}<span class="ml-2">{@render route(first)}</span>{/if}
+								{#if bulk !== null}<span class="ml-2 text-xs text-text-muted" data-host>{bulk.host}</span>
+								{:else if word !== null}<span class="ml-2">{@render route(first)}</span>{/if}
 							</summary>
 							<div class="space-y-1 pt-1 pl-4">
 								{#each item.entries as r (r.id)}{@render line(r)}{/each}

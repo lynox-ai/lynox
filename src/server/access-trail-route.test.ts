@@ -27,8 +27,9 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
 
   type Inner = {
     engine: {
-      engineDb: { getDb: () => import('better-sqlite3').Database };
+      engineDb: { getDb: () => import('better-sqlite3').Database; enc: (text: string) => string };
       getThreadStore: () => import('../core/thread-store.js').ThreadStore | null;
+      getBulkLedger: () => unknown;
     };
     rateCounts: Map<string, unknown>;
     server: Server | null;
@@ -161,6 +162,54 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     // Never written into a row.
     const stored = db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE target LIKE '%Angebot%' OR action LIKE '%Angebot%'").get() as { n: number };
     expect(stored.n).toBe(0);
+  });
+
+  it('names the product read of a bulk run by the title its run stored, with bulk runs off or on, read when asked and never written into a row', async () => {
+    const edb = inner().engine.engineDb;
+    const db = edb.getDb();
+    const HOST = 'shop.example.myshopify.com';
+    // Names come from the ledger whether bulk runs are on or off: the owner may review a helper's run after switching them off.
+    const bulkSwitch = (on: boolean): void => { (inner().engine as unknown as { _applyBulkSwitch(on: boolean): void })._applyBulkSwitch(on); };
+    try {
+      db.prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase) VALUES ('run-named', 'h', ?, 'restorable', 'previewed')`).run(`https://${HOST}`);
+      const target = db.prepare(`INSERT INTO bulk_targets (run_id, seq, target_key, change, target_title) VALUES ('run-named', ?, ?, 'unchanged', ?)`);
+      target.run(1, edb.enc('gid://shopify/Product/7'), edb.enc('Teekanne Blau'));
+      target.run(2, edb.enc('gid://shopify/Product/8'), null);
+      const insert = db.prepare(
+        `INSERT INTO audit_log (ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, run_id, trail_form)
+         VALUES (?, 'mandate', 'ida@example.invalid', 'IDA', 'TEST-MANDATE-VIEW', 'bulk:read', ?, 'read', ?, 'run-named', ?)`,
+      );
+      const at = new Date().toISOString();
+      const read = (gid: string): string => `POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read ${gid}`;
+      insert.run(at, read('gid://shopify/Product/7'), 'c-bulk-7', TRAIL_FORM);
+      insert.run(at, read('gid://shopify/Product/8'), 'c-bulk-8', TRAIL_FORM);
+      const byTarget = async (): Promise<Map<string | null | undefined, Entry & { runId?: string }>> =>
+        new Map(((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries.map((e) => [e.target, e] as const));
+
+      // Off (this engine's default), then on.
+      expect(inner().engine.getBulkLedger()).toBeNull();
+      let page = await byTarget();
+      expect(page.get(read('gid://shopify/Product/7'))?.name).toBe('Teekanne Blau');
+      bulkSwitch(true);
+      page = await byTarget();
+      expect(page.get(read('gid://shopify/Product/7'))?.name).toBe('Teekanne Blau');
+      expect(page.get(read('gid://shopify/Product/7'))?.runId).toBe('run-named');
+      // A product the run holds no title for: no name, the row as it was.
+      expect(page.get(read('gid://shopify/Product/8'))).toBeDefined();
+      expect(page.get(read('gid://shopify/Product/8'))?.name).toBeUndefined();
+      // Renamed in the ledger, then the run gone: the title of today, then none.
+      db.prepare(`UPDATE bulk_targets SET target_title = ? WHERE run_id = 'run-named' AND seq = 1`).run(edb.enc('Teekanne Rot'));
+      page = await byTarget();
+      expect(page.get(read('gid://shopify/Product/7'))?.name).toBe('Teekanne Rot');
+      db.prepare(`DELETE FROM bulk_targets WHERE run_id = 'run-named'`).run();
+      page = await byTarget();
+      expect(page.get(read('gid://shopify/Product/7'))?.name).toBeUndefined();
+      // Never written into a row.
+      const stored = db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE target LIKE '%Teekanne%' OR action LIKE '%Teekanne%'").get() as { n: number };
+      expect(stored.n).toBe(0);
+    } finally {
+      bulkSwitch(false);
+    }
   });
 
   it('says a remember step whose entry waits for review is saved for review, from the knowledge store', async () => {

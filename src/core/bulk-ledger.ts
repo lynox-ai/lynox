@@ -1929,6 +1929,19 @@ export class BulkLedger {
     return rows.map((r) => r.id).filter((id) => !triggers.isLive(bulkPreviewTriggerId(id), now));
   }
 
+  /**
+   * The titles a run's reads stored, by target key: what the owner's view of the actor trail
+   * names a product read by (`nameReads`). Only targets with a title; an image target and a
+   * target read before titles were kept have none. Read for the owner's answer, never stored
+   * anywhere else.
+   */
+  targetTitlesOf(runId: string): ReadonlyMap<string, string> {
+    const rows = this.engineDb.getDb()
+      .prepare('SELECT target_key, target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL')
+      .all(runId) as { target_key: string; target_title: string }[];
+    return new Map(rows.map((r) => [this.engineDb.dec(r.target_key), this.engineDb.dec(r.target_title)] as const));
+  }
+
   /** The most recent runs, newest first, as counters. */
   listRuns(limit = 10, now: number = Date.now()): BulkRunStatus[] {
     this.freeDeadReads();

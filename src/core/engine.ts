@@ -3476,8 +3476,10 @@ export class Engine {
   /** The bulk-run ledger — null unless `bulk_runs_enabled` and engine.db are both on. */
   getBulkLedger(): BulkLedger | null { return this._toolContext.bulkLedger; }
   /** The bulk ledger while bulk runs are OFF, and null while they are on or without engine.db.
-   *  Only for the worker: a bulk trigger that fires while they are off ends its run on it as
-   *  the owner's stop would (`WorkerLoop`), instead of skipping and leaving the run unhalted. */
+   *  For the worker (`WorkerLoop`): among others, a bulk trigger that fires while they are off
+   *  ends its run on it as the owner's stop would, instead of skipping and leaving the run
+   *  unhalted. For the reads that stay while bulk runs are off: the trigger list's host and the
+   *  access log's product names. */
   getBulkLedgerSwitchedOff(): BulkLedger | null {
     return this._toolContext.bulkLedger === null ? this._bulkLedgerIfOn : null;
   }
