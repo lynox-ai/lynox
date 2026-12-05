@@ -525,6 +525,32 @@ describe('the shutdown before a migration restore', () => {
     }
   }, 120_000);
 
+  it('still schedules the exit when writing the failure answer throws', async () => {
+    await session();
+    const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
+    const shutdownSpy = vi.spyOn(eng, 'shutdown').mockRejectedValue(new Error('shutdown failed'));
+    const writeHead = ServerResponse.prototype.writeHead;
+    let thrown = 0;
+    const spy = vi.spyOn(ServerResponse.prototype, 'writeHead').mockImplementation(function (this: ServerResponse, ...args: Parameters<ServerResponse['writeHead']>) {
+      if (args[0] === 500 && thrown === 0) {
+        thrown++;
+        throw new Error('the answer could not be written');
+      }
+      return (writeHead as (...a: Parameters<ServerResponse['writeHead']>) => ServerResponse).apply(this, args);
+    } as ServerResponse['writeHead']);
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } }).catch(() => undefined);
+      expect(thrown, 'the failure answer threw').toBe(1);
+      await new Promise((r) => setTimeout(r, 1100));
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      exit.mockRestore();
+      spy.mockRestore();
+      shutdownSpy.mockRestore();
+    }
+  }, 120_000);
+
   it('a shutdown other than the restore still classifies the backlog', async () => {
     const { classifierCalls } = await inboxWithBacklog(6);
 

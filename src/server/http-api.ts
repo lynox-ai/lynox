@@ -17924,10 +17924,10 @@ export class LynoxHTTPApi {
         // A shutdown that began and did not end keeps the lock until the exit removes it: nothing else
         // may replace the data dir while this process may still hold its stores open.
         if (lockTaken && !exitScheduled && (!shutdownBegun || shutdownEnded)) releaseRestoreLock('import');
-        errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
         // A restart opens what the restore left; after a shutdown that did not end, the data dir as it
-        // was, since nothing was restored.
+        // was, since nothing was restored. Scheduled before the answer is written, as after a success.
         if (this._restoring && !exitScheduled) setTimeout(() => { process.exit(1); }, 1000);
+        errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
       }
     });
 
