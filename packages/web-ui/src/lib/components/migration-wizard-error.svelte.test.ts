@@ -436,13 +436,28 @@ describe('the migration wizard when this instance does not start the migration',
 		expect([...reason].length).toBe([...`${t('migration.error_reason')} `].length + 200);
 	});
 
-	for (const code of [0x200b, 0x200c, 0x200d, 0x2060, 0xfeff]) {
-		it(`shows the reason without the zero-width character U+${code.toString(16).toUpperCase()}`, async () => {
-			const zw = String.fromCharCode(code);
+	for (const code of [0x200b, 0x200c, 0x200d, 0x2060, 0xfeff, 0x2062, 0x00ad, 0xe0041]) {
+		it(`shows the reason without the invisible character U+${code.toString(16).toUpperCase().padStart(4, '0')}`, async () => {
+			const zw = String.fromCodePoint(code);
 			await refusedWith(() => new Response(JSON.stringify({ error: `tar${zw}get${zw} refused` }), { status: 400 }));
 			expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} target refused`);
 		});
 	}
+
+	it('shows the reason without direction marks, inside a word as well as between words', async () => {
+		const [rlo, alm] = [String.fromCodePoint(0x202e), String.fromCodePoint(0x061c)];
+		await refusedWith(() => new Response(JSON.stringify({ error: `tar${rlo}get ${alm}refused${rlo}` }), { status: 400 }));
+		const reason = text('migration-error-reason') ?? '';
+		expect(reason).not.toContain(rlo);
+		expect(reason).not.toContain(alm);
+		expect(reason).toBe(`${t('migration.error_reason')} target refused`);
+	});
+
+	it('shows an emoji sequence in the reason as its single members, without joiners or variation selectors', async () => {
+		const [man, woman, girl, zwj, heart, vs16] = [0x1f468, 0x1f469, 0x1f467, 0x200d, 0x2764, 0xfe0f].map((c) => String.fromCodePoint(c));
+		await refusedWith(() => new Response(JSON.stringify({ error: `family ${man}${zwj}${woman}${zwj}${girl} ${heart}${vs16}` }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} family ${man}${woman}${girl} ${heart}`);
+	});
 
 	it('clears the reason, and that it did not start, once the user starts over', async () => {
 		await refusedWith(() => new Response(JSON.stringify({ error: 'targetUrl must resolve to a public host' }), { status: 400 }));
