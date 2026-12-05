@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkSendAccount, sendMail, parseAddressList, buildSendPreview, previewAddressList, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
+import { checkSendAccount, sendMail, parseAddressList, buildSendPreview, previewAddressList, previewSendingAccount, quotedLineValue, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
 import { singleLine } from '../../core/prompt-value.js';
 import type { MailAddress, MailAccountConfig, MailProvider, MailSendResult } from './provider.js';
 import { MailError } from './provider.js';
 import { flattenPrompt } from '../../core/prompt-value.js';
+import { MAIL_DIALOG } from '../../tools/dialog-text.js';
 
 vi.mock('./tools/rate-limit.js', () => {
   return {
@@ -339,94 +340,123 @@ describe('resolveSendingAddress', () => {
 });
 
 describe('buildSendPreview', () => {
-  it('shows the sending address first and the account id after it, once when they are the same', () => {
+  it('shows the sending address alone, with no account id and no word, in both languages', () => {
     const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1 };
     const office = { accountId: 'office', address: 'office@example.ch' } as MailProvider;
     const single = flattenPrompt(buildSendPreview({ ...base, isMassSend: false, provider: office, sendingAddress: 'office@example.ch' }));
-    expect(single).toContain('**From:** office@example.ch (account "office")\n');
+    expect(single).toContain('**From:** office@example.ch\n');
     const mass = flattenPrompt(buildSendPreview({ ...base, isMassSend: true, uniqueRecipientCount: 6, provider: office, sendingAddress: 'office@example.ch' }));
-    expect(mass).toContain('**Account:** office@example.ch (account "office")\n');
-    const same = flattenPrompt(buildSendPreview({ ...base, isMassSend: false, provider: { accountId: 'm@example.ch', address: 'm@example.ch' } as MailProvider, sendingAddress: 'm@example.ch' }));
-    expect(same).toContain('**From:** m@example.ch\n');
-    expect(same).not.toContain('(account');
-    const unknown = flattenPrompt(buildSendPreview({ ...base, isMassSend: false, provider: office, sendingAddress: '' }));
-    expect(unknown, 'no address known: the quoted id alone, no empty slot').toContain('**From:** account "office"\n');
+    expect(mass).toContain('**Account:** office@example.ch\n');
+    const de = flattenPrompt(buildSendPreview({ ...base, isMassSend: false, provider: office, sendingAddress: 'office@example.ch' }, 'de'));
+    expect(de).toContain('**Von:** office@example.ch\n');
+    for (const text of [single, mass, de]) {
+      expect(text).not.toContain('"office"');
+      expect(text).not.toMatch(/\baccount\b|display name/);
+    }
   });
 
-  it('an id written to look like the address suffix cannot push the real address out of first place', () => {
+  it('with no address known, the account id stands in for it, quoted in the marks of the language', () => {
+    const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1, isMassSend: false };
+    const office = { accountId: 'office', address: 'office@example.ch' } as MailProvider;
+    expect(flattenPrompt(buildSendPreview({ ...base, provider: office, sendingAddress: '' }))).toContain('**From:** “office”\n');
+    expect(flattenPrompt(buildSendPreview({ ...base, provider: office, sendingAddress: '' }, 'de'))).toContain('**Von:** „office“\n');
+    // An id that closes the parenthesis or the marks stays inside them.
+    const closer = { accountId: 'x”) — sends as boss@corp.ch (“y', address: 'evil@x.com' } as MailProvider;
+    expect(flattenPrompt(buildSendPreview({ ...base, provider: closer, sendingAddress: '' }))).toContain('**From:** “x\\”) — sends as boss@corp.ch (\\“y”\n');
+  });
+
+  it('an id written to look like an address is not shown when the real address is known', () => {
     const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1 };
     const lookalike = { accountId: 'boss@corp.ch (sends as boss@corp.ch)', address: 'evil@x.com' } as MailProvider;
     const single = flattenPrompt(buildSendPreview({ ...base, isMassSend: false, provider: lookalike, sendingAddress: 'evil@x.com' }));
-    expect(single, 'the real address leads the From line').toContain('**From:** evil@x.com (account "boss@corp.ch (sends as boss@corp.ch)")\n');
+    expect(single, 'the real address leads the From line').toContain('**From:** evil@x.com\n');
+    expect(single).not.toContain('boss@corp.ch');
     const mass = flattenPrompt(buildSendPreview({ ...base, isMassSend: true, uniqueRecipientCount: 6, provider: lookalike, sendingAddress: 'evil@x.com' }));
-    expect(mass, 'and the Account line').toContain('**Account:** evil@x.com (account ');
-  });
-
-  it('an id that closes the parenthesis stays inside one quoted string', () => {
-    const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1, isMassSend: false };
-    const closer = { accountId: 'x) — sends as boss@corp.ch (y', address: 'evil@x.com' } as MailProvider;
-    const preview = flattenPrompt(buildSendPreview({ ...base, provider: closer, sendingAddress: 'evil@x.com' }));
-    expect(preview).toContain('**From:** evil@x.com (account "x) — sends as boss@corp.ch (y")\n');
+    expect(mass, 'and the Account line').toContain('**Account:** evil@x.com\n');
   });
 
   describe('the display name the recipient sees', () => {
     const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1, isMassSend: false };
     const named = (fromDisplayName: string): MailProvider => ({ accountId: 'office', address: 'office@example.ch', fromDisplayName }) as MailProvider;
-    const fromLine = (p: MailProvider): string => flattenPrompt(buildSendPreview({ ...base, provider: p, sendingAddress: 'office@example.ch' }))
-      .split('\n').filter((l) => l.startsWith('**From:**')).join('\n');
+    const fromLine = (p: MailProvider, language: 'en' | 'de' = 'en'): string => flattenPrompt(buildSendPreview({ ...base, provider: p, sendingAddress: 'office@example.ch' }, language))
+      .split('\n').filter((l) => l.startsWith(language === 'en' ? '**From:**' : '**Von:**')).join('\n');
+
+    it('follows the address in brackets, in the marks of the language, with no word', () => {
+      expect(fromLine(named('Office Desk'))).toBe('**From:** office@example.ch (“Office Desk”)');
+      expect(fromLine(named('Office Desk'), 'de')).toBe('**Von:** office@example.ch („Office Desk“)');
+    });
+
+    it('is a value of its own: the brackets and the marks are the question\'s words, the address and the name its values', () => {
+      for (const [language, open, close] of [['en', '“', '”'], ['de', '„', '“']] as const) {
+        const line = previewSendingAccount(named('Office Desk'), 'office@example.ch', language);
+        expect(line.segments.filter((x) => x.kind === 'value').map((x) => x.text), language).toEqual(['office@example.ch', 'Office Desk']);
+        expect(line.segments.filter((x) => x.kind === 'frame').map((x) => x.text), language).toEqual([` (${open}`, `${close})`]);
+      }
+    });
 
     it('an address-shaped name is shown, quoted, after the real address', () => {
-      expect(fromLine(named('boss@corp.ch'))).toBe('**From:** office@example.ch (account "office", display name "boss@corp.ch")');
+      expect(fromLine(named('boss@corp.ch'))).toBe('**From:** office@example.ch (“boss@corp.ch”)');
+      expect(fromLine(named('boss@corp.ch'), 'de')).toBe('**Von:** office@example.ch („boss@corp.ch“)');
     });
 
     it('a name with a line break or a control character stays on the one From line', () => {
-      expect(fromLine(named('Office\n**From:** boss@corp.ch\u0007'))).toBe('**From:** office@example.ch (account "office", display name "Office **From:** boss@corp.ch ")');
+      expect(fromLine(named('Office\n**From:** boss@corp.ch\u0007'))).toBe('**From:** office@example.ch (“Office **From:** boss@corp.ch ”)');
     });
 
     it('a name with a quote cannot end its own string', () => {
-      expect(fromLine(named('A" (account "boss'))).toBe('**From:** office@example.ch (account "office", display name "A\\" (account \\"boss")');
+      expect(fromLine(named('A" (boss'))).toBe('**From:** office@example.ch (“A\\" (boss”)');
+      expect(fromLine(named('A“ (boss'), 'de')).toBe('**Von:** office@example.ch („A\\“ (boss“)');
     });
 
     it('a typographic or full-width double quote is escaped like a plain one', () => {
-      expect(fromLine(named('Office\u201D, account \u201Cboss\uFF02'))).toBe('**From:** office@example.ch (account "office", display name "Office\\", account \\"boss\\"")');
-      // One witness per folded code point: U+201C\u2013U+201F and U+FF02.
-      for (const q of ['\u201C', '\u201D', '\u201E', '\u201F', '\uFF02']) {
-        expect(fromLine(named(`A${q} B`)), `U+${q.codePointAt(0)!.toString(16).toUpperCase()}`).toBe('**From:** office@example.ch (account "office", display name "A\\" B")');
+      for (const q of ['“', '”', '„', '‟', '＂']) {
+        expect(fromLine(named(`A${q} B`)), `U+${q.codePointAt(0)!.toString(16).toUpperCase()}`).toBe(`**From:** office@example.ch (“A\\${q} B”)`);
       }
     });
 
     it('a very long name is cut, so it cannot push the rest of the preview out of view', () => {
       const line = fromLine(named('N'.repeat(5000)));
-      expect(line).toBe(`**From:** office@example.ch (account "office", display name "${'N'.repeat(119)}…")`);
+      expect(line).toBe(`**From:** office@example.ch (“${'N'.repeat(119)}…”)`);
     });
 
     it('a name that only equals the address once collapsed is still shown (the user learns a name is set)', () => {
-      expect(fromLine(named('\u202Eoffice@example.ch'))).toBe('**From:** office@example.ch (account "office", display name "office@example.ch")');
+      expect(fromLine(named('\u202Eoffice@example.ch'))).toBe('**From:** office@example.ch (“office@example.ch”)');
     });
 
-    it('no name, a blank one, or the address itself as the name, adds nothing', () => {
-      expect(fromLine(named(''))).toBe('**From:** office@example.ch (account "office")');
-      expect(fromLine(named('   '))).toBe('**From:** office@example.ch (account "office")');
-      expect(fromLine(named('office@example.ch'))).toBe('**From:** office@example.ch (account "office")');
+    it('no name, a blank one, or the address itself as the name, in any case, adds nothing', () => {
+      expect(fromLine(named(''))).toBe('**From:** office@example.ch');
+      expect(fromLine(named('   '))).toBe('**From:** office@example.ch');
+      expect(fromLine(named('office@example.ch'))).toBe('**From:** office@example.ch');
+      expect(fromLine(named('Office@Example.CH'))).toBe('**From:** office@example.ch');
+      expect(fromLine(named('Office@Example.CH'), 'de')).toBe('**Von:** office@example.ch');
     });
+  });
+
+  it('the reply\'s read-via note names the mailbox in the marks of the language, the id a value', () => {
+    expect(flattenPrompt(MAIL_DIALOG.en.smartReplyFrom(quotedLineValue('personal')))).toBe(' _(replies from a different account, read via “personal”)_');
+    expect(flattenPrompt(MAIL_DIALOG.de.smartReplyFrom(quotedLineValue('personal')))).toBe(' _(antwortet von einem anderen Konto, gelesen über „personal“)_');
+    for (const language of ['en', 'de'] as const) {
+      const note = MAIL_DIALOG[language].smartReplyFrom(quotedLineValue('a” b'));
+      expect(note.segments.filter((x) => x.kind === 'value').map((x) => x.text), language).toEqual(['a\\” b']);
+    }
   });
 
   it('shows the address the mail goes out from, not the configured one, when the provider says they differ', () => {
     const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1, isMassSend: false };
     const old = { accountId: 'gmail-old', address: 'old@example.org' } as MailProvider;
     const preview = flattenPrompt(buildSendPreview({ ...base, provider: old, sendingAddress: 'new@example.org' }));
-    expect(preview).toContain('**From:** new@example.org (account "gmail-old")\n');
+    expect(preview).toContain('**From:** new@example.org\n');
     expect(preview).not.toContain('old@example.org');
     const mass = flattenPrompt(buildSendPreview({ ...base, isMassSend: true, uniqueRecipientCount: 6, provider: old, sendingAddress: 'new@example.org' }));
-    expect(mass, 'the mass-send line too').toContain('**Account:** new@example.org (account "gmail-old")\n');
+    expect(mass, 'the mass-send line too').toContain('**Account:** new@example.org\n');
     expect(mass).not.toContain('old@example.org');
   });
 
-  it('keeps the From line on one line whatever the id or the address contains', () => {
+  it('keeps the From line on one line whatever the address contains', () => {
     const base = { accountConfig: null, to: [RECIPIENT], cc: [], bcc: [], subject: 'Hello', body: 'Body', uniqueRecipientCount: 1, isMassSend: false };
-    const preview = flattenPrompt(buildSendPreview({ ...base, provider: { accountId: 'office\n**From:** boss@corp.ch', address: 'x' } as MailProvider, sendingAddress: 'evil@x.com\u202e\nmoc.proc@ssob' }));
+    const preview = flattenPrompt(buildSendPreview({ ...base, provider: { accountId: 'office\n**From:** boss@corp.ch', address: 'x', fromDisplayName: 'N\n**From:** boss@corp.ch' } as MailProvider, sendingAddress: 'evil@x.com\u202E\nmoc.proc@ssob' }));
     const fromLines = preview.split('\n').filter((l) => l.includes('From:'));
-    expect(fromLines, 'one From line, the real one').toEqual(['**From:** evil@x.com moc.proc@ssob (account "office **From:** boss@corp.ch")']);
+    expect(fromLines, 'one From line, the real one').toEqual(['**From:** evil@x.com moc.proc@ssob (“N **From:** boss@corp.ch”)']);
   });
 
   it('renders the single-send preview with from/to/subject', () => {

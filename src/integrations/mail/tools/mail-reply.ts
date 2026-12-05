@@ -16,7 +16,7 @@ import {
   type MailSendResult,
 } from '../provider.js';
 import type { MailContext } from '../context.js';
-import { buildBodyBlock, checkSendAccount, parseAddressList, previewAddressList, recipientFieldTargets, previewSendingAccount, quotedPreviewValue, resolveSendingAddress, writeSentLog } from '../send-core.js';
+import { buildBodyBlock, checkSendAccount, parseAddressList, previewAddressList, recipientFieldTargets, previewSendingAccount, quotedLineValue, resolveSendingAddress, writeSentLog } from '../send-core.js';
 import { reflowMailBody } from '../body-reflow.js';
 import { pv, singleLine } from '../../../core/prompt-value.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../../core/consent-ask.js';
@@ -388,7 +388,7 @@ export async function prepareReply(
   // what voice will be used. Phase 1 will inject this as a compose-time
   // system prompt; Phase 0.1 is just the advisory render.
   const smartNote = sendProvider.accountId !== readProvider.accountId
-    ? said.smartReplyFrom(quotedPreviewValue(readProvider.accountId)) : pv``;
+    ? said.smartReplyFrom(quotedLineValue(readProvider.accountId)) : pv``;
   const sendAccountConfig = sendVerdict.accountConfig;
   const personaNote = sendAccountConfig
     ? said.replyPersona(truncate(singleLine(personaFor(sendAccountConfig)), 80)) : pv``;
@@ -406,7 +406,7 @@ export async function prepareReply(
     previewAddressList(toAddrs),
     ccAddrs.length > 0 ? said.cc(previewAddressList(ccAddrs)) : pv``,
     singleLine(subject),
-    previewSendingAccount(sendProvider, sendingAddress),
+    previewSendingAccount(sendProvider, sendingAddress, language),
     smartNote,
     personaNote,
     bodyPreview,
