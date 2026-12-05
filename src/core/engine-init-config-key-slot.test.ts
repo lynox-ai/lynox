@@ -7,6 +7,7 @@ import { SecretVault, getVaultDbPath } from './secret-vault.js';
 import { getLynoxDir } from './config.js';
 import { resolveProviderApiKey } from './llm/provider-keys.js';
 import { SecretStore } from './secret-store.js';
+import { ANTHROPIC_KEY_PREFIX } from './llm/anthropic-key-shape.js';
 import type { LynoxUserConfig } from '../types/index.js';
 
 /**
@@ -19,7 +20,8 @@ import type { LynoxUserConfig } from '../types/index.js';
  */
 describe('initSecrets — a config key moves into the vault only under its own provider', () => {
   const VAULT_KEY = 'vault-key-slot-0000000000000000000000';
-  const KEY = 'plain-config-key';
+  /** A placeholder in the Anthropic key form: the CONTROL cases send it to api.anthropic.com. */
+  const KEY = `${ANTHROPIC_KEY_PREFIX}${'k'.repeat(30)}`;
   let dir: string;
 
   const configPath = (): string => join(getLynoxDir(), 'config.json');

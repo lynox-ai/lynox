@@ -73,6 +73,7 @@ import { createToolContext } from './tool-context.js';
 import { checkMailRateLimit, mailSendLimitAdmits, MAIL_RATE_UNCOUNTED, resetMailRateLimits } from '../integrations/mail/tools/rate-limit.js';
 import type { LynoxContext, LynoxConfig, LynoxUserConfig } from '../types/index.js';
 import type { SecretStore } from './secret-store.js';
+import { ANTHROPIC_KEY_PREFIX } from './llm/anthropic-key-shape.js';
 
 const cliContext: LynoxContext = {
   id: 'test-ctx',
@@ -219,14 +220,14 @@ describe('initMemoryInstance — provider-resolved key', () => {
       const config = { memory: true } as unknown as LynoxConfig;
       const userConfig = {
         provider: 'anthropic',
-        api_key: 'sk-ant-legacy-config',
+        api_key: `${ANTHROPIC_KEY_PREFIX}${'l'.repeat(24)}`,
       } as unknown as LynoxUserConfig;
       const secretStore = { resolve: () => null } as unknown as SecretStore;
 
       await initMemoryInstance(config, userConfig, [], undefined, secretStore);
 
       const args = memoryCtorSpy.mock.calls.at(-1)!;
-      expect(args[1]).toBe('sk-ant-legacy-config');
+      expect(args[1]).toBe(`${ANTHROPIC_KEY_PREFIX}${'l'.repeat(24)}`);
     } finally {
       if (prevA !== undefined) process.env['ANTHROPIC_API_KEY'] = prevA;
     }

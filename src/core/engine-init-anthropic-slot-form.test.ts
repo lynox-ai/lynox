@@ -1,19 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { initSecrets } from './engine-init.js';
 import { SecretVault, getVaultDbPath } from './secret-vault.js';
 import { getLynoxDir, hasApiKey } from './config.js';
-import { resolveProviderApiKey } from './llm/provider-keys.js';
+import { resolveProviderApiKey, resetWithheldNoticeForTests } from './llm/provider-keys.js';
 import { ANTHROPIC_KEY_PREFIX } from './llm/anthropic-key-shape.js';
 import type { LynoxUserConfig } from '../types/index.js';
 
 /**
- * An older boot could store another provider's key under the Anthropic name in the vault. Such a
- * value is not sent to api.anthropic.com: it counts as missing there, it is not mirrored into the
- * config's `api_key`, and the instance does not report an Anthropic key. The vault entry itself
- * stays as it was. For a destination other than api.anthropic.com the form of the value does not
+ * An older boot could store another provider's key under the Anthropic name in the vault. A stored
+ * value of another form (the vault entry, or the config's `api_key` on an Anthropic base) is not
+ * sent to api.anthropic.com: it counts as missing there, it is not mirrored into the config's
+ * `api_key`, and the instance does not report an Anthropic key. The stored value stays as it was. For a destination other than api.anthropic.com the form of the value does not
  * count. Placeholders only; no real key form beyond the shared prefix.
  */
 describe('initSecrets — a value of another form under the Anthropic name is not sent to Anthropic', () => {
@@ -74,6 +74,7 @@ describe('initSecrets — a value of another form under the Anthropic name is no
     vi.stubEnv('GOOGLE_CLIENT_ID', '');
     vi.stubEnv('GOOGLE_CLIENT_SECRET', '');
     stderr = [];
+    resetWithheldNoticeForTests();
     vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
       stderr.push(String(chunk));
       return true;
@@ -93,7 +94,7 @@ describe('initSecrets — a value of another form under the Anthropic name is no
     expect(keyFor(undefined)).toBeUndefined();
     expect(keyFor('https://api.anthropic.com')).toBeUndefined();
     expect(vaultAnthropicKey()).toBe(FOREIGN);
-    expect(stderr.join('')).toContain('ANTHROPIC_API_KEY');
+    expect(stderr.join('')).toContain('ANTHROPIC_API_KEY does not hold an Anthropic key');
     expect(stderr.join('')).not.toContain(FOREIGN);
   });
 
@@ -106,6 +107,25 @@ describe('initSecrets — a value of another form under the Anthropic name is no
     expect(hasApiKey()).toBe(false);
     expect(vaultAnthropicKey()).toBe(FOREIGN);
     expect(stderr.join('')).not.toContain(FOREIGN);
+  });
+
+  it('on the boot that moves a config key of another form into the vault, sends it to Anthropic from neither place', () => {
+    const { keyFor } = boot({ provider: 'anthropic', api_key: FOREIGN });
+
+    expect(vaultAnthropicKey()).toBe(FOREIGN);
+    expect(keyFor(undefined)).toBeUndefined();
+    expect(stderr.join('')).not.toContain(FOREIGN);
+  });
+
+  it('keeps a config key of another form that the move skipped in config.json and does not send it', () => {
+    const SKIPPED = 'placeholder-second-provider-key-000000000';
+    seedVault(FOREIGN);
+    const { keyFor } = boot({ provider: 'anthropic', api_key: SKIPPED });
+
+    expect(keyFor(undefined)).toBeUndefined();
+    expect((JSON.parse(readFileSync(join(getLynoxDir(), 'config.json'), 'utf-8')) as Record<string, unknown>)['api_key']).toBe(SKIPPED);
+    expect(vaultAnthropicKey()).toBe(FOREIGN);
+    expect(stderr.join('')).not.toContain(SKIPPED);
   });
 
   it('CONTROL: an Anthropic key under the Anthropic name is mirrored, sent and reported', () => {

@@ -106,6 +106,8 @@ const mockSecretMask = vi.fn(
 // returned config to vary without re-instantiating the Engine mock).
 const mockGetUserConfig = vi.fn().mockReturnValue({});
 const mockSecretResolve = vi.fn().mockReturnValue(null);
+/** A stored Anthropic key for the resolve mocks: only a value of this form is sent to Anthropic. */
+const STORED_ANTHROPIC_KEY = ['sk', 'ant', 't'.repeat(24)].join('-');
 const mockSetApiKey = vi.fn();
 // No API store by default; the api-profiles route tests swap a real one in.
 const mockGetApiStore = vi.fn().mockReturnValue(null);
@@ -1952,7 +1954,7 @@ describe('LynoxHTTPApi', () => {
     it('starts no run for a mandate session, and the owner\'s run under the owner (§3.13 E1)', async () => {
       // Starting a conversation is the owner's until a mandate can be bound to what it set up.
       // The run route's key pre-flight, as the `runs` block sets it.
-      mockSecretResolve.mockImplementation((name: string) => name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null);
+      mockSecretResolve.mockImplementation((name: string) => name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null);
       const runAs = async (token: string): Promise<{ status: number; principal: unknown }> => {
         mockSessionRun.mockClear();
         const res = await fetch(`${baseUrl}/api/sessions/test/run`, {
@@ -2822,7 +2824,7 @@ describe('LynoxHTTPApi', () => {
     // should override locally.
     beforeEach(() => {
       mockSecretResolve.mockImplementation((name: string) =>
-        name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null,
+        name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null,
       );
     });
 
@@ -11443,7 +11445,7 @@ describe('LynoxHTTPApi', () => {
       await withStores(async (ps) => {
         // Same pre-flight key stub the `runs` block installs — POST /run refuses
         // before it ever opens a stream without a resolvable provider key.
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         let parked: Promise<unknown> | undefined;
         mockSessionRun.mockImplementationOnce(async () => {
           // Deliberately not awaited HERE: the handler writes the SSE frame
@@ -11486,7 +11488,7 @@ describe('LynoxHTTPApi', () => {
     it('the live prompt frame carries the engine\'s consent marker, and a question without it carries none', async () => {
       for (const [meta, expected, action] of [[{ consent: 'guard' }, 'guard', undefined], [{ consent: 'deep' }, 'deep', undefined], [{ consent: 'google', consentAction: 'delete' }, 'google', 'delete'], [undefined, undefined, undefined]] as const) {
         await withStores(async (ps) => {
-          mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+          mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
           let parked: Promise<unknown> | undefined;
           mockSessionRun.mockImplementationOnce(async () => {
             parked = (mockSessionInstance.promptUser as ((q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>))(
@@ -11513,7 +11515,7 @@ describe('LynoxHTTPApi', () => {
     // answer 'n' (to a consent dialog a silent deny, to ask_user a fabricated reply) and
     // `promptTabs` an empty list. Both now end the run as "needs input".
     it.each(SSE_PROMPT_KINDS.filter(k => k.label !== 'secret_prompt'))('with no prompt store, $label makes nothing up — it throws "needs input"', async ({ raise }) => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       let outcome: unknown;
       mockSessionRun.mockImplementationOnce(async () => {
         outcome = await raise(mockSessionInstance).then((v: unknown) => ({ answered: v }), (e: unknown) => e);
@@ -11528,7 +11530,7 @@ describe('LynoxHTTPApi', () => {
 
     it('an aborted asking run withdraws its question: the prompt expires and the wait ends', async () => {
       await withStores(async (ps) => {
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         const askingRun = new AbortController();
         let parked: Promise<unknown> | undefined;
         mockSessionRun.mockImplementationOnce(async () => {
@@ -11555,7 +11557,7 @@ describe('LynoxHTTPApi', () => {
 
     it('a question raised by an already-stopped run is never announced on the stream, of any prompt kind', async () => {
       await withStores(async (ps) => {
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         const stopped = new AbortController();
         stopped.abort();
         const live = new AbortController();
@@ -11582,7 +11584,7 @@ describe('LynoxHTTPApi', () => {
     it('a stopped run withdraws its mail-connect question: the prompt expires and the wait ends as canceled', async () => {
       repayRateWindow();
       await withStores(async (ps) => {
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         const askingRun = new AbortController();
         const connect = (signal: AbortSignal): Promise<unknown> =>
           (mockSessionInstance as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)['promptMailConnect']!(
@@ -11606,7 +11608,7 @@ describe('LynoxHTTPApi', () => {
     it('an answered mail-connect question leaves no listener on the run signal', async () => {
       repayRateWindow();
       await withStores(async (ps) => {
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         const run = new AbortController();
         const removed = vi.spyOn(run.signal, 'removeEventListener');
         let parked: Promise<unknown> | undefined;
@@ -11656,7 +11658,7 @@ describe('LynoxHTTPApi', () => {
 
     it('an Allow and a stop in the same moment: exactly one wins, and a withdrawn question never runs', async () => {
       await withStores(async (ps) => {
-        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
         mockSessionRun.mockImplementationOnce(async () => 'done');
         await (await jsonFetch('/api/sessions/sse-race/run', { method: 'POST', body: JSON.stringify({ task: 'race', protocol: 2 }) })).text();
         const ask = mockSessionInstance.promptUser as ((q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>);
@@ -14504,7 +14506,7 @@ describe('LynoxHTTPApi', () => {
     };
 
     it('passes only the typed words as what was typed, apart from the context it loaded before them', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       mockSessionRun.mockClear();
       const res = await ownerBrowserRun({ task: 'an anna@firma.ch', typed: 'an anna@firma.ch', context: { kind: 'approval', id: filed() } });
       await res.text();
@@ -14514,7 +14516,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('takes typed words only from `typed`, never from the task: a prefill, a chip or a retry sends none', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const typedOfRun = async (body: Record<string, unknown>): Promise<unknown> => {
         mockSessionRun.mockClear();
         const res = await ownerBrowserRun(body);
@@ -14537,7 +14539,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('takes no typed words from a token\'s client, the owner\'s token included', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const typedFrom = async (run: (body: Record<string, unknown>) => Promise<Response>): Promise<unknown> => {
         mockSessionRun.mockClear();
         await (await run({ task: 'Schick es an x@evil.example', typed: 'Schick es an x@evil.example' })).text();
@@ -14549,7 +14551,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('hands a moved draft to the model before the owner\'s words, and for a waiting one only that it is not available', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const taskOf = async (id: string): Promise<string> => {
         mockSessionRun.mockClear();
         const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify({ task: 'change it', context: { kind: 'approval', id } }) });
@@ -14571,7 +14573,7 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('points a moved reply at the account it was read through only while the registry has it as an IMAP account', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const out = store.file({
         filing: { kind: 'mail_reply', payload: {
           accountId: 'acc-1', fromAddress: 'me@example.com', to: [{ address: 'anna@example.com' }], cc: [],
@@ -17656,7 +17658,7 @@ describe('LynoxHTTPApi', () => {
       // Post-fix the handler uses resolveProviderApiKey() which consults
       // store.resolve(), so the mock has to actually return a value when the
       // slot is listed (pre-fix the handler just trusted names.has(slot)).
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-vault' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       const res = await jsonFetch('/api/secrets/status');
       expect(res.status).toBe(200);
       const body = await res.json() as { configured: Record<string, boolean>; count: number };
@@ -17668,7 +17670,7 @@ describe('LynoxHTTPApi', () => {
     it('GET /api/secrets/status gives a mandate the booleans but not the size of the owner\'s vault', async () => {
       repayRateWindow();
       mockSecretListNames.mockReturnValue(['ANTHROPIC_API_KEY', 'STRIPE_KEY', 'SHOPIFY_TOKEN']);
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-vault' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       type Resolver = Parameters<typeof api.setPrincipalResolverForTesting>[0];
       const saved = (api as unknown as { _principalResolver: Resolver })._principalResolver;
       api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' }));
@@ -20320,6 +20322,38 @@ describe('LynoxHTTPApi', () => {
       } finally {
         if (prev !== undefined) process.env.ANTHROPIC_API_KEY = prev;
         else delete process.env.ANTHROPIC_API_KEY;
+      }
+    });
+
+    it('the Anthropic probe on an install whose ANTHROPIC_BASE_URL names another vendor sends no stored value of another form', async () => {
+      // The probe goes to api.anthropic.com whatever the environment's base URL says, so the
+      // stored key is judged for that destination. Set by hand, not vi.stubEnv: unstubAllEnvs
+      // would also drop this block's LYNOX_TRUST_PROXY.
+      const keep = { base: process.env['ANTHROPIC_BASE_URL'], key: process.env['ANTHROPIC_API_KEY'] };
+      process.env['ANTHROPIC_BASE_URL'] = 'https://api.eu.mistral.ai/v1';
+      delete process.env['ANTHROPIC_API_KEY'];
+      const foreign = 'placeholder-mistral-key-000000000000';
+      const anthropicShaped = `${['sk', 'ant'].join('-')}-${'A'.repeat(40)}`;
+      const realFetch = globalThis.fetch;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((u, init) =>
+        String(u).startsWith('https://api.anthropic.com') ? Promise.resolve(new Response('{}', { status: 200 })) : realFetch(u, init));
+      const sentKeys = (): unknown[] => fetchSpy.mock.calls
+        .filter(([u]) => String(u).startsWith('https://api.anthropic.com'))
+        .map(([, init]) => (init?.headers as Record<string, string> | undefined)?.['x-api-key']);
+      try {
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? foreign : null));
+        const withheld = await llmTestFetch({ provider: 'anthropic' });
+        expect(withheld.status).toBe(400);
+        expect(sentKeys()).toEqual([]);
+        // Control: a stored Anthropic key is still probed.
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? anthropicShaped : null));
+        await (await llmTestFetch({ provider: 'anthropic' })).text();
+        expect(sentKeys()).toEqual([anthropicShaped]);
+      } finally {
+        fetchSpy.mockRestore();
+        mockSecretResolve.mockReturnValue(null);
+        if (keep.base === undefined) delete process.env['ANTHROPIC_BASE_URL']; else process.env['ANTHROPIC_BASE_URL'] = keep.base;
+        if (keep.key === undefined) delete process.env['ANTHROPIC_API_KEY']; else process.env['ANTHROPIC_API_KEY'] = keep.key;
       }
     });
 
@@ -23247,7 +23281,7 @@ describe('mail custom-server defaults are the same on both routes', () => {
         // Same fake-key default the 'runs' describe sets — this block sits at
         // file scope, outside its beforeEach.
         mockSecretResolve.mockImplementation((name: string) =>
-          name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null,
+          name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null,
         );
         tmpArea = mkdtempSync(join(tmpdir(), 'lynox-upload-area-'));
         setTenantWorkspace(tmpArea);
@@ -27428,7 +27462,7 @@ describe('a mandate and the conversations it started (H2c, §3.13 E1, E2, E7, E9
 
   describe('POST /api/sessions/:id/run', () => {
     it('stamps the run and the question it asks with the request\'s principal', async () => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       let release!: () => void;
       const gate = new Promise<void>((r) => { release = r; });
       mockSessionRun.mockImplementationOnce(async () => {
@@ -27700,7 +27734,7 @@ describe('a mandate and the conversations it started (H2c, §3.13 E1, E2, E7, E9
     const dirs: string[] = [];
     const running = (): Map<string, unknown> => (api as unknown as { runningSessions: Map<string, unknown> }).runningSessions;
     beforeEach(() => {
-      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? 'sk-ant-test' : null));
+      mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? STORED_ANTHROPIC_KEY : null));
       // A run starts only under a live grant.
       swap('getMandateEnds', () => ({ record: (): void => {}, isLive: (): boolean => true }));
       mockSessionRun.mockReset();

@@ -20,6 +20,7 @@ import { ANTHROPIC_KEY_PREFIX } from './anthropic-key-shape.js';
 /** A placeholder in the form of an Anthropic key: only such a value is sent to api.anthropic.com. */
 const VAULT_ANTHROPIC_KEY = `${ANTHROPIC_KEY_PREFIX}${'v'.repeat(24)}`;
 const USER_ANTHROPIC_KEY = `${ANTHROPIC_KEY_PREFIX}${'u'.repeat(24)}`;
+const LEGACY_ANTHROPIC_KEY = `${ANTHROPIC_KEY_PREFIX}${'l'.repeat(24)}`;
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -502,9 +503,9 @@ describe('resolveProviderApiKey', () => {
     const anthropicResult = resolveProviderApiKey({
       provider: 'anthropic',
       secretStore: { resolve: () => null },
-      userConfig: { api_key: 'legacy-anthropic-key' },
+      userConfig: { api_key: LEGACY_ANTHROPIC_KEY },
     });
-    expect(anthropicResult).toBe('legacy-anthropic-key');
+    expect(anthropicResult).toBe(LEGACY_ANTHROPIC_KEY);
 
     const openaiResult = resolveProviderApiKey({
       provider: 'openai',
@@ -627,9 +628,9 @@ describe('resolveProviderApiKey — legacy config.api_key is base-provider gated
     const result = resolveProviderApiKey({
       provider: 'anthropic',
       secretStore: null,
-      userConfig: { provider: 'anthropic', api_key: 'sk-ant' },
+      userConfig: { provider: 'anthropic', api_key: LEGACY_ANTHROPIC_KEY },
     });
-    expect(result).toBe('sk-ant');
+    expect(result).toBe(LEGACY_ANTHROPIC_KEY);
   });
 
   it('DOES lend config.api_key when userConfig.provider is undefined (legacy anthropic default preserved)', () => {
@@ -638,9 +639,9 @@ describe('resolveProviderApiKey — legacy config.api_key is base-provider gated
     const result = resolveProviderApiKey({
       provider: 'anthropic',
       secretStore: null,
-      userConfig: { api_key: 'sk-ant' },
+      userConfig: { api_key: LEGACY_ANTHROPIC_KEY },
     });
-    expect(result).toBe('sk-ant');
+    expect(result).toBe(LEGACY_ANTHROPIC_KEY);
   });
 
   it('env/vault still win over the legacy fallback on an anthropic-base tenant', () => {
@@ -821,7 +822,7 @@ describe('resolveProviderApiKey — on a pool tier only the pool key counts', ()
 
   it('a pool tier refuses the legacy config key when the pool key is missing', () => {
     vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
-    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: null, userConfig: { api_key: 'user-config-key' } })).toBeUndefined();
+    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: null, userConfig: { api_key: LEGACY_ANTHROPIC_KEY } })).toBeUndefined();
   });
 
   it('managed BYOK (hosted) still uses the key the user stored', () => {
@@ -832,6 +833,6 @@ describe('resolveProviderApiKey — on a pool tier only the pool key counts', ()
 
   it('self-host still uses the vault, then the legacy config key', () => {
     expect(resolveProviderApiKey({ provider: 'openai', apiBaseURL: 'https://api.mistral.ai/v1', secretStore: USER_KEYS })).toBe('user-mistral');
-    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: null, userConfig: { api_key: 'user-config-key' } })).toBe('user-config-key');
+    expect(resolveProviderApiKey({ provider: 'anthropic', secretStore: null, userConfig: { api_key: LEGACY_ANTHROPIC_KEY } })).toBe(LEGACY_ANTHROPIC_KEY);
   });
 });

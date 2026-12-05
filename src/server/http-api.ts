@@ -12583,7 +12583,9 @@ export class LynoxHTTPApi {
       const apiKey = bodyKey || (poolPaired && mayFallBackToStoredKey(provider as LLMProvider, baseUrl)
         ? (resolveProviderApiKey({
             provider: provider as LLMProvider,
-            apiBaseURL: baseUrl || undefined,
+            // The anthropic probe below goes to api.anthropic.com whatever base is typed, so
+            // the stored key is resolved for that destination, not for the typed one.
+            apiBaseURL: provider === 'anthropic' ? 'https://api.anthropic.com' : (baseUrl || undefined),
             secretStore: engine.getSecretStore(),
             userConfig: engine.getUserConfig(),
           }) ?? '')
