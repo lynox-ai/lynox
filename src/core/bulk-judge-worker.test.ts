@@ -85,9 +85,10 @@ function startedRun(targets = 1): string {
 // The loop the current tick runs, so a model stub can stop its task as the owner would.
 let liveLoop: WorkerLoop | undefined;
 
-async function tick(runId: string, hooks: unknown[] = [], language?: string, waitMs = 5_000): Promise<{ records: string[]; notes: string[] }> {
+async function tick(runId: string, hooks: unknown[] = [], language?: string, waitMs = 5_000, opts: { switchedOff?: boolean } = {}): Promise<{ records: string[]; notes: string[]; reArms: number }> {
   const records: string[] = [];
   const notes: string[] = [];
+  let reArms = 0;
   const task = {
     id: 'trg-judge', title: 'Judge', description: '', status: 'open', assignee: 'lynox', scope_type: 'context', scope_id: '',
     created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', next_run_at: '2026-01-01T09:00:00.000Z',
@@ -110,7 +111,7 @@ async function tick(runId: string, hooks: unknown[] = [], language?: string, wai
   const engine = {
     getTaskManager: () => manager,
     getRunHistory: () => ({
-      getTrigger: () => task, updateTrigger: () => { /* none */ }, recordBulkJudgeCost: () => undefined, settleBulkJudgeCost: () => { /* none */ },
+      getTrigger: () => task, updateTrigger: () => { reArms++; }, recordBulkJudgeCost: () => undefined, settleBulkJudgeCost: () => { /* none */ },
       // The loop holds the trigger's lease, as `claimLease` above answers.
       underTriggerLease: <T>(_id: string, _holder: string, fn: () => T) => ({ held: true as const, value: fn() }),
     }),
@@ -123,7 +124,9 @@ async function tick(runId: string, hooks: unknown[] = [], language?: string, wai
     getApiStore: () => null,
     getToolContext: () => ({ containment: null }),
     getBackupManager: () => null,
-    getBulkLedger: () => ledger,
+    // Switched off: the engine holds no live ledger, only the one the switch set aside.
+    getBulkLedger: () => (opts.switchedOff === true ? null : ledger),
+    getBulkLedgerSwitchedOff: () => (opts.switchedOff === true ? ledger : null),
     getHooks: () => hooks,
     getContext: () => null,
     client: {},
@@ -145,7 +148,7 @@ async function tick(runId: string, hooks: unknown[] = [], language?: string, wai
   } finally {
     loop.stop();
   }
-  return { records, notes };
+  return { records, notes, reArms };
 }
 
 describe('bulk_judge through the worker: the language of its outcome (966)', () => {
@@ -207,6 +210,20 @@ describe('bulk_judge through the worker: the owner\'s stop while a target is jud
     // Nothing of the abort reached the tracker as a failure, given time to arrive.
     await new Promise((r) => setTimeout(r, 200));
     expect(captured).toEqual([]);
+  });
+});
+
+describe('bulk_judge through the worker: bulk runs switched off while a judge waits between ticks', () => {
+  it('its next tick halts the judge as stopped by the owner, judges no target and re-arms nothing', async () => {
+    const id = startedRun(2);
+    let calls = 0;
+    model.create = async () => { calls++; throw new Error('the model must not be called'); };
+    const { records, reArms } = await tick(id, [], undefined, 5_000, { switchedOff: true });
+    expect(calls, 'no target judged').toBe(0);
+    expect(records).toEqual(['Bulk judge stopped on your instruction.']);
+    expect(reArms, 'nothing re-armed').toBe(0);
+    const s = ledger.getStatus(id)!;
+    expect([s.haltReason, s.judge!.unjudged]).toEqual([BULK_HALT_REASONS.stoppedByOwner, 2]);
   });
 });
 

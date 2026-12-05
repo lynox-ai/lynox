@@ -365,6 +365,15 @@ async function applyRunEffect(
     if (ledger.halt(runId, BULK_HALT_REASONS.unavailable, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.unavailable), say) };
   }
+  // A run stopped before its first write (the owner's stop, or bulk runs switched off while it
+  // waited for its first tick) sends nothing to the host: it is halted here, before its row is
+  // written, so the log shows no attempt that never reached the host. It stays `approved`, as a run
+  // halted by any check above does. Only an `approved` run: it has written nothing, so nothing to
+  // roll back, and as a rule no row yet (a call that lost its lease or failed between its row and
+  // the phase change below leaves one, which then stays its last). A run already `writing` has a
+  // row from an earlier call, and its stop goes on to the row and the loop, which end it as before,
+  // so the log shows how it ended.
+  if (run.phase === 'approved' && stopRequested()) return haltStopped();
   // Before anything of this call is read or written: a run whose row cannot be written does
   // not run.
   const trail = deps.trailFor(run);
@@ -596,6 +605,11 @@ async function applyRunEffect(
       if (rolled.status === 'displaced') return rolled;
       return { ...rolled, status: 'stopped' };
     }
+    return haltStopped();
+  }
+
+  /** Halt the run on the owner's stop without a rollback: it can be resumed like any other. */
+  function haltStopped(): BulkEffectOutcome {
     if (ledger.halt(runId, BULK_HALT_REASONS.stoppedByOwner, lease) === 'lease') return displaced();
     return { status: 'stopped', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.stoppedByOwner), say) };
   }
