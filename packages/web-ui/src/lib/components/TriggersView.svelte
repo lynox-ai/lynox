@@ -11,8 +11,8 @@
 	import { escalationNotice, escalationChatLink } from '../utils/trigger-escalation.js';
 	import WatchAddress from './WatchAddress.svelte';
 	import { awaitsConfirmation, displaySafe, instructionOf, markHidden, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf } from '../utils/trigger-consent.js';
-	import { endedNotices, pausedTitleLine, pausedWhoText, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
-	import { handTestWaitText, testerOf } from '../utils/hand-test-wait.js';
+	import { endedNotices, pausedTitleLine, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
+	import { runNowRefusalText } from '../utils/run-now-refusal.js';
 	import { refreshPausedPlans } from '../stores/paused-plans.svelte.js';
 	import { blockedReasonParts, holdsNextRun, hostLabels, type BlockedReason } from '../utils/blocked-reason.js';
 	import { awaitsOwnerStamp, listedLine, listedNote, stampable, usesConnections, type StampListed } from '../utils/stamp-confirm.js';
@@ -291,22 +291,14 @@
 				// and offers its stop, which is when an owner most wants one.
 				await loadTriggers(true);
 			} else if (res.status === 409) {
-				// ⛔ TWO different 409s, and telling the owner the wrong one is what this
-				// branch is for. "Already running" is true for a run in flight; a trigger
-				// PARKED on a question is also refused, and there the owner's next move is
-				// to answer it — a sentence they never saw while this branch showed one
-				// fixed string and never read the body.
-				// A question from another person's test run by hand (`awaiting_hand_test`): only
-				// that person answers it, so the toast names whose answer the start waits for, and
-				// points to "Stop run" only when this row offers it right now.
-				const body: { code?: unknown } | null | undefined = await res.json().catch(() => undefined);
-				const code = body?.code;
-				const who = pausedWhoText(trigger.paused_who);
-				addToast(code === 'awaiting_answer' ? t('triggers.run_awaiting_answer')
-					: code === 'awaiting_hand_test' ? handTestWaitText(testerOf(body), trigger.stoppable === true)
-					: code === 'paused' ? (who !== '' ? tf('triggers.run_paused', { who }) : t('triggers.run_paused_anon'))
-					: t('triggers.run_already'), 'info');
-				// "Already running" — so show it running, and offer its stop.
+				// ⛔ Several different 409s, and telling the owner the wrong one is what this
+				// branch is for. Each code the route sends has its own line; a code this view does
+				// not know, or none, gets a line that claims nothing — never "already running",
+				// which is true only for a run in flight (`runNowRefusalText`).
+				const body: unknown = await res.json().catch(() => undefined);
+				addToast(runNowRefusalText(body, { pausedWho: trigger.paused_who, stoppable: trigger.stoppable === true, ownerActs, bulk: (trigger.effect ?? '').startsWith('bulk_') }), 'info');
+				// The list may be stale, which is how most of these are reached: reload it, so a
+				// running row offers its stop and a plan waiting for its confirmation shows its way.
 				await loadTriggers(true);
 			} else if (res.status === 403) {
 				// A proposal the owner has not confirmed yet, whose start would be its real

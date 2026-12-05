@@ -2972,8 +2972,17 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.no_triggers': { de: 'Noch keine Trigger.', en: 'No triggers yet.' },
 	'triggers.no_triggers_hint': { de: 'Sag lynox im Chat z.B. "Erstelle jeden Montag um 9 Uhr einen Wochen-Report".', en: 'Tell lynox in chat e.g. "Create a weekly report every Monday at 9am".' },
 	'triggers.run_now': { de: 'Jetzt ausführen', en: 'Run now' },
-	'triggers.run_started': { de: 'Trigger gestartet.', en: 'Trigger started.' },
-	'triggers.run_already': { de: 'Trigger läuft bereits.', en: 'Trigger is already running.' },
+	'triggers.run_started': { de: 'Plan gestartet.', en: 'Plan started.' },
+	'triggers.run_already': { de: 'Der Plan läuft bereits.', en: 'The plan is already running.' },
+	'triggers.run_awaits_stamp': {
+		de: 'Diesen Plan hat jemand, dem du Zugang gegeben hast, eingerichtet oder geändert. Er startet erst, wenn du ihn mit „{button}“ in seiner Zeile bestätigt hast.',
+		en: 'Someone you gave access set up or changed this plan. It starts only once you confirm it with “{button}” in its row.',
+	},
+	'triggers.run_on_events': {
+		de: 'Dieser Plan startet, wenn sein Dienst ein Ereignis schickt. Von Hand lässt er sich nicht starten.',
+		en: 'This plan starts when its service sends an event. It cannot be started by hand.',
+	},
+	'triggers.run_not_started': { de: 'Der Plan wurde nicht gestartet.', en: 'The plan was not started.' },
 	'triggers.run_awaiting_answer': {
 		de: 'Diese Aufgabe wartet auf deine Antwort — beantworte ihre Frage, statt sie neu zu starten.',
 		en: 'This task is waiting for your answer — answer its question instead of starting it again.',

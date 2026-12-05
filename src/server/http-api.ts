@@ -11317,10 +11317,12 @@ export class LynoxHTTPApi {
         if (outcome.reason === 'already_running') {
           // After a deploy the lease of the lost run holds until its TTL; say from when a start
           // can go through. "At the earliest": a live run renews its lease.
+          // Its own code like every other 409 here: the view says "already running" only for
+          // this code, and a 409 it cannot place gets a line that claims nothing.
           if (outcome.leaseUntil !== undefined) {
-            errorResponse(res, 409, `Trigger is already running. It can be started again at the earliest at ${outcome.leaseUntil}.`, undefined, { leaseUntil: outcome.leaseUntil });
+            errorResponse(res, 409, `Trigger is already running. It can be started again at the earliest at ${outcome.leaseUntil}.`, 'already_running', { leaseUntil: outcome.leaseUntil });
           } else {
-            errorResponse(res, 409, 'Trigger is already running');
+            errorResponse(res, 409, 'Trigger is already running', 'already_running');
           }
           return;
         }
