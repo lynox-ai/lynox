@@ -26,6 +26,9 @@ import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.
  */
 export const SCHEDULED_TITLE_PREFIX = 'Scheduled: ';
 
+/** What the briefing names a plan by whose words the session's reader may not read (`getBriefingSummary`). */
+export const BRIEFING_HIDDEN_PLAN = '(a plan from a chat that is not shared with you: its name is left out)';
+
 /**
  * Whether a plan's title is the name of the workflow it runs: as the engine titles a workflow
  * scheduled without a title (the name alone, or, on plans from before, the prefix and the name).
@@ -841,7 +844,11 @@ export class TaskManager {
     return { overdue, dueToday: todayTasks, dueThisWeek: weekTasks, inProgress };
   }
 
-  getBriefingSummary(scopes?: MemoryScopeRef[]): string {
+  /**
+   * The first-turn task overview. `hidden` names the plans whose words the session's reader may not
+   * read (`planHiddenFromReader`): they are counted and listed by their status, without their title.
+   */
+  getBriefingSummary(scopes?: MemoryScopeRef[], hidden?: (t: TriggerRecord) => boolean): string {
     const summary = this.getWeekSummary(scopes);
     const lynoxTasks = this.getAssignedToLynox(scopes);
     const parts: string[] = [];
@@ -876,7 +883,10 @@ export class TaskManager {
         // scheduled fire instead when present.
         // A paused plan says so instead of a next run that will not come (`plan-pause.ts`).
         const next = isPaused(t) ? `, ${PAUSED_MODEL_TEXT}` : t.next_run_at ? `, next run ${t.next_run_at}` : '';
-        parts.push(`  - "${stripHidden(t.title)}" [${t.status}]${next}`);
+        // Judged per plan, fail-closed: a check that throws hides the title.
+        let unread: boolean;
+        try { unread = hidden?.(t) ?? false; } catch { unread = true; }
+        parts.push(`  - ${unread ? BRIEFING_HIDDEN_PLAN : `"${stripHidden(t.title)}"`} [${t.status}]${next}`);
       }
     }
 

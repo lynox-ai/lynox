@@ -14,6 +14,7 @@ import { FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MAND
 import { BULK_NOTICES } from '../../core/bulk-notices.js';
 import { BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
 import { withoutForeignMarks, workflowAuthorshipFor } from '../../core/foreign-marks.js';
+import { planHiddenFromReader } from '../../core/plan-chat-words.js';
 import { otherRunTextBlock, setUpByPhrase, withheldRunTextNote, type OtherRun } from '../../core/other-run-text.js';
 import type { NoticeLanguage } from '../../core/notice-language.js';
 import type { BudgetCapName } from '../../core/session-budget.js';
@@ -152,7 +153,10 @@ reader?: PausedDoneWorkflowReader | null,
 // that stands in for the stored result: that result is not shown at all (`withheldRunTextNote`).
 // `fence`: the run also left lynox's lines on a connection it could not use. Then the stored result
 // and its lines stay in the fenced block as before, so the owner still reads the lines.
-otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefined): string {
+otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefined,
+// Set for a plan whose words the reader may not read (`formatTaskLine`): its last run's text is left
+// out by name, not said to be missing.
+leftOut = false): string {
   let withheld = false;
   let fenced: string | undefined;
   const parts: string[] = [];
@@ -211,8 +215,9 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefin
     withheld = foreign && otherRun !== undefined && !otherRun.fence;
     const reason = raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
     if (foreign && !withheld) fenced = reason;
-    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below'
-      : fenced !== undefined ? 'its text is in the block below' : reason}`);
+    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}: ${leftOut ? HIDDEN_RUN_RESULT
+      : withheld ? 'it recorded text that lynox does not repeat here, see the note below'
+        : fenced !== undefined ? 'its text is in the block below' : reason}`);
     // …and whether that failure was the last word. `last run FAILED` alone does
     // not say: a cron row keeps its next run through a failure and tries again, a
     // one-shot loses it (`task-manager.ts` nulls the column) and does not. That is
@@ -432,7 +437,31 @@ function formatTaskLine(
   const prio = t.priority ? `[${t.priority.toUpperCase()}] ` : '';
   // Whose plan the run's text comes from is read only for a run whose result the line shows.
   const ended = t.last_run_status !== undefined && t.last_run_status !== 'success';
+  // A plan whose workflow ran from a chat the reader may not read: its title, its parameters, its
+  // last result and its workflow's name stay out, as the trigger routes leave them out
+  // (`withoutChatWords`). Its id, schedule and status stay, so the reader can still name it.
+  if (reader.planHidden(t)) {
+    const shown = { ...t, last_run_result: undefined, pipeline_params: undefined };
+    return `${prio}${t.id} ${HIDDEN_PLAN_TITLE}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine(shown, workflowReader === undefined || workflowReader === null ? workflowReader : withoutWorkflowName(workflowReader), undefined, true)}`;
+  }
   return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, last_run_result: (t.last_run_member_notes ?? []).length === 0 ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t.last_run_status)) }, workflowReader, otherRunFor(t, reader, ended))}`;
+}
+
+/** What a task line names a plan by whose words the reader may not read (`formatTaskLine`). */
+export const HIDDEN_PLAN_TITLE = '(a plan from a chat that is not shared with you: its name is left out)';
+
+/** What the detail line says of a last run whose text the reader may not read. */
+export const HIDDEN_RUN_RESULT = 'its text is left out, because it can come from a chat that is not shared with you';
+
+/** `reader` without the workflow's name: a completed paused plan's case names it otherwise. */
+function withoutWorkflowName(reader: PausedDoneWorkflowReader): PausedDoneWorkflowReader {
+  return {
+    ...reader,
+    getWorkflowExact: (id) => {
+      const w = reader.getWorkflowExact(id);
+      return w === undefined ? undefined : { ...w, name: '' };
+    },
+  };
 }
 
 function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_notes?: readonly string[] | undefined }, reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefined {
@@ -454,12 +483,16 @@ interface TaskReader {
   readonly workflowAuthorship?: ((id: string) => { createdBy?: string | null | undefined; mandateEditor?: string | null | undefined } | undefined) | undefined;
   /** The reader's own tag (`otherRunOf`). The owner's never matches: a plan read here as another's carries a mandate's tag. */
   readonly self?: string | undefined;
+  /** Whether the reader may not read the plan's words (`planHiddenFromReader`); a todo never. */
+  readonly planHidden: (t: { effect?: string | undefined; pipeline_id?: string | undefined }) => boolean;
 }
 
 /** Asked only for a row whose last run has lines. */
 function taskReaderOf(agent: IAgent): TaskReader {
+  const tc = agent.toolContext;
   return {
     owner: () => isOwnerPrincipal(agent.principal),
+    planHidden: (t) => planHiddenFromReader(agent.principal ?? OWNER_PRINCIPAL, { history: tc.runHistory, containment: tc.containment, threads: tc.threadStore }, t),
     forMandates: (status) => WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].memberEndForMandates(memberEndOfStatus(status)),
     language: agent.noticeLanguage ?? noticeLanguage(undefined),
     workflowAuthorship: workflowAuthorshipOf(agent),

@@ -125,7 +125,8 @@ import { BulkLedger } from './bulk-ledger.js';
 import { setPersistentCaps } from './session-budget.js';
 import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps, type GoogleRemovalCause } from './connection-erasure.js';
 import { googleMintHandler, googleProviderRevokedHandler, recordGoogleRemoval, runGoogleEpochBoot, type GoogleGrantHolder, type GoogleRemovalOutcome } from './google-epochs.js';
-import { OWNER_PRINCIPAL } from './request-principal.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
+import { planHiddenFromReader, type PlanEffect } from './plan-chat-words.js';
 import type { ToolContext } from './tool-context.js';
 import { hostPolicyOf, createToolContext } from './tool-context.js';
 import {
@@ -3117,11 +3118,15 @@ export class Engine {
   /** Freshly compute the first-turn task overview (overdue / due tasks) — pure SQL,
    *  no LLM. Called per-Session so the overview is current, not frozen at engine boot.
    *  Defaults to the engine's resolved scopes. Best-effort: never throws into bring-up. */
-  getTaskBriefing(scopes?: MemoryScopeRef[]): string | undefined {
+  getTaskBriefing(scopes?: MemoryScopeRef[], reader: RequestPrincipal = OWNER_PRINCIPAL): string | undefined {
     const tm = this._taskManager;
     if (!tm) return undefined;
     try {
-      return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      // A plan whose workflow ran from a chat the session's reader may not read is listed without
+      // its title, by the rule the trigger routes and the task tools follow (`planHiddenFromReader`).
+      const tc = this._toolContext;
+      const hidden = (t: PlanEffect): boolean => planHiddenFromReader(reader, { history: tc.runHistory, containment: tc.containment, threads: tc.threadStore }, t);
+      return tm.getBriefingSummary(scopes ?? this.activeScopes, hidden) || undefined;
     } catch {
       return undefined;
     }

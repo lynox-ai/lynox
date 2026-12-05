@@ -914,9 +914,116 @@ function leftOutRunNotice(refusal: OriginRefusal, lang: NoticeLanguage): string 
   const origin: SendOrigin = o.kind === 'workflowRun' ? { kind: 'workflowRun', name: LEFT_OUT }
     : o.kind === 'triggerRun' ? { kind: 'triggerRun', name: LEFT_OUT, setUpBy: { kind: 'unknown' } }
       : o;
-  let out = namedRunNotice(null, { ...refusal, origin }, lang);
+  // The targets too: they can come from the chat the reader may not read. Built with stand-ins, then
+  // named by their kind (a recipient, an address) or left out where the sentence names the kind.
+  const targets: OriginTargets = { values: refusal.targets.values.map((_, i) => `${LEFT_OUT_TARGET}${String(i + 1)}`), unreadable: refusal.targets.unreadable };
+  let out = namedRunNotice(null, { ...refusal, origin, targets }, lang);
   for (const [from, to] of LEFT_OUT_WORDS[lang]) out = out.split(from).join(to);
+  const worded = targets.values.length === 0 ? out : withTargetKind(out, targets, refusal.noun, lang);
+  return worded === null ? leftOutBare(lang) : withActionByCount(worded, refusal.noun, targets.unreadable ? 1 : targets.values.length, lang);
+}
+
+/**
+ * The action a sentence about a target it could not read names: the one the sentence with a target
+ * names, without the target (U-541 N4). "Did nothing" would say more than lynox knows.
+ */
+const UNREAD_ACTION: Readonly<Record<NoticeLanguage, readonly (readonly [string, Partial<Record<TargetNoun, string>>])[]>> = {
+  de: [
+    ['hat nichts ausgeführt:', {
+      fileMove: 'hat die Datei nicht verschoben:', fileShare: 'hat die Datei nicht freigegeben:',
+      folderMove: 'hat nichts in den Ordner verschoben:', folderPut: 'hat nichts im Ordner abgelegt:',
+      fileFolderMove: 'hat die Datei nicht in den Ordner verschoben:',
+      calendarAdd: 'hat im Kalender keinen Termin eingetragen:', calendarChange: 'hat im Kalender keinen Termin geändert:',
+      calendarDelete: 'hat im Kalender keinen Termin gelöscht:',
+    }],
+    ['hat nicht geschrieben:', { document: 'hat nicht in das Dokument geschrieben:', spreadsheet: 'hat nicht in die Tabelle geschrieben:' }],
+  ],
+  en: [
+    ['did nothing:', {
+      fileMove: 'did not move the file:', fileShare: 'did not share the file:',
+      folderMove: 'did not move anything to the folder:', folderPut: 'put nothing in the folder:',
+      fileFolderMove: 'did not move the file to the folder:',
+      calendarAdd: 'did not add an event in the calendar:', calendarChange: 'did not change an event in the calendar:',
+      calendarDelete: 'did not delete an event in the calendar:',
+    }],
+    ['did not write:', { document: 'did not write to the document:', spreadsheet: 'did not write to the spreadsheet:' }],
+  ],
+};
+
+/** The noun of the action in the number of its targets (U-541 N4): "the files" for two. A sentence about a target lynox could not read speaks of one. */
+const PLURAL_ACTION: Readonly<Record<NoticeLanguage, Partial<Record<TargetNoun, readonly (readonly [string, string])[]>>>> = {
+  de: {
+    page: [['hat die Seite nicht gelesen', 'hat die Seiten nicht gelesen'], ['Soll die Seite trotzdem gelesen werden', 'Sollen die Seiten trotzdem gelesen werden']],
+    fileMove: [['hat die Datei nicht verschoben', 'hat die Dateien nicht verschoben']],
+    fileShare: [['hat die Datei nicht freigegeben', 'hat die Dateien nicht freigegeben']],
+    folderMove: [['hat nichts in den Ordner verschoben', 'hat nichts in die Ordner verschoben']],
+    folderPut: [['hat nichts im Ordner abgelegt', 'hat nichts in den Ordnern abgelegt']],
+    calendarAdd: [['hat im Kalender keinen Termin', 'hat in den Kalendern keinen Termin']],
+    calendarChange: [['hat im Kalender keinen Termin', 'hat in den Kalendern keinen Termin']],
+    calendarDelete: [['hat im Kalender keinen Termin', 'hat in den Kalendern keinen Termin']],
+    document: [['in das Dokument geschrieben:', 'in die Dokumente geschrieben:']],
+    spreadsheet: [['in die Tabelle geschrieben:', 'in die Tabellen geschrieben:']],
+  },
+  en: {
+    page: [['did not read the page:', 'did not read the pages:'], ['If the page should be read anyway', 'If the pages should be read anyway']],
+    fileMove: [['did not move the file:', 'did not move the files:']],
+    fileShare: [['did not share the file:', 'did not share the files:']],
+    folderMove: [['did not move anything to the folder:', 'did not move anything to the folders:']],
+    folderPut: [['put nothing in the folder:', 'put nothing in the folders:']],
+    calendarAdd: [['an event in the calendar:', 'an event in the calendars:']],
+    calendarChange: [['an event in the calendar:', 'an event in the calendars:']],
+    calendarDelete: [['an event in the calendar:', 'an event in the calendars:']],
+    document: [['to the document:', 'to the documents:']],
+    spreadsheet: [['to the spreadsheet:', 'to the spreadsheets:']],
+  },
+};
+
+/** `text` with the action of a target it could not read named ({@link UNREAD_ACTION}), its noun in the number of its targets. */
+function withActionByCount(text: string, noun: TargetNoun, count: number, lang: NoticeLanguage): string {
+  let out = text;
+  for (const [from, by] of UNREAD_ACTION[lang]) {
+    const to = by[noun];
+    if (to !== undefined) out = out.split(from).join(to);
+  }
+  if (count > 1) for (const [from, to] of PLURAL_ACTION[lang][noun] ?? []) out = out.split(from).join(to);
   return out;
+}
+
+/** Stands in for a left-out target while a run notice is built (`leftOutRunNotice`). */
+const LEFT_OUT_TARGET = 'lynoxLeftOutTarget';
+
+/**
+ * `out` with the stand-in target list worded away: where the sentence names the list bare (a send to
+ * it), by its kind and count; where a noun goes before it (the document, the file, the page on), the
+ * list is left out. Fail-closed: a stand-in still there gives null, and the caller says the bare notice.
+ */
+function withTargetKind(out: string, targets: OriginTargets, noun: TargetNoun, lang: NoticeLanguage): string | null {
+  const count = targets.values.length + (targets.unreadable ? 1 : 0);
+  const kind = noun === 'mail'
+    ? (lang === 'de' ? (count > 1 ? 'mehrere Empfänger' : 'einen Empfänger') : (count > 1 ? 'several recipients' : 'a recipient'))
+    // The German token address stands after "bei", in the dative.
+    : noun === 'tokenUrl' && lang === 'de' ? (count > 1 ? 'mehreren Adressen' : 'einer Adresse')
+      : (lang === 'de' ? (count > 1 ? 'mehrere Adressen' : 'eine Adresse') : (count > 1 ? 'several addresses' : 'an address'));
+  const bare = noun === 'mail' || noun === 'host' || noun === 'tokenUrl';
+  let text = out;
+  for (const german of [false, true]) {
+    const list = targetList(targets, lang, german);
+    if (noun === 'page') text = text.split(lang === 'de' ? ` auf ${list}` : ` on ${list}`).join('');
+    text = bare ? text.split(list).join(kind) : text.split(` ${list}`).join('');
+    // A sentence that names its targets one by one (a file and its folder) leaves each out.
+    if (!bare) for (const v of targets.values) text = text.split(` ${targetList({ values: [v], unreadable: false }, lang, german)}`).join('');
+  }
+  // Nor the stand-in for a target lynox could not read, where a sentence names it as a member (a file
+  // moved into a folder with one value): the reader learns nothing from it (U-541 N4).
+  if (!bare) text = text.split(` ${UNREADABLE[lang]}`).join('');
+  return text.includes(LEFT_OUT_TARGET) ? null : text;
+}
+
+/** The notice of a left-out plan when its targets cannot be worded away (`withTargetKind`). */
+function leftOutBare(lang: NoticeLanguage): string {
+  return lang === 'de'
+    ? 'Ein Plan aus einem nicht geteilten Chat hat einen Schritt nicht ausgeführt, den du nicht genannt hast. Wende dich an den Inhaber dieser Instanz.'
+    : 'A plan from an unshared chat did not carry out a step you did not name. Contact the owner of this instance.';
 }
 
 /**
