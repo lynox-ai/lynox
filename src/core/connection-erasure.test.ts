@@ -547,8 +547,9 @@ describe('T3 — the fallback blanks every content column it names and keeps the
   const NOT_RUN_CONTENT: Record<string, string> = {
     active_runs: 'ids, status and times of runs in flight',
     // Keyed by `thread:<id>`: the addresses an answer in that chat may link to (search results it
-    // listed, pages it read). Deleted with the chat, as its messages are; no run id to blank by.
-    allowed_link_targets: 'link targets of a chat: deleted with the chat',
+    // listed, pages it read), deleted with the chat as its messages are. Keyed by `run:<id>` for a
+    // run with no chat: deleted with that run's content (no column to blank; tested below).
+    allowed_link_targets: 'link targets: a chat\'s go with the chat, a run\'s are deleted with the run',
     bulk_cost_days: 'costs per day',
     chat_turn_author_secret: 'one random key, no content',
     compaction_events: 'counts and the trigger kind',
@@ -757,6 +758,31 @@ describe('T3 — the fallback blanks every content column it names and keeps the
     blankRunHistoryRows(db, { threadIds: ['thread-a'], deletedChat: true });
     db.prepare('UPDATE runs SET response_text = ? WHERE id = ?').run(`after delete ${MARK}`, runId);
     expect((db.prepare('SELECT response_text AS r FROM runs WHERE id = ?').get(runId) as { r: string }).r).toBe(FALLBACK_MARKER);
+  });
+
+  it('deletes what a run with no chat may link to with the run, and keeps every other set', () => {
+    const db = history.getDb();
+    // A run with no chat that asked a question: its thread has the run's id.
+    db.prepare(`INSERT INTO pipeline_runs (id, manifest_name, status, manifest_json) VALUES ('wf-h', 'wf', 'completed', '{}'), ('wf-k', 'wf', 'completed', '{}')`).run();
+    const add = db.prepare('INSERT INTO allowed_link_targets (key, address, source) VALUES (?, ?, ?)');
+    add.run('run:wf-h', 'https://read-by-the-run.example/', 'read');
+    add.run('run:wf-k', 'https://kept.example/', 'read');
+    add.run('thread:thread-b', 'https://a-chat.example/', 'listed');
+    blankRunHistoryRows(db, { threadIds: ['wf-h'] });
+    const keys = (db.prepare('SELECT key FROM allowed_link_targets ORDER BY key').all() as Array<{ key: string }>).map((r) => r.key);
+    expect(keys).toEqual(['run:wf-k', 'thread:thread-b']);
+  });
+
+  it('by period, deletes the link targets of a run with no chat started inside it, and of no other', () => {
+    const db = history.getDb();
+    // A run with no chat that never asked: no thread names it, only its start time does.
+    db.prepare(`INSERT INTO pipeline_runs (id, manifest_name, status, manifest_json, started_at) VALUES ('wf-in', 'wf', 'completed', '{}', '2026-10-01 12:00:00'), ('wf-out', 'wf', 'completed', '{}', '2026-10-02 12:00:00')`).run();
+    const add = db.prepare('INSERT INTO allowed_link_targets (key, address, source) VALUES (?, ?, ?)');
+    add.run('run:wf-in', 'https://read-in-the-period.example/', 'read');
+    add.run('run:wf-out', 'https://read-after.example/', 'read');
+    blankRunHistoryRows(db, { from: '2026-10-01T00:00:00.000Z', to: '2026-10-02T00:00:00.000Z' });
+    const keys = (db.prepare('SELECT key FROM allowed_link_targets ORDER BY key').all() as Array<{ key: string }>).map((r) => r.key);
+    expect(keys).toEqual(['run:wf-out']);
   });
 
   it('names every workflow it reached, nested ones included, and no other', () => {

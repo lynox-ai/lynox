@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { linkPolicyOfThread, NO_KNOWN_TARGETS, UNCHECKED_WORDS } from '../stores/link-policy.js';
+	import { linkPolicyOfArtifact, NO_KNOWN_TARGETS, UNCHECKED_WORDS } from '../stores/link-policy.js';
 	import type { LinkPolicy } from '../utils/allowed-targets.js';
 	import {
 		loadArtifacts,
@@ -206,13 +206,15 @@
 	// "Drucken" = the browser print pipeline (selectable PDF on desktop). A real
 	// one-tap mobile PDF DOWNLOAD is a server-side follow-up (client-side
 	// html2canvas can't faithfully render decks / hangs on complex HTML).
-	/** The link policy of the open artifact's conversation, loaded when it opens: a print opens a
-	 *  window in the click itself, with no time to ask first. Until it arrives, every target is text. */
+	/** The link policy of the open artifact (its chat's, or the run's that saved it), loaded when it
+	 *  opens: a print opens a window in the click itself, with no time to ask first. Until it
+	 *  arrives, every target is text. */
 	let selectedLinks = $state<LinkPolicy>(NO_KNOWN_TARGETS);
 	$effect(() => {
-		const threadId = selected?.threadId ?? '';
+		const open = selected;
 		selectedLinks = NO_KNOWN_TARGETS;
-		void linkPolicyOfThread(threadId).then((p) => { if ((selected?.threadId ?? '') === threadId) selectedLinks = p; });
+		if (open === null) return;
+		void linkPolicyOfArtifact(open).then((p) => { if (selected === open) selectedLinks = p; });
 	});
 
 	function handlePrint(a: Artifact) {
@@ -357,7 +359,7 @@
 				{/key}
 			{:else if selected.type === 'mermaid'}
 				<div class="p-6 overflow-auto h-full">
-					{#await linkPolicyOfThread(selected.threadId)}
+					{#await linkPolicyOfArtifact(selected)}
 						<MarkdownRenderer links={NO_KNOWN_TARGETS} content={'```mermaid\n' + selected.content + '\n```'} />
 					{:then policy}
 						<MarkdownRenderer links={policy} content={'```mermaid\n' + selected.content + '\n```'} />
@@ -366,7 +368,7 @@
 			{:else if selected.type === 'markdown'}
 				<div class="p-6 overflow-auto h-full bg-bg">
 					<article class="prose prose-invert max-w-3xl mx-auto">
-						{#await linkPolicyOfThread(selected.threadId)}
+						{#await linkPolicyOfArtifact(selected)}
 							<MarkdownRenderer links={NO_KNOWN_TARGETS} content={selected.content} />
 						{:then policy}
 							<MarkdownRenderer links={policy} content={selected.content} />
