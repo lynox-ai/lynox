@@ -1681,6 +1681,28 @@ describe('a run stopped before its call sends anything writes no audit row', () 
     expect([s.phase, s.haltReason]).toEqual(['aborted', BULK_HALT_REASONS.atomicStoppedRolledBack]);
   });
 
+  it('a run already writing, its last call ended pending, then stopped: writes its row before and after with the stop, and sends nothing more', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    // Another loop holds the first target: the first call writes the other two and ends pending.
+    expect(ledger.claimTarget(runId, 0)).toBe(true);
+    const { writer: inner, state } = memory(initial);
+    const { writer, writes } = counting(inner);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('pending');
+    expect(ledger.getStatus(runId)!.phase).toBe('writing');
+    const sentBefore = writes.size;
+    expect(ledger.requestStop(runId)).toBe(true);
+    const t = countingTrail();
+    const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail });
+    expect(t.begun(), 'one row before').toBe(1);
+    expect(t.ended().map((e) => e[0]), 'one row after, stopped').toEqual(['stopped']);
+    expect(out.status).toBe('stopped');
+    expect(writes.size, 'nothing more sent').toBe(sentBefore);
+    expect(state.get('k000')).toBe('v0');
+    const s = ledger.getStatus(runId)!;
+    expect([s.phase, s.haltReason]).toEqual(['writing', BULK_HALT_REASONS.stoppedByOwner]);
+  });
+
   it('a run without a stop writes its row before and after, and writes every target', async () => {
     const { runId, initial } = recordMemoryRun(4);
     approve(runId);
