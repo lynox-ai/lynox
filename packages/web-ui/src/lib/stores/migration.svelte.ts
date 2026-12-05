@@ -319,8 +319,8 @@ async function readCapped(res: Response): Promise<string | null> {
 
 /**
  * The `code` and the `error` of a JSON answer that refused the start, the error without control
- * characters and characters that draw nothing, on one line and cut at `REASON_MAX`; neither for any
- * other body (a proxy's page, plain text).
+ * characters and without the characters Unicode marks as default ignorable, on one line and cut at
+ * `REASON_MAX`; neither for any other body (a proxy's page, plain text).
  */
 async function refusal(res: Response): Promise<{ code: string | null; reason: string }> {
 	let said: { error?: unknown; code?: unknown };
@@ -332,10 +332,11 @@ async function refusal(res: Response): Promise<{ code: string | null; reason: st
 }
 
 function reasonText(said: string): string {
-	// Characters that draw nothing (zero-width, format, direction and tag characters, variation
-	// selectors) go without a space, so the box shows only visible text. That takes the joiners out of
-	// emoji sequences too: a family emoji shows as its single members.
-	const text = said.replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
+	// The characters Unicode marks as default ignorable (zero-width, direction marks, invisible
+	// operators, tag characters, variation selectors) go without a space. That takes the joiners out of
+	// emoji sequences too: a family emoji shows as its single members. Control characters and line and
+	// paragraph separators then become a space, so the reason stays on one line.
+	const text = said.replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim();
 	const chars = [...text];
 	return chars.length > REASON_MAX ? `${chars.slice(0, REASON_MAX - 1).join('')}…` : text;
 }
