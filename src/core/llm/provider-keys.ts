@@ -11,6 +11,7 @@ import { LLM_CATALOG, vaultSlotForEndpoint, pinnedVaultSlotForEndpoint } from '.
 import { isGuardedBaselineHost } from './endpoint-allowlist.js';
 import { cpSuppliesLLMKey } from '../../contract/vocab.js';
 import { readEnvAlias } from '../env.js';
+import { configApiKeyIsAnthropicKey, anthropicKeyFitsDestination, isEngineAnthropicEnvCopy } from './anthropic-key-shape.js';
 
 export const VAULT_SLOT_BY_PROVIDER: Readonly<Record<LLMProvider, string | null>> = Object.freeze({
   anthropic: 'ANTHROPIC_API_KEY',
@@ -50,6 +51,44 @@ export const PROVIDER_KEY_SLOTS: ReadonlySet<string> = new Set([
 export function vaultSlotForProvider(provider: LLMProvider | undefined | null): string | null {
   if (!provider) return null;
   return VAULT_SLOT_BY_PROVIDER[provider] ?? null;
+}
+
+// One rule, kept in the import-free shape module so a test that mocks this module still
+// gets it: is the config's legacy `api_key` an Anthropic key, given the base provider?
+export { configApiKeyIsAnthropicKey } from './anthropic-key-shape.js';
+
+/** The vault name of the Anthropic key. */
+export const ANTHROPIC_VAULT_SLOT = 'ANTHROPIC_API_KEY';
+
+let withheldNoticeShown = false;
+
+/** Lets a test see the notice again; the notice is otherwise shown once per process. */
+export function resetWithheldNoticeForTests(): void {
+  withheldNoticeShown = false;
+}
+
+/**
+ * May a value stored under the Anthropic name be sent to `apiBaseURL`?
+ *
+ * "Stored" is the vault entry and the config's legacy `api_key` on an Anthropic base; a key
+ * the user sets in the environment is theirs and is not checked. Before the boot move of
+ * config secrets checked the base provider, it could store another provider's key (Mistral,
+ * Groq, a proxy's) under the Anthropic name. Such a value is not sent to api.anthropic.com:
+ * it counts as missing there, so the user sees a missing key instead of handing a credential
+ * to a provider it was not issued for. The stored value itself is not moved or deleted. For
+ * any other destination (a proxy the user configured) the form of the value does not count.
+ * The notice names the key only, never the value.
+ */
+export function storedAnthropicKeyMaySend(value: string, apiBaseURL: string | undefined | null): boolean {
+  if (anthropicKeyFitsDestination(value, apiBaseURL)) return true;
+  if (!withheldNoticeShown) {
+    withheldNoticeShown = true;
+    process.stderr.write(
+      `[lynox] The stored ${ANTHROPIC_VAULT_SLOT} does not hold an Anthropic key, so it is not sent to Anthropic. ` +
+      `Save the Anthropic key under that name, or store this one under the name of the provider it belongs to.\n`,
+    );
+  }
+  return false;
 }
 
 /**
@@ -133,9 +172,18 @@ export function resolveProviderApiKey(input: ResolveProviderApiKeyInput): string
 
   // Primary slot: env > vault.
   const primaryEnv = process.env[slot];
-  if (primaryEnv && primaryEnv.length > 0) return primaryEnv;
+  if (primaryEnv && primaryEnv.length > 0) {
+    // A key the user set in the environment is theirs. The engine's own copy of a stored
+    // key (put there for SDK instances without a base URL of ours) is still a stored value.
+    const engineCopy = slot === ANTHROPIC_VAULT_SLOT && isEngineAnthropicEnvCopy(primaryEnv);
+    if (!engineCopy || storedAnthropicKeyMaySend(primaryEnv, apiBaseURL)) return primaryEnv;
+  }
   const primaryVault = secretStore?.resolve(slot);
-  if (primaryVault && primaryVault.length > 0) return primaryVault;
+  if (primaryVault && primaryVault.length > 0) {
+    // A stored value that is not an Anthropic credential counts as missing on its way to
+    // api.anthropic.com, and the next source is tried; the value itself stays as it is.
+    if (slot !== ANTHROPIC_VAULT_SLOT || storedAnthropicKeyMaySend(primaryVault, apiBaseURL)) return primaryVault;
+  }
 
   // Secondary slots: official SDK env-var aliases (OPENAI_API_KEY for
   // openai-compat callers). Same env > vault order.
@@ -166,11 +214,14 @@ export function resolveProviderApiKey(input: ResolveProviderApiKeyInput): string
   // anthropic key must NOT be handed that non-Anthropic value (it would be
   // sent to the Anthropic wire endpoint = cross-provider credential leak).
   // So only lend it when the base is anthropic — undefined = legacy default.
+  // The same form rule as for the vault entry: on the boot that moves this value into
+  // the vault it is still here in memory, and a value the move skipped stays here.
   if (
     !pool &&
     provider === 'anthropic' &&
-    (userConfig?.provider === undefined || userConfig?.provider === 'anthropic') &&
-    userConfig?.api_key
+    configApiKeyIsAnthropicKey(userConfig?.provider) &&
+    userConfig?.api_key &&
+    storedAnthropicKeyMaySend(userConfig.api_key, apiBaseURL)
   ) {
     return userConfig.api_key;
   }

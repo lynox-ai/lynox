@@ -37,7 +37,7 @@ function auth(): GoogleAuth {
 }
 
 function agent(): IAgent {
-  return { name: 'test', model: 'm', memory: null, tools: [], onStream: null, promptUser: vi.fn().mockResolvedValue('Yes') } as unknown as IAgent;
+  return { name: 'test', model: 'm', memory: null, tools: [], onStream: null, promptUser: vi.fn().mockResolvedValue('confirm') } as unknown as IAgent;
 }
 
 /** One answer that every action below can read without failing before its request. */
@@ -69,7 +69,7 @@ describe('a stop of the run reaches Google reads', () => {
     ['calendar list_events', () => createCalendarTool(() => auth()).handler({ action: 'list_events' } as never, agent())],
     ['calendar free_busy', () => createCalendarTool(() => auth()).handler({ action: 'free_busy', time_min: '2026-03-20T00:00:00Z', time_max: '2026-03-21T00:00:00Z' } as never, agent())],
     ['drive search', () => createDriveTool(() => auth()).handler({ action: 'search', query: 'name contains "a"' } as never, agent())],
-    ['drive read', () => createDriveTool(() => auth()).handler({ action: 'read', file_id: 'f1' } as never, agent())],
+    ['drive read', () => createDriveTool(() => auth()).handler({ action: 'read', file_id: 'File_0123456789' } as never, agent())],
     ['drive list', () => createDriveTool(() => auth()).handler({ action: 'list' } as never, agent())],
     ['sheets read', () => createSheetsTool(() => auth()).handler({ action: 'read', spreadsheet_id: 's1', range: 'A1:B2' } as never, agent())],
     ['sheets list', () => createSheetsTool(() => auth()).handler({ action: 'list' } as never, agent())],
@@ -95,7 +95,7 @@ describe('a stop of the run reaches Google reads', () => {
       ? anyAnswer()
       : { ...(anyAnswer() as object), json: async () => ({ id: 'f1', name: 'Doc', mimeType: 'application/vnd.google-apps.document' }) }));
     const call = new AbortController();
-    await runInCallSlot({ abort: call }, () => createDriveTool(() => auth()).handler({ action: 'read', file_id: 'f1' } as never, agent()));
+    await runInCallSlot({ abort: call }, () => createDriveTool(() => auth()).handler({ action: 'read', file_id: 'File_0123456789' } as never, agent()));
     call.abort();
     const exported = mockFetch.mock.calls.filter((c) => String(c[0]).includes('/export'));
     expect(exported.length, 'the export went out').toBe(1);
@@ -111,7 +111,7 @@ describe('a stop of the run reaches Google reads', () => {
   });
 
   const readsBeforeWrites: Array<[string, () => Promise<unknown>, string]> = [
-    ['drive move', () => createDriveTool(() => auth()).handler({ action: 'move', file_id: 'f1', target_folder_id: 'folder2' } as never, agent()), 'PATCH'],
+    ['drive move', () => createDriveTool(() => auth()).handler({ action: 'move', file_id: 'File_0123456789', target_folder_id: 'Folder2_0123456789' } as never, agent()), 'PATCH'],
     ['docs append', () => createDocsTool(() => auth()).handler({ action: 'append', document_id: 'd1', content: 'more' } as never, agent()), 'POST'],
   ];
 

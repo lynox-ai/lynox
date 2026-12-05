@@ -6,7 +6,8 @@ import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
 import { AuditLog, newCorrelationId } from './audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
-import { buildTrail, readTrailPage, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep } from './audit-trail-view.js';
+import { BULK_HALT_REASONS } from './bulk-ledger.js';
+import { buildTrail, nameReads, readTrailPage, TRAIL_NAME_MAX, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep, type TrailEvent, type TrailNames } from './audit-trail-view.js';
 
 const EVA = { email: 'eva@kanzlei.example', display: 'Eva Muster', mandateId: 'TEST-GRANT-EVA' };
 
@@ -25,8 +26,9 @@ const quiet: TrailSources = {
   questionOfRun: () => false,
   questionInSession: () => false,
   planRunRunning: () => false,
-  bulkRunOpen: () => false,
+  bulkRunAfterWindow: () => 'interrupted',
   approvalOf: () => undefined,
+  knowledgeStatus: () => undefined,
 };
 
 describe('a bulk run: one entry over its windows', () => {
@@ -73,11 +75,27 @@ describe('a bulk run: one entry over its windows', () => {
     expect(entry.targets.atLeast).toBe(true);
   });
 
-  it('reads a run as running only while the ledger holds it open, after a pending window or one still writing', () => {
-    const open: TrailSources = { ...quiet, bulkRunOpen: (id) => id === 'b1' };
-    expect((buildTrail(window('b1', 'outcome=pending written=1 failed=0'), open)[0] as TrailBulkRun).status).toBe('running');
-    expect((buildTrail(window('b1', null), open)[0] as TrailBulkRun).status).toBe('running');
+  it('reads a run after a pending window, or one still writing, as the ledger has it: running, ended, halted or interrupted', () => {
+    const at: TrailSources = { ...quiet, bulkRunAfterWindow: (id) => (id === 'b1' ? 'running' : id === 'b2' ? 'ended' : 'halted') };
+    expect((buildTrail(window('b1', 'outcome=pending written=1 failed=0'), at)[0] as TrailBulkRun).status).toBe('running');
+    expect((buildTrail(window('b1', null), at)[0] as TrailBulkRun).status).toBe('running');
+    expect((buildTrail(window('b2', 'outcome=pending written=1 failed=0'), at)[0] as TrailBulkRun).status).toBe('ended');
+    expect((buildTrail(window('b3', null), at)[0] as TrailBulkRun).status).toBe('halted');
     expect((buildTrail(window('b1', 'outcome=pending written=1 failed=0'), quiet)[0] as TrailBulkRun).status).toBe('interrupted');
+    // A window with its own end is read from that end, whatever the ledger says now.
+    expect((buildTrail(window('b1', 'outcome=done written=1 failed=0'), at)[0] as TrailBulkRun).status).toBe('done');
+  });
+
+  it('shows a run halted by a check before its writer, after a pending window, as halted, not interrupted', () => {
+    // A run's call ended pending; its next call found the approval expired and halted it before
+    // the writer, so that call wrote no window. The trail reads the halt from the ledger.
+    const ledger = new Map<string, { phase: string; haltReason: string | null }>([
+      ['b1', { phase: 'writing', haltReason: BULK_HALT_REASONS.expired }],
+      ['b2', { phase: 'writing', haltReason: BULK_HALT_REASONS.stoppedByOwner }],
+    ]);
+    const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
+    const pending = (id: string) => buildTrail(window(id, 'outcome=pending written=2 failed=0'), src)[0] as TrailBulkRun;
+    expect([pending('b1').status, pending('b2').status]).toEqual(['halted', 'ended']);
   });
 
   it('maps each outcome of the last window to its status, and tells a planned halt from another', () => {
@@ -141,7 +159,7 @@ describe('a plan run: its head and the rows keyed to it', () => {
   });
 
   it('maps each end to its status, and an end that was not recorded to interrupted, not failed', () => {
-    const cases: Array<[string, string]> = [['success', 'done'], ['failed', 'failed'], ['timeout', 'failed'], ['stopped', 'ended'], ['halted', 'halted'], ['interrupted', 'interrupted'], ['unrecorded', 'interrupted']];
+    const cases: Array<[string, string]> = [['success', 'done'], ['failed', 'failed'], ['timeout', 'failed'], ['stopped', 'ended'], ['halted', 'halted'], ['interrupted', 'interrupted'], ['unrecorded', 'interrupted'], ['not_run', 'refused']];
     for (const [outcome, status] of cases) expect((buildTrail(run(outcome), quiet)[0] as TrailPlanRun).status, outcome).toBe(status);
   });
 
@@ -231,6 +249,34 @@ describe('a step and its status', () => {
     // reads as over, while an answer could still let the act happen.
     expect(judged(src('failed', false, true))).toEqual([null, 'question-open']);
     expect(judged(src('running', false, true)), 'a running run is running').toEqual(['running', null]);
+  });
+
+  describe('a memory entry saved for review (U-306 B4)', () => {
+    const REMEMBER = 'instance:remember#create:create';
+    const step = (action: string, phase: string, target: string, status: string | undefined): TrailStep => {
+      const a = row({ action, phase: 'attempt', correlation_id: newCorrelationId(), target: 'knowledge' });
+      const asked: string[] = [];
+      const src: TrailSources = { ...quiet, knowledgeStatus: (id) => { asked.push(id); return status; } };
+      const st = buildTrail([a, row({ action, phase, correlation_id: a.correlation_id, target })], src)[0] as TrailStep;
+      if (status !== undefined && st.status === 'review') expect(asked).toEqual(['k-1']);
+      return st;
+    };
+
+    it('says review for a remember step whose created entry waits for review, and ended for one that does not', () => {
+      expect(step(REMEMBER, 'returned', 'knowledge wrote=all created=k-1', 'pending_review').status).toBe('review');
+      expect(step(REMEMBER, 'returned', 'knowledge wrote=all created=k-1', 'active').status).toBe('ended');
+      // The entry is gone, or the store is not there: the row says nothing more than it did.
+      expect(step(REMEMBER, 'returned', 'knowledge wrote=all created=k-1', undefined).status).toBe('ended');
+    });
+
+    it('reads review only from a returned remember step that names the entry it created', () => {
+      // Nothing proven written: no `created=`, nothing to ask.
+      expect(step(REMEMBER, 'returned', 'knowledge', 'pending_review').status).toBe('ended');
+      // A step that threw is failed, whatever the store holds.
+      expect(step(REMEMBER, 'failed', 'knowledge wrote=all created=k-1', 'pending_review').status).toBe('failed');
+      // Another tool's created entry is not a memory entry of remember.
+      expect(step('instance:artifact#create:create', 'returned', 'artifacts wrote=all created=k-1', 'pending_review').status).toBe('ended');
+    });
   });
 });
 
@@ -570,7 +616,7 @@ describe('readTrailPage: the rows the view shows, a page at a time', () => {
 
 describe('trailSources over run history', () => {
   const sources = (db: import('better-sqlite3').Database | null, over: Partial<Parameters<typeof trailSources>[0]> = {}): TrailSources =>
-    trailSources({ historyDb: db, runningPlanRun: () => undefined, bulkState: () => undefined, approval: () => undefined, ...over });
+    trailSources({ historyDb: db, engineDb: null, runningPlanRun: () => undefined, bulkState: () => undefined, approval: () => undefined, ...over });
   const withHistory = (fn: (db: import('better-sqlite3').Database) => void): void => {
     const dir = mkdtempSync(join(tmpdir(), 'trail-sources-'));
     const history = new RunHistory(join(dir, 'history.db'));
@@ -674,6 +720,7 @@ describe('trailSources over run history', () => {
   it('builds its lookups over the engine\'s stores: the worker by run, the ledger with its halt, the entry as it is', () => {
     const deps = trailSourceDeps({
       historyDb: null,
+      engineDb: null,
       worker: { runningPlanRun: (t) => (t === 'po-1' ? 'k1' : undefined) },
       ledger: { getStatus: (id) => (id === 'b4' ? { phase: 'writing', haltReason: 'stopped by the owner' } : null) },
       approvals: { get: (id) => (id === 'a1' ? { status: 'rejected', decidedBy: 'owner' } : undefined) },
@@ -682,17 +729,120 @@ describe('trailSources over run history', () => {
     expect([deps.bulkState('b4'), deps.bulkState('b9')]).toEqual([{ phase: 'writing', haltReason: 'stopped by the owner' }, undefined]);
     expect([deps.approval('a1'), deps.approval('a9')]).toEqual([{ status: 'rejected', decidedBy: 'owner' }, undefined]);
     // Without the stores (an engine without automation) nothing says anything.
-    const none = trailSourceDeps({ historyDb: null, worker: null, ledger: null, approvals: null });
+    const none = trailSourceDeps({ historyDb: null, engineDb: null, worker: null, ledger: null, approvals: null });
     expect([none.runningPlanRun('po-1'), none.bulkState('b4'), none.approval('a1')]).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('reads a memory entry\'s status from the engine database, and nothing without it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'trail-knowledge-'));
+    const db = new EngineDb(join(dir, 'engine.db'), '');
+    try {
+      db.getDb().prepare("INSERT INTO knowledge_entries (id, text, status) VALUES ('k-1', 'x', 'pending_review'), ('k-2', 'x', 'active')").run();
+      const src = sources(null, { engineDb: db.getDb() });
+      expect(['k-1', 'k-2', 'k-9'].map((id) => src.knowledgeStatus(id))).toEqual(['pending_review', 'active', undefined]);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(sources(null).knowledgeStatus('k-1'), 'no engine database').toBeUndefined();
   });
 
   it('asks the worker by run, and the ledger by phase and halt', () => {
     const src = sources(null, {
       runningPlanRun: (t) => (t === 'po-1' ? 'k1' : undefined),
-      bulkState: (id) => ({ b1: { phase: 'writing', haltReason: null }, b2: { phase: 'done', haltReason: null }, b4: { phase: 'writing', haltReason: 'stopped by the owner' }, b5: { phase: 'approved', haltReason: null } } as Record<string, { phase: string; haltReason: string | null }>)[id],
+      bulkState: (id) => ({
+        b1: { phase: 'writing', haltReason: null },
+        b2: { phase: 'done', haltReason: null },
+        b4: { phase: 'writing', haltReason: BULK_HALT_REASONS.stoppedByOwner },
+        b5: { phase: 'approved', haltReason: null },
+        b6: { phase: 'writing', haltReason: BULK_HALT_REASONS.expired },
+        b7: { phase: 'approved', haltReason: BULK_HALT_REASONS.checksum },
+        b8: { phase: 'approved', haltReason: BULK_HALT_REASONS.stoppedByOwner },
+        b9: { phase: 'aborted', haltReason: BULK_HALT_REASONS.atomicStoppedRolledBack },
+        b10: { phase: 'undone', haltReason: null },
+      } as Record<string, { phase: string; haltReason: string | null }>)[id],
     });
     expect([src.planRunRunning('po-1', 'k1'), src.planRunRunning('po-1', 'k2'), src.planRunRunning('po-2', 'k1')]).toEqual([true, false, false]);
-    // A run writing with a halt is stopped (bulk-ledger.ts isStopped): no window follows.
-    expect(['b1', 'b2', 'b3', 'b4', 'b5'].map((id) => src.bulkRunOpen(id))).toEqual([true, false, false, false, true]);
+    // Open and unhalted: another window follows. Halted, approved or writing: no window follows until
+    // the owner resumes it, and the halt says how it stands. Ended, or not in the ledger: interrupted.
+    expect(['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'].map((id) => src.bulkRunAfterWindow(id)))
+      .toEqual(['running', 'interrupted', 'interrupted', 'ended', 'running', 'halted', 'halted', 'ended', 'interrupted', 'interrupted']);
   });
 });
+
+describe('nameReads: what a read was about, by name, resolved when the view is read', () => {
+  const names: TrailNames = {
+    thread: (id) => ({ 't-1': 'Angebot Testfirma' } as Record<string, string>)[id],
+    mail: (id) => ({ 'i-1': 'Rechnung November' } as Record<string, string>)[id],
+    workflow: (id) => (id === 'w-1' || id === 'w' ? { id: 'w-1', name: 'Wochenbericht' } : undefined),
+  };
+  const event = (action: string, target: string | null, phase = 'read'): TrailEvent =>
+    ({ kind: 'event', id: `event:${action}:${String(target)}:${phase}`, action, target, phase, at: '2026-11-28T10:00:00.000Z', person: { email: null, display: null, mandateId: null } });
+  const nameOf = (e: TrailEvent, n: TrailNames = names): string | undefined => (nameReads([e], n)[0] as TrailEvent).name;
+
+  it('names a chat by its title, on each of its reads', () => {
+    expect(nameOf(event('GET /api/threads/:id', '/api/threads/t-1'))).toBe('Angebot Testfirma');
+    expect(nameOf(event('GET /api/threads/:id/messages', '/api/threads/t-1/messages'))).toBe('Angebot Testfirma');
+    expect(nameOf(event('GET /api/threads/:id/debug-export', '/api/threads/t-1/debug-export'))).toBe('Angebot Testfirma');
+  });
+
+  it('names a mail by its subject', () => {
+    expect(nameOf(event('GET /api/inbox/items/:id', '/api/inbox/items/i-1'))).toBe('Rechnung November');
+    for (const leaf of ['full', 'thread', 'context', 'audit']) expect(nameOf(event(`GET /api/inbox/items/:id/${leaf}`, `/api/inbox/items/i-1/${leaf}`)), leaf).toBe('Rechnung November');
+  });
+
+  it('names a workflow by its name', () => {
+    expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w-1'))).toBe('Wochenbericht');
+    expect(nameOf(event('GET /api/workflows/:id/steps', '/api/workflows/w-1/steps'))).toBe('Wochenbericht');
+    // The run route takes the start of an id and reads the run it finds: named so. The steps route
+    // reads by the exact id only, so a run whose id merely starts so was not read: no name.
+    expect(nameOf(event('GET /api/workflows/:id', '/api/workflows/w'))).toBe('Wochenbericht');
+    expect(nameOf(event('GET /api/workflows/:id/steps', '/api/workflows/w/steps'))).toBeUndefined();
+  });
+
+  it('names a contact by the name in its route, and a file by its path, without a lookup', () => {
+    const none: TrailNames = { thread: () => { throw new Error('asked'); }, mail: () => { throw new Error('asked'); }, workflow: () => { throw new Error('asked'); } };
+    expect(nameOf(event('GET /api/crm/contacts/:name/deals', '/api/crm/contacts/Anna%20Muster/deals'), none)).toBe('Anna Muster');
+    expect(nameOf(event('GET /api/crm/contacts/:name/interactions', '/api/crm/contacts/Anna%20Muster/interactions'), none)).toBe('Anna Muster');
+    expect(nameOf(event('GET /api/files/read', '/api/files/read?path=docs%2Fangebot.md'), none)).toBe('docs/angebot.md');
+    expect(nameOf(event('GET /api/files/download', '/api/files/download?path=a.pdf'), none)).toBe('a.pdf');
+    // Only the `path` value names the file, wherever it stands in the query.
+    expect(nameOf(event('GET /api/files/read', '/api/files/read?other=x&path=a.md'), none)).toBe('a.md');
+    // A masked address is not a name.
+    expect(nameOf(event('GET /api/crm/contacts/:name/deals', '/api/crm/contacts/<address>/deals'), none)).toBeUndefined();
+    expect(nameOf(event('GET /api/files/read', '/api/files/read'), none)).toBeUndefined();
+  });
+
+  it('gives no name for an object that is gone, a store that throws, or a route that names none', () => {
+    expect(nameOf(event('GET /api/threads/:id', '/api/threads/t-gone'))).toBeUndefined();
+    expect(nameOf(event('GET /api/threads/:id', '/api/threads/t-1'), { ...names, thread: () => { throw new Error('store closed'); } })).toBeUndefined();
+    expect(nameOf(event('GET /api/threads', '/api/threads'))).toBeUndefined();
+    expect(nameOf(event('GET /api/threads/:id', null))).toBeUndefined();
+  });
+
+  it('names a refused read too, and never a write or a step', () => {
+    expect(nameOf(event('GET /api/threads/:id', '/api/threads/t-1', 'refused'))).toBe('Angebot Testfirma');
+    expect(nameOf(event('GET /api/threads/:id', '/api/threads/t-1', 'attempt'))).toBeUndefined();
+    const step: TrailStep = { kind: 'step', id: 's', action: 'GET /api/threads/:id', target: '/api/threads/t-1', at: '2026-11-28T10:00:00.000Z', person: { email: null, display: null, mandateId: null }, status: 'done' };
+    expect(nameReads([step], names)[0]).toBe(step);
+  });
+
+  it('names the reads under a run, and leaves a bulk run as it is', () => {
+    const plan: TrailPlanRun = {
+      kind: 'plan', run: 'plan', id: 'plan:k', key: 'k', trigger: null, startedBy: null, at: '2026-11-28T10:00:00.000Z',
+      person: { email: null, display: null, mandateId: null }, status: 'done', writeSteps: 0, entries: [event('GET /api/threads/:id', '/api/threads/t-1')],
+    };
+    const [out] = nameReads([plan], names) as TrailPlanRun[];
+    expect((out!.entries[0] as TrailEvent).name).toBe('Angebot Testfirma');
+  });
+
+  it('shows a name on one line, without control or format characters, and cuts a long one', () => {
+    const odd: TrailNames = { ...names, thread: (id) => (id === 'a' ? 'Zeile\neins\u202Ezwei\u0007' : 'x'.repeat(200)) };
+    expect(nameOf(event('GET /api/threads/:id', '/api/threads/a'), odd)).toBe('Zeile eins zwei');
+    const long = nameOf(event('GET /api/threads/:id', '/api/threads/b'), odd)!;
+    expect([...long]).toHaveLength(TRAIL_NAME_MAX);
+    expect(long.endsWith('…')).toBe(true);
+    expect(nameOf(event('GET /api/threads/:id', '/api/threads/c'), { ...names, thread: () => '  ' })).toBeUndefined();
+  });
+});
+
