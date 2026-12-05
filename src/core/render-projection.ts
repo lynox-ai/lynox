@@ -470,7 +470,7 @@ export function projectMessages(
     // structured marker. Emit it as `note` (localized client-side) rather than
     // running it through the normal text/block projection. Only a display-only row is read as a
     // note: the engine writes every note that way (`appendDisplayNotes`), and an ordinary
-    // answer row is projected as an answer whatever its content looks like.
+    // answer row is never read as a note, whatever its content looks like.
     const note = r.display_only === 1 ? parseDisplayNote(r.content_json) : null;
     if (note) {
       out.push({ seq: r.seq, role: 'assistant', content: '', note, created_at: r.created_at });

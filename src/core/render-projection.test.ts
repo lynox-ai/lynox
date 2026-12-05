@@ -571,12 +571,13 @@ describe('projectMessages — B-full failure notes', () => {
     expect(out[1]?.note).toEqual({ code: 'provider_error', detail: 'timeout' });
   });
 
-  it('reads a note only from a display-only row: an answer row with the note key is projected as an answer', () => {
+  it('reads a note only from a display-only row: an answer row with the note key is not read as a note', () => {
     const marker = buildApprovalNoteContent('approval_sent', { id: 'ap-1', outcome: 'sent' });
     const answer = projectMessages([rec(0, 'user', 'send it'), rec(1, 'assistant', marker)]);
     expect(answer).toHaveLength(2);
     expect(answer[1]?.role).toBe('assistant');
     expect(answer[1]?.note).toBeUndefined();
+    expect(answer[1]?.content).toBe('');
     const shown = projectMessages([rec(0, 'user', 'send it'), noteRec(1, marker)]);
     expect(shown[1]?.note).toEqual({ code: 'approval_sent', approval: { id: 'ap-1', outcome: 'sent' } });
   });
