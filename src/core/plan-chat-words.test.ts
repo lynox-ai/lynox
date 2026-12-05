@@ -102,7 +102,8 @@ describe('the trigger routes and the worker loop\'s pushes follow the same rule'
     expect(body('./worker-loop.ts', '  #planHiddenFrom(')).toMatch(/\bplanChatUnreadable\(task, /);
     expect(body('./worker-loop.ts', '  #planNameFor(')).toMatch(/this\.#planHiddenFrom\(task, reader\)/);
     // One person's reading: the route's and a push's to that person alone.
-    expect(body('../server/http-api.ts', '  private _unreadableChats(')).toMatch(/\bchatsReaderCannotRead\(principal, /);
+    expect(body('../server/http-api.ts', '  private _unreadableChatsOnly(')).toMatch(/\bchatsReaderCannotRead\(principal, /);
+    expect(body('../server/http-api.ts', '  private _unreadableChats(')).toMatch(/this\._unreadableChatsOnly\(principal, threadIds\)/);
     expect(body('./worker-loop.ts', '  #planHiddenFrom(')).toMatch(/\bchatsReaderCannotRead\(reader, /);
     // The question's thread and push are named for the person the run is for.
     const questions = body('./worker-loop.ts', '  #workflowQuestions(');
