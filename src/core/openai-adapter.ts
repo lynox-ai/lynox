@@ -793,7 +793,11 @@ export async function postFollowingSameOrigin(url: string, init: RequestInit): P
       // The first request's own failure (refused, timed out, aborted) keeps its text; a hop's
       // failure is about a URL the endpoint chose, so it is reported in lynox's words.
       if (hop === 0 || init.signal?.aborted) throw err;
-      throw redirectRefusal(null, 'the redirect target could not be requested');
+      // The runtime's error stays as the cause, unprinted: the retry still reads a dropped
+      // connection there as transient.
+      const refusal = redirectRefusal(null, 'the redirect target could not be requested');
+      refusal.cause = err;
+      throw refusal;
     }
     if (response.status < 300 || response.status > 399) return response;
     await response.body?.cancel().catch(() => undefined);

@@ -133,8 +133,11 @@ describe('OpenAI-compatible endpoint redirects', () => {
       req.socket.destroy();
     });
 
-    await expect(post(`http://127.0.0.1:${endpoint.port}/v1/chat/completions`))
-      .rejects.toThrow(/^OpenAI-compatible API error: the redirect target could not be requested$/);
+    const err = await post(`http://127.0.0.1:${endpoint.port}/v1/chat/completions`).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe('OpenAI-compatible API error: the redirect target could not be requested');
+    // The runtime's failure stays as the cause, so a dropped connection is still read as transient.
+    expect((err as Error).cause).toBeInstanceOf(Error);
   });
 
   it('refuses a 302 to the same origin, which would turn the POST into a GET', async () => {

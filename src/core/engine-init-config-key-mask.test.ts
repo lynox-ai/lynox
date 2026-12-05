@@ -95,7 +95,16 @@ describe('initSecrets — the api_key config.json keeps is masked when another v
     const { store } = boot({ provider: 'anthropic', api_key: SKIPPED });
 
     expect(store!.listAgentVisibleNames()).toEqual(['ANTHROPIC_API_KEY']);
+    for (const name of store!.listNames()) expect(store!.getMasked(name)).not.toContain(SKIPPED.slice(-4));
     expect(store!.getMasked('ANTHROPIC_API_KEY')).not.toContain(SKIPPED.slice(-4));
+  });
+
+  it('masks the file key also when config.json fails the config schema', () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', STORED);
+    const { store } = boot({ provider: 'not-a-provider', api_key: SKIPPED } as unknown as LynoxUserConfig);
+
+    expect(fileApiKey()).toBe(SKIPPED);
+    expect(store!.maskSecrets(`a ${SKIPPED} b`)).not.toContain(SKIPPED);
   });
 
   it('CONTROL: a file value too short to be a key is not masked', () => {

@@ -27,7 +27,7 @@ import { Memory } from './memory.js';
 import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, configApiKeyIsAnthropicKey, storedAnthropicKeyMaySend } from './llm/provider-keys.js';
 import { SecretVault } from './secret-vault.js';
 import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
-import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey, readUserConfig } from './config.js';
+import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
 import { anthropicKeyFitsDestination } from './llm/anthropic-key-shape.js';
 import { channels, type MemoryStoreMessage } from './observability.js';
 import type { AuditLog } from './audit-log.js';
@@ -553,6 +553,21 @@ export function capSecretsListing(text: string, max: number): string {
   return `${kept}${SECRETS_CUT_NOTE}${SECRETS_CLOSER}`;
 }
 
+/**
+ * The `api_key` config.json holds on disk, read as plain JSON and without a word: also from a file
+ * the config schema rejects (the engine then runs without it, but the key is still on disk), and
+ * without repeating the warning `loadConfig` already wrote for such a file.
+ */
+function configFileApiKeyOnDisk(): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(getLynoxDir(), 'config.json'), 'utf-8'));
+    const value = typeof parsed === 'object' && parsed !== null ? (parsed as { api_key?: unknown }).api_key : undefined;
+    return typeof value === 'string' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   const parts: Part[] = [];
   let secretsBriefing: string | undefined;
@@ -561,7 +576,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   // The key config.json holds on disk, read before the move into the vault and before the
   // environment's or the vault's key replaces `userConfig.api_key`. Where the move skips it (the
   // Anthropic name is already filled), it stays in the file, so the store masks it as well.
-  const configFileApiKey = readUserConfig().api_key;
+  const configFileApiKey = configFileApiKeyOnDisk();
 
   // Auto-generate vault key for new users (idempotent — Engine.init() already
   // hoists this ahead of _initPersistence so the stores are encrypted; this

@@ -1060,7 +1060,7 @@ export class SecretStore implements SecretStoreLike {
     // another base it is that provider's key: under the Anthropic name it would be shown as
     // one and, once consented to, handed out as one. There it is kept for the maskers only.
     const anthropic = configApiKeyIsAnthropicKey(config.provider);
-    if (!anthropic && config.api_key) this.maskOnlyValues.push(config.api_key);
+    if (!anthropic) this.maskAlso(config.api_key);
     const wellKnown: Array<[string, string | undefined]> = [
       ['ANTHROPIC_API_KEY', anthropic ? config.api_key : undefined],
     ];
