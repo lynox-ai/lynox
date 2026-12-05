@@ -98,7 +98,11 @@ const target: {
   abortCalls: unknown[];
   /** Answer the handshake without its session id, as an older target. */
   noSessionId?: boolean;
-} = { importer: null, manifest: null, healthCalls: 0, okBodies: [], abortCalls: [], partsAnswered: 0 };
+  /** Answer the handshake completion only once this settles. */
+  holdCompletion?: Promise<void> | undefined;
+  /** Every request the source made, by step, in order. */
+  steps: string[];
+} = { importer: null, manifest: null, healthCalls: 0, okBodies: [], abortCalls: [], partsAnswered: 0, steps: [] };
 /** A body that sends its first bytes and then breaks off. */
 const brokenOff = (status: number): Response => new Response(new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode('{"error":"x')); c.error(new Error('other side closed')); } }), { status });
 /** A body that sends its first bytes and never ends. */
@@ -126,6 +130,8 @@ vi.mock('../core/network-guard.js', async (original) => {
       const body = typeof init.body === 'string' ? JSON.parse(init.body) as unknown : undefined;
       const method = init.method ?? 'GET';
       const step = path === '/api/migration/handshake' ? (method === 'GET' ? 'handshake' : 'completion') : path.split('/').pop();
+      target.steps.push(step ?? path);
+      if (step === 'completion' && target.holdCompletion !== undefined) await target.holdCompletion;
       if (target.unreachable !== undefined && target.unreachable === step) {
         throw Object.assign(new Error('connect ECONNREFUSED 203.0.113.7:443'), { code: 'ECONNREFUSED' });
       }
@@ -313,6 +319,8 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     target.abortCalls = [];
     target.manifestStatus = undefined;
     target.noSessionId = false;
+    target.holdCompletion = undefined;
+    target.steps = [];
     derivedKeys.length = 0;
   });
 
@@ -1130,5 +1138,94 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  describe('a cancel in the browser', () => {
+    /** Waits until `holds` is true, up to five seconds. */
+    const until = async (holds: () => boolean, what: string): Promise<void> => {
+      for (let waited = 0; !holds(); waited += 10) {
+        if (waited > 5_000) throw new Error(`waited 5 s for ${what}`);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+    const count = (step: string): number => target.steps.filter(s => s === step).length;
+
+    /**
+     * Starts the export and cancels it as the browser does, by closing the stream, once `when`
+     * holds; `then` runs right after. Resolves once the route has stopped.
+     */
+    async function cancelWhen(when: () => boolean, then: () => Promise<void> = async () => undefined): Promise<void> {
+      target.importer = new MigrationImporter({ lynoxDir: dst, vaultKey: 'a-dst-vault-key-for-the-route-test' });
+      const said: string[] = [];
+      const log = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { said.push(String(chunk)); return true; });
+      const cancel = new AbortController();
+      try {
+        const res = await fetch(`${baseUrl}/api/migration/export`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetUrl: 'https://target.example', migrationToken: TOKEN }),
+          signal: cancel.signal,
+        });
+        expect(res.status).toBe(200);
+        const reading = res.text().catch(() => undefined);
+        await until(when, 'the moment to cancel');
+        cancel.abort();
+        await then();
+        await reading;
+        await until(() => said.some(l => l.includes('migration: stopped (cancelled')), 'the route to stop on the cancel');
+      } finally {
+        log.mockRestore();
+      }
+    }
+
+    it('while the parts go out: no further part and no restore request, and the target keeps what it took until its session expires', { timeout: 30_000 }, async () => {
+      setShellIsolationForTest(sidecar);
+      target.abort = 'real';
+      // Each part answered after 300 ms: the cancel comes while the second is on its way.
+      target.lagMs = 300;
+      await cancelWhen(() => target.partsAnswered >= 1);
+      expect(target.manifest?.chunks.length).toBe(6);
+      // The part on its way when the cancel came is not called back; none goes after it.
+      expect(count('chunk')).toBe(2);
+      expect(count('restore')).toBe(0);
+      // Once the target has the manifest the source does not end its session: it ends at its expiry.
+      expect(target.abortCalls).toEqual([]);
+      expect(target.importer!.isActive).toBe(true);
+    });
+
+    it('while the last part is answered: no restore request', { timeout: 30_000 }, async () => {
+      setShellIsolationForTest(sidecar);
+      target.lastPartBodyLagMs = 600;
+      await cancelWhen(() => target.manifest !== null && count('chunk') === target.manifest.chunks.length);
+      expect(count('chunk')).toBe(6);
+      expect(count('restore')).toBe(0);
+    });
+
+    it('before the manifest: no data goes, and the target is asked to end its session', { timeout: 30_000 }, async () => {
+      setShellIsolationForTest(sidecar);
+      target.abort = 'real';
+      let answer = (): void => undefined;
+      target.holdCompletion = new Promise<void>((r) => { answer = r; });
+      // Cancelled while the target sets up the connection; it answers 100 ms later, inside the
+      // request's own 300 ms. The stub answers without a turn of the event loop, which a real
+      // request would give: the pause lets the route hear the closed stream first.
+      await cancelWhen(() => target.steps.includes('completion'), async () => {
+        await new Promise((r) => setTimeout(r, 100));
+        answer();
+      });
+      expect(count('manifest')).toBe(0);
+      expect(count('chunk')).toBe(0);
+      expect(target.abortCalls).toHaveLength(1);
+      expect(target.importer!.isActive).toBe(false);
+    });
+
+    it('control: the same export without a cancel sends every part and asks for the restore', { timeout: 30_000 }, async () => {
+      setShellIsolationForTest(sidecar);
+      target.lastPartBodyLagMs = 600;
+      const events = await exportTo();
+      expect(events.get('done')).toBeDefined();
+      expect(count('chunk')).toBe(6);
+      expect(count('restore')).toBe(1);
+    });
   });
 });

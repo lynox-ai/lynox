@@ -17322,6 +17322,14 @@ export class LynoxHTTPApi {
       let restoreAsked = false;
       // One deadline for the whole transfer, set once the bundle's size is known.
       let transferTimer: ReturnType<typeof setTimeout> | undefined;
+      // The person cancelled: the browser closed the stream before the route ended it. The route then
+      // stops before its next step, so no further part and no restore request goes to the target; a
+      // stop before the manifest also ends the target's session (the catch below). A request already
+      // on its way is not called back.
+      let cancelled = false;
+      const CANCELLED = new Error('The migration was cancelled.');
+      res.on('close', () => { if (!res.writableFinished) cancelled = true; });
+      const goOn = (): void => { if (cancelled) throw CANCELLED; };
       try {
         const crypto = await import('../core/migration-crypto.js');
         const { MigrationExporter } = await import('../core/migration-export.js');
@@ -17368,6 +17376,7 @@ export class LynoxHTTPApi {
          * never reaches the user.
          */
         const ask = async (path: string, init: RequestInit, ms: number, words: (w: 'silent' | 'unreachable' | 'unsent' | 'failed') => MigrationStop): Promise<Response> => {
+          goOn();
           try {
             return await askTarget(fetchPinned, `${targetUrl}${path}`, init, ms, transfer);
           } catch (err: unknown) {
@@ -17592,6 +17601,7 @@ export class LynoxHTTPApi {
         const restoreUnknown = (w: Why): MigrationStop =>
           new MigrationStop('restore_unreadable', `The target instance's report on restoring the data could not be read: ${why(w, TARGET_BODY_CAPS.restore, '', TARGET_REQUEST_TIMEOUTS_MS.restore)}. Check on the target instance whether your data arrived before you migrate again.`, {}, w);
         let rRes: Response;
+        goOn();
         try {
           restoreAsked = true;
           rRes = await askTarget(fetchPinned, `${targetUrl}/api/migration/restore`, { method: 'POST', headers: migrationHeaders }, TARGET_REQUEST_TIMEOUTS_MS.restore, transfer);
@@ -17657,6 +17667,11 @@ export class LynoxHTTPApi {
             // The stop's own words stand. Only the error's kind: its text may carry the target's address.
             process.stderr.write(`[lynox:http] migration: ending the target's session failed (${abortErr instanceof Error ? abortErr.name : 'unknown error'}); a new attempt waits for it to expire\n`);
           }
+        }
+        // Nobody reads the stream any more: the browser has already said that it cancelled.
+        if (err === CANCELLED) {
+          process.stderr.write(`[lynox:http] migration: stopped (cancelled${manifestAccepted ? ', after the target took the manifest' : ''})\n`);
+          return;
         }
         // This instance's home directory as ~, before the text is cut: a cut must not leave part of it.
         const message = clean(ownHomeAsTilde(err instanceof Error ? err.message : ''), 2000).trim()
