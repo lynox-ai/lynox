@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -13,7 +13,13 @@ import type { Engine } from './engine.js';
 import type { TaskManager } from './task-manager.js';
 import type { NotificationRouter } from './notification-router.js';
 import type { TriggerRecord, MemoryScopeRef } from '../types/index.js';
+import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 import { TEST_STAMP } from '../../tests/helpers/row-stamp.js';
+import { bulkPlanAnswer, bulkStatusTool } from '../tools/builtin/bulk.js';
+import { recallToolResultTool } from '../tools/builtin/recall-tool-result.js';
+import { ToolResultBlobStore } from './tool-result-blob-store.js';
+import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
+import type { IAgent } from '../types/index.js';
 
 /**
  * PRD bulk-loop §6(a), error channel: a provider that refuses with a target's
@@ -75,7 +81,10 @@ function startedRun(targets = 1): string {
   return id;
 }
 
-async function tick(runId: string, hooks: unknown[] = [], language?: string): Promise<{ records: string[]; notes: string[] }> {
+// The loop the current tick runs, so a model stub can stop its task as the owner would.
+let liveLoop: WorkerLoop | undefined;
+
+async function tick(runId: string, hooks: unknown[] = [], language?: string, waitMs = 5_000): Promise<{ records: string[]; notes: string[] }> {
   const records: string[] = [];
   const notes: string[] = [];
   const task = {
@@ -122,10 +131,11 @@ async function tick(runId: string, hooks: unknown[] = [], language?: string): Pr
     notify: async (n: { title: string; body: string }) => { notes.push(`${n.title}\n${n.body}`); },
   } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000);
+  liveLoop = loop;
   try {
     await loop.tick();
     // The tick starts the run and returns; the run records itself when it ends.
-    await vi.waitFor(() => { if (records.length === 0) throw new Error('not yet'); }, { timeout: 5_000, interval: 10 });
+    await vi.waitFor(() => { if (records.length === 0) throw new Error('not yet'); }, { timeout: waitMs, interval: 10 });
     await new Promise((r) => setTimeout(r, 20));
   } finally {
     loop.stop();
@@ -165,6 +175,30 @@ describe('bulk_judge through the worker: a run that is no longer its own', () =>
     const de = 'An seiner Stelle wurde ein anderer Lauf mit Beurteilung gestartet. Dieser hat nichts geschrieben.';
     expect(records).toEqual([de]);
     expect(notes).toEqual([`\u23F9 Beurteilung gestoppt\n${de}`]);
+  });
+});
+
+describe('bulk_judge through the worker: the owner\'s stop while a target is judged', () => {
+  it('halts the run as stopped by the owner, in the fixed sentence, and leaves every target unjudged with no claim held', async () => {
+    const id = startedRun(2);
+    let calls = 0;
+    model.create = async () => {
+      calls++;
+      // The owner stops the run while the model answers its first target; the call then ends
+      // without an answer, as an aborted request does.
+      expect(liveLoop!.stopTask('trg-judge')).toEqual({ kind: 'requested', via: 'signal' });
+      throw Object.assign(new Error('Request was aborted.'), { name: 'APIUserAbortError' });
+    };
+    const { records } = await tick(id);
+    expect(calls).toBe(1);
+    expect(records).toEqual(['Bulk judge stopped on your instruction.']);
+    const s = ledger.getStatus(id)!;
+    expect([s.haltReason, s.judge!.unjudged, s.changes.invalid]).toEqual([BULK_HALT_REASONS.stoppedByOwner, 2, 0]);
+    // The claim on the target in flight was given back, not left to expire.
+    const held = engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND judge_claim_token IS NOT NULL').get(id) as { n: number };
+    expect(held.n).toBe(0);
+    // Nothing of the abort reached the tracker as a failure.
+    expect(captured).toEqual([]);
   });
 });
 
@@ -219,6 +253,8 @@ describe('bulk_judge through the worker: what leaves as an error', () => {
     const { records, notes } = await tick(id);
     expect(ledger.getStatus(id)!.invalidReasons).toEqual({ verdict_invalid: 1 });
     expect(records.length).toBeGreaterThan(0);
+    // The notification was sent: without one, the loop below would pass on an empty channel.
+    await vi.waitFor(() => { if (notes.length === 0) throw new Error('not yet'); }, { timeout: 2_000, interval: 10 });
     // Positive control: the mark is in the ledger, decrypted — the run really read it.
     expect(JSON.stringify(ledger.getPreview(id))).toContain(MARK);
     for (const text of [...records, ...notes, ...captured.map((e) => `${e.name} ${e.message} ${String(e.stack)}`)]) {
@@ -234,6 +270,9 @@ describe('bulk_judge through the worker: what leaves as an error', () => {
     expect([s.haltReason, s.changes.invalid, s.judge!.unjudged]).toEqual([BULK_HALT_REASONS.unavailable, 0, 1]);
     await vi.waitFor(() => { if (captured.length === 0) throw new Error('not yet'); }, { timeout: 2_000, interval: 10 });
     expect(captured.map((e) => e.message)).toEqual(['bulk_judge call failed: Error (HTTP 400)']);
+    // The run result and the notification were both written: the loop below reads real text.
+    await vi.waitFor(() => { if (notes.length === 0) throw new Error('not yet'); }, { timeout: 2_000, interval: 10 });
+    expect(records.length).toBeGreaterThan(0);
     for (const text of [...records, ...notes, ...captured.map((e) => `${e.message} ${String(e.stack)}`)]) {
       expect(text).not.toContain(MARK);
     }
@@ -304,6 +343,99 @@ describe('bulk_judge through the worker: what leaves as an error', () => {
     expect(notes.map((n) => n.slice(n.indexOf('\n') + 1))).toEqual(['Bulk judge stopped.']);
     for (const text of [...records, ...notes]) expect(text).not.toContain('SQLITE_BUSY');
   });
+});
+
+describe('bulk_judge through the worker: a judged run over 210 targets, each with a text of its own', () => {
+  // No target's text reaches the session — not the answer of bulk_plan, not
+  // bulk_status, not what recall_tool_result gives back after a compaction — nor the
+  // notification, the run result or the tracker. Each target holds a mark of its own; one answer
+  // breaks the rule with its target's mark in it, and the last call is refused with a 400 that
+  // echoes its target's mark.
+  const COUNT = 210;
+  const markOf = (i: number): string => `${MARK}-${String(i).padStart(3, '0')}x`;
+  const REFUSED = 7;
+  const ECHOED = COUNT - 1;
+
+  it('keeps every mark out of every channel, and holds them all in the decrypted preview', async () => {
+    const ws = join(dir, 'workspace');
+    mkdirSync(ws);
+    setTenantWorkspace(ws);
+    try {
+      const skus = Array.from({ length: COUNT }, (_, i) => `S${String(i).padStart(3, '0')}`);
+      store.insertRecords({ collection: 'products', records: skus.map((sku, i) => ({ sku, title: `${markOf(i)} old title` })), stamp: TEST_STAMP });
+      writeFileSync(join(ws, 'skus.csv'), ['target', ...skus].join('\n'));
+      const agent = { toolContext: { bulkLedger: ledger, dataStore: store }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
+      const planned = await bulkPlanAnswer({
+        target_system: 'data_store', target_collection: 'products', source_file: 'skus.csv',
+        judge: { rule: 'Write a short title.', schema: { title: { type: 'string', maxLength: 40 } } },
+      }, agent);
+      const id = /Bulk run ([0-9a-f-]{36})/.exec(planned)![1]!;
+      expect(ledger.resumePreview(id, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 5 }).ok).toBe(true);
+
+      const asked: number[] = [];
+      model.create = async (...a: unknown[]) => {
+        const i = Number(new RegExp(`${MARK}-(\\d{3})x`).exec(JSON.stringify(a))?.[1]);
+        asked.push(i);
+        if (i === ECHOED) throw Object.assign(new Error(`400 invalid_request: echoed ${markOf(i)}`), { status: 400 });
+        const after = { title: i === REFUSED ? `${markOf(i)} ${'x'.repeat(60)}` : 'Short title' };
+        return {
+          id: 'm', type: 'message', role: 'assistant', model: 'claude-haiku-4-5', stop_reason: 'tool_use', stop_sequence: null,
+          content: [{ type: 'tool_use', id: 't', name: 'extract', input: { keep: false, after } }],
+          usage: { input_tokens: 100, output_tokens: 20 },
+        };
+      };
+      // The handler reaches the tracker through a dynamic import. Loaded here first, so two reports
+      // in flight both find the stand-in, whichever test of this file runs alone.
+      await import('./error-reporting.js');
+      const { records, notes } = await tick(id, [], undefined, 60_000);
+      // The tracker hears the refused verdict and the 400.
+      await vi.waitFor(() => { if (notes.length === 0 || captured.length < 2) throw new Error(`not yet: ${String(notes.length)} notes, tracker ${JSON.stringify(captured.map((e) => e.message))}`); }, { timeout: 10_000, interval: 20 });
+      expect(captured.map((e) => e.message)).toEqual(['bulk_judge verdict failed: SchemaValueError at after.title (maxLength 40)', 'bulk_judge call failed: Error (HTTP 400)']);
+
+      // The run read every target once, in plan order, and halted on the 400 at the last.
+      expect(asked).toEqual(Array.from({ length: COUNT }, (_, i) => i));
+      const s = ledger.getStatus(id)!;
+      expect([s.haltReason, s.changes.invalid, s.judge!.unjudged]).toEqual([BULK_HALT_REASONS.unavailable, 1, 1]);
+      expect(s.invalidReasons).toEqual({ verdict_invalid: 1 });
+      // Positive control: every mark is in the ledger, decrypted — the run really held them.
+      const preview = JSON.stringify(ledger.getPreview(id, { limit: COUNT }));
+      for (let i = 0; i < COUNT; i++) expect(preview).toContain(markOf(i));
+
+      const status = await bulkStatusTool.handler({ run_id: id }, agent);
+      const listed = await bulkStatusTool.handler({}, agent);
+      expect(status).toContain(id);
+      // What the session holds after a compaction: each bulk answer parked and recalled.
+      const blobs = new ToolResultBlobStore();
+      const session: BetaMessageParam[] = [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-plan', name: 'bulk_plan', input: {} }, { type: 'tool_use', id: 'tu-status', name: 'bulk_status', input: { run_id: id } }, { type: 'tool_use', id: 'tu-list', name: 'bulk_status', input: {} }] },
+        { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: 'tu-plan', content: planned },
+          { type: 'tool_result', tool_use_id: 'tu-status', content: status },
+          { type: 'tool_result', tool_use_id: 'tu-list', content: listed },
+        ] },
+      ];
+      const handles = blobs.evictFrom(session, 0);
+      expect(handles).toHaveLength(3);
+      const recalled: string[] = [];
+      for (const h of handles) recalled.push(await recallToolResultTool.handler({ id: h.id }, { toolResultBlobStore: blobs } as unknown as IAgent));
+      // Positive control: the recall gives back what was parked.
+      expect(recalled.join('\n')).toContain(id);
+
+      const channels: Record<string, string[]> = {
+        bulk_plan: [planned],
+        bulk_status: [status, listed],
+        recall_tool_result: recalled,
+        notification: notes,
+        run_result: records,
+        tracker: captured.map((e) => `${e.name} ${e.message} ${String(e.stack)}`),
+      };
+      for (const [channel, texts] of Object.entries(channels)) expect(texts.length, `${channel} carried nothing`).toBeGreaterThan(0);
+      // Every channel that carries a target's text, named at once.
+      expect(Object.keys(channels).filter((c) => channels[c]!.join('\n').includes(MARK))).toEqual([]);
+    } finally {
+      clearTenantWorkspace();
+    }
+  }, 120_000);
 });
 
 describe('bulk_judge through the worker: run group', () => {
