@@ -1151,16 +1151,21 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     };
     /** The stops the route logged. */
     const stopsIn = (said: string[]): string[] => said.filter(l => l.includes('migration: stopped ('));
-    /** Stopped once, as a cancel: no error event and no stop of another kind after it. */
-    const ONE_CANCEL = [expect.stringContaining('migration: stopped (cancelled')];
+    /**
+     * Stopped once, as a cancel and nothing else (no error event, no request that failed after it):
+     * the exact line, before or after the target took the manifest.
+     */
+    const ONE_CANCEL = ['[lynox:http] migration: stopped (cancelled)\n'];
+    const ONE_CANCEL_AFTER_MANIFEST = ['[lynox:http] migration: stopped (cancelled, after the target took the manifest)\n'];
     const count = (step: string): number => target.steps.filter(s => s === step).length;
 
     /**
      * Starts the export and cancels it as the browser does, by closing the stream, once `when`
-     * holds; `then` runs right after. Resolves with the stops the route logged, once it has stopped
-     * (or after five seconds).
+     * holds; `then` runs right after. Resolves once the route has stopped (or after five seconds)
+     * with what the test asserts: the start's status, whether `when` came before the cancel, the
+     * stops the route logged and all it logged.
      */
-    async function cancelWhen(when: () => boolean, then: () => Promise<void> = async () => undefined): Promise<string[]> {
+    async function cancelWhen(when: () => boolean, then: () => Promise<void> = async () => undefined): Promise<{ status: number; reached: boolean; stops: string[]; said: string[] }> {
       target.importer = new MigrationImporter({ lynoxDir: dst, vaultKey: 'a-dst-vault-key-for-the-route-test' });
       const said: string[] = [];
       const log = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { said.push(String(chunk)); return true; });
@@ -1172,14 +1177,13 @@ describe('the migration export route in sidecar mode (real engine)', () => {
           body: JSON.stringify({ targetUrl: 'https://target.example', migrationToken: TOKEN }),
           signal: cancel.signal,
         });
-        expect(res.status).toBe(200);
         const reading = res.text().catch(() => undefined);
-        await until(when);
+        const reached = await until(when);
         cancel.abort();
         await then();
         await reading;
         await until(() => stopsIn(said).length > 0);
-        return stopsIn(said);
+        return { status: res.status, reached, stops: stopsIn(said), said };
       } finally {
         log.mockRestore();
       }
@@ -1190,7 +1194,10 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       target.abort = 'real';
       // Each part answered after 300 ms: the cancel comes once the first is answered.
       target.lagMs = 300;
-      expect(await cancelWhen(() => target.partsAnswered >= 1)).toEqual(ONE_CANCEL);
+      const run = await cancelWhen(() => target.partsAnswered >= 1);
+      expect(run.status).toBe(200);
+      expect(run.reached, 'the moment to cancel').toBe(true);
+      expect(run.stops, JSON.stringify(run.said)).toEqual(ONE_CANCEL_AFTER_MANIFEST);
       expect(target.manifest?.chunks.length).toBe(6);
       // The first part was answered when the cancel came; the second may already be on its way (it
       // is not called back), and none goes after it.
@@ -1205,7 +1212,10 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     it('while the last part is answered: no restore request', { timeout: 30_000 }, async () => {
       setShellIsolationForTest(sidecar);
       target.lastPartBodyLagMs = 600;
-      expect(await cancelWhen(() => target.manifest !== null && count('chunk') === target.manifest.chunks.length)).toEqual(ONE_CANCEL);
+      const run = await cancelWhen(() => target.manifest !== null && count('chunk') === target.manifest.chunks.length);
+      expect(run.status).toBe(200);
+      expect(run.reached, 'the moment to cancel').toBe(true);
+      expect(run.stops, JSON.stringify(run.said)).toEqual(ONE_CANCEL_AFTER_MANIFEST);
       expect(count('chunk')).toBe(6);
       expect(count('restore')).toBe(0);
     });
@@ -1217,7 +1227,10 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       target.holdCompletion = new Promise<void>((r) => { answer = r; });
       // Cancelled while the target sets up the connection; it answers at once, and the export runs
       // before the manifest without a turn of the event loop of its own.
-      expect(await cancelWhen(() => target.steps.includes('completion'), async () => { answer(); })).toEqual(ONE_CANCEL);
+      const run = await cancelWhen(() => target.steps.includes('completion'), async () => { answer(); });
+      expect(run.status).toBe(200);
+      expect(run.reached, 'the moment to cancel').toBe(true);
+      expect(run.stops, JSON.stringify(run.said)).toEqual(ONE_CANCEL);
       expect(count('manifest')).toBe(0);
       expect(count('chunk')).toBe(0);
       expect(target.abortCalls).toHaveLength(1);
@@ -1266,10 +1279,13 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       const packed = vi.spyOn(MigrationExporter.prototype, 'export');
       try {
         // The closed connection has reached this instance before the target answers.
-        expect(await cancelWhen(() => target.steps.includes('completion'), async () => {
+        const run = await cancelWhen(() => target.steps.includes('completion'), async () => {
           await new Promise((r) => setTimeout(r, 50));
           answer();
-        })).toEqual(ONE_CANCEL);
+        });
+        expect(run.status).toBe(200);
+        expect(run.reached, 'the moment to cancel').toBe(true);
+        expect(run.stops, JSON.stringify(run.said)).toEqual(ONE_CANCEL);
         expect(packed).not.toHaveBeenCalled();
         expect(count('manifest')).toBe(0);
       } finally {
