@@ -147,14 +147,16 @@ describe('workflow runs and their records, read by a person with access (real st
       }
     });
     expect((await get(`/api/history/runs/${openStep.slice(0, 6)}`)).body['id']).toBe(openStep);
+    // The owner's `%` through the route: it reaches the lookup as the raw `%25`, and finds no run.
+    expect((await get(`/api/history/runs/${encodeURIComponent('%')}`)).status).toBe(404);
   }, 60_000);
 
-  // The owner's lookup by the start of an id: `%`, `_` and `\` in it are characters, not wildcards,
-  // and the run with exactly the id named answers before a longer one that starts with it.
-  it('the owner\'s lookup by the start of an id reads `%`, `_` and `\\` as characters, and the exact id first', () => {
+  // The owner's lookup by the start of an id: `%` and `_` in it are characters, not wildcards, and
+  // the run with exactly the id named answers before a longer one that starts with it.
+  it('the owner\'s lookup by the start of an id reads `%` and `_` as characters, and the exact id first', () => {
     const history = engine().getRunHistory()!;
     for (const id of ['%', '_', '\\', '%%', '_%']) expect(history.getRun(id), id).toBeUndefined();
-    // A run whose id holds `_` is found by it; the `_` matches no other character.
+    // A `_` after the start of a run's id matches no other character: no run's id has one there.
     const underscored = history.insertRun({ sessionId: 't-open', taskText: 'x', modelTier: 'balanced', modelId: 'm' });
     const withUnderscore = `${underscored.slice(0, 4)}_`;
     expect(history.getRun(withUnderscore), withUnderscore).toBeUndefined();
