@@ -881,6 +881,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.markup.restores_note_active_mandate': { de: 'Dieses Markup war vor dem Lauf schon im Shop. Es enthält Markup, bei dem lynox nicht feststellen kann, dass es harmlos ist, etwa ein Skript oder eine eingebettete Seite. Die Rücknahme schreibt es so wieder hinein, wie es war.', en: 'This markup was in the shop before the run. It includes markup that lynox cannot confirm is harmless, such as a script or an embedded page. The undo writes it back as it was.' },
 	'bulk.target.host_rewrote': { de: 'Im Shop anders gespeichert', en: 'Stored differently in the shop' },
 	'bulk.target.product': { de: 'Produkt {n}', en: 'Product {n}' },
+	'bulk.target.woo_id': { de: '(ID {n})', en: '(ID {n})' },
 	'bulk.target.open_admin': { de: 'Im Shopify-Admin öffnen', en: 'Open in Shopify admin' },
 	'bulk.target.open_in_shop': { de: 'In Shopify öffnen', en: 'Open in Shopify' },
 	'bulk.outliers.count': { de: '{n} Beurteilungen weichen vom Rest dieses Laufs ab und stehen deshalb oben. Auch eine unauffällige Beurteilung kann falsch sein.', en: '{n} verdicts differ from the rest of this run, so they are listed first. A verdict that does not stand out can still be wrong.' },

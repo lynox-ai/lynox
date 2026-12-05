@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { BulkLedger, BULK_TARGET_TITLE_MAX } from './bulk-ledger.js';
 import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
-import { runBulkPreview, wooProductNameOf, type BulkPreviewDeps } from './bulk-preview.js';
+import { decodeNameEntities, runBulkPreview, wooProductNameOf, type BulkPreviewDeps } from './bulk-preview.js';
 import { setPinnedTransportForTests } from './network-guard.js';
 import { createToolContext } from './tool-context.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
@@ -97,10 +97,36 @@ describe('wooProductNameOf', () => {
   });
 });
 
+describe('decodeNameEntities (U-550)', () => {
+  it('decodes a name exactly once, named and numeric entities alike', () => {
+    expect(decodeNameEntities('Kanne &amp; Becher')).toBe('Kanne & Becher');
+    expect(decodeNameEntities('Kanne &amp;amp; Becher')).toBe('Kanne &amp; Becher');
+    expect(decodeNameEntities('&#38;amp;')).toBe('&amp;');
+    expect(decodeNameEntities('Tee &#8211; Set')).toBe('Tee \u2013 Set');
+    expect(decodeNameEntities('Tee &#x2013; Set')).toBe('Tee \u2013 Set');
+    expect(decodeNameEntities('&quot;Bio&quot; &uuml;ber &ndash; 0,8&nbsp;l')).toBe('"Bio" \u00FCber \u2013 0,8\u00A0l');
+  });
+
+  it('turns a numeric bidi entity into the character, so the page can show it as such', () => {
+    expect(decodeNameEntities('Kanne &#8238;gnirts&#8236;')).toBe('Kanne \u202Egnirts\u202C');
+  });
+
+  it('leaves an unknown name, NUL, a surrogate, a value outside Unicode and markup as written', () => {
+    expect(decodeNameEntities('&foo; &#0; &#xD800; &#1114112; <b>x</b>')).toBe('&foo; &#0; &#xD800; &#1114112; <b>x</b>');
+    expect(decodeNameEntities('&lt;b&gt;x&lt;/b&gt;')).toBe('<b>x</b>');
+    expect(decodeNameEntities('AT&T & Co')).toBe('AT&T & Co');
+  });
+
+  it('wooProductNameOf decodes the name and drops one that is blank after decoding', () => {
+    expect(wooProductNameOf(WOO(11), { name: 'Kanne &amp; Becher' })).toBe('Kanne & Becher');
+    expect(wooProductNameOf(WOO(11), { name: '&nbsp;' })).toBeUndefined();
+  });
+});
+
 describe('a WooCommerce bulk target read by the preview', () => {
-  it('stores the product name as the target title, and none for a target that is not a WooCommerce product', async () => {
+  it('stores the product name, decoded once, as the target title, and none for a target that is not a WooCommerce product', async () => {
     const items = new Map<string, Record<string, unknown>>([
-      ['/wp-json/wc/v3/products/11', { id: 11, name: 'Teekanne Gusseisen', regular_price: '13.00' }],
+      ['/wp-json/wc/v3/products/11', { id: 11, name: 'Teekanne &amp; Becher', regular_price: '13.00' }],
       ['/wp-json/wc/v3/products/12', { id: 12, regular_price: '9.00' }],
       ['/products/13', { id: 13, name: 'Kein Woo-Produkt', regular_price: '5.00' }],
     ]);
@@ -111,7 +137,7 @@ describe('a WooCommerce bulk target read by the preview', () => {
       expect((await runBulkPreview(runId, deps(client(keys)))).status).toBe('done');
       const preview = ledger.getPreview(runId);
       expect(preview.map((t) => [t.key, t.title])).toEqual([
-        [WOO(11), 'Teekanne Gusseisen'],
+        [WOO(11), 'Teekanne & Becher'],
         [WOO(12), undefined],
         [OTHER(13), undefined],
       ]);

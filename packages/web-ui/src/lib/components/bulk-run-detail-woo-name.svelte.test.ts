@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { tf } from '../i18n.svelte.js';
+import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
-import { bulkTargetLabel, bulkVisibleText } from './bulk-runs.js';
+import { bulkNameWords, bulkProbeTarget, bulkVisibleText } from './bulk-runs.js';
 
-// A WooCommerce target has no admin link and was named in sentences by its API address only. Where
-// the store's read answered a name, the sentence names the product by it; without one, the address
-// stays. The name is the store's text: shown as text, its control and bidi characters made visible.
+// The probe sentence names its target as U-550 says: the name the store's read answered in the value
+// box, a WooCommerce product's id after it; without a name „Produkt <Zahl>“ for a Shopify product, else
+// the address in the value box. The name is the store's text: shown as text, its control and bidi
+// characters made visible.
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
 type SvelteClient = {
@@ -19,6 +20,7 @@ type SvelteClient = {
 const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 
 const HOST = 'shop.example.com';
+const SHOP = 'demo.myshopify.com';
 const KEY = `https://${HOST}/wp-json/wc/v3/products/11`;
 const i18nStub = { tf: (k: string, v: Record<string, string>) => `${k}:${Object.values(v).join(',')}` };
 
@@ -33,8 +35,8 @@ function makeRun(o: Partial<BulkRunDetailData> = {}): BulkRunDetailData {
 		...o,
 	};
 }
-const wooTarget = (title: string | undefined): BulkTarget => ({
-	seq: 1, key: KEY, change: 'update', error: null, deselected: false, written: true,
+const wooTarget = (title: string | undefined, key = KEY, seq = 1): BulkTarget => ({
+	seq, key, change: 'update', error: null, deselected: false, written: true,
 	diff: { kind: 'fields', fields: [{ field: 'regular_price', before: '13.00', after: '14.00' }] },
 	...(title === undefined ? {} : { title }),
 }) as BulkTarget;
@@ -43,12 +45,15 @@ let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let run: BulkRunDetailData;
 let targets: BulkTarget[];
+let locale: ReturnType<typeof getLocale>;
 
 beforeEach(() => {
+	locale = getLocale();
+	setLocale('de');
 	target = document.createElement('div');
 	document.body.appendChild(target);
 	run = makeRun();
-	targets = [wooTarget('Teekanne Gusseisen')];
+	targets = [wooTarget('Teekanne Gusseisen 0,8 l')];
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 		const u = String(url);
 		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -64,6 +69,7 @@ afterEach(() => {
 	component = undefined;
 	target.remove();
 	vi.unstubAllGlobals();
+	setLocale(locale);
 });
 
 async function render(): Promise<void> {
@@ -76,45 +82,95 @@ async function render(): Promise<void> {
 	}
 }
 
-const probeSentence = (): string | null | undefined => target.querySelector('[data-testid="bulk-probe-explain"]')?.textContent;
+const sentence = (): Element | null => target.querySelector('[data-testid="bulk-probe-explain"]');
+/** The whole sentence as the probe template says it, with the target text given and the host and field filled in. */
+const expected = (targetText: string, host = HOST): string =>
+	tf('bulk.probe.explain', { target: targetText, provider: host, host, field: 'regular_price' });
 
-describe('a WooCommerce target named in a sentence', () => {
-	it('bulkTargetLabel takes the title the store answered before the number or the key', () => {
-		expect(bulkTargetLabel(`http:${HOST}`, { key: KEY, title: 'Teekanne' }, i18nStub)).toBe('Teekanne');
-		expect(bulkTargetLabel(`http:${HOST}`, { key: KEY }, i18nStub)).toBe(KEY);
-		expect(bulkTargetLabel(`http:${HOST}`, { key: KEY, title: '  ' }, i18nStub)).toBe(KEY);
-		expect(bulkTargetLabel('http:demo.myshopify.com', { key: 'gid://shopify/Product/42', title: 'Kanne' }, i18nStub)).toBe('Kanne');
-		expect(bulkTargetLabel('http:demo.myshopify.com', { key: 'gid://shopify/Product/42' }, i18nStub)).toBe('bulk.target.product:42');
+describe('bulkProbeTarget', () => {
+	it('names a target with a title by it, a WooCommerce product with its id, a Shopify one without', () => {
+		expect(bulkProbeTarget(`http:${HOST}`, { key: KEY, title: 'Teekanne' }, i18nStub)).toEqual({ kind: 'name', name: 'Teekanne', id: '11' });
+		expect(bulkProbeTarget(`http:${HOST}`, { key: `${KEY}/`, title: 'Teekanne' }, i18nStub)).toEqual({ kind: 'name', name: 'Teekanne', id: '11' });
+		expect(bulkProbeTarget(`http:${SHOP}`, { key: 'gid://shopify/Product/42', title: 'Kanne' }, i18nStub)).toEqual({ kind: 'name', name: 'Kanne', id: null });
 	});
 
-	it('names the probe\'s product by its name in the probe sentence, not by its address', async () => {
+	it('gives no id where the address is not exactly a WooCommerce product', () => {
+		for (const key of [`https://${HOST}/wp-json/wc/v3/products/11/variations/3`, `https://${HOST}/products/11`, `https://${HOST}/?rest_route=/wc/v3/products/11`, 'not a url']) {
+			expect(bulkProbeTarget(`http:${HOST}`, { key, title: 'Kanne' }, i18nStub), key).toEqual({ kind: 'name', name: 'Kanne', id: null });
+		}
+	});
+
+	it('falls back to „Produkt <Zahl>“ for a Shopify product and to the address otherwise, a blank title as none', () => {
+		expect(bulkProbeTarget(`http:${SHOP}`, { key: 'gid://shopify/Product/42' }, i18nStub)).toEqual({ kind: 'product', text: 'bulk.target.product:42' });
+		expect(bulkProbeTarget(`http:${HOST}`, { key: KEY }, i18nStub)).toEqual({ kind: 'key', key: KEY });
+		expect(bulkProbeTarget(`http:${HOST}`, { key: KEY, title: '  ' }, i18nStub)).toEqual({ kind: 'key', key: KEY });
+	});
+
+	it('makes control and bidi characters visible in the name and in the address', () => {
+		const shown = bulkProbeTarget(`http:${HOST}`, { key: KEY, title: 'Kanne \u202Egnirts\u202C\u0007' }, i18nStub);
+		expect(shown).toEqual({ kind: 'name', name: bulkVisibleText('Kanne \u202Egnirts\u202C\u0007'), id: '11' });
+		expect(JSON.stringify(shown)).not.toMatch(/[\u202E\u202C\u0007]/);
+	});
+
+	it('cuts a name only at its spaces', () => {
+		expect(bulkNameWords('Teekanne Gusseisen-Set 0,8 l')).toEqual(['Teekanne ', 'Gusseisen-Set ', '0,8 ', 'l']);
+		expect(bulkNameWords('a.b/c')).toEqual(['a.b/c']);
+	});
+});
+
+describe('the probe sentence (U-550)', () => {
+	it('names a WooCommerce product by its name in the value box, with its id after it', async () => {
 		await render();
-		expect(probeSentence()).toBe(tf('bulk.probe.explain', { target: 'Teekanne Gusseisen', provider: HOST, field: 'regular_price' }));
-		expect(probeSentence()).not.toContain('/wp-json/');
+		expect(sentence()?.textContent).toBe(expected('Teekanne Gusseisen 0,8 l\u00A0(ID 11)'));
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')?.textContent).toBe('Teekanne Gusseisen 0,8 l');
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')?.tagName).toBe('BDI');
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')?.textContent).toBe('(ID 11)');
+		expect(sentence()?.textContent).not.toContain('/wp-json/');
+	});
+
+	it('says the id in English the same way', async () => {
+		setLocale('en');
+		await render();
+		expect(sentence()?.textContent).toBe(expected('Teekanne Gusseisen 0,8 l\u00A0(ID 11)'));
+		expect(t('bulk.target.woo_id')).toBe('(ID {n})');
+	});
+
+	it('names a Shopify product by its title in the value box, without an id', async () => {
+		run = makeRun({ targetSystem: `http:${SHOP}`, probe: { key: 'gid://shopify/Product/42', fields: ['regular_price'] } });
+		targets = [wooTarget('Kanne Gusseisen', 'gid://shopify/Product/42')];
+		await render();
+		expect(sentence()?.textContent).toBe(expected('Kanne Gusseisen', SHOP));
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')?.textContent).toBe('Kanne Gusseisen');
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')).toBeNull();
+	});
+
+	it('puts the address in the value box when the read answered no name', async () => {
+		targets = [wooTarget(undefined)];
+		await render();
+		expect(sentence()?.textContent).toBe(expected(KEY));
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-key"]')?.textContent).toBe(KEY);
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')).toBeNull();
+	});
+
+	it('shows a name the engine decoded as it reads, as text', async () => {
+		targets = [wooTarget('Kanne & Becher <b>Set</b>')];
+		await render();
+		expect(sentence()?.textContent).toBe(expected('Kanne & Becher <b>Set</b>\u00A0(ID 11)'));
+		expect(sentence()?.querySelector('b')).toBeNull();
 	});
 
 	it('takes the name of the probe\'s own target, not of another loaded target', async () => {
-		const other = { ...wooTarget('Andere Kanne'), seq: 2, key: `https://${HOST}/wp-json/wc/v3/products/12` } as BulkTarget;
-		targets = [other, { ...wooTarget('Teekanne Gusseisen'), seq: 3 } as BulkTarget];
+		targets = [wooTarget('Andere Kanne', `https://${HOST}/wp-json/wc/v3/products/12`, 2), wooTarget('Teekanne Gusseisen 0,8 l', KEY, 3)];
 		await render();
-		expect(probeSentence()).toContain('Teekanne Gusseisen');
-		expect(probeSentence()).not.toContain('Andere Kanne');
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')?.textContent).toBe('Teekanne Gusseisen 0,8 l');
+		expect(sentence()?.textContent).not.toContain('Andere Kanne');
 	});
 
-	it('keeps the address in the probe sentence when the read answered no name', async () => {
-		targets = [wooTarget(undefined)];
+	it('shows control and bidi characters in a name made visible, none of them raw', async () => {
+		targets = [wooTarget('Kanne \u202Egnirts\u202C')];
 		await render();
-		expect(probeSentence()).toContain(KEY);
-	});
-
-	it('shows a name with control and bidi characters as text, the characters made visible', async () => {
-		const tricky = 'Kanne\u202Egnirts\u202C\u0007';
-		targets = [wooTarget(tricky)];
-		await render();
-		const sentence = probeSentence() ?? '';
-		expect(sentence).toContain(bulkVisibleText(tricky));
-		expect(sentence).not.toContain('\u202E');
-		expect(sentence).not.toContain('\u0007');
-		expect(target.querySelector('[data-testid="bulk-probe-explain"] script, [data-testid="bulk-probe-explain"] a')).toBeNull();
+		const text = sentence()?.textContent ?? '';
+		expect(text).toContain(bulkVisibleText('Kanne \u202Egnirts\u202C'));
+		expect(text).not.toMatch(/[\u202E\u202C]/);
 	});
 });

@@ -1129,12 +1129,42 @@ export function bulkTargetName(targetSystem: string, target: { key: string }): B
 	return { number: m[1]!, adminUrl: `https://${host}/admin/products/${m[1]}` };
 }
 
-/** A target's name in a sentence: its title where the store's read answered one (as text, never
- *  markup), else „Produkt <Zahl>“ for a Shopify product, else its key. */
-export function bulkTargetLabel(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>): string {
-	if (target.title !== undefined && target.title.trim() !== '') return bulkVisibleText(target.title);
+/** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, else its key. */
+export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>): string {
 	const name = bulkTargetName(targetSystem, target);
 	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleText(target.key);
+}
+
+/** A WooCommerce product's id, read from its address only when the address is exactly a product
+ *  (`…/wp-json/wc/v3/products/<id>`, a closing slash allowed); null for anything else. */
+const WOO_PRODUCT_ID = /\/wp-json\/wc\/v3\/products\/(\d+)\/?$/;
+function bulkWooProductId(key: string): string | null {
+	let path: string;
+	try { path = new URL(key).pathname; } catch { return null; }
+	return WOO_PRODUCT_ID.exec(path)?.[1] ?? null;
+}
+
+/** The probe's target as its sentence names it (U-550): by the title the store's read answered, in
+ *  the value box, with a WooCommerce product's id after it when its address gives one; without a
+ *  title, „Produkt <Zahl>“ for a Shopify product (lynox's own word, the admin link is below), else
+ *  the address in the value box. Every text is made visible (control and bidi characters shown). */
+export type BulkProbeTarget =
+	| { kind: 'name'; name: string; id: string | null }
+	| { kind: 'product'; text: string }
+	| { kind: 'key'; key: string };
+export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>): BulkProbeTarget {
+	const name = bulkTargetName(targetSystem, target);
+	if (target.title !== undefined && target.title.trim() !== '') {
+		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(target.key) : null };
+	}
+	if (name.number !== null) return { kind: 'product', text: i18n.tf('bulk.target.product', { n: name.number }) };
+	return { kind: 'key', key: bulkVisibleText(target.key) };
+}
+
+/** A name cut at its spaces, each piece keeping the spaces that end it: the box wraps only there
+ *  (U-423(1)), and a piece longer than the line breaks inside it. */
+export function bulkNameWords(name: string): string[] {
+	return name.match(/\S+\s*|\s+/g) ?? [];
 }
 
 /** The fields a Shopify run writes or its judge reads (U-140), each with the i18n key of its readable name. */
