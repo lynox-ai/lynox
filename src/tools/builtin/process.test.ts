@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { saveWorkflowTool, processToSteps, SESSION_PARAM_NAME_REFUSAL, saveWorkflowFailure, lineageFailureClass, PROMOTE_CONTAINED_REFUSAL, PROMOTE_NOT_SHARED_REFUSAL } from './process.js';
+import { saveWorkflowTool, processToSteps, SESSION_PARAM_NAME_REFUSAL, saveWorkflowFailure, lineageFailureClass, PROMOTE_CONTAINED_REFUSAL, PROMOTE_CONTAINED_UNKNOWN_REFUSAL, PROMOTE_NOT_SHARED_REFUSAL } from './process.js';
 import { _resetPipelineStore, getPipeline, getPipelineStore, storePipeline } from './pipeline.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { RunHistory } from '../../core/run-history.js';
@@ -908,6 +908,8 @@ describe('save_workflow — a workflow from a chat the reader may not read', () 
   // Which chats each workflow ran from, which chats are contained, and whose chat each is.
   let origins: Map<string, string[]>;
   let contained: Set<string>;
+  // Chats whose state cannot be read: enforcement counts them contained.
+  let unknown: Set<string>;
   let threads: Map<string, string>;
   let mockHistory: ReturnType<typeof makeMockRunHistory>;
 
@@ -923,15 +925,17 @@ describe('save_workflow — a workflow from a chat the reader may not read', () 
   function agentFor(principal: RequestPrincipal): IAgent {
     const agent = makeAgent({ principal }, mockHistory);
     agent.toolContext.containment = {
-      containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((i) => contained.has(i))),
+      containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((i) => contained.has(i) || unknown.has(i))),
+      threadStates: (ids: readonly string[]) => ({ contained: new Set(ids.filter((i) => contained.has(i))), unknown: new Set(ids.filter((i) => unknown.has(i))) }),
       isContained: (key: { threadId?: string }) => key.threadId !== undefined && contained.has(key.threadId),
     } as never;
     agent.toolContext.threadStore = { getThread: (id: string) => (threads.has(id) ? { created_by: threads.get(id) } : undefined) } as never;
     return agent;
   }
 
-  it('words both refusals as they were given (U-546)', () => {
+  it('words the three refusals as they were given (U-546)', () => {
     expect(PROMOTE_NOT_SHARED_REFUSAL).toBe('Error: this workflow comes from a chat that is not shared with you, so it cannot be saved as a reusable workflow. If it should be saved, ask the owner of this instance: they can read that chat and save it from there.');
+    expect(PROMOTE_CONTAINED_UNKNOWN_REFUSAL).toBe('Error: lynox cannot check right now whether the chat this workflow ran in read data that must stay in that chat, so it treats it as if it had, and the workflow cannot be saved as a reusable workflow. This affects all chats right now and is a fault of this instance; a new chat does not help. Try again later.');
     expect(PROMOTE_CONTAINED_REFUSAL).toBe('Error: this workflow ran in a chat in private mode (it read data that must stay in that chat), so it cannot be saved as a reusable workflow: everyone with access can read a reusable workflow. To keep it, set it up again in a new chat that has not read that data, and save it there.');
   });
 
@@ -944,6 +948,7 @@ describe('save_workflow — a workflow from a chat the reader may not read', () 
     captureProcessMock.mockReset();
     origins = new Map([[ID, ['chat-owner']], [OPEN_ID, ['chat-open']]]);
     contained = new Set(['chat-owner']);
+    unknown = new Set();
     threads = new Map([['chat-owner', 'owner'], ['chat-open', 'owner'], ['chat-eva', 'mandate:eva@firm.example']]);
     mockHistory.getWorkflowOriginChats.mockImplementation((id: string) => origins.get(id) ?? []);
     storePipeline(ID, plan(ID));
@@ -979,7 +984,7 @@ describe('save_workflow — a workflow from a chat the reader may not read', () 
     mockHistory.getWorkflowOriginChats.mockImplementation(() => { throw new Error('locked'); });
     expect(await save(EVA, OPEN_ID)).toBe(PROMOTE_NOT_SHARED_REFUSAL);
     // The owner reads every chat, and still cannot tell whether one of them was contained.
-    expect(await save(OWNER_PRINCIPAL, OPEN_ID)).toBe(PROMOTE_CONTAINED_REFUSAL);
+    expect(await save(OWNER_PRINCIPAL, OPEN_ID)).toBe(PROMOTE_CONTAINED_UNKNOWN_REFUSAL);
     expect(mockHistory.insertPlannedPipeline).not.toHaveBeenCalled();
   });
 
@@ -990,6 +995,15 @@ describe('save_workflow — a workflow from a chat the reader may not read', () 
     origins.set(ID, ['chat-eva']);
     contained.add('chat-eva');
     expect(await save(EVA, ID)).toBe(PROMOTE_CONTAINED_REFUSAL);
+    expect(mockHistory.insertPlannedPipeline).not.toHaveBeenCalled();
+  });
+
+  it('refuses where lynox cannot read whether a chat it ran in was contained, and says a new chat does not help', async () => {
+    unknown.add('chat-open');
+    expect(await save(OWNER_PRINCIPAL, OPEN_ID)).toBe(PROMOTE_CONTAINED_UNKNOWN_REFUSAL);
+    // A chat known to be contained beside it names the cause that is certain.
+    origins.set(OPEN_ID, ['chat-open', 'chat-owner']);
+    expect(await save(OWNER_PRINCIPAL, OPEN_ID)).toBe(PROMOTE_CONTAINED_REFUSAL);
     expect(mockHistory.insertPlannedPipeline).not.toHaveBeenCalled();
   });
 

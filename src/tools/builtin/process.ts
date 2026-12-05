@@ -15,7 +15,7 @@ import { runStepIds } from '../../orchestrator/step-id.js';
 import { isShownParamName } from '../../orchestrator/workflow-params.js';
 import { extractionFailureForModel } from '../../core/extraction-failure.js';
 import { chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
-import { containedThreads } from '../../core/containment.js';
+import { containedThreadStates } from '../../core/containment.js';
 import { OWNER_PRINCIPAL, isOwnerPrincipal } from '../../core/request-principal.js';
 
 /** save_workflow's answer when the session analysis names a parameter outside the allowed form. */
@@ -184,9 +184,11 @@ export function processToSteps(record: ProcessRecord): InlinePipelineStep[] {
 export const PROMOTE_NOT_SHARED_REFUSAL = 'Error: this workflow comes from a chat that is not shared with you, so it cannot be saved as a reusable workflow. If it should be saved, ask the owner of this instance: they can read that chat and save it from there.';
 
 /** What `save_workflow` answers for a workflow that ran in a chat whose data stays in that chat. */
-// "Private mode" is the word the chat itself shows. Not "store data": a chat also counts as one
-// where lynox cannot read its state (`containedThreads` without a store on a provisioned instance).
+// "Private mode" is the word the chat itself shows.
 export const PROMOTE_CONTAINED_REFUSAL = 'Error: this workflow ran in a chat in private mode (it read data that must stay in that chat), so it cannot be saved as a reusable workflow: everyone with access can read a reusable workflow. To keep it, set it up again in a new chat that has not read that data, and save it there.';
+
+/** What `save_workflow` answers where lynox cannot read whether a chat the workflow ran in was contained. */
+export const PROMOTE_CONTAINED_UNKNOWN_REFUSAL = 'Error: lynox cannot check right now whether the chat this workflow ran in read data that must stay in that chat, so it treats it as if it had, and the workflow cannot be saved as a reusable workflow. This affects all chats right now and is a fault of this instance; a new chat does not help. Try again later.';
 
 /**
  * Why `existing`, a workflow that is not saved, may not become a saved one for `agent`'s reader,
@@ -205,11 +207,15 @@ function promoteRefusal(existing: PlannedPipeline, agent: IAgent): string | null
     (chats) => chatsReaderCannotRead(reader, history, tc.containment, tc.threadStore, chats), { workflow: existing })) {
     return PROMOTE_NOT_SHARED_REFUSAL;
   }
+  // A chat whose state cannot be read counts as contained (enforcement), and is told apart: a new
+  // chat does not help then (U-546).
   try {
     const origins = history?.getWorkflowOriginChats(existing.id) ?? [];
-    return containedThreads(tc.containment, origins).size > 0 ? PROMOTE_CONTAINED_REFUSAL : null;
+    const states = containedThreadStates(tc.containment, origins);
+    if (states.contained.size > 0) return PROMOTE_CONTAINED_REFUSAL;
+    return states.unknown.size > 0 ? PROMOTE_CONTAINED_UNKNOWN_REFUSAL : null;
   } catch {
-    return PROMOTE_CONTAINED_REFUSAL;
+    return PROMOTE_CONTAINED_UNKNOWN_REFUSAL;
   }
 }
 
