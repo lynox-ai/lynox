@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -351,6 +351,33 @@ describe('the shutdown before a migration restore', () => {
       expect(health.status).not.toBe(503);
       expect(exit).not.toHaveBeenCalled();
     } finally {
+      exit.mockRestore();
+      spy.mockRestore();
+    }
+  }, 120_000);
+
+  it.skipIf(process.getuid?.() === 0)('refuses an import while the lock file cannot be read, with the same code, and leaves the file', async () => {
+    await session();
+    const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
+    const spy = vi.spyOn(eng, 'shutdown');
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const lockFile = join(dir, RESTORE_LOCK_FILE);
+    writeFileSync(lockFile, JSON.stringify({
+      who: 'restore', identity: 'host:here', bootId: 'boot-a', pid: 4242, startTicks: '1000', token: 'another-process', at: Date.now(),
+    }));
+    chmodSync(lockFile, 0o000);
+    try {
+      const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: RESTORE_LOCK_UNCHECKED, code: 'restore_lock_unchecked' });
+      expect(spy).not.toHaveBeenCalled();
+      expect(restoreLockHolder()).toBeNull();
+      expect(exit).not.toHaveBeenCalled();
+      chmodSync(lockFile, 0o600);
+      expect(JSON.parse(readFileSync(lockFile, 'utf8'))).toMatchObject({ token: 'another-process' });
+    } finally {
+      chmodSync(lockFile, 0o600);
+      rmSync(lockFile, { force: true });
       exit.mockRestore();
       spy.mockRestore();
     }

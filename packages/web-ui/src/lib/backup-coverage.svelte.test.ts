@@ -68,12 +68,11 @@ describe('the texts, as ux wrote them', () => {
 		return { de, en };
 	};
 
-	it('a restore refused by a lock holder the engine cannot check names the lock file and the way out', () => {
-		const texts = both('backups.restore_lock_unchecked');
-		expect(texts.de).toContain('entferne die Datei .restore-lock im Datenverzeichnis');
-		expect(texts.en).toContain('remove the file .restore-lock in the data directory');
-		// Not the text that tells the user to wait.
-		expect(texts.en).not.toBe(both('backups.restore_running').en);
+	it('a restore refused by a lock holder the engine cannot check (U-549)', () => {
+		expect(both('backups.restore_lock_unchecked')).toEqual({
+			de: 'Eine Wiederherstellung oder ein Migrations-Import sperrt das Datenverzeichnis, darum wurde diese Wiederherstellung nicht gestartet. lynox kann nicht pr\u00fcfen, ob dieser Vorgang noch l\u00e4uft, zum Beispiel weil er in einem anderen Container oder auf einer anderen Maschine l\u00e4uft. L\u00e4uft auf diesem Datenverzeichnis keine Wiederherstellung und kein Import, entferne die Datei .restore-lock im Datenverzeichnis und starte die Wiederherstellung noch einmal.',
+			en: 'A restore or a migration import locks the data directory, so this restore was not started. lynox cannot check whether it is still running, for example because it runs in another container or on another machine. If no restore or import is running on this data directory, remove the file .restore-lock in the data directory, then start the restore again.',
+		});
 	});
 
 	it('a restore refused because a migration import runs', () => {

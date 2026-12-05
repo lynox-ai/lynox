@@ -86,7 +86,7 @@ export const IMPORT_REFUSED_FOR_RESTORE = 'A restore is running, so this import 
 
 /** The refusal when the holder could not be checked from this process; it replaces the texts above. */
 export const RESTORE_LOCK_UNCHECKED = 'A restore or a migration import holds the data directory, so this one was not started. ' +
-  'It holds it from a process this one cannot check: on another machine or in another container, or on a system where this one cannot read when a process started. ' +
+  'lynox cannot check whether it is still running, for example because it runs in another container or on another machine. ' +
   `If no restore or import is running on this data directory, remove the file ${RESTORE_LOCK_FILE} in the data directory, then start again.`;
 
 /** A lock file that does not parse (a writer that died between creating and writing it) is gone after this long. */
@@ -273,6 +273,28 @@ function removeOwn(path: string): void {
   if (lock !== null && 'info' in lock && lock.info.token === slot.token) unlinkQuiet(path);
 }
 
+/**
+ * Whether reading an existing lock file failed because this process may not read it: a holder it
+ * cannot check, refused as such and left in place. Any other error stays an error.
+ */
+function cannotReadLock(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException).code;
+  return code === 'EACCES' || code === 'EPERM';
+}
+
+/** TEST ONLY: which errors reading a lock file count as a holder that cannot be checked. */
+export const _cannotReadLockForTests = cannotReadLock;
+
+/** `readLock`, with a file this process may not read as `'unreadable'`. */
+function readLockForTake(path: string): OnDisk | 'unreadable' {
+  try {
+    return readLock(path);
+  } catch (err) {
+    if (cannotReadLock(err)) return 'unreadable';
+    throw err;
+  }
+}
+
 /** Take the lock file at `path`, or say who holds it. A file whose holder is proven gone is removed first. */
 function takeFile(path: string, who: RestoreLockHolder): RestoreLockRefused | null {
   const info: LockInfo = {
@@ -290,8 +312,9 @@ function takeFile(path: string, who: RestoreLockHolder): RestoreLockRefused | nu
       fd = openSync(path, 'wx', 0o600);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      const lock = readLock(path);
+      const lock = readLockForTake(path);
       if (lock === null) continue; // released between the two calls: try again
+      if (lock === 'unreadable') return { holder: 'restore', unchecked: true };
       const verdict = judgeOnDisk(lock);
       if (verdict !== null) return verdict;
       unlinkQuiet(path);
@@ -308,8 +331,8 @@ function takeFile(path: string, who: RestoreLockHolder): RestoreLockRefused | nu
     return null;
   }
   // Twice removed and taken by someone else in between: report what is there now.
-  const lock = readLock(path);
-  return { holder: lock !== null && 'info' in lock ? lock.info.who : 'restore', unchecked: true };
+  const lock = readLockForTake(path);
+  return { holder: lock !== null && lock !== 'unreadable' && 'info' in lock ? lock.info.who : 'restore', unchecked: true };
 }
 
 function onExit(): void {
