@@ -185,7 +185,8 @@ describe('a run the engine works on', () => {
 		expect(line()).toBe(`lynox liest die Ziele bei ${HOST} …`);
 		expect(counts()).toBe('4\u00a0Ziele');
 		expect(title()).toMatch(/^4 Ziele · /);
-		expect(shown()).not.toContain('geschrieben 0');
+		// Either space: the head joins the word and the number with a no-break space.
+		expect(shown()).not.toMatch(/geschrieben\s0/);
 	});
 
 	it('says lynox judges, with the verdicts so far out of the targets it reads, moves with each ask, and the head names only the targets', async () => {
