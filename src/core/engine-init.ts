@@ -28,7 +28,7 @@ import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, c
 import { SecretVault } from './secret-vault.js';
 import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
-import { dropStoredAnthropicKeyOfAnotherForm, anthropicKeyFitsDestination } from './llm/anthropic-key-shape.js';
+import { anthropicKeyFitsDestination } from './llm/anthropic-key-shape.js';
 import { channels, type MemoryStoreMessage } from './observability.js';
 import type { AuditLog } from './audit-log.js';
 import { runOutsideCallSlot } from './call-connection.js';
@@ -659,9 +659,6 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       }
     }
     store = new SecretStore(userConfig, vault ?? undefined);
-    // A stored value of another form leaves the loaded config's `api_key` now, after the store
-    // took it in: the store keeps masking it, and its resolve is checked like the vault entry.
-    dropStoredAnthropicKeyOfAnotherForm(userConfig);
 
     // One-shot: before endpoints had their own vault slots, every
     // OpenAI-compatible one shared MISTRAL_API_KEY. A user pointing the generic

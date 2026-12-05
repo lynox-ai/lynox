@@ -83,6 +83,7 @@ import type { RunHistory, RunRecord } from '../core/run-history.js';
 import { getRerankerCapability } from '../integrations/search/search-reranker.js';
 import { searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
 import { resolveProviderApiKey, mayFallBackToStoredKey, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
+import { anthropicKeyFitsDestination } from '../core/llm/anthropic-key-shape.js';
 import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, providerIdentity, type ProviderIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet } from '../core/llm/catalog.js';
 import type { LLMProvider } from '../types/models.js';
 import { contractIsReadable } from '../tools/permission-guard.js';
@@ -5826,6 +5827,7 @@ export class LynoxHTTPApi {
       // What the provider still lacks, in the order the settings page asks for it. `key` is the
       // API key; the others are the settings fields without which no call can be made.
       const preflightMissing: Array<'key' | 'gcp_project_id' | 'api_base_url' | 'model_id'> = [];
+      let keyNotAnthropic = false;
       const preflightKey = (): string | undefined => preflightStore
         ? resolveProviderApiKey({ provider: preflightProvider, apiBaseURL: preflightCfg.api_base_url, secretStore: preflightStore, userConfig: preflightCfg })
         : undefined;
@@ -5841,6 +5843,11 @@ export class LynoxHTTPApi {
         if (!preflightCfg.openai_model_id) preflightMissing.push('model_id');
       } else if (!preflightKey()) {
         preflightMissing.push('key');
+        // A key is stored but is not an Anthropic key, so it is not sent: say that, not that
+        // none is stored, or the owner looks for a key that is already there.
+        const stored = preflightStore?.resolve('ANTHROPIC_API_KEY') ?? preflightCfg.api_key;
+        keyNotAnthropic = typeof stored === 'string' && stored !== ''
+          && !anthropicKeyFitsDestination(stored, preflightCfg.api_base_url);
       }
       if (preflightMissing.length > 0) {
         // `code` is what the web UI translates. Who may set it up decides the
@@ -5855,10 +5862,12 @@ export class LynoxHTTPApi {
           const providerName = providerIdentity(preflightProvider, preflightCfg.api_base_url).label;
           const missing = preflightMissing.includes('key') ? ['key'] : preflightMissing;
           const fieldNames: Record<string, string> = { gcp_project_id: 'the GCP project ID', api_base_url: 'the base URL', model_id: 'the model ID' };
-          errorResponse(res, 400, missing[0] === 'key'
-            ? `No key is stored for ${providerName} yet. Open Settings → Configuration and add one.`
-            : `${providerName} is missing ${missing.map((m) => fieldNames[m]).join(' and ')}. Open Settings → Configuration and fill it in.`,
-            'llm_not_configured', { may_configure: true, provider: providerName, missing });
+          errorResponse(res, 400, keyNotAnthropic
+            ? `The key stored for ${providerName} is not an Anthropic key. Open Settings → Configuration and enter your Anthropic key.`
+            : missing[0] === 'key'
+              ? `No key is stored for ${providerName} yet. Open Settings → Configuration and add one.`
+              : `${providerName} is missing ${missing.map((m) => fieldNames[m]).join(' and ')}. Open Settings → Configuration and fill it in.`,
+            'llm_not_configured', { may_configure: true, provider: providerName, missing, ...(keyNotAnthropic ? { key_not_anthropic: true } : {}) });
         }
         return;
       }

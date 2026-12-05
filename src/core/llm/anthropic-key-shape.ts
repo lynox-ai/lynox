@@ -82,23 +82,18 @@ export function resetEngineAnthropicEnvCopyForTests(): void {
 }
 
 /**
- * Takes a stored value of another form out of a loaded config's legacy `api_key`, in memory
- * only. The raw readers of that field (workflow steps, spawned agents, pipelines) pair it with
- * the endpoint directly, so on an Anthropic base it must not hold a value that is not sent to
- * api.anthropic.com. config.json keeps the value: every writer of that file reads the file, not
- * a loaded config. A key the user set in the environment is theirs and stays. Says whether it
- * took the value out.
+ * Is `apiKey` refused for a client on the Anthropic wire whose effective base URL is `baseURL`?
+ * The one rule for every Anthropic key, whatever handed it over (the vault, config.json, a tier
+ * slot, a profile, the engine's environment copy): a key that is not an Anthropic key does not
+ * go to api.anthropic.com. The only exception is a key the user set in the environment, which is
+ * theirs. Toward any other host (a proxy) the form does not count. Anthropic would answer a key
+ * of another form with 401, so nothing usable is refused.
  */
-export function dropStoredAnthropicKeyOfAnotherForm(config: {
-  provider?: LLMProvider | undefined;
-  api_key?: string | undefined;
-  api_base_url?: string | undefined;
-}): boolean {
-  const key = config.api_key;
-  if (key === undefined || key === '' || !configApiKeyIsAnthropicKey(config.provider)) return false;
+export function anthropicClientKeyRefused(baseURL: string | undefined | null, apiKey: string | undefined | null): boolean {
+  if (apiKey === undefined || apiKey === null || apiKey === '') return false;
+  if (!anthropicWireTargetsAnthropicApi(baseURL)) return false;
+  if (hasAnthropicKeyShape(apiKey)) return false;
   const envKey = process.env['ANTHROPIC_API_KEY'];
-  if (envKey !== undefined && envKey !== '' && envKey === key && !isEngineAnthropicEnvCopy(envKey)) return false;
-  if (anthropicKeyFitsDestination(key, config.api_base_url)) return false;
-  delete config.api_key;
+  if (envKey !== undefined && envKey !== '' && apiKey === envKey && !isEngineAnthropicEnvCopy(envKey)) return false;
   return true;
 }

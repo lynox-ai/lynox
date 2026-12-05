@@ -166,6 +166,15 @@ describe('Engine — the resolved Anthropic key goes into the environment only w
     expect(resolveProviderApiKey({ provider: 'anthropic', apiBaseURL: PROXY, secretStore: null })).toBe(FOREIGN);
   });
 
+  it('a key handed to setApiKey reaches the raw readers, and a client built from it sends nothing', async () => {
+    const engine = await reloadWith({ provider: 'anthropic' }, ANTHROPIC_SHAPED);
+    engine.setApiKey(FOREIGN);
+    const { apiKey, apiBaseURL, provider } = engine.getApiConfig();
+    const { createLLMClient, STORED_KEY_NOT_ANTHROPIC } = await vi.importActual<typeof import('./llm-client.js')>('./llm-client.js');
+    const client = createLLMClient({ provider, apiKey, apiBaseURL });
+    expect(() => client.messages.create({ model: 'm', max_tokens: 1, messages: [] })).toThrow(STORED_KEY_NOT_ANTHROPIC);
+  });
+
   it('CONTROL: a key the user set in the environment is theirs and is not checked', async () => {
     vi.stubEnv('ANTHROPIC_API_KEY', FOREIGN);
     const { resolveProviderApiKey } = await vi.importActual<typeof import('./llm/provider-keys.js')>('./llm/provider-keys.js');

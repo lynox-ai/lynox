@@ -18,6 +18,7 @@ import { createVertexOAuthProvider } from './vertex-oauth.js';
 import { withWireRules } from './llm-wire-rules.js';
 import { providerListApplies, refusedProviderClass, refusingClient } from './contained-providers.js';
 import { countModelCalls, markModelCallsOnUse } from './model-call-count.js';
+import { anthropicClientKeyRefused } from './llm/anthropic-key-shape.js';
 
 // Cached dynamic module reference — loaded once via initLLMProvider()
 type VertexCtor = new (opts: { projectId?: string | undefined; region?: string | undefined; accessToken?: string | undefined }) => Anthropic;
@@ -144,8 +145,19 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
   if (listApplies && refusedProviderClass({
     wire: 'anthropic', provider, baseURL: client.baseURL, apiKey: client.apiKey, authToken: client.authToken,
   }) !== null) return { client: refusingClient(), counted: false };
+  // Every Anthropic client is built here, so this is the one place the key-form rule needs: a
+  // key that is not an Anthropic key does not go to api.anthropic.com, from whichever source
+  // (`anthropicClientKeyRefused`). Checked on the SDK's own values, after its env defaults.
+  if (anthropicClientKeyRefused(client.baseURL, client.apiKey)) {
+    return { client: refusingClient(STORED_KEY_NOT_ANTHROPIC), counted: false };
+  }
   return { client, counted: true };
 }
+
+/** What a request says when its key was refused for not being an Anthropic key. */
+export const STORED_KEY_NOT_ANTHROPIC =
+  'Nothing was sent: the key stored for Anthropic is not an Anthropic key. '
+  + 'Save your Anthropic key in Settings → Configuration, or store this key under the provider it belongs to.';
 
 /** Get the currently active provider (set by initLLMProvider). */
 export function getActiveProvider(): LLMProvider {

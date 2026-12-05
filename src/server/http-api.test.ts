@@ -2872,6 +2872,24 @@ describe('LynoxHTTPApi', () => {
         expect(mockSessionRun).not.toHaveBeenCalled();
       });
 
+      it('tells the owner that the stored key is not an Anthropic key, from the vault or config.json, and sends nothing', async () => {
+        const foreign = 'placeholder-other-provider-key-000000000';
+        const expected = {
+          error: 'The key stored for Anthropic is not an Anthropic key. Open Settings → Configuration and enter your Anthropic key.',
+          code: 'llm_not_configured',
+          may_configure: true,
+          provider: 'Anthropic',
+          missing: ['key'],
+          key_not_anthropic: true,
+        };
+        mockSecretResolve.mockImplementation((name: string) => (name === 'ANTHROPIC_API_KEY' ? foreign : null));
+        expect(await (await run()).json()).toEqual(expected);
+        mockSecretResolve.mockReturnValue(null);
+        mockGetUserConfig.mockReturnValue({ provider: 'anthropic', api_key: foreign });
+        expect(await (await run()).json()).toEqual(expected);
+        expect(mockSessionRun).not.toHaveBeenCalled();
+      });
+
       it('names the settings field the owner still has to fill in when the key is not what is missing', async () => {
         mockGetUserConfig.mockReturnValue({ provider: 'vertex' });
         vi.stubEnv('GCP_PROJECT_ID', '');
