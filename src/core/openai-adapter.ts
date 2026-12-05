@@ -14,6 +14,8 @@ import * as path from 'node:path';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 
 import { getLynoxDir } from './config.js';
+import { isCrossOriginHop } from './network-guard.js';
+import { FixedTextError } from './error-egress.js';
 import { newToolUseId } from './tool-use-id.js';
 import { modelCapability, MISTRAL_EU_HOST, toMistralEuBase } from '../types/models.js';
 
@@ -771,6 +773,63 @@ export function fireworksCacheIsolationKey(): string {
   return createHash('sha256').update(`fireworks-cache-isolation:${getCacheKeySalt()}`).digest('hex').slice(0, 32);
 }
 
+/** The most same-origin redirects one request to the endpoint follows. */
+const MAX_ENDPOINT_REDIRECTS = 5;
+
+/**
+ * POSTs to the configured endpoint and follows a redirect in lynox's own code, never the
+ * runtime's: only a 307 or 308 to the same origin is followed, with the same key and body. A
+ * redirect to another origin is refused, so neither the key nor the conversation goes there,
+ * whatever the runtime would do with the header; any other redirect is refused too, since a
+ * POST turned into a GET cannot be a completion.
+ */
+export async function postFollowingSameOrigin(url: string, init: RequestInit): Promise<Response> {
+  let current = url;
+  for (let hop = 0; ; hop++) {
+    let response: Response;
+    try {
+      response = await fetch(current, { ...init, redirect: 'manual' });
+    } catch (err) {
+      // The first request's own failure (refused, timed out, aborted) keeps its text; a hop's
+      // failure is about a URL the endpoint chose, so it is reported in lynox's words.
+      if (hop === 0 || init.signal?.aborted) throw err;
+      // The runtime's error stays as the cause, not in the message: the retry still reads a
+      // dropped connection there as transient, and a reduced sink never reads the cause.
+      const refusal = redirectRefusal(null, 'the redirect target could not be requested');
+      refusal.cause = err;
+      throw refusal;
+    }
+    if (response.status < 300 || response.status > 399) return response;
+    await response.body?.cancel().catch(() => undefined);
+    const next = resolveLocation(response.headers.get('location'), current);
+    if (next === null) throw redirectRefusal(response.status, 'a redirect without a usable location');
+    if (isCrossOriginHop(current, next)) {
+      throw redirectRefusal(response.status, 'the endpoint redirected to another host, port or scheme; lynox did not follow it, so neither the key nor the conversation was sent there. If the endpoint moved, set its new address as the base URL');
+    }
+    if (response.status !== 307 && response.status !== 308) {
+      throw redirectRefusal(response.status, 'the endpoint answered with a redirect lynox does not follow for a completion');
+    }
+    if (hop >= MAX_ENDPOINT_REDIRECTS) throw redirectRefusal(response.status, 'too many redirects');
+    current = next;
+  }
+}
+
+/** A redirect's target as an absolute URL, or null where there is none or it does not parse. */
+function resolveLocation(location: string | null, base: string): string | null {
+  if (location === null) return null;
+  try {
+    return new URL(location, base).toString();
+  } catch {
+    return null;
+  }
+}
+
+/** A refused redirect, in fixed words that also reach a reduced sink. */
+function redirectRefusal(status: number | null, why: string): FixedTextError {
+  const text = `OpenAI-compatible API error${status === null ? '' : ` ${status}`}: ${why}`;
+  return new FixedTextError(text, text);
+}
+
 export class OpenAIAdapter {
   private baseURL: string;
   private apiKeyProvider: ApiKeyProvider;
@@ -1172,7 +1231,7 @@ export class OpenAIAdapter {
 
     try {
       armIdle();
-      const response = await fetch(`${this.baseURL}/chat/completions`, {
+      const response = await postFollowingSameOrigin(`${this.baseURL}/chat/completions`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${apiKey}`,

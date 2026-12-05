@@ -1060,15 +1060,21 @@ export class SecretStore implements SecretStoreLike {
     // another base it is that provider's key: under the Anthropic name it would be shown as
     // one and, once consented to, handed out as one. There it is kept for the maskers only.
     const anthropic = configApiKeyIsAnthropicKey(config.provider);
-    if (!anthropic && config.api_key) this.maskOnlyValues.push(config.api_key);
+    if (!anthropic) this.maskAlso(config.api_key);
     const wellKnown: Array<[string, string | undefined]> = [
       ['ANTHROPIC_API_KEY', anthropic ? config.api_key : undefined],
     ];
 
     for (const [name, value] of wellKnown) {
       if (!value) continue;
-      // Don't overwrite if already loaded
-      if (this.secrets.has(name)) continue;
+      // Don't overwrite if already loaded. A different value under the same name (the vault or
+      // the environment holds another key, so the move into the vault skipped this one) stays in
+      // config.json; the maskers still hide it.
+      const loaded = this.secrets.get(name);
+      if (loaded) {
+        if (loaded.value !== value) this.maskAlso(value);
+        continue;
+      }
       this.secrets.set(name, {
         name,
         value,
@@ -1077,6 +1083,18 @@ export class SecretStore implements SecretStoreLike {
         ttlMs: 0,
       });
     }
+  }
+
+  /**
+   * Masks and detects `value` like a secret without listing it or handing it out. For a key
+   * that sits in a file the store was not built from as it is on disk: the engine's boot hands
+   * the store a config whose `api_key` the environment or the vault has already replaced, so
+   * the value config.json still holds would otherwise go unmasked.
+   */
+  maskAlso(value: string | undefined): void {
+    // A short value (a proxy's placeholder such as `none`) is not a key, and masking it would
+    // hide every text and refuse every host that contains it.
+    if (value && value.length >= MIN_ENV_SECRET_LENGTH && !this.maskOnlyValues.includes(value)) this.maskOnlyValues.push(value);
   }
 
   getMasked(name: string): string | null {
