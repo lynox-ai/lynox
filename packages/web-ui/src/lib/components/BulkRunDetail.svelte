@@ -13,6 +13,7 @@
 	import { isMandateSession, isOwnerSession, viewerNote } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import BulkRefusedValue from './BulkRefusedValue.svelte';
+	import BulkRuleBox from './BulkRuleBox.svelte';
 	import { markHidden } from '../utils/trigger-consent.js';
 	import BulkStartDomains from './BulkStartDomains.svelte';
 	import BulkHost from './BulkHost.svelte';
@@ -928,7 +929,7 @@
 				<!-- What the values were decided by, for the owner who approves them: the rule the start showed (U-335). -->
 				<div data-testid="bulk-approve-rule">
 					<h2 class="text-sm font-medium mb-1">{t('bulk.start.rule')}</h2>
-					<p class="text-sm whitespace-pre-wrap rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-2">{bulkVisibleText(run.judgeRule.rule)}</p>
+					<BulkRuleBox visibleRule={bulkVisibleText(run.judgeRule.rule)} />
 					{@render ruleOrigin('approve')}
 				</div>
 			{/if}
@@ -1113,9 +1114,9 @@
 			{:else if startKind === 'judge' && run.judgeServedBy && run.judgeRule}
 				<div class="space-y-3 border-t border-border pt-4">
 					<p class="text-sm">{tf('bulk.start.judge_explain', { provider: bulkJudgeProviderName(run.judgeServedBy.provider), model: run.judgeServedBy.label })}</p>
-					<div>
+					<div data-testid="bulk-start-rule">
 						<h3 class="text-xs font-medium text-text-subtle mb-1">{t('bulk.start.rule')}</h3>
-						<p class="text-sm whitespace-pre-wrap rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-2">{bulkVisibleText(run.judgeRule.rule)}</p>
+						<BulkRuleBox visibleRule={bulkVisibleText(run.judgeRule.rule)} />
 						<!-- The agent wrote the rule, from the owner's words or from data it read: the owner checks it (U-335). -->
 						{@render ruleOrigin('start')}
 					</div>
@@ -1199,7 +1200,7 @@
 							<!-- Judging again goes on with the same rule: the owner sees it as at the first start (U-340). -->
 							<div data-testid="bulk-restart-rule">
 								<h3 class="text-xs font-medium text-text-subtle mb-1">{t('bulk.start.rule')}</h3>
-								<p class="text-sm whitespace-pre-wrap rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-2">{bulkVisibleText(run.judgeRule.rule)}</p>
+								<BulkRuleBox visibleRule={bulkVisibleText(run.judgeRule.rule)} />
 								{@render ruleOrigin('restart')}
 							</div>
 						{/if}
