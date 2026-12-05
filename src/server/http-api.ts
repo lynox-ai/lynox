@@ -3580,10 +3580,11 @@ export class LynoxHTTPApi {
     let threadId: string | undefined;
     if ('thread' in named) threadId = named.thread;
     else if ('pipelineRun' in named) {
-      // As the handlers read it: `/:id` by prefix (`getPipelineRun`), `/:id/steps` by the exact id.
+      // As the handlers read it: `/:id` by prefix for the owner and whole for anyone else
+      // (`getPipelineRun`), `/:id/steps` by the exact id.
       const history = engine?.getRunHistory();
       const exact = history?.getPipelineRunOrigin(named.pipelineRun);
-      const origin = exact !== undefined ? exact : history?.getPipelineRunOrigin(history.getPipelineRun(named.pipelineRun)?.id ?? named.pipelineRun);
+      const origin = exact !== undefined ? exact : history?.getPipelineRunOrigin(history.getPipelineRun(named.pipelineRun, principal)?.id ?? named.pipelineRun);
       // No such run is the handler's 404; a run no chat started holds no chat's text.
       if (origin === undefined || origin === null) return null;
       threadId = origin;
@@ -5778,9 +5779,11 @@ export class LynoxHTTPApi {
             {
               threadId: sessionId, containment: engine.getToolContext().containment, threadStore: engine.getThreadStore(),
               wayOut: ref.kind === 'contained-origin' ? containedWayOutOf(engine) : undefined,
+              // A run loads for a person with access only where they may read its chats.
+              principal: this._principalOf(req),
             },
             // An approval entry loads for the owner, or for a mandate only when its own grant
-            // filed it — unlike the other kinds, which are the tenant's whoever reads them.
+            // filed it. A run only where the reader may read its chats (`runUnreadableFor`).
             ref.kind === 'approval' ? approvalChatReaderOf(engine.getApprovalStore(), this._principalOf(req), engine.getMailContext()) : null,
           );
           // Close the loaded-context block with an explicit boundary sentinel
@@ -9777,7 +9780,8 @@ export class LynoxHTTPApi {
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/workflows/:id', async (_req, res, params) => {
       const history = engine.getRunHistory();
       if (!requireService(res, history, 'History')) return;
-      const run = history.getPipelineRun(params['id']!);
+      // A person with access names a run whole, as the read guard above resolves it.
+      const run = history.getPipelineRun(params['id']!, this._principalOf(_req));
       if (!run) { errorResponse(res, 404, 'Pipeline run not found'); return; }
       const fieldsOf = runContainedFields(engine.getToolContext().containment, history.getPipelineRunOrigins([run.id]));
       jsonResponse(res, 200, { ...run, ...fieldsOf(run.id) });

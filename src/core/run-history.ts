@@ -15,7 +15,7 @@ import type { DeliveryDetail, DeliverySummary } from './notification-router.js';
 import type { WireSnapshot } from './wire-capture.js';
 import { WIRE_CAPTURE_RETENTION_MS, isWireCaptureClosed } from './wire-capture.js';
 import { normalizeTier } from '../types/index.js';
-import type { RequestPrincipal } from './request-principal.js';
+import { isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
 import { validateContractAgainstSteps } from '../orchestrator/contract-validation.js';
 import * as analytics from './run-history-analytics.js';
 import * as persistence from './run-history-persistence.js';
@@ -3544,13 +3544,18 @@ export class RunHistory {
     return persistence.getRecentPipelineRuns(this.db, limit);
   }
 
-  getPipelineRun(id: string): {
+  /**
+   * A workflow run by its id or the start of it. `reader`: who asks. Only the owner finds one by
+   * the start of its id; anyone else names it whole, since the start of an id names any chat's run.
+   * Without a reader (lynox's own lookups of ids it holds) the start finds one as before.
+   */
+  getPipelineRun(id: string, reader?: RequestPrincipal): {
     id: string; manifest_name: string; status: string; manifest_json: string;
     total_duration_ms: number; total_cost_usd: number; total_tokens_in: number;
     total_tokens_out: number; step_count: number; parent_run_id: string | null;
     error: string | null; workflow_id: string | null; started_at: string; completed_at: string | null;
   } | undefined {
-    return persistence.getPipelineRun(this.db, id);
+    return persistence.getPipelineRun(this.db, id, reader !== undefined && !isOwnerPrincipal(reader));
   }
 
   getPipelineStepResults(pipelineRunId: string): Array<{

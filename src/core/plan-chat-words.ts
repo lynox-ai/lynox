@@ -3,6 +3,12 @@ import type { TriggerRecord } from '../types/index.js';
 import { containedThreads, type Containment } from './containment.js';
 import { isOwnerPrincipal, ownedBy, type RequestPrincipal } from './request-principal.js';
 
+/** What the rule reads of a plan: what it runs. A todo has neither, and a plan without a workflow is never judged. */
+export interface PlanEffect {
+  readonly effect?: TriggerRecord['effect'] | string | null | undefined;
+  readonly pipeline_id?: string | null | undefined;
+}
+
 /** The reads of the run history the rule needs: a workflow's definition and the chats its runs started from. */
 export interface PlanOriginReads {
   getWorkflowExact(id: string): PlannedPipeline | undefined;
@@ -23,7 +29,7 @@ export interface PlanOriginReads {
  * to the people with access.
  */
 export function planChatUnreadable(
-  trigger: Pick<TriggerRecord, 'effect' | 'pipeline_id'>,
+  trigger: PlanEffect,
   history: PlanOriginReads | null | undefined,
   unreadable: (chatIds: readonly string[]) => ReadonlySet<string>,
   known?: { workflow: PlannedPipeline | undefined },
@@ -34,6 +40,43 @@ export function planChatUnreadable(
     const workflow = known !== undefined ? known.workflow : history.getWorkflowExact(trigger.pipeline_id);
     if (workflow?.template === true) return false;
     return unreadable(history.getWorkflowOriginChats(trigger.pipeline_id)).size > 0;
+  } catch {
+    return true;
+  }
+}
+
+/** What a session reads a plan's chats with: its run history, its containment and its threads. */
+export interface ReaderReads {
+  readonly history: PlanOriginReads | null | undefined;
+  readonly containment: Containment | null;
+  readonly threads: { getThread(id: string): { readonly created_by?: string | null | undefined } | null | undefined } | null | undefined;
+}
+
+/**
+ * Whether `reader` may not read the words of `trigger`, by {@link planChatUnreadable} with the chats
+ * {@link chatsReaderCannotRead} names for them. The owner reads every plan.
+ */
+export function planHiddenFromReader(reader: RequestPrincipal, reads: ReaderReads, trigger: PlanEffect): boolean {
+  if (isOwnerPrincipal(reader)) return false;
+  return planChatUnreadable(trigger, reads.history, (ids) => chatsReaderCannotRead(reader, reads.history, reads.containment, reads.threads, ids));
+}
+
+/** What a reader who may not read a workflow run's chat is told in place of the run. */
+export const RUN_NOT_SHARED_REFUSAL = 'Not shown: this run comes from a chat that is not shared with you. The owner of this instance can read it.';
+
+/**
+ * Whether `reader` may not read workflow run `runId`: the chat it started from is one they may not
+ * read (contained and not theirs), or its workflow ran from one (`planHiddenFromReader`), by the
+ * rule `GET /api/workflows/:id` refuses such a run by. The owner reads every run. A read that fails
+ * counts as one they may not read. Checked before a run is shown, and before a reading chat is
+ * contained for it: a chat is contained only for a run its reader may read.
+ */
+export function runUnreadableFor(reader: RequestPrincipal, reads: ReaderReads, runId: string, workflowId: string | null | undefined): boolean {
+  if (isOwnerPrincipal(reader)) return false;
+  try {
+    if (chatsReaderCannotRead(reader, reads.history, reads.containment, reads.threads, [runId]).size > 0) return true;
+    return typeof workflowId === 'string' && workflowId !== ''
+      && planHiddenFromReader(reader, reads, { effect: 'run_workflow', pipeline_id: workflowId });
   } catch {
     return true;
   }
