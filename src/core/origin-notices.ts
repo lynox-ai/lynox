@@ -364,6 +364,7 @@ export function originAsk(tool: string, input: unknown, noun: TargetNoun, target
   if (noun === 'page') return originReadAsk(targetList(targets, lang, true), lang, connected.length > 0, unchecked, watchEveryMinutes(tool, input));
   if (isWriteNoun(noun)) return writeAsk(word, noun, list, from, many, lang);
   if (isItemNoun(noun)) return itemAsk(word, noun, targets, from, many, lang);
+  const share = noun === 'mail' && isDriveShare(tool, input);
   if (lang === 'de') {
     const head = noun === 'mail'
       ? (many ? pv`${word}: Die Empfänger ${list} hast nicht du genannt. ` : pv`${word}: Den Empfänger ${list} hast nicht du genannt. `)
@@ -373,14 +374,27 @@ export function originAsk(tool: string, input: unknown, noun: TargetNoun, target
         ? (many ? pv`Woher die Empfänger stammen, kann lynox nicht feststellen.` : pv`Woher der Empfänger stammt, kann lynox nicht feststellen.`)
         : (many ? pv`Woher die Adressen stammen, kann lynox nicht feststellen.` : pv`Woher die Adresse stammt, kann lynox nicht feststellen.`))
       : (many ? pv`Sie stammen aus ${from}.` : noun === 'mail' ? pv`Er stammt aus ${from}.` : pv`Sie stammt aus ${from}.`);
-    return pv`${head}${where} Trotzdem senden?\n\n${originAskOnce(lang, noun)}`;
+    return share
+      ? pv`${head}${where} Trotzdem freigeben?\n\n${SHARE_ONCE.de}`
+      : pv`${head}${where} Trotzdem senden?\n\n${originAskOnce(lang, noun)}`;
   }
-  const nounEn = noun === 'mail' ? (many ? 'recipients' : 'recipient') : (many ? 'addresses' : 'address');
+  // The noun is a fixed word, so it is frame (`promptFrame`), never a value.
+  const nounEn = promptFrame(noun === 'mail' ? (many ? 'recipients' : 'recipient') : (many ? 'addresses' : 'address'));
   const head = pv`${word}: you did not name the ${nounEn} ${list}. `;
   const where = from === null
     ? (many ? pv`lynox cannot tell where they come from.` : pv`lynox cannot tell where it comes from.`)
     : (many ? pv`They come from ${from}.` : pv`It comes from ${from}.`);
-  return pv`${head}${where} Send anyway?\n\n${originAskOnce(lang, noun)}`;
+  return share
+    ? pv`${head}${where} Share it anyway?\n\n${SHARE_ONCE.en}`
+    : pv`${head}${where} Send anyway?\n\n${originAskOnce(lang, noun)}`;
+}
+
+/** A Drive share gives a file to the address, it sends nothing: its yes holds for this one action (U-536). */
+const SHARE_ONCE = { de: 'Ein Ja gilt nur für diesen einen Vorgang.', en: 'A yes applies to this one action only.' } as const;
+
+/** Whether the call is a Drive share, whose address is asked about with the recipient question. */
+function isDriveShare(tool: string, input: unknown): boolean {
+  return tool === 'google_drive' && typeof input === 'object' && input !== null && (input as { action?: unknown }).action === 'share';
 }
 
 /**

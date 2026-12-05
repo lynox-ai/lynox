@@ -5,7 +5,7 @@ import { originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarr
   heldTargets, originAsk, originAskOnce, originCardMail, originDenied, originLookupFailedMandate, originLookupFailedUnattended, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originRunNotice, originUnreadable,
   isPlainTarget, targetList, TOOLS_WITH_WORDS, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
-import { flattenPrompt } from './prompt-value.js';
+import { flattenPrompt, promptSegments } from './prompt-value.js';
 
 /** The sentences of the check before a send: one origin fragment everywhere, and no other target offered. */
 
@@ -235,6 +235,31 @@ describe('the question to the owner', () => {
       'Antwort auf Mail: Die Antwort geht an "billing@evil.example", nicht an den Absender "alice@example.com". "billing@evil.example" steht in der gelesenen Mail als Antwortadresse. Diese Adresse hast nicht du genannt. Trotzdem senden?\n\nEin Ja gilt nur für diesen einen Versand.');
     expect(flattenPrompt(originReplyToAsk('billing@evil.example', 'alice@example.com', 'en'))).toBe(
       'Reply to email: the reply goes to "billing@evil.example", not to the sender "alice@example.com". The mail lynox read gives "billing@evil.example" as its reply address. You did not name this address. Send anyway?\n\nA yes applies to this one send only.');
+  });
+
+  it('before a Drive share asks whether to share, not to send, and the yes holds for this one action (U-536)', () => {
+    const share = { action: 'share', file_id: 'f1', email: 'a@x.ch' };
+    const ask = (origin: SendOrigin, lang: 'de' | 'en'): string => flattenPrompt(originAsk('google_drive', share, 'mail', one('a@x.ch'), origin, lang));
+    expect(ask({ kind: 'readContent' }, 'de')).toBe(
+      'Google Drive: Datei freigeben: Den Empfänger "a@x.ch" hast nicht du genannt. Er stammt aus Inhalten, die lynox gelesen hat. Trotzdem freigeben?\n\nEin Ja gilt nur für diesen einen Vorgang.');
+    expect(ask({ kind: 'unknown' }, 'de')).toBe(
+      'Google Drive: Datei freigeben: Den Empfänger "a@x.ch" hast nicht du genannt. Woher der Empfänger stammt, kann lynox nicht feststellen. Trotzdem freigeben?\n\nEin Ja gilt nur für diesen einen Vorgang.');
+    expect(ask({ kind: 'readContent' }, 'en')).toBe(
+      'Google Drive: share file: you did not name the recipient "a@x.ch". It comes from content lynox read. Share it anyway?\n\nA yes applies to this one action only.');
+    expect(ask({ kind: 'unknown' }, 'en')).toBe(
+      'Google Drive: share file: you did not name the recipient "a@x.ch". lynox cannot tell where it comes from. Share it anyway?\n\nA yes applies to this one action only.');
+    // Any other Drive call with an address, and a mail, still asks whether to send.
+    expect(flattenPrompt(originAsk('mail_send', {}, 'mail', one('a@x.ch'), { kind: 'readContent' }, 'en'))).toContain('Send anyway?\n\nA yes applies to this one send only.');
+  });
+
+  it('shows only the tool\'s words, the address and the origin as values, never "recipient" or another fixed word', () => {
+    for (const lang of ['de', 'en'] as const) {
+      for (const tool of [['google_drive', { action: 'share' }], ['mail_send', {}]] as const) {
+        const prompt = originAsk(tool[0], tool[1], 'mail', { values: ['a@x.ch', 'b@y.ch'], unreadable: false }, { kind: 'readMail', sender: 's@z.ch' }, lang);
+        const values = promptSegments(prompt).filter((seg) => seg.kind === 'value').map((seg) => seg.text).join(' ');
+        for (const fixed of ['recipient', 'Empfänger', 'address', 'Adresse', 'anyway', 'Trotzdem']) expect(values).not.toContain(fixed);
+      }
+    }
   });
 
   it('content lynox read is "Inhalten, die lynox gelesen hat" in German, in the singular too', () => {
