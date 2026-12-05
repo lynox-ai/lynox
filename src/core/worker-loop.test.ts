@@ -7925,6 +7925,32 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     expect(JSON.stringify(m)).not.toContain(task.title);
   });
 
+  // A stop's and a timeout's text are lynox's own sentences, not the run's words: they stay. A stop
+  // with no text at all says only that it stopped.
+  it.each([
+    ['lynox\'s own stop sentence', undefined, '\u23F9', WORKER_NOTICES.en.stoppedWith('Run interrupted before completion')],
+    ['a stop with no text', '', '\u23F9', WORKER_NOTICES.en.stoppedUnshared],
+    ['a timeout', null, '\u2717', WORKER_NOTICES.en.failed('Task timed out after 300s')],
+  ] as const)('%s tells them lynox\'s sentence under the name, and no word of the run', async (_label, stopText, mark, body) => {
+    const { RunAbortedError } = await import('./agent.js');
+    const { loop, router, task } = await setup('owner');
+    (loop as unknown as Loop).executePipeline = async () => {
+      // A timeout (`null`) carries the run's words in its message: lynox's sentence replaces them.
+      if (stopText === null) throw Object.assign(new Error('the run wrote Quarterly invoices'), { name: 'TimeoutError' });
+      (loop as unknown as { activeTasks: Map<string, { stopRequested?: boolean }> }).activeTasks.get('hr-wf')!.stopRequested = true;
+      throw new RunAbortedError(stopText);
+    };
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    const [m] = sent(router);
+    expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `${mark} ${NAME}`]);
+    expect(m!.body).toBe(body);
+    expect(m!.followUps).toBeUndefined();
+    expect(JSON.stringify(m)).not.toContain('Quarterly');
+    expect(JSON.stringify(m)).not.toContain(task.title);
+  });
+
   // Refused before it runs (here: who set up its workflow cannot be read): the end of a run that did not run.
   it('a run refused before it starts tells them under the name, not the title', async () => {
     const { loop, router, task } = await setup('owner', { value: undefined });
