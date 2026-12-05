@@ -1183,12 +1183,14 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     it('while the parts go out: no further part and no restore request, and the target keeps what it took until its session expires', { timeout: 30_000 }, async () => {
       setShellIsolationForTest(sidecar);
       target.abort = 'real';
-      // Each part answered after 300 ms: the cancel comes while the second is on its way.
+      // Each part answered after 300 ms: the cancel comes once the first is answered.
       target.lagMs = 300;
       await cancelWhen(() => target.partsAnswered >= 1);
       expect(target.manifest?.chunks.length).toBe(6);
-      // The part on its way when the cancel came is not called back; none goes after it.
-      expect(count('chunk')).toBe(2);
+      // The first part was answered when the cancel came; the second may already be on its way (it
+      // is not called back), and none goes after it.
+      expect(count('chunk')).toBeGreaterThanOrEqual(1);
+      expect(count('chunk')).toBeLessThanOrEqual(2);
       expect(count('restore')).toBe(0);
       // Once the target has the manifest the source does not end its session: it ends at its expiry.
       expect(target.abortCalls).toEqual([]);
@@ -1215,6 +1217,39 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       expect(count('chunk')).toBe(0);
       expect(target.abortCalls).toHaveLength(1);
       expect(target.importer!.isActive).toBe(false);
+    });
+
+    it('during the export: the manifest does not go, and the target is asked to end its session', { timeout: 30_000 }, async () => {
+      setShellIsolationForTest(sidecar);
+      target.abort = 'real';
+      target.importer = new MigrationImporter({ lynoxDir: dst, vaultKey: 'a-dst-vault-key-for-the-route-test' });
+      const { MigrationExporter } = await import('../core/migration-export.js');
+      const { connect } = await import('node:net');
+      // A plain socket, closed from inside the export: the closed connection reaches this instance
+      // while the export, which never gives the event loop a turn, is still running.
+      const payload = JSON.stringify({ targetUrl: 'https://target.example', migrationToken: TOKEN });
+      const socket = connect(Number(new URL(baseUrl).port), '127.0.0.1');
+      socket.on('error', () => undefined);
+      const real = MigrationExporter.prototype.export;
+      const packing = vi.spyOn(MigrationExporter.prototype, 'export').mockImplementation(function (this: InstanceType<typeof MigrationExporter>, ...args: Parameters<typeof real>) {
+        socket.destroy();
+        return real.apply(this, args);
+      });
+      const said: string[] = [];
+      const log = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { said.push(String(chunk)); return true; });
+      try {
+        socket.write(`POST /api/migration/export HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${SECRET}\r\nContent-Type: application/json\r\nContent-Length: ${String(Buffer.byteLength(payload))}\r\n\r\n${payload}`);
+        await until(() => said.some(l => l.includes('migration: stopped (')), () => `the route to stop; it logged ${JSON.stringify(said)}`);
+        expect(packing).toHaveBeenCalledTimes(1);
+        expect(said.filter(l => l.includes('migration: stopped ('))).toEqual([expect.stringContaining('migration: stopped (cancelled)')]);
+        expect(count('manifest')).toBe(0);
+        expect(target.abortCalls).toHaveLength(1);
+        expect(target.importer.isActive).toBe(false);
+      } finally {
+        log.mockRestore();
+        packing.mockRestore();
+        socket.destroy();
+      }
     });
 
     it('heard before the export: the data is not even packed', { timeout: 30_000 }, async () => {
@@ -1284,8 +1319,17 @@ describe('the migration export route in sidecar mode (real engine)', () => {
         await until(() => target.steps.includes('completion'), 'the handshake completion');
         // Quiet while the target sets up the connection: one comment line after 15 s, none before.
         expect(vi.getTimerCount()).toBe(1);
-        vi.advanceTimersByTime(14_999);
-        vi.advanceTimersByTime(1);
+        const { ServerResponse } = await import('node:http');
+        const writes = vi.spyOn(ServerResponse.prototype, 'write');
+        const kept = (): number => writes.mock.calls.filter(([chunk]) => chunk === ': keep-alive\n\n').length;
+        try {
+          vi.advanceTimersByTime(14_999);
+          expect(kept()).toBe(0);
+          vi.advanceTimersByTime(1);
+          expect(kept()).toBe(1);
+        } finally {
+          writes.mockRestore();
+        }
         answer();
         const text = await body;
         expect(text.split(': keep-alive').length - 1).toBe(1);
