@@ -43,12 +43,13 @@ import {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** A WooCommerce product's address: `/wp-json/wc/v3/products/<id>`, under a site in a subfolder too. */
-const WOO_PRODUCT_PATH = /\/wp-json\/wc\/v3\/products\/\d+$/;
+/** A WooCommerce product's address: `/wp-json/wc/v3/products/<id>`, under a site in a subfolder
+ *  too, with or without a closing slash. The `?rest_route=` form is not named: its address stays. */
+const WOO_PRODUCT_PATH = /\/wp-json\/wc\/v3\/products\/\d+\/?$/;
 
 /**
  * The name a WooCommerce product read answered, as the target's title: what the owner knows the
- * product by (the targets route shows it instead of the address). Only for a key that is a
+ * product by (the targets route serves it beside the key). Only for a key that is a
  * WooCommerce product and only the store's own answer to this read, never the plan's; text, cut
  * to its bound where it is stored (`bulkTargetTitleCell`). Undefined for any other target or a
  * read without a name, so nothing is stored for it.

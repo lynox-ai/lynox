@@ -93,6 +93,14 @@ describe('a WooCommerce target named in a sentence', () => {
 		expect(probeSentence()).not.toContain('/wp-json/');
 	});
 
+	it('takes the name of the probe\'s own target, not of another loaded target', async () => {
+		const other = { ...wooTarget('Andere Kanne'), seq: 2, key: `https://${HOST}/wp-json/wc/v3/products/12` } as BulkTarget;
+		targets = [other, { ...wooTarget('Teekanne Gusseisen'), seq: 3 } as BulkTarget];
+		await render();
+		expect(probeSentence()).toContain('Teekanne Gusseisen');
+		expect(probeSentence()).not.toContain('Andere Kanne');
+	});
+
 	it('keeps the address in the probe sentence when the read answered no name', async () => {
 		targets = [wooTarget(undefined)];
 		await render();

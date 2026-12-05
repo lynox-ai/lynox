@@ -78,9 +78,10 @@ afterEach(() => {
 });
 
 describe('wooProductNameOf', () => {
-  it('names a WooCommerce product by the name its read answered, under a site in a subfolder too', () => {
+  it('names a WooCommerce product by the name its read answered, under a site in a subfolder too and with a closing slash', () => {
     expect(wooProductNameOf(WOO(11), { id: 11, name: 'Teekanne Gusseisen', price: '13.00' })).toBe('Teekanne Gusseisen');
     expect(wooProductNameOf(`https://${HOST}/shop/wp-json/wc/v3/products/7`, { name: 'Tasse' })).toBe('Tasse');
+    expect(wooProductNameOf(`${WOO(11)}/`, { name: 'Teekanne' })).toBe('Teekanne');
   });
 
   it('names nothing for another target, a product without a name, or an answer that is not a record', () => {
