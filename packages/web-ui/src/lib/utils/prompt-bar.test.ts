@@ -46,6 +46,10 @@ describe('the answer bar shows a confirmation as one line of words', () => {
 		expect(out.map((s) => s.text).join('')).not.toContain('**');
 	});
 
+	it('has no space at either end of the line, also after a leading blank line', () => {
+		expect(shown([f('\n\n**Datei löschen?**\n\n')])).toBe('Datei löschen?');
+	});
+
 	it('reads a question with no split, from an older engine, as all frame', () => {
 		expect(shown([f('**Datei löschen?**\n\n`report.pdf`')])).toBe('Datei löschen? report.pdf');
 	});
