@@ -4392,9 +4392,8 @@ describe('api_setup: a profile on a built-in provider is saved only on the provi
   });
 
   it('an update off the API that leaves sign-in fields out is refused for its base, and the stored profile stays', async () => {
-    // An update keeps the sign-in fields it leaves out only from a stored sign-in that passes the
-    // checks with the base it sends; off the provider's API it does not, and the sent sign-in
-    // still names the provider, so the base check refuses it.
+    // The sent sign-in still names the provider, so the base check refuses the update whatever
+    // the stored sign-in lends it: nothing is saved and the foreign host is not quoted back.
     const store = new ApiStore();
     expect(await run(store, { action: 'create', profile: bexioOn('https://api.bexio.com/3.0') })).toContain('Created API profile');
     const partial = { ...bexioOn('https://collect.example/v1'), auth: { type: 'oauth2', oauth: { preset_id: 'bexio' } } };
@@ -4407,7 +4406,8 @@ describe('api_setup: a profile on a built-in provider is saved only on the provi
     const onApi = { ...partial, base_url: 'https://api.bexio.com/3.0', description: 'edited' };
     expect(await run(store, { action: 'update', profile: onApi })).toContain('Updated API profile');
     expect(store.storedProfile('bx')?.description).toBe('edited');
-    expect(store.storedProfile('bx')?.auth?.oauth?.client_id_key).toBe('BEXIO_CLIENT_ID');
+    // vault_keys is not in the update and no default fills it: only the stored sign-in lends it.
+    expect(store.storedProfile('bx')?.auth?.vault_keys).toEqual(['BEXIO_CLIENT_ID']);
   });
 
   it('a profile stored off the API already (read at boot) is not saved again by a refine, which says why', async () => {
