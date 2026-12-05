@@ -78,8 +78,9 @@ export type ExternalRead =
   | { kind: 'not_granted' }
   /** The address or the body looked like it carries a secret; nothing was sent. */
   | { kind: 'secret' }
-  /** The profile's own rate limit is spent; nothing was sent. */
-  | { kind: 'rate_limited' }
+  /** The profile's own rate limit is spent; nothing was sent. `ms`: how long until the limit lets
+   *  a request go again, where the limit can tell. */
+  | { kind: 'rate_limited'; ms?: number }
   /** 429: wait this long (capped) before the next request to the host. */
   | { kind: 'retry_after'; ms: number }
   /** A read of a run a delegated session planned whose trail row could not be written: not sent. */
@@ -93,8 +94,11 @@ export type ExternalRead =
 
 /** Longest a `Retry-After` is honoured for within one tick (plan §6 Q3(c)). */
 export const BULK_RETRY_AFTER_CAP_MS = 60_000;
-/** How long an external write waits on a spent profile rate limit before failing the target. */
+/** How long an external write waits on a spent profile rate limit that cannot say when it frees
+ *  up, or frees up later than {@link BULK_RETRY_AFTER_CAP_MS}, before failing the target. */
 const PROFILE_LIMIT_WAIT_MS = 1_000;
+/** Added to a profile limit's own refill time, so the request after the wait finds it refilled. */
+const PROFILE_REFILL_MARGIN_MS = 50;
 /** One request's own deadline; defined with the claim bound derived from it. */
 export { BULK_REQUEST_TIMEOUT_MS };
 
@@ -331,6 +335,9 @@ export interface ExternalClientDeps {
   attach: (url: string, headers: Record<string, string>, method: string, out?: { pass?: StorePass | undefined; renew?: (() => Promise<StoreRefreshOutcome>) | undefined; reconnect?: 'ended' | 'client-misnamed' | undefined; refusal?: StoreAttachRefusal | undefined }) => Promise<AttachedConnection | null>;
   /** The profile's own rate limit: null when a request may go, else it may not. */
   rateLimit: (hostname: string) => string | null;
+  /** How long until that limit lets a request go again: 0 when it does now, null when the host has
+   *  none. Required, so no writer is built that fails a target on a limit about to refill. */
+  rateLimitFreesInMs: (hostname: string) => number | null;
 
   /**
    * The secret-pattern scan `http_request` runs on what it sends (`detectSecretInContent`):
@@ -517,7 +524,10 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
     }
     status.renew = attached.renew;
     if (gateReading(method, headers, url, payload) !== readBeforeAttach) return { kind: 'no_credential' };
-    if (deps.rateLimit(hostname) !== null) return { kind: 'rate_limited' };
+    if (deps.rateLimit(hostname) !== null) {
+      const ms = deps.rateLimitFreesInMs(hostname);
+      return ms === null ? { kind: 'rate_limited' } : { kind: 'rate_limited', ms };
+    }
     // Last before it leaves, so the row stands for a request that is sent.
     if ((isReadMethod(method) || (graphql !== undefined && graphql.writes !== true)) && deps.recordRead !== null && !deps.recordRead(url, graphql?.detail)) return { kind: 'unrecorded' };
     const timeout = AbortSignal.timeout(BULK_REQUEST_TIMEOUT_MS);
@@ -707,8 +717,9 @@ async function readCapped(res: Response, max: number): Promise<string | null> {
  * A missing credential, a refused one, a blocked host or a call outside the contract halts
  * the run (`BulkWriterHalt`); a redirect fails the target (`BulkRedirectError`), and so does a
  * request that looks like it carries a secret (`BulkSecretError`). One wait
- * per request: a 429 for its `Retry-After` (capped), a spent profile rate limit for a
- * second. Anything else that is not a success fails the target.
+ * per request: a 429 for its `Retry-After` (capped), a spent profile rate limit until it
+ * refills when that is within the same cap, else for a second. Anything else that is not a
+ * success fails the target.
  */
 /**
  * How a writer reaches a target: one read of its current value, one write of its after-state.
@@ -718,6 +729,15 @@ async function readCapped(res: Response, max: number): Promise<string | null> {
 export interface TargetIo {
   read(key: string): Promise<ExternalRead>;
   write(key: string, value: ExternalImage, onSend?: () => void, onRefused?: () => void): Promise<ExternalRead>;
+}
+
+/** How long a writer waits on a spent profile rate limit: until it refills (and a margin), when that
+ *  is known and within {@link BULK_RETRY_AFTER_CAP_MS}; else {@link PROFILE_LIMIT_WAIT_MS}. A
+ *  per-minute window spent at its start refills a full cap later, so the cap bounds the refill,
+ *  not the refill and its margin. */
+export function profileLimitWaitMs(freesInMs: number | undefined): number {
+  if (freesInMs === undefined || freesInMs > BULK_RETRY_AFTER_CAP_MS) return PROFILE_LIMIT_WAIT_MS;
+  return freesInMs + PROFILE_REFILL_MARGIN_MS;
 }
 
 export function externalWriter(client: ExternalClient, opts: {
@@ -742,9 +762,15 @@ export function externalWriter(client: ExternalClient, opts: {
   const call = async (once: () => Promise<ExternalRead>): Promise<ExternalRead> => {
     let got = await once();
     if (got.kind === 'retry_after' || got.kind === 'rate_limited') {
-      // A profile limit says nothing about when it frees up: a short wait, then the target
-      // fails and the run's failure rules decide, rather than a minute per request.
-      await sleep(got.kind === 'retry_after' ? got.ms : PROFILE_LIMIT_WAIT_MS);
+      // A profile limit refills whole at a known time (`PerApiRateLimiter`). One that refills
+      // within the cap a `Retry-After` gets is waited for, so a per-minute limit slows the run
+      // instead of failing three targets in a row. The waits count against the pass's time
+      // budget as any request does, which they do not stretch: a limit too slow for it ends the
+      // pass on that budget, between two targets, with a halt a resume carries on.
+      // One that refills later (an hourly or daily limit), or cannot say when, keeps the short
+      // wait: the target then fails and the run's failure rules decide, rather than an hour per
+      // request.
+      await sleep(got.kind === 'retry_after' ? got.ms : profileLimitWaitMs(got.ms));
       got = await once();
     }
     switch (got.kind) {
