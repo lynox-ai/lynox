@@ -995,7 +995,8 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
             ? `${input.title ?? ''}\n${input.description ?? ''}`
             : `${input.title ?? target.title}\n${input.description ?? target.description ?? ''}`);
           if (scan.detected) {
-            return `Error: refused to update this trigger — its title and description as they would stand after this edit matched prompt-injection patterns (${scan.patterns.join(', ')}); a stored field this call did not change counts too, because the run prompt joins them. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
+            // For a hidden reader only their own text was read, so the refusal says that.
+            return `Error: refused to update this trigger — ${hiddenWords ? `the title and description this edit writes matched prompt-injection patterns (${scan.patterns.join(', ')})` : `its title and description as they would stand after this edit matched prompt-injection patterns (${scan.patterns.join(', ')}); a stored field this call did not change counts too, because the run prompt joins them`}. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
           }
         }
       }

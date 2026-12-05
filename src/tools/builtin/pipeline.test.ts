@@ -76,11 +76,11 @@ import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import type { WorkflowAuthorship } from '../../core/workflow-store.js';
 import { WORKFLOW_OF_ANOTHER_REFUSAL, WORKFLOW_UNREADABLE_FOR_MANDATE_REFUSAL } from '../../orchestrator/run-source.js';
 
-/** The authorship row of a workflow the owner made (no mandate mark). */
 /** The origin reads `run_workflow` judges its caller by (`planHiddenFromReader`): a workflow that
  *  ran from no chat, which hides nothing from anyone. */
 const RAN_FROM_NO_CHAT = { getWorkflowExact: () => undefined, getWorkflowOriginChats: () => [] as string[] };
 
+/** The authorship row of a workflow the owner made (no mandate mark). */
 const OWNER_AUTHORSHIP: WorkflowAuthorship = {
   createdBy: null, createdMandateId: null, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null, createdAt: '2026-11-01T00:00:00.000Z',
   coveredCreatedBy: null, coveredCreatedId: null, coveredCreatedAt: null, coveredEditedBy: null, coveredEditedId: null, coveredEditedAt: null,
@@ -3259,6 +3259,8 @@ describe('the run row of a stored workflow run from a chat', () => {
     const id = seed();
     const out = await runWorkflowTool.handler({ workflow_id: id, ...extra }, agent);
     expect(out).toBe(`Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`);
+    // Word for word, so a change of the reviewed sentence shows here.
+    expect(out).toBe('Error: Not run: this workflow comes from a chat that is not shared with you. The owner of this instance can run it.');
     expect(mockRunManifest).not.toHaveBeenCalled();
     expect(mockRetryManifest).not.toHaveBeenCalled();
     expect(mockValidateManifest).not.toHaveBeenCalled();
