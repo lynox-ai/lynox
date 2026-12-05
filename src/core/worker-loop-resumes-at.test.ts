@@ -10,10 +10,11 @@ import { TriggerStore } from './trigger-store.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
 
-// A run whose process is gone stands still until its lease lapses (a bulk run's: two minutes);
-// the owner's view says when it is picked up again. A run that is running must not read as
-// standing still. A bulk run renews its lease for the short bulk lease, any other run for the
-// long one, and the line is drawn from the lease of the trigger's own effect.
+// A run whose process is gone stands still until its lease lapses (a bulk write's: two
+// minutes); the owner's view says when it is picked up again. A run that is running must not read
+// as standing still. A bulk write renews its lease for the short lease, any other run (the read
+// phase of a bulk run included) for the long one, and the line is drawn from the lease of the
+// trigger's own effect.
 
 const TTL = 15 * 60_000;
 const HEARTBEAT = 30_000;
@@ -21,7 +22,7 @@ const BULK_TTL = 4 * HEARTBEAT;
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const c of cleanups.splice(0)) c(); });
 
-function harness(effect: 'bulk_apply' | 'backup' = 'bulk_apply'): { loop: WorkerLoop; manager: TaskManager; triggerId: string } {
+function harness(effect: 'bulk_apply' | 'bulk_preview' | 'backup' = 'bulk_apply'): { loop: WorkerLoop; manager: TaskManager; triggerId: string } {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-resumes-at-'));
   const history = new RunHistory(join(dir, 'history.db'));
   const engineDb = new EngineDb(join(dir, 'engine.db'));
@@ -30,8 +31,8 @@ function harness(effect: 'bulk_apply' | 'backup' = 'bulk_apply'): { loop: Worker
   const manager = new TaskManager(history);
   const store = new TriggerStore(engineDb);
   let triggerId = 'bk';
-  if (effect === 'bulk_apply') {
-    triggerId = store.armBulkEffect({ runId: 'run-1', effect: 'bulk_apply', title: 'Bulk run', nextRunAt: new Date().toISOString() });
+  if (effect !== 'backup') {
+    triggerId = store.armBulkEffect({ runId: 'run-1', effect, title: 'Bulk run', nextRunAt: new Date().toISOString() });
   } else {
     store.upsert({
       id: triggerId, title: 'Backup', description: '', source: 'cron', effect: 'backup',
@@ -113,6 +114,13 @@ describe('WorkerLoop.resumesAt draws the line from the lease of the trigger\'s e
 
   it('a backup not renewed for three heartbeats reads as standing still under its long lease', () => {
     const { loop, manager, triggerId } = harness('backup');
+    const now = Date.now();
+    const until = leaseByOther(manager, triggerId, now, 3 * HEARTBEAT, TTL);
+    expect(loop.resumesAt(triggerId, now)).toBe(until);
+  });
+
+  it('a preview (the read phase) not renewed for three heartbeats reads as standing still under the long lease', () => {
+    const { loop, manager, triggerId } = harness('bulk_preview');
     const now = Date.now();
     const until = leaseByOther(manager, triggerId, now, 3 * HEARTBEAT, TTL);
     expect(loop.resumesAt(triggerId, now)).toBe(until);

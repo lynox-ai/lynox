@@ -165,6 +165,24 @@ describe('the run lease is as long as the effect needs', () => {
     h.release();
   });
 
+  it('apply and undo take the short lease; the read phase (preview, judge) and a backup the long one', () => {
+    const store = a.triggers;
+    const loop = makeLoop(a) as unknown as { takeLease(id: string, effect: string): string };
+    const cases = [
+      ['bulk_apply', BULK_TTL], ['bulk_undo', BULK_TTL], ['bulk_preview', TTL], ['bulk_judge', TTL],
+    ] as const;
+    for (const [effect, ttl] of cases) {
+      const id = store.armBulkEffect({ runId: `run-${effect}`, effect, title: effect, nextRunAt: new Date().toISOString() });
+      expect(loop.takeLease(id, effect)).toBe('claimed');
+      const row = leaseRow(a, id);
+      expect([effect, Date.parse(row.lease_until!) - Date.parse(row.lease_since!)]).toEqual([effect, ttl]);
+    }
+    backupTrigger(a, 'bk');
+    expect(loop.takeLease('bk', 'backup')).toBe('claimed');
+    const backup = leaseRow(a, 'bk');
+    expect(Date.parse(backup.lease_until!) - Date.parse(backup.lease_since!)).toBe(TTL);
+  });
+
   it('a bulk write renews it for its own lease, not the long one', async () => {
     const { tid, initial } = approvedRun(2);
     const h = host(initial, 'k001');
@@ -232,6 +250,45 @@ describe('a bulk write whose process died is taken over after the short lease', 
     h.release();
     await vi.waitFor(() => expect(err.mock.calls.some((c) => String(c[0]).includes('no longer holds its run lease'))).toBe(true), { timeout: 10_000 });
     expect(h.sent).toEqual(['k000', 'k002']);
+    expect(b.ledger.getStatus(runId)).toMatchObject({ applied: 2 });
+  });
+
+  it('a local writer that reports no send: the loop that stood still past its lease before the write writes nothing', async () => {
+    const { runId, tid, initial } = approvedRun(3);
+    const state = new Map(Object.entries(initial));
+    const writes: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let entered!: () => void;
+    const enteredP = new Promise<void>((r) => { entered = r; });
+    let hung = false;
+    // The loop stands still in its read of k001, right before its write: the write itself
+    // reports no send, so the lease is asked before it is called.
+    await routeWriter({
+      async read(key) {
+        if (key === 'k001' && !hung) { hung = true; entered(); await gate; }
+        return { absent: false, value: state.get(key)! };
+      },
+      async write(key, after) {
+        writes.push(key);
+        state.set(key, after.absent ? '' : after.value as string);
+        return 'ok';
+      },
+    });
+    const stalled = makeLoop(a, { heartbeatMs: 60_000, ttlMs: TTL, bulkTtlMs: 800 });
+    await stalled.tick();
+    await enteredP;
+    await sleep(900);
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    restores.push(() => { err.mockRestore(); });
+    await makeLoop(b).tick();
+    await vi.waitFor(() => expect(writes).toEqual(['k000', 'k002']), { timeout: 10_000 });
+    await vi.waitFor(() => expect(leaseRow(b, tid).last_run_status).not.toBeNull(), { timeout: 10_000 });
+
+    release();
+    await vi.waitFor(() => expect(err.mock.calls.some((c) => String(c[0]).includes('no longer holds its run lease'))).toBe(true), { timeout: 10_000 });
+    expect(writes).toEqual(['k000', 'k002']);
+    expect(state.get('k001')).toBe('v1');
     expect(b.ledger.getStatus(runId)).toMatchObject({ applied: 2 });
   });
 });

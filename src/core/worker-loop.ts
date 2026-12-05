@@ -194,6 +194,10 @@ const DEFAULT_INTERVAL_MS = 60_000; // 1 minute
  *  over the union, so an effect added to `BulkTriggerEffect` does not compile until listed here. */
 const BULK_EFFECT_KEYS: Record<BulkTriggerEffect, true> = { bulk_apply: true, bulk_undo: true, bulk_preview: true, bulk_judge: true };
 const BULK_EFFECTS: ReadonlySet<string> = new Set(Object.keys(BULK_EFFECT_KEYS));
+/** The bulk effects that write ({@link BULK_LEASE_TTL_MS}). A record over the union, so an effect
+ *  added to `BulkTriggerEffect` does not compile until it is decided here. */
+const SHORT_LEASE_KEYS: Record<BulkTriggerEffect, boolean> = { bulk_apply: true, bulk_undo: true, bulk_preview: false, bulk_judge: false };
+const SHORT_LEASE_EFFECTS: ReadonlySet<string> = new Set(Object.keys(SHORT_LEASE_KEYS).filter((k) => SHORT_LEASE_KEYS[k as BulkTriggerEffect]));
 
 /**
  * The run lease (engine.db v16): a running trigger renews it every heartbeat, and a lease
@@ -201,7 +205,7 @@ const BULK_EFFECTS: ReadonlySet<string> = new Set(Object.keys(BULK_EFFECT_KEYS))
  * tool call — one LLM turn may take ~40 minutes with its retries, and `ask_user`,
  * `spawn_agent` and `run_workflow` are unbounded. A timer cannot fire while synchronous
  * work blocks the event loop (`bash` ran `execSync` until it ran its command asynchronously),
- * which is why the lease is long, except a bulk run's ({@link BULK_LEASE_TTL_MS}). A lease
+ * which is why the lease is long, except a bulk write's ({@link BULK_LEASE_TTL_MS}). A lease
  * that lapses under a live run is reported as
  * interrupted by whichever process finds it, and the run is not started a second time —
  * except for an effect that resumes after loss ({@link RESUMES_AFTER_LOSS}), which another
@@ -217,12 +221,15 @@ const BULK_EFFECTS: ReadonlySet<string> = new Set(Object.keys(BULK_EFFECT_KEYS))
 const LEASE_HEARTBEAT_MS = 30_000;
 const LEASE_TTL_MS = 15 * 60_000;
 /**
- * The run lease of a bulk run ({@link BULK_EFFECTS}): four heartbeats, so a run whose process
- * died is taken over within minutes, not after the long lease. A bulk pass does not block the
- * loop for long (about 2 s at most for 5000 targets, measured), and a live bulk loop that still
- * loses its lease to another process records and sends nothing more: each send renews its
- * target's claim under the lease right before the request leaves (`BulkLedger.markSent`), and
- * each record holds the lease in the same statement.
+ * The run lease of a bulk write ({@link SHORT_LEASE_EFFECTS}: apply and undo): four heartbeats,
+ * so a write whose process died is taken over within minutes, not after the long lease. A live
+ * write loop can lose it too, when anything in its process blocks the event loop longer (its own
+ * pass, measured at about 2 s for 5000 targets; a backup's synchronous copy, about 22 s for a
+ * 500 MB database). Such a loop sends and records nothing more: each send renews its target's
+ * claim under the lease right before the request leaves (`BulkLedger.markSent`), and each record
+ * holds the lease in the same statement. The read phase (preview, judge) keeps the long lease:
+ * its reads, claims and paid calls are not fenced on the lease, so a short one would only let two
+ * processes run it side by side.
  */
 const BULK_LEASE_TTL_MS = 4 * LEASE_HEARTBEAT_MS;
 /** What a run the engine lost mid-way reads as — a RESULT; its run status is `interrupted`,
@@ -864,13 +871,13 @@ export class WorkerLoop {
     private readonly notificationRouter: NotificationRouter,
     private readonly intervalMs: number = DEFAULT_INTERVAL_MS,
     private readonly taskTimeoutMs: number = DEFAULT_TASK_TIMEOUT_MS,
-    /** The run lease's timing; only tests shorten it. `bulkTtlMs` is a bulk run's. */
+    /** The run lease's timing; only tests shorten it. `bulkTtlMs` is a bulk write's. */
     private readonly lease: { heartbeatMs: number; ttlMs: number; bulkTtlMs?: number | undefined } = { heartbeatMs: LEASE_HEARTBEAT_MS, ttlMs: LEASE_TTL_MS, bulkTtlMs: BULK_LEASE_TTL_MS },
   ) {}
 
   /** How long a run lease of this effect holds without a renewal. */
   #leaseTtl(effect: string | undefined): number {
-    return effect !== undefined && BULK_EFFECTS.has(effect) ? (this.lease.bulkTtlMs ?? BULK_LEASE_TTL_MS) : this.lease.ttlMs;
+    return effect !== undefined && SHORT_LEASE_EFFECTS.has(effect) ? (this.lease.bulkTtlMs ?? BULK_LEASE_TTL_MS) : this.lease.ttlMs;
   }
 
   /** Where a target this trigger's run sends to comes from, when its instruction does not count. */
