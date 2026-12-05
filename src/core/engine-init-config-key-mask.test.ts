@@ -101,9 +101,12 @@ describe('initSecrets — the api_key config.json keeps is masked when another v
 
   it('masks the file key also when config.json fails the config schema', () => {
     vi.stubEnv('ANTHROPIC_API_KEY', STORED);
-    const { store } = boot({ provider: 'not-a-provider', api_key: SKIPPED } as unknown as LynoxUserConfig);
+    const { store, userConfig } = boot({ provider: 'not-a-provider', api_key: SKIPPED } as unknown as LynoxUserConfig);
 
     expect(fileApiKey()).toBe(SKIPPED);
+    // The schema rejected the file: the engine runs without its fields.
+    expect(userConfig.provider).toBeUndefined();
+    expect(userConfig.api_key).toBe(STORED);
     expect(store!.maskSecrets(`a ${SKIPPED} b`)).not.toContain(SKIPPED);
   });
 

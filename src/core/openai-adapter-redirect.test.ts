@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { OpenAIAdapter, postFollowingSameOrigin } from './openai-adapter.js';
 import { reducedErrorText } from './error-egress.js';
+import { isRetryable } from './agent.js';
 
 /**
  * The OpenAI-compatible client follows a redirect in its own code: a 307/308 to the same origin is
@@ -123,7 +124,7 @@ describe('OpenAI-compatible endpoint redirects', () => {
     expect(reducedErrorText(err)).toBe('OpenAI-compatible API error 307: the endpoint redirected to another host, port or scheme; lynox did not follow it, so neither the key nor the conversation was sent there. If the endpoint moved, set its new address as the base URL');
   });
 
-  it('reports a failed same-origin hop in fixed words, not the runtime\'s', async () => {
+  it('reports a failed same-origin hop in fixed words, not the runtime\'s, and still retries it', async () => {
     const endpoint = await serve((req, res) => {
       if (req.url === '/v1/chat/completions') {
         res.writeHead(307, { Location: '/v2/chat/completions' });
@@ -138,6 +139,7 @@ describe('OpenAI-compatible endpoint redirects', () => {
     expect((err as Error).message).toBe('OpenAI-compatible API error: the redirect target could not be requested');
     // The runtime's failure stays as the cause, so a dropped connection is still read as transient.
     expect((err as Error).cause).toBeInstanceOf(Error);
+    expect(isRetryable(err)).toBe(true);
   });
 
   it('refuses a 302 to the same origin, which would turn the POST into a GET', async () => {
