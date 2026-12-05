@@ -1351,9 +1351,9 @@ export function bulkHostSplit(text: string, host: string | null): BulkSentencePa
 	return parts;
 }
 
-/** A host slot of {@link bulkHostSplit} with the short mark that follows it after a space (an
- *  ellipsis, a closing mark), so the page can keep the mark on the box's last line instead of
- *  leaving it alone on a line of its own. A longer word after the host stays text: it may wrap. */
+/** A host slot of {@link bulkHostSplit} with what follows it after a space when that is at most two
+ *  characters (an ellipsis, a closing mark, also a short word or number), so the page can keep it on
+ *  the box's last line instead of leaving it alone on a line of its own. A longer word stays text. */
 export type BulkHostGluedPart = { text: string } | { slot: true; tail: string };
 
 /** A text split as {@link bulkHostSplit} splits it, each host slot carrying the mark of at most

@@ -175,7 +175,10 @@ describe('the host in the sentences of a run\'s page', () => {
 		expect(glued?.classList.contains('whitespace-nowrap')).toBe(true);
 		expect(hostBoxes(glued ?? null)).toEqual([HOST]);
 		expect(glued?.textContent).toBe(`${HOST}\u00a0…`);
-		expect(glued?.querySelector('code[data-testid="bulk-host"]')?.parentElement?.classList.contains('max-w-[calc(100%-2ch)]')).toBe(true);
+		// The frame is a block in the line that holds the box within the room, and lets the host wrap
+		// inside it again, as the span around it does not.
+		const frame = glued?.querySelector('code[data-testid="bulk-host"]')?.parentElement;
+		expect(['inline-block', 'max-w-[calc(100%-2ch)]', 'whitespace-normal'].every((c) => frame?.classList.contains(c))).toBe(true);
 	});
 
 	it('names a system lynox names itself as text in that line, with no box', async () => {

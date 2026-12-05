@@ -9,7 +9,7 @@ import {
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
-	bulkKeyParts, BULK_KEY_PARTS_MAX,
+	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkHostGlued,
 } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
@@ -2620,13 +2620,18 @@ describe('every bulk sentence names the judging step with one word', () => {
 });
 
 describe('a host slot and the mark after it', () => {
-	it('carries a mark of up to two characters after a space with the slot, and leaves a longer word as text', async () => {
-		const { bulkHostGlued } = await import('./bulk-runs.js');
+	it('carries a mark of up to two characters after a space with the slot, and leaves a longer word as text', () => {
 		const host = 'shop-a.example.com';
 		expect(bulkHostGlued(`reads at ${host} …`, host)).toEqual([{ text: 'reads at ' }, { slot: true, tail: '…' }]);
 		expect(bulkHostGlued(`at ${host} ?! then`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '?!' }, { text: ' then' }]);
 		expect(bulkHostGlued(`at ${host} and more`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '' }, { text: ' and more' }]);
 		expect(bulkHostGlued(`at ${host}`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '' }]);
 		expect(bulkHostGlued(`at ${host} …`, null)).toEqual([{ text: `at ${host} …` }]);
+		// A mark right after the host, with no space, stays text; so does the host inside a longer name.
+		expect(bulkHostGlued(`at ${host}. …`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '' }, { text: '. …' }]);
+		// Each slot takes its own mark, a second one too.
+		expect(bulkHostGlued(`${host} … and ${host} …`, host)).toEqual([{ slot: true, tail: '…' }, { text: ' and ' }, { slot: true, tail: '…' }]);
+		// A mark outside the basic plane counts as one character.
+		expect(bulkHostGlued(`at ${host} 🙂 next`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '🙂' }, { text: ' next' }]);
 	});
 });

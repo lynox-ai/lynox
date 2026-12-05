@@ -796,9 +796,9 @@
 <!-- The host the planner set, boxed as code wherever it stands among the page's words. -->
 {#snippet hostBox()}<BulkHost value={host ?? ''} />{/snippet}
 <!-- A text of the page that names the host among its words: the host boxed wherever it stands. -->
-<!-- The working line keeps its closing mark on the box's last line: the box leaves room for it, and nothing breaks between them. -->
-{#snippet hostTextGlued(text: string)}{#each bulkHostGlued(text, host) as part, i (i)}{#if 'slot' in part}{#if part.tail !== ''}<span class="whitespace-nowrap" data-testid="bulk-host-glued"><span class="inline-block max-w-[calc(100%-2ch)]">{@render hostBox()}</span>{`\u00a0${part.tail}`}</span>{:else}{@render hostBox()}{/if}{:else}{part.text}{/if}{/each}{/snippet}
 {#snippet hostText(text: string)}{#each bulkHostSplit(text, host) as part, i (i)}{#if 'slot' in part}{@render hostBox()}{:else}{part.text}{/if}{/each}{/snippet}
+<!-- The working line keeps its closing mark on the box's last line: box and mark do not break apart, the box leaves room for the mark, and inside the box the host wraps as everywhere else. -->
+{#snippet hostTextGlued(text: string)}{#each bulkHostGlued(text, host) as part, i (i)}{#if 'slot' in part}{#if part.tail !== ''}<span class="whitespace-nowrap" data-testid="bulk-host-glued"><span class="inline-block max-w-[calc(100%-2ch)] whitespace-normal">{@render hostBox()}</span>{`\u00a0${part.tail}`}</span>{:else}{@render hostBox()}{/if}{:else}{part.text}{/if}{/each}{/snippet}
 {#snippet ruleOrigin(step: 'start' | 'restart' | 'approve')}{#if run?.ruleFromArtifact}{@const title = bulkArtifactTitle(run.ruleFromArtifact.title)}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-from-artifact"><MarkedLine text={title !== null ? tf(bulkRuleFromArtifactKey(step, true), { title: shownValue(title) }) : t(bulkRuleFromArtifactKey(step, false))} mono={false} /></p>{:else}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-drafted">{t(`bulk.${step}.rule_drafted`)}</p>{/if}{/snippet}
 {#snippet sentence(parts: BulkSentencePart[], fields: readonly string[])}{#each parts as part, i (i)}{#if 'slot' in part}{@render fieldNames(fields)}{:else}{part.text}{/if}{/each}{/snippet}
 <!-- A sentence of the page split at its placeholders: the host boxed, the target's name and the field
