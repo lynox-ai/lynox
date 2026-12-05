@@ -4,9 +4,9 @@ import { fileURLToPath } from 'node:url';
 
 /**
  * The chat field's placeholder while a run is going. The field is narrow on a phone, and a
- * placeholder that wraps has its second line cut off. The field's other placeholders fit
- * there, so the one during a run is held to their length: no longer than the longest of
- * them, in each language.
+ * placeholder that wraps has its second line cut off. The field's everyday placeholders,
+ * `chat.placeholder` and `chat.placeholder_answer`, fit there, so the one during a run is
+ * held to their length: no longer than the longer of the two, in each language.
  *
  * Read as text: importing `i18n.svelte.ts` outside Svelte throws on `$state`.
  */
@@ -15,9 +15,9 @@ const i18n = readFileSync(fileURLToPath(new URL('./i18n.svelte.ts', import.meta.
 function text(key: string, lang: 'de' | 'en'): string {
 	const lines = i18n.split('\n').filter((l) => l.includes(`'${key}':`));
 	expect(lines, `exactly one i18n entry ${key}`).toHaveLength(1);
-	const m = new RegExp(`${lang}: '([^']*)'`).exec(lines[0] ?? '');
+	const m = new RegExp(`\\b${lang}:\\s*'((?:[^'\\\\]|\\\\.)*)'`).exec(lines[0] ?? '');
 	expect(m, `${key} has a ${lang} text`).not.toBeNull();
-	return m?.[1] ?? '';
+	return (m?.[1] ?? '').replace(/\\(.)/g, '$1');
 }
 
 describe('the chat field during a run', () => {
