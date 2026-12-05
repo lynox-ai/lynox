@@ -44,6 +44,7 @@ vi.mock('../../core/metered-request.js', async (importActual) => {
   return { ...actual, reportMeteredCost: (...args: unknown[]) => mockReportMeteredCost(...args) };
 });
 
+import { WORKFLOW_NOT_SHARED_REFUSAL } from '../../core/plan-chat-words.js';
 import {
   runWorkflowTool,
   workflowUnderRunCeiling,
@@ -76,6 +77,10 @@ import type { WorkflowAuthorship } from '../../core/workflow-store.js';
 import { WORKFLOW_OF_ANOTHER_REFUSAL, WORKFLOW_UNREADABLE_FOR_MANDATE_REFUSAL } from '../../orchestrator/run-source.js';
 
 /** The authorship row of a workflow the owner made (no mandate mark). */
+/** The origin reads `run_workflow` judges its caller by (`planHiddenFromReader`): a workflow that
+ *  ran from no chat, which hides nothing from anyone. */
+const RAN_FROM_NO_CHAT = { getWorkflowExact: () => undefined, getWorkflowOriginChats: () => [] as string[] };
+
 const OWNER_AUTHORSHIP: WorkflowAuthorship = {
   createdBy: null, createdMandateId: null, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null, createdAt: '2026-11-01T00:00:00.000Z',
   coveredCreatedBy: null, coveredCreatedId: null, coveredCreatedAt: null, coveredEditedBy: null, coveredEditedId: null, coveredEditedAt: null,
@@ -2880,7 +2885,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       // A stored workflow a mandate runs writes its run row first (660b): without a log it would not run.
       (agent.toolContext as Record<string, unknown>)['auditLog'] = { record: vi.fn() };
       // The owner's workflow, which a mandate runs as itself (1100): one whose authorship cannot be read it may not run.
-      (agent.toolContext as Record<string, unknown>)['runHistory'] = { getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getAvgStepCostByModelTier: () => undefined, getWorkflowAuthorship: () => OWNER_AUTHORSHIP };
+      (agent.toolContext as Record<string, unknown>)['runHistory'] = { getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getAvgStepCostByModelTier: () => undefined, getWorkflowAuthorship: () => OWNER_AUTHORSHIP };
       return agent;
     }
 
@@ -3155,7 +3160,7 @@ describe('the run row of a stored workflow run from a chat', () => {
     // The owner's stamp, as the run history reads it (`workflow-stamp.ts`): here it holds exactly
     // when the definition carries one, so `confirmedAt` alone decides, as before the digest.
     ctx['runHistory'] = {
-      getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: marked, getWorkflowAuthorship: () => OWNER_AUTHORSHIP,
+      getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: marked, getWorkflowAuthorship: () => OWNER_AUTHORSHIP,
       workflowStampState: (p: { confirmedAt?: string }) => (p.confirmedAt ? 'holds' : 'unconfirmed'), workflowStampDigest: () => 'digest-1',
     };
     ctx['auditLog'] = opts.log === 'none' ? null : { record: (e: Rec) => { if (opts.log === 'throws') throw new Error('disk full'); recs.push(e); } };
@@ -3231,6 +3236,61 @@ describe('the run row of a stored workflow run from a chat', () => {
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     await runWorkflowTool.handler({ workflow_id: seed({ id: 'mueller-invoices' }) }, agent);
     expect(recs[0]!.target).toBe('one_shot=yes');
+  });
+
+  // A workflow that is not saved and ran from the owner's contained chat: a person with access may
+  // not read that chat, so its steps (that chat's words) do not run for them, nor come back.
+  function hiddenFrom(agent: IAgent, chats: readonly string[]): void {
+    const ctx = agent.toolContext as Record<string, unknown>;
+    const history = ctx['runHistory'] as Record<string, unknown>;
+    history['getWorkflowOriginChats'] = () => [...chats];
+    // Whole reads, so a refusal below comes from the contained chat, not from a read that failed.
+    history['getPipelineRunOrigins'] = () => new Map<string, string>();
+    ctx['containment'] = { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((i) => i === 'chat-owner')) };
+    ctx['threadStore'] = { getThread: () => ({ created_by: 'owner' }) };
+  }
+
+  it.each([
+    ['a run', {}],
+    ['a retry', { retry: true }],
+  ] as const)('refuses %s of an unsaved workflow from the owner\'s contained chat to a person with access before anything runs, is echoed or removed', async (_label, extra) => {
+    const { agent, recs, marked } = agentAs(HELPER);
+    hiddenFrom(agent, ['chat-owner']);
+    const id = seed();
+    const out = await runWorkflowTool.handler({ workflow_id: id, ...extra }, agent);
+    expect(out).toBe(`Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`);
+    expect(mockRunManifest).not.toHaveBeenCalled();
+    expect(mockRetryManifest).not.toHaveBeenCalled();
+    expect(mockValidateManifest).not.toHaveBeenCalled();
+    expect(marked).not.toHaveBeenCalled();
+    expect(recs).toEqual([]);
+    // The definition is still there, as it was.
+    expect(getPipeline(id)?.executed).toBe(false);
+    expect(out).not.toContain('do one thing');
+  });
+
+  it('refuses it when the chats it ran from cannot be read (fail-closed)', async () => {
+    const { agent, marked } = agentAs(HELPER);
+    hiddenFrom(agent, []);
+    ((agent.toolContext as Record<string, unknown>)['runHistory'] as Record<string, unknown>)['getWorkflowOriginChats'] = () => { throw new Error('database is locked'); };
+    const id = seed();
+    expect(await runWorkflowTool.handler({ workflow_id: id }, agent)).toBe(`Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`);
+    expect(mockRunManifest).not.toHaveBeenCalled();
+    expect(marked).not.toHaveBeenCalled();
+    expect(getPipeline(id)).toBeDefined();
+  });
+
+  it('CONTROL: runs it for the owner, and for a person with access when it ran from an open chat or is saved', async () => {
+    for (const [principal, chats, template] of [[OWNER_PRINCIPAL, ['chat-owner'], false], [HELPER, ['chat-open'], false], [HELPER, ['chat-owner'], true]] as const) {
+      _resetPipelineStore();
+      mockRunManifest.mockReset();
+      mockRunManifest.mockResolvedValueOnce(makeRunState());
+      const { agent } = agentAs(principal);
+      hiddenFrom(agent, chats);
+      const out = await runWorkflowTool.handler({ workflow_id: seed({ template }) }, agent);
+      expect(out, JSON.stringify([principal, chats, template])).not.toContain(WORKFLOW_NOT_SHARED_REFUSAL);
+      expect(mockRunManifest, JSON.stringify([principal, chats, template])).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('writes no row for the owner, and none for a run inside a plan\'s run', async () => {
@@ -3372,7 +3432,7 @@ describe('a stored workflow run from a chat follows its author (1100)', () => {
   function agentAs(principal: unknown, authorship: () => WorkflowAuthorship | undefined): IAgent {
     const agent = makePipelineAgent();
     const ctx = agent.toolContext as Record<string, unknown>;
-    ctx['runHistory'] = { getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
+    ctx['runHistory'] = { getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
     ctx['auditLog'] = { record: vi.fn() };
     (agent as unknown as Record<string, unknown>)['principal'] = principal;
     return agent;
@@ -3467,7 +3527,7 @@ describe('a stored workflow run from a chat follows its author: retry, log, ways
     const agent = makePipelineAgent();
     const recs: Rec[] = [];
     const ctx = agent.toolContext as Record<string, unknown>;
-    ctx['runHistory'] = { getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
+    ctx['runHistory'] = { getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
     ctx['auditLog'] = { record: (e: Rec) => { recs.push(e); } };
     (agent as unknown as Record<string, unknown>)['principal'] = principal;
     return { agent, recs };

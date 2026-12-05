@@ -61,6 +61,9 @@ export function planHiddenFromReader(reader: RequestPrincipal, reads: ReaderRead
   return planChatUnreadable(trigger, reads.history, (ids) => chatsReaderCannotRead(reader, reads.history, reads.containment, reads.threads, ids));
 }
 
+/** What `run_workflow` answers a person with access for a workflow from a chat not shared with them. */
+export const WORKFLOW_NOT_SHARED_REFUSAL = 'Not run: this workflow comes from a chat that is not shared with you. The owner of this instance can run it.';
+
 /** What a reader who may not read a workflow run's chat is told in place of the run. */
 export const RUN_NOT_SHARED_REFUSAL = 'Not shown: this run comes from a chat that is not shared with you. The owner of this instance can read it.';
 

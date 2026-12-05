@@ -268,7 +268,8 @@ leftOut = false): string {
   // Both are cleaned like every other rendered field. Neither is reachable with
   // a line break today, but each is safe because of an invariant enforced two
   // modules away for a different reason and written down nowhere near here.
-  if (t.pipeline_id) parts.push(`workflow ${clean(t.pipeline_id)}`);
+  // Not for a plan whose words the reader may not read: its whole id would let them run it.
+  if (t.pipeline_id && !leftOut) parts.push(`workflow ${clean(t.pipeline_id)}`);
   // A schedule whose EFFECT is to run a workflow and which has none is broken
   // as a matter of its own record, not by inference: the WorkerLoop dispatches
   // on `effect`, so this one dispatches to a workflow that is not there.
@@ -986,7 +987,13 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
       if (input.title !== undefined || input.description !== undefined) {
         const target = managerRef.getTrigger(input.task_id, scopeFilter);
         if (target) {
-          const scan = detectInjectionAttempt(`${input.title ?? target.title}\n${input.description ?? target.description ?? ''}`);
+          // A reader who may not read the plan's words (`planHidden`) has its own text scanned only:
+          // naming the patterns the stored words match would tell them what those words hold. This
+          // judges what the refusal says, not whether the edit may be made.
+          const hiddenWords = taskReaderOf(agent).planHidden(target);
+          const scan = detectInjectionAttempt(hiddenWords
+            ? `${input.title ?? ''}\n${input.description ?? ''}`
+            : `${input.title ?? target.title}\n${input.description ?? target.description ?? ''}`);
           if (scan.detected) {
             return `Error: refused to update this trigger — its title and description as they would stand after this edit matched prompt-injection patterns (${scan.patterns.join(', ')}); a stored field this call did not change counts too, because the run prompt joins them. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
           }
