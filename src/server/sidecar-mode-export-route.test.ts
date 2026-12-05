@@ -1217,6 +1217,26 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       expect(target.importer!.isActive).toBe(false);
     });
 
+    it('heard before the export: the data is not even packed', { timeout: 30_000 }, async () => {
+      setShellIsolationForTest(sidecar);
+      target.abort = 'real';
+      let answer = (): void => undefined;
+      target.holdCompletion = new Promise<void>((r) => { answer = r; });
+      const { MigrationExporter } = await import('../core/migration-export.js');
+      const packed = vi.spyOn(MigrationExporter.prototype, 'export');
+      try {
+        // The closed connection has reached this instance before the target answers.
+        await cancelWhen(() => target.steps.includes('completion'), async () => {
+          await new Promise((r) => setTimeout(r, 50));
+          answer();
+        });
+        expect(packed).not.toHaveBeenCalled();
+        expect(count('manifest')).toBe(0);
+      } finally {
+        packed.mockRestore();
+      }
+    });
+
     it('before the stream opened: nothing goes to the target', { timeout: 30_000 }, async () => {
       setShellIsolationForTest(sidecar);
       const guard = await import('../core/network-guard.js');
