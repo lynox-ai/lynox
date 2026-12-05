@@ -649,7 +649,8 @@
 	function fmtDate(iso: string): string {
 		// The time is written by `clockTime`, as on the schedule line beside it, so a card has one form.
 		const d = new Date(iso);
-		if (Number.isNaN(d.getTime())) return d.toLocaleString();
+		// A time the engine handed over that is not one reads as unknown, in the card's own language.
+		if (Number.isNaN(d.getTime())) return t('tasks.date_unknown');
 		const locale = getLocale();
 		const day = d.toLocaleDateString(locale === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric' });
 		return `${day}, ${clockTime(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`, locale)}`;

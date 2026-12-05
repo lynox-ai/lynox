@@ -2902,6 +2902,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'tasks.no_tasks_hint': { de: 'Sag lynox im Chat z.B. "Erstelle einen wöchentlichen Report-Task"', en: 'Tell lynox in chat e.g. "Create a weekly report task"' },
 	'tasks.next_run': { de: 'Nächster Lauf', en: 'Next run' },
 	'tasks.last_run': { de: 'Letzter Lauf', en: 'Last run' },
+	'tasks.date_unknown': { de: 'Datum unbekannt', en: 'Date unknown' },
 	'tasks.run_failed': { de: 'fehlgeschlagen', en: 'failed' },
 	'tasks.run_timeout': { de: 'nach dem Zeitlimit abgebrochen', en: 'cut off at the time limit' },
 	'tasks.due_since': { de: 'Fällig seit', en: 'Due since' },
