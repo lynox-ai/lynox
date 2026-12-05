@@ -267,6 +267,64 @@ describe('TriggerStore — what the creating session had taken in', () => {
   });
 });
 
+describe('TriggerStore — who wrote a trigger\'s text', () => {
+  const tmpDirs: string[] = [];
+  const engines: EngineDb[] = [];
+  afterEach(() => {
+    for (const e of engines) { try { e.close(); } catch { /* already closed */ } }
+    engines.length = 0;
+    for (const dir of tmpDirs) rmSync(dir, { recursive: true, force: true });
+    tmpDirs.length = 0;
+  });
+  function make(): { store: TriggerStore; textBy: (id: string) => string | null } {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-trgt-'));
+    tmpDirs.push(dir);
+    const engine = new EngineDb(join(dir, 'engine.db'), '');
+    engines.push(engine);
+    const textBy = (id: string): string | null => (engine.getDb().prepare('SELECT text_by FROM triggers WHERE id = ?').get(id) as { text_by: string | null }).text_by;
+    return { store: new TriggerStore(engine), textBy };
+  }
+  const plan = (store: TriggerStore): void => {
+    store.insert({ id: 't', title: 'Report', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', textBy: 'owner' });
+  };
+
+  it('a title change without a writer clears the recorded one', () => {
+    const { store, textBy } = make();
+    plan(store);
+    expect(textBy('t'), 'positive control: recorded at insert').toBe('owner');
+    expect(store.updateFields('t', { title: 'Report v2' })).toBe(true);
+    expect(store.getById('t')?.title).toBe('Report v2');
+    expect(textBy('t')).toBeNull();
+  });
+
+  it('a title or description change with a writer records that writer', () => {
+    const { store, textBy } = make();
+    plan(store);
+    store.updateFields('t', { title: 'Report v2', textBy: 'lynox' });
+    expect(textBy('t')).toBe('lynox');
+    store.updateFields('t', { description: 'every Monday', textBy: 'mandate:h@x.ch' });
+    expect(textBy('t')).toBe('mandate:h@x.ch');
+  });
+
+  it('a change that leaves the text alone keeps the writer, also when a writer is passed', () => {
+    const { store, textBy } = make();
+    plan(store);
+    expect(store.updateFields('t', { scheduleCron: '0 10 * * 1', status: 'in_progress', textBy: 'lynox' })).toBe(true);
+    expect(store.getById('t'), 'positive control: the change landed').toMatchObject({ schedule_cron: '0 10 * * 1', status: 'in_progress' });
+    expect(textBy('t')).toBe('owner');
+  });
+
+  it('a re-write of the same text without a writer (a re-armed bulk run) keeps the one recorded', () => {
+    // The same title again: a re-arm or a backfill that carries the row's text over, not a new text.
+    const { store, textBy } = make();
+    const id = store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk', nextRunAt: '2026-01-01T00:00:00.000Z' });
+    engines[0]!.getDb().prepare("UPDATE triggers SET text_by = 'owner' WHERE id = ?").run(id);
+    expect(store.armBulkEffect({ runId: 'r1', effect: 'bulk_apply', title: 'Bulk', nextRunAt: '2026-02-01T00:00:00.000Z' })).toBe(id);
+    expect(store.getById(id), 'positive control: the re-arm wrote the row').toMatchObject({ title: 'Bulk', next_run_at: '2026-02-01T00:00:00.000Z' });
+    expect(textBy(id)).toBe('owner');
+  });
+});
+
 describe('TriggerStore — the model tier a trigger runs at', () => {
   const tmpDirs: string[] = [];
   const engines: EngineDb[] = [];

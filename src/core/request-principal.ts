@@ -100,6 +100,14 @@ export function workflowAuthorTag(runId: string | undefined): string {
 export const UNKNOWN_RUN_TAG = 'unknown';
 
 /**
+ * The writer a trigger records in `text_by` when the model wrote its title or description through
+ * a tool. It names no principal: whoever's turn it was, the words are the model's, and a surface
+ * that shows the text says so. A person who enters the text over the API is recorded by
+ * {@link principalTag} instead.
+ */
+export const MODEL_TEXT_AUTHOR = 'lynox';
+
+/**
  * Whether a recorded tag names a run rather than a person: a trigger's run, a workflow step, or a
  * run whose author is not known. A trigger such a run created or rewrote acts for the owner (it is
  * not someone else's plan), but its instruction is not words the owner wrote

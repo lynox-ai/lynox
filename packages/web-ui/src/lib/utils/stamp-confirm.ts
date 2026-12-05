@@ -32,6 +32,11 @@ export interface StampPreview {
 	/** The address of the mandate the plan acts for; null when it acts for none. */
 	by: string | null;
 	/**
+	 * Who wrote the title and description (`lynox`, `owner` or `mandate:<address>`), for the heading
+	 * above them (`planTextHeading`). Not part of `expect`. Null when nothing names a writer.
+	 */
+	text_by?: string | null | undefined;
+	/**
 	 * For a workflow schedule: its name, whether it is confirmed, and whether the person it runs for
 	 * lost access (absent from an older engine: not ended). Null for any other.
 	 */
@@ -70,6 +75,8 @@ export function readPreview(raw: unknown): StampPreview | null {
 	// reads as "only you". The preview is taken as sent, like every other field.
 	const a = raw['asks'];
 	if (a !== undefined && a !== null && !(typeof a === 'string' && a !== '')) return null;
+	// `text_by` is not checked here: it only picks the heading (`planTextHeading`), which reads an
+	// absent value or one of another shape (an older engine) as no known writer, not as a fault.
 	return raw as unknown as StampPreview;
 }
 

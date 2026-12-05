@@ -182,6 +182,17 @@ describe('a paused plan taken over has no mandate member and is the owner’s', 
       .toEqual([{ actor_kind: 'owner', target: 'trigger=p mandates=g-h@x.ch' }]);
   });
 
+  it('keeps who wrote the plan\'s text: the takeover covers the marks and stamps, it writes no text', () => {
+    const b = box();
+    plan(b, 'p', { by: 'h@x.ch' });
+    b.db.prepare("UPDATE triggers SET text_by = ? WHERE id = 'p'").run(tag('h@x.ch'));
+    ended(b, 'h@x.ch');
+    pause(b, 'p', 'h@x.ch');
+    expect(take(b, 'p').kind, 'positive control: taken over').toBe('taken_over');
+    const r = row(b, 'p');
+    expect([r['confirmed_by'], r['covered_created_by'], r['text_by']]).toEqual(['owner', tag('h@x.ch'), tag('h@x.ch')]);
+  });
+
   it('a mark with no time (from before the column) is covered whole, the null compared as a value', () => {
     const b = box();
     plan(b, 'p', { by: 'h@x.ch' });
