@@ -1141,7 +1141,8 @@ const WOO_PRODUCT_ID = /\/wp-json\/wc\/v3\/products\/(\d+)\/?$/;
 function bulkWooProductId(key: string): string | null {
 	let path: string;
 	try { path = new URL(key).pathname; } catch { return null; }
-	return WOO_PRODUCT_ID.exec(path)?.[1] ?? null;
+	// Leading zeros are not part of the id WooCommerce shows and writes (`products/0011` is product 11).
+	return WOO_PRODUCT_ID.exec(path)?.[1]?.replace(/^0+(?=\d)/, '') ?? null;
 }
 
 /** The probe's target as its sentence names it (U-550): by the title the store's read answered, in
@@ -1162,9 +1163,18 @@ export function bulkProbeTarget(targetSystem: string, target: { key: string; tit
 }
 
 /** A name cut at its spaces, each piece keeping the spaces that end it: the box wraps only there
- *  (U-423(1)), and a piece longer than the line breaks inside it. */
+ *  (U-423(1)), and a piece longer than the line breaks inside it. A no-break space stays inside its
+ *  piece: the store put it there so the line does not break (`0,8 l`). */
 export function bulkNameWords(name: string): string[] {
-	return name.match(/\S+\s*|\s+/g) ?? [];
+	return name.match(/[^ \t\n\r]+[ \t\n\r]*|[ \t\n\r]+/g) ?? [];
+}
+
+/** The room the probe's name box leaves on its last line for what is bound to it (U-550): the no-break
+ *  space and „(ID n)“ (seven characters besides the digits) and one punctuation mark. Null: none, the
+ *  box may take the full width. */
+export function bulkProbeNameRoom(id: string | null, bound: boolean): string | null {
+	const chars = (id !== null ? id.length + 7 : 0) + (bound ? 1 : 0);
+	return chars === 0 ? null : `calc(100% - ${String(chars)}ch)`;
 }
 
 /** The fields a Shopify run writes or its judge reads (U-140), each with the i18n key of its readable name. */

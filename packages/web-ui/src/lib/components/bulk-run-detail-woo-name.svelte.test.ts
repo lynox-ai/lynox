@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
-import { bulkBindAfter, bulkNameWords, bulkProbeTarget, bulkVisibleText } from './bulk-runs.js';
+import { bulkBindAfter, bulkNameWords, bulkProbeNameRoom, bulkProbeTarget, bulkVisibleText } from './bulk-runs.js';
 
 // The probe sentence names its target as U-550 says: the name the store's read answered in the value
 // box, a WooCommerce product's id after it; without a name „Produkt <Zahl>“ for a Shopify product, else
@@ -116,6 +116,22 @@ describe('bulkProbeTarget', () => {
 		expect(bulkNameWords('Teekanne Gusseisen-Set 0,8 l')).toEqual(['Teekanne ', 'Gusseisen-Set ', '0,8 ', 'l']);
 		expect(bulkNameWords('a.b/c')).toEqual(['a.b/c']);
 	});
+
+	it('keeps a no-break space inside its piece', () => {
+		expect(bulkNameWords('Kanne 0,8\u00A0l')).toEqual(['Kanne ', '0,8\u00A0l']);
+	});
+
+	it('reads a WooCommerce id without its leading zeros', () => {
+		expect(bulkProbeTarget(`http:${HOST}`, { key: `https://${HOST}/wp-json/wc/v3/products/0011`, title: 'Kanne' }, i18nStub)).toEqual({ kind: 'name', name: 'Kanne', id: '11' });
+		expect(bulkProbeTarget(`http:${HOST}`, { key: `https://${HOST}/wp-json/wc/v3/products/0`, title: 'Kanne' }, i18nStub)).toEqual({ kind: 'name', name: 'Kanne', id: '0' });
+	});
+
+	it('leaves room on the name box\'s last line for an id of any length and a bound mark', () => {
+		expect(bulkProbeNameRoom(null, false)).toBeNull();
+		expect(bulkProbeNameRoom(null, true)).toBe('calc(100% - 1ch)');
+		expect(bulkProbeNameRoom('11', false)).toBe('calc(100% - 9ch)');
+		expect(bulkProbeNameRoom('48213', true)).toBe('calc(100% - 13ch)');
+	});
 });
 
 describe('bulkBindAfter (U-550 N1)', () => {
@@ -140,6 +156,25 @@ describe('the probe sentence (U-550)', () => {
 		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')?.tagName).toBe('BDI');
 		expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')?.textContent).toBe('(ID 11)');
 		expect(sentence()?.textContent).not.toContain('/wp-json/');
+	});
+
+	it('sizes the name box by the id it leaves room for, five digits included', async () => {
+		const key = `https://${HOST}/wp-json/wc/v3/products/48213`;
+		run = makeRun({ probe: { key, fields: ['regular_price'] } });
+		targets = [wooTarget('Teekanne Gusseisen 0,8 l', key)];
+		await render();
+		const box = sentence()?.querySelector<HTMLElement>('[data-testid="bulk-probe-name"]');
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')?.textContent).toBe('(ID 48213)');
+		expect(box?.style.maxWidth).toBe('calc(100% - 13ch)');
+	});
+
+	it('leaves a host box that nothing is bound to free to take the full width', async () => {
+		await render();
+		const hosts = [...(sentence()?.querySelectorAll('[data-testid="bulk-host"]') ?? [])];
+		expect(hosts).toHaveLength(1);
+		expect(hosts[0]!.closest('[data-testid="bulk-bound"]')).toBeNull();
+		expect(hosts[0]!.className).not.toContain('whitespace-normal');
+		expect(hosts[0]!.className).toContain('max-w-full');
 	});
 
 	it('says the id in English the same way', async () => {
