@@ -883,7 +883,10 @@ function workerFor(opts: { ack?: boolean; token?: string | null; costUsd?: numbe
     getSecretStore: () => ({ resolve: (k: string) => (k === 'SHOP_TOKEN' ? token : opts.secrets?.[k] ?? null) }),
     getToolContext: () => ({ ...createToolContext({}), vaultNameBindings: bindingsAsMigrated(apiStore) }),
     getAuditLog: () => opts.auditLog ?? null,
-    getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => { opts.beforeRearm?.(); return triggers.updateFields(id, p); } }),
+    getRunHistory: () => ({
+      updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => { opts.beforeRearm?.(); return triggers.updateFields(id, p, o); },
+      underTriggerLease: triggers.underLease.bind(triggers),
+    }),
     getUserConfig: () => ({}),
     getEngineDb: () => null,
     getMandateEnds: () => null,
@@ -963,7 +966,10 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         getSecretStore: () => ({ resolve: (k: string) => (k === 'SHOP_TOKEN' ? TOKEN : null) }),
         getToolContext: () => ({ ...createToolContext({}), vaultNameBindings: bindingsAsMigrated(apiStore) }),
         getAuditLog: () => null,
-        getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+        getRunHistory: () => ({
+          updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => triggers.updateFields(id, p, o),
+          underTriggerLease: triggers.underLease.bind(triggers),
+        }),
         getUserConfig: () => ({}),
         getEngineDb: () => null,
         getMandateEnds: () => null,

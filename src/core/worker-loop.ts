@@ -2950,6 +2950,18 @@ export class WorkerLoop {
   }
 
   /**
+   * Run `write` while this loop holds the trigger's run lease. False when another holder has it:
+   * a loop another engine process took the trigger over from leaves the run to that loop, which
+   * reads it on, and the write does not happen. Without a run history there is no lease to hold,
+   * and `write` runs.
+   */
+  #underRunLease(task: TriggerRecord, write: () => void): boolean {
+    const history = this.engine.getRunHistory();
+    if (!history) { write(); return true; }
+    return history.underTriggerLease(task.id, this.leaseHolder, write).held;
+  }
+
+  /**
    * The ledger a bulk tick works on, and the stop it reads. While bulk runs are on: the live
    * ledger and the run's own signal. While they are OFF (`Engine._applyBulkSwitch`, or a boot
    * after the control plane removed the flag): the switched-off ledger with the owner's stop
@@ -3097,12 +3109,15 @@ export class WorkerLoop {
       // handler's fixed sentence, never the raw error the dispatch would report; the run is then
       // halted by its next status read.
       let reason: string | null | undefined;
+      let displaced = false;
       try {
-        ledger.haltPreview(task.bulk_run_id, BULK_HALT_REASONS.unavailable);
-        reason = ledger.getStatus(task.bulk_run_id)?.haltReason;
+        const runId = task.bulk_run_id;
+        displaced = !this.#underRunLease(task, () => { ledger.haltPreview(runId, BULK_HALT_REASONS.unavailable); });
+        if (!displaced) reason = ledger.getStatus(runId)?.haltReason;
       } catch (haltErr: unknown) {
         void import('./error-reporting.js').then(({ captureError }) => captureError(haltErr)).catch(() => {});
       }
+      if (displaced) { logDisplaced(task, err); return; }
       const say = this.#bulkNotices();
       this.recordAndNotify(task, reason ? say.halted('preview', reason) : say.previewEnded, false);
       return;
@@ -3131,11 +3146,14 @@ export class WorkerLoop {
         this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped');
         return;
       }
-      this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success');
+      // A loop another engine process took the trigger over from books nothing and says so once.
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
+      // Under this loop's lease, as `executeBulk` re-arms: a loop another engine process took
+      // the trigger over from does not set the trigger that loop runs under.
       this.engine.getRunHistory()?.updateTrigger(task.id, {
         status: 'open',
         nextRunAt: new Date(outcome.retryAt ?? Date.now()).toISOString(),
-      });
+      }, { leaseHolder: this.leaseHolder });
       return;
     }
     if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview'); return; }
@@ -3217,12 +3235,14 @@ export class WorkerLoop {
       // reaches the tracker like the judge's own. The next status read halts an external run
       // (`freeDeadReads` reads `http:` runs only); an internal one stays planned and unhalted.
       let reason: string | null | undefined;
+      let displaced = false;
       try {
-        ledger.haltPreview(runId, BULK_HALT_REASONS.unavailable);
-        reason = ledger.getStatus(runId)?.haltReason;
+        displaced = !this.#underRunLease(task, () => { ledger.haltPreview(runId, BULK_HALT_REASONS.unavailable); });
+        if (!displaced) reason = ledger.getStatus(runId)?.haltReason;
       } catch (haltErr: unknown) {
         void import('./bulk-judge.js').then(({ judgeErrorForTracker }) => capture(judgeErrorForTracker(haltErr))).catch(() => {});
       }
+      if (displaced) { logDisplaced(task, err); return; }
       const say = this.#bulkNotices();
       this.recordAndNotify(task, reason ? say.halted('judge', reason) : say.judgeEnded, false);
       return;
@@ -3234,11 +3254,12 @@ export class WorkerLoop {
         this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped');
         return;
       }
-      this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success');
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
+      // Under this loop's lease: see `executeBulkPreview`.
       this.engine.getRunHistory()?.updateTrigger(task.id, {
         status: 'open',
         nextRunAt: new Date(outcome.retryAt ?? Date.now()).toISOString(),
-      });
+      }, { leaseHolder: this.leaseHolder });
       return;
     }
     if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge'); return; }
