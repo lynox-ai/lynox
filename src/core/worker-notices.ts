@@ -214,6 +214,13 @@ export interface WorkerNotices {
    * itself is in the body. Owner and mandates alike.
    */
   readonly titleWithNote: (name: string) => string;
+  /**
+   * The name a run's push gives a plan in place of its title, on the devices of the people with
+   * access, where the plan's workflow ran from a chat not all of them may read (`planChatUnreadable`).
+   * Short: a lock screen cuts a title, and it stands after the run's mark and after `titleWithNote`.
+   * The owner and the person the plan runs for keep the title.
+   */
+  readonly unsharedChatPlan: string;
   readonly chipRunAgain: string;
   readonly chipRetry: string;
   readonly chipExplain: string;
@@ -535,6 +542,7 @@ const EN: WorkerNotices = Object.freeze({
     ended: 'The run ended.',
   } satisfies Record<MemberEnd, string>)[end]} It was not allowed to use one of the connections, so its result may be incomplete. Contact the owner of this instance.`,
   titleWithNote: (name: string) => `With a note: ${name}`,
+  unsharedChatPlan: 'Plan from an unshared chat',
   chipRunAgain: 'Run again',
   chipRetry: 'Retry',
   chipExplain: 'Explain',
@@ -730,6 +738,7 @@ const DE: WorkerNotices = Object.freeze({
     ended: 'Der Lauf ist beendet.',
   } satisfies Record<MemberEnd, string>)[end]} Eine Verbindung durfte er nicht nutzen, darum kann sein Ergebnis unvollständig sein. Wende dich an den Inhaber dieser Instanz.`,
   titleWithNote: (name: string) => `Mit Hinweis: ${name}`,
+  unsharedChatPlan: 'Plan aus einem nicht geteilten Chat',
   chipRunAgain: 'Erneut ausführen',
   chipRetry: 'Erneut versuchen',
   chipExplain: 'Erklären',

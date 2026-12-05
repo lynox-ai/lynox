@@ -16,6 +16,7 @@ import { recipientsConfirmable } from './recipient-confirm.js';
 import { errorText, errorTextReduced, FixedTextError, processErrorText, scheduleInLog } from './error-egress.js';
 import { liveIn } from './mandate-ends.js';
 import { containThreadFrom, threadIsContained } from './containment.js';
+import { chatsNotEveryGrantReads, planChatUnreadable } from './plan-chat-words.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
@@ -1253,7 +1254,8 @@ export class WorkerLoop {
     if (this.#awaitsStampTold.size >= 1024) this.#awaitsStampTold.clear();
     this.#awaitsStampTold.set(task.id, key);
     if (!this.notificationRouter.hasChannels()) return;
-    void this.#notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: workflowAwaitsStampResult(planned.id), taskId: task.id, priority: RUN_END_LOOK.halted.priority });
+    // Only the owner stamps a workflow (the stamp routes are the owner's): no other device is told.
+    void this.#notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: workflowAwaitsStampResult(planned.id), taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' });
   }
 
   /**
@@ -1893,8 +1895,9 @@ export class WorkerLoop {
         if (this.notificationRouter.hasChannels()) {
           const claimed = taskManager.getAwaitingConsentUnreminded()
             .filter((waiting) => taskManager.markConsentReminded(waiting.id));
+          // Only the owner confirms a plan: a person with access cannot, so is not reminded.
           for (const message of consentReminderMessages(claimed, this.#notices())) {
-            void this.#notify(message);
+            void this.#notify({ ...message, audience: 'owner' });
           }
         }
       } catch (err: unknown) {
@@ -2155,7 +2158,8 @@ export class WorkerLoop {
       // One trigger that throws (a store error, a row that does not read) must not hold up the
       // triggers after it in every tick.
       try {
-        const title = taskManager.getTrigger(triggerId)?.title ?? 'A webhook trigger';
+        const record = taskManager.getTrigger(triggerId);
+        const title = record?.title ?? 'A webhook trigger';
         // A report for each event that did not end done; a done one is not told. Dropped
         // events are told together per reason, with their number: a trigger switched off with a
         // queue, or a sender with the route token and many signed bodies, would otherwise push
@@ -2184,12 +2188,12 @@ export class WorkerLoop {
             // its paused plan ended, which the pause's notice tells. The reason stays on the event.
             if (said === EVENT_STOPPED || TOLD_BY_PAUSE.has(ended.reason ?? '')) continue;
             // Stored in English, said in the owner's language (ux Rest-P rule 1).
-            this.#sayEvent(triggerId, title, this.#notices().eventReason(said));
+            this.#sayEvent(triggerId, title, this.#notices().eventReason(said), record);
           }
         } finally {
           for (const [why, count] of dropped) {
             const n = this.#notices();
-            this.#sayEvent(triggerId, title, n.eventsNotRun(count, n.eventReason(why)));
+            this.#sayEvent(triggerId, title, n.eventsNotRun(count, n.eventReason(why)), record);
           }
         }
         if (this.activeTasks.has(triggerId)) continue;
@@ -2238,7 +2242,7 @@ export class WorkerLoop {
         try {
           for (const stale of lost) {
             if (ledger.markUnknownReported(stale.id)) {
-              this.#sayEvent(triggerId, trigger.title, this.#notices().eventOutcomeUnknown);
+              this.#sayEvent(triggerId, trigger.title, this.#notices().eventOutcomeUnknown, trigger);
             }
           }
           if (event === undefined) continue;
@@ -2292,11 +2296,40 @@ export class WorkerLoop {
     return shopHost === null || typeof named !== 'string' || named.toLowerCase() !== shopHost;
   }
 
-  /** One report of an event to the owner, outside any run: lynox's own sentence, never an error's text. */
-  #sayEvent(triggerId: string, title: string, sentence: string): void {
+  /**
+   * One report of an event, outside any run: lynox's own sentence, never an error's text. The owner
+   * reads it under the trigger's title; every person with access reads it too, under the name
+   * {@link #planNameForGrants} gives the plan.
+   */
+  #sayEvent(triggerId: string, title: string, sentence: string, trigger: TriggerRecord | undefined): void {
     process.stderr.write(`[lynox:worker] ${scheduleInLog(title, triggerId)} ${sentence}\n`);
     if (!this.notificationRouter.hasChannels()) return;
-    void this.#notify({ title: `\u26a0 ${title}`, body: sentence, taskId: triggerId, priority: 'normal' });
+    const message = { title: `\u26a0 ${title}`, body: sentence, taskId: triggerId, priority: 'normal' as const };
+    const forGrants = trigger === undefined ? title : this.#planNameForGrants(trigger);
+    if (forGrants === title) {
+      void this.#notify(message);
+      return;
+    }
+    // Apart only where the people with access read the plan by another name.
+    void this.#notify({ ...message, audience: 'owner' });
+    void this.#notify({
+      ...message,
+      title: `\u26a0 ${forGrants}`,
+      audience: 'all_mandates',
+    });
+  }
+
+  /**
+   * The name the people with access read a plan by in a push to all of them: its title, or, where
+   * its workflow ran from a chat not every one of them may read, `unsharedChatPlan` (the rule of the
+   * trigger routes, `planChatUnreadable`; fail-closed). The owner and the person the plan runs for
+   * keep the title.
+   */
+  #planNameForGrants(task: Pick<TriggerRecord, 'title' | 'effect' | 'pipeline_id'>): string {
+    let history: ReturnType<Engine['getRunHistory']> | undefined;
+    try { history = this.engine.getRunHistory(); } catch { history = undefined; }
+    const hidden = planChatUnreadable(task, history, (chats) => (history ? chatsNotEveryGrantReads(history, this.engine.getToolContext().containment, chats) : new Set([''])));
+    return hidden ? WORKER_NOTICES[noticeLanguage(this.engine.config?.language)].unsharedChatPlan : task.title;
   }
 
   /**
@@ -3981,6 +4014,10 @@ export class WorkerLoop {
         ? (capStop === null ? notices.containedResult : `${capStop}\n\n${notices.containedResult}`)
         : capStop === null ? truncatedResult : truncate(`${capStop}\n\n${withRefusals}`);
       const pushed = withMemberNotes(pushedText, 'other', memberSaid).result;
+      // The run's mark before the plan's name: its title for the owner and the person it runs for,
+      // the name #planNameForGrants gives it for every live grant.
+      const endTitle = (name: string): string => (endedByOwner ? `\u23F9 ${name}` : budgetCut !== null || questionWentUnanswered ? `\u2717 ${name}`
+        : finishedWithNote ? `${RUN_END_LOOK.noted.mark} ${notices.titleWithNote(name)}` : `\u2713 ${name}`);
       const message: NotificationMessage = {
         // ⚠ The ceiling exit says so in the title too, because a ✓ beside a result the
         // engine itself cut off is the same false report as the `success` status was.
@@ -3994,8 +4031,7 @@ export class WorkerLoop {
         // ⛔ A run its owner ended says so, as the catch path does: neither ✓ (it did not
         // finish) nor ✗ at high priority (nothing went wrong). The budget word stays in
         // the body; the title answers who ended it.
-        title: endedByOwner ? `\u23f9 ${task.title}` : budgetCut !== null || questionWentUnanswered ? `\u2717 ${task.title}`
-          : finishedWithNote ? `${RUN_END_LOOK.noted.mark} ${notices.titleWithNote(task.title)}` : `\u2713 ${task.title}`,
+        title: endTitle(task.title),
         body: endedByOwner ? `${notices.stopped}\n\n${pushed}` : pushed,
         taskId: task.id,
         priority: endedByOwner || (budgetCut === null && !questionWentUnanswered) ? 'normal' : 'high',
@@ -4013,7 +4049,7 @@ export class WorkerLoop {
       const memberEnd: MemberEnd = endedByOwner ? 'stopped'
         : capStop !== null ? (stop?.cause === 'budget_cap' ? 'cost' : 'turns')
           : questionWentUnanswered ? 'unanswered' : 'finished';
-      if (memberSaid.length > 0) await this.#notifyMemberEnd(message, notices.memberEndForMandates(memberEnd));
+      if (memberSaid.length > 0) await this.#notifyMemberEnd(message, notices.memberEndForMandates(memberEnd), endTitle(this.#planNameForGrants(task)));
       else {
         // The run's title and result can name what the owner's mail holds: to the owner's devices,
         // and to the mandate the run is for, whose run it is. A push skips the access trail and
@@ -4568,6 +4604,8 @@ export class WorkerLoop {
         : told.status === 'failed' && this.#bulkRunHalted(task) ? 'halted'
         : told.status === 'stopped' && this.#bulkRunDiscarded(task) ? 'discarded' : told.status;
       const title = `${toldLook.mark} ${this.#pushTitleOf(task, shownEnd)}`;
+      // The people with access read the plan by the name #planNameForGrants gives it.
+      const grantsTitle = `${toldLook.mark} ${this.#pushTitleOf(task, shownEnd, this.#planNameForGrants(task))}`;
       const readers = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, told.result, lang);
       const withLines = notes.length > 0;
       const message = { title, body: told.result, taskId: task.id, priority: toldLook.priority };
@@ -4576,14 +4614,24 @@ export class WorkerLoop {
         // A grant reads why the run ended as its status tells it, as the trigger's readers do; a
         // real halt is no finish, so it reads neutrally here, where it is told apart.
         const memberEnd: MemberEnd = finishedWithNote ? 'finished' : told.status === 'halted' ? 'ended' : memberEndOfStatus(told.status);
-        void this.#notifyMemberEnd(message, WORKER_NOTICES[lang].memberEndForMandates(memberEnd));
+        void this.#notifyMemberEnd(message, WORKER_NOTICES[lang].memberEndForMandates(memberEnd), grantsTitle);
         return;
       }
-      void this.#notify({
-        ...message,
-        // Only the owner can take the way this sentence names: no other device reads it.
-        ...(readers === null ? {} : { audience: 'owner' as const }),
-      });
+      if (readers === null && grantsTitle === title) {
+        // Not split by reader: every reader reads the same end.
+        void this.#notify(message);
+      } else {
+        // Only the owner can take the way a reader's sentence names: no other device reads it.
+        void this.#notify({ ...message, audience: 'owner' });
+        // Not split by reader, but the people with access read the plan by another name.
+        if (readers === null) {
+          void this.#notify({
+            ...message,
+            title: grantsTitle,
+            audience: 'all_mandates',
+          });
+        }
+      }
       // A test run by hand: the push above leaves nowhere (`#notify`), so its end goes to the
       // starter, as a run's end and failure do on the standard path.
       const tester = inAnyTestRun() ? this.activeTasks.get(task.id)?.starter : undefined;
@@ -4598,7 +4646,7 @@ export class WorkerLoop {
       const forMandate = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, said ?? resultSummary, lang);
       if (forMandate !== null) {
         void this.#notify({
-          title,
+          title: grantsTitle,
           body: forMandate.mandate,
           taskId: task.id,
           priority: toldLook.priority,
@@ -4629,12 +4677,12 @@ export class WorkerLoop {
    * mandate gets the notices the owner gets, in the sentence that is true for it. A push without an
    * audience would reach every live grant's devices with the lines.
    */
-  async #notifyMemberEnd(message: Omit<NotificationMessage, 'audience' | 'mandateId'>, forMandates: string): Promise<void> {
+  async #notifyMemberEnd(message: Omit<NotificationMessage, 'audience' | 'mandateId'>, forMandates: string, grantsTitle: string): Promise<void> {
     const owner = this.#notify({ ...message, audience: 'owner' });
     // Only what names the end: no deep link into the run's thread and no follow-ups, which would
     // lead a mandate back to the reply this sentence stands in for.
     void this.#notify({
-      title: message.title,
+      title: grantsTitle,
       body: forMandates,
       taskId: message.taskId,
       priority: message.priority,
@@ -4707,10 +4755,10 @@ export class WorkerLoop {
    * model that lists it; its push names the stage, how it ended and the host instead (U-324),
    * in the owner's language. Every other trigger's push carries its title as it is.
    */
-  #pushTitleOf(task: TriggerRecord, end: BulkPushEnd): string {
+  #pushTitleOf(task: TriggerRecord, end: BulkPushEnd, name: string = task.title): string {
     const effect = task.effect;
     if (effect !== 'bulk_preview' && effect !== 'bulk_judge' && effect !== 'bulk_apply' && effect !== 'bulk_undo') {
-      return end === 'noted' ? WORKER_NOTICES[noticeLanguage(this.engine.config?.language)].titleWithNote(task.title) : task.title;
+      return end === 'noted' ? WORKER_NOTICES[noticeLanguage(this.engine.config?.language)].titleWithNote(name) : name;
     }
     // The host is a read of the ledger: a read that fails costs the title its host, never the push.
     let system: string | undefined;

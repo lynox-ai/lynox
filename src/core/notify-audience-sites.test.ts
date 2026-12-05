@@ -66,12 +66,22 @@ const SITES: readonly Site[] = [
   // A test run by hand: the end goes to its starter, as the standard path's end does.
   { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'broadcast', why: 'a run\'s end not told apart by reader and without member-connection lines: every reader reads the same end' },
+  // The same end where the people with access read the plan by another name (planChatUnreadable):
+  // the owner under its title, every grant under that name.
+  { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: 'recordAndNotify', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#runFramed', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#runFramed', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: '#sayEvent', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
-  { file: 'core/worker-loop.ts', fn: '#tellAwaitsStampOnce', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  // Where the people with access read the plan by another name: the owner under the trigger's
+  // title, every grant under that name.
+  { file: 'core/worker-loop.ts', fn: '#sayEvent', names: 'audience' },
+  { file: 'core/worker-loop.ts', fn: '#sayEvent', names: 'audience' },
+  // Only the owner stamps a workflow.
+  { file: 'core/worker-loop.ts', fn: '#tellAwaitsStampOnce', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
-  { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
+  // Only the owner confirms a plan: the consent reminder.
+  { file: 'core/worker-loop.ts', fn: 'tick', names: 'audience' },
   { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
   { file: 'core/worker-loop.ts', fn: 'tick', names: 'broadcast', why: 'an owner notice sent to every device as it always was; which other reader it has is open' },
   { file: 'core/workflow-questions.ts', fn: '#notify', names: 'audience' },

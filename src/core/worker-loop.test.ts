@@ -77,6 +77,8 @@ import type { CostGuardConfig } from '../types/index.js';
 /** A workflow in these tests counts as stamped when it carries `confirmedAt`, as before the stamp
  *  bound its steps (`workflow-stamp.ts`); the stamp's own tests are in workflow-stamp.test.ts. */
 const STAMPED_IF_CONFIRMED = (p: { confirmedAt?: string }): 'holds' | 'unconfirmed' => (p.confirmedAt ? 'holds' : 'unconfirmed');
+/** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`). */
+const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>() };
 
 function makeRunState(overrides?: Partial<RunState>): RunState {
   return {
@@ -4262,6 +4264,7 @@ describe('WorkerLoop', () => {
         getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-ref', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
+        ...NO_ORIGIN_CHATS,
       })),
       getEngineDb: () => null,
       getMandateEnds: () => null,
@@ -4291,6 +4294,47 @@ describe('WorkerLoop', () => {
     expect(router.notify).not.toHaveBeenCalled();
   });
 
+  // Only the owner stamps a workflow (the stamp routes are the owner's): a schedule that waits for
+  // its workflow's stamp is told to the owner's devices, and to no other.
+  it('tells only the owner that a schedule waits for its workflow\'s stamp', async () => {
+    vi.useRealTimers();
+    const task = makeTask({ id: 'pipe-task-stamp', pipeline_id: 'pipeline-stamp', effect: 'run_workflow' });
+    const planned = JSON.stringify({
+      id: 'pipeline-stamp', name: 'Weekly report', goal: 'report', steps: [{ id: 's1', task: 'fetch' }],
+      reasoning: 'plan', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z',
+      executed: false, executionMode: 'orchestrated', template: true, mode: 'autonomous',
+      confirmedAt: '2026-06-24T00:00:00.000Z', parameters: [],
+    });
+    const tm = makeTaskManager();
+    const engine = {
+      getTaskManager: vi.fn(() => tm),
+      getUserConfig: vi.fn(() => ({})), escalateToUser: vi.fn(() => null), workerRunModelOverride: vi.fn(() => ({})),
+      getSecretStore: vi.fn(() => null),
+      getContext: vi.fn(() => null),
+      getHooks: vi.fn(() => []),
+      getToolContext: vi.fn(() => ({ tools: [] })),
+      getMemory: vi.fn(() => null),
+      getRunHistory: vi.fn(() => ({
+        workflowStampState: () => 'awaits_owner_stamp',
+        workflowStampDigest: () => 'digest-1',
+        getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-stamp', manifest_json: planned })),
+        insertPipelineRun: vi.fn(),
+        insertPipelineStepResult: vi.fn(),
+        ...NO_ORIGIN_CHATS,
+      })),
+      getEngineDb: () => null,
+      getMandateEnds: () => null,
+    } as unknown as Engine;
+    const router = makeNotificationRouter(true);
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const { _resetPipelineStore } = await import('../tools/builtin/pipeline.js');
+    _resetPipelineStore();
+
+    await (loop as unknown as { executePipeline: (t: TriggerRecord, ...handOver: unknown[]) => Promise<void> }).executePipeline(task, ...NO_STOP());
+    expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[0], c[2]])).toEqual([['pipe-task-stamp', 'halted']]);
+    expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.title])).toEqual([['owner', `\u23F8 ${task.title}`]]);
+  });
+
   it('executePipeline records a step with a reserved id as a failure without a retry and tells the owner to rename it', async () => {
     vi.useRealTimers();
     const task = makeTask({ id: 'pipe-task-reserved', pipeline_id: 'pipeline-reserved', effect: 'run_workflow' });
@@ -4316,6 +4360,7 @@ describe('WorkerLoop', () => {
         getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-reserved', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
+        ...NO_ORIGIN_CHATS,
       })),
       getEngineDb: () => null,
       getMandateEnds: () => null,
@@ -7508,6 +7553,7 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     (engine as unknown as { getMandateEnds: () => unknown }).getMandateEnds = () => ({ isLive });
     (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({
       workflowStampState: STAMPED_IF_CONFIRMED,
+      ...NO_ORIGIN_CHATS,
       getPlannedPipeline: vi.fn(() => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) })),
       getWorkflowAuthorship: vi.fn(() => {
         if (workflow === 'throws') throw new Error('engine.db is gone');

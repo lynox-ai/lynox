@@ -76,6 +76,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
 import { containedThreadStates, containedThreads, threadIsContained, type Containment } from '../core/containment.js';
+import { planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -3628,19 +3629,13 @@ export class LynoxHTTPApi {
    * GET /api/workflows leaves such runs out by (`_unreadableChats`), the trigger routes answer the
    * row without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed:
    * what cannot be read hides the words. `known.workflow` is the definition the caller already read.
+   * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
   private _planChatUnreadable(principal: RequestPrincipal, trigger: TriggerRecord, known?: { workflow: PlannedPipeline | undefined }): boolean {
     if (isOwnerPrincipal(principal)) return false;
-    if (trigger.effect !== 'run_workflow' || !trigger.pipeline_id) return false;
-    try {
-      const history = this.engine?.getRunHistory();
-      if (!history) return true;
-      const workflow = known !== undefined ? known.workflow : history.getWorkflowExact(trigger.pipeline_id);
-      if (workflow?.template === true) return false;
-      return this._unreadableChats(principal, history.getWorkflowOriginChats(trigger.pipeline_id)).size > 0;
-    } catch {
-      return true;
-    }
+    let history: PlanOriginReads | null | undefined;
+    try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
+    return planChatUnreadable(trigger, history, (chats) => this._unreadableChats(principal, chats), known);
   }
 
   /** `shaped`, a trigger route's answer for `trigger`, without the words `principal` may not read. */
