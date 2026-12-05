@@ -11335,6 +11335,22 @@ export class LynoxHTTPApi {
         // UI still said "already running", which is the answer this exists to replace.
         // `code` is what the view switches on; the `error` text is for a caller that has
         // no view.
+        // The open question came from a mandate's test run by hand, and only that mandate
+        // answers it (`hand_test_question`). For that mandate it is its own question to
+        // answer; for anyone else "answer it" names a step they cannot take, so the refusal
+        // says whose answer the start waits for. "That mandate" is the address AND the grant
+        // the question was asked under: a later grant for the same address is another grant
+        // (§3.13 B4), and the answer routes refuse it. The address goes in its own field,
+        // never into the message: the text stays fixed, as the note below asks.
+        if (outcome.reason === 'awaiting_hand_test') {
+          const sameGrant = outcome.askerGrant === null || (principal.kind === 'mandate' && principal.mandateId === outcome.askerGrant);
+          if (outcome.asker === principalTag(principal) && sameGrant) {
+            errorResponse(res, 409, 'This task is waiting for your answer — answer its question instead of starting it again', 'awaiting_answer');
+          } else {
+            errorResponse(res, 409, 'This task is waiting for an answer from the person testing it — it can be started again once they have answered', 'awaiting_hand_test', outcome.tester !== undefined ? { tester: outcome.tester } : undefined);
+          }
+          return;
+        }
         if (outcome.reason === 'awaiting_answer') {
           // Through `errorResponse` like every other refusal: it is the one place a
           // client-facing message is masked and capped, and a second shape that writes

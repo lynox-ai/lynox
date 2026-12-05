@@ -2978,6 +2978,18 @@ const translations: Record<string, Record<Locale, string>> = {
 		de: 'Diese Aufgabe wartet auf deine Antwort — beantworte ihre Frage, statt sie neu zu starten.',
 		en: 'This task is waiting for your answer — answer its question instead of starting it again.',
 	},
+	'triggers.run_awaiting_hand_test': {
+		de: 'Der Testlauf von {who} wartet auf eine Antwort, die nur {who} geben kann. Danach kannst du den Plan wieder starten.',
+		en: 'The test run by {who} is waiting for an answer only they can give. You can start the plan again after that.',
+	},
+	'triggers.run_awaiting_hand_test_anon': {
+		de: 'Ein Testlauf dieses Plans wartet auf eine Antwort der Person, die ihn testet. Danach kannst du den Plan wieder starten.',
+		en: 'A test run of this plan is waiting for an answer from the person testing it. You can start the plan again after that.',
+	},
+	'triggers.run_awaiting_hand_test_stop': {
+		de: 'Oder stopp den Testlauf mit „{button}“ in der Zeile des Plans.',
+		en: 'Or stop the test run with “{button}” in the plan\'s row.',
+	},
 	'triggers.run_paused': {
 		de: 'Pausiert: Der Zugang von {who} ist beendet. Der Plan läuft erst wieder, wenn du ihn übernimmst.',
 		en: "Paused: {who}'s access has ended. The plan runs again only once you take it over.",

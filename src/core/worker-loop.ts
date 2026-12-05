@@ -40,7 +40,7 @@ import { SHOPIFY_SHOP_HEADER, connectionShopHost, mappedValueOutsideTaskText, pa
 import type { PlannedPipeline } from '../types/pipeline.js';
 import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateNeedsOwnerStamp, ownedBy, ownerInstructionCounts, planAuthorshipOf, planMandate, planMembers, principalHasEnded, principalTag, setUpByOther, shownMandate } from './request-principal.js';
 import { OutwardReadUnrecorded, httpTarget, namedTarget, newCorrelationId, outwardReadRecorder } from './audit-log.js';
-import { principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
+import { handTestOf, isHandTestQuestion, principalOfPrompt, UnattendedBlockError, UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { PlanAuthorshipRow, RequestPrincipal } from './request-principal.js';
 import { runAsPlanOf, type StampEntry } from './plan-run-context.js';
 import { planOfTrigger, stampFromRow } from './plan-stamp.js';
@@ -661,10 +661,16 @@ export interface ActiveTask {
 
 /** What a stop would actually reach in the phase it arrives in. */
 /** What `runTriggerNow` answers. `leaseUntil` on `already_running` is when the run lease runs
- *  out, the earliest a new run can start; absent when the store could not say. */
+ *  out, the earliest a new run can start; absent when the store could not say.
+ *  `awaiting_hand_test`: the open question was asked by a mandate's test run by hand, which only
+ *  that mandate answers (`isHandTestQuestion`). `asker` and `askerGrant` are the question's
+ *  `created_by` tag and `mandate_id`, so the caller can tell the tester from anyone else, a later
+ *  grant for the same address included; `tester` is its address, for the line that names who
+ *  the start waits for, absent when the tag carries none. */
 export type RunTriggerNowOutcome =
   | { ok: true }
   | { ok: false; reason: 'already_running'; leaseUntil?: string }
+  | { ok: false; reason: 'awaiting_hand_test'; asker: string; askerGrant: string | null; tester?: string }
   | { ok: false; reason: 'not_found' | 'awaiting_answer' | 'awaits_owner_stamp' | 'runs_on_events' | 'paused' };
 
 export type StopHandle = 'wait' | 'session' | 'signal';
@@ -1598,6 +1604,15 @@ export class WorkerLoop {
     // A webhook trigger runs with an event's values. Started
     // by hand it would have none, and run with the trigger's own instead.
     if (trigger.source === 'webhook') return { ok: false, reason: 'runs_on_events' };
+    // A question from a mandate's test run by hand is answered only by that mandate, so for
+    // anyone else neither "already running" nor "answer it" names a step they can take. Asked
+    // before the running check: a parked run of this process stays in `activeTasks` while it
+    // waits, and that is when the owner's row offers "Stop run". A read, before any lease.
+    const handTest = trigger.status === 'waiting' ? this.engine.getPromptStore()?.getPendingForTrigger(trigger.id) : undefined;
+    if (handTest !== undefined && isHandTestQuestion(handTest) && handTest.created_by !== null) {
+      const tester = handTestOf(handTest);
+      return { ok: false, reason: 'awaiting_hand_test', asker: handTest.created_by, askerGrant: handTest.mandate_id, ...(tester !== undefined ? { tester } : {}) };
+    }
     if (this.activeTasks.has(trigger.id)) return this.#alreadyRunning(trigger.id);
     // ⛔ A trigger with an OPEN QUESTION is running too, and after a restart
     // `activeTasks` cannot say so. In-process the guard above covers it; in the next
