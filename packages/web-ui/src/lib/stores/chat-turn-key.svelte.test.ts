@@ -748,7 +748,7 @@ describe('fixes around the key', () => {
 		['names this message\'s key', KEY_A, 0, 1, []],
 		// A key out of form is no key: the rule by position holds.
 		['names a key out of form', 'not a key', 0, 1, []],
-	] as const)('a reopen while a run is live that %s: the unanswered last row counts as arrived only for its own key, and what waits is sent after the run ends', async (_what, runKey, waiting, bubbles, sentAfter) => {
+	] as const)('a reopen while a run is live that %s: the unanswered last row counts as the run\'s unless a valid key names another message, and what waits is sent after the run ends', async (_what, runKey, waiting, bubbles, sentAfter) => {
 		saveThread(
 			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
 			[{ id: 'q1', task: 'go', turnKey: KEY_A }],
