@@ -370,7 +370,8 @@ function toolWord(tool: string, input: unknown, lang: NoticeLanguage): PromptTex
     // declares a target today) is named as an external tool.
     : tool === 'google_docs' || tool === 'google_sheets' ? `${tool}:${typeof action === 'string' ? action : ''}`
     : tool;
-  const pair = TOOL_WORDS[key];
+  // Own keys only: a tool named like a property every object has (`constructor`) has no words.
+  const pair = Object.hasOwn(TOOL_WORDS, key) ? TOOL_WORDS[key] : undefined;
   if (pair === undefined) return lang === 'de' ? pv`Externes Werkzeug "${q(tool)}"` : pv`External tool "${q(tool)}"`;
   return promptFrame(lang === 'de' ? pair[0] : pair[1]);
 }

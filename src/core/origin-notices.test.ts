@@ -318,6 +318,39 @@ describe('the question to the owner', () => {
       expect(frame(prompt).startsWith('External tool "": ')).toBe(true);
     });
 
+    it('a read, a carried address and a reply: the line on the yes is frame, in each language', () => {
+      for (const lang of ['de', 'en'] as const) {
+        const read = originAsk('http_request', {}, 'page', { values: ['a.ch'], unreadable: false }, { kind: 'unknown' }, lang);
+        expect(values(read).every((v) => v === 'a.ch'), lang).toBe(true);
+        expect(frame(read), lang).toContain(originAskOnce(lang, 'page'));
+        const carried = originCarriedAsk({ values: ['a.ch'], unreadable: false }, lang);
+        expect(values(carried), lang).toEqual(['a.ch']);
+        expect(frame(carried).endsWith(originAskOnce(lang, 'page')), lang).toBe(true);
+        const watch = originAsk('task_create', { watch_url: 'https://a.ch/x' }, 'page', { values: ['a.ch'], unreadable: false }, { kind: 'unknown' }, lang);
+        expect(frame(watch), lang).toContain(lang === 'de' ? 'Ein Ja legt die Beobachtung an, bestätigt ist sie damit noch nicht.' : 'A yes creates the watch; it does not confirm it.');
+        for (const reply of [originReplyAsk('s@z.ch', lang), originReplyToAsk('r@z.ch', 's@z.ch', lang)]) {
+          expect(values(reply).every((v) => v === 's@z.ch' || v === 'r@z.ch'), lang).toBe(true);
+          expect(frame(reply).endsWith(`\n\n${originAskOnce(lang)}`), lang).toBe(true);
+        }
+      }
+    });
+
+    it('a token address, in each language and each case: the host and the path are values, in quotes of the frame', () => {
+      for (const lang of ['de', 'en'] as const) {
+        for (const [carried, unchecked] of [[false, false], [true, false], [false, true]] as const) {
+          const token = originTokenUrlAsk({ values: ['auth.a.ch'], unreadable: false }, 'https://auth.a.ch/oauth/token', lang, carried, unchecked);
+          expect(new Set(values(token)), `${lang} ${carried} ${unchecked}`).toEqual(new Set(['auth.a.ch', '/oauth/token']));
+          expect(frame(token), `${lang} ${carried} ${unchecked}`).toContain(lang === 'de' ? 'bei „“, Pfad „“.' : 'from "", path "".');
+        }
+      }
+    });
+
+    it('a tool named like a property every object has is an external tool', () => {
+      const prompt = originAsk('constructor', {}, 'host', { values: ['a.ch'], unreadable: false }, { kind: 'unknown' }, 'de');
+      expect(values(prompt)).toEqual(['constructor', 'a.ch']);
+      expect(frame(prompt).startsWith('Externes Werkzeug "": ')).toBe(true);
+    });
+
     it('reads, flattened, as it read before: only the split changes', () => {
       expect(flattenPrompt(originAsk('mail_send', {}, 'mail', { values: ['a@x.ch', 'b@y.ch', 'c@z.ch'], unreadable: true }, fromMail, 'de'))).toBe(
         'Mail senden: Die Empfänger "a@x.ch", "b@y.ch", "c@z.ch" und eine Adresse, die lynox nicht lesen konnte, hast nicht du genannt. Sie stammen aus einer Mail von "s@z.ch", die lynox gelesen hat. Trotzdem senden?\n\nEin Ja gilt nur für diesen einen Versand.');
