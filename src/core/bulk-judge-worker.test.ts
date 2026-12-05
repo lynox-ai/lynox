@@ -99,7 +99,11 @@ async function tick(runId: string, hooks: unknown[] = [], language?: string): Pr
     .mockImplementation(async () => () => null);
   const engine = {
     getTaskManager: () => manager,
-    getRunHistory: () => ({ getTrigger: () => task, updateTrigger: () => { /* none */ }, recordBulkJudgeCost: () => undefined, settleBulkJudgeCost: () => { /* none */ } }),
+    getRunHistory: () => ({
+      getTrigger: () => task, updateTrigger: () => { /* none */ }, recordBulkJudgeCost: () => undefined, settleBulkJudgeCost: () => { /* none */ },
+      // The loop holds the trigger's lease, as `claimLease` above answers.
+      underTriggerLease: <T>(_id: string, _holder: string, fn: () => T) => ({ held: true as const, value: fn() }),
+    }),
     getUserConfig: () => ({}),
     workerRunModelOverride: () => ({}),
     escalateToUser: () => null,
