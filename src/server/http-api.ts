@@ -17844,12 +17844,15 @@ export class LynoxHTTPApi {
       }
 
       // Whether this request took the restore lock, and whether it has scheduled the exit after a
-      // success: a failure before that releases the lock, one after it leaves it to the exit.
+      // success: a failure before that releases the lock (unless the shutdown is left unfinished, see
+      // below), one after it leaves it to the exit.
       let lockTaken = false;
       let exitScheduled = false;
-      // Whether the engine's shutdown ran out of `RESTORE_SHUTDOWN_BOUND_MS` and still runs: it may
-      // still hold stores open until the exit, so the lock stays held until then too.
-      let shutdownOutstanding = false;
+      // Whether the engine's shutdown began, and whether it ended. One that began and did not end (it
+      // threw, or ran out of `RESTORE_SHUTDOWN_BOUND_MS` and still runs) may leave stores open until
+      // the exit, so the lock stays held until then too.
+      let shutdownBegun = false;
+      let shutdownEnded = false;
       try {
         const importer = this._getMigrationImporter();
         if (!importer) {
@@ -17895,10 +17898,11 @@ export class LynoxHTTPApi {
         // A throw ends here, before the restore: it must not run under an open store. Nor may a
         // shutdown that does not end hold the instance at 503 with the session in memory: past
         // `RESTORE_SHUTDOWN_BOUND_MS` nothing is restored and the process restarts.
+        shutdownBegun = true;
         if (this.engine && !(await settlesWithinMs(this.engine.shutdown({ inboxBacklog: 'dead-letter' }), RESTORE_SHUTDOWN_BOUND_MS))) {
-          shutdownOutstanding = true;
           throw new Error(`The engine did not finish shutting down within ${String(RESTORE_SHUTDOWN_BOUND_MS / 60_000)} minutes, so nothing was restored. The instance restarts on its own data.`);
         }
+        shutdownEnded = true;
 
         const verification = importer.restore(undefined, { lockHeld: true });
 
@@ -17917,12 +17921,12 @@ export class LynoxHTTPApi {
       } catch (err: unknown) {
         this._migrationImporter?.cleanup();
         this._migrationImporter = null;
-        // A shutdown still running keeps the lock until the exit removes it: nothing else may replace
-        // the data dir while this process may still hold its stores open.
-        if (lockTaken && !exitScheduled && !shutdownOutstanding) releaseRestoreLock('import');
+        // A shutdown that began and did not end keeps the lock until the exit removes it: nothing else
+        // may replace the data dir while this process may still hold its stores open.
+        if (lockTaken && !exitScheduled && (!shutdownBegun || shutdownEnded)) releaseRestoreLock('import');
         errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
-        // A restart opens what the restore left; after a shutdown that ran out of its bound, the data
-        // dir as it was, since nothing was restored.
+        // A restart opens what the restore left; after a shutdown that did not end, the data dir as it
+        // was, since nothing was restored.
         if (this._restoring && !exitScheduled) setTimeout(() => { process.exit(1); }, 1000);
       }
     });

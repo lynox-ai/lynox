@@ -232,11 +232,14 @@ describe('the shutdown before a migration restore', () => {
       expect(res?.status).toBe(500);
       expect(((await res!.json()) as { error?: string }).error).toMatch(/inbox shutdown did not settle within 60 s/);
       expect(restore).not.toHaveBeenCalled();
+      // The engine's stores were never closed: the lock stays held until the exit.
+      expect(restoreLockHolder()).toBe('import');
       await vi.advanceTimersByTimeAsync(1_000);
       expect(exit).toHaveBeenCalledWith(1);
     } finally {
       vi.useRealTimers();
       exit.mockRestore();
+      releaseRestoreLock('import');
     }
   }, 120_000);
 
@@ -342,7 +345,10 @@ describe('the shutdown before a migration restore', () => {
       // The shutdown may still hold stores open: nothing else may replace the data dir before the exit.
       expect(restoreLockHolder()).toBe('import');
       expect(exit).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(restoreLockHolder(), 'still held just before the exit').toBe('import');
+      expect(exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       expect(exit).toHaveBeenCalledWith(1);
       expect(exit).not.toHaveBeenCalledWith(0);
     } finally {
@@ -483,7 +489,24 @@ describe('the shutdown before a migration restore', () => {
     }
   }, 120_000);
 
-  it('frees the lock when the import fails after it was taken', async () => {
+  it('frees the lock when the import fails after the shutdown ended', async () => {
+    const importer = await session();
+    const restore = vi.spyOn(importer, 'restore').mockImplementation(() => { throw new Error('restore failed'); });
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
+      expect(restore).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(500);
+      expect(restoreLockHolder()).toBeNull();
+      await new Promise((r) => setTimeout(r, 1100));
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      exit.mockRestore();
+      restore.mockRestore();
+    }
+  }, 120_000);
+
+  it('keeps the lock held until the exit when the shutdown throws, since its stores may still be open', async () => {
     await session();
     const eng = (api as unknown as { engine: { shutdown: (o?: { inboxBacklog?: 'classify' | 'dead-letter' | 'bounded' }) => Promise<void> } }).engine;
     const spy = vi.spyOn(eng, 'shutdown').mockRejectedValue(new Error('shutdown failed'));
@@ -491,12 +514,14 @@ describe('the shutdown before a migration restore', () => {
     try {
       const res = await fetch(`${baseUrl}/api/migration/restore`, { method: 'POST', headers: { Authorization: `Bearer ${SECRET}` } });
       expect(res.status).toBe(500);
-      expect(restoreLockHolder()).toBeNull();
+      expect(restoreLockHolder()).toBe('import');
       await new Promise((r) => setTimeout(r, 1100));
+      expect(restoreLockHolder()).toBe('import');
       expect(exit).toHaveBeenCalledWith(1);
     } finally {
       exit.mockRestore();
       spy.mockRestore();
+      releaseRestoreLock('import');
     }
   }, 120_000);
 

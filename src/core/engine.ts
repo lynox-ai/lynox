@@ -250,9 +250,9 @@ export const RESTORE_HOOKS_BOUND_MS = 50_000;
  * restores nothing and restarts. The inbox and hook bounds above cover their own parts only; the
  * hooks of a shutdown whose inbox settled, and the closes after them, have no bound of their own.
  * Well above the two bounds together (110 s) plus the closes, so a healthy but slow shutdown still
- * restores: a 120 s watchdog over the whole shutdown once cut off such a one. Below the source's
+ * restores: a 120 s watchdog over the whole shutdown would cut off such a one. Below the source's
  * wait for the restore (`TARGET_REQUEST_TIMEOUTS_MS.restore`, 15 min), so the source still gets
- * the failure.
+ * the failure, unless the migration's overall deadline ends first.
  */
 export const RESTORE_SHUTDOWN_BOUND_MS = 3 * 60_000;
 
