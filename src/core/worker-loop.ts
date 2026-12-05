@@ -4855,8 +4855,8 @@ export class WorkerLoop {
    * its approval (discarded by the owner, superseded, or planned under an access that ended) is
    * told as stopped with its own sentence. A run another pass left halted in this stage is told
    * as that halt, but for the owner's stop: a loop another engine process ran this run in wrote it,
-   * and it ends stopped and unpushed here as well. A run that is gone or moved past this stage is recorded and not pushed: the pass
-   * that took it on reports for itself. lynox wrote nothing in any of them. A ledger that cannot
+   * and it ends stopped and unpushed here as well. A run that is gone or moved past this stage is
+   * recorded and not pushed: the pass that took it on reports for itself. lynox wrote nothing in any of them. A ledger that cannot
    * be read, or a run still planned and unhalted, says nothing of the kind: it is told as before.
    */
   #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge', stoppedByOwner: string): void {
@@ -4867,8 +4867,8 @@ export class WorkerLoop {
     }
     // The owner's stop, written by a loop another engine process ran this run in before this one
     // took it over: ended stopped and not pushed, as the owner's stop ends in one process. That loop
-    // knew more than the halt says (an access that ended keeps its schedule there); this one
-    // tells the stop as the owner's.
+    // knew more than the halt says (an access that ended is told as such there, and a paused plan
+    // keeps its schedule); this one tells the stop as the owner's.
     if (row !== null && row.phase === 'planned' && row.haltReason === stoppedByOwner) {
       const taskManager = this.engine.getTaskManager();
       const said = phase === 'preview' ? 'Bulk preview stopped on your instruction.' : 'Bulk judge stopped on your instruction.';
