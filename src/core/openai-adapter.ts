@@ -783,7 +783,27 @@ const MAX_ENDPOINT_REDIRECTS = 5;
  * whatever the runtime would do with the header; any other redirect is refused too, since a
  * POST turned into a GET cannot be a completion.
  */
-export async function postFollowingSameOrigin(url: string, init: RequestInit): Promise<Response> {
+export function postFollowingSameOrigin(url: string, init: RequestInit): Promise<Response> {
+  return fetchFollowingSameOrigin(url, init, (status, why, cause) => {
+    const refusal = redirectRefusal(status, why);
+    if (cause !== undefined) refusal.cause = cause;
+    throw refusal;
+  });
+}
+
+/**
+ * What a caller of `fetchFollowingSameOrigin` does with a refused redirect: throw, or answer
+ * with a response of its own. `status` is null where a followed hop's request failed; `cause`
+ * is then the runtime's error.
+ */
+export type RedirectRefusal = (status: number | null, why: string, cause?: unknown) => Response;
+
+/**
+ * The redirect rule of `postFollowingSameOrigin`, with the refusal left to the caller: only a
+ * 307 or 308 to the same origin is followed, with the same headers and body, at most
+ * `MAX_ENDPOINT_REDIRECTS` times; a redirect to another origin is never requested.
+ */
+export async function fetchFollowingSameOrigin(url: string, init: RequestInit, refuse: RedirectRefusal): Promise<Response> {
   let current = url;
   for (let hop = 0; ; hop++) {
     let response: Response;
@@ -795,21 +815,19 @@ export async function postFollowingSameOrigin(url: string, init: RequestInit): P
       if (hop === 0 || init.signal?.aborted) throw err;
       // The runtime's error stays as the cause, not in the message: the retry still reads a
       // dropped connection there as transient, and a reduced sink never reads the cause.
-      const refusal = redirectRefusal(null, 'the redirect target could not be requested');
-      refusal.cause = err;
-      throw refusal;
+      return refuse(null, 'the redirect target could not be requested', err);
     }
     if (response.status < 300 || response.status > 399) return response;
     await response.body?.cancel().catch(() => undefined);
     const next = resolveLocation(response.headers.get('location'), current);
-    if (next === null) throw redirectRefusal(response.status, 'a redirect without a usable location');
+    if (next === null) return refuse(response.status, 'a redirect without a usable location');
     if (isCrossOriginHop(current, next)) {
-      throw redirectRefusal(response.status, 'the endpoint redirected to another host, port or scheme; lynox did not follow it, so neither the key nor the conversation was sent there. If the endpoint moved, set its new address as the base URL');
+      return refuse(response.status, 'the endpoint redirected to another host, port or scheme; lynox did not follow it, so neither the key nor the conversation was sent there. If the endpoint moved, set its new address as the base URL');
     }
     if (response.status !== 307 && response.status !== 308) {
-      throw redirectRefusal(response.status, 'the endpoint answered with a redirect lynox does not follow for a completion');
+      return refuse(response.status, 'the endpoint answered with a redirect lynox does not follow for a completion');
     }
-    if (hop >= MAX_ENDPOINT_REDIRECTS) throw redirectRefusal(response.status, 'too many redirects');
+    if (hop >= MAX_ENDPOINT_REDIRECTS) return refuse(response.status, 'too many redirects');
     current = next;
   }
 }
