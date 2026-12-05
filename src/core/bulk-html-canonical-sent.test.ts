@@ -545,12 +545,12 @@ describe('the shortcode scans read what the patterns read, in linear time (1130)
   });
 
   it.each([
-    ['opening brackets', (k: number) => '['.repeat(k), 12_500],
-    ['names after brackets', (k: number) => '[a'.repeat(k), 6_250],
-    ['closing starts', (k: number) => '[/'.repeat(k) + ']', 6_250],
-    ['CDATA openings', (k: number) => '<![CDATA['.repeat(k) + ']', 1_250],
-    ['closing starts after a long tag', (k: number) => `[${'a'.repeat(k)}]` + '[/'.repeat(2 * k) + ']', 6_250],
-    ['long tags and a run of closers', (k: number) => `[${'a'.repeat(k)}]`.repeat(2) + '[/a]'.repeat(Math.max(1, Math.floor(k / 100))), 6_250],
+    ['opening brackets', (k: number) => '['.repeat(k), 100_000],
+    ['names after brackets', (k: number) => '[a'.repeat(k), 50_000],
+    ['closing starts', (k: number) => '[/'.repeat(k) + ']', 50_000],
+    ['CDATA openings', (k: number) => '<![CDATA['.repeat(k) + ']', 20_000],
+    ['closing starts after a long tag', (k: number) => `[${'a'.repeat(k)}]` + '[/'.repeat(2 * k) + ']', 50_000],
+    ['long tags and a run of closers', (k: number) => `[${'a'.repeat(k)}]`.repeat(2) + '[/a]'.repeat(Math.max(1, Math.floor(k / 100))), 50_000],
   ] as const)('reads a value of many %s without a closing one in linear time', (_name, build, k) => {
     expect(ratioOf((v) => { shortcodeTextOf(v); }, build, k)).toBeLessThan(LINEAR);
   });
