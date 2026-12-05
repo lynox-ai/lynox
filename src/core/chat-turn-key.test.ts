@@ -328,6 +328,45 @@ describe('a finished turn whose end cannot be recorded in full', { timeout: 60_0
     expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('string or blob too big') && m.includes('kept without the answer text'))).toBe(true);
   });
 
+  it('a log line that throws does not end a finished run as failed: it ends completed with its spend, and the answer reaches the caller', async () => {
+    const full = await fullEnd();
+    expect(full.byKey, 'control: a turn recorded in full reads as run').toBe('completed');
+
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.responseText !== undefined) throw new Error('string or blob too big');
+      real(id, params);
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => { throw new Error('log sink gone'); });
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    const end = endOf(engine, session, KEY);
+    expect(end.spend).toEqual(full.spend);
+    expect(end.byKey).toBe('completed');
+  });
+
+  it('a log line that throws after the end was kept does not report the run as still running', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.responseText !== undefined) throw new Error('string or blob too big');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementationOnce(() => { throw new Error('log sink gone'); }).mockImplementation(() => undefined);
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    expect(endOf(engine, session, KEY).byKey).toBe('completed');
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('kept without the answer text')), 'control: the kept line was tried').toBe(true);
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('stays running'))).toBe(false);
+  });
+
   it('when the end cannot be recorded at all, the run stays running, a warning names it, and its key does not read it as run', async () => {
     const engine = await boot();
     const session = engine.createSession();

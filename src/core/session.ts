@@ -1827,15 +1827,27 @@ export class Session {
         } catch (fullErr: unknown) {
           // The full record failed (the answer text's encryption, the write): record the end and
           // the spend on their own, so the run is finished and its cost is kept.
-          // An error's text goes to the log only through the egress rule: reduced for a contained thread.
-          const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
-          const fullMsg = errorText(fullErr, reduce);
+          let endErr: unknown;
+          let kept = false;
           try {
             runHistory.updateRun(this.currentRunId, ended);
-            console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the answer text`);
-          } catch (err: unknown) {
-            const msg = errorText(err, reduce);
-            console.warn(`[lynox] run ${this.currentRunId} finished but its end could not be recorded (${fullMsg}; ${msg}); it stays running${runClientKey !== undefined ? ', and a repeat of its chat key will run it again' : ''}`);
+            kept = true;
+          } catch (e: unknown) {
+            endErr = e;
+          }
+          // The log line must not misstate the run's end, nor leave this block: a throw here would
+          // run the failure path for a run that finished.
+          try {
+            // An error's text goes to the log only through the egress rule: reduced for a contained thread.
+            const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
+            const fullMsg = errorText(fullErr, reduce);
+            if (kept) {
+              console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the answer text`);
+            } else {
+              console.warn(`[lynox] run ${this.currentRunId} finished but its end could not be recorded (${fullMsg}; ${errorText(endErr, reduce)}); it stays running${runClientKey !== undefined ? ', and a repeat of its chat key will run it again' : ''}`);
+            }
+          } catch {
+            // Nothing to add: the run is finished and its answer still reaches the caller.
           }
         }
       }
