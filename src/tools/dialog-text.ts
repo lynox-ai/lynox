@@ -522,7 +522,8 @@ export interface ApiSetupDialog {
   readonly losesTokens: (tokens: number) => PromptText;
   readonly losesSettings: PromptText;
   /**
-   * `name`: the vault name, bare; the question sets it in the quotation marks of its language.
+   * `name`: the vault name, bare and already shaped by the caller (`VAULT_NAME_SHAPE`): the
+   * question sets it in the quotation marks of its language and escapes only quote marks.
    * `trailId`: the profile's opaque id; `more`: the settings that are part of the release but not
    * printed; `viewed`: when the owner last read the settings in a chat (`clock`) and whether they are
    * unchanged since, absent when never read; `version`: the short settings version; `slots`: what the
