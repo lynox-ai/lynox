@@ -198,4 +198,50 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     expect(plan).toBeDefined();
     expect(plan?.writeSteps).toBeNull();
   });
+
+  it('names an artifact by its title and a knowledge entry by its name, looked up when asked and never written into a row', async () => {
+    const db = inner().engine.engineDb.getDb();
+    const artifacts = (inner().engine as unknown as { getArtifactStore(): import('../core/artifact-store.js').ArtifactStore | null }).getArtifactStore();
+    if (artifacts === null) throw new Error('fixture: no artifact store');
+    const art = artifacts.save({ title: 'angebot-brunner.md', content: '<p>x</p>' });
+    const kept = artifacts.save({ title: 'offerte-keller.md', content: '<p>y</p>' });
+    // The subject graph is off on this engine; its store stands in for the lookup the route makes.
+    const engineAny = inner().engine as unknown as { _subjectStore: unknown };
+    const savedSubjects = engineAny._subjectStore;
+    const subjectNames = new Map<string, string>([['sub-anna', 'Anna Keller']]);
+    engineAny._subjectStore = { getSubject: (id: string) => (subjectNames.has(id) ? { id, name: subjectNames.get(id)! } : null) };
+    try {
+      // The helper's reads, each leaving its row through the real dispatcher.
+      for (const path of [`/api/artifacts/${art.id}`, `/api/artifacts/${kept.id}`, '/api/subjects/sub-anna/footprint']) {
+        await (await ask(path, mandateCookie)).arrayBuffer();
+      }
+      const byTarget = async (): Promise<Map<string | null | undefined, Entry>> =>
+        new Map(((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries.map((e) => [e.target, e] as const));
+
+      let page = await byTarget();
+      expect(page.get(`/api/artifacts/${art.id}`)?.name).toBe('angebot-brunner.md');
+      expect(page.get(`/api/artifacts/${kept.id}`)?.name).toBe('offerte-keller.md');
+      expect(page.get('/api/subjects/sub-anna/footprint')?.name).toBe('Anna Keller');
+      // Renamed: the name of today.
+      artifacts.save({ id: art.id, title: 'angebot-brunner-v2.md', content: '<p>x2</p>' });
+      subjectNames.set('sub-anna', 'Anna Keller-Brunner');
+      page = await byTarget();
+      expect(page.get(`/api/artifacts/${art.id}`)?.name).toBe('angebot-brunner-v2.md');
+      expect(page.get('/api/subjects/sub-anna/footprint')?.name).toBe('Anna Keller-Brunner');
+      // Gone: deleted, its file removed behind the index's back, the entry purged — the row stays, without a name.
+      artifacts.delete(art.id);
+      rmSync(artifacts.pathFor(kept.id), { force: true });
+      subjectNames.delete('sub-anna');
+      page = await byTarget();
+      for (const target of [`/api/artifacts/${art.id}`, `/api/artifacts/${kept.id}`, '/api/subjects/sub-anna/footprint']) {
+        expect(page.get(target), target).toBeDefined();
+        expect(page.get(target)?.name, target).toBeUndefined();
+      }
+      // The rows the dispatcher wrote carry ids, never a name.
+      const rows = db.prepare("SELECT target FROM audit_log WHERE target LIKE '/api/artifacts/%' OR target LIKE '/api/subjects/%'").all() as { target: string }[];
+      expect(rows.map((r) => r.target).sort()).toEqual([`/api/artifacts/${art.id}`, `/api/artifacts/${kept.id}`, '/api/subjects/sub-anna/footprint'].sort());
+    } finally {
+      engineAny._subjectStore = savedSubjects;
+    }
+  });
 });

@@ -807,6 +807,37 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
     expect((out!.entries[0] as TrailEvent).name).toBe('Angebot Testfirma');
   });
 
+  it('names an artifact by its title and a knowledge entry by its name at its footprint', () => {
+    const more: TrailNames = {
+      ...names,
+      artifact: (id) => ({ 'e842c045': 'angebot-brunner.md' } as Record<string, string>)[id],
+      subject: (id) => ({ 'b6b27d7b-1': 'Anna Keller' } as Record<string, string>)[id],
+    };
+    expect(nameOf(event('GET /api/artifacts/:id', '/api/artifacts/e842c045'), more)).toBe('angebot-brunner.md');
+    expect(nameOf(event('GET /api/subjects/:id/footprint', '/api/subjects/b6b27d7b-1/footprint'), more)).toBe('Anna Keller');
+    // Refused reads are named too, as every other kind.
+    expect(nameOf(event('GET /api/artifacts/:id', '/api/artifacts/e842c045', 'refused'), more)).toBe('angebot-brunner.md');
+    // Gone: the route with its id is all.
+    expect(nameOf(event('GET /api/artifacts/:id', '/api/artifacts/gone'), more)).toBeUndefined();
+    expect(nameOf(event('GET /api/subjects/:id/footprint', '/api/subjects/gone/footprint'), more)).toBeUndefined();
+    // No lookup given, or one that throws: no name.
+    expect(nameOf(event('GET /api/artifacts/:id', '/api/artifacts/e842c045'))).toBeUndefined();
+    expect(nameOf(event('GET /api/subjects/:id/footprint', '/api/subjects/b6b27d7b-1/footprint'), { ...more, subject: () => { throw new Error('graph closed'); } })).toBeUndefined();
+    // The artifact list and the subject list name no one object.
+    expect(nameOf(event('GET /api/artifacts', '/api/artifacts'), more)).toBeUndefined();
+    // Shown like every name: one line, cut.
+    const long = { ...more, artifact: () => `angebot\nbrunner ${'y'.repeat(200)}`, subject: () => `Anna\nKeller ${'y'.repeat(200)}` };
+    for (const [e, start] of [
+      [event('GET /api/artifacts/:id', '/api/artifacts/x'), 'angebot brunner '],
+      [event('GET /api/subjects/:id/footprint', '/api/subjects/x/footprint'), 'Anna Keller '],
+    ] as const) {
+      const shown = nameOf(e, long)!;
+      expect(shown.startsWith(start), start).toBe(true);
+      expect(shown, start).toHaveLength(TRAIL_NAME_MAX);
+      expect(shown.endsWith('…'), start).toBe(true);
+    }
+  });
+
   it('shows a name on one line, without control or format characters, and cuts a long one', () => {
     const odd: TrailNames = { ...names, thread: (id) => (id === 'a' ? 'Zeile\neins\u202Ezwei\u0007' : 'x'.repeat(200)) };
     expect(nameOf(event('GET /api/threads/:id', '/api/threads/a'), odd)).toBe('Zeile eins zwei');
