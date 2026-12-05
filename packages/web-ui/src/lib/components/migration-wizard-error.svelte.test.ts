@@ -436,6 +436,14 @@ describe('the migration wizard when this instance does not start the migration',
 		expect([...reason].length).toBe([...`${t('migration.error_reason')} `].length + 200);
 	});
 
+	for (const code of [0x200b, 0x200c, 0x200d, 0x2060, 0xfeff]) {
+		it(`shows the reason without the zero-width character U+${code.toString(16).toUpperCase()}`, async () => {
+			const zw = String.fromCharCode(code);
+			await refusedWith(() => new Response(JSON.stringify({ error: `tar${zw}get${zw} refused` }), { status: 400 }));
+			expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} target refused`);
+		});
+	}
+
 	it('clears the reason, and that it did not start, once the user starts over', async () => {
 		await refusedWith(() => new Response(JSON.stringify({ error: 'targetUrl must resolve to a public host' }), { status: 400 }));
 		expect(q('migration-error-reason')).not.toBeNull();

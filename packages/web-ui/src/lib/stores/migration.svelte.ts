@@ -318,8 +318,8 @@ async function readCapped(res: Response): Promise<string | null> {
 }
 
 /**
- * The `code` and the `error` of a JSON answer that refused the start, the error without control and
- * bidi characters, on one line and cut at `REASON_MAX`; neither for any other body (a proxy's page,
+ * The `code` and the `error` of a JSON answer that refused the start, the error without control,
+ * bidi and zero-width characters, on one line and cut at `REASON_MAX`; neither for any other body (a proxy's page,
  * plain text).
  */
 async function refusal(res: Response): Promise<{ code: string | null; reason: string }> {
@@ -332,7 +332,8 @@ async function refusal(res: Response): Promise<{ code: string | null; reason: st
 }
 
 function reasonText(said: string): string {
-	const text = said.replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
+	// Zero-width characters go without a space: they only hide where the visible text breaks or ends.
+	const text = said.replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
 	const chars = [...text];
 	return chars.length > REASON_MAX ? `${chars.slice(0, REASON_MAX - 1).join('')}…` : text;
 }
