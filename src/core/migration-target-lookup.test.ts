@@ -22,19 +22,22 @@ describe('the source cuts a target request whose name lookup does not answer', (
     const t0 = Date.now();
     await expect(askTarget(fetchPinned, 'https://target.example/api/migration/handshake', { method: 'POST' }, 150))
       .rejects.toBeInstanceOf(TargetDidNotAnswer);
-    // The guard ends a lookup after 5 s; the request's deadline came first.
-    expect(Date.now() - t0).toBeLessThan(2000);
+    // The guard ends a lookup after 5 s; the request's deadline came first, and not before it was due.
+    const took = Date.now() - t0;
+    expect(took).toBeGreaterThanOrEqual(100);
+    expect(took).toBeLessThan(2000);
     expect(lookup).toHaveBeenCalledWith('target.example', { all: true, verbatim: true });
+    // The lookup was still unanswered when the request was cut.
+    expect(pending).toHaveLength(1);
   });
 
   it('when the whole transfer runs out of time while the lookup is still open', async () => {
-    const overall = new AbortController();
-    const asked = askTarget(fetchPinned, 'https://target.example/api/migration/chunk', { method: 'POST' }, 60_000, overall.signal);
-    // run-group-starter: fires once, 150 ms in, and only aborts this test's own controller.
-    setTimeout(() => { overall.abort(); }, 150);
     const t0 = Date.now();
+    const asked = askTarget(fetchPinned, 'https://target.example/api/migration/chunk', { method: 'POST' }, 60_000, AbortSignal.timeout(150));
     await expect(asked).rejects.toMatchObject({ name: 'TransferOutOfTime', asked: true });
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(lookup).toHaveBeenCalledTimes(1);
+    // The lookup was still unanswered when the transfer ran out of time.
+    expect(pending).toHaveLength(1);
   });
 });
