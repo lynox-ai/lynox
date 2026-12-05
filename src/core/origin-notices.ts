@@ -874,7 +874,60 @@ export function originBashAfterForeign(lang: NoticeLanguage): string {
 }
 
 /** The run result its owner reads when a trigger's run did not send. */
-export function originRunNotice(name: string, refusal: OriginRefusal, lang: NoticeLanguage): string {
+/**
+ * The subject of a run notice: the trigger by its name, quoted, or, where its name is left out for
+ * the reader (`null`: a plan from a chat that reader may not read), a plan from an unshared chat.
+ */
+function triggerSubject(name: string | null, lang: NoticeLanguage): string {
+  if (name === null) return lang === 'de' ? 'Ein Plan aus einem nicht geteilten Chat' : 'A plan from an unshared chat';
+  return lang === 'de' ? `Der Trigger "${q(name)}"` : `The trigger "${q(name)}"`;
+}
+
+/** Stands in for a left-out name while a run notice is built, then is worded away (`leftOutRunNotice`). */
+const LEFT_OUT = 'lynoxLeftOutName';
+
+/**
+ * Where the reader may not read the plan's chat (`name` null): the notice names neither the plan
+ * nor its workflow, and its way out is the owner, not the chat the reader cannot read (U-541).
+ */
+const LEFT_OUT_WORDS: Readonly<Record<NoticeLanguage, readonly (readonly [string, string])[]>> = {
+  de: [
+    [`dem Workflow "${LEFT_OUT}"`, 'dem Workflow dieses Plans'],
+    [`dem Trigger "${LEFT_OUT}"`, 'diesem Plan'],
+    ['Ein Lauf ohne dich kann nicht nachfragen. ', ''],
+    ['bitte lynox im Chat darum, dann fragt lynox dich.', 'wende dich an den Inhaber dieser Instanz.'],
+    ['Prüfe den Trigger mit lynox im Chat.', 'Wende dich an den Inhaber dieser Instanz.'],
+  ],
+  en: [
+    [`the workflow "${LEFT_OUT}"`, 'this plan\'s workflow'],
+    [`the trigger "${LEFT_OUT}"`, 'this plan'],
+    ['A run without you cannot ask. ', ''],
+    ['ask lynox in the chat, and lynox will ask you.', 'contact the owner of this instance.'],
+    ['Check the trigger with lynox in the chat.', 'Contact the owner of this instance.'],
+  ],
+};
+
+function leftOutRunNotice(refusal: OriginRefusal, lang: NoticeLanguage): string {
+  const o = refusal.origin;
+  // The origin named after the plan or its workflow: built with a stand-in, worded away below. A
+  // trigger's origin loses who set it up and its "Confirm recipients" way, both the owner's.
+  const origin: SendOrigin = o.kind === 'workflowRun' ? { kind: 'workflowRun', name: LEFT_OUT }
+    : o.kind === 'triggerRun' ? { kind: 'triggerRun', name: LEFT_OUT, setUpBy: { kind: 'unknown' } }
+      : o;
+  let out = namedRunNotice(null, { ...refusal, origin }, lang);
+  for (const [from, to] of LEFT_OUT_WORDS[lang]) out = out.split(from).join(to);
+  return out;
+}
+
+/**
+ * `name` null leaves the trigger's name out (`triggerSubject`), with the origin and the way out a
+ * reader who may not read the plan's chat reads (`leftOutRunNotice`).
+ */
+export function originRunNotice(name: string | null, refusal: OriginRefusal, lang: NoticeLanguage): string {
+  return name === null ? leftOutRunNotice(refusal, lang) : namedRunNotice(name, refusal, lang);
+}
+
+function namedRunNotice(name: string | null, refusal: OriginRefusal, lang: NoticeLanguage): string {
   if (refusal.noun === 'tokenUrl') return asSavedRunNotice(name, refusal, lang);
   if (isWriteNoun(refusal.noun)) return writeRunNotice(name, refusal, refusal.noun, lang);
   if (isItemNoun(refusal.noun)) return itemRunNotice(name, refusal, refusal.noun, lang);
@@ -901,7 +954,7 @@ export function originRunNotice(name: string, refusal: OriginRefusal, lang: Noti
  * on to questions of its own that need someone there. The chat also holds where the address carries
  * another one: there lynox asks, and a yes counts.
  */
-function asSavedRunNotice(name: string, refusal: OriginRefusal, lang: NoticeLanguage): string {
+function asSavedRunNotice(name: string | null, refusal: OriginRefusal, lang: NoticeLanguage): string {
   const o = refusal.origin;
   const origin: SendOrigin = o.kind === 'triggerRun' && o.predatesRecord === true ? { kind: 'triggerRun', name: o.name, setUpBy: o.setUpBy } : o;
   const text = runNoticeText(name, { ...refusal, origin }, lang);
@@ -922,10 +975,10 @@ function asSavedRunNotice(name: string, refusal: OriginRefusal, lang: NoticeLang
  * The run result for a write to a document or a spreadsheet a trigger's run did not make: the
  * trigger did not write to the file, and the way through the chat asks to write to it.
  */
-function writeRunNotice(name: string, refusal: OriginRefusal, noun: 'document' | 'spreadsheet', lang: NoticeLanguage): string {
+function writeRunNotice(name: string | null, refusal: OriginRefusal, noun: 'document' | 'spreadsheet', lang: NoticeLanguage): string {
   const { targets, origin } = refusal;
   const doc = noun === 'document';
-  const trigger = lang === 'de' ? `Der Trigger "${q(name)}"` : `The trigger "${q(name)}"`;
+  const trigger = triggerSubject(name, lang);
   const many = countOf(targets) > 1;
   const tail = lang === 'de'
     ? `Ein Lauf ohne dich kann nicht nachfragen. Soll trotzdem ${many ? (doc ? 'in die Dokumente' : 'in die Tabellen') : (doc ? 'in das Dokument' : 'in die Tabelle')} geschrieben werden, bitte lynox im Chat darum, dann fragt lynox dich.`
@@ -968,10 +1021,10 @@ function writeRunNotice(name: string, refusal: OriginRefusal, noun: 'document' |
  * The run result for a Drive move, upload or share, or a calendar write, a trigger's run did not
  * do (U-536): what it did not do, where the item came from, and the way through the chat.
  */
-function itemRunNotice(name: string, refusal: OriginRefusal, noun: ItemNoun, lang: NoticeLanguage): string {
+function itemRunNotice(name: string | null, refusal: OriginRefusal, noun: ItemNoun, lang: NoticeLanguage): string {
   const { targets, origin } = refusal;
   const { kind, run } = ITEMS[noun];
-  const trigger = lang === 'de' ? `Der Trigger "${q(name)}"` : `The trigger "${q(name)}"`;
+  const trigger = triggerSubject(name, lang);
   const tail = lang === 'de'
     ? 'Ein Lauf ohne dich kann nicht nachfragen. Soll es trotzdem geschehen, bitte lynox im Chat darum, dann fragt lynox dich.'
     : 'A run without you cannot ask. If it should happen anyway, ask lynox in the chat, and lynox will ask you.';
@@ -1008,9 +1061,9 @@ function itemRunNotice(name: string, refusal: OriginRefusal, noun: ItemNoun, lan
     : `${head} you did not name ${what}; ${plural ? 'they come' : 'it comes'} from ${from}. ${tail}`;
 }
 
-function runNoticeText(name: string, refusal: OriginRefusal, lang: NoticeLanguage): string {
+function runNoticeText(name: string | null, refusal: OriginRefusal, lang: NoticeLanguage): string {
   const { targets, noun, origin } = refusal;
-  const trigger = lang === 'de' ? `Der Trigger "${q(name)}"` : `The trigger "${q(name)}"`;
+  const trigger = triggerSubject(name, lang);
   const tail = lang === 'de'
     ? 'Ein Lauf ohne dich kann nicht nachfragen. Soll es trotzdem hinaus, bitte lynox im Chat darum, dann fragt lynox dich.'
     : 'A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.';
