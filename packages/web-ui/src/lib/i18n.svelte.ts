@@ -3779,6 +3779,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'migration.handshake': { de: 'Sichere Verbindung wird aufgebaut...', en: 'Establishing secure connection...' },
 	'migration.encrypting': { de: 'Daten werden verschlüsselt...', en: 'Encrypting data...' },
 	'migration.transferring': { de: 'Daten werden übertragen...', en: 'Transferring data...' },
+	'migration.keep_open': { de: 'Lass diese Seite offen, bis die Migration fertig ist. Schliesst du sie vorher oder bricht die Verbindung ab, überträgt lynox nichts mehr.', en: 'Keep this page open until the migration is finished. If you close it earlier or the connection breaks, lynox stops transferring.' },
 	'migration.restoring': { de: 'Daten werden wiederhergestellt...', en: 'Restoring data...' },
 	'migration.success': { de: 'Migration erfolgreich abgeschlossen!', en: 'Migration completed successfully!' },
 	'migration.success_desc': { de: 'Deine Daten sind jetzt auf deiner Managed-Instanz verfügbar.', en: 'Your data is now available on your managed instance.' },

@@ -315,6 +315,50 @@ describe('the migration wizard after an error', () => {
 		release?.();
 		await running;
 	});
+
+	it('asks to keep the page open while the data goes over, the restore included, in both languages', async () => {
+		const before = getLocale();
+		try {
+			for (const [lang, said] of [
+				['de', 'Lass diese Seite offen, bis die Migration fertig ist. Schliesst du sie vorher oder bricht die Verbindung ab, überträgt lynox nichts mehr.'],
+				['en', 'Keep this page open until the migration is finished. If you close it earlier or the connection breaks, lynox stops transferring.'],
+			] as const) {
+				setLocale(lang);
+				expect(t('migration.keep_open')).toBe(said);
+				reset();
+				const { default: MigrationWizard } = await import('./MigrationWizard.svelte');
+				let release: (() => void) | undefined;
+				vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+					const u = String(url);
+					if (u.endsWith('/migration/export')) {
+						const body = new ReadableStream<Uint8Array>({
+							start(c) {
+								c.enqueue(new TextEncoder().encode(sse('progress', { phase: 'restoring', message: 'Restoring data on target...' })));
+								release = () => c.close();
+							},
+						});
+						return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+					}
+					return new Response(JSON.stringify(u.endsWith('/config') ? {} : { secrets: 1, databases: ['engine.db'], artifacts: 0, hasConfig: true }), { status: 200 });
+				}));
+				component = mount(MigrationWizard, { target });
+				await settle();
+				expect(target.textContent).not.toContain(said);
+				setTarget('https://target.example.com', 'a'.repeat(64));
+				const running = startMigration();
+				await settle();
+				expect(getStep()).toBe('transferring');
+				expect(target.textContent).toContain(said);
+				release?.();
+				await running;
+				await settle();
+				unmount(component);
+				component = undefined;
+			}
+		} finally {
+			setLocale(before);
+		}
+	});
 });
 
 describe('the migration wizard when this instance does not start the migration', () => {

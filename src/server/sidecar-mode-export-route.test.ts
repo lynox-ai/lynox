@@ -1140,11 +1140,11 @@ describe('the migration export route in sidecar mode (real engine)', () => {
     }
   });
 
-  describe('a cancel in the browser', () => {
+  describe('the stream to the browser', () => {
     /** Waits until `holds` is true, up to five seconds. */
-    const until = async (holds: () => boolean, what: string): Promise<void> => {
+    const until = async (holds: () => boolean, what: string | (() => string)): Promise<void> => {
       for (let waited = 0; !holds(); waited += 10) {
-        if (waited > 5_000) throw new Error(`waited 5 s for ${what}`);
+        if (waited > 5_000) throw new Error(`waited 5 s for ${typeof what === 'string' ? what : what()}`);
         await new Promise((r) => setTimeout(r, 10));
       }
     };
@@ -1172,7 +1172,9 @@ describe('the migration export route in sidecar mode (real engine)', () => {
         cancel.abort();
         await then();
         await reading;
-        await until(() => said.some(l => l.includes('migration: stopped (cancelled')), 'the route to stop on the cancel');
+        await until(() => said.some(l => l.includes('migration: stopped (cancelled')), () => `the route to stop on the cancel; it logged ${JSON.stringify(said)}`);
+        // Stopped once, as a cancel: no error event and no stop of another kind after it.
+        expect(said.filter(l => l.includes('migration: stopped ('))).toHaveLength(1);
       } finally {
         log.mockRestore();
       }
@@ -1206,17 +1208,73 @@ describe('the migration export route in sidecar mode (real engine)', () => {
       target.abort = 'real';
       let answer = (): void => undefined;
       target.holdCompletion = new Promise<void>((r) => { answer = r; });
-      // Cancelled while the target sets up the connection; it answers 100 ms later, inside the
-      // request's own 300 ms. The stub answers without a turn of the event loop, which a real
-      // request would give: the pause lets the route hear the closed stream first.
-      await cancelWhen(() => target.steps.includes('completion'), async () => {
-        await new Promise((r) => setTimeout(r, 100));
-        answer();
-      });
+      // Cancelled while the target sets up the connection; it answers at once, and the export runs
+      // before the manifest without a turn of the event loop of its own.
+      await cancelWhen(() => target.steps.includes('completion'), async () => { answer(); });
       expect(count('manifest')).toBe(0);
       expect(count('chunk')).toBe(0);
       expect(target.abortCalls).toHaveLength(1);
       expect(target.importer!.isActive).toBe(false);
+    });
+
+    it('before the stream opened: nothing goes to the target', { timeout: 30_000 }, async () => {
+      setShellIsolationForTest(sidecar);
+      const guard = await import('../core/network-guard.js');
+      let pass: (() => void) | undefined;
+      vi.mocked(guard.assertPublicUrl).mockImplementationOnce(() => new Promise<void>((r) => { pass = r; }));
+      target.importer = new MigrationImporter({ lynoxDir: dst, vaultKey: 'a-dst-vault-key-for-the-route-test' });
+      const said: string[] = [];
+      const log = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { said.push(String(chunk)); return true; });
+      const cancel = new AbortController();
+      try {
+        const started = fetch(`${baseUrl}/api/migration/export`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetUrl: 'https://target.example', migrationToken: TOKEN }),
+          signal: cancel.signal,
+        }).catch(() => undefined);
+        // Cancelled while the route still checks the address, before it answers with the stream.
+        await until(() => pass !== undefined, 'the address check');
+        cancel.abort();
+        await started;
+        // The connection is closed before the check passes, so before the route listens for it.
+        await new Promise((r) => setTimeout(r, 50));
+        pass!();
+        await until(() => said.some(l => l.includes('migration: stopped (')), () => `the route to stop; it logged ${JSON.stringify(said)}`);
+        expect(said.filter(l => l.includes('migration: stopped ('))).toEqual([expect.stringContaining('migration: stopped (cancelled)')]);
+        expect(target.steps).toEqual([]);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('keeps a quiet stream open with a comment line every 15 s, and writes none once the export has ended', { timeout: 30_000 }, async () => {
+      setShellIsolationForTest(sidecar);
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        let answer = (): void => undefined;
+        target.holdCompletion = new Promise<void>((r) => { answer = r; });
+        target.importer = new MigrationImporter({ lynoxDir: dst, vaultKey: 'a-dst-vault-key-for-the-route-test' });
+        const res = await fetch(`${baseUrl}/api/migration/export`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetUrl: 'https://target.example', migrationToken: TOKEN }),
+        });
+        const body = res.text();
+        await until(() => target.steps.includes('completion'), 'the handshake completion');
+        // Quiet while the target sets up the connection: one comment line after 15 s, none before.
+        expect(vi.getTimerCount()).toBe(1);
+        vi.advanceTimersByTime(14_999);
+        vi.advanceTimersByTime(1);
+        answer();
+        const text = await body;
+        expect(text.split(': keep-alive').length - 1).toBe(1);
+        expect(text).toContain('event: done');
+        // Ended: nothing is left to write to the stream.
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('control: the same export without a cancel sends every part and asks for the restore', { timeout: 30_000 }, async () => {
