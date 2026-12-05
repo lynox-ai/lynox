@@ -673,8 +673,6 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.start.rule_drafted': { de: 'Diese Regel hat lynox formuliert. Prüf, ob sie sagt, was du willst, bevor du die Beurteilung startest.', en: 'lynox wrote this rule. Check that it says what you want before you start judging.' },
 	'bulk.restart.rule_drafted': { de: 'Diese Regel hat lynox formuliert. Prüf, ob sie sagt, was du willst, bevor du die Beurteilung fortsetzt.', en: 'lynox wrote this rule. Check that it says what you want before you continue judging.' },
 	'bulk.approve.rule_drafted': { de: 'Diese Regel hat lynox formuliert. Prüf, ob sie sagt, was du willst, bevor du freigibst.', en: 'lynox wrote this rule. Check that it says what you want before you approve.' },
-	'bulk.rule_read_more': { de: '{n} weitere Zeilen lesen', en: 'Read {n} more lines' },
-	'bulk.rule_read_more_one': { de: '1 weitere Zeile lesen', en: 'Read 1 more line' },
 	'bulk.start.rule_from_artifact': { de: 'Diese Regel stammt wörtlich aus {title} unter Artefakte. Prüf, ob sie sagt, was du willst, bevor du die Beurteilung startest.', en: 'This rule is taken word for word from {title} under Artifacts. Check that it says what you want before you start judging.' },
 	'bulk.start.rule_from_artifact_untitled': { de: 'Diese Regel stammt wörtlich aus einem gespeicherten Artefakt. Prüf, ob sie sagt, was du willst, bevor du die Beurteilung startest.', en: 'This rule is taken word for word from a saved artifact. Check that it says what you want before you start judging.' },
 	'bulk.restart.rule_from_artifact': { de: 'Diese Regel wurde beim Planen wörtlich aus {title} übernommen. Prüf, ob sie sagt, was du willst, bevor du die Beurteilung fortsetzt.', en: 'This rule was taken word for word from {title} when the run was planned. Check that it says what you want before you continue judging.' },
@@ -1702,6 +1700,10 @@ const translations: Record<string, Record<Locale, string>> = {
 	'status.communities': { de: 'Communities', en: 'Communities' },
 
 	'common.ok': { de: 'OK', en: 'OK' },
+	// The button under a box that scrolls, while lines lie below its edge: a question's field, a
+	// question's box, the rule of a judged run.
+	'common.read_more_lines': { de: '{n} weitere Zeilen lesen', en: 'Read {n} more lines' },
+	'common.read_more_lines_one': { de: '1 weitere Zeile lesen', en: 'Read 1 more line' },
 	'common.dismiss': { de: 'Schließen', en: 'Dismiss' },
 
 	// Setup Banner & Wizard
@@ -2004,8 +2006,6 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.skipped': { de: 'Übersprungen', en: 'Skipped' },
 	'chat.dismiss': { de: 'Abbrechen', en: 'Cancel' },
 	'chat.prompt_timeout_left': { de: 'Verbleibende Zeit', en: 'Time remaining' },
-	'chat.prompt_read_more': { de: '{n} weitere Zeilen lesen', en: 'Read {n} more lines' },
-	'chat.prompt_read_more_one': { de: '1 weitere Zeile lesen', en: 'Read 1 more line' },
 	// Provenance of a confirmation raised from inside a workflow step. Composed
 	// from these two halves rather than one sentence: a step can be reached
 	// without a named workflow (and vice versa), and a half-filled sentence

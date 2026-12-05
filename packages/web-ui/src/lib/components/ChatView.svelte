@@ -730,7 +730,7 @@
 	 *  below its box's edge. Such a question is rendered markup in a box of fixed height; without a
 	 *  count and a fade the end of it is not seen, and it may be what the yes is for. */
 	let questionBelow = $state(0);
-	const questionBelowLabel = $derived(questionBelow === 1 ? t('chat.prompt_read_more_one') : tf('chat.prompt_read_more', { n: String(questionBelow) }));
+	const questionBelowLabel = $derived(questionBelow === 1 ? t('common.read_more_lines_one') : tf('common.read_more_lines', { n: String(questionBelow) }));
 	function questionBox(): HTMLElement | null {
 		return typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-pending-prompt] [data-prompt-markdown]');
 	}
