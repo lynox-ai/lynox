@@ -1,0 +1,72 @@
+/**
+ * Census of what a run's end tells a person with access who may not read the plan's chat. In
+ * `recordAndNotify` such a reader reads the plan under a neutral name, and its body is the run's
+ * text (`told.result`) unless the caller passes `resultNamed`, the result with the plan's words
+ * left out. So every other call must tell lynox's own sentences only: a fixed notice, or text of a
+ * run that is never a workflow plan. A new call that passes anything else fails here until it is
+ * judged and listed. Told by the call's text, not by line.
+ */
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+
+const SOURCE = readFileSync(new URL('./worker-loop.ts', import.meta.url), 'utf8');
+
+/** Every `name(…)` call in `text` with its arguments, nested parentheses included. */
+function calls(text: string, name: string): string[] {
+  const out: string[] = [];
+  const re = new RegExp(`${name.replace(/[.#]/g, '\\$&')}\\(`, 'g');
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    let depth = 1;
+    let i = m.index + m[0].length;
+    for (; i < text.length && depth > 0; i++) {
+      if (text[i] === '(') depth++;
+      else if (text[i] === ')') depth--;
+    }
+    out.push(text.slice(m.index, i).replace(/\s+/g, ' '));
+  }
+  return out;
+}
+
+/** The text a call tells: lynox's own notices, in the owner's language or as stored. */
+const FIXED = /^(?:this\.#notices\(\)\.\w+(?:\([^()]*\))?|this\.#bulkNotices\(\)\.\w+|say\.\w+(?:\([^()]*\))?|reason \? say\.halted\('(?:preview|judge)', reason\) : say\.(?:previewEnded|judgeEnded)|PLAN_ENDED_RESULT)$/;
+
+/** The calls that tell other text, each with why a hidden reader reads no word of the plan. */
+const JUDGED: readonly { call: string; why: string }[] = [
+  { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\' ? true : outcome.planned === true ? \'halted\' : false, outcome.pushSummary)', why: 'a bulk apply: a bulk run has no workflow, so no reader is hidden from it' },
+  { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\')', why: 'a bulk preview or judge: no workflow' },
+  { call: 'this.recordAndNotify(task, summary, false)', why: '#endGonePass: a bulk preview or judge, no workflow' },
+  { call: 'this.recordAndNotify(task, sentence, row.phase === \'aborted\' ? \'stopped\' : false)', why: '#endGonePass: the bulk ledger\'s halt sentence, no workflow' },
+  { call: 'this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true })', why: 'the run\'s error is recorded, the push tells `told` (`said`), a fixed notice by step number' },
+  { call: 'this.recordAndNotify(task, resultSummary, false)', why: '#refuseBeforeDispatch: its callers pass fixed notices (checked below)' },
+];
+
+describe('what a run\'s end tells a person with access who may not read its chat', () => {
+  const found = calls(SOURCE, 'this.recordAndNotify').filter((c) => !c.startsWith('this.recordAndNotify(task: '));
+
+  it('tells lynox\'s own sentences at every call but those passing the result without the plan\'s words', () => {
+    // The census sees the calls: one that finds none would pass for the wrong reason.
+    expect(found.length).toBeGreaterThanOrEqual(20);
+    const open = found.filter((call) => {
+      if (JUDGED.some((j) => j.call === call)) return false;
+      // The completed workflow passes `resultNamed`: a hidden reader reads that instead.
+      if (/^this\.recordAndNotify\(task, `\$\{this\.#notices\(\)\.workflowCompleted\(result\.runId\)\}\$\{grantReport\}`, true, undefined, \{.*resultNamed: /.test(call)) return false;
+      const args = call.slice('this.recordAndNotify('.length, -1).split(/, (?![^()]*\))/);
+      const told = args[3] ?? args[1] ?? '';
+      return !FIXED.test(told.trim());
+    });
+    expect(open).toEqual([]);
+  });
+
+  it('lists only calls that are there', () => {
+    for (const j of JUDGED) expect(found, j.call).toContain(j.call);
+  });
+
+  it('refuses before dispatch with fixed notices only', () => {
+    const refusals = calls(SOURCE, 'this.#refuseBeforeDispatch').filter((c) => !c.includes('resultSummary: string'));
+    expect(refusals.length).toBeGreaterThanOrEqual(4);
+    const text = (c: string): string => c.slice(c.lastIndexOf(', ') + 2, -1);
+    expect(refusals.map(text).filter((t) => t !== 'notice' && !FIXED.test(t))).toEqual([]);
+    // `notice` is the locked tier's notice, fixed too.
+    expect(SOURCE).toMatch(/const notice = this\.#notices\(\)\.slotLocked\(tier\);\n\s+if \(isStartedByHand\(task\.id\)\) \{\n\s+await this\.#refuseBeforeDispatch\(task, entry, notice\);/);
+  });
+});
