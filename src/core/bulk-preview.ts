@@ -43,6 +43,24 @@ import {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** A WooCommerce product's address: `/wp-json/wc/v3/products/<id>`, under a site in a subfolder too. */
+const WOO_PRODUCT_PATH = /\/wp-json\/wc\/v3\/products\/\d+$/;
+
+/**
+ * The name a WooCommerce product read answered, as the target's title: what the owner knows the
+ * product by (the targets route shows it instead of the address). Only for a key that is a
+ * WooCommerce product and only the store's own answer to this read, never the plan's; text, cut
+ * to its bound where it is stored (`bulkTargetTitleCell`). Undefined for any other target or a
+ * read without a name, so nothing is stored for it.
+ */
+export function wooProductNameOf(key: string, value: unknown): string | undefined {
+  let path: string;
+  try { path = new URL(key).pathname; } catch { return undefined; }
+  if (!WOO_PRODUCT_PATH.test(path) || !isRecord(value)) return undefined;
+  const name = value['name'];
+  return typeof name === 'string' && name.trim() !== '' ? name : undefined;
+}
+
 /**
  * Whether a planner's after-state adds markup the owner does not read (PRD shopify-preset §20.2
  * item 5, M4): the same rule a verdict's value goes through (`verdictTextRefusal`), for the
@@ -310,7 +328,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       }
       const markup = planMarkupRefusal(target.after, read.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
       if (markup !== null) ledger.recordRead(runId, seq, markup);
-      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, undefined, contextOf(read.value));
+      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, wooProductNameOf(target.key, read.value), contextOf(read.value));
       consecutive = 0;
       continue;
     }

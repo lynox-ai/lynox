@@ -631,7 +631,9 @@
 	const listUnread = $derived(run !== null ? bulkListUnread(run) : null);
 	const workingLine = $derived(run && workingStep !== null ? bulkWorkingLine(workingStep, run) : null);
 	// The probe's target by its title where the loaded targets hold its before-image.
-	const probeLabel = $derived(run?.probe ? bulkTargetLabel(run.targetSystem, { key: run.probe.key }, i18n) : '');
+	const probeLabel = $derived(run?.probe
+		? bulkTargetLabel(run.targetSystem, { key: run.probe.key, title: targets.find((t) => t.key === run!.probe!.key)?.title }, i18n)
+		: '');
 	// The probe's admin link: its target is often not among the targets the page shows.
 	const probeName = $derived(run?.probe ? bulkTargetName(run.targetSystem, { key: run.probe.key }) : null);
 	// The unmeasured note in English is the engine's own sentence; German is the approved translation.

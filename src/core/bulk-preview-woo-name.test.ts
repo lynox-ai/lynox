@@ -1,0 +1,158 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { OWNER_PRINCIPAL } from './request-principal.js';
+
+vi.mock('node:dns/promises', () => ({
+  default: { lookup: vi.fn() },
+}));
+
+import dns from 'node:dns/promises';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { EngineDb } from './engine-db.js';
+import { BulkLedger, BULK_TARGET_TITLE_MAX } from './bulk-ledger.js';
+import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
+import { runBulkPreview, wooProductNameOf, type BulkPreviewDeps } from './bulk-preview.js';
+import { setPinnedTransportForTests } from './network-guard.js';
+import { createToolContext } from './tool-context.js';
+import { detectSecretInContent } from '../tools/builtin/http.js';
+
+/**
+ * A WooCommerce product target is shown by its name: the preview's read of the product answers it,
+ * and the ledger stores it as the target's title beside the before-image. Any other target keeps
+ * none, and the name is never the plan's.
+ */
+
+const HOST = 'shop.example.com';
+const WOO = (id: number): string => `https://${HOST}/wp-json/wc/v3/products/${String(id)}`;
+const OTHER = (id: number): string => `https://${HOST}/products/${String(id)}`;
+
+let dir: string;
+let engineDb: EngineDb;
+let ledger: BulkLedger;
+
+function serve(items: Map<string, Record<string, unknown>>): () => void {
+  vi.mocked(dns.lookup).mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as unknown as Awaited<ReturnType<typeof dns.lookup>>);
+  return setPinnedTransportForTests(async (input) => {
+    const item = items.get(new URL(input.url).pathname);
+    if (!item) return new Response('{"error":"not found"}', { status: 404 });
+    return new Response(JSON.stringify(item), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+}
+
+function client(keys: string[]): ExternalClient {
+  return externalClient({
+    contract: mintBulkContract(HOST, keys),
+    hostPolicy: createToolContext({}),
+    ackHosts: undefined,
+    attach: async (_u, headers) => { headers['authorization'] = 'Bearer not-a-real-token-only-a-fixture'; return { id: 'fixture', grantId: 'grant-1' }; },
+    rateLimit: () => null,
+    rateLimitFreesInMs: () => null,
+    scan: detectSecretInContent,
+    connectedAccount: () => false,
+    recordRead: null,
+  });
+}
+
+function planRun(rows: { target: string; after: unknown }[]): string {
+  const targets = planExternal(rows, HOST, detectSecretInContent);
+  const keys = targets.filter((t) => !('invalid' in t)).map((t) => t.key);
+  const out = ledger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, targets, contract: mintBulkContract(HOST, keys) });
+  if (!out.ok) throw new Error(out.reason);
+  if (!ledger.resumePreview(out.status.id).ok) throw new Error('not started');
+  return out.status.id;
+}
+
+const deps = (c: ExternalClient): BulkPreviewDeps =>
+  ({ ledger, clientFor: () => c, budget: new BulkHostBudget(10_000, 0), sleep: async () => {} });
+
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'lynox-bulk-woo-name-')));
+  engineDb = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+  ledger = new BulkLedger(engineDb, null);
+});
+
+afterEach(() => {
+  engineDb.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('wooProductNameOf', () => {
+  it('names a WooCommerce product by the name its read answered, under a site in a subfolder too', () => {
+    expect(wooProductNameOf(WOO(11), { id: 11, name: 'Teekanne Gusseisen', price: '13.00' })).toBe('Teekanne Gusseisen');
+    expect(wooProductNameOf(`https://${HOST}/shop/wp-json/wc/v3/products/7`, { name: 'Tasse' })).toBe('Tasse');
+  });
+
+  it('names nothing for another target, a product without a name, or an answer that is not a record', () => {
+    expect(wooProductNameOf(OTHER(11), { name: 'Teekanne' })).toBeUndefined();
+    expect(wooProductNameOf(`https://${HOST}/wp-json/wc/v3/products/11/variations/3`, { name: 'Rot' })).toBeUndefined();
+    expect(wooProductNameOf(`https://${HOST}/wp-json/wc/v3/products/categories`, { name: 'Küche' })).toBeUndefined();
+    expect(wooProductNameOf(WOO(11), { title: 'Teekanne' })).toBeUndefined();
+    expect(wooProductNameOf(WOO(11), { name: '   ' })).toBeUndefined();
+    expect(wooProductNameOf(WOO(11), { name: 42 })).toBeUndefined();
+    expect(wooProductNameOf(WOO(11), ['Teekanne'])).toBeUndefined();
+    expect(wooProductNameOf(WOO(11), null)).toBeUndefined();
+    expect(wooProductNameOf('not a url', { name: 'Teekanne' })).toBeUndefined();
+  });
+});
+
+describe('a WooCommerce bulk target read by the preview', () => {
+  it('stores the product name as the target title, and none for a target that is not a WooCommerce product', async () => {
+    const items = new Map<string, Record<string, unknown>>([
+      ['/wp-json/wc/v3/products/11', { id: 11, name: 'Teekanne Gusseisen', regular_price: '13.00' }],
+      ['/wp-json/wc/v3/products/12', { id: 12, regular_price: '9.00' }],
+      ['/products/13', { id: 13, name: 'Kein Woo-Produkt', regular_price: '5.00' }],
+    ]);
+    const restore = serve(items);
+    try {
+      const keys = [WOO(11), WOO(12), OTHER(13)];
+      const runId = planRun(keys.map((target) => ({ target, after: { regular_price: '14.00' } })));
+      expect((await runBulkPreview(runId, deps(client(keys)))).status).toBe('done');
+      const preview = ledger.getPreview(runId);
+      expect(preview.map((t) => [t.key, t.title])).toEqual([
+        [WOO(11), 'Teekanne Gusseisen'],
+        [WOO(12), undefined],
+        [OTHER(13), undefined],
+      ]);
+      // The name is shown, never written or compared: the before-image holds the written field only.
+      expect(preview[0]!.before).toEqual({ absent: false, value: { regular_price: '13.00' } });
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps a name with control and bidi characters as the store answered it, cut to the title bound', async () => {
+    const tricky = 'Kanne\u202Egnirts\u202C\u0007\nzwei';
+    const long = 'x'.repeat(BULK_TARGET_TITLE_MAX + 20);
+    const items = new Map<string, Record<string, unknown>>([
+      ['/wp-json/wc/v3/products/21', { id: 21, name: tricky, regular_price: '1.00' }],
+      ['/wp-json/wc/v3/products/22', { id: 22, name: long, regular_price: '1.00' }],
+    ]);
+    const restore = serve(items);
+    try {
+      const keys = [WOO(21), WOO(22)];
+      const runId = planRun(keys.map((target) => ({ target, after: { regular_price: '2.00' } })));
+      expect((await runBulkPreview(runId, deps(client(keys)))).status).toBe('done');
+      const preview = ledger.getPreview(runId);
+      // Stored as text, unchanged: the page makes such characters visible where it shows them.
+      expect(preview[0]!.title).toBe(tricky);
+      expect(preview[1]!.title).toBe('x'.repeat(BULK_TARGET_TITLE_MAX));
+    } finally {
+      restore();
+    }
+  });
+
+  it('takes the name from the store, never from the plan', async () => {
+    const items = new Map<string, Record<string, unknown>>([
+      ['/wp-json/wc/v3/products/31', { id: 31, name: 'Aus dem Shop', regular_price: '1.00' }],
+    ]);
+    const restore = serve(items);
+    try {
+      const runId = planRun([{ target: WOO(31), after: { regular_price: '2.00', name: 'Aus dem Plan' } }]);
+      expect((await runBulkPreview(runId, deps(client([WOO(31)])))).status).toBe('done');
+      expect(ledger.getPreview(runId)[0]!.title).toBe('Aus dem Shop');
+    } finally {
+      restore();
+    }
+  });
+});

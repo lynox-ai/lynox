@@ -947,8 +947,9 @@ export type TargetDiff =
 export interface BulkTarget {
 	seq: number;
 	key: string;
-	/** A Shopify product's title as the store answered the preview's read. Optional: an older
-	 *  engine sends none, nor does an image target or a product without one. Text, never markup. */
+	/** A Shopify product's title or a WooCommerce product's name as the store answered the preview's
+	 *  read. Optional: an older engine sends none, nor does an image target, any other target or a
+	 *  product without one. Text, never markup. */
 	title?: string | undefined;
 	sentUnchanged?: string[] | undefined;
 	change: BulkChange;
@@ -1128,8 +1129,10 @@ export function bulkTargetName(targetSystem: string, target: { key: string }): B
 	return { number: m[1]!, adminUrl: `https://${host}/admin/products/${m[1]}` };
 }
 
-/** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, else its key. */
-export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>): string {
+/** A target's name in a sentence: its title where the store's read answered one (as text, never
+ *  markup), else „Produkt <Zahl>“ for a Shopify product, else its key. */
+export function bulkTargetLabel(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>): string {
+	if (target.title !== undefined && target.title.trim() !== '') return bulkVisibleText(target.title);
 	const name = bulkTargetName(targetSystem, target);
 	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleText(target.key);
 }
