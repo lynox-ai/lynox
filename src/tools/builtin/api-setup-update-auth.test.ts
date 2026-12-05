@@ -157,6 +157,17 @@ describe('api_setup update: the sign-in fields an update leaves out keep their s
     }
   });
 
+  it.each([
+    ['as text', '2'],
+    ['left out', undefined],
+  ])('an update whose provenance gives schema_version %s keeps the sign-in it leaves out', async (_n, version) => {
+    const store = new ApiStore();
+    ok((await save(store, 'create', shopApi())).result);
+    ok((await save(store, 'update', onlyTheLimit({ provenance: { source: 'manual', schema_version: version } as never }))).result);
+    expect(store.storedProfile('shopapi')?.auth).toEqual(shopApi().auth);
+    expect(store.storedProfile('shopapi')?.provenance?.schema_version).toBe(2);
+  });
+
   it('an update whose auth.oauth names another provider keeps none of the old provider\'s fields', async () => {
     const store = new ApiStore();
     const stored = { ...ownGrant(), auth: { ...ownGrant().auth, oauth: { ...ownGrant().auth?.oauth, scope: 'kept_scope_marker' } } } as ApiProfile;

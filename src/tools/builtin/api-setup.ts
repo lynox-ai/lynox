@@ -2596,6 +2596,18 @@ ${draftJson}
       // onto a reused profile reference). A shallow copy suffices — we only ever
       // replace the whole top-level field, never mutate a nested value.
       const profile = { ...input.profile };
+      // The string "2" is read as the number it names. Models send it that way often
+      // enough that the refusal below cost a round in a third of the measured runs, and
+      // it is stored as the number: the loader treats anything but `=== 2` as v1.
+      // A provenance without the field is read the same way: 2 is the only value the
+      // save accepts, so asking for it back bought nothing, and a measured run got
+      // `"undefined"` quoted at it. A value that is there and wrong is still refused.
+      const sentVersion: unknown = profile.provenance?.schema_version;
+      if (profile.provenance && (sentVersion === '2' || sentVersion === undefined)) profile.provenance = { ...profile.provenance, schema_version: 2 };
+      // Read before the sign-in below is merged: lends sees the profile as it will be saved. Every
+      // correction of a field outside `auth` belongs above that block; one below it would make
+      // the check refuse what the save accepts, and the update would drop the stored sign-in.
+      // (The corrections below it touch `auth` only, which the check replaces with the stored one.)
       // An update keeps the sign-in fields it does not name (`updatedAuth`). Only from a stored
       // sign-in that passes validation: a profile loaded from a file is not validated on the way
       // in, and a refusal below quotes the value it refuses, which must be one the model wrote.
@@ -2611,14 +2623,6 @@ ${draftJson}
         const lends = stored !== undefined && stored.created_by === author && validateProfile({ ...profile, auth: stored.auth }) === null;
         profile.auth = updatedAuth(lends ? stored.auth : undefined, profile.auth);
       }
-      // The string "2" is read as the number it names. Models send it that way often
-      // enough that the refusal below cost a round in a third of the measured runs, and
-      // it is stored as the number: the loader treats anything but `=== 2` as v1.
-      // A provenance without the field is read the same way: 2 is the only value the
-      // save accepts, so asking for it back bought nothing, and a measured run got
-      // `"undefined"` quoted at it. A value that is there and wrong is still refused.
-      const sentVersion: unknown = profile.provenance?.schema_version;
-      if (profile.provenance && (sentVersion === '2' || sentVersion === undefined)) profile.provenance = { ...profile.provenance, schema_version: 2 };
       // A built-in provider's app names are the provider's, so a profile that leaves them out gets
       // them rather than a refusal. Only a missing name is filled: one the model wrote reaches the
       // check below as written, and a different name is refused there.
