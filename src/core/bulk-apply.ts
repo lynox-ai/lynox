@@ -365,6 +365,12 @@ async function applyRunEffect(
     if (ledger.halt(runId, BULK_HALT_REASONS.unavailable, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.unavailable), say) };
   }
+  // A run already stopped when this call begins (the owner's stop before its next target, or bulk
+  // runs switched off while it waited between ticks) sends nothing to the host in this call: it is
+  // halted here, before its row is written, so the log shows no attempt that never reached the
+  // host. An atomic run with a recorded write still rolls back, which sends, so it goes on to the
+  // row and the loop, which end it as before.
+  if (stopRequested() && !(run.atomic && ledger.listAppliedDesc(runId).length > 0)) return haltStopped();
   // Before anything of this call is read or written: a run whose row cannot be written does
   // not run.
   const trail = deps.trailFor(run);
@@ -596,6 +602,11 @@ async function applyRunEffect(
       if (rolled.status === 'displaced') return rolled;
       return { ...rolled, status: 'stopped' };
     }
+    return haltStopped();
+  }
+
+  /** Halt the run on the owner's stop without a rollback: it can be resumed like any other. */
+  function haltStopped(): BulkEffectOutcome {
     if (ledger.halt(runId, BULK_HALT_REASONS.stoppedByOwner, lease) === 'lease') return displaced();
     return { status: 'stopped', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.stoppedByOwner), say) };
   }

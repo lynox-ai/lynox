@@ -1524,7 +1524,8 @@ describe('bulk runs switched off while a run waits between ticks', () => {
     const out = await tickWhileOff(4, { atomic: true });
     expect(out.writes.size, 'nothing written').toBe(0);
     const s = ledger.getStatus(out.runId)!;
-    expect([s.phase, s.applied, s.haltReason]).toEqual(['writing', 0, BULK_HALT_REASONS.stoppedByOwner]);
+    // Halted before it began to write: it never left `approved`.
+    expect([s.phase, s.applied, s.haltReason]).toEqual(['approved', 0, BULK_HALT_REASONS.stoppedByOwner]);
     expect(out.records.map((r) => r[2])).toEqual(['stopped']);
     // Resumable: once on again, the run writes all of it.
     expect(ledger.resume(out.runId, { checksum: ledger.computeChecksum(out.runId)! }).ok).toBe(true);
@@ -1612,6 +1613,85 @@ describe('the owner stops a running write — between targets, never inside one'
     const s = ledger.getStatus(out.runId)!;
     expect([s.phase, s.haltReason]).toEqual(['done', null]);
     expect(out.records[0]![2]).toBe('success');
+  });
+});
+
+/** A run trail that counts its rows: the audit row before a call and the row after it. */
+function countingTrail(): { trail: BulkRunTrail; begun: () => number; ended: () => Array<Parameters<BulkRunTrail['end']>> } {
+  let begun = 0;
+  const ended: Array<Parameters<BulkRunTrail['end']>> = [];
+  return {
+    trail: { begin: () => { begun++; }, end: (...a) => { ended.push(a); } },
+    begun: () => begun,
+    ended: () => ended,
+  };
+}
+
+describe('a run stopped before its call sends anything writes no audit row', () => {
+  it('a non-atomic run stopped in the ledger before its first target writes no row before or after, is halted as stopped and sends nothing', async () => {
+    const { runId, initial } = recordMemoryRun(4);
+    approve(runId);
+    expect(ledger.requestStop(runId)).toBe(true);
+    const { writer: inner, state } = memory(initial);
+    const { writer, writes } = counting(inner);
+    const t = countingTrail();
+    const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail });
+    expect([t.begun(), t.ended().length], 'no row before, no row after').toEqual([0, 0]);
+    expect(out.status).toBe('stopped');
+    expect(out.summary).toContain('Stopped manually.');
+    const s = ledger.getStatus(runId)!;
+    expect([s.applied, s.haltReason]).toEqual([0, BULK_HALT_REASONS.stoppedByOwner]);
+    expect(writes.size, 'nothing sent').toBe(0);
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2', 'v3']);
+  });
+
+  it('a run whose stop the ledger refused to mark writes no row before or after, is halted as stopped and sends nothing', async () => {
+    const { runId, initial } = recordMemoryRun(4);
+    approve(runId);
+    const { writer: inner, state } = memory(initial);
+    const { writer, writes } = counting(inner);
+    const t = countingTrail();
+    const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail, stopMarkFailed: () => true });
+    expect([t.begun(), t.ended().length], 'no row before, no row after').toEqual([0, 0]);
+    expect(out.status).toBe('stopped');
+    expect(ledger.isStopRequested(runId), 'the stop came by the signal, not the mark').toBe(false);
+    const s = ledger.getStatus(runId)!;
+    expect([s.applied, s.haltReason]).toEqual([0, BULK_HALT_REASONS.stoppedByOwner]);
+    expect(writes.size, 'nothing sent').toBe(0);
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2', 'v3']);
+  });
+
+  it('a stopped ATOMIC run with recorded writes writes its row before and after, and rolls back', async () => {
+    const { runId, initial } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    // Another loop holds the first target: the first call writes the other two and ends pending.
+    expect(ledger.claimTarget(runId, 0)).toBe(true);
+    const { writer: inner, state } = memory(initial);
+    const { writer } = counting(inner);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('pending');
+    expect([state.get('k001'), state.get('k002')]).toEqual(['w1', 'w2']);
+    expect(ledger.requestStop(runId)).toBe(true);
+    const t = countingTrail();
+    const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail });
+    expect(t.begun(), 'one row before').toBe(1);
+    expect(t.ended().map((e) => e[0]), 'one row after, stopped').toEqual(['stopped']);
+    expect(out.status).toBe('stopped');
+    expect([state.get('k001'), state.get('k002')], 'rolled back').toEqual(['v1', 'v2']);
+    const s = ledger.getStatus(runId)!;
+    expect([s.phase, s.haltReason]).toEqual(['aborted', BULK_HALT_REASONS.atomicStoppedRolledBack]);
+  });
+
+  it('a run without a stop writes its row before and after, and writes every target', async () => {
+    const { runId, initial } = recordMemoryRun(4);
+    approve(runId);
+    const { writer: inner, state } = memory(initial);
+    const { writer } = counting(inner);
+    const t = countingTrail();
+    const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail });
+    expect(t.begun(), 'one row before').toBe(1);
+    expect(t.ended().map((e) => `${e[0]} ${String(e[1])}`), 'one row after, done, four written').toEqual(['done 4']);
+    expect(out.status).toBe('done');
+    expect([...state.values()]).toEqual(['w0', 'w1', 'w2', 'w3']);
   });
 });
 
