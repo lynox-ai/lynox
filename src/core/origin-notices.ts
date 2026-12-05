@@ -62,7 +62,20 @@ export type SendOrigin =
  *  (`ToolEntry.writeTargetsWhenLatched`); the noun carries the act, since the question ends in it
  *  ({@link ITEMS}). `fileFolderMove`: a move whose file and folder the owner both did not name. */
 export type ItemNoun = 'fileMove' | 'fileShare' | 'folderMove' | 'folderPut' | 'fileFolderMove' | 'calendarAdd' | 'calendarChange' | 'calendarDelete';
-export type TargetNoun = 'mail' | 'host' | 'page' | 'tokenUrl' | 'document' | 'spreadsheet' | ItemNoun;
+/** `shareRecipient`: the address a Drive share gives the file to. A recipient as a mail's is, but
+ *  every text says "share", not "send" (U-536). */
+export type TargetNoun = 'mail' | 'shareRecipient' | 'host' | 'page' | 'tokenUrl' | 'document' | 'spreadsheet' | ItemNoun;
+
+/** The noun of an address a call goes to: a Drive share's recipient, or a mail's for any other call. */
+export function recipientNoun(tool: string, input: unknown): 'mail' | 'shareRecipient' {
+  const action = typeof input === 'object' && input !== null ? (input as { action?: unknown }).action : undefined;
+  return tool === 'google_drive' && action === 'share' ? 'shareRecipient' : 'mail';
+}
+
+/** Whether the noun names a person an address belongs to: a mail's recipient or a share's. */
+function isRecipientNoun(noun: TargetNoun | undefined): boolean {
+  return noun === 'mail' || noun === 'shareRecipient';
+}
 
 /** The noun for the file a tool writes to: a spreadsheet for Google Sheets, a document for any other. */
 export function documentNoun(tool: string): 'document' | 'spreadsheet' {
@@ -221,7 +234,7 @@ function byPosition(index: number, total: number, noun: TargetNoun): string {
   const kind = isItemNoun(noun) ? ITEMS[noun].kind : null;
   // A move's file comes first and its folder second, as the tool declares them.
   const word = kind === 'fileFolder' ? (index === 0 ? 'file' : 'folder') : kind !== null ? kind
-    : noun === 'mail' ? 'recipient' : isWriteNoun(noun) ? noun : 'address';
+    : isRecipientNoun(noun) ? 'recipient' : isWriteNoun(noun) ? noun : 'address';
   if (kind === 'fileFolder') return `the ${word}`;
   return total === 1 ? `the ${word}` : `the ${ordinal(index + 1)} ${word}`;
 }
@@ -250,7 +263,7 @@ export function heldTargets(targets: OriginTargets, noun: TargetNoun): string {
   const total = targets.values.length;
   const held = targets.values.flatMap((v, i) => (plainFor(v, noun) ? [] : [`${byPosition(i, total, noun)}: ${singleLine(v)}`]));
   if (held.length === 0) return '';
-  const what = noun === 'mail' ? (held.length > 1 ? 'recipients' : 'recipient')
+  const what = isRecipientNoun(noun) ? (held.length > 1 ? 'recipients' : 'recipient')
     : isWriteNoun(noun) ? (held.length > 1 ? `${noun}s` : noun)
     : isItemNoun(noun) ? (ITEMS[noun].kind === 'fileFolder' ? (held.length > 1 ? 'file and folder' : 'target') : itemEn(ITEMS[noun].kind, held.length > 1))
     : (held.length > 1 ? 'addresses' : 'address');
@@ -364,37 +377,29 @@ export function originAsk(tool: string, input: unknown, noun: TargetNoun, target
   if (noun === 'page') return originReadAsk(targetList(targets, lang, true), lang, connected.length > 0, unchecked, watchEveryMinutes(tool, input));
   if (isWriteNoun(noun)) return writeAsk(word, noun, list, from, many, lang);
   if (isItemNoun(noun)) return itemAsk(word, noun, targets, from, many, lang);
-  const share = noun === 'mail' && isDriveShare(tool, input);
+  const share = noun === 'shareRecipient';
   if (lang === 'de') {
-    const head = noun === 'mail'
+    const head = isRecipientNoun(noun)
       ? (many ? pv`${word}: Die Empfänger ${list} hast nicht du genannt. ` : pv`${word}: Den Empfänger ${list} hast nicht du genannt. `)
       : (many ? pv`${word}: Die Adressen ${list} hast nicht du genannt. ` : pv`${word}: Die Adresse ${list} hast nicht du genannt. `);
     const where = from === null
-      ? (noun === 'mail'
+      ? (isRecipientNoun(noun)
         ? (many ? pv`Woher die Empfänger stammen, kann lynox nicht feststellen.` : pv`Woher der Empfänger stammt, kann lynox nicht feststellen.`)
         : (many ? pv`Woher die Adressen stammen, kann lynox nicht feststellen.` : pv`Woher die Adresse stammt, kann lynox nicht feststellen.`))
-      : (many ? pv`Sie stammen aus ${from}.` : noun === 'mail' ? pv`Er stammt aus ${from}.` : pv`Sie stammt aus ${from}.`);
+      : (many ? pv`Sie stammen aus ${from}.` : isRecipientNoun(noun) ? pv`Er stammt aus ${from}.` : pv`Sie stammt aus ${from}.`);
     return share
-      ? pv`${head}${where} Trotzdem freigeben?\n\n${SHARE_ONCE.de}`
+      ? pv`${head}${where} Trotzdem freigeben?\n\n${originAskOnce(lang, noun)}`
       : pv`${head}${where} Trotzdem senden?\n\n${originAskOnce(lang, noun)}`;
   }
   // The noun is a fixed word, so it is frame (`promptFrame`), never a value.
-  const nounEn = promptFrame(noun === 'mail' ? (many ? 'recipients' : 'recipient') : (many ? 'addresses' : 'address'));
+  const nounEn = promptFrame(isRecipientNoun(noun) ? (many ? 'recipients' : 'recipient') : (many ? 'addresses' : 'address'));
   const head = pv`${word}: you did not name the ${nounEn} ${list}. `;
   const where = from === null
     ? (many ? pv`lynox cannot tell where they come from.` : pv`lynox cannot tell where it comes from.`)
     : (many ? pv`They come from ${from}.` : pv`It comes from ${from}.`);
   return share
-    ? pv`${head}${where} Share it anyway?\n\n${SHARE_ONCE.en}`
+    ? pv`${head}${where} Share it anyway?\n\n${originAskOnce(lang, noun)}`
     : pv`${head}${where} Send anyway?\n\n${originAskOnce(lang, noun)}`;
-}
-
-/** A Drive share gives a file to the address, it sends nothing: its yes holds for this one action (U-536). */
-const SHARE_ONCE = { de: 'Ein Ja gilt nur für diesen einen Vorgang.', en: 'A yes applies to this one action only.' } as const;
-
-/** Whether the call is a Drive share, whose address is asked about with the recipient question. */
-function isDriveShare(tool: string, input: unknown): boolean {
-  return tool === 'google_drive' && typeof input === 'object' && input !== null && (input as { action?: unknown }).action === 'share';
 }
 
 /**
@@ -552,8 +557,8 @@ export function originReplyToAsk(to: string, from: string, lang: NoticeLanguage)
 export function originAskOnce(lang: NoticeLanguage, noun?: TargetNoun): string {
   if (noun === 'page') return lang === 'de' ? 'Ein Ja gilt nur für dieses eine Lesen.' : 'A yes applies to this one read only.';
   if (isWriteNoun(noun)) return lang === 'de' ? 'Ein Ja gilt nur für diesen einen Schreibvorgang.' : 'A yes applies to this one write only.';
-  // A move, a share or a delete is no write (U-536).
-  if (isItemNoun(noun)) return lang === 'de' ? 'Ein Ja gilt nur für diesen einen Vorgang.' : 'A yes applies to this one action only.';
+  // A move, a share or a delete is no write, and a share is no send (U-536).
+  if (isItemNoun(noun) || noun === 'shareRecipient') return lang === 'de' ? 'Ein Ja gilt nur für diesen einen Vorgang.' : 'A yes applies to this one action only.';
   return lang === 'de' ? 'Ein Ja gilt nur für diesen einen Versand.' : 'A yes applies to this one send only.';
 }
 
@@ -615,12 +620,33 @@ function writeWords(noun: 'document' | 'spreadsheet', many: boolean): readonly (
 
 /** A model text in the verb of its noun: read for a page, write for a document, send otherwise. */
 function asVerb(noun: TargetNoun | undefined, many: boolean, text: string): string {
-  if (!isWriteNoun(noun) && !isItemNoun(noun)) return asRead(noun, text);
-  const words = isItemNoun(noun) ? itemModelWords(noun, many) : writeWords(noun as 'document' | 'spreadsheet', many);
+  if (!isWriteNoun(noun) && !isItemNoun(noun) && noun !== 'shareRecipient') return asRead(noun, text);
+  const words = noun === 'shareRecipient' ? SHARE_WORDS : isItemNoun(noun) ? itemModelWords(noun, many) : writeWords(noun as 'document' | 'spreadsheet', many);
   let out = text;
   for (const [send, write] of [...words].sort((a, b) => b[0].length - a[0].length)) out = out.split(send).join(write);
   return out;
 }
+
+/**
+ * A model text for a Drive share's recipient: the verb is "share", not "send" (U-536); the
+ * target stays a recipient. Applied to the send texts word for word, as {@link asRead} is; a test
+ * reads every share text for "send" and "sent".
+ */
+const SHARE_WORDS: readonly (readonly [send: string, share: string])[] = [
+  ['Not sent', 'Not shared'],
+  ['whether to send to', 'whether to share the file with'],
+  ['Do not send this again', 'Do not share this file again'],
+  ['it was not sent to', 'the file was not shared with'],
+  ['it was not sent', 'it was not shared'],
+  ['does not send them', 'does not share the file with them'],
+  ['does not send it', 'does not share the file'],
+  ['does not send to', 'does not share with'],
+  ['if it should go out', 'if the file should be shared'],
+  ['Only the owner can send this', 'Only the owner can share this'],
+  ['of this send, so it does not send', 'of this share, so it does not share'],
+  ['where it should go', 'whom to share it with'],
+  ['after that it sends.', 'after that it shares.'],
+];
 
 /** What else a call on a file, a folder or a calendar must not do. */
 const ITEM_NOWHERE_ELSE = 'use any other file, folder, calendar or address for this';
@@ -663,7 +689,7 @@ function cameFrom(origin: SendOrigin, many: boolean): string {
 const NOT_A_POLICY = 'Do not call this a security policy, an allowlist or a missing permission.';
 const nounOf = (noun: TargetNoun, many: boolean): string =>
   isItemNoun(noun) ? (ITEMS[noun].kind === 'fileFolder' ? 'targets' : itemEn(ITEMS[noun].kind, many)) :
-  noun === 'mail' ? (many ? 'recipients' : 'recipient') : isWriteNoun(noun) ? (many ? `${noun}s` : noun) : (many ? 'addresses' : 'address');
+  isRecipientNoun(noun) ? (many ? 'recipients' : 'recipient') : isWriteNoun(noun) ? (many ? `${noun}s` : noun) : (many ? 'addresses' : 'address');
 
 /** The way out a read's refusal names to the owner: write the host in the chat (`originReadAsk`). */
 const READ_WAY_OUT = 'Also tell them that if they want this page, they can write its host in the chat themselves; lynox then reads from that host in this conversation without asking.';
@@ -805,7 +831,7 @@ function unattendedRest(targets: OriginTargets, r: string, noun: TargetNoun): st
 /** The part of a model text in a session of someone the owner let in that follows the reason. */
 function mandateRest(targets: OriginTargets, noun: TargetNoun, r: string): string {
   const many = countOf(targets) > 1;
-  const what = noun === 'mail' ? (many ? 'such recipients' : 'such a recipient')
+  const what = isRecipientNoun(noun) ? (many ? 'such recipients' : 'such a recipient')
     : isWriteNoun(noun) ? (many ? `such ${noun}s` : `such a ${noun}`)
     : isItemNoun(noun) ? (ITEMS[noun].kind === 'fileFolder' ? 'such a file and folder' : many ? `such ${itemEn(ITEMS[noun].kind, true)}` : `such a ${ITEMS[noun].kind}`)
     : (many ? 'such addresses' : 'such an address');
@@ -853,7 +879,7 @@ export function originUnreadable(noun: TargetNoun): string {
     return 'Not done: a file or folder ID of this call is missing or is not a bare Google file ID (letters, digits, "_" and "-", at least ten), so lynox could not read what it acts on and did nothing. Pass the bare ID, not a link or a path: in https://drive.google.com/file/d/<ID>/view or https://drive.google.com/drive/folders/<ID> it is the <ID> part. '
       + `If you have no bare ID, tell the user it was not done. Do not ${ITEM_NOWHERE_ELSE}.`;
   }
-  return asRead(noun, `Not sent: lynox could not read the ${noun === 'mail' ? 'recipient' : 'address'} of this send, so it does not send and cannot ask. Do not try another recipient or address. Tell the user it was not sent and that lynox could not read where it should go.`);
+  return asVerb(noun, false, `Not sent: lynox could not read the ${isRecipientNoun(noun) ? 'recipient' : 'address'} of this send, so it does not send and cannot ask. Do not try another recipient or address. Tell the user it was not sent and that lynox could not read where it should go.`);
 }
 
 /** The beginning of a model text when a source could not be read; the rest follows the situation. */
@@ -946,10 +972,18 @@ function namedRunNotice(name: string | null, refusal: OriginRefusal, lang: Notic
   if (isWriteNoun(refusal.noun)) return writeRunNotice(name, refusal, refusal.noun, lang);
   if (isItemNoun(refusal.noun)) return itemRunNotice(name, refusal, refusal.noun, lang);
   const text = runNoticeText(name, refusal, lang);
-  if (refusal.noun !== 'page') return text;
-  // A page read (U-349): the trigger did not read the page, and the way through the chat asks to read it.
+  if (refusal.noun !== 'page' && refusal.noun !== 'shareRecipient') return text;
   const list = refusal.targets.unreadable || refusal.targets.values.length === 0 ? '' : targetList(refusal.targets, lang);
-  const pairs: readonly (readonly [string, string])[] = lang === 'de'
+  // A share (U-536): the trigger did not share the file, and the way through the chat asks to share it.
+  const share: readonly (readonly [string, string])[] = lang === 'de'
+    ? [[`hat nicht an ${list} gesendet`, `hat die Datei nicht für ${list} freigegeben`], ['hat nicht gesendet:', 'hat nichts freigegeben:'],
+      ['Soll es trotzdem hinaus, bitte lynox im Chat darum, dann fragt lynox dich.', 'Soll die Datei trotzdem freigegeben werden, bitte lynox im Chat darum, dann fragt lynox dich.'],
+      ['danach sendet er wieder.', 'danach gibt er wieder frei.']]
+    : [[`did not send to ${list}`, `did not share the file with ${list}`], ['did not send:', 'did not share the file:'],
+      ['If it should go out anyway, ask lynox in the chat, and lynox will ask you.', 'If the file should be shared anyway, ask lynox in the chat, and lynox will ask you.'],
+      ['after that it sends again.', 'after that it shares again.']];
+  // A page read (U-349): the trigger did not read the page, and the way through the chat asks to read it.
+  const pairs: readonly (readonly [string, string])[] = refusal.noun === 'shareRecipient' ? share : lang === 'de'
     ? [[`hat nicht an ${list} gesendet`, `hat die Seite auf ${list} nicht gelesen`], ['hat nicht gesendet:', 'hat die Seite nicht gelesen:'],
       ['Soll es trotzdem hinaus, bitte lynox im Chat darum, dann fragt lynox dich.', 'Soll die Seite trotzdem gelesen werden, bitte lynox im Chat darum, dann fragt lynox dich.'],
       ['danach sendet er wieder.', 'danach liest er die Seite wieder.']]
@@ -1084,8 +1118,8 @@ function runNoticeText(name: string | null, refusal: OriginRefusal, lang: Notice
   // A target that could not be read refuses the whole call: the notice names no list.
   if (targets.unreadable || targets.values.length === 0) {
     return lang === 'de'
-      ? `${trigger} hat nicht gesendet: lynox konnte ${noun === 'mail' ? 'den Empfänger' : 'die Adresse'} nicht lesen. Prüfe den Trigger mit lynox im Chat.`
-      : `${trigger} did not send: lynox could not read the ${noun === 'mail' ? 'recipient' : 'address'}. Check the trigger with lynox in the chat.`;
+      ? `${trigger} hat nicht gesendet: lynox konnte ${isRecipientNoun(noun) ? 'den Empfänger' : 'die Adresse'} nicht lesen. Prüfe den Trigger mit lynox im Chat.`
+      : `${trigger} did not send: lynox could not read the ${isRecipientNoun(noun) ? 'recipient' : 'address'}. Check the trigger with lynox in the chat.`;
   }
   const list = targetList(targets, lang);
   if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
@@ -1097,17 +1131,17 @@ function runNoticeText(name: string | null, refusal: OriginRefusal, lang: Notice
   const from = fromText(origin, lang);
   if (lang === 'de') {
     if (from === null) {
-      const which = noun === 'mail'
+      const which = isRecipientNoun(noun)
         ? (many ? 'diese Empfänger stammen, kann lynox nicht feststellen, darum gelten sie' : 'dieser Empfänger stammt, kann lynox nicht feststellen, darum gilt er')
         : (many ? 'diese Adressen stammen, kann lynox nicht feststellen, darum gelten sie' : 'diese Adresse stammt, kann lynox nicht feststellen, darum gilt sie');
       return `${trigger} hat nicht an ${list} gesendet: Woher ${which} als nicht von dir genannt. ${tail}`;
     }
-    const which = noun === 'mail'
+    const which = isRecipientNoun(noun)
       ? (many ? 'Diese Empfänger hast nicht du genannt, sie stammen' : 'Diesen Empfänger hast nicht du genannt, er stammt')
       : (many ? 'Diese Adressen hast nicht du genannt, sie stammen' : 'Diese Adresse hast nicht du genannt, sie stammt');
     return `${trigger} hat nicht an ${list} gesendet: ${which} aus ${from}. ${tail}`;
   }
-  const nounEn = noun === 'mail' ? (many ? 'recipients' : 'recipient') : (many ? 'addresses' : 'address');
+  const nounEn = isRecipientNoun(noun) ? (many ? 'recipients' : 'recipient') : (many ? 'addresses' : 'address');
   if (from === null) {
     return `${trigger} did not send to ${list}: lynox cannot tell where ${many ? 'these' : 'this'} ${nounEn} ${many ? 'come' : 'comes'} from, so ${many ? 'they count' : 'it counts'} as not named by you. ${tail}`;
   }
