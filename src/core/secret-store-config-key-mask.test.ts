@@ -16,7 +16,7 @@ import { SecretVault } from './secret-vault.js';
  * On an Anthropic base the config's `api_key` is listed under the Anthropic name. When that name
  * is already filled (from the vault or the environment) with another value, the move into the
  * vault skips the config key and it stays in config.json. The store still masks it, and it is
- * not listed or handed out under any name. Placeholders only.
+ * not listed under any name. A value too short to be a key is not masked. Placeholders only.
  */
 describe('SecretStore — a config key the Anthropic name already holds another value for is still masked', () => {
   const VAULT_KEY = 'vault-config-key-mask-test-0000000000';
@@ -69,6 +69,12 @@ describe('SecretStore — a config key the Anthropic name already holds another 
     vi.stubEnv('ANTHROPIC_API_KEY', STORED);
     const store = new SecretStore({ provider: 'anthropic', api_key: SKIPPED });
     expect(store.maskSecrets(`a ${SKIPPED} b`)).not.toContain(SKIPPED);
+  });
+
+  it('does not mask a config value too short to be a key', () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', STORED);
+    const store = new SecretStore({ provider: 'anthropic', api_key: 'none' });
+    expect(store.maskSecrets('none of it')).toBe('none of it');
   });
 
   it('CONTROL: without a stored value the config key is listed under the Anthropic name, as before', () => {

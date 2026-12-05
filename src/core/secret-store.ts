@@ -1072,7 +1072,7 @@ export class SecretStore implements SecretStoreLike {
       // config.json; the maskers still hide it.
       const loaded = this.secrets.get(name);
       if (loaded) {
-        if (loaded.value !== value) this.maskOnlyValues.push(value);
+        if (loaded.value !== value) this.maskAlso(value);
         continue;
       }
       this.secrets.set(name, {
@@ -1083,6 +1083,18 @@ export class SecretStore implements SecretStoreLike {
         ttlMs: 0,
       });
     }
+  }
+
+  /**
+   * Masks and detects `value` like a secret without listing it or handing it out. For a key
+   * that sits in a file the store was not built from as it is on disk: the engine's boot hands
+   * the store a config whose `api_key` the environment or the vault has already replaced, so
+   * the value config.json still holds would otherwise go unmasked.
+   */
+  maskAlso(value: string | undefined): void {
+    // A short value (a proxy's placeholder such as `none`) is not a key, and masking it would
+    // hide every text and refuse every host that contains it.
+    if (value && value.length >= MIN_ENV_SECRET_LENGTH && !this.maskOnlyValues.includes(value)) this.maskOnlyValues.push(value);
   }
 
   getMasked(name: string): string | null {

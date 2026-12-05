@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { OpenAIAdapter, postFollowingSameOrigin } from './openai-adapter.js';
+import { reducedErrorText } from './error-egress.js';
 
 /**
  * The OpenAI-compatible client follows a redirect in its own code: a 307/308 to the same origin is
@@ -69,7 +70,7 @@ describe('OpenAI-compatible endpoint redirects', () => {
     });
 
     await expect(post(`http://127.0.0.1:${endpoint.port}/v1/chat/completions`))
-      .rejects.toThrow('OpenAI-compatible API error 307: the endpoint redirected to another host; lynox did not follow it, so the key was not sent there');
+      .rejects.toThrow('OpenAI-compatible API error 307: the endpoint redirected to another host, port or scheme; lynox did not follow it, so neither the key nor the conversation was sent there. If the endpoint moved, set its new address as the base URL');
     expect(endpoint.seen).toHaveLength(1);
     expect(other.seen).toEqual([]);
   });
@@ -91,6 +92,49 @@ describe('OpenAI-compatible endpoint redirects', () => {
     expect(endpoint.seen[1]!.method).toBe('POST');
     expect(endpoint.seen[1]!.authorization).toBe(`Bearer ${KEY}`);
     expect(endpoint.seen[1]!.body).toContain(SECRET_TEXT);
+  });
+
+  it('follows a 308 to the same origin with the key and the body', async () => {
+    const endpoint = await serve((req, res) => {
+      if (req.url === '/v1/chat/completions') {
+        res.writeHead(308, { Location: '/v1/chat/completions/' });
+        res.end();
+        return;
+      }
+      completion(res);
+    });
+
+    const res = await post(`http://127.0.0.1:${endpoint.port}/v1/chat/completions`);
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(endpoint.seen.map((s) => s.path)).toEqual(['/v1/chat/completions', '/v1/chat/completions/']);
+    expect(endpoint.seen[1]!.authorization).toBe(`Bearer ${KEY}`);
+    expect(endpoint.seen[1]!.body).toContain(SECRET_TEXT);
+  });
+
+  it('keeps its fixed words where an error leaves reduced', async () => {
+    const other = await serve((_req, res) => completion(res));
+    const endpoint = await serve((_req, res) => {
+      res.writeHead(307, { Location: `http://127.0.0.1:${other.port}/chat/completions` });
+      res.end();
+    });
+
+    const err = await post(`http://127.0.0.1:${endpoint.port}/v1/chat/completions`).catch((e: unknown) => e);
+    expect(reducedErrorText(err)).toBe('OpenAI-compatible API error 307: the endpoint redirected to another host, port or scheme; lynox did not follow it, so neither the key nor the conversation was sent there. If the endpoint moved, set its new address as the base URL');
+  });
+
+  it('reports a failed same-origin hop in fixed words, not the runtime\'s', async () => {
+    const endpoint = await serve((req, res) => {
+      if (req.url === '/v1/chat/completions') {
+        res.writeHead(307, { Location: '/v2/chat/completions' });
+        res.end();
+        return;
+      }
+      req.socket.destroy();
+    });
+
+    await expect(post(`http://127.0.0.1:${endpoint.port}/v1/chat/completions`))
+      .rejects.toThrow(/^OpenAI-compatible API error: the redirect target could not be requested$/);
   });
 
   it('refuses a 302 to the same origin, which would turn the POST into a GET', async () => {

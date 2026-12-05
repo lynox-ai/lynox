@@ -27,7 +27,7 @@ import { Memory } from './memory.js';
 import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, configApiKeyIsAnthropicKey, storedAnthropicKeyMaySend } from './llm/provider-keys.js';
 import { SecretVault } from './secret-vault.js';
 import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
-import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
+import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey, readUserConfig } from './config.js';
 import { anthropicKeyFitsDestination } from './llm/anthropic-key-shape.js';
 import { channels, type MemoryStoreMessage } from './observability.js';
 import type { AuditLog } from './audit-log.js';
@@ -558,6 +558,10 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   let secretsBriefing: string | undefined;
   let vault: SecretVault | null = null;
   let store: SecretStore | null = null;
+  // The key config.json holds on disk, read before the move into the vault and before the
+  // environment's or the vault's key replaces `userConfig.api_key`. Where the move skips it (the
+  // Anthropic name is already filled), it stays in the file, so the store masks it as well.
+  const configFileApiKey = readUserConfig().api_key;
 
   // Auto-generate vault key for new users (idempotent — Engine.init() already
   // hoists this ahead of _initPersistence so the stores are encrypted; this
@@ -659,6 +663,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       }
     }
     store = new SecretStore(userConfig, vault ?? undefined);
+    store.maskAlso(configFileApiKey);
 
     // One-shot: before endpoints had their own vault slots, every
     // OpenAI-compatible one shared MISTRAL_API_KEY. A user pointing the generic
