@@ -20,15 +20,20 @@ function form(source: string, fadeMarker: string, buttonMarker: string) {
 	const re = new RegExp(String.raw`</(?:div|pre)>\s*\{#if below > 0\}\s*(<div ${fadeMarker}[^>]*>)</div>\s*\{/if\}\s*</div>\s*\{#if below > 0\}\s*(<div [^>]*>)\s*<button ${buttonMarker} ([^>]*)>([^<]*<span [^>]*>[^<]*</span>)</button>\s*</div>\s*\{/if\}`);
 	const m = re.exec(source);
 	expect(m, fadeMarker).not.toBeNull();
-	return { fade: classes(m![1]!), row: classes(m![2]!), button: m![3]!.replace(/class="([^"]*)"/, (_all, c: string) => `class="${c.split(/\s+/).sort().join(' ')}"`), content: m![4]! };
+	return { fade: classes(m![1]!), row: sortedClass(m![2]!), button: sortedClass(m![3]!), content: m![4]! };
 }
 
-/** The classes of the frame around a scrolling element: the last `<div class="…">` before it. */
-function frameOf(source: string, marker: string): string[] {
-	const at = source.indexOf(marker);
-	expect(at, marker).toBeGreaterThanOrEqual(0);
-	const opens = [...source.slice(0, at).matchAll(/<div class="([^"]*)">/g)];
-	return classes(opens[opens.length - 1]![0]);
+/** A tag or its attributes as written, only the order of its classes set aside. */
+function sortedClass(tag: string): string {
+	return tag.replace(/class="([^"]*)"/, (_all, c: string) => `class="${c.split(/\s+/).filter(Boolean).sort().join(' ')}"`);
+}
+
+/** The frame a scrolling element stands in: the `<div>` opened right before it, only comments
+ *  between, as written. */
+function frameOf(source: string, marker: string): string {
+	const m = new RegExp(String.raw`(<div [^>]*>)\s*(?:<!--[\s\S]*?-->\s*)*<(?:div|pre)\b[^>]*${marker}`).exec(source);
+	expect(m, marker).not.toBeNull();
+	return sortedClass(m![1]!);
 }
 
 describe('the two scrolling boxes keep one form', () => {
@@ -45,12 +50,13 @@ describe('the two scrolling boxes keep one form', () => {
 		expect(without(rule.fade, RULE_OWN)).toEqual(without(field.fade, FIELD_OWN));
 		expect(without(field.fade, FIELD_OWN)).toEqual(['pointer-events-none', 'absolute', 'h-8', 'bg-gradient-to-t', 'to-transparent'].sort());
 		// The fade is placed against the frame the scrolling element stands in.
-		expect(frameOf(FIELD, 'data-prompt-field')).toContain('relative');
-		expect(frameOf(RULE, 'data-testid="bulk-rule-box"')).toContain('relative');
+		expect(frameOf(FIELD, 'data-prompt-field')).toBe('<div class="flex flex-1 flex-col min-h-0 relative">');
+		expect(frameOf(RULE, 'data-testid="bulk-rule-box"')).toBe('<div class="relative">');
 	});
 
 	it('the button stands on the same row, with the same look and text', () => {
-		expect(rule.row).toEqual(field.row);
+		expect(rule.row).toBe(field.row);
+		expect(field.row).toBe('<div class="flex justify-end pt-1 shrink-0">');
 		expect(rule.button).toBe(field.button);
 		expect(rule.content).toBe(field.content);
 		expect(field.content).toBe('{label} <span aria-hidden="true">↓</span>');
@@ -101,13 +107,42 @@ describe('the two scrolling boxes keep one form', () => {
 		expect(HELPERS).toContain('\treturn step;\n}');
 	});
 
-	it('both measure the step from the same places', () => {
-		// The field has no border: its top is its box's top. The rule's box has one: its seen part
-		// starts inside it. Both take the fade's height as it is drawn, and scroll by the step.
-		expect(FIELD).toContain('const fadeHeight = fade?.offsetHeight ?? 0;');
-		expect(FIELD).toContain('const top = el.getBoundingClientRect().top;');
-		expect(FIELD).toContain('el.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });');
-		expect(RULE).toContain('const step = readOnLineStep(lineBoxes(el), el.getBoundingClientRect().top + el.clientTop, el.clientHeight, fade?.offsetHeight ?? 0, lineHeight);');
-		expect(RULE).toContain('el.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });');
+	// Both bodies are pinned as written, on purpose brittle: a change to one side's step, its
+	// inputs or what follows it fails here, and both sides are changed together.
+	it('both read on from the same inputs, and scroll by the step and nothing else', () => {
+		const squash = (code: string): string => code.replace(/\s+/g, ' ').trim();
+		const body = (source: string, head: string, end: string): string => {
+			const a = source.indexOf(head);
+			expect(a, head).toBeGreaterThanOrEqual(0);
+			return squash(source.slice(a, source.indexOf(end, a) + end.length));
+		};
+		expect(body(FIELD, 'function readOn(): void {', '\n\t}\n')).toBe(squash(`function readOn(): void {
+			const el = field;
+			if (!el) return;
+			const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 22;
+			const fadeHeight = fade?.offsetHeight ?? 0;
+			const top = el.getBoundingClientRect().top;
+			const seenTo = top + el.clientHeight - fadeHeight;
+			let step = 0;
+			for (const line of el.querySelectorAll<HTMLElement>('[data-prompt-line]')) {
+				const box = line.getBoundingClientRect();
+				if (box.bottom > seenTo + 0.5) {
+					step = box.top - top;
+					if (step < 0.5) step += Math.max(1, Math.floor((seenTo - box.top + 0.5) / lineHeight)) * lineHeight;
+					break;
+				}
+			}
+			if (step < 0.5) step = Math.max(lineHeight, el.clientHeight - Math.max(lineHeight, fadeHeight));
+			el.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+		}`));
+		// The rule's box has a border, the field none: its seen part starts inside the border.
+		expect(body(RULE, 'function readOn(): void {', '\n\t}\n')).toBe(squash(`function readOn(): void {
+			const el = box;
+			if (!el) return;
+			const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 20;
+			const step = readOnLineStep(lineBoxes(el), el.getBoundingClientRect().top + el.clientTop, el.clientHeight, fade?.offsetHeight ?? 0, lineHeight);
+			el.scrollBy({ top: step, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+		}`));
+		expect(body(HELPERS, 'export function readOnLineStep(', '\n}\n')).toMatch(/fadeHeight\)\); return step; \}$/);
 	});
 });
