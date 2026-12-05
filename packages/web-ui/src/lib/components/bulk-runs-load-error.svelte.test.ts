@@ -379,4 +379,19 @@ describe('a run the engine no longer holds', () => {
 		expect(target.textContent).toContain(REACHABLE);
 		expect(target.textContent).not.toContain(GONE_DE);
 	});
+
+	it('says the run is gone when showing more targets answers 404 not_found', async () => {
+		served = Array.from({ length: 8 }, (_, i) => ({ ...TARGETS[0]!, seq: i + 1, key: `gid://shopify/Product/${i + 1}` }));
+		detailRun = makeRun({ total: 8, applied: 8, changes: { update: 8, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		await renderDetail();
+		expect(target.textContent).not.toContain(GONE_DE);
+		answers.targets = 404;
+		refusedCode = 'not_found';
+		const more = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === tf('bulk.preview.show_all', { n: '8' }));
+		expect(more).toBeDefined();
+		more!.click();
+		await settle();
+		expect(target.textContent).toContain(GONE_DE);
+		expect(target.textContent).not.toContain(REACHABLE);
+	});
 });
