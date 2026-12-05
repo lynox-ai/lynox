@@ -24,7 +24,7 @@ import type {
 } from '../types/index.js';
 import type { RunHistory } from './run-history.js';
 import { Memory } from './memory.js';
-import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys } from './llm/provider-keys.js';
+import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, configApiKeyIsAnthropicKey } from './llm/provider-keys.js';
 import { SecretVault } from './secret-vault.js';
 import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
@@ -692,13 +692,14 @@ function _migrateConfigSecretsToVault(vault: SecretVault, userConfig: LynoxUserC
     /** False when the field may not be stored under `vaultName`; then it stays in config.json. */
     allowed: boolean;
   }> = [
-    // `api_key` is the Anthropic key only where initSecrets may mirror the vault key back
-    // into it: never on `provider: 'openai'`, whose key belongs to another vendor's
-    // endpoint, and never on a pool tier, where the pool key in the environment is the only
-    // LLM key. Anywhere else the field stays where it is, under its own provider.
+    // `api_key` moves under the Anthropic name only where it is the Anthropic key: on an
+    // `anthropic` base or the legacy default, the same rule as the resolver's fallback
+    // (`configApiKeyIsAnthropicKey`). On `openai`, `custom` or `vertex` it belongs to that
+    // provider, and on a pool tier the pool key in the environment is the only LLM key; in
+    // those cases it stays in config.json.
     {
       vaultName: 'ANTHROPIC_API_KEY', configField: 'api_key', envVar: 'ANTHROPIC_API_KEY',
-      allowed: anthropicKeyMayHoldApiKey(userConfig.provider) && !poolSuppliesLLMKeys(),
+      allowed: configApiKeyIsAnthropicKey(userConfig.provider) && !poolSuppliesLLMKeys(),
     },
     // The Google pair is NOT in this list — see the paired migration below. The loop
     // is per-field and this value is a pair, and mixing those two shapes is exactly

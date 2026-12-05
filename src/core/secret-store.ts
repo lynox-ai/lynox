@@ -3,7 +3,7 @@ import { LinearJwtRegExp, JWT_SHAPE, JWT_EGRESS_WIDE, withFlags } from './jwt-sc
 import type { SecretScope, SecretStoreLike, LynoxUserConfig } from '../types/index.js';
 import { channels } from './observability.js';
 import type { SecretVault } from './secret-vault.js';
-import { PROVIDER_KEY_SLOTS } from './llm/provider-keys.js';
+import { PROVIDER_KEY_SLOTS, configApiKeyIsAnthropicKey } from './llm/provider-keys.js';
 import { LLM_CATALOG } from './llm/catalog.js';
 import { isPresetClientSecretName } from './oauth-presets.js';
 import { ENV_REGISTRY } from '../contract/env-registry.js';
@@ -1052,8 +1052,11 @@ export class SecretStore implements SecretStoreLike {
   }
 
   private _loadFromConfig(config: LynoxUserConfig): void {
+    // `api_key` is offered as the Anthropic key only where it is one; on another base
+    // it belongs to that provider, and a caller asking for the Anthropic key would send
+    // it to Anthropic.
     const wellKnown: Array<[string, string | undefined]> = [
-      ['ANTHROPIC_API_KEY', config.api_key],
+      ['ANTHROPIC_API_KEY', configApiKeyIsAnthropicKey(config.provider) ? config.api_key : undefined],
     ];
 
     for (const [name, value] of wellKnown) {
