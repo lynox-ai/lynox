@@ -545,13 +545,13 @@ describe('the shortcode scans read what the patterns read, in linear time (1130)
   });
 
   it.each([
-    ['opening brackets', (k: number) => '['.repeat(k), 100_000],
-    ['names after brackets', (k: number) => '[a'.repeat(k), 50_000],
-    ['closing starts', (k: number) => '[/'.repeat(k) + ']', 50_000],
-    ['CDATA openings', (k: number) => '<![CDATA['.repeat(k) + ']', 20_000],
-    ['closing starts after a long tag', (k: number) => `[${'a'.repeat(k)}]` + '[/'.repeat(2 * k) + ']', 50_000],
+    ['many opening brackets and no closing one', (k: number) => '['.repeat(k), 100_000],
+    ['many names after brackets and no closing one', (k: number) => '[a'.repeat(k), 50_000],
+    ['many closing starts', (k: number) => '[/'.repeat(k) + ']', 50_000],
+    ['many CDATA openings', (k: number) => '<![CDATA['.repeat(k) + ']', 20_000],
+    ['many closing starts after a long tag', (k: number) => `[${'a'.repeat(k)}]` + '[/'.repeat(2 * k) + ']', 50_000],
     ['long tags and a run of closers', (k: number) => `[${'a'.repeat(k)}]`.repeat(2) + '[/a]'.repeat(Math.max(1, Math.floor(k / 100))), 50_000],
-  ] as const)('reads a value of many %s without a closing one in linear time', (_name, build, k) => {
+  ] as const)('reads a value of %s in linear time', (_name, build, k) => {
     expect(ratioOf((v) => { shortcodeTextOf(v); }, build, k)).toBeLessThan(LINEAR);
   });
 });
@@ -870,7 +870,9 @@ describe('a link inside a shortcode is held to the run\'s domains', () => {
   });
 
   // A value the tree check refuses never reaches the links; a before-image is read for them all the
-  // same, so the shapes that would refuse go there.
+  // same, so the shapes that would refuse go there. The two paragraph shapes are one tag of ever more
+  // attributes, which the bound refuses before any reader runs: their cost is constant, and what
+  // they hold is that the bound comes first and that nothing before it reads the value twice.
   it.each([
     ['many open paragraphs', (k: number) => '<p '.repeat(k), 5_000],
     ['many paragraphs with an attribute', (k: number) => '<p a'.repeat(k), 3_750],
