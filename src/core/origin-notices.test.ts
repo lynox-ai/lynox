@@ -2,10 +2,11 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originTokenUrlRefused,
-  heldTargets, originAsk, originAskOnce, originCardMail, originDenied, originLookupFailedMandate, originLookupFailedUnattended, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originRunNotice, originUnreadable,
+  heldTargets, originAsk, originAskOnce, originCardMail, originDenied, originLookupFailedMandate, originLookupFailedUnattended, originRefusedMandate, originRefusedUnattended, originReplyAsk, originReplyToAsk, originRunNotice, originTokenUrlAsk, originUnreadable,
   isPlainTarget, recipientNoun, targetList, TOOLS_WITH_WORDS, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import { flattenPrompt, promptSegments } from './prompt-value.js';
+import type { PromptText } from '../types/index.js';
 
 /** The sentences of the check before a send: one origin fragment everywhere, and no other target offered. */
 
@@ -259,15 +260,101 @@ describe('the question to the owner', () => {
     expect(recipientNoun('google_calendar', { action: 'update_event' })).toBe('mail');
   });
 
-  it('shows the tool\'s words, the addresses, the origin and the line on the yes as values, and no other word', () => {
-    for (const lang of ['de', 'en'] as const) {
-      for (const [tool, input, noun] of [['google_drive', { action: 'share' }, 'shareRecipient'], ['mail_send', {}, 'mail']] as const) {
-        const prompt = originAsk(tool, input, noun, { values: ['a@x.ch', 'b@y.ch'], unreadable: false }, { kind: 'readMail', sender: 's@z.ch' }, lang);
-        const values = promptSegments(prompt).filter((seg) => seg.kind === 'value').map((seg) => seg.text);
-        const word = tool === 'mail_send' ? (lang === 'de' ? 'Mail senden' : 'Send mail') : (lang === 'de' ? 'Google Drive: Datei freigeben' : 'Google Drive: share file');
-        expect(values, `${tool} ${lang}`).toEqual([word, lang === 'de' ? '"a@x.ch" und "b@y.ch"' : '"a@x.ch" and "b@y.ch"', 's@z.ch', originAskOnce(lang, noun)]);
+  describe('a question to the owner shows only what lynox did not write as a value', () => {
+    const two: OriginTargets = { values: ['a@x.ch', 'b@y.ch'], unreadable: false };
+    const fromMail: SendOrigin = { kind: 'readMail', sender: 's@z.ch' };
+    const values = (prompt: PromptText): string[] => promptSegments(prompt).filter((seg) => seg.kind === 'value').map((seg) => seg.text);
+    const frame = (prompt: PromptText): string => promptSegments(prompt).filter((seg) => seg.kind === 'frame').map((seg) => seg.text).join('');
+
+    it('a send or a share: each address and the origin; the tool\'s words, the quotes, "und" and the line on the yes are frame', () => {
+      for (const lang of ['de', 'en'] as const) {
+        for (const [tool, input, noun] of [['google_drive', { action: 'share' }, 'shareRecipient'], ['mail_send', {}, 'mail']] as const) {
+          const prompt = originAsk(tool, input, noun, two, fromMail, lang);
+          const word = tool === 'mail_send' ? (lang === 'de' ? 'Mail senden' : 'Send mail') : (lang === 'de' ? 'Google Drive: Datei freigeben' : 'Google Drive: share file');
+          expect(values(prompt), `${tool} ${lang}`).toEqual(['a@x.ch', 'b@y.ch', 's@z.ch']);
+          expect(frame(prompt).startsWith(`${word}: `), `${tool} ${lang}`).toBe(true);
+          expect(frame(prompt)).toContain(lang === 'de' ? '"" und ""' : '"" and ""');
+          expect(frame(prompt).endsWith(`\n\n${originAskOnce(lang, noun)}`), `${tool} ${lang}`).toBe(true);
+        }
       }
-    }
+    });
+
+    it('a write to a document: each ID and the origin', () => {
+      for (const lang of ['de', 'en'] as const) {
+        const prompt = originAsk('google_docs', { action: 'append' }, 'document', { values: ['doc1', 'doc2'], unreadable: false }, fromMail, lang);
+        expect(values(prompt), lang).toEqual(['doc1', 'doc2', 's@z.ch']);
+        expect(frame(prompt).endsWith(`\n\n${originAskOnce(lang, 'document')}`), lang).toBe(true);
+      }
+    });
+
+    it('a Drive move of a file into a folder: the file\'s and the folder\'s ID, and the origin', () => {
+      for (const lang of ['de', 'en'] as const) {
+        const prompt = originAsk('google_drive', { action: 'move' }, 'fileFolderMove', { values: ['file1', 'folder1'], unreadable: false }, fromMail, lang);
+        expect(values(prompt), lang).toEqual(['file1', 'folder1', 's@z.ch']);
+        expect(frame(prompt).endsWith(`\n\n${originAskOnce(lang, 'fileFolderMove')}`), lang).toBe(true);
+      }
+    });
+
+    it('a read or a token address: each host and the minutes, the quotes in the frame; the watch\'s line on the yes is frame', () => {
+      const prompt = originAsk('task_create', { watch_url: 'https://a.ch/x', watch_interval_minutes: 10 }, 'page', { values: ['a.ch'], unreadable: false }, { kind: 'unknown' }, 'de');
+      // The minutes come from the call's input (clamped), so they stay a value.
+      expect(values(prompt).filter((v) => v !== 'a.ch')).toEqual(['10']);
+      expect(frame(prompt)).toContain('Seite auf „“ beobachten?');
+      expect(frame(prompt)).toContain('Ein Ja legt die Beobachtung an, bestätigt ist sie damit noch nicht.');
+      const token = originTokenUrlAsk({ values: ['auth.a.ch'], unreadable: false }, 'https://auth.a.ch/oauth/token', 'de');
+      expect(values(token).filter((v) => v !== 'auth.a.ch')).toEqual(['/oauth/token']);
+      expect(frame(token)).toContain('bei „“, Pfad „“.');
+    });
+
+    it('an address lynox could not read is said in its own words, as frame', () => {
+      const prompt = originAsk('mail_send', {}, 'mail', { values: ['a@x.ch'], unreadable: true }, { kind: 'unknown' }, 'de');
+      expect(values(prompt)).toEqual(['a@x.ch']);
+      expect(frame(prompt)).toContain('"" und eine Adresse, die lynox nicht lesen konnte,');
+    });
+
+    it('a tool without words of its own: its name is the value, in quotes of the frame', () => {
+      const prompt = originAsk('crm_push', {}, 'host', { values: ['a.ch'], unreadable: false }, { kind: 'unknown' }, 'en');
+      expect(values(prompt)).toEqual(['crm_push', 'a.ch']);
+      expect(frame(prompt).startsWith('External tool "": ')).toBe(true);
+    });
+
+    it('a read, a carried address and a reply: the line on the yes is frame, in each language', () => {
+      for (const lang of ['de', 'en'] as const) {
+        const read = originAsk('http_request', {}, 'page', { values: ['a.ch'], unreadable: false }, { kind: 'unknown' }, lang);
+        expect(values(read).every((v) => v === 'a.ch'), lang).toBe(true);
+        expect(frame(read), lang).toContain(originAskOnce(lang, 'page'));
+        const carried = originCarriedAsk({ values: ['a.ch'], unreadable: false }, lang);
+        expect(values(carried), lang).toEqual(['a.ch']);
+        expect(frame(carried).endsWith(originAskOnce(lang, 'page')), lang).toBe(true);
+        const watch = originAsk('task_create', { watch_url: 'https://a.ch/x' }, 'page', { values: ['a.ch'], unreadable: false }, { kind: 'unknown' }, lang);
+        expect(frame(watch), lang).toContain(lang === 'de' ? 'Ein Ja legt die Beobachtung an, bestätigt ist sie damit noch nicht.' : 'A yes creates the watch; it does not confirm it.');
+        for (const reply of [originReplyAsk('s@z.ch', lang), originReplyToAsk('r@z.ch', 's@z.ch', lang)]) {
+          expect(values(reply).every((v) => v === 's@z.ch' || v === 'r@z.ch'), lang).toBe(true);
+          expect(frame(reply).endsWith(`\n\n${originAskOnce(lang)}`), lang).toBe(true);
+        }
+      }
+    });
+
+    it('a token address, in each language and each case: the host and the path are values, in quotes of the frame', () => {
+      for (const lang of ['de', 'en'] as const) {
+        for (const [carried, unchecked] of [[false, false], [true, false], [false, true]] as const) {
+          const token = originTokenUrlAsk({ values: ['auth.a.ch'], unreadable: false }, 'https://auth.a.ch/oauth/token', lang, carried, unchecked);
+          expect(new Set(values(token)), `${lang} ${carried} ${unchecked}`).toEqual(new Set(['auth.a.ch', '/oauth/token']));
+          expect(frame(token), `${lang} ${carried} ${unchecked}`).toContain(lang === 'de' ? 'bei „“, Pfad „“.' : 'from "", path "".');
+        }
+      }
+    });
+
+    it('a tool named like a property every object has is an external tool', () => {
+      const prompt = originAsk('constructor', {}, 'host', { values: ['a.ch'], unreadable: false }, { kind: 'unknown' }, 'de');
+      expect(values(prompt)).toEqual(['constructor', 'a.ch']);
+      expect(frame(prompt).startsWith('Externes Werkzeug "": ')).toBe(true);
+    });
+
+    it('reads, flattened, as it read before: only the split changes', () => {
+      expect(flattenPrompt(originAsk('mail_send', {}, 'mail', { values: ['a@x.ch', 'b@y.ch', 'c@z.ch'], unreadable: true }, fromMail, 'de'))).toBe(
+        'Mail senden: Die Empfänger "a@x.ch", "b@y.ch", "c@z.ch" und eine Adresse, die lynox nicht lesen konnte, hast nicht du genannt. Sie stammen aus einer Mail von "s@z.ch", die lynox gelesen hat. Trotzdem senden?\n\nEin Ja gilt nur für diesen einen Versand.');
+    });
   });
 
   describe('every text after a Drive share\'s recipient question says share, not send (U-536)', () => {
