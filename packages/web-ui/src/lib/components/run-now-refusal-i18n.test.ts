@@ -103,8 +103,13 @@ describe('the Run-now refusal reaches its owner', () => {
     const lines = listIn('RUN_NOW_409_LINES');
     const fallback = listIn('RUN_NOW_409_FALLBACK');
     expect(new Set(codes)).toEqual(new Set([...lines, ...fallback]));
+    // A code is on one list, never both: on the fallback list it would read as handled there.
+    expect(lines.filter((code) => fallback.includes(code)), 'a code on both lists').toEqual([]);
     // A line of its own is a case in the switch, mapped to a key that exists in both languages.
     for (const code of lines) expect(UTIL, `the helper has a case for ${code}`).toContain(`case '${code}':`);
+    // The view hands the helper what it knows of the row: who set a paused plan up, whether
+    // the row offers "Stop run", and whether the reader is the owner who confirms plans.
+    expect(VIEW).toContain('runNowRefusalText(body, { pausedWho: trigger.paused_who, stoppable: trigger.stoppable === true, ownerActs })');
     // And "already running" is the line of that one code, not of the default.
     expect(UTIL).toMatch(/case 'already_running':\s*return t\('triggers\.run_already'\);/);
     expect(UTIL).toMatch(/default:\s*return t\('triggers\.run_not_started'\);/);
