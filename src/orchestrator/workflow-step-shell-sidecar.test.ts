@@ -2,7 +2,7 @@
  * Where a workflow step's shell runs. An inline step's agent gets the engine's tool context, and
  * `bash` reads the mode from it, so with the engine in sidecar mode the call goes to the sidecar.
  * A step on the agent runtime is offered its definition's tools and `fail_step`; with a definition
- * that declares no `bash`, it is offered none and has no shell to run.
+ * that declares no `bash`, it is offered no `bash` and has no shell to run.
  *
  * A real step agent (the provider stream and the stream processor are stubbed) and the real `bash`
  * tool; the sidecar is a daemon stand-in on a Unix socket, and a local shell would go through
