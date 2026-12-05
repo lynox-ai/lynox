@@ -165,10 +165,17 @@ describe('the host in the sentences of a run\'s page', () => {
 		run = ext({ phase: 'planned', checksum: null, total: 4, changes: { update: 4, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		await renderDetail();
 		const line = target.querySelector('[data-testid="bulk-working"]');
-		expect(line?.textContent).toBe(tf('bulk.working.read', { provider: HOST }));
+		// The wording is the line's own; only the space before its closing mark holds the mark to the box.
+		expect(line?.textContent).toBe(tf('bulk.working.read', { provider: HOST }).replace(' …', '\u00a0…'));
 		expect(hostBoxes(line)).toEqual([HOST]);
-		expect(ownWords(line)).toBe(tf('bulk.working.read', { provider: '' }));
 		expect(unboxedText(target)).not.toContain(HOST);
+		// The mark stays on the box's last line: box and mark in one span that does not wrap, the box
+		// leaving room for the mark.
+		const glued = line?.querySelector('[data-testid="bulk-host-glued"]');
+		expect(glued?.classList.contains('whitespace-nowrap')).toBe(true);
+		expect(hostBoxes(glued ?? null)).toEqual([HOST]);
+		expect(glued?.textContent).toBe(`${HOST}\u00a0…`);
+		expect(glued?.querySelector('code[data-testid="bulk-host"]')?.parentElement?.classList.contains('max-w-[calc(100%-2ch)]')).toBe(true);
 	});
 
 	it('names a system lynox names itself as text in that line, with no box', async () => {

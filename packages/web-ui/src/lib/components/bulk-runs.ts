@@ -1351,6 +1351,34 @@ export function bulkHostSplit(text: string, host: string | null): BulkSentencePa
 	return parts;
 }
 
+/** A host slot of {@link bulkHostSplit} with the short mark that follows it after a space (an
+ *  ellipsis, a closing mark), so the page can keep the mark on the box's last line instead of
+ *  leaving it alone on a line of its own. A longer word after the host stays text: it may wrap. */
+export type BulkHostGluedPart = { text: string } | { slot: true; tail: string };
+
+/** A text split as {@link bulkHostSplit} splits it, each host slot carrying the mark of at most
+ *  two characters that follows it after a space; the space and the mark leave the text. */
+export function bulkHostGlued(text: string, host: string | null): BulkHostGluedPart[] {
+	const parts = bulkHostSplit(text, host);
+	const out: BulkHostGluedPart[] = [];
+	for (let i = 0; i < parts.length; i++) {
+		const part = parts[i]!;
+		if (!('slot' in part)) {
+			if (part.text !== '') out.push(part);
+			continue;
+		}
+		const next = parts[i + 1];
+		const mark = next !== undefined && 'text' in next ? /^\s+(\S{1,2})(?=\s|$)/u.exec(next.text) : null;
+		if (next !== undefined && 'text' in next && mark !== null) {
+			out.push({ slot: true, tail: mark[1]! });
+			parts[i + 1] = { text: next.text.slice(mark[0].length) };
+		} else {
+			out.push({ slot: true, tail: '' });
+		}
+	}
+	return out;
+}
+
 /** A run's label in parts: the host of an external run is the slot the page boxes; a system lynox
  *  names itself is text. While its counts are still pending (see bulkCountsPending) the size reads
  *  "–", as the head's counts do. A run whose list was not read (see bulkListUnread) is named by

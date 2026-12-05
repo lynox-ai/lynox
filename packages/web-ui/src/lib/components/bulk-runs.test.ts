@@ -2618,3 +2618,15 @@ describe('every bulk sentence names the judging step with one word', () => {
 		expect(sentences['bulk.start.no_judge_model']!.en).toMatch(/^No AI model is available right now to judge the targets of this run, so it cannot be started\. /);
 	});
 });
+
+describe('a host slot and the mark after it', () => {
+	it('carries a mark of up to two characters after a space with the slot, and leaves a longer word as text', async () => {
+		const { bulkHostGlued } = await import('./bulk-runs.js');
+		const host = 'shop-a.example.com';
+		expect(bulkHostGlued(`reads at ${host} …`, host)).toEqual([{ text: 'reads at ' }, { slot: true, tail: '…' }]);
+		expect(bulkHostGlued(`at ${host} ?! then`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '?!' }, { text: ' then' }]);
+		expect(bulkHostGlued(`at ${host} and more`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '' }, { text: ' and more' }]);
+		expect(bulkHostGlued(`at ${host}`, host)).toEqual([{ text: 'at ' }, { slot: true, tail: '' }]);
+		expect(bulkHostGlued(`at ${host} …`, null)).toEqual([{ text: `at ${host} …` }]);
+	});
+});
