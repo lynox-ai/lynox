@@ -253,7 +253,7 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop and its trigge
     expect(lostLease(err)).toBe(1);
   });
 
-  it('a read its owner stops after the loop that took it over listed the run leaves it listed, for the owner to start', async () => {
+  it('a read its owner stops after the loop that took it over listed the run leaves it planned and listed', async () => {
     const { runId, tid } = readRun(effect);
     const { loop } = makeLoop();
     read.during = () => {
@@ -263,7 +263,20 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop and its trigge
     };
     const err = silenceLog();
     await untilLostLease(loop, err);
-    expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.listed);
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.listed });
+  });
+
+  it('the loop that took the run over ends a run the owner stopped in the other process as stopped, and tells no one', async () => {
+    // This loop holds the lease; the loop the owner stopped, in the other process, wrote the halt.
+    const { runId, tid } = readRun(effect);
+    read.ends = 'gone';
+    read.during = () => { new BulkLedger(other, null).haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner); };
+    const err = silenceLog();
+    const { loop, notify } = makeLoop();
+    await tickUntilRecorded(loop);
+    expect(trig(tid).last_run_status).toBe('stopped');
+    expect(notify).not.toHaveBeenCalled();
+    expect(lostLease(err)).toBe(0);
   });
 
   it('a read that finds its run moved on after another process took the lease books nothing, tells no one and says so once', async () => {

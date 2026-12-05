@@ -3144,8 +3144,8 @@ export class WorkerLoop {
       // it for a person to resume.
       // Not under this loop's lease, unlike the read's own halts: the owner's stop is an instruction
       // about the run, not a state of this loop. A read phase has no stop mark in the ledger, so a
-      // loop another engine process took the trigger over from reaches that loop only by this halt,
-      // and the loop stops at its next target. The halt writes only a run still planned and unhalted
+      // loop another engine process took the trigger over from reaches that loop only by this halt;
+      // that loop stops before its next target, list page or model call. The halt writes only a run still planned and unhalted
       // (`haltPreview`); the booking stays under the lease.
       if (signal.aborted && ownerStopped()) {
         ledger.haltPreview(task.bulk_run_id, BULK_HALT_REASONS.stoppedByOwner);
@@ -3164,7 +3164,7 @@ export class WorkerLoop {
     }
     // A halt the pass did not write: another engine process holds the trigger and reads the run on.
     if (outcome.displaced === true) { logDisplaced(task); return; }
-    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview'); return; }
+    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview', BULK_HALT_REASONS.stoppedByOwner); return; }
     this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
   }
 
@@ -3274,7 +3274,7 @@ export class WorkerLoop {
       return;
     }
     if (outcome.displaced === true) { logDisplaced(task); return; }
-    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge'); return; }
+    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge', BULK_HALT_REASONS.stoppedByOwner); return; }
     this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
   }
 
@@ -4858,10 +4858,18 @@ export class WorkerLoop {
    * that took it on reports for itself. lynox wrote nothing in any of them. A ledger that cannot
    * be read, or a run still planned and unhalted, says nothing of the kind: it is told as before.
    */
-  #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge'): void {
+  #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge', stoppedByOwner: string): void {
     const row = this.#readBulkRunRow(task);
     if (row === 'unreadable' || (row !== null && row.phase === 'planned' && row.haltReason === null)) {
       this.recordAndNotify(task, summary, false);
+      return;
+    }
+    // The owner's stop, written by a loop another engine process ran this run in before this one took
+    // it over: ended as that loop ends it, stopped and not pushed, for the owner is the one who asked.
+    if (row !== null && row.phase === 'planned' && row.haltReason === stoppedByOwner) {
+      const taskManager = this.engine.getTaskManager();
+      const said = phase === 'preview' ? 'Bulk preview stopped on your instruction.' : 'Bulk judge stopped on your instruction.';
+      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) logDisplaced(task);
       return;
     }
     if (row !== null && row.haltReason !== null && (row.phase === 'aborted' || row.phase === 'planned')) {
