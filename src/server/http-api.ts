@@ -49,7 +49,7 @@ import { scopesBeyondAsked, scopesOfAnswer } from '../core/oauth-presets.js';
 import { builtInPresetOf } from '../core/oauth-presets.js';
 import { buildAuthorizeUrl, decideConnect, isRefusal } from './oauth-connect-decision.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_RESULT_TEXTS, connectedText, connectedWithMoreText, engineLessPageText, exchangeRefusedText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, type OAuthBack, type OAuthLang, type OAuthText, clientIdOnFixedNameText } from './oauth-pages.js';
-import { Engine } from '../core/engine.js';
+import { Engine, RESTORE_SHUTDOWN_BOUND_MS, settlesWithinMs } from '../core/engine.js';
 import type { KnowledgeEntry, KnowledgeStatus } from '../types/memory.js';
 import { promptSegments, flattenPrompt } from '../core/prompt-value.js';
 import { MemoryFacade } from '../core/memory-facade.js';
@@ -17847,6 +17847,9 @@ export class LynoxHTTPApi {
       // success: a failure before that releases the lock, one after it leaves it to the exit.
       let lockTaken = false;
       let exitScheduled = false;
+      // Whether the engine's shutdown ran out of `RESTORE_SHUTDOWN_BOUND_MS` and still runs: it may
+      // still hold stores open until the exit, so the lock stays held until then too.
+      let shutdownOutstanding = false;
       try {
         const importer = this._getMigrationImporter();
         if (!importer) {
@@ -17889,7 +17892,13 @@ export class LynoxHTTPApi {
         importer.holdForRestore();
         // Mails waiting for the inbox classifier are surfaced unclassified rather than classified
         // first, so a backlog does not hold the restore.
-        await this.engine?.shutdown({ inboxBacklog: 'dead-letter' }); // a throw ends here, before the restore: it must not run under an open store
+        // A throw ends here, before the restore: it must not run under an open store. Nor may a
+        // shutdown that does not end hold the instance at 503 with the session in memory: past
+        // `RESTORE_SHUTDOWN_BOUND_MS` nothing is restored and the process restarts.
+        if (this.engine && !(await settlesWithinMs(this.engine.shutdown({ inboxBacklog: 'dead-letter' }), RESTORE_SHUTDOWN_BOUND_MS))) {
+          shutdownOutstanding = true;
+          throw new Error(`The engine did not finish shutting down within ${String(RESTORE_SHUTDOWN_BOUND_MS / 60_000)} minutes, so nothing was restored. The instance restarts on its own data.`);
+        }
 
         const verification = importer.restore(undefined, { lockHeld: true });
 
@@ -17908,9 +17917,12 @@ export class LynoxHTTPApi {
       } catch (err: unknown) {
         this._migrationImporter?.cleanup();
         this._migrationImporter = null;
-        if (lockTaken && !exitScheduled) releaseRestoreLock('import');
+        // A shutdown still running keeps the lock until the exit removes it: nothing else may replace
+        // the data dir while this process may still hold its stores open.
+        if (lockTaken && !exitScheduled && !shutdownOutstanding) releaseRestoreLock('import');
         errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
-        // The engine is closed: a restart opens what the restore left.
+        // A restart opens what the restore left; after a shutdown that ran out of its bound, the data
+        // dir as it was, since nothing was restored.
         if (this._restoring && !exitScheduled) setTimeout(() => { process.exit(1); }, 1000);
       }
     });

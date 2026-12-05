@@ -246,6 +246,17 @@ export const RESTORE_INBOX_BOUND_MS = 2 * DEFAULT_PER_JOB_TIMEOUT_MS;
 export const RESTORE_HOOKS_BOUND_MS = 50_000;
 
 /**
+ * How long the migration restore route waits for the engine's whole shutdown before it gives up,
+ * restores nothing and restarts. The inbox and hook bounds above cover their own parts only; the
+ * hooks of a shutdown whose inbox settled, and the closes after them, have no bound of their own.
+ * Well above the two bounds together (110 s) plus the closes, so a healthy but slow shutdown still
+ * restores: a 120 s watchdog over the whole shutdown once cut off such a one. Below the source's
+ * wait for the restore (`TARGET_REQUEST_TIMEOUTS_MS.restore`, 15 min), so the source still gets
+ * the failure.
+ */
+export const RESTORE_SHUTDOWN_BOUND_MS = 3 * 60_000;
+
+/**
  * A shutdown on a signal (SIGTERM, SIGINT) has until the container runtime kills the process:
  * 10 s by default, and no deploy path sets another grace. The inbox keeps classifying for
  * `SHUTDOWN_INBOX_CLASSIFY_MS` and surfaces what still waits unclassified; a job still running at
@@ -264,8 +275,8 @@ export const SHUTDOWN_INBOX_CUTOFF_MS = 8_000;
 export const REBOOTSTRAP_INBOX_DRAIN_MS = 2 * DEFAULT_PER_JOB_TIMEOUT_MS;
 export const REBOOTSTRAP_INBOX_HANDOVER_MS = 5_000;
 
-/** Await `work` for at most `ms`; true when it settled in time. */
-async function settlesWithinMs(work: Promise<void>, ms: number): Promise<boolean> {
+/** Await `work` for at most `ms`; true when it settled in time. A rejection of `work` in time rejects. */
+export async function settlesWithinMs(work: Promise<void>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   // run-group-starter: a single timeout, cleared below whichever way this ends; its callback
   // only settles a local promise and reports no spend.
