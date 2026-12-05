@@ -76,7 +76,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
+import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -3585,6 +3585,11 @@ export class LynoxHTTPApi {
       const history = engine?.getRunHistory();
       const exact = history?.getPipelineRunOrigin(named.pipelineRun);
       const origin = exact !== undefined ? exact : history?.getPipelineRunOrigin(history.getPipelineRun(named.pipelineRun, principal)?.id ?? named.pipelineRun);
+      // A run of a workflow that ran from a chat the reader may not read carries that chat's words,
+      // whatever started this run (a schedule names none): refused as a run of that chat is.
+      if (origin !== undefined && this._runWorkflowUnreadable(principal, history?.getPipelineRun(named.pipelineRun, principal)?.workflow_id)) {
+        return { status: 403, error: CONTAINED_THREAD_READ_REFUSAL, code: CONTAINED_THREAD_CODE };
+      }
       // No such run is the handler's 404; a run no chat started holds no chat's text.
       if (origin === undefined || origin === null) return null;
       threadId = origin;
@@ -3618,6 +3623,44 @@ export class LynoxHTTPApi {
   }
 
   /**
+   * Whether a run of workflow `workflowId` carries the words of a chat `principal` may not read: its
+   * workflow is not saved and ran from such a chat (`planChatUnreadable`, the rule a plan on it is
+   * hidden by). Judged by the workflow, not by the run: a run a schedule started names no chat.
+   * Fail-closed. False for the owner and for a run of no workflow.
+   */
+  private _runWorkflowUnreadable(principal: RequestPrincipal, workflowId: string | null | undefined): boolean {
+    if (isOwnerPrincipal(principal) || typeof workflowId !== 'string' || workflowId === '') return false;
+    return this._planChatUnreadable(principal, { effect: 'run_workflow', pipeline_id: workflowId });
+  }
+
+  /**
+   * Which of `runs` `principal` may not read: started from a chat they may not read
+   * (`_unreadableChats`), or a run of a workflow that ran from one (`_runWorkflowUnreadable`).
+   * Empty for the owner.
+   */
+  private _unreadableRuns(principal: RequestPrincipal, runs: readonly { id: string; workflow_id?: string | null | undefined }[]): Set<string> {
+    if (isOwnerPrincipal(principal) || runs.length === 0) return new Set();
+    const out = this._unreadableChats(principal, runs.map((r) => r.id));
+    const judged = new Map<string, boolean>();
+    for (const r of runs) {
+      const wf = r.workflow_id;
+      if (typeof wf !== 'string' || wf === '') continue;
+      if (!judged.has(wf)) judged.set(wf, this._runWorkflowUnreadable(principal, wf));
+      if (judged.get(wf) === true) out.add(r.id);
+    }
+    return out;
+  }
+
+  /** The workflows whose runs `principal` may not read by {@link _runWorkflowUnreadable}: only one
+   *  that ran from a chat can be one. Empty for the owner. */
+  private _unreadableWorkflows(principal: RequestPrincipal): string[] {
+    if (isOwnerPrincipal(principal)) return [];
+    let ids: string[];
+    try { ids = this.engine?.getRunHistory()?.getWorkflowsRunFromChats() ?? []; } catch { ids = []; }
+    return ids.filter((id) => this._runWorkflowUnreadable(principal, id));
+  }
+
+  /**
    * Whether `principal` may not read the words of `trigger`: a plan on a workflow that is not saved
    * carries the words of the chats its workflow ran from (its title, the workflow's name, its
    * instruction), so where one of those chats is one `principal` may not read, by the rule
@@ -3626,7 +3669,7 @@ export class LynoxHTTPApi {
    * what cannot be read hides the words. `known.workflow` is the definition the caller already read.
    * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
-  private _planChatUnreadable(principal: RequestPrincipal, trigger: TriggerRecord, known?: { workflow: PlannedPipeline | undefined }): boolean {
+  private _planChatUnreadable(principal: RequestPrincipal, trigger: PlanEffect, known?: { workflow: PlannedPipeline | undefined }): boolean {
     if (isOwnerPrincipal(principal)) return false;
     let history: PlanOriginReads | null | undefined;
     try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
@@ -9751,7 +9794,8 @@ export class LynoxHTTPApi {
       const fieldsOf = runContainedFields(engine.getToolContext().containment, history.getPipelineRunOrigins(runs.map((r) => r.id)));
       // A run's plan carries what its chat wrote into it: another person's contained chat's runs
       // are left out (register 1112).
-      const unreadable = this._unreadableChats(this._principalOf(req), runs.map((r) => r.id));
+      // So are the runs of a workflow that ran from such a chat, whatever started them.
+      const unreadable = this._unreadableRuns(this._principalOf(req), runs);
       jsonResponse(res, 200, { runs: runs.filter((r) => !unreadable.has(r.id)).map((r) => ({ ...r, ...fieldsOf(r.id) })) });
     }, readsThread(() => null));
 
@@ -9763,7 +9807,7 @@ export class LynoxHTTPApi {
       // Names and step ids are the starting chat's words: another person's contained chat's runs
       // are left out (register 1118).
       const unreadable = this._unreadableChats(this._principalOf(req), history.getPipelineOriginChats());
-      const stats = history.getPipelineStepStats(days, [...unreadable]);
+      const stats = history.getPipelineStepStats(days, [...unreadable], this._unreadableWorkflows(this._principalOf(req)));
       jsonResponse(res, 200, { stats });
     }, readsThread(() => null));
 
@@ -9773,7 +9817,7 @@ export class LynoxHTTPApi {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
       const days = Math.min(Math.max(parseInt(url.searchParams.get('days') ?? '30', 10) || 30, 1), 365);
       const unreadable = this._unreadableChats(this._principalOf(req), history.getPipelineOriginChats());
-      const stats = history.getPipelineCostStats(days, [...unreadable]);
+      const stats = history.getPipelineCostStats(days, [...unreadable], this._unreadableWorkflows(this._principalOf(req)));
       jsonResponse(res, 200, { stats });
     }, readsThread(() => null));
 

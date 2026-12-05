@@ -3227,12 +3227,12 @@ export class RunHistory {
     ).all() as Array<{ id: string }>).map((r) => r.id);
   }
 
-  getPipelineStepStats(days: number, hiddenChats: readonly string[] = []) {
-    return analytics.getPipelineStepStats(this.db, days, hiddenChats);
+  getPipelineStepStats(days: number, hiddenChats: readonly string[] = [], hiddenWorkflows: readonly string[] = []) {
+    return analytics.getPipelineStepStats(this.db, days, hiddenChats, hiddenWorkflows);
   }
 
-  getPipelineCostStats(days: number, hiddenChats: readonly string[] = []) {
-    return analytics.getPipelineCostStats(this.db, days, hiddenChats);
+  getPipelineCostStats(days: number, hiddenChats: readonly string[] = [], hiddenWorkflows: readonly string[] = []) {
+    return analytics.getPipelineCostStats(this.db, days, hiddenChats, hiddenWorkflows);
   }
 
   getAvgStepCostByModelTier(days: number) {
@@ -3492,6 +3492,12 @@ export class RunHistory {
    * reader decides whether a plan on that workflow shows its words (`GET /api/triggers`). A run
    * started on a schedule names none. Throws what the read throws.
    */
+  /** The workflows that ran from a chat at least once: only such a workflow carries a chat's words. */
+  getWorkflowsRunFromChats(): string[] {
+    return (this.db.prepare("SELECT DISTINCT workflow_id AS id FROM pipeline_runs WHERE workflow_id IS NOT NULL AND workflow_id != '' AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
+      .all() as Array<{ id: string }>).map((r) => r.id);
+  }
+
   getWorkflowOriginChats(workflowId: string): string[] {
     return (this.db.prepare("SELECT DISTINCT origin_thread_id AS id FROM pipeline_runs WHERE workflow_id = ? AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
       .all(workflowId) as Array<{ id: string }>).map((r) => r.id);
@@ -3848,9 +3854,9 @@ export class RunHistory {
     this._requireTriggerStore().insertWebhook(params);
   }
 
-  /** Retrieve the manifest JSON for a pipeline run (by pipeline_runs.id). */
+  /** Retrieve the manifest JSON for a pipeline run, by its whole id (pipeline_runs.id). */
   getPipelineRunManifest(pipelineRunId: string): string | undefined {
-    const row = persistence.getPipelineRun(this.db, pipelineRunId);
+    const row = persistence.getPipelineRun(this.db, pipelineRunId, true);
     return row?.manifest_json;
   }
 

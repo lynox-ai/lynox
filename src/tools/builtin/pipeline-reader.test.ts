@@ -31,10 +31,10 @@ const HANDED_ON: readonly { file: string; text: string; why: string }[] = [
   { file: 'core/plan-stamp.ts', text: ').getPipeline;', why: 'pipelineReader: the stamp readings read the workflow a schedule already bound' },
 ];
 
-/** Where `getPipeline` is handed on or renamed rather than called (`gp = getPipeline`, `{ getPipeline: gp }`). */
-function handedOn(text: string): string[] {
-  return [...text.matchAll(/\)?\.?\bgetPipeline\s*(?:[;,)]|:\s*\w)/g)].map((m) => m[0].replace(/\s+/g, ''))
-    .filter((t) => !/^getPipeline[,)]$/.test(t));
+/** Where `name` is handed on or renamed rather than called (`gp = getPipeline`, `{ getPipeline: gp }`, `.bind`). */
+function handedOn(text: string, name = 'getPipeline'): string[] {
+  return [...text.matchAll(new RegExp(`\\)?\\.?\\b${name}\\s*(?:[;,)]|:\\s*\\w|\\.(?:bind|call|apply)\\b)`, 'g'))].map((m) => m[0].replace(/\s+/g, ''))
+    .filter((t) => !new RegExp(`^${name}[,)]$`).test(t));
 }
 
 /** The `getPipelineRun` calls without a reader, each a lookup of an id lynox minted or holds. */
@@ -91,16 +91,24 @@ describe('getPipeline is asked with its reader', () => {
   it('passes the reader at every getPipelineRun call but lynox\'s own lookups', () => {
     const found = sources(SRC).flatMap((path) => calls(readFileSync(path, 'utf-8'), 'getPipelineRun')
       .map((call) => `${relative(SRC, path)} ${call.replace(/\s+/g, ' ')}`));
-    // The method's own declaration and the store call under it are not reads of a reader's run.
-    const reads = found.filter((c) => !c.startsWith('core/run-history'));
-    expect(reads.length).toBeGreaterThanOrEqual(7);
-    const without = reads.filter((c) => argCount(c.slice(c.indexOf(' ') + 1)) < 2).sort();
+    // The method's own declaration is no read. A store call takes the database first, so its
+    // reader (whether only the whole id finds a run) is its third argument.
+    const reads = found.filter((c) => !/^core\/run-history\.ts getPipelineRun\(id: string/.test(c));
+    expect(reads.length).toBeGreaterThanOrEqual(9);
+    const noReader = (c: string): boolean => {
+      const call = c.slice(c.indexOf(' ') + 1);
+      const store = /\(this\.db,|\(db,/.test(call);
+      return argCount(call) < (store ? 3 : 2) || /,\s*(?:undefined|OWNER_PRINCIPAL)\s*\)$/.test(call);
+    };
+    const without = reads.filter(noReader).sort();
     expect(without).toEqual(RUN_WITHOUT_READER.map((r) => `${r.file} ${r.call}`).sort());
   });
 
   it('is handed on as a value only where its callers read bound ids', () => {
-    const found = sources(SRC).flatMap((path) =>
-      handedOn(readFileSync(path, 'utf-8')).map((text) => `${relative(SRC, path)} ${text}`));
+    const found = sources(SRC).flatMap((path) => {
+      const text = readFileSync(path, 'utf-8');
+      return [...handedOn(text), ...handedOn(text, 'getPipelineRun')].map((t) => `${relative(SRC, path)} ${t}`);
+    });
     expect(found.sort()).toEqual(HANDED_ON.map((h) => `${h.file} ${h.text}`).sort());
   });
 
@@ -111,5 +119,6 @@ describe('getPipeline is asked with its reader', () => {
     expect(handedOn('const { getPipeline: gp } = m;')).toEqual(['getPipeline:g']);
     expect(handedOn('return (await import(p)).getPipeline;')).toEqual([').getPipeline;']);
     expect(handedOn('import { getPipeline, storePipeline } from "./pipeline.js";')).toEqual([]);
+    expect(handedOn('const read = history.getPipelineRun.bind(history);', 'getPipelineRun')).toEqual(['.getPipelineRun.bind']);
   });
 });

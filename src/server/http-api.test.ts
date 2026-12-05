@@ -12189,8 +12189,8 @@ describe('LynoxHTTPApi', () => {
           getThreadAggregates: () => Object.values(THREADS).map((t) => ({ sessionId: t.id, title: t.title })),
           getPipelineRunOrigin: (id: string) => PIPELINES[id],
           getPipelineRunOrigins: (ids: readonly string[]) => new Map(ids.flatMap((id): Array<[string, string]> => { const o = PIPELINES[id]; return typeof o === 'string' ? [[id, o]] : []; })),
-          // As the store reads it: the exact id, or a run whose id starts with it.
-          getPipelineRun: (id: string) => { const hit = Object.keys(PIPELINES).find((k) => k === id || k.startsWith(id)); return hit === undefined ? undefined : pipelineRow(hit); },
+          // As the store reads it: the exact id, or for the owner a run whose id starts with it.
+          getPipelineRun: (id: string, reader?: RequestPrincipal) => { const hit = Object.keys(PIPELINES).find((k) => k === id || ((reader === undefined || reader.kind === 'owner') && k.startsWith(id))); return hit === undefined ? undefined : pipelineRow(hit); },
           getPipelineStepResults: () => [{ step_id: 's1', result: 'Jane Roe, 1042' }],
           getRecentPipelineRuns: () => Object.keys(PIPELINES).map(pipelineRow),
           getPipelineOriginChats: () => ['shop', 'evas-shop', 'notes'],
@@ -12213,7 +12213,7 @@ describe('LynoxHTTPApi', () => {
         '/api/history/runs?thread_id=shop', '/api/history/runs?sessionId=shop',
         // Through a workflow `shop` started: its step's run, its steps, the run itself.
         '/api/history/runs/r-step', '/api/history/runs/r-step/tool-calls', '/api/history/runs?sessionId=wf-shop',
-        '/api/workflows/wf-shop', '/api/workflows/wf-shop/steps', '/api/workflows/wf-sh'];
+        '/api/workflows/wf-shop', '/api/workflows/wf-shop/steps'];
 
       it('a helper is refused another person\'s contained chat on every route about it, with who may read it and a code', async () => {
         const { CONTAINED_THREAD_READ_REFUSAL, CONTAINED_THREAD_CODE } = await import('./http-api.js');
@@ -12228,6 +12228,17 @@ describe('LynoxHTTPApi', () => {
       it('the owner reads it on every one of those routes', async () => {
         await engineWith(async () => {
           for (const path of ABOUT_SHOP) expect((await as(OWNER_PRINCIPAL, path)).status, path).not.toBe(403);
+        });
+      });
+
+      // A helper names a workflow run whole: the start of an id finds none for them, so it neither
+      // reads the run nor learns that one starts so. The owner finds it by the start, as before.
+      it('the start of a workflow run\'s id finds no run for a helper, one character too, and the owner\'s run for the owner', async () => {
+        await engineWith(async () => {
+          for (const start of ['wf-sh', 'w']) {
+            expect((await as(EVA, `/api/workflows/${start}`)).status, start).toBe(404);
+          }
+          expect((await as(OWNER_PRINCIPAL, '/api/workflows/wf-sh')).body['id']).toBe('wf-shop');
         });
       });
 
@@ -12305,6 +12316,78 @@ describe('LynoxHTTPApi', () => {
           }
           const insights = (await as(EVA, '/api/thread-insights')).body['threadInsights'] as Array<{ sessionId: string; title: string }>;
           expect(insights.map((t) => [t.sessionId, t.title])).toEqual([['shop', ''], ['evas-shop', 'Eva shop'], ['notes', 'Notes']]);
+        });
+      });
+
+      // A run carries its workflow's words, and a workflow that ran from a chat carries that chat's
+      // words: a run of it a schedule started (no chat) is judged by the chats its workflow ran
+      // from, as its plan is. A saved workflow is everyone's; one from an open chat lists as before.
+      describe('a run that names no chat is judged by the chats its workflow ran from', () => {
+        // run id → [the chat that started it, its workflow]
+        const SCHED: Record<string, [string | null, string]> = {
+          'wf-shop': ['shop', 'flow-shop'],
+          'wf-sched': [null, 'flow-shop'],
+          'wf-saved-shop': ['shop', 'flow-saved'],
+          'wf-saved-sched': [null, 'flow-saved'],
+          'wf-open': ['notes', 'flow-open'],
+          'wf-open-sched': [null, 'flow-open'],
+        };
+        const row = (id: string): { id: string; workflow_id: string; manifest_name: string; manifest_json: string } => ({ id, workflow_id: SCHED[id]![1], manifest_name: 'Order 1042 for Jane', manifest_json: '{}' });
+        const originsOf = (wf: string): string[] => [...new Set(Object.values(SCHED).filter(([o, w]) => w === wf && o !== null).map(([o]) => o!))];
+        const told: Array<{ hidden: string[]; hiddenWorkflows: string[] }> = [];
+        const withScheduled = (test: () => Promise<void>): Promise<void> => swapEngine({
+          getThreadStore: () => ({ getThread: (id: string) => THREADS[id] ?? null }),
+          getRunHistory: () => ({
+            getPipelineRunOrigin: (id: string) => (id in SCHED ? SCHED[id]![0] : undefined),
+            getPipelineRunOrigins: (ids: readonly string[]) => new Map(ids.flatMap((id): Array<[string, string]> => { const o = SCHED[id]?.[0]; return typeof o === 'string' ? [[id, o]] : []; })),
+            getPipelineRun: (id: string) => (id in SCHED ? row(id) : undefined),
+            getPipelineStepResults: () => [{ step_id: 's1', result: 'Jane Roe, 1042' }],
+            getRecentPipelineRuns: () => Object.keys(SCHED).map(row),
+            getWorkflowExact: (id: string) => (id === 'flow-saved' ? { id, template: true } : { id }),
+            getWorkflowOriginChats: originsOf,
+            getWorkflowsRunFromChats: () => [...new Set(Object.values(SCHED).filter(([o]) => o !== null).map(([, w]) => w))],
+            getPipelineOriginChats: () => ['shop', 'notes'],
+            getPipelineStepStats: (_d: number, hidden: readonly string[], hiddenWorkflows: readonly string[]) => { told.push({ hidden: [...hidden], hiddenWorkflows: [...hiddenWorkflows] }); return []; },
+            getPipelineCostStats: (_d: number, hidden: readonly string[], hiddenWorkflows: readonly string[]) => { told.push({ hidden: [...hidden], hiddenWorkflows: [...hiddenWorkflows] }); return []; },
+          }),
+          getToolContext: () => ({ tools: [], containment }),
+        }, test);
+
+        it('leaves a helper out of the scheduled run of a workflow from another person\'s contained chat, and refuses it on its routes', async () => {
+          const { CONTAINED_THREAD_READ_REFUSAL, CONTAINED_THREAD_CODE } = await import('./http-api.js');
+          await withScheduled(async () => {
+            const listed = (await as(EVA, '/api/workflows')).body['runs'] as Array<{ id: string }>;
+            expect(listed.map((r) => r.id)).toEqual(['wf-saved-sched', 'wf-open', 'wf-open-sched']);
+            for (const path of ['/api/workflows/wf-sched', '/api/workflows/wf-sched/steps']) {
+              const { status, body } = await as(EVA, path);
+              expect({ status, error: body['error'], code: body['code'] }, path).toEqual({ status: 403, error: CONTAINED_THREAD_READ_REFUSAL, code: CONTAINED_THREAD_CODE });
+            }
+          });
+        });
+
+        it('shows a helper the scheduled run of a saved workflow and of one from an open chat, and the owner every run (control)', async () => {
+          await withScheduled(async () => {
+            for (const id of ['wf-saved-sched', 'wf-open-sched']) {
+              expect((await as(EVA, `/api/workflows/${id}`)).status, id).toBe(200);
+              expect((await as(EVA, `/api/workflows/${id}/steps`)).status, id).toBe(200);
+            }
+            const all = (await as(OWNER_PRINCIPAL, '/api/workflows')).body['runs'] as Array<{ id: string }>;
+            expect(all.map((r) => r.id)).toEqual(Object.keys(SCHED));
+            expect((await as(OWNER_PRINCIPAL, '/api/workflows/wf-sched')).status).toBe(200);
+          });
+        });
+
+        it('tells the workflow stats to leave out a helper\'s unreadable workflows, and nothing for the owner', async () => {
+          await withScheduled(async () => {
+            for (const path of ['/api/workflows/stats/steps', '/api/workflows/stats/cost']) {
+              told.length = 0;
+              await as(EVA, path);
+              expect(told, path).toEqual([{ hidden: ['shop'], hiddenWorkflows: ['flow-shop'] }]);
+              told.length = 0;
+              await as(OWNER_PRINCIPAL, path);
+              expect(told, path).toEqual([{ hidden: [], hiddenWorkflows: [] }]);
+            }
+          });
         });
       });
 
@@ -26842,10 +26925,13 @@ describe('mandate stance of every user route', () => {
     for (const end of ends) {
       const start = Math.max(source.lastIndexOf("this.addStatic('user'", end), source.lastIndexOf('this.dynamicRoutes.push(', end));
       const handler = source.slice(start, end);
-      expect(handler.includes('this._unreadableChats('), handler.slice(0, 70)).toBe(true);
+      // `_unreadableRuns` is `_unreadableChats` plus the runs of a workflow from such a chat.
+      expect(/this\._unreadable(?:Chats|Runs)\(/.test(handler), handler.slice(0, 70)).toBe(true);
       // ...and uses what it returns: the set is read again after it is made.
-      expect(/const unreadable = this\._unreadableChats\(/.test(handler) && (handler.match(/\bunreadable\b/g) ?? []).length >= 2, handler.slice(0, 70)).toBe(true);
+      expect(/const unreadable = this\._unreadable(?:Chats|Runs)\(/.test(handler) && (handler.match(/\bunreadable\b/g) ?? []).length >= 2, handler.slice(0, 70)).toBe(true);
     }
+    const runs = source.slice(source.indexOf('private _unreadableRuns('), source.indexOf('private _unreadableWorkflows('));
+    expect(runs).toContain('this._unreadableChats(principal, runs.map((r) => r.id))');
   });
 
   it('opens to a mandate exactly the routes named here — opening another is a change to this list', () => {
