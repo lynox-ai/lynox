@@ -233,8 +233,22 @@ describe('a share whose address and file the owner both did not name', () => {
     const result = await call(agent, 'google_drive', { action: 'share', file_id: FILE, email: ADDRESS, role: 'reader' });
     expect(ask.asked).toHaveLength(1);
     expect(ask.asked[0]!.question).toContain(`you did not name the recipient "${ADDRESS}"`);
+    // The question and the answer the model gets both say share, not send (U-536).
+    expect(ask.asked[0]!.question).toMatch(/Share it anyway\?\n\nA yes applies to this one action only\.$/);
+    expect(String(result.content)).toMatch(new RegExp(`^Not shared: lynox asked the user whether to share the file with "${ADDRESS}", and they said no\\.`));
+    expect(String(result.content)).not.toMatch(/\bsen[dt]\b/);
     expect(sent).toEqual([]);
     expect(result.is_error).toBe(true);
+  });
+
+  it('where nobody can be asked, reports the address to the run as a share\'s recipient, and nothing is sent', async () => {
+    const refused: OriginRefusal[] = [];
+    const agent = agentOf({ autonomy: 'autonomous', sendOrigin: { kind: 'workflowRun', name: 'Ablage' }, ownerKnown: owner(), onOriginRefused: (r: OriginRefusal) => refused.push(r) });
+    agent.noteUntrustedData();
+    const result = await call(agent, 'google_drive', { action: 'share', file_id: FILE, email: ADDRESS, role: 'reader' });
+    expect(sent).toEqual([]);
+    expect(result.is_error).toBe(true);
+    expect(refused[0]).toEqual({ targets: { values: [ADDRESS], unreadable: false }, noun: 'shareRecipient', origin: { kind: 'workflowRun', name: 'Ablage' } });
   });
 
   it('a yes to the address leads to a question of its own about the file; a no there sends nothing', async () => {

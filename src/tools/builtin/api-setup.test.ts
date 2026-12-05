@@ -646,6 +646,16 @@ describe('api_setup tool', () => {
       expect(await apiSetupTool.handler({ action: 'delete', id: 'test-api' }, { ...agent, promptUser: async () => 'allow' })).toContain('Deleted');
     });
 
+    it('a mandate\'s update of a profile it set up itself keeps the sign-in fields it leaves out', async () => {
+      const store = new ApiStore();
+      const agent = createMockAgent(store, undefined, undefined, mandate);
+      const auth = { type: 'basic', basic_format: 'user_pass_split', username_key: 'M_USER', password_key: 'M_PASS', vault_keys: ['M_USER', 'M_PASS'] } as const;
+      await apiSetupTool.handler({ action: 'create', profile: { ...SAMPLE_PROFILE, auth } }, agent);
+      expect(await apiSetupTool.handler({ action: 'update', profile: { ...SAMPLE_PROFILE, name: 'Changed', auth: { type: 'basic', vault_keys: ['M_USER', 'M_PASS'] } } }, agent)).toContain('Updated API profile');
+      expect(stored(store).name).toBe('Changed');
+      expect(stored(store).auth).toEqual(auth);
+    });
+
     it('the owner\'s update of a mandate\'s profile makes it the owner\'s, and names what the save keeps from it', async () => {
       const store = new ApiStore();
       const withKey = { ...SAMPLE_PROFILE, auth: { type: 'bearer' as const, vault_keys: ['SETUP_TOKEN'] } };

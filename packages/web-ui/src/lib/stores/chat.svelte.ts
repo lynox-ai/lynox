@@ -35,7 +35,7 @@ import { CONSENT_UNRECOGNISED, isConsentKind, type ConsentKind, isConsentAction,
 import { isMandateSession, isViewerKnown, loadSettingsViewer } from './settings-viewer.svelte.js';
 import { suppressSessionExpiredBanner } from './session.svelte.js';
 import { selectPendingPromptHead } from '../utils/pipeline-status.js';
-import { selectReattachTarget, scheduledQuestionWaits, offlineTurnArrived, shouldRefireOfflineTurn, shouldProbeServerAfterStream, trailingTurnNote, appendNoteOnce, type ReattachTarget, type ReattachOutcome } from '../utils/active-runs.js';
+import { selectReattachTarget, runIsAnotherMessages, transcriptHoldsKey, scheduledQuestionWaits, offlineTurnArrived, shouldRefireOfflineTurn, shouldProbeServerAfterStream, trailingTurnNote, appendNoteOnce, type ReattachTarget, type ReattachOutcome } from '../utils/active-runs.js';
 import { originFromEvent, originFromPending, type PromptOrigin } from '../utils/prompt-origin.js';
 import { containedTextKeys, readContainedUnknown, type ContainedUnknown } from './contained-text.js';
 import { newTurnKey, collapseKeyedRetries, answeredKeys, type LiveRun } from '../utils/chat-turn-key.js';
@@ -844,6 +844,7 @@ if (typeof window !== 'undefined') {
 						let reached = false;
 						let lastRole: string | undefined;
 						let activeRun: boolean | undefined;
+						let anotherMessagesRun = false;
 						let scheduledQuestion = false;
 						let transcript: unknown = null;
 						if (!probeSid) return;
@@ -851,7 +852,9 @@ if (typeof window !== 'undefined') {
 							const ar = await fetch(`${getApiBase()}/runs/active`);
 							if (ar.ok) {
 								const body: unknown = await ar.json();
-								activeRun = selectReattachTarget(body, probeSid) !== null;
+								const target = selectReattachTarget(body, probeSid);
+								activeRun = target !== null;
+								anotherMessagesRun = runIsAnotherMessages(target, lastFailed.turnKey);
 								scheduledQuestion = scheduledQuestionWaits(body, probeSid);
 							}
 						} catch { /* leave undefined — treated as blind, not as "no run" */ }
@@ -897,8 +900,10 @@ if (typeof window !== 'undefined') {
 							// its tap-to-retry, which is the user's explicit decision.
 							// Only CLEAR the failed state when the server actually told us
 							// something — a live run or a persisted answer both mean the
-							// bubble is lying.
-							if (reached || activeRun === true) {
+							// bubble is lying. Not when the live run names another message's
+							// key: it is not this message's run, and this one stays failed,
+							// unless the transcript holds it by its key.
+							if ((reached || activeRun === true) && (!anotherMessagesRun || transcriptHoldsKey(transcript, lastFailed.turnKey))) {
 								lastFailed.failed = false;
 								lastFailed.failedOffline = false;
 								chatError = null;
@@ -4527,6 +4532,9 @@ export type PromptKind = 'permission' | 'tabs' | 'secret' | 'mail';
 export interface PendingPromptHead {
 	kind: PromptKind;
 	question: string;
+	/** A confirmation's frame/value split, when the engine sent one: the bar shows its frame as the
+	 *  words its markdown reads as and each value in its box (`promptBarSegments`). */
+	segments?: PromptSegment[];
 	promptId?: string;
 	options?: string[];
 	/** The workflow step that raised it. The anchor is the surface shown when

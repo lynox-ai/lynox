@@ -91,7 +91,7 @@ import { noticeLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
 import {
   originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
-  writeTargetNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
+  writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import type { CallTargetOrigin } from './call-connection.js';
 import { sanitizeToolPairs } from './tool-pair-sanitizer.js';
@@ -5522,7 +5522,7 @@ export class Agent implements IAgent {
     // without a question: a yes to a target nobody can see would hold for anything.
     if (targetsUnread) {
       // Which ID failed is not known: a move names its file and its folder.
-      const unreadNoun: TargetNoun = writing ? writeTargetNoun(tc.name, tc.input, ['file', 'folder']) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : 'mail';
+      const unreadNoun: TargetNoun = writing ? writeTargetNoun(tc.name, tc.input, ['file', 'folder']) : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : tc.name === 'http_request' ? 'host' : recipientNoun(tc.name, tc.input);
       try { this.onOriginRefused?.({ targets: { values: [], unreadable: true }, noun: unreadNoun, origin: this.originOfTargets() }); } catch { /* the refusal stands */ }
       if (guardRefuses) return {};
       const text = saving ? originTokenUrlUnreadable() : originUnreadable(unreadNoun);
@@ -5542,7 +5542,7 @@ export class Agent implements IAgent {
     // recipient or an address.
     const noun: TargetNoun = writing || foreign[0]!.target.kind === 'document' || foreign[0]!.target.kind === 'calendar'
       ? writeTargetNoun(tc.name, tc.input, foreign.map((v) => v.target.role))
-      : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : foreign[0]!.target.kind === 'host' ? 'host' : 'mail';
+      : saving ? 'tokenUrl' : asRead || tc.name === 'web_research' ? 'page' : foreign[0]!.target.kind === 'host' ? 'host' : recipientNoun(tc.name, tc.input);
     // A source that could not be read leaves where the target comes from unchecked: every report of
     // it (the run's result, the approval card, the question, the model texts) says it is not known,
     // never the origin it would have had.

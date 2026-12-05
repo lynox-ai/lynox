@@ -553,6 +553,8 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     custom_endpoint_ack: ackFor('api.bexio.com', 'auth.bexio.com'),
   });
   const reader = (over: OAuthOver = {}, base?: string): ApiProfile => withWrites(bexio('bexio-b', { refresh_token_key: 'BEXIO_A_REFRESH_TOKEN', ...over }, base), 'B_OUT');
+  // An update keeps a sign-in field it leaves out, so the one that ends sharing removes the read with null.
+  const ending = (base?: string): ApiProfile => bexio('bexio-b', { refresh_token_key: null as unknown as string }, base);
   const VAULT = (): Record<string, string> => ({
     BEXIO_A_REFRESH_TOKEN: value('owner', 'refresh'), BEXIO_A_ACCESS_TOKEN: value('owner', 'access'),
     BEXIO_B_ACCESS_TOKEN: value('owner', 'account', 'access'), B_OUT: value('owner', 'account', 'out'),
@@ -611,7 +613,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
   it('(a) an update without refresh_token_key empties the derived pair and the written names first, and keeps the record', async () => {
     const store = booted();
     const vault = vaultOf(VAULT());
-    const result = await update(store, vault, bexio('bexio-b'));
+    const result = await update(store, vault, ending());
     expect(result, result).toContain('Updated API profile');
     expect(result).toContain('the tokens it held were removed first');
     for (const n of TOKENS) expect(vault.resolve(n), n).toBeNull();
@@ -634,7 +636,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     // otherwise go out.
     const store = booted();
     const vault = vaultOf(VAULT());
-    expect(await update(store, vault, bexio('bexio-b', {}, 'https://api.bexio.com/3.0'))).toContain('Updated API profile');
+    expect(await update(store, vault, ending('https://api.bexio.com/3.0'))).toContain('Updated API profile');
     expect(store.unregister('bexio-a')).toBe(true);
     const ctx = createToolContext({});
     (ctx as { apiStore: unknown }).apiStore = store;
@@ -669,7 +671,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
   ] as const)('(d) refuses the update, saving nothing, with %s', async (_label, opts) => {
     const store = booted();
     const vault = vaultOf(VAULT(), opts);
-    const result = await update(store, vault, bexio('bexio-b'));
+    const result = await update(store, vault, ending());
     expect(result).toContain('Nothing was saved');
     expect(store.get('bexio-b')?.auth?.oauth?.refresh_token_key).toBe('BEXIO_A_REFRESH_TOKEN');
   });
@@ -723,7 +725,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     // holds it); the base check refuses it earlier, before anything is emptied, as that one did.
     const store = booted();
     const vault = vaultOf(VAULT());
-    const result = await update(store, vault, bexio('bexio-b', {}, 'https://crm.example/v2'));
+    const result = await update(store, vault, ending('https://crm.example/v2'));
     expect(result).toContain('Invalid base_url: a profile on the built-in "bexio" provider');
     expect(result).not.toContain('removed first');
     for (const n of TOKENS) if (VAULT()[n] !== undefined) expect(vault.resolve(n), n).not.toBeNull();
@@ -762,7 +764,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     const store = booted();
     const vault = vaultOf(VAULT());
     vi.spyOn(store, 'save').mockReturnValue({ ok: false, reason: 'refused after the check.' });
-    const result = await update(store, vault, bexio('bexio-b'));
+    const result = await update(store, vault, ending());
     expect(result).toContain('refused after the check.');
     expect(result).toContain('emptied before this refusal and are empty now: BEXIO_B_ACCESS_TOKEN, BEXIO_B_REFRESH_TOKEN, B_OUT');
     for (const n of TOKENS) expect(vault.resolve(n), n).toBeNull();
@@ -771,7 +773,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
   it('a partial emptying names what it emptied as well as what is left', async () => {
     const store = booted();
     const vault = vaultOf(VAULT(), { outOfScope: 'B_OUT' });
-    const result = await update(store, vault, bexio('bexio-b'));
+    const result = await update(store, vault, ending());
     expect(result).toContain('Nothing was saved');
     expect(result).toContain('so B_OUT must be emptied first');
     expect(result).toContain('BEXIO_B_ACCESS_TOKEN, BEXIO_B_REFRESH_TOKEN were emptied already and are empty now');
@@ -781,7 +783,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
   it('a delete that empties nothing says so', async () => {
     const store = booted();
     const vault = vaultOf(VAULT(), { deleteThrows: true });
-    const result = await update(store, vault, bexio('bexio-b'));
+    const result = await update(store, vault, ending());
     expect(result).toContain('None of them was emptied');
   });
 
@@ -801,7 +803,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
       resolve: (name: string) => { read.push(name); return kept[name] ?? null; },
       ...(withHolds ? { holds: (name: string) => kept[name] !== undefined } : {}),
     } as Vault;
-    const result = await update(store, vault, bexio('bexio-b'));
+    const result = await update(store, vault, ending());
     // Every slot that held a value still does; the one that held none counts as emptied.
     expect(result).toContain('so BEXIO_B_ACCESS_TOKEN, B_OUT must be emptied first');
     expect(result).toContain('Nothing was saved');
@@ -840,7 +842,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     const store = fromDirectory([bexio('bexio-a'), withWrites(bexio('bexio-b', { refresh_token_key: 'BEXIO_A_REFRESH_TOKEN' }), 'GOOGLE_OAUTH_X_ACCESS_TOKEN')]);
     expect(store.get('bexio-b')).toBeDefined();
     const vault = vaultOf({ ...VAULT(), GOOGLE_OAUTH_X_ACCESS_TOKEN: value('platform') });
-    const result = await update(store, vault, bexio('bexio-b'));
+    const result = await update(store, vault, ending());
     expect(result).toContain('Nothing was saved');
     expect(vault.resolve('GOOGLE_OAUTH_X_ACCESS_TOKEN')).not.toBeNull();
   });
@@ -849,7 +851,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     const store = booted();
     const vault = vaultOf(VAULT());
     vault.deleteSecret = () => true;
-    const result = await update(store, vault, bexio('bexio-b'));
+    const result = await update(store, vault, ending());
     expect(result).toContain('Nothing was saved');
     expect(store.get('bexio-b')?.auth?.oauth?.refresh_token_key).toBe('BEXIO_A_REFRESH_TOKEN');
   });
