@@ -5,7 +5,7 @@ import { detectInjectionAttempt } from '../../core/data-boundary.js';
 import { findHiddenChar, hiddenCharRefusal, stripHidden } from '../../core/hidden-text.js';
 import { describeTurnUntrusted, type UntrustedCause } from '../../core/untrusted-signals.js';
 import { logErrorChain } from '../../core/utils.js';
-import { OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
+import { MODEL_TEXT_AUTHOR, OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isPaused, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedModelText, type PausedDoneWorkflowReader } from '../../core/plan-pause.js';
 import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
 import { lastRunResultFor } from '../../core/member-connection-notes.js';
@@ -738,6 +738,9 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           ? { createdBy: agent.writeAuthor === principalTag(OWNER_PRINCIPAL) ? principalTag(OWNER_PRINCIPAL) : runTagOf(agent) }
           : { createdBy: principalTag(agent.principal), createdMandateId: mandateIdOf(agent.principal) }),
         ...(createdUntrusted !== 'none' ? { createdUntrusted } : {}),
+        // The model formulates the title and description here, whoever's turn asked for them: a
+        // turn the owner or a mandate typed still has the model write the words.
+        textBy: MODEL_TEXT_AUTHOR,
       };
       // Whose session reads the report: only the owner confirms a held-back row.
       const byOwner = isOwnerPrincipal(agent.principal);
@@ -1013,6 +1016,9 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
           // created here does (`instructionTakenIn`, the same rule); the manager records it only
           // with a title or description change.
           untrusted: instructionTakenIn(agent),
+          // The model wrote any new title or description, as on create; the manager records it
+          // only with a title or description change.
+          textBy: MODEL_TEXT_AUTHOR,
         }, scopeFilter, agent.principal, mark), ifNonNull);
         if (!task) return `Task not found: ${input.task_id}`;
         // A run's earlier rewrite keeps its tag after a later change in the owner's own turn: a

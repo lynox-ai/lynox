@@ -24,6 +24,7 @@
 	import { approvalSetupKind, approvalSetupName, type ApprovalSetupLine } from './approvals.js';
 	import { visibleText } from '../visible-text.js';
 	import { clockTime, isCustomSchedule, localSchedule, monthDay } from '../utils/cron-human.js';
+	import { planTextHeading } from '../utils/text-heading.js';
 
 	// Why a new plan on a completed, paused plan's workflow would be refused (`GET /api/triggers`).
 	const PAUSED_DONE_REFUSED = ['foreign', 'unreadable', 'not_saved', 'asks_more', 'awaits_stamp'] as const;
@@ -58,6 +59,8 @@
 		// schedule a mandate set up or last changed waits for the owner's stamp (`awaitsOwnerStamp`).
 		created_by?: string;
 		edited_by?: string;
+		/** Who wrote the title and description (`lynox`, `owner` or a mandate's tag), for the heading over them. */
+		text_by?: string;
 		// The same, as the lines shown under the title: a helper that set it up or changed it
 		// last, named as the session may read it — by name, or to a helper another helper's mark
 		// as "another person with delegated access" (`GET /api/triggers`). Only the marks on the trigger itself, not on the workflow it
@@ -140,6 +143,11 @@
 	// waits for a known owner, so a mandate never sees it, not even while neither has answered;
 	// without it the line says the owner confirms, which is true whoever reads it.
 	const ownerActs = $derived(viewer === 'owner' || isOwnerSession());
+	// The reader's own tag from the list (`viewer_tag`), for the heading over a plan's text: a text
+	// the reader wrote reads "entered by you". Until the list says, the owner's session counts as the
+	// owner, as `ownerActs` does; anyone else is not known yet, and no text reads as theirs.
+	let listedViewerTag = $state<string | null>(null);
+	const viewerTag = $derived(listedViewerTag ?? (isOwnerSession() ? 'owner' : null));
 	let loading = $state(true);
 	let error = $state('');
 	// Per-trigger in-flight guard so a double-click can't fire two run-now /
@@ -165,10 +173,11 @@
 		try {
 			const res = await fetch(`${getApiBase()}/triggers`);
 			ensureOk(res);
-			const data = (await res.json()) as { triggers: Trigger[]; viewer?: 'owner' | 'mandate' | 'none' };
+			const data = (await res.json()) as { triggers: Trigger[]; viewer?: 'owner' | 'mandate' | 'none'; viewer_tag?: unknown };
 			if (load < shownLoad) return;
 			shownLoad = load;
 			viewer = data.viewer ?? 'none';
+			listedViewerTag = typeof data.viewer_tag === 'string' && data.viewer_tag !== '' ? data.viewer_tag : null;
 			// A check left open closes once its row stops offering it (the access ended, the plan waits
 			// again, the row left the list): otherwise it would reopen by itself, without a click, when the
 			// row offers it again.
@@ -865,8 +874,11 @@
 										     is shown is what the stamp holds (`StampConfirm`). -->
 										<StampConfirm id={trigger.id} mode="held" cronText={cronToHuman} onstamped={() => void stamped(trigger)} />
 									{:else if showsInstruction(trigger)}
+										{@const head = planTextHeading('instruction', trigger.text_by, viewerTag)}
+										<!-- The heading says who wrote the text; "by you" only to its writer (`planTextHeading`). -->
 										<div class="text-xs text-text-muted" data-consent-instruction>
-											<span class="font-medium" data-consent-label="instruction">{t('triggers.instruction')}:</span>
+											<span class="font-medium" data-consent-label="instruction">{head.heading}:</span>
+											{#if head.byLine !== null}<p class="break-words" data-consent-text-by><MarkedLine text={head.byLine} /></p>{/if}
 											<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{displaySafe(instructionOf(trigger))}</p>
 										</div>
 									{/if}

@@ -101,6 +101,65 @@ describe('Task Tools', () => {
     });
   });
 
+  describe('the tools record the model as the writer of a plan\'s text', () => {
+    const textBy = (title: string): string | null =>
+      (engine.getDb().prepare('SELECT text_by FROM triggers WHERE title = ?').get(title) as { text_by: string | null }).text_by;
+    const idOf = (title: string): string =>
+      (engine.getDb().prepare('SELECT id FROM triggers WHERE title = ?').get(title) as { id: string }).id;
+
+    it.each([
+      ['a turn the owner typed', (): IAgent => ({ ...makeAgent(), writeAuthor: 'owner' } as IAgent)],
+      ['a trigger\'s run', (): IAgent => ({ ...makeAgent(), writeAuthor: 'trigger:t-1' } as IAgent)],
+      ['a mandate\'s turn', (): IAgent => makeAgent(undefined, { kind: 'mandate', email: 'h@x.ch', mandateId: 'm-1' })],
+    ])('task_create in %s records lynox as the writer', async (_l, agent) => {
+      const out = await taskCreateTool.handler({ title: 'Bericht', description: 'jeden Montag', schedule: '0 9 * * 1', assignee: 'lynox' }, agent());
+      expect(out, 'positive control: the plan was created').not.toMatch(/^Error/);
+      expect(textBy('Bericht')).toBe('lynox');
+    });
+
+    it('task_update that renames a plan records lynox over the person who entered it', async () => {
+      await taskCreateTool.handler({ title: 'Bericht', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      const id = idOf('Bericht');
+      engine.getDb().prepare("UPDATE triggers SET text_by = 'owner' WHERE id = ?").run(id);
+      await taskUpdateTool.handler({ task_id: id, title: 'Bericht neu' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      expect(textBy('Bericht neu')).toBe('lynox');
+    });
+
+    it('task_update that rewrites only the description records lynox as well', async () => {
+      await taskCreateTool.handler({ title: 'Bericht', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      const id = idOf('Bericht');
+      engine.getDb().prepare("UPDATE triggers SET text_by = 'mandate:h@x.ch' WHERE id = ?").run(id);
+      await taskUpdateTool.handler({ task_id: id, description: 'jeden Dienstag' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      expect(textBy('Bericht')).toBe('lynox');
+    });
+
+    it('task_update that changes only the schedule keeps the writer of the text', async () => {
+      await taskCreateTool.handler({ title: 'Bericht', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      const id = idOf('Bericht');
+      engine.getDb().prepare("UPDATE triggers SET text_by = 'owner' WHERE id = ?").run(id);
+      await taskUpdateTool.handler({ task_id: id, schedule: '0 10 * * 1' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      expect(tm.getTrigger(id)?.schedule_cron, 'positive control: the schedule changed').toBe('0 10 * * 1');
+      expect(textBy('Bericht')).toBe('owner');
+    });
+
+    it('the stamp, the switch and the editor marks keep the writer of the text', async () => {
+      await taskCreateTool.handler({ title: 'Bericht', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      const id = idOf('Bericht');
+      engine.getDb().prepare("UPDATE triggers SET text_by = 'mandate:h@x.ch' WHERE id = ?").run(id);
+      tm.markEditedBy(id, { kind: 'mandate', email: 'k@x.ch', mandateId: 'm-2' }, true);
+      tm.markEditedByRun(id, 'trigger:t-1');
+      tm.confirmTrigger(id, undefined, 'owner');
+      expect(tm.setEnabled(id, false), 'positive control: the switch reached the plan').toBe(true);
+      expect(tm.getTrigger(id)).toMatchObject({ confirmed_by: 'owner', enabled: 0, text_by: 'mandate:h@x.ch' });
+    });
+
+    it('a to-do the tool creates carries no writer column at all', async () => {
+      await taskCreateTool.handler({ title: 'Rückruf', assignee: 'anna' }, { ...makeAgent(), writeAuthor: 'owner' } as IAgent);
+      expect(engine.getDb().prepare("SELECT COUNT(*) AS n FROM triggers WHERE title = 'Rückruf'").get()).toEqual({ n: 0 });
+      expect(tm.list({}).find((t) => t.title === 'Rückruf'), 'positive control: the to-do exists').toBeDefined();
+    });
+  });
+
   describe('what counts as the owner\'s own instruction after a write', () => {
     const row = (title: string): { id: string; created_by: string | null; created_untrusted: string | null; edited_by: string | null } =>
       engine.getDb().prepare('SELECT id, created_by, created_untrusted, edited_by FROM triggers WHERE title = ?').get(title) as never;

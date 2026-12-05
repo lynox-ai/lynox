@@ -95,6 +95,9 @@ export interface TriggerRow {
   confirmedBy?: string | null | undefined;
   /** Grant id of the mandate in `createdBy`; written only together with it. */
   createdMandateId?: string | null | undefined;
+  /** Who wrote the title and description: `lynox` (the model, through a tool) or the principal
+   *  tag of the person who entered them. null when nothing names a writer (`TriggerRecord.text_by`). */
+  textBy?: string | null | undefined;
 }
 
 export interface StoredTrigger {
@@ -156,6 +159,7 @@ export function triggerRecordToRow(rec: TriggerRecord): TriggerRow {
     createdBy: rec.created_by ?? null,
     confirmedBy: rec.confirmed_by ?? null,
     createdMandateId: rec.created_mandate_id ?? null,
+    textBy: rec.text_by ?? null,
   };
 }
 
@@ -234,6 +238,7 @@ interface TriggerFullDbRow {
   covered_edited_by: string | null;
   covered_edited_id: string | null;
   covered_edited_at: string | null;
+  text_by: string | null;
 }
 
 /**
@@ -266,7 +271,7 @@ const TRIGGER_READ_COLS =
    last_escalation_outcome, last_escalation_case, last_escalation_thread_id, last_escalation_chat_kind,
    paused_at, paused_due_at, paused_for,
    covered_created_by, covered_created_id, covered_created_at, covered_edited_by, covered_edited_id, covered_edited_at,
-   last_run_member_notes`;
+   last_run_member_notes, text_by`;
 
 /**
  * Pure INVERSE of {@link triggerRecordToRow}: map an engine.db `triggers` row onto
@@ -369,6 +374,7 @@ export function triggerDbRowToRecord(row: TriggerFullDbRow): TriggerRecord {
     ...(row.covered_edited_by !== null ? { covered_edited_by: row.covered_edited_by } : {}),
     ...(row.covered_edited_id !== null ? { covered_edited_id: row.covered_edited_id } : {}),
     ...(row.covered_edited_at !== null ? { covered_edited_at: row.covered_edited_at } : {}),
+    ...(row.text_by !== null ? { text_by: row.text_by } : {}),
   };
 }
 
@@ -499,9 +505,9 @@ export class TriggerStore {
         params_json, scope_type, scope_id, status, enabled, next_run_at,
         last_run_at, last_run_result, last_run_status, notification_channel,
         max_retries, retry_count, confirmed_at, created_untrusted, created_by, confirmed_by,
-        created_mandate_id, created_at, updated_at
+        created_mandate_id, text_by, created_at, updated_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), COALESCE(?, datetime('now')))
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), COALESCE(?, datetime('now')))
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         description = excluded.description,
@@ -538,6 +544,9 @@ export class TriggerStore {
         -- here either.
         created_mandate_id = CASE WHEN triggers.created_by IS NULL THEN excluded.created_mandate_id
                                   ELSE triggers.created_mandate_id END,
+        -- Who wrote the text changes only with a write that names a writer: a re-write without
+        -- one (a re-armed bulk run, a backfill) keeps the writer already recorded.
+        text_by = COALESCE(excluded.text_by, triggers.text_by),
         -- Who stamped goes with the stamp: no stamp, no stamper.
         confirmed_by = CASE WHEN COALESCE(excluded.confirmed_at, '') = '' THEN NULL
                             ELSE COALESCE(excluded.confirmed_by, triggers.confirmed_by) END,
@@ -571,6 +580,7 @@ export class TriggerStore {
       row.confirmedAt ? (row.confirmedBy ?? null) : null,
       // An id without a mandate tag beside it names nobody.
       isMandateTag(row.createdBy) ? (row.createdMandateId ?? null) : null,
+      row.textBy ?? null,
       ts?.createdAt ?? null,
       ts?.updatedAt ?? null,
     );
@@ -645,6 +655,9 @@ export class TriggerStore {
     createdMandateId?: string | undefined;
     /** Principal tag of whoever supplied `confirmedAt` — only the owner does. */
     confirmedBy?: string | undefined;
+    /** Who wrote `title` and `description`: `lynox` or the entering person's principal tag.
+     *  Absent when nothing wrote them (a workflow plan named by its workflow). */
+    textBy?: string | undefined;
   }): void {
     this.upsert({
       id: params.id,
@@ -678,6 +691,7 @@ export class TriggerStore {
       createdBy: params.createdBy ?? null,
       createdMandateId: params.createdMandateId ?? null,
       confirmedBy: params.confirmedBy ?? null,
+      textBy: params.textBy ?? null,
     });
   }
 
@@ -925,6 +939,9 @@ export class TriggerStore {
     /** What the turn that edits the instruction had taken in (`describeTurnUntrusted`), or
      *  null/absent for a clean one. Read only with a title/description edit; it only ever adds. */
     editedUntrusted?: string | null | undefined;
+    /** Who wrote the new title or description: `lynox` or the entering person's principal tag.
+     *  Read only with a title/description edit, which always writes it. */
+    textBy?: string | undefined;
   }, opts?: {
     scopeFilter?: Array<{ type: string; id: string }> | undefined;
     /** Only while this holder holds the trigger's run lease, checked in the same statement. */
@@ -952,6 +969,10 @@ export class TriggerStore {
       // creating clean and editing later would shed it.
       sets.push('created_untrusted = COALESCE(?, created_untrusted)');
       values.push(params.editedUntrusted ?? null);
+      // The new text has a new writer. One a caller does not name is unknown, and the writer of
+      // the text it replaced would be a wrong answer, so it is cleared rather than kept.
+      sets.push('text_by = ?');
+      values.push(params.textBy ?? null);
     }
     if (params.status !== undefined) {
       sets.push('status = ?');

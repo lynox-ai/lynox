@@ -49,6 +49,14 @@ describe('the consent block speaks both languages, and says only what it may', (
 				`'triggers.awaiting_hint': { de: 'Läuft erst, wenn du ihn bestätigst.', en: "It won't run until you confirm it." },`,
 			'triggers.instruction':
 				"'triggers.instruction': { de: 'Auftrag (von lynox geschrieben)', en: 'Instruction (written by lynox)' },",
+			'triggers.instruction_by_member':
+				"'triggers.instruction_by_member': { de: 'Auftrag (von einer Person mit Zugang eingegeben)', en: 'Instruction (entered by a person with access)' },",
+			'triggers.instruction_by_you':
+				"'triggers.instruction_by_you': { de: 'Auftrag (von dir eingegeben)', en: 'Instruction (entered by you)' },",
+			'triggers.instruction_by_owner':
+				"'triggers.instruction_by_owner': { de: 'Auftrag (vom Inhaber eingegeben)', en: 'Instruction (entered by the owner)' },",
+			'triggers.instruction_plain': "'triggers.instruction_plain': { de: 'Auftrag', en: 'Instruction' },",
+			'triggers.text_entered_by': "'triggers.text_entered_by': { de: 'Eingegeben von {by}', en: 'Entered by {by}' },",
 			'triggers.confirm': "'triggers.confirm': { de: 'Bestätigen', en: 'Confirm' },",
 			'triggers.confirm_label':
 				"'triggers.confirm_label': { de: 'Bestätigen, dass dieser Trigger ohne dich laufen darf', en: 'Confirm that this trigger may run without you' },",
@@ -82,6 +90,7 @@ describe('the consent block speaks both languages, and says only what it may', (
 		// the first run happens. Its own test above pins its slot.
 		const consent = Object.keys({
 			'triggers.awaiting_confirmation': 0, 'triggers.awaiting_hint': 0, 'triggers.awaiting_hint_paused': 0, 'triggers.awaiting_hint_bulk': 0, 'triggers.instruction': 0,
+			'triggers.instruction_by_member': 0, 'triggers.instruction_by_you': 0, 'triggers.instruction_by_owner': 0, 'triggers.instruction_plain': 0, 'triggers.text_entered_by': 0,
 			'triggers.confirm': 0, 'triggers.confirm_label': 0, 'triggers.confirmed': 0, 'triggers.confirm_failed': 0,
 			'triggers.watch_url': 0,
 		}).map((key) => row(key)).join('\n');

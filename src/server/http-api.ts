@@ -10643,7 +10643,12 @@ export class LynoxHTTPApi {
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.
-      const viewer = approvalScopeOf(principal)?.viewer ?? 'none';
+      const scope = approvalScopeOf(principal);
+      const viewer = scope?.viewer ?? 'none';
+      // The reader's own tag, so the page can tell a text the reader wrote ("entered by you") from
+      // one someone else wrote. Their own address is no leak. A reader the page shows as `none`
+      // (a control-plane admin, a mandate without a grant id) gets null: no text names them.
+      const viewerTag = scope === null ? null : scope.viewer === 'owner' ? principalTag(OWNER_PRINCIPAL) : scope.tag;
       const shown = viewer === 'owner'
         ? await Promise.all(triggers.map(async (t, i) => {
           // One row that cannot be read must not cost the owner the whole list. The list is display
@@ -10659,7 +10664,7 @@ export class LynoxHTTPApi {
         : triggers;
       // `viewer` as in `/api/approvals`: the page offers the owner's controls (the takeover) only
       // to the owner's session. The routes check it again; this is what the page shows.
-      jsonResponse(res, 200, { triggers: shown, viewer });
+      jsonResponse(res, 200, { triggers: shown, viewer, viewer_tag: viewerTag });
     }, READS);
 
     // How many plans wait for the owner's takeover, for the dot at "Automation": the pause is told
@@ -10812,6 +10817,9 @@ export class LynoxHTTPApi {
             pipelineParams: JSON.stringify(bound.params),
             createdBy,
             createdMandateId,
+            // A title sent here is the requester's own words. Without one the plan carries the
+            // workflow's name, which this request did not write, so no writer is recorded.
+            ...(title !== undefined ? { textBy: createdBy } : {}),
           });
           jsonResponse(res, 201, task);
         } catch (e) {
@@ -10840,6 +10848,8 @@ export class LynoxHTTPApi {
         const tokenWords = this._ownerTokenWords(_req);
         const baseParams = {
           title, description, assignee, dueDate, createdBy, createdMandateId,
+          // The title and description are the requester's own words, entered here.
+          textBy: createdBy,
           ...(byOwner ? { confirmedAt: new Date().toISOString(), confirmedBy: createdBy } : {}),
           ...(tokenWords !== undefined ? { createdUntrusted: tokenWords } : {}),
         };
@@ -10918,10 +10928,13 @@ export class LynoxHTTPApi {
         // only adds it: a schedule change marks nothing, and the owner's browser session clears none.
         // A workflow's schedule is not marked, as at its creation: its instruction is the stamped
         // steps, not its title, and a mark would start every run of it as after outside content.
-        const { untrusted: _fromClient, ...edit } = body as Record<string, unknown>;
+        // Who wrote a new title or description is the requester, never what the body claims: a
+        // sent `textBy` is dropped like `untrusted`, and the manager records the requester's tag
+        // only with a title or description change.
+        const { untrusted: _fromClient, textBy: _textByFromClient, ...edit } = body as Record<string, unknown>;
         const scheduledWorkflow = engine.getRunHistory()?.getTrigger(params['id']!)?.pipeline_id;
         const tokenWords = scheduledWorkflow ? undefined : this._ownerTokenWords(_req);
-        task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
+        task = taskManager.update(params['id']!, { ...edit, ...(tokenWords !== undefined ? { untrusted: tokenWords } : {}), textBy: principalTag(this._principalOf(_req)) } as Parameters<typeof taskManager.update>[1], undefined, this._principalOf(_req), this._mandateEditMark(_req, taskManager));
       } catch (err: unknown) {
         if (this._answerTodoRefusal(res, err)) return;
         if (err instanceof BulkTriggerLockedError) { errorResponse(res, 409, err.message); return; }
@@ -11125,6 +11138,11 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, {
         expect: stampExpect(trigger, listed?.wf ?? null, entries, asks),
         subject,
+        // Who wrote the title and description, for the heading above them. A field of its own beside
+        // `subject`, never inside it: `subject` is the digest's input field for field, and the writer
+        // is not what the owner stamps, so a later note of who wrote the text cannot refuse a confirm.
+        // The route is the owner's only, who reads every mark as stored, so nothing is hidden here.
+        text_by: trigger.text_by ?? null,
         by,
         workflow,
         asks,
