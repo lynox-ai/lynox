@@ -147,12 +147,13 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop and its trigge
     expect(err.mock.calls.filter((c) => String(c[0]).includes('no longer holds its run lease'))).toHaveLength(1);
   });
 
-  it('a read that waits under its own lease re-arms the trigger for the read\'s retry time', async () => {
+  it('a read that waits under its own lease re-arms the trigger for the read\'s retry time, and logs no lost lease', async () => {
     const { tid } = readRun(effect);
-    silenceLog();
+    const err = silenceLog();
     const { loop } = makeLoop();
     await tickUntilRecorded(loop);
     expect(trig(tid)).toMatchObject({ status: 'open', next_run_at: '2030-01-01T00:00:00.000Z' });
+    expect(err.mock.calls.filter((c) => String(c[0]).includes('no longer holds its run lease'))).toHaveLength(0);
   });
 
   it('a read that throws after another process took the lease leaves the run unhalted and tells no one', async () => {
