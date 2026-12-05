@@ -796,7 +796,10 @@ export function externalWriter(client: ExternalClient, opts: {
       // pass on that budget, between two targets, with a halt a resume carries on.
       // One that refills later (an hourly or daily limit), or cannot say when, keeps the short
       // wait: the target then fails and the run's failure rules decide, rather than an hour per
-      // request. The owner's stop ends the wait within a second, and the request is not sent again.
+      // request. The owner's stop, once the ledger holds it, ends the wait at the next slice, and
+      // the request is not sent again (a stop whose mark the ledger refused is read between
+      // targets). A stop in the pause before a read-back leaves the target written, unchecked, as
+      // a read-back that fails does.
       await pause(got.kind === 'retry_after' ? got.ms : profileLimitWaitMs(got.ms));
       got = await once();
     }

@@ -87,9 +87,10 @@ export class BulkWriterHalt extends Error {
 
 /**
  * Thrown by a writer that met the owner's stop while it waited between two requests of one target
- * (a rate limit's pause): it sends nothing more to that target. The request before the pause was
- * refused or never left, so the target is given back unwritten, not failed, and the run ends on
- * the stop as it does between targets.
+ * (a rate limit's pause): it sends nothing more to that target. Where it reaches the loop, the
+ * request before the pause was refused or never left, so the target is given back unwritten, not
+ * failed, and the run ends on the stop as it does between targets. In the pause before a
+ * read-back the write has landed: the writer keeps the target written, as on a failed read-back.
  */
 export class BulkWriterStopped extends Error {
   constructor() {
@@ -524,8 +525,11 @@ async function applyRunEffect(
     if (outcome.kind === 'stopped') {
       // Stopped in a pause: given back unwritten while it is still this loop's, as on a halt, so
       // a resume takes it again; then the run ends on the stop as it does between two targets.
+      // A target another loop took in the pause is that loop's: this one goes on to the next
+      // target, whose checks read what the run is now before ending it on the stop.
       const released = lost ? 'claim' : asFenced(ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
       if (released === 'lease') return displaced();
+      if (released !== true) continue;
       return endStopped();
     }
     if (outcome.kind === 'applied') {

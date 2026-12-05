@@ -1354,6 +1354,8 @@ describe('applying an external run', () => {
         expect(targetErrors(runId)).toEqual([]);
         // Given back, so a resume takes it again; nothing reached the shop.
         expect(ledger.listPending(runId)).toEqual([0, 1]);
+        expect(engineDb.getDb().prepare('SELECT seq, claimed_at FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(runId))
+          .toEqual([0, 1].map((seq) => ({ seq, claimed_at: null })));
         expect(s.requests).toEqual([]);
       } finally {
         restore();
@@ -1380,6 +1382,7 @@ describe('applying an external run', () => {
         // The 429 answered the one send, so a resume writes the target rather than holding it as unclear.
         expect(ledger.hasUnknownSend(runId, 0)).toBe(false);
         expect(ledger.listPending(runId)).toEqual([0]);
+        expect(engineDb.getDb().prepare('SELECT claimed_at FROM bulk_targets WHERE run_id = ? AND seq = 0').get(runId)).toEqual({ claimed_at: null });
         expect(s.items.get('/products/0')!['price']).toBe('12.00');
       } finally {
         restore();
@@ -1404,6 +1407,8 @@ describe('applying an external run', () => {
         });
         expect(out.status).toBe('stopped');
         expect(ledger.getStatus(runId)).toMatchObject({ applied: 1, failed: 0, haltReason: BULK_HALT_REASONS.stoppedByOwner });
+        // The stop ended the read-back's pause: the read-back itself never left.
+        expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /products/0', 'PATCH /products/0']);
         expect(s.items.get('/products/0')!['price']).toBe('15.00');
         expect(s.items.get('/products/1')!['price']).toBe('12.00');
         expect(ledger.listPending(runId)).toEqual([1]);
@@ -1433,6 +1438,30 @@ describe('applying an external run', () => {
         expect(slept).toEqual([1_000, 1_000, 550]);
         expect(checks).toBe(4);
         expect(ledger.getStatus(runId)).toMatchObject({ applied: 1, failed: 0 });
+      } finally {
+        restore();
+      }
+    });
+
+    it('takes a stop it cannot read for no stop, and waits the pause out', async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const runId = await approvedRun([{ target: url(0), after: { price: '15' } }]);
+        let asked = 0;
+        const c = client({ rateLimit: () => (++asked === 1 ? 'spent' : null), rateLimitFreesInMs: () => 1_950 });
+        const slept: number[] = [];
+        const out = await runBulkEffect(runId, 'bulk_apply', {
+          ledger, trailFor: () => null,
+          writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(c, {
+            stopped: () => { throw new Error('database is locked'); },
+            sleep: async (ms) => { slept.push(ms); },
+          })),
+        });
+        expect(out.status).toBe('done');
+        expect(slept).toEqual([1_000, 1_000]);
+        expect(ledger.getStatus(runId)).toMatchObject({ applied: 1, failed: 0, haltReason: null });
+        expect(s.items.get('/products/0')!['price']).toBe('15.00');
       } finally {
         restore();
       }

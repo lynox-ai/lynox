@@ -26,8 +26,9 @@ export type BulkApplyClientFor = (
 export function externalRunWriter(
   run: BulkRunForApply, ledger: Pick<BulkLedger, 'shopifyApplyOf' | 'startDomainsOf' | 'isStopRequested'>, clientFor: BulkApplyClientFor,
 ): TargetWriter | null {
-  // The owner's stop, as the ledger records it for every way of stopping: read in a rate limit's
-  // pause, so a stop does not wait out a minute's refill.
+  // The owner's stop, as the ledger marks it for every way of stopping: read in a rate limit's
+  // pause, so a stop does not wait out a minute's refill. A stop whose mark failed is not seen
+  // here; the loop reads it between targets.
   const stopped = (): boolean => ledger.isStopRequested(run.id);
   const shopifyApply = ledger.shopifyApplyOf(run.id);
   if (shopifyApply !== null) {
