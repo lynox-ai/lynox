@@ -28,7 +28,7 @@ const read = vi.hoisted(() => ({
   /** How the stubbed read ends. `halts`: it halts the run from inside, as the read's own halt
    *  does (a time budget here), through the write the worker gave it; a judge with targets to
    *  read hands that to its read of the targets. */
-  ends: 'pending' as 'pending' | 'throws' | 'halts',
+  ends: 'pending' as 'pending' | 'throws' | 'halts' | 'gone',
   retryAt: 0,
 }));
 
@@ -42,6 +42,7 @@ function stubbedRead(runId: string, deps: StubDeps): Promise<unknown> {
   if (read.ends === 'halts' && deps.readTargets) return deps.readTargets();
   read.during();
   if (read.ends === 'throws') return Promise.reject(new Error('the store refused the read'));
+  if (read.ends === 'gone') return Promise.resolve({ status: 'halted', gone: true, summary: 'stopped' });
   if (read.ends === 'halts') {
     const write = (): void => { deps.ledger.haltPreview(runId, BULK_HALT_REASONS.timeBudget); };
     if (!deps.underLease) write();
@@ -263,6 +264,21 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop and its trigge
     const err = silenceLog();
     await untilLostLease(loop, err);
     expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.listed);
+  });
+
+  it('a read that finds its run moved on after another process took the lease books nothing, tells no one and says so once', async () => {
+    const { runId, tid } = readRun(effect);
+    read.ends = 'gone';
+    read.during = () => {
+      anotherProcessTakesOver(tid);
+      other.getDb().prepare("UPDATE bulk_runs SET phase = 'previewed' WHERE id = ?").run(runId);
+    };
+    const err = silenceLog();
+    const { loop, notify } = makeLoop();
+    await untilLostLease(loop, err);
+    expect(notify).not.toHaveBeenCalled();
+    expect(trig(tid).last_run_status).toBeNull();
+    expect(lostLease(err)).toBe(1);
   });
 
   it('a read its owner stops under its own lease halts the run as stopped by its owner', async () => {
