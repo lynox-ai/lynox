@@ -525,8 +525,9 @@ async function applyRunEffect(
     if (outcome.kind === 'stopped') {
       // Stopped in a pause: given back unwritten while it is still this loop's, as on a halt, so
       // a resume takes it again; then the run ends on the stop as it does between two targets.
-      // A target another loop took in the pause is that loop's: this one goes on to the next
-      // target, whose checks read what the run is now before ending it on the stop.
+      // A target another loop took in the pause is that loop's: this one goes on, and the checks
+      // before the next target read what the run is now before ending it on the stop. Where no
+      // target follows, the end after the loop decides, as for a stop during a lost last write.
       const released = lost ? 'claim' : asFenced(ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
       if (released === 'lease') return displaced();
       if (released !== true) continue;

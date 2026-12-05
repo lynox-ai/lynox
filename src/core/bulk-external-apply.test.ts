@@ -1443,6 +1443,35 @@ describe('applying an external run', () => {
       }
     });
 
+    it('leaves a target another loop took in the pause to that loop, and keeps the end that loop gave the run', async () => {
+      const s = shop();
+      const restore = serve(s);
+      try {
+        const runId = await approvedRun([{ target: url(0), after: { price: '15' } }, { target: url(1), after: { price: '15' } }]);
+        const c = client({ rateLimit: () => 'spent', rateLimitFreesInMs: () => 45_000 });
+        const taken = new Date(Date.now() + 60_000).toISOString();
+        s.requests.length = 0;
+        const out = await runBulkEffect(runId, 'bulk_apply', {
+          ledger, trailFor: () => null,
+          writerFor: (run) => bulkWriterFor(run, null, () => externalWriter(c, {
+            stopped: () => ledger.isStopRequested(runId),
+            // In the pause the owner stops, another loop takes the target, and that loop halts the run.
+            sleep: async () => {
+              ledger.requestStop(runId);
+              engineDb.getDb().prepare('UPDATE bulk_targets SET claimed_at = ? WHERE run_id = ? AND seq = 0').run(taken, runId);
+              ledger.halt(runId, BULK_HALT_REASONS.markupAddedByShop);
+            },
+          })),
+        });
+        expect(out.status).toBe('halted');
+        expect(ledger.getStatus(runId)).toMatchObject({ failed: 0, haltReason: BULK_HALT_REASONS.markupAddedByShop });
+        expect(engineDb.getDb().prepare('SELECT claimed_at FROM bulk_targets WHERE run_id = ? AND seq = 0').get(runId)).toEqual({ claimed_at: taken });
+        expect(s.requests).toEqual([]);
+      } finally {
+        restore();
+      }
+    });
+
     it('takes a stop it cannot read for no stop, and waits the pause out', async () => {
       const s = shop();
       const restore = serve(s);
