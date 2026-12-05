@@ -210,16 +210,19 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop and its trigge
     expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.unavailable);
   });
 
-  it('a read that halts the run from inside after another process took the lease leaves the run unhalted and tells no one', async () => {
+  it('a read that halts the run from inside after another process took the lease leaves the run unhalted, books nothing and tells no one', async () => {
     const { runId, tid } = readRun(effect);
     read.ends = 'halts';
     let taken: ReturnType<typeof trig> | undefined;
     read.during = () => { anotherProcessTakesOver(tid); taken = trig(tid); };
     const err = silenceLog();
+    const record = vi.spyOn(tm, 'recordTaskRun');
+    restores.push(() => { record.mockRestore(); });
     const { loop, notify } = makeLoop();
     await untilLostLease(loop, err);
     expect(ledger.getStatus(runId)?.haltReason).toBeNull();
     expect(trig(tid)).toEqual(taken);
+    expect(record).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
     expect(lostLease(err)).toBe(1);
   });
