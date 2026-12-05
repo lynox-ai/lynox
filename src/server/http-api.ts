@@ -183,7 +183,7 @@ import { InputRequiredError, isInputRequired } from '../core/input-required.js';
 import { parseAcknowledged, removeBackupsOutside, removeOwedEntries, sameUnknownSet, scanDataDir, type WorkspaceErasure, type WorkspaceWalk } from '../core/data-dir-erase.js';
 import type { WorkspaceAccess } from '../core/workspace-access.js';
 import type { StagedArchive, WorkspaceManifest } from '../core/workspace-export.js';
-import { releaseRestoreLock, restoreLockCode, restoreLockHeld, restoreLockRefusal, takeRestoreLock } from '../core/restore-lock.js';
+import { RESTORE_LOCK_FILE, RESTORE_LOCK_UNCHECKED_CODE, releaseRestoreLock, restoreLockCode, restoreLockRefusal, restoreLockState, takeRestoreLock } from '../core/restore-lock.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { quiesceBoundedJsonl } from '../core/bounded-jsonl-log.js';
 import { ArtifactFileRefusedError, ArtifactPlaceholderError } from '../core/artifact-store.js';
@@ -2532,10 +2532,20 @@ export class LynoxHTTPApi {
     // The restore lock too: after a successful restore or import it stays held until the exit,
     // which would cut off an erasure started in between. Read from the lock file as well, so a
     // restore another process runs on this data dir holds it off too.
-    if (engine.getBackupManager()?.busy === true || restoreLockHeld(getLynoxDir())) {
+    const restoreLock = engine.getBackupManager()?.busy === true ? 'held' : restoreLockState(getLynoxDir());
+    if (restoreLock === 'held') {
       return {
         code: 'backup_running',
         error: 'A backup or restore is running. Wait until it has finished, then erase.',
+      };
+    }
+    // Held by a process this one cannot check, or a lock file that cannot be read: waiting does not
+    // end it, so the answer names the file and the way out.
+    if (restoreLock === 'unchecked') {
+      return {
+        code: RESTORE_LOCK_UNCHECKED_CODE,
+        error: 'A restore or a migration import holds the data directory from a process this one cannot check, or its lock file cannot be read. ' +
+          `If no restore or import is running on this data directory, remove the file ${RESTORE_LOCK_FILE} in the data directory, then erase.`,
       };
     }
     // Its files are on their way out until the download ends; an erasure beside it would answer
@@ -17922,7 +17932,7 @@ export class LynoxHTTPApi {
         // handed to `importer.restore` (`lockHeld`), which does not take it again.
         const lockHeldBy = takeRestoreLock('import', getLynoxDir());
         if (lockHeldBy !== null) {
-          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy.holder, 'import', lockHeldBy.unchecked), code: restoreLockCode(lockHeldBy.holder) });
+          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy.holder, 'import', lockHeldBy.unchecked), code: restoreLockCode(lockHeldBy.holder, lockHeldBy.unchecked) });
           return;
         }
         lockTaken = true;
