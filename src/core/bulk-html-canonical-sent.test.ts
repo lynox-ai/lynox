@@ -871,9 +871,9 @@ describe('a link inside a shortcode is held to the run\'s domains', () => {
 
   // A value the tree check refuses never reaches the links; a before-image is read for them all the
   // same, so the shapes that would refuse go there. The two paragraph shapes are one tag of ever more
-  // attributes, which the bound refuses before any reader runs: their cost does not grow with the
-  // attributes, and what they hold is that the bound comes first and that nothing before it reads
-  // the value twice.
+  // attributes, which the bound refuses before any reader runs: their cost is one count of the
+  // bytes and a parse that stops at the bound, and what they hold is that the bound comes first and
+  // that nothing before it reads the value twice.
   it.each([
     ['many open paragraphs', (k: number) => '<p '.repeat(k), 5_000],
     ['many paragraphs with an attribute', (k: number) => '<p a'.repeat(k), 3_750],
