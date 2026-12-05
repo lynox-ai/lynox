@@ -1566,7 +1566,7 @@ const BULK_ENDED: ReadonlySet<BulkPhase> = new Set(['done', 'aborted', 'undone']
  *  answer was never recorded, which the rollback wrote back or found as before) reads „wie
  *  vorher“, apart from the ones taken back: whether the send arrived is not known, so it is
  *  neither called taken back nor not written (U-491). An undo run's writes are what it took
- *  back, and what it in turn took back is restored. The rest is open while the run may still
+ *  back, and what it in turn took back is restored. The rest is pending while the run may still
  *  write it. Once the run has ended, or halted with no way on (`bulkResumeKind` `none`), lynox
  *  has no result for it: it may hold a send whose answer was never recorded, so it is not called
  *  not written. */

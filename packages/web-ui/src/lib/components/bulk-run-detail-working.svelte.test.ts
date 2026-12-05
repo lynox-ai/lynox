@@ -502,7 +502,7 @@ describe('the head names every target once', () => {
 		expect(done(2, { unclear: 2 })).toBe('2 Ziele: 0\u00a0geschrieben · 0\u00a0Konflikte · 2\u00a0unklar,\u00a0ob\u00a0angekommen · 0\u00a0fehlgeschlagen');
 	});
 
-	it('calls the rest open while the run may still write it, and with no result once it has ended, never not written', () => {
+	it('calls the rest pending while the run may still write it, and with no result once it has ended, never not written', () => {
 		expect(done(3, { written: 1, open: 2 }, 'apply', 'writing')).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 		for (const phase of ['done', 'aborted', 'undone'] as const) {
 			expect(done(3, { written: 1, open: 2 }, 'apply', phase), phase).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ohne\u00a0Ergebnis');
