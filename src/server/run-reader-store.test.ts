@@ -147,7 +147,23 @@ describe('workflow runs and their records, read by a person with access (real st
       }
     });
     expect((await get(`/api/history/runs/${openStep.slice(0, 6)}`)).body['id']).toBe(openStep);
-    // For the owner, `%` is a character too: it matches no run.
-    expect((await get(`/api/history/runs/${encodeURIComponent('%')}`)).status).toBe(404);
   }, 60_000);
+
+  // The owner's lookup by the start of an id: `%`, `_` and `\` in it are characters, not wildcards,
+  // and the run with exactly the id named answers before a longer one that starts with it.
+  it('the owner\'s lookup by the start of an id reads `%`, `_` and `\\` as characters, and the exact id first', () => {
+    const history = engine().getRunHistory()!;
+    for (const id of ['%', '_', '\\', '%%', '_%']) expect(history.getRun(id), id).toBeUndefined();
+    // A run whose id holds `_` is found by it; the `_` matches no other character.
+    const underscored = history.insertRun({ sessionId: 't-open', taskText: 'x', modelTier: 'balanced', modelId: 'm' });
+    const withUnderscore = `${underscored.slice(0, 4)}_`;
+    expect(history.getRun(withUnderscore), withUnderscore).toBeUndefined();
+    // Exactly this id before a longer one recorded earlier that starts with it.
+    const short = openStep.slice(0, 8);
+    const db = (history as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).db;
+    db.prepare("INSERT INTO runs (id, session_id, task_text, response_text, model_tier, model_id, status) VALUES (?, 't-open', 'short', '', 'balanced', 'm', 'completed')").run(short);
+    expect(history.getRun(short)?.id).toBe(short);
+    expect(history.getRun(short, OWNER_PRINCIPAL)?.id).toBe(short);
+    expect(history.getRun(openStep.slice(0, 6))?.id).toMatch(new RegExp(`^${openStep.slice(0, 6)}`));
+  });
 });

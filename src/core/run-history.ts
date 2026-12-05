@@ -3520,7 +3520,6 @@ export class RunHistory {
    * reader decides whether a plan on that workflow shows its words (`GET /api/triggers`). A run
    * started on a schedule names none. Throws what the read throws.
    */
-
   getWorkflowOriginChats(workflowId: string): string[] {
     return (this.db.prepare("SELECT DISTINCT origin_thread_id AS id FROM pipeline_runs WHERE workflow_id = ? AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
       .all(workflowId) as Array<{ id: string }>).map((r) => r.id);
