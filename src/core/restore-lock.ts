@@ -40,7 +40,8 @@ import { join } from 'node:path';
  * The file is opened without following a link, and only a regular file of a lock's size counts as a
  * lock: anything else under that name (a link, a socket, a pipe, a device, an oversized file) is no
  * lock and is removed, the name itself and never what a link points to; a directory is left alone
- * and holds, unchecked. A name that cannot be opened and is none of these fails the take.
+ * and holds, unchecked. A lock file this process may not read (EACCES, EPERM) holds, unchecked, and
+ * is left in place; any other error opening it fails the take.
  *
  * Named remainder: two processes that both find the same dead holder's file at the same instant can
  * both remove it, and the second can remove the first's fresh one. It takes a holder that died and
@@ -276,6 +277,8 @@ function removeOwn(path: string): void {
 /**
  * Whether reading an existing lock file failed because this process may not read it: a holder it
  * cannot check, refused as such and left in place. Any other error stays an error.
+ * On Windows a file another process has just removed while still holding it open reads as EPERM
+ * too: that take is refused once, and the next one finds the name free.
  */
 function cannotReadLock(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException).code;
