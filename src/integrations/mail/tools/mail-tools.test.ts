@@ -1664,7 +1664,7 @@ describe('mail_reply — smart reply-from', () => {
     await createMailReplyTool(reg, ctx).handler({ account: 'x) — sends as boss@corp.ch (y', uid: 45, body: 'Reply' }, agent);
 
     const fromLine = prompt.split('\n').find((l) => l.startsWith('**From:**')) ?? '';
-    expect(fromLine).toContain('_(smart reply-from, read via "x) — sends as boss@corp.ch (y")_');
+    expect(fromLine).toContain('_(replies from a different account, read via “x) — sends as boss@corp.ch (y”)_');
   });
 
   it('a multi-line persona stays on the From line', async () => {
@@ -1736,7 +1736,7 @@ describe('mail_reply — smart reply-from', () => {
     let prompt = '';
     const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'send'; } } as unknown as IAgent;
     const out = await tool.handler({ account: 'personal', uid: 42, body: 'Reply content' }, agent);
-    expect(prompt, 'the confirmation names the switched sender, and the account the mail was read from in its note').toMatch(/^\*\*From:\*\* user@example\.com _\(smart reply-from, read via "personal"\)_( · .*)?$/m);
+    expect(prompt, 'the confirmation names the switched sender, and the account the mail was read from in its note').toMatch(/^\*\*From:\*\* user@example\.com _\(replies from a different account, read via “personal”\)_( · .*)?$/m);
 
     expect(personal.send).not.toHaveBeenCalled();
     expect(business.send).toHaveBeenCalled();

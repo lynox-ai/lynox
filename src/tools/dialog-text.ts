@@ -797,6 +797,7 @@ export interface MailDialog {
   readonly persona: (persona: string) => PromptText;
   readonly cc: (list: string) => PromptText;
   readonly bcc: (list: string) => PromptText;
+  /** `account`: the id of the mailbox the mail was read from, already one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
   readonly smartReplyFrom: (account: string) => PromptText;
   readonly replyPersona: (persona: string) => PromptText;
   readonly emptyBody: PromptText;
@@ -834,7 +835,7 @@ ${body}`,
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
-    smartReplyFrom: (account) => pv` _(smart reply-from, read via ${account})_`,
+    smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
     replyPersona: (persona) => pv` · _${persona}_`,
     emptyBody: pv`> _(empty body)_`,
     bodyCut: (shown, total, shownChars) => pv`> ${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
@@ -869,7 +870,7 @@ ${body}`,
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
-    smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über ${account})_`,
+    smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
     replyPersona: (persona) => pv` · _${persona}_`,
     emptyBody: pv`> _(leerer Text)_`,
     bodyCut: (shown, total, shownChars) => pv`> ${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,

@@ -493,29 +493,14 @@ export async function resolveSendingAddress(provider: MailProvider): Promise<str
 const PREVIEW_VALUE_MAX = 120;
 
 /**
- * A free-text value inside the sending line, as one quoted string: collapsed to one line,
- * capped at {@link PREVIEW_VALUE_MAX} characters, the double quotes U+201C–U+201F and the
- * full-width U+FF02 folded to `"`, then JSON-quoted so every `"` and `\` in it is escaped.
- * Without the quotes an id such as `x) — sends as boss@corp.ch (y` closed the parenthesis and
- * wrote a second sender phrase onto the line; a `”` the JSON escape leaves alone read the same
- * way to a human. Other quote-like characters (« », ❝ ❞, 〝 〞) are NOT folded — the address
- * stays first whatever follows it. The reply preview's read-via note quotes the mailbox id
- * through here; the From/Account line itself quotes in the marks of the language
- * (`previewSendingAccount`).
- */
-export function quotedPreviewValue(value: string): string {
-  const chars = [...singleLine(value).replace(/[\u201C-\u201F\uFF02]/gu, '"')];
-  const capped = chars.length > PREVIEW_VALUE_MAX ? `${chars.slice(0, PREVIEW_VALUE_MAX - 1).join('')}…` : chars.join('');
-  return JSON.stringify(capped);
-}
-
-/**
  * A free-text value in the sending line, as it stands between the marks of the question's
  * language: collapsed to one line, capped at {@link PREVIEW_VALUE_MAX} characters, every
  * quote-like character and `\` in it escaped (`escapeQuoted`), so it cannot close its marks and
- * write a second sender phrase onto the line.
+ * write a second sender phrase onto the line. Without the marks an id such as
+ * `x) — sends as boss@corp.ch (y` closed the parenthesis. The display name, the account id that
+ * stands in for an unknown address, and the reply's read-via note all go through here.
  */
-function quotedLineValue(value: string): string {
+export function quotedLineValue(value: string): string {
   const chars = [...singleLine(value)];
   return escapeQuoted(chars.length > PREVIEW_VALUE_MAX ? `${chars.slice(0, PREVIEW_VALUE_MAX - 1).join('')}…` : chars.join(''));
 }

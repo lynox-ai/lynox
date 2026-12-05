@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkSendAccount, sendMail, parseAddressList, buildSendPreview, previewAddressList, previewSendingAccount, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
+import { checkSendAccount, sendMail, parseAddressList, buildSendPreview, previewAddressList, previewSendingAccount, quotedLineValue, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
 import { singleLine } from '../../core/prompt-value.js';
 import type { MailAddress, MailAccountConfig, MailProvider, MailSendResult } from './provider.js';
 import { MailError } from './provider.js';
 import { flattenPrompt } from '../../core/prompt-value.js';
+import { MAIL_DIALOG } from '../../tools/dialog-text.js';
 
 vi.mock('./tools/rate-limit.js', () => {
   return {
@@ -429,6 +430,15 @@ describe('buildSendPreview', () => {
       expect(fromLine(named('Office@Example.CH'))).toBe('**From:** office@example.ch');
       expect(fromLine(named('Office@Example.CH'), 'de')).toBe('**Von:** office@example.ch');
     });
+  });
+
+  it('the reply\'s read-via note names the mailbox in the marks of the language, the id a value', () => {
+    expect(flattenPrompt(MAIL_DIALOG.en.smartReplyFrom(quotedLineValue('personal')))).toBe(' _(replies from a different account, read via “personal”)_');
+    expect(flattenPrompt(MAIL_DIALOG.de.smartReplyFrom(quotedLineValue('personal')))).toBe(' _(antwortet von einem anderen Konto, gelesen über „personal“)_');
+    for (const language of ['en', 'de'] as const) {
+      const note = MAIL_DIALOG[language].smartReplyFrom(quotedLineValue('a” b'));
+      expect(note.segments.filter((x) => x.kind === 'value').map((x) => x.text), language).toEqual(['a\\” b']);
+    }
   });
 
   it('shows the address the mail goes out from, not the configured one, when the provider says they differ', () => {
