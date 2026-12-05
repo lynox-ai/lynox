@@ -765,10 +765,11 @@ export function externalWriter(client: ExternalClient, opts: {
       // A profile limit refills whole at a known time (`PerApiRateLimiter`). One that refills
       // within the cap a `Retry-After` gets is waited for, so a per-minute limit slows the run
       // instead of failing three targets in a row. The waits count against the pass's time
-      // budget as any request does: a limit too slow for it halts the run on that budget, which
-      // a resume carries on, and never runs a pass past its approval. One that refills later (an
-      // hourly or daily limit), or cannot say when, keeps the short wait: the target then fails
-      // and the run's failure rules decide, rather than an hour per request.
+      // budget as any request does, which they do not stretch: a limit too slow for it ends the
+      // pass on that budget, between two targets, with a halt a resume carries on.
+      // One that refills later (an hourly or daily limit), or cannot say when, keeps the short
+      // wait: the target then fails and the run's failure rules decide, rather than an hour per
+      // request.
       await sleep(got.kind === 'retry_after' ? got.ms : profileLimitWaitMs(got.ms));
       got = await once();
     }
