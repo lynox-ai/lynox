@@ -1,7 +1,8 @@
 /**
- * Where a workflow step's shell runs when the engine is in sidecar mode. An inline step's agent
- * gets the engine's tool context, and `bash` reads the mode from it; a step on the agent runtime
- * is offered its definition's tools and `fail_step`, and no `bash`, so it has no shell to run.
+ * Where a workflow step's shell runs. An inline step's agent gets the engine's tool context, and
+ * `bash` reads the mode from it, so with the engine in sidecar mode the call goes to the sidecar.
+ * A step on the agent runtime is offered its definition's tools and `fail_step`; with a definition
+ * that declares no `bash`, it is offered none and has no shell to run.
  *
  * A real step agent (the provider stream and the stream processor are stubbed) and the real `bash`
  * tool; the sidecar is a daemon stand-in on a Unix socket, and a local shell would go through
@@ -98,7 +99,7 @@ describe('where a workflow step\'s shell runs', () => {
     expect(vi.mocked(spawn)).not.toHaveBeenCalled();
   });
 
-  it('a step on the agent runtime is offered its definition\'s tools and fail_step, and no bash', async () => {
+  it('a step on the agent runtime whose definition declares no bash is offered its tools and fail_step, and no bash', async () => {
     mockProcess.mockResolvedValueOnce(done);
     const def: AgentDef = {
       name: 'reporter', version: '1', defaultTier: 'balanced', systemPrompt: 'Report.',
