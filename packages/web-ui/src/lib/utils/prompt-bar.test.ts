@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { promptBarSegments, type BarSegment } from './prompt-bar.js';
+import { barPieces, promptBarSegments, type BarSegment } from './prompt-bar.js';
 import { VALUE_SLOT } from './prompt-markdown.js';
 
 const f = (text: string): BarSegment => ({ kind: 'frame', text });
@@ -8,13 +8,23 @@ const v = (text: string): BarSegment => ({ kind: 'value', text });
 const shown = (segments: BarSegment[]): string => promptBarSegments(segments).map((s) => (s.kind === 'value' ? `[${s.text}]` : s.text)).join('');
 
 describe('the answer bar shows a confirmation as one line of words', () => {
-	it('drops the frame\'s markdown marks: bold labels, line breaks and the quote of a mail send', () => {
-		const send = [f('**E-Mail senden?**\n\n**An:** '), v('anna.keller@example.ch'), f('\n**Betreff:** '), v('Offerte Q1'), f('\n**Von:** '), v('office@example.ch'), f('\n\n> '), v('Guten Tag')];
-		expect(shown(send)).toBe('E-Mail senden? An: [anna.keller@example.ch] Betreff: [Offerte Q1] Von: [office@example.ch] [Guten Tag]');
+	it('drops the frame\'s markdown marks and leaves out the quoted mail text', () => {
+		const send = [f('**E-Mail senden?**\n\n**An:** '), v('anna.keller@example.ch'), f('\n**Betreff:** '), v('Offerte Q1'), f('\n**Von:** '), v('office@example.ch'), f('\n\n> '), v('Guten Tag'), f('\n\n⚠ **Der Text hat 5000 Zeichen.**')];
+		expect(shown(send)).toBe('E-Mail senden? An: [anna.keller@example.ch] Betreff: [Offerte Q1] Von: [office@example.ch] ⚠ Der Text hat 5000 Zeichen.');
 	});
 
-	it('reads a plan quoted in the frame as its words', () => {
-		expect(shown([f('**Plan ausführen?**\n\n> Offene Rechnungen prüfen\n> - erste\n> - zweite')])).toBe('Plan ausführen? Offene Rechnungen prüfen erste zweite');
+	it('leaves out a plan\'s quote, its frame words and its values alike, and keeps the question', () => {
+		const plan = [f('> '), v('Offene Rechnungen prüfen'), f('\n>\n> '), v('1. Rechnungen laden'), f('\n> '), v('2. Erinnerungen entwerfen'), f('\n\n\nSoll ich loslegen?')];
+		expect(promptBarSegments(plan)).toEqual([{ kind: 'frame', text: 'Soll ich loslegen?' }]);
+		expect(shown([f('**Plan ausführen?**\n\n> Offene Rechnungen prüfen\n> - erste\n> - zweite')])).toBe('Plan ausführen?');
+	});
+
+	it('leaves out a value in a code block or a nested quote, and keeps the values after it in place', () => {
+		expect(shown([f('**Befehl:**\n\n```\n'), v('rm -rf /tmp/x'), f('\n```\n\n**Ziel:** '), v('srv1'), f('\n\n> > '), v('tief'), f('\n\n**Ende:** '), v('ok')])).toBe('Befehl: Ziel: [srv1] Ende: [ok]');
+	});
+
+	it('keeps a value in an inline code span, as the card boxes it', () => {
+		expect(shown([f('**Datei:** `'), v('report.pdf'), f('`')])).toBe('Datei: [report.pdf]');
 	});
 
 	it('reads markdown that spans a value, and moves the frame\'s marks around a value into its box', () => {
@@ -78,5 +88,12 @@ describe('the answer bar shows a confirmation as one line of words', () => {
 	it('clears a frame of the slot too, so a slot lost in a link cannot shift a value', () => {
 		const out = promptBarSegments([f(`**A:** ${VALUE_SLOT}[x](`), v('https://example.com'), f(') **B:** '), v('Ordner')]);
 		expect(out.map((s) => (s.kind === 'value' ? `[${s.text}]` : s.text)).join('')).toBe('A: [x]( [https://example.com]) B: [Ordner]');
+	});
+});
+
+describe('the answer bar lays its line out in pieces it can wrap between', () => {
+	it('splits the frame into words with the space after each, and keeps each value whole', () => {
+		const pieces = barPieces(promptBarSegments([f('**An:** '), v('anna keller@example.ch'), f(' **Betreff:** '), v('Q1')]));
+		expect(pieces.map((p) => (p.kind === 'value' ? `[${p.seg.text}]` : p.text))).toEqual(['An: ', '[anna keller@example.ch]', ' ', 'Betreff: ', '[Q1]']);
 	});
 });

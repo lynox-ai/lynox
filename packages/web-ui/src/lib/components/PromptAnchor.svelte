@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { t } from '../i18n.svelte.js';
 	import Icon from '../primitives/Icon.svelte';
-	import { promptBarSegments } from '../utils/prompt-bar.js';
+	import { barPieces, promptBarSegments } from '../utils/prompt-bar.js';
 	import { VALUE_MARK_CLASS, pieceParts, type BoxedSegment } from '../utils/value-box.js';
 	import type { PendingPromptHead } from '../stores/chat.svelte.js';
 	import { findPromptFormByKind, formatRunElapsed, prefersReducedMotion, promptAnchorShown, promptFormInView, promptQuestionElement, scrollBehaviorForMotion, type PromptFormSight } from '../utils/pipeline-status.js';
@@ -16,10 +16,10 @@
 
 	let { prompt, promptCount, runStartedAt }: Props = $props();
 
-	/** The value box of the card, inline: in a line that ends in an ellipsis a box must not stand
-	 *  as a block that is cut off without one. */
-	const BAR_VALUE_CLASS = 'rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 box-decoration-clone font-mono';
-	const line = $derived(prompt.kind === 'permission' ? promptBarSegments(prompt.segments ?? [{ kind: 'frame', text: prompt.question }]) : null);
+	/** The value box of the card, as a piece of the bar's row: it starts at a few characters' room,
+	 *  grows up to its text, and past the room it has ends in its own … inside its border. */
+	const BAR_VALUE_CLASS = 'min-w-0 basis-[6ch] grow max-w-max truncate rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono';
+	const pieces = $derived(prompt.kind === 'permission' ? barPieces(promptBarSegments(prompt.segments ?? [{ kind: 'frame', text: prompt.question }])) : []);
 
 	// Tick for elapsed-time display. Every 30s matches the user-facing
 	// precision (seconds → minutes). Cleared on unmount.
@@ -115,7 +115,7 @@
 	}
 </script>
 
-<!-- A value in its box, inline: the frame's marks moved into it and its escapes are read only by a
+<!-- A value in its box: the frame's marks moved into it and its escapes are read only by a
      screen reader and kept in a copy (as on the card, PromptQuestionField). -->
 {#snippet value(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir="ltr" class={BAR_VALUE_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each pieceParts(seg.text, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}
 
@@ -128,11 +128,18 @@
 >
 	<div class="max-w-3xl mx-auto flex items-center gap-2 min-w-0">
 		<Icon name="chat" size="xs" class="flex-shrink-0" />
-		<!-- A confirmation as one line of words: its frame without markdown marks, each value in its box
-		     and as written (`promptBarSegments`). Other questions are plain text on their card too, and
-		     so is a confirmation that reads as nothing. The tags run on without white space between
-		     them: any would show as a space in the line. -->
-		<span data-prompt-anchor-question class="text-xs md:text-sm text-text font-medium truncate min-w-0">{#if line && line.length > 0}{#each line as seg, i (i)}{#if seg.kind === 'value'}{@render value(seg)}{:else}{seg.text}{/if}{/each}{:else}{prompt.question}{/if}</span>
+		<!-- A confirmation as one row of words: its frame without markdown marks and without the blocks it
+		     opens, each value of its own lines in its box and as written (`promptBarSegments`). Other
+		     questions are plain text on their card too, and so is a confirmation that reads as nothing.
+		     The pieces wrap: what does not fit goes to the next row, which is cut off, so a word or a
+		     value leaves whole. A value box takes a few characters' room to start with and grows to its
+		     text where the row has room; past that it ends in its own … within its border. The tags run
+		     on without white space between them: any would show as a space in the row. -->
+		{#if pieces.length > 0}
+			<span data-prompt-anchor-question class="flex min-w-0 flex-1 flex-wrap items-baseline overflow-hidden max-h-[1lh] text-xs md:text-sm text-text font-medium">{#each pieces as piece, i (i)}{#if piece.kind === 'value'}{@render value(piece.seg)}{:else}<span class="shrink-0 whitespace-pre">{piece.text}</span>{/if}{/each}</span>
+		{:else}
+			<span data-prompt-anchor-question class="text-xs md:text-sm text-text font-medium truncate min-w-0">{prompt.question}</span>
+		{/if}
 
 		<!-- Who asked. This bar exists BECAUSE the dialog is off-screen, so it is
 		     the surface where the user has the least context — the one place the

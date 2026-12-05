@@ -38,15 +38,15 @@ afterEach(() => {
 });
 
 describe('the answer bar shows an open confirmation as plain words', () => {
-	it('shows a mail send with no ** and no > from the frame, each value in its box', async () => {
+	it('shows a mail send with no ** from the frame, each value of its lines in its box, and leaves the quoted text out', async () => {
 		const el = await bar({
 			kind: 'permission',
 			question: '**E-Mail senden?**\n\n**An:** anna.keller@example.ch\n\n> Guten Tag',
 			segments: [{ kind: 'frame', text: '**E-Mail senden?**\n\n**An:** ' }, { kind: 'value', text: 'anna.keller@example.ch' }, { kind: 'frame', text: '\n\n> ' }, { kind: 'value', text: 'Guten Tag' }],
 			promptId: 'p1',
 		});
-		expect(el.textContent).toBe('E-Mail senden? An: anna.keller@example.ch Guten Tag');
-		expect([...el.querySelectorAll('[data-prompt-value]')].map((b) => b.textContent)).toEqual(['anna.keller@example.ch', 'Guten Tag']);
+		expect(el.textContent).toBe('E-Mail senden? An: anna.keller@example.ch');
+		expect([...el.querySelectorAll('[data-prompt-value]')].map((b) => b.textContent)).toEqual(['anna.keller@example.ch']);
 	});
 
 	it('keeps a value that carries ** as written, in its box, apart from the frame', async () => {
