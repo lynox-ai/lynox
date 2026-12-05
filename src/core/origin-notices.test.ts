@@ -321,7 +321,7 @@ describe('the question to the owner', () => {
         + 'Tell the user it was not shared and that lynox could not read whom to share it with.');
     });
 
-    it('no text a share\'s recipient reaches says send, sent, Versand or hinaus, in any number, origin or language', () => {
+    it('no text a share\'s recipient reaches says send, sent, sendet, Versand or hinaus, in each number, origin branch and language', () => {
       const targets: readonly OriginTargets[] = [one('a@x.ch'), two, unread, one('"x;y"@evil.example')];
       const origins: readonly SendOrigin[] = [read, { kind: 'unknown' }, { kind: 'triggerRun', name: 'Ablage', setUpBy: { kind: 'owner' } }, old];
       const texts: Array<[string, string]> = [['unreadable', originUnreadable(N)]];
@@ -337,7 +337,10 @@ describe('the question to the owner', () => {
         }
       }
       // The data block's own label is the same for every noun and names no act.
-      for (const [name, text] of texts) expect(text.split('source="send target"').join(''), name).not.toMatch(/\bsen(d|ds|t|ding)\b|gesendet|senden|Versand|hinaus/i);
+      for (const [name, text] of texts) {
+        expect(text, name).not.toBe('');
+        expect(text.split('source="send target"').join(''), name).not.toMatch(/\bsen(d|ds|t|ding)\b|sende[nt]|gesendet|versend|Versand|hinaus/i);
+      }
     });
 
     it('names a recipient outside the plain shape by its position, as a recipient, in a marked block', () => {

@@ -630,7 +630,7 @@ function asVerb(noun: TargetNoun | undefined, many: boolean, text: string): stri
 /**
  * A model text for a Drive share's recipient: the verb is "share", not "send" (U-536); the
  * target stays a recipient. Applied to the send texts word for word, as {@link asRead} is; a test
- * reads every share text, in each number, origin and language, for "send", "sent" and "Versand".
+ * reads every share text, in each number, origin branch and language, for "send", "sent", "sendet" and "Versand".
  */
 const SHARE_WORDS: readonly (readonly [send: string, share: string])[] = [
   ['Not sent', 'Not shared'],
