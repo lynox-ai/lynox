@@ -2950,6 +2950,18 @@ export class WorkerLoop {
   }
 
   /**
+   * Run `write` while this loop holds the trigger's run lease. False when another holder has it:
+   * a loop another engine process took the trigger over from leaves the run to that loop, which
+   * reads it on, and the write does not happen. Without a run history there is no lease to hold,
+   * and `write` runs.
+   */
+  #underRunLease(task: TriggerRecord, write: () => void): boolean {
+    const history = this.engine.getRunHistory();
+    if (!history) { write(); return true; }
+    return history.underTriggerLease(task.id, this.leaseHolder, write).held;
+  }
+
+  /**
    * The ledger a bulk tick works on, and the stop it reads. While bulk runs are on: the live
    * ledger and the run's own signal. While they are OFF (`Engine._applyBulkSwitch`, or a boot
    * after the control plane removed the flag): the switched-off ledger with the owner's stop
@@ -2958,18 +2970,6 @@ export class WorkerLoop {
    * instead would leave a run that was waiting between ticks unhalted with its trigger spent,
    * and an atomic one half written. Null ledger only without engine.db.
    */
-  /**
-   * Run `write` while this loop holds the trigger's run lease. False when another holder has it:
-   * a loop another engine process took the trigger over from leaves the run to that loop, which
-   * reads it on, and halts nothing of it. Without a run history there is no lease to hold, and
-   * `write` runs.
-   */
-  #underRunLease(task: TriggerRecord, write: () => void): boolean {
-    const history = this.engine.getRunHistory();
-    if (!history) { write(); return true; }
-    return history.underTriggerLease(task.id, this.leaseHolder, write).held;
-  }
-
   private bulkTick(signal: AbortSignal, ownerStopped: () => boolean): { ledger: ReturnType<Engine['getBulkLedger']>; signal: AbortSignal; ownerStopped: () => boolean; switchedOff: boolean } {
     const live = this.engine.getBulkLedger();
     if (live) return { ledger: live, signal, ownerStopped, switchedOff: false };
@@ -3146,7 +3146,8 @@ export class WorkerLoop {
         this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped');
         return;
       }
-      this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success');
+      // A loop another engine process took the trigger over from books nothing and says so once.
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
       // Under this loop's lease, as `executeBulk` re-arms: a loop another engine process took
       // the trigger over from does not set the trigger that loop runs under.
       this.engine.getRunHistory()?.updateTrigger(task.id, {
@@ -3253,7 +3254,7 @@ export class WorkerLoop {
         this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped');
         return;
       }
-      this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success');
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
       // Under this loop's lease: see `executeBulkPreview`.
       this.engine.getRunHistory()?.updateTrigger(task.id, {
         status: 'open',

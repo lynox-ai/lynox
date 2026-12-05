@@ -134,16 +134,17 @@ function silenceLog(): ReturnType<typeof vi.spyOn> {
 }
 
 describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop and its trigger\'s run lease', (effect) => {
-  it('a read that waits after another process took the lease leaves the trigger as that process has it', async () => {
+  it('a read that waits after another process took the lease leaves the trigger as that process has it, and logs that once', async () => {
     const { tid } = readRun(effect);
     let taken: ReturnType<typeof trig> | undefined;
     read.during = () => { anotherProcessTakesOver(tid); taken = trig(tid); };
-    silenceLog();
+    const err = silenceLog();
     const { loop, notify } = makeLoop();
     await tickUntilRecorded(loop);
     expect(taken?.lease_holder).toBe('other-process');
     expect(trig(tid)).toEqual(taken);
     expect(notify).not.toHaveBeenCalled();
+    expect(err.mock.calls.filter((c) => String(c[0]).includes('no longer holds its run lease'))).toHaveLength(1);
   });
 
   it('a read that waits under its own lease re-arms the trigger for the read\'s retry time', async () => {
