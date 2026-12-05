@@ -308,6 +308,10 @@ describe('a diff taken back, as a screen reader hears it', () => {
 		targets = [out, outText];
 		await render();
 		expect(target.querySelectorAll('[data-testid="bulk-before-label"], [data-testid="bulk-after-label"]')).toHaveLength(0);
+		// The value before is no deletion either: a span in the normal colour, as on a target taken back.
+		const befores = [...target.querySelectorAll<HTMLElement>('[data-testid="bulk-before"]')];
+		expect(befores.map((el) => [el.tagName, el.textContent])).toEqual([['SPAN', 'Alt 1'], ['SPAN', 'Alt 2']]);
+		for (const el of befores) expect(el.closest('ins, del')).toBeNull();
 		// Still grey and no insertion, as before.
 		expect(afters().map((el) => el.tagName)).toEqual(['SPAN', 'SPAN']);
 		for (const el of afters()) expect(el.closest('ins, del')).toBeNull();
