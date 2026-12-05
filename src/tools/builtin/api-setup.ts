@@ -208,9 +208,9 @@ function keptOrSent(stored: Readonly<Record<string, unknown>> | undefined, sent:
  * and both key names were gone, and every later call over the connection failed. So a field the
  * update leaves out of `auth` keeps its stored value when the type stays the same, and `null`
  * removes it. `auth.oauth` is kept the same way, one level down; an object inside it (the
- * provider's parameters) is taken as sent. Another type is a new sign-in and is taken as sent, and
- * so is an `auth.oauth` that names another provider (`preset_id`): its scope and keys belong to
- * the old one.
+ * provider's parameters) is taken as sent. Another type is a new sign-in and is taken as sent. So
+ * is an update that sends the sign-in somewhere else (another base origin, token endpoint or
+ * provider); the caller checks that with `sameCredentialEndpoints` on what this returns.
  */
 function updatedAuth(stored: ApiAuth | undefined, sent: ApiAuth): ApiAuth {
   const same: unknown = stored !== undefined && stored.type === sent.type ? stored : undefined;
@@ -220,12 +220,20 @@ function updatedAuth(stored: ApiAuth | undefined, sent: ApiAuth): ApiAuth {
   const auth = keptOrSent(kept, given);
   const storedOAuth: unknown = kept?.['oauth'];
   const sentOAuth: unknown = given['oauth'];
-  if (isPlainRecord(sentOAuth)) {
-    const sameProvider = isPlainRecord(storedOAuth)
-      && (sentOAuth['preset_id'] === undefined || sentOAuth['preset_id'] === storedOAuth['preset_id']);
-    auth['oauth'] = keptOrSent(sameProvider ? storedOAuth : undefined, sentOAuth);
-  }
+  if (isPlainRecord(sentOAuth)) auth['oauth'] = keptOrSent(isPlainRecord(storedOAuth) ? storedOAuth : undefined, sentOAuth);
   return auth as unknown as ApiAuth;
+}
+
+/**
+ * Whether two profiles send their credentials to the same places: the origin of `base_url` and
+ * the whole token endpoint (`credentialEndpoints`, what a release is given for). A path on the
+ * same origin is not another place. A stored field kept for an update that moves either one would
+ * send a credential where the user, asked about the move, was not shown that credential going.
+ */
+function sameCredentialEndpoints(a: ApiProfile, b: ApiProfile): boolean {
+  const before = credentialEndpoints(a);
+  const after = credentialEndpoints(b);
+  return before.length > 0 && before.length === after.length && before.every((e) => after.includes(e));
 }
 
 /**
@@ -2621,7 +2629,12 @@ ${draftJson}
         const stored = agent.toolContext?.apiStore?.storedProfile(profile.id);
         const author = isOwnerPrincipal(agent.principal) ? undefined : principalTag(agent.principal);
         const lends = stored !== undefined && stored.created_by === author && validateProfile({ ...profile, auth: stored.auth }) === null;
-        profile.auth = updatedAuth(lends ? stored.auth : undefined, profile.auth);
+        const merged = lends ? updatedAuth(stored.auth, profile.auth) : undefined;
+        // An update that moves where the sign-in goes (another base origin, token endpoint or
+        // provider parameter) is a new sign-in: it keeps no stored field, no secret slot included.
+        profile.auth = merged !== undefined && stored !== undefined && sameCredentialEndpoints(stored, { ...profile, auth: merged })
+          ? merged
+          : updatedAuth(undefined, profile.auth);
       }
       // A built-in provider's app names are the provider's, so a profile that leaves them out gets
       // them rather than a refusal. Only a missing name is filled: one the model wrote reaches the

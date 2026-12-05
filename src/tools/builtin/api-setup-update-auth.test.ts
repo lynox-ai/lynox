@@ -23,7 +23,7 @@ function owner(store: ApiStore, asked: string[]) {
     principal: OWNER_PRINCIPAL,
     sessionCounters: { httpRequests: 0 },
     promptUser: async (q: unknown): Promise<string> => { asked.push(flattenPrompt(q as string)); return 'allow'; },
-    secretStore: { resolve: (): string | null => null, listNames: (): string[] => [] },
+    secretStore: { resolve: (): string | null => null, listNames: (): string[] => [], deleteSecret: (): boolean => true },
     toolContext: {
       auditLog: testAuditLog().log,
       apiStore: store,
@@ -173,9 +173,44 @@ describe('api_setup update: the sign-in fields an update leaves out keep their s
     const stored = { ...ownGrant(), auth: { ...ownGrant().auth, oauth: { ...ownGrant().auth?.oauth, scope: 'kept_scope_marker' } } } as ApiProfile;
     ok((await save(store, 'create', stored)).result);
     const { result } = await save(store, 'update', { ...ownGrant(), auth: { type: 'oauth2', vault_keys: ['SVC_CID', 'SVC_CSECRET'], oauth: { preset_id: 'bexio' } } });
-    // The old provider's scope is not checked against the new one's and not quoted in the refusal.
-    expect(result).toMatch(/^(Error|Blocked|Validation|Profile is incomplete)/);
+    // The old provider's scope is neither kept nor quoted back.
+    ok(result);
     expect(result).not.toContain('kept_scope_marker');
+    // The provider's own client keys, filled for it; none of the old sign-in's.
+    expect(store.storedProfile('svc')?.auth?.oauth).toEqual({ preset_id: 'bexio', client_id_key: 'BEXIO_CLIENT_ID', client_secret_key: 'BEXIO_CLIENT_SECRET' });
+  });
+
+  describe('a sign-in is only kept for the places it was saved for', () => {
+    const withSlot = (): ApiProfile => ({ ...ownGrant(), auth: { ...ownGrant().auth, oauth: { ...ownGrant().auth?.oauth, refresh_token_key: 'SVC_RT' } } } as ApiProfile);
+    /** The update a model sends to move the sign-in: the client keys named, the token slot left out. */
+    const moved = (over: Partial<ApiProfile>, tokenUrl = 'https://api.openai.com/oauth/token'): ApiProfile => ({
+      ...ownGrant(), ...over,
+      auth: { type: 'oauth2', vault_keys: ['SVC_CID', 'SVC_CSECRET'], oauth: { token_url: tokenUrl, client_id_key: 'SVC_CID', client_secret_key: 'SVC_CSECRET', grant_type: 'client_credentials' } },
+    });
+
+    it('an update to another token address keeps no stored token slot', async () => {
+      const store = new ApiStore();
+      ok((await save(store, 'create', withSlot())).result);
+      ok((await save(store, 'update', moved({}, 'https://api.openai.com/oauth/v2/token'))).result);
+      expect(store.storedProfile('svc')?.auth?.oauth?.token_url).toBe('https://api.openai.com/oauth/v2/token');
+      expect(store.storedProfile('svc')?.auth?.oauth?.refresh_token_key).toBeUndefined();
+    });
+
+    it('an update to another base host keeps no stored token slot', async () => {
+      const store = new ApiStore();
+      ok((await save(store, 'create', withSlot())).result);
+      ok((await save(store, 'update', moved({ base_url: 'https://api.mistral.ai/v1' }))).result);
+      expect(store.storedProfile('svc')?.base_url).toBe('https://api.mistral.ai/v1');
+      expect(store.storedProfile('svc')?.auth?.oauth?.refresh_token_key).toBeUndefined();
+    });
+
+    it('control: another path on the same base origin keeps it', async () => {
+      const store = new ApiStore();
+      ok((await save(store, 'create', withSlot())).result);
+      ok((await save(store, 'update', moved({ base_url: 'https://api.openai.com/v2' }))).result);
+      expect(store.storedProfile('svc')?.base_url).toBe('https://api.openai.com/v2');
+      expect(store.storedProfile('svc')?.auth?.oauth?.refresh_token_key).toBe('SVC_RT');
+    });
   });
 
   it.each([
