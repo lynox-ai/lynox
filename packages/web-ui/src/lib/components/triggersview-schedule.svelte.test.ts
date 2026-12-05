@@ -242,13 +242,28 @@ describe('the dates on a card write their time as the schedule line does', () =>
 });
 
 describe('a date the list cannot read', () => {
-	it('is said as no date, never as a made-up time', async () => {
-		setLocale('en');
+	const cardOf = (title: string): Element | null | undefined =>
+		[...target.querySelectorAll('[data-trigger-title]')].find((e) => e.textContent?.trim() === title)?.closest('.group');
+
+	it.each([['en', 'Date unknown'], ['de', 'Datum unbekannt']] as const)('says the last run time is unknown in %s, never a browser word or a made-up time', async (locale, words) => {
+		setLocale(locale);
 		rows = [{ ...BASE, id: 'x1', title: 'Kaputt', schedule_cron: '0 7 * * *', next_run_at: '2099-03-04T07:00:00.000Z', last_run_at: 'not a date', last_run_status: 'success' }];
 		await render();
-		const card = [...target.querySelectorAll('[data-trigger-title]')].find((e) => e.textContent?.trim() === 'Kaputt')?.closest('.group');
+		const last = cardOf('Kaputt')?.querySelector('[data-run-status]')?.textContent ?? '';
+		expect(last).toContain(`: ${words}`);
+		expect(last).not.toMatch(/Invalid Date|NaN/);
+	});
+
+	it.each([['en', 'Date unknown'], ['de', 'Datum unbekannt']] as const)('says the next run time is unknown in %s, and a readable one beside it stays a date', async (locale, words) => {
+		setLocale(locale);
+		rows = [{ ...BASE, id: 'x2', title: 'Kaputt2', schedule_cron: '0 7 * * *', next_run_at: 'tomorrow-ish', last_run_at: '2099-03-04T07:00:00.000Z', last_run_status: 'success' }];
+		await render();
+		const card = cardOf('Kaputt2');
+		const next = card?.querySelector('[data-next-run]')?.textContent ?? '';
+		expect(next).toContain(`: ${words}`);
+		expect(next).not.toMatch(/Invalid Date|NaN/);
 		const last = card?.querySelector('[data-run-status]')?.textContent ?? '';
-		expect(last).toContain('Invalid Date');
-		expect(last).not.toMatch(/NaN/);
+		expect(last).toMatch(/2099/);
+		expect(last).not.toContain(words);
 	});
 });
