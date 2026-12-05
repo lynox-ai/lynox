@@ -88,6 +88,9 @@ describe('the run result a trigger\'s owner reads', () => {
         expect(text, `${noun} ${origin.kind} ${lang}`).not.toContain(word);
       }
       expect(text.startsWith(lang === 'de' ? 'Ein Plan aus einem nicht geteilten Chat ' : 'A plan from an unshared chat ')).toBe(true);
+      // And the way out: to the owner, at the end of the notice.
+      expect(text.endsWith(lang === 'de' ? 'wende dich an den Inhaber dieser Instanz.' : 'contact the owner of this instance.')
+        || text.endsWith(lang === 'de' ? 'Wende dich an den Inhaber dieser Instanz.' : 'Contact the owner of this instance.'), `${noun} ${origin.kind} ${lang}: ${text}`).toBe(true);
       seen++;
     }
     expect(seen).toBe(NOUNS.length * ORIGINS.length * TARGETS.length * 2);

@@ -7906,6 +7906,25 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     expect(JSON.stringify(m)).not.toContain(task.description!);
   });
 
+  it('a run stopped on request tells them the stop, without its result or the stop\'s text', async () => {
+    const { RunAbortedError } = await import('./agent.js');
+    const { loop, router, task } = await setup('owner');
+    (loop as unknown as Loop).executePipeline = async () => {
+      // As `stopTask` marks the run, then the agent throws the base class (`wasStopped`).
+      (loop as unknown as { activeTasks: Map<string, { stopRequested?: boolean }> }).activeTasks.get('hr-wf')!.stopRequested = true;
+      throw new RunAbortedError('stopped while writing Quarterly invoices');
+    };
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    const [m] = sent(router);
+    expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `\u23F9 ${NAME}`]);
+    expect(m!.body).toBe(`${WORKER_NOTICES.en.stoppedUnshared} ${WORKER_NOTICES.en.resultLeftOutUnshared}`);
+    expect(m!.followUps).toBeUndefined();
+    expect(JSON.stringify(m)).not.toContain('Quarterly');
+    expect(JSON.stringify(m)).not.toContain(task.title);
+  });
+
   // Refused before it runs (here: who set up its workflow cannot be read): the end of a run that did not run.
   it('a run refused before it starts tells them under the name, not the title', async () => {
     const { loop, router, task } = await setup('owner', { value: undefined });
