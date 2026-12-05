@@ -4173,7 +4173,7 @@ ${draftJson}
         ? Promise.resolve(null)
         : promptUser(
           API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'].release(toolWordFrame('api_setup', agent.dialogLanguage ?? 'en'), {
-            name: shownName, trailId, author: singleLine(author), slots, hosts, more, version,
+            name: shapedForLog(name, VAULT_NAME_SHAPE, 64), trailId, author: singleLine(author), slots, hosts, more, version,
             viewed: viewed === undefined ? undefined : { clock: releaseClock(viewed.at, agent.userTimezone), unchanged: viewed.binding === bindingOf(profile) },
             clientId: role === 'oauth.client_id_key', held,
           }),

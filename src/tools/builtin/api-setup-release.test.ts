@@ -192,7 +192,7 @@ describe('release_secret: the owner answers in person', () => {
     let question = '';
     const out = await release(apiStore, { promptUser: async (q) => { question = flattenPrompt(q as never); return 'allow'; } });
     expect(out).toContain('Released "CRM_KEY"');
-    for (const part of ['"CRM_KEY"', apiStore.trailIdOf('crm-api')!, M, 'api.crm.example']) expect(question).toContain(part);
+    for (const part of ['“CRM_KEY”', apiStore.trailIdOf('crm-api')!, M, 'api.crm.example']) expect(question).toContain(part);
     expect(releases.releaseOf('crm-api', M, 'CRM_KEY')).toEqual({ binding: releaseBinding(p, 'CRM_KEY'), mandateId: 'M-1' });
     expect(releases.pendingReleases()).toEqual([]);
   });
@@ -396,11 +396,11 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
     return { question, apf: apiStore.trailIdOf(p.id)!, apiStore, p };
   }
   const head = (apf: string, role: string, hosts: string): string =>
-    `⚠ API connections: release the vault key "CRM_KEY" to API connection ${apf}? It was set up in the session of ${M}. If you allow it, lynox sends the value of "CRM_KEY", as ${role}, to ${hosts}, with every request and run through this connection, your own and bulk runs included, until that mandate ends or you withdraw the release.`;
+    `⚠ API connections: release the vault key “CRM_KEY” to API connection ${apf}? It was set up in the session of ${M}. If you allow it, lynox sends the value of “CRM_KEY”, as ${role}, to ${hosts}, with every request and run through this connection, your own and bulk runs included, until that mandate ends or you withdraw the release.`;
   const tail = (held = 'holds a value'): string => ` The vault ${held} under this name. Any change to where the value goes ends the release. Release it?`;
   const more = (n: number, apf: string): string => n === 1
-    ? ` 1 more setting of this connection (such as its auth type, scopes, path or query) is part of the release too; a change to it ends it. To see it first, deny, ask here to view API connection ${apf}, then ask to release "CRM_KEY" again.`
-    : ` ${n} more settings of this connection (such as its auth type, scopes, path or query) are part of the release too; a change to any of them ends it. To see them first, deny, ask here to view API connection ${apf}, then ask to release "CRM_KEY" again.`;
+    ? ` 1 more setting of this connection (such as its auth type, scopes, path or query) is part of the release too; a change to it ends it. To see it first, deny, ask here to view API connection ${apf}, then ask to release “CRM_KEY” again.`
+    : ` ${n} more settings of this connection (such as its auth type, scopes, path or query) are part of the release too; a change to any of them ends it. To see them first, deny, ask here to view API connection ${apf}, then ask to release “CRM_KEY” again.`;
 
   it('asks a profile with a phrase in every free field in fixed wording, by its opaque id, counting what it does not print', async () => {
     const { question, apf, apiStore, p } = await questionFor(injected());
@@ -472,11 +472,11 @@ describe('release_secret: the question carries no text a mandate\'s turn wrote',
   ] as const)('names the role of %s in words, in English and German', async (_label, auth, en, de) => {
     const profile = (): ApiProfile => plain(auth === undefined ? {} : { auth: auth as ApiProfile['auth'] });
     const english = await questionFor(profile(), { CRM_KEY: 'owner-value' }, 'en');
-    expect(english.question).toContain(`lynox sends the value of "CRM_KEY", as ${en}, to `);
+    expect(english.question).toContain(`lynox sends the value of “CRM_KEY”, as ${en}, to `);
     releases.forgetProfile('crm-api');
     rmSync(join(dir, 'apis'), { recursive: true, force: true });
     const german = await questionFor(profile(), { CRM_KEY: 'owner-value' }, 'de');
-    expect(german.question).toContain(`sendet lynox den Wert von "CRM_KEY" als ${de} an `);
+    expect(german.question).toContain(`sendet lynox den Wert von „CRM_KEY“ als ${de} an `);
     expect(german.question).not.toContain(en);
   });
 
