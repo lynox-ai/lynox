@@ -296,7 +296,7 @@
 				// not know, or none, gets a line that claims nothing — never "already running",
 				// which is true only for a run in flight (`runNowRefusalText`).
 				const body: unknown = await res.json().catch(() => undefined);
-				addToast(runNowRefusalText(body, { pausedWho: trigger.paused_who, stoppable: trigger.stoppable === true, ownerActs, stampable: stampable(trigger) }), 'info');
+				addToast(runNowRefusalText(body, { pausedWho: trigger.paused_who, stoppable: trigger.stoppable === true, ownerActs, bulk: (trigger.effect ?? '').startsWith('bulk_') }), 'info');
 				// The list may be stale, which is how most of these are reached: reload it, so a
 				// running row offers its stop and a plan waiting for its confirmation shows its way.
 				await loadTriggers(true);

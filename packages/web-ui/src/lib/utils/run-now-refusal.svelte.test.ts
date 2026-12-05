@@ -5,10 +5,10 @@ import { setLocale, getLocale } from '../i18n.svelte.js';
 const before = getLocale();
 afterEach(() => setLocale(before));
 
-const OWNER: RunNowRow = { pausedWho: undefined, stoppable: false, ownerActs: true, stampable: true };
+const OWNER: RunNowRow = { pausedWho: undefined, stoppable: false, ownerActs: true, bulk: false };
 const HELPER: RunNowRow = { ...OWNER, ownerActs: false };
 // A bulk run's trigger: the row has no confirm button, its approval is in the run's preview.
-const BULK: RunNowRow = { ...OWNER, stampable: false };
+const BULK: RunNowRow = { ...OWNER, bulk: true };
 
 describe('Run now\'s toast for a 409', () => {
 	it.each([
