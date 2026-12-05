@@ -239,9 +239,10 @@ export interface PermissionPrompt {
 	 *  which is exactly how this rendered before the split existed. */
 	segments?: PromptSegment[];
 	options?: string[];
-	/** Timeout in ms from server — used for countdown display */
+	/** The time the question had left when this tab learned of it, in ms, from the server's
+	 *  `expiresInMs` (never the full timeout): the countdown runs from here. */
 	timeoutMs?: number;
-	/** Timestamp when the prompt was received */
+	/** When this tab learned of the question (its own clock), the start of that countdown. */
 	receivedAt?: number;
 	/** Persistent prompt ID (for resumable prompts) */
 	promptId?: string;

@@ -26,7 +26,7 @@ import { noticeLanguage } from '../core/notice-language.js';
 import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
 import { MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { containsUntrustedMarker } from '../core/data-boundary.js';
-import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml } from './http-api.js';
+import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
 import { ApprovalStore, type ApprovalFiling } from '../core/approval-store.js';
@@ -4291,6 +4291,16 @@ describe('LynoxHTTPApi', () => {
         history.close();
         rmSync(dir, { recursive: true, force: true });
       }
+    });
+
+    it('the time a question has left: a row that cannot be read costs only the countdown', () => {
+      expect(promptExpiresInMs(() => { throw new Error('SQLITE_BUSY'); })).toBeUndefined();
+      expect(promptExpiresInMs(() => undefined)).toBeUndefined();
+      expect(promptExpiresInMs(() => ({ expires_at: 'not a time' }))).toBeUndefined();
+      expect(promptExpiresInMs(() => ({ expires_at: new Date(Date.now() - 60_000).toISOString() }))).toBe(0);
+      const left = promptExpiresInMs(() => ({ expires_at: new Date(Date.now() + 3 * 60 * 60_000).toISOString() }));
+      expect(left).toBeGreaterThan(3 * 60 * 60_000 - 60_000);
+      expect(left).toBeLessThanOrEqual(3 * 60 * 60_000);
     });
 
     it('a reload learns how long the question has left from its stored end, not a full timeout', async () => {

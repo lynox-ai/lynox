@@ -852,8 +852,11 @@ const PROMPT_TIMEOUT_MS = 24 * 60 * 60_000; // 24 hours — prompts persist in S
  *  server's clock at the moment it is sent. The chat counts down from this, not from when it
  *  received the question, so a reload does not restart a full day; and a number, not a time, so
  *  the two clocks need not agree. Undefined when the row or its time cannot be read: the chat
- *  then shows no countdown rather than a guessed one. */
-function promptExpiresInMs(row: { expires_at: string } | undefined): number | undefined {
+ *  then shows no countdown rather than a guessed one. The row is read here, so that a read that
+ *  throws (a busy or closed store) costs only the countdown and never the question's own handling. */
+export function promptExpiresInMs(readRow: () => { expires_at: string } | undefined): number | undefined {
+  let row: { expires_at: string } | undefined;
+  try { row = readRow(); } catch { return undefined; }
   if (row === undefined) return undefined;
   const at = new Date(row.expires_at).getTime();
   if (!Number.isFinite(at)) return undefined;
@@ -6351,7 +6354,7 @@ export class LynoxHTTPApi {
         // withdrawn at birth (its run already stopped) is never announced.
         if (!aborted && !res.writableEnded && meta?.signal?.aborted !== true) {
           const data = JSON.stringify({
-            promptId, question, options, timeoutMs: PROMPT_TIMEOUT_MS, expiresInMs: promptExpiresInMs(promptStore.getById(promptId)),
+            promptId, question, options, timeoutMs: PROMPT_TIMEOUT_MS, expiresInMs: promptExpiresInMs(() => promptStore.getById(promptId)),
             // Omitted when there is nothing to distinguish (an all-frame
             // prompt), so the payload does not grow for un-migrated callers.
             segments: segments.some((s: PromptSegment) => s.kind === 'value') ? segments : undefined,
@@ -6408,7 +6411,7 @@ export class LynoxHTTPApi {
           pauseWallClock(); // parked on a human — don't spend the compute budget
           if (!aborted && !res.writableEnded && meta?.signal?.aborted !== true) {
             const data = JSON.stringify({
-              promptId, questions, timeoutMs: PROMPT_TIMEOUT_MS, expiresInMs: promptExpiresInMs(promptStore.getById(promptId)),
+              promptId, questions, timeoutMs: PROMPT_TIMEOUT_MS, expiresInMs: promptExpiresInMs(() => promptStore.getById(promptId)),
               ...originWireFields(meta),
             });
             res.write(`event: prompt_tabs\ndata: ${data}\n\n`);
@@ -7082,7 +7085,7 @@ export class LynoxHTTPApi {
         // blocked on.
         origin: parseOriginJson(row.origin_json),
         timeoutMs: PROMPT_TIMEOUT_MS,
-        expiresInMs: promptExpiresInMs(row),
+        expiresInMs: promptExpiresInMs(() => row),
         createdAt: row.created_at,
       });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
