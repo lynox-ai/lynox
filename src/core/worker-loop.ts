@@ -3071,10 +3071,11 @@ export class WorkerLoop {
       return;
     }
     // Bulk runs are off: the tick ends the run as the owner's stop ends it, through the same mark.
-    // A run the owner had already stopped ends on the owner's stop, not the lynox team's: its mark
-    // was there before this tick read bulk runs off, so neither the team's reason nor a push.
-    const stopCause = switchedOff && offCause === 'operator' && !ledger.isStopRequested(task.bulk_run_id) ? 'operator' : 'owner';
-    if (switchedOff) ledger.requestStop(task.bulk_run_id);
+    // Who the stop came from is decided by the mark itself, in one step: a mark this tick set is the
+    // lynox team's. A mark this tick did not set is read as the owner's stop, so neither the team's
+    // reason nor a push; the mark does not record who set it.
+    const markedHere = switchedOff && ledger.requestStop(task.bulk_run_id);
+    const stopCause = switchedOff && offCause === 'operator' && (markedHere || !ledger.isStopRequested(task.bulk_run_id)) ? 'operator' : 'owner';
     const { runBulkEffect, bulkWriterFor, BULK_RETRY_DELAY_MS } = await import('./bulk-apply.js');
     const { externalRunWriter } = await import('./bulk-external-writer.js');
     const dataStore = this.engine.getDataStore();

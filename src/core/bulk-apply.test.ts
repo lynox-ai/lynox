@@ -1692,10 +1692,25 @@ describe('bulk runs turned off by the lynox team while a run waits between ticks
     expect(ledger.getStatus(stopped.runId)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
     expect(stopped.records.map((r) => r[2])).toEqual(['stopped']);
     expect(stopped.pushes).toEqual([]);
+    expect(stopped.writes.size).toBe(0);
     // Control: the same tick without the owner's mark is the team's off, and the owner is told.
     const off = await tickWhileOff(4, { byOperator: true });
     expect(ledger.getStatus(off.runId)!.haltReason).toBe(BULK_HALT_REASONS.bulkRunsOff);
     expect(off.pushes.map((p) => p.audience)).toEqual(['owner']);
+  });
+
+  it('a mark the tick set itself is the lynox team\'s, although the mark is there when the cause is read: the team\'s reason and the owner\'s push', async () => {
+    // Every read of the mark finds it, as one does after this tick set it: only the tick's own
+    // setting of the mark tells it apart from the owner's.
+    const read = vi.spyOn(ledger, 'isStopRequested').mockReturnValue(true);
+    try {
+      const out = await tickWhileOff(4, { byOperator: true });
+      expect(ledger.getStatus(out.runId)!.haltReason).toBe(BULK_HALT_REASONS.bulkRunsOff);
+      expect(out.records.map((r) => r[2])).toEqual(['stopped']);
+      expect(out.pushes.map((p) => p.audience)).toEqual(['owner']);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('the owner\'s own off (or an engine that cannot say) stays the owner\'s stop: no push', async () => {
