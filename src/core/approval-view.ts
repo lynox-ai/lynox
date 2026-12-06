@@ -419,7 +419,7 @@ export function approvalChatThread(
 /**
  * Whether a run in a thread has not ended, as the card's `threadOf` reports it. When nothing can
  * tell — no run history, or a read that fails — it reads as at work, and the card offers a new
- * chat rather than a thread a run may still write to.
+ * chat rather than a thread a run may still write to. A failed read is not logged.
  */
 export function threadRunActive(
   runs: { hasActiveRunInSession(sessionId: string): boolean } | null,

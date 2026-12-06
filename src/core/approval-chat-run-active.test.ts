@@ -207,4 +207,40 @@ describe('"change in chat" on a mail a trigger\'s run filed for its owner\'s app
     // Once the run has ended, the same card opens the run's own thread.
     expect(await cardChat(baseUrl, filed.entryId)).toBe(filed.threadId);
   });
+
+  it('offers a new chat on every card of a thread whose run history cannot be read, asks it once for that thread, and still lists the cards', async () => {
+    const { engine, baseUrl } = await boot();
+    engine.getThreadStore()!.createThread('th-shared', { title: 'Weekly report' });
+    const fileOne = (subject: string): string => {
+      const out = engine.getApprovalStore()!.file({
+        filing: {
+          kind: 'mail_send',
+          payload: {
+            accountId: 'acc-1', fromAddress: 'owner@example.com', to: [{ address: 'bob@example.com' }], cc: [], bcc: [],
+            subject, bodyText: 'Hier der Bericht.', trackFollowup: null,
+          },
+        },
+        origin: { source: 'task', triggerId: 'trg-files', runId: `run-${subject}`, rootRunId: `run-${subject}`, threadId: 'th-shared' },
+        createdBy: 'owner', mandateId: null,
+      });
+      if (!out.ok) throw new Error(out.reason);
+      return out.id;
+    };
+    const first = fileOne('Wochenbericht 1');
+    const second = fileOne('Wochenbericht 2');
+    // Control: with the history readable and no run in the thread, both cards continue it.
+    expect(await cardChat(baseUrl, first)).toBe('th-shared');
+    expect(await cardChat(baseUrl, second)).toBe('th-shared');
+
+    const asked = vi.spyOn(engine.getRunHistory()!, 'hasActiveRunInSession').mockImplementation(() => {
+      throw new Error('database is locked');
+    });
+    const res = await fetch(`${baseUrl}/api/approvals?view=all`, { headers: AS_OWNER });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { entries: Array<{ id: string; chatThreadId?: string | null }> };
+    expect(body.entries.find((c) => c.id === first)?.chatThreadId).toBeNull();
+    expect(body.entries.find((c) => c.id === second)?.chatThreadId).toBeNull();
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(asked).toHaveBeenCalledWith('th-shared');
+  });
 });
