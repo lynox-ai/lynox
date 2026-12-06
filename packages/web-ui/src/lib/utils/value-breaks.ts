@@ -79,3 +79,56 @@ export function hyphenGlued(text: string): { text: string; glued: boolean }[] {
 	if (plain !== '') out.push({ text: plain, glued: false });
 	return out;
 }
+
+/** The `@` that ends a piece of an account (`valueSegments` cuts right after it). A dot or a slash
+ *  needs no hold: no line may start with one, `break-all` or not (Unicode line breaking, LB13). An
+ *  `@` is a letter to it, so a line could start with the `@` alone. */
+const CLOSER = '@';
+/** A run of more `@` than this at a piece's end is left free to break, as a long hyphen run is. */
+const CLOSER_RUN_MAX = 3;
+
+/** A part of a piece: plain text, a hyphen held with the character after it, or the `@` that ends
+ *  the piece held with the character before it. */
+interface GluedPart { text: string; glue: 'hyphen' | 'closer' | null }
+
+/**
+ * Where the `@` at the end of `g` is held from, as a grapheme index, or -1 when it is left alone:
+ * the character before it, and the hyphens right before that character (so the hyphen stays held
+ * too). Left alone: a piece without an `@` at its end, one that is nothing but `@`, a run of more
+ * than `CLOSER_RUN_MAX`, and an `@` after a break of its own or after a character too long to hold
+ * (`GLUED_GRAPHEME_MAX`).
+ */
+function closerFrom(g: readonly string[]): number {
+	let j = g.length;
+	while (j > 0 && g[j - 1] === CLOSER) j--;
+	if (j === g.length || j === 0 || g.length - j > CLOSER_RUN_MAX) return -1;
+	const before = g[j - 1]!;
+	if (before.length > GLUED_GRAPHEME_MAX || BREAK_AFTER.test(before)) return -1;
+	if (HYPHENS.has(before)) return j - 1;
+	let h = j - 1;
+	while (h > 0 && HYPHENS.has(g[h - 1]!)) h--;
+	return j - 1 - h > HYPHEN_RUN_MAX ? j - 1 : h;
+}
+
+/**
+ * A piece of a value cut for drawing, as `hyphenGlued` does, and with `closing` the `@` that ends
+ * the piece held with the character before it: a piece of an account wider than its line breaks
+ * inside, and without this its `@` could start the next line alone, where it reads like a fault.
+ * The parts join to the text, so it reads and copies as it is.
+ */
+export function valueGlued(text: string, closing = false): GluedPart[] {
+	const hyphens = (t: string): GluedPart[] => hyphenGlued(t).map((p) => ({ text: p.text, glue: p.glued ? 'hyphen' : null }));
+	if (!closing || !text.endsWith(CLOSER)) return hyphens(text);
+	const g = graphemes(text);
+	const from = closerFrom(g);
+	if (from < 0) return hyphens(text);
+	const body = g.slice(0, from).join('');
+	return [...(body === '' ? [] : hyphens(body)), { text: g.slice(from).join(''), glue: 'closer' }];
+}
+
+/**
+ * Punctuation that closes on what stands before it: it never starts a line of its own, so it is
+ * drawn with a value's box right before it. With the German closing quotes (“ ‘ › « ‹, which open
+ * elsewhere): right behind a box, with no space, they close.
+ */
+export const CLOSING_MARKS = /^[.,:;!?…)\]’”»“‘›«‹]+/u;

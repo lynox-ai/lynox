@@ -7,7 +7,8 @@
 	// One value someone else wrote, set apart with the box classes of `MarkedLine` (`VALUE_BOX`), and
 	// kept whole by the value rule (U-428): the box moves to the next line whole while it fits, a
 	// longer value breaks between its pieces (after a dot, `@` or `/`), never at a hyphen; only a
-	// piece longer than a line breaks inside, and there not right after a hyphen (`HyphenGlue`).
+	// piece longer than a line breaks inside, and there not right after a hyphen nor, in an account,
+	// before the `@` that ends it (`HyphenGlue`).
 	// `text` comes from `shownValue` / `shownWhole`, which did the neutralising: this only draws.
 	// Anything that is not exactly one marked value is drawn by `MarkedLine` as it is.
 	// Unlike MarkedLine's box, which runs with the text and closes on each line, this box is one
@@ -20,4 +21,4 @@
 	const one = $derived(parts.length === 1 && parts[0]!.foreign ? parts[0]!.text : null);
 </script>
 
-{#if one !== null}<span class="inline-block max-w-full" data-testid={testid}><bdi data-foreign-value dir="ltr" class="{VALUE_BOX} font-mono inline-block max-w-full">{#each valueSegments(one, kind) as seg, i (i)}{#if i > 0}<wbr />{/if}<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]"><HyphenGlue text={seg} /></span>{/each}</bdi></span>{:else}<span class="inline-block max-w-full" data-testid={testid}><MarkedLine {text} /></span>{/if}
+{#if one !== null}<span class="inline-block max-w-full" data-testid={testid}><bdi data-foreign-value dir="ltr" class="{VALUE_BOX} font-mono inline-block max-w-full">{#each valueSegments(one, kind) as seg, i (i)}{#if i > 0}<wbr />{/if}<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]"><HyphenGlue text={seg} closing={kind === 'account'} /></span>{/each}</bdi></span>{:else}<span class="inline-block max-w-full" data-testid={testid}><MarkedLine {text} /></span>{/if}

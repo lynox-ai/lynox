@@ -1,7 +1,7 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, marksPair, pieceParts, quotedValue, valueBoxRuns } from './value-box.js';
-import { hyphenGlued } from './value-breaks.js';
+import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, marksPair, pieceParts, quotedValue, valueBoxRuns } from './value-box.js';
+import { CLOSING_MARKS, hyphenGlued } from './value-breaks.js';
 
 /**
  * Markdown rendering for CONFIRMATION-PROMPT text — the prompts a human answers
@@ -374,6 +374,13 @@ function gluedHtml(text: string): string {
 	return hyphenGlued(text).map((part) => (part.glued ? `<span data-hyphen-glued class="whitespace-nowrap">${escapeHtml(part.text)}</span>` : escapeHtml(part.text))).join('');
 }
 
+/** A value's box with the closing punctuation the frame puts right after it (`part`, markup): the
+ *  two in one row (`VALUE_TAIL_CLASS`), as `boxedTails` does in the field. */
+function withTail(box: string, part: string): string {
+	const tail = CLOSING_MARKS.exec(part)?.[0];
+	return tail === undefined ? box + part : `<span data-value-tail class="${VALUE_TAIL_CLASS}">${box}${tail}</span>${part.slice(tail.length)}`;
+}
+
 /** Whether `html` ends inside a quote: more blockquotes opened than closed. */
 function insideQuote(html: string): boolean {
 	return (html.match(/<blockquote[\s>]/g)?.length ?? 0) > (html.match(/<\/blockquote>/g)?.length ?? 0);
@@ -435,8 +442,9 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 		// box, seen by no one, read by a screen reader and in a copy (`FRAME_MARK_BEFORE`).
 		const open = FRAME_MARK_BEFORE.exec(acc)?.[0];
 		const close = FRAME_MARK_AFTER.exec(part)?.[0];
-		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + VALUE_BOX_OPEN + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE + part;
-		return acc.slice(0, acc.length - open.length) + VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE + part.slice(close.length);
+		// A full stop or a question mark the frame puts right after the box stands with it (`withTail`).
+		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(VALUE_BOX_OPEN + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part);
+		return acc.slice(0, acc.length - open.length) + withTail(VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length));
 	}, '');
 }
 
