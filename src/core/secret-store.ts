@@ -747,7 +747,9 @@ const BLOB_DESCRIPTIVE_KEYS: ReadonlySet<string> = new Set([
   'client_id',
   'client_email',
   'private_key_id',
-  // A mail account (`StoredCredentials`): the account address and when it was stored.
+  // A mail account (`StoredCredentials`): the account address and when it was stored. `user`
+  // only beside a password that is not empty ({@link isDescriptive}): an API that takes its key
+  // as the user name has an empty password.
   'user',
   'storedat',
   // A Google or Microsoft sign-in (`TokenData`): the account, its tenant, what it may do, when it expires.
@@ -757,6 +759,8 @@ const BLOB_DESCRIPTIVE_KEYS: ReadonlySet<string> = new Set([
   'scope',
   'expires_at',
   'expires_in',
+  // A Google sign-in: the grant in the engine's ledger the token belongs to.
+  'grant_id',
   // An OAuth token answer: the kind of token.
   'token_type',
   // Identifiers of an account or a key, not the key.
@@ -764,24 +768,38 @@ const BLOB_DESCRIPTIVE_KEYS: ReadonlySet<string> = new Set([
   'key_id',
 ]);
 
-/** The strings of a stored JSON value, at any depth, but none under a descriptive property
- *  ({@link BLOB_DESCRIPTIVE_KEYS}); none for a value that is not JSON. A stored JSON value is
- *  secret as a whole, so a part of it is masked on its own. */
+/** An integer with this many digits or more is taken as a part of a stored JSON value (a PIN,
+ *  an account number); a shorter one (a port, a count) is not. */
+const BLOB_NUMBER_MIN = 100_000;
+
+/** Whether property `key` of `object` is descriptive ({@link BLOB_DESCRIPTIVE_KEYS}). */
+function isDescriptive(key: string, object: Record<string, unknown>): boolean {
+  const name = key.toLowerCase();
+  if (!BLOB_DESCRIPTIVE_KEYS.has(name)) return false;
+  if (name !== 'user') return true;
+  return Object.entries(object).some(([k, x]) => ['pass', 'password'].includes(k.toLowerCase()) && typeof x === 'string' && x !== '');
+}
+
+/** The parts of a stored JSON value, at any depth: its strings, and its integers of six digits or
+ *  more. A string or an array of strings directly under a descriptive property
+ *  ({@link isDescriptive}) is not taken; an object under one is read like any other. None for a
+ *  value that is not JSON. A stored JSON value is secret as a whole, so a part of it is masked
+ *  on its own. */
 function blobLeaves(value: string): string[] {
   let parsed: unknown;
   try { parsed = JSON.parse(value); } catch { return []; }
   if (parsed === null || typeof parsed !== 'object') return [];
   const out: string[] = [];
-  const walk = (v: unknown): void => {
-    if (typeof v === 'string') { if (v.length >= 2) out.push(v); return; }
-    if (Array.isArray(v)) { for (const x of v) walk(x); return; }
+  const walk = (v: unknown, descriptive: boolean): void => {
+    if (typeof v === 'string') { if (!descriptive && v.length >= 2) out.push(v); return; }
+    if (typeof v === 'number') { if (!descriptive && Number.isInteger(v) && Math.abs(v) >= BLOB_NUMBER_MIN) out.push(String(v)); return; }
+    if (Array.isArray(v)) { for (const x of v) walk(x, descriptive); return; }
     if (v !== null && typeof v === 'object') {
-      for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-        if (!BLOB_DESCRIPTIVE_KEYS.has(k.toLowerCase())) walk(x);
-      }
+      const object = v as Record<string, unknown>;
+      for (const [k, x] of Object.entries(object)) walk(x, isDescriptive(k, object));
     }
   };
-  walk(parsed);
+  walk(parsed, false);
   return out;
 }
 

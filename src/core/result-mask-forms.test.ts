@@ -147,10 +147,12 @@ describe('a stored JSON value is secret as a whole, but for the fields that only
     expect(hidden(store, 'app-pw-placeholder')).toBe(true);
   });
 
-  it('a Google sign-in: the account, the scopes and the expiry stay, the tokens are masked', () => {
-    const store = storeWith(JSON.stringify({ access_token: 'ya-access-placeholder', refresh_token: 'ya-refresh-placeholder', expires_at: 1, scopes: ['https://www.googleapis.com/auth/gmail.readonly'], email: 'someone@example.com' }));
+  it('a Google sign-in: the account, the scopes, the expiry and the grant stay, the tokens are masked', () => {
+    const store = storeWith(JSON.stringify({ access_token: 'ya-access-placeholder', refresh_token: 'ya-refresh-placeholder', expires_at: 1767225600000, grant_id: 'grant-placeholder-0000', scopes: ['https://www.googleapis.com/auth/gmail.readonly'], email: 'someone@example.com' }));
     expect(hidden(store, 'https://www.googleapis.com/auth/gmail.readonly')).toBe(false);
     expect(hidden(store, 'someone@example.com')).toBe(false);
+    expect(hidden(store, '1767225600000')).toBe(false);
+    expect(hidden(store, 'grant-placeholder-0000')).toBe(false);
     expect(hidden(store, 'ya-access-placeholder')).toBe(true);
     expect(hidden(store, 'ya-refresh-placeholder')).toBe(true);
   });
@@ -159,6 +161,7 @@ describe('a stored JSON value is secret as a whole, but for the fields that only
     const store = storeWith(JSON.stringify({ access_token: 'ms-access-placeholder', refresh_handle: 'ms-handle-placeholder', expires_at: 1, scopes: ['Mail.Read', 'offline_access'], tid: '00000000-0000-0000-0000-000000000000', email: 'someone@example.com' }));
     expect(store.maskSecrets('may Mail.Read and offline_access')).toBe('may Mail.Read and offline_access');
     expect(hidden(store, '00000000-0000-0000-0000-000000000000')).toBe(false);
+    expect(hidden(store, 'someone@example.com')).toBe(false);
     expect(hidden(store, 'ms-access-placeholder')).toBe(true);
     expect(hidden(store, 'ms-handle-placeholder')).toBe(true);
   });
@@ -195,6 +198,31 @@ describe('a stored JSON value is secret as a whole, but for the fields that only
     expect(hidden(store, 'nested-placeholder')).toBe(true);
     expect(store.maskSecrets('pin pw12 here')).toBe('pin *** here');
     expect(store.maskSecrets('pw123')).toBe('pw123');
+  });
+
+  it('an object under a descriptive name is read like any other', () => {
+    const store = storeWith(JSON.stringify({ user: { login: 'login-placeholder', password: 'pw-nested-placeholder' }, pass: 'outer-pw-placeholder' }));
+    expect(hidden(store, 'pw-nested-placeholder')).toBe(true);
+    expect(hidden(store, 'login-placeholder')).toBe(true);
+  });
+
+  it('a user name stays only beside a password that is not empty', () => {
+    const mail = storeWith(JSON.stringify({ user: 'someone@example.com', pass: 'app-pw-placeholder' }));
+    const keyAsUser = storeWith(JSON.stringify({ user: 'key-as-user-placeholder', pass: '' }));
+    const alone = storeWith(JSON.stringify({ User: 'user-alone-placeholder' }));
+    const withPassword = storeWith(JSON.stringify({ user: 'someone@example.com', Password: 'pw-placeholder' }));
+    expect(hidden(mail, 'someone@example.com')).toBe(false);
+    expect(hidden(withPassword, 'someone@example.com')).toBe(false);
+    expect(hidden(keyAsUser, 'key-as-user-placeholder')).toBe(true);
+    expect(hidden(alone, 'user-alone-placeholder')).toBe(true);
+  });
+
+  it('an integer of six digits or more is masked, a shorter one and a listed one stay', () => {
+    const store = storeWith(JSON.stringify({ pin: 482913, port: 993, count: 99999, expires_at: 1767225600000, ratio: 1234567.5 }));
+    expect(store.maskSecrets('pin 482913 here')).toBe('pin *** here');
+    expect(store.maskSecrets('x4829130')).toBe('x4829130');
+    expect(store.maskSecrets('imap port 993, 99999 left, until 1767225600000, ratio 1234567.5'))
+      .toBe('imap port 993, 99999 left, until 1767225600000, ratio 1234567.5');
   });
 
   it('a descriptive name under any parent stays', () => {
