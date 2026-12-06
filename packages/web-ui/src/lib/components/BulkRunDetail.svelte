@@ -18,6 +18,7 @@
 	import BulkHost from './BulkHost.svelte';
 	import MarkedLine, { VALUE_BOX } from './MarkedLine.svelte';
 	import WholeValue from './WholeValue.svelte';
+	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
 		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkOutlierSpreadParts, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
@@ -802,12 +803,12 @@
 <!-- A field's name (U-333): the host's readable name where lynox has one, as its own word; else the
      name the planner set, in a value box, so it does not read as a word of lynox's. -->
 <!-- A field name's box moves to the next line as a whole, and breaks inside after a dot or an
-     underscore (U-341, U-387), never after a hyphen; only a part wider than the line alone breaks
-     inside, as a key's does, so it never runs past its box. The cell around it may break anywhere;
-     the box does not inherit that. What follows the name (`after`, its colon) stands beside the box's
-     last line in one flex row, so a line never starts with it and the box shrinks to leave it room
-     (U-412). -->
-{#snippet fieldName(field: string, after: string = '')}{@const key = bulkFieldLabelKey(host, field)}{#if key !== null}{t(key)}{after}{:else}{@const parts = bulkFieldNameParts(bulkVisibleText(field))}<span class="inline-flex max-w-full items-baseline-last"><bdi class="min-w-0 rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text break-normal break-words" data-testid="bulk-field-own-name">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</bdi>{after}</span>{/if}{/snippet}
+     underscore (U-341, U-387); a hyphen stays with the character after it (`HyphenGlue`), so no line
+     ends after one. Only a part wider than the line alone breaks inside, as a key's does, so it never
+     runs past its box. The cell around it may break anywhere; the box does not inherit that. What
+     follows the name (`after`, its colon) stands beside the box's last line in one flex row, so a
+     line never starts with it and the box shrinks to leave it room (U-412). -->
+{#snippet fieldName(field: string, after: string = '')}{@const key = bulkFieldLabelKey(host, field)}{#if key !== null}{t(key)}{after}{:else}{@const parts = bulkFieldNameParts(bulkVisibleText(field))}<span class="inline-flex max-w-full items-baseline-last"><bdi class="min-w-0 rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text break-normal break-words" data-testid="bulk-field-own-name">{#each parts as part, i (i)}<HyphenGlue text={part} />{#if i < parts.length - 1}<wbr />{/if}{/each}</bdi>{after}</span>{/if}{/snippet}
 {#snippet fieldNames(fields: readonly string[])}{#each fields as f, i (i)}{i > 0 ? ', ' : ''}{@render fieldName(f)}{/each}{/snippet}
 <!-- The host the planner set, boxed as code wherever it stands among the page's words. -->
 {#snippet hostBox()}<BulkHost value={host ?? ''} />{/snippet}

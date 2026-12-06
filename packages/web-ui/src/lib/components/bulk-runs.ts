@@ -818,9 +818,9 @@ export function bulkKeyParts(key: string): string[] {
 	return key.split(/(?<=[-._])/);
 }
 
-/** A field name's parts, each a place its box may break after: an underscore or a dot, never a
- *  hyphen, which stays with the character after it (U-387). A name longer than
- *  {@link BULK_KEY_PARTS_MAX} stays whole. */
+/** A field name's parts, each a place its box may break after: an underscore or a dot. A hyphen
+ *  is no such place; the page glues it to the character after it (`HyphenGlue`, U-387). A name
+ *  longer than {@link BULK_KEY_PARTS_MAX} stays whole. */
 export function bulkFieldNameParts(name: string): string[] {
 	if (name.length > BULK_KEY_PARTS_MAX) return [name];
 	return name.split(/(?<=[._])/);

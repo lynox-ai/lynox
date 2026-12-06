@@ -211,13 +211,23 @@ describe('a Shopify run\'s page', () => {
 		expect(box?.classList.contains('break-words')).toBe(true);
 		expect(box?.classList.contains('break-normal')).toBe(true);
 		// A break opportunity stands after the dot and the underscore, not after the hyphen.
-		const before = [...(box?.querySelectorAll('wbr') ?? [])].map((w) => w.previousSibling?.textContent);
+		const before: string[] = [];
+		let sofar = '';
+		for (const node of box?.childNodes ?? []) {
+			if (node.nodeName === 'WBR') { before.push(sofar); sofar = ''; } else sofar += node.textContent ?? '';
+		}
 		expect(before).toEqual(['meta.', 'regular-price_']);
+		// The hyphen stays with the character after it in an element that does not wrap, so no line ends after it.
+		const glued = [...(box?.querySelectorAll('[data-hyphen-glued]') ?? [])];
+		expect(glued.map((g) => g.textContent)).toEqual(['-p']);
+		expect(glued[0]?.classList.contains('whitespace-nowrap')).toBe(true);
 		// The colon stands in one flex row with the box, right behind it: the row moves on as a whole
 		// and never breaks between them; the box shrinks to leave the colon room.
 		const glue = box?.parentElement;
 		expect(glue?.classList.contains('inline-flex')).toBe(true);
 		expect(glue?.classList.contains('max-w-full')).toBe(true);
+		// The colon sits on the baseline of the box's last line, not its first.
+		expect(glue?.classList.contains('items-baseline-last')).toBe(true);
 		expect(box?.classList.contains('min-w-0')).toBe(true);
 		expect(glue?.textContent).toBe('meta.regular-price_net:');
 		expect(target.querySelector('[data-testid="bulk-field-name"]')?.textContent?.trim()).toBe('meta.regular-price_net:');
