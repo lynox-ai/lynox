@@ -6044,6 +6044,8 @@ export class Agent implements IAgent {
     const callSlot: CallSlot = {
       abort: new AbortController(), twins: this._batchTwins?.get(tc) ?? 1, ...(filingCall ? { filing: true } : {}),
       ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
+      // The mask this call's result passes, for a text the handler builds from its input.
+      mask: (text: string) => (this.secretStore ? this.secretStore.maskSecrets(text) : maskEngineEnvSecrets(text)),
     };
     // A stop of the run reaches the call: a handler that passes `currentCallSignal()` to its
     // I/O ends it now instead of at its own limit. The call is still awaited — a handler that
