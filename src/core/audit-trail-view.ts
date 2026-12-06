@@ -758,6 +758,18 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
 ]);
 
 /**
+ * The path segment the view reads a named read's name or id from, whether it is written as sent or
+ * undone (`requestPathTarget`'s `oneSegment`): a masked row keeps it as one segment. A HEAD as its GET.
+ */
+export function readSegmentNamed(action: string): number | undefined {
+  const named = NAMED_READS.get(action.startsWith('HEAD ') ? `GET ${action.slice(5)}` : action);
+  return named === undefined || named.kind === 'file' ? undefined : named.segment;
+}
+
+/** Every read the view names, as `METHOD /route` (the census in `access-trail-route.test.ts` reads it). */
+export const NAMED_READ_ACTIONS: ReadonlySet<string> = new Set(NAMED_READS.keys());
+
+/**
  * The path segment of a named read whose handler reads it as sent (`requestPathTarget`'s `asSent`):
  * the dispatcher hands a route its segment with the escapes left in, and every handler named here
  * looks the id up as it is, except a contact's, which undoes them (`GET /api/crm/contacts/:name/…`).

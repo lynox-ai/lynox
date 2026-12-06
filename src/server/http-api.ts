@@ -125,7 +125,7 @@ import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-conne
 import { noticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
-import { buildTrail, nameReads, readSegmentAsSent, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
+import { buildTrail, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
 import { UndecryptableTextError } from '../core/engine-db.js';
 import {
@@ -3406,7 +3406,7 @@ export class LynoxHTTPApi {
           // As sent, an empty value too: a route may read it as "no filter" and so read more.
           .flatMap((name): Array<[string, string]> => { const v = query.get(name); return v === null ? [] : [[name, v]]; });
         const action = `${method} ${routePath}`;
-        log.record({ principal, action, target: requestPathTarget(pathname, identifiers, readSegmentAsSent(action)), phase: 'read', correlationId: newCorrelationId() });
+        log.record({ principal, action, target: requestPathTarget(pathname, identifiers, readSegmentAsSent(action), readSegmentNamed(action)), phase: 'read', correlationId: newCorrelationId() });
       } catch {
         errorResponse(res, 503, 'This read cannot be recorded in the instance log right now, so it was not answered.');
         return false;
@@ -3519,7 +3519,9 @@ export class LynoxHTTPApi {
     try {
       const log = this.engine?.getAuditLog() ?? null;
       if (log === null) throw new Error('no audit log');
-      log.record({ principal, action: `${route.method} ${route.routePath}`, target: target ?? requestPathTarget(route.pathname), phase: 'refused', correlationId: newCorrelationId() });
+      const action = `${route.method} ${route.routePath}`;
+      // A named read's id as sent, as its read row writes it (`_recordedMandateRead`): the view names a refused read too.
+      log.record({ principal, action, target: target ?? requestPathTarget(route.pathname, [], readSegmentAsSent(action), readSegmentNamed(action)), phase: 'refused', correlationId: newCorrelationId() });
     } catch (err: unknown) {
       process.stderr.write(`[lynox] a mandate's refused attempt could not be recorded: ${processErrorText(err)}\n`);
     }
