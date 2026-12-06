@@ -44,6 +44,11 @@ describe('the mask on a text to the model finds a stored value in the forms the 
     expect(masked).toMatch(/^host \*\*\*\S{0,4}\.example\.com$/);
   });
 
+  it('base64 of a value too short for the runs inside a longer encoded text', () => {
+    const b64 = Buffer.from('pw-short', 'utf8').toString('base64');
+    expect(storeWith('pw-short').maskSecrets(`auth ${b64}`)).toBe('auth ***');
+  });
+
   it('JSON-escaped and base64', () => {
     const store = storeWith(VALUE);
     const escaped = JSON.stringify(VALUE).slice(1, -1);
@@ -234,9 +239,15 @@ describe('a stored JSON value is secret as a whole, but for the fields that only
 
 describe('the parser forms that depend on the runtime', () => {
   it('a path form with and without the caret escaped', () => {
-    const forms = storedValueForms(['a^b c-placeholder']);
-    expect(forms).toContain('a%5Eb%20c-placeholder');
-    expect(forms).toContain('a^b%20c-placeholder');
+    // `@` stays in a path, so neither form is the URL-component form.
+    const forms = storedValueForms(['a^b@c d-placeholder']);
+    expect(forms).toContain('a%5Eb@c%20d-placeholder');
+    expect(forms).toContain('a^b@c%20d-placeholder');
+  });
+
+  it('a host name with letters outside ASCII in lower case, as a domain the engine lower-cases is written', () => {
+    const store = storeWith('Bücher-Platzhalter-77');
+    expect(store.maskSecrets('domain bücher-platzhalter-77.example')).not.toContain('platzhalter');
   });
 
   it('a host with a port in lower case', () => {
