@@ -206,10 +206,15 @@ describe('a Shopify run\'s page', () => {
 		await render();
 		const box = target.querySelector('[data-testid="bulk-field-name"] [data-testid="bulk-field-own-name"]');
 		expect(box?.textContent).toBe('meta.regular-price_net');
-		// The cell breaks anywhere; the box does not inherit that.
-		// Only a part wider than the line alone breaks inside, so the name never runs past its box.
-		expect(box?.classList.contains('break-words')).toBe(true);
-		expect(box?.classList.contains('break-normal')).toBe(true);
+		// Each part is a box of its own, whole while it fits on a line; only a part longer than a line
+		// breaks inside, so a long name neither runs past its box nor widens its column.
+		const parts = [...(box?.children ?? [])].filter((e) => e.nodeName === 'SPAN');
+		expect(parts.map((p) => p.textContent)).toEqual(['meta.', 'regular-price_', 'net']);
+		for (const p of parts) {
+			expect(p.classList.contains('inline-block')).toBe(true);
+			expect(p.classList.contains('max-w-full')).toBe(true);
+			expect(p.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+		}
 		// A break opportunity stands after the dot and the underscore, not after the hyphen.
 		const before: string[] = [];
 		let sofar = '';
