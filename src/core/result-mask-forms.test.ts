@@ -185,15 +185,15 @@ describe('a stored JSON value is secret as a whole, but for the fields that only
   });
 
   it('the other descriptive names stay too: account_id, key_id, token_type, scope, expires_in', () => {
-    const store = storeWith(JSON.stringify({ account_id: 'acct-placeholder', key_id: 'kid-placeholder', token_type: 'urn-type-placeholder', scope: 'scope-placeholder', expires_in: 'exp-placeholder', secret: 'sec-placeholder' }));
+    const store = storeWith(JSON.stringify({ account_id: 'acct-placeholder', key_id: 'kid-placeholder', token_type: 'urn-type-placeholder', scope: 'scope-placeholder', expires_in: 'exp-placeholder', secret: 'hidden-placeholder' }));
     for (const v of ['acct-placeholder', 'kid-placeholder', 'urn-type-placeholder', 'scope-placeholder', 'exp-placeholder']) expect(hidden(store, v), v).toBe(false);
-    expect(hidden(store, 'sec-placeholder')).toBe(true);
+    expect(hidden(store, 'hidden-placeholder')).toBe(true);
   });
 
   it('a name is compared in lower case', () => {
-    const store = storeWith(JSON.stringify({ Client_Email: 'robot@example.com', Secret: 'sec-placeholder' }));
+    const store = storeWith(JSON.stringify({ Client_Email: 'robot@example.com', Secret: 'hidden-placeholder' }));
     expect(hidden(store, 'robot@example.com')).toBe(false);
-    expect(hidden(store, 'sec-placeholder')).toBe(true);
+    expect(hidden(store, 'hidden-placeholder')).toBe(true);
   });
 
   it('an unknown name is masked, and so is a secret_id, a nested token and a short pass', () => {
@@ -239,10 +239,17 @@ describe('a stored JSON value is secret as a whole, but for the fields that only
 
 describe('the parser forms that depend on the runtime', () => {
   it('a path form with and without the caret escaped', () => {
-    // `@` stays in a path, so neither form is the URL-component form.
-    const forms = storedValueForms(['a^b@c d-placeholder']);
-    expect(forms).toContain('a%5Eb@c%20d-placeholder');
-    expect(forms).toContain('a^b@c%20d-placeholder');
+    // `{` is escaped in a path only and `@` stays there, so the two path forms, the query form
+    // and the URL-component form are four different strings.
+    const value = 'a^b{c@d e-placeholder';
+    const forms = storedValueForms([value]);
+    const path = 'a%5Eb%7Bc@d%20e-placeholder';
+    const pathKeepingCaret = 'a^b%7Bc@d%20e-placeholder';
+    const query = 'a^b{c@d%20e-placeholder';
+    expect(new Set([path, pathKeepingCaret, query, encodeURIComponent(value)]).size).toBe(4);
+    expect(forms).toContain(path);
+    expect(forms).toContain(pathKeepingCaret);
+    expect(forms).toContain(query);
   });
 
   it('a host name with letters outside ASCII in lower case, as a domain the engine lower-cases is written', () => {
@@ -258,9 +265,9 @@ describe('the parser forms that depend on the runtime', () => {
 describe('the derived forms follow the values', () => {
   it('two stores with different values mask each their own, one after the other', () => {
     const one = storeWith('First Placeholder 0000');
-    const two = storeWith('Second Placeholder 1111');
+    const two = storeWith('Second Placeholder 2222');
     const encodedOne = encodeURIComponent('First Placeholder 0000');
-    const encodedTwo = encodeURIComponent('Second Placeholder 1111');
+    const encodedTwo = encodeURIComponent('Second Placeholder 2222');
     expect(one.maskSecrets(encodedOne)).not.toContain('First');
     expect(two.maskSecrets(encodedTwo)).not.toContain('Second');
     expect(one.maskSecrets(encodedTwo)).toContain('Second');
