@@ -703,17 +703,24 @@ export function exportMaskValues(values: readonly string[]): string[] {
 }
 
 /** Characters the URL parser percent-encodes in a path, beyond controls and non-ASCII. */
-const PATH_ENCODED = new Set([' ', '"', '#', '<', '>', '?', '`', '{', '}']);
+const PATH_ENCODED = new Set([' ', '"', '#', '<', '>', '?', '^', '`', '{', '}']);
 /** Characters the URL parser percent-encodes in the query of an http(s) URL, beyond controls and non-ASCII. */
 const QUERY_ENCODED = new Set([' ', '"', '#', '<', '>', '\'']);
+/** What the URL parser drops from its input before it reads it. */
+const PARSER_DROPPED = new Set(['\t', '\n', '\r']);
 
-/** `value` as the URL parser writes it into a path or a query: the set's characters, controls
- *  and non-ASCII as UTF-8 percent-escapes in upper case. `undefined` for a lone surrogate. */
-function parserEncoded(value: string, set: ReadonlySet<string>): string | undefined {
+/** `value` as the URL parser writes it into an http(s) path or query: tabs and line breaks
+ *  dropped, in a path a backslash read as `/`, the set's characters, other controls and non-ASCII
+ *  as UTF-8 percent-escapes in upper case. `undefined` for a lone surrogate. */
+function parserEncoded(value: string, set: ReadonlySet<string>, inPath: boolean): string | undefined {
   let out = '';
   for (const ch of value) {
+    if (PARSER_DROPPED.has(ch)) continue;
+    if (inPath && ch === '\\') { out += '/'; continue; }
     const code = ch.codePointAt(0) ?? 0;
-    if (code < 0x20 || code > 0x7e || set.has(ch)) {
+    // An ASCII character is escaped here: `encodeURIComponent` leaves some of the set as they are (`'`).
+    if (code <= 0x7f && (code < 0x20 || code === 0x7f || set.has(ch))) out += `%${code.toString(16).toUpperCase().padStart(2, '0')}`;
+    else if (code > 0x7f) {
       try { out += encodeURIComponent(ch); } catch { return undefined; }
     } else out += ch;
   }
@@ -721,8 +728,12 @@ function parserEncoded(value: string, set: ReadonlySet<string>): string | undefi
 }
 
 /** A property of a stored JSON value whose string values are credentials (`pass` of a mail
- *  account, `access_token`/`refresh_token` of a sign-in), at any depth. */
-const BLOB_CREDENTIAL_PROPERTY = /key|secret|token|pass|credential/i;
+ *  account, `access_token`/`refresh_token` of a sign-in), at any depth; a property that only
+ *  describes one (its type, its endpoint, when it expires) is none. */
+const BLOB_CREDENTIAL_PROPERTY = /token|secret|password|^pass$|assertion|api_?key|access_?key|private_?key|jwt|^key$|credential/i;
+const BLOB_DESCRIPTIVE_PROPERTY = /(?:_?type|_?expires_?(?:at|in)|_?auth_?method|_?endpoint|_?ur[il]|_?hint|_?format|_?id)$/i;
+/** Shorter strings under a credential name are not taken: a flag or a code, not a credential. */
+const BLOB_LEAF_MIN = 8;
 
 /** The strings of a stored JSON value held under a credential-named property, at any depth;
  *  none for a value that is not a JSON object or array. The other leaves (an address, a date,
@@ -732,10 +743,12 @@ function blobCredentialLeaves(value: string): string[] {
   try { parsed = JSON.parse(value); } catch { return []; }
   const out: string[] = [];
   const walk = (v: unknown, under: boolean): void => {
-    if (typeof v === 'string') { if (under && v.length >= 2) out.push(v); return; }
+    if (typeof v === 'string') { if (under && v.length >= BLOB_LEAF_MIN) out.push(v); return; }
     if (Array.isArray(v)) { for (const x of v) walk(x, under); return; }
     if (v !== null && typeof v === 'object') {
-      for (const [k, x] of Object.entries(v as Record<string, unknown>)) walk(x, under || BLOB_CREDENTIAL_PROPERTY.test(k));
+      for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+        walk(x, under || (BLOB_CREDENTIAL_PROPERTY.test(k) && !BLOB_DESCRIPTIVE_PROPERTY.test(k)));
+      }
     }
   };
   walk(parsed, false);
@@ -747,10 +760,12 @@ function blobCredentialLeaves(value: string): string[] {
  * included: each value and each credential inside a stored JSON value
  * ({@link blobCredentialLeaves}), and of each of these JSON-escaped once and twice, base64 and
  * base64url (also the runs a value decides inside a longer encoded text, {@link shiftedBase64}),
- * URL-component-encoded, as the URL parser writes it into a path or a query, and as a host name
- * (lower case, and its ASCII form). Forms a model chooses (a value split, reversed or encoded on
- * its own) are not derived. `credentialsInside: false` for values whose credentials inside are
- * already listed on their own (the engine's env values, whose top-level names an operator chose).
+ * URL-component-encoded, and as the URL parser writes it into a path or a query. A value that
+ * can be a host name also as the parser writes a host: in lower case and in its ASCII form, but
+ * not as an IPv4 address the parser reads a number as. Forms a model chooses (a value split,
+ * reversed or encoded on its own) are not derived. `credentialsInside: false` for values whose
+ * credentials inside are already listed on their own (the engine's env values, whose top-level
+ * names an operator chose).
  */
 export function storedValueForms(values: readonly string[], opts?: { credentialsInside?: boolean }): string[] {
   const inside = opts?.credentialsInside ?? true;
@@ -770,14 +785,14 @@ export function storedValueForms(values: readonly string[], opts?: { credentials
         out.add(shifted);
         out.add(shifted.replace(/\+/g, '-').replace(/\//g, '_'));
       }
-      for (const set of [PATH_ENCODED, QUERY_ENCODED]) {
-        const encoded = parserEncoded(c, set);
-        if (encoded !== undefined) out.add(encoded);
+      for (const [set, inPath] of [[PATH_ENCODED, true], [QUERY_ENCODED, false]] as const) {
+        const encoded = parserEncoded(c, set, inPath);
+        if (encoded !== undefined && encoded.length >= 2) out.add(encoded);
       }
-      out.add(c.toLowerCase());
       if (HOST_NAME_CHARS.test(c)) {
+        out.add(c.toLowerCase());
         const ascii = domainToASCII(c);
-        if (ascii.length >= 2) out.add(ascii);
+        if (ascii.length >= 2 && !IPV4.test(ascii)) out.add(ascii);
       }
     }
   }
@@ -787,12 +802,12 @@ export function storedValueForms(values: readonly string[], opts?: { credentials
 /** Below this length a derived form is masked only as a whole token (`wholeTokenBelow`). */
 const DERIVED_WHOLE_TOKEN_BELOW = 8;
 
-/** The derived forms of the last value list asked for, so a mask on every result does not
+/** The derived forms of the last value lists asked for, so a mask on every result does not
  *  derive them again for the same values. */
 let formsCache: { key: string; derived: string[] } | undefined;
 
 function derivedForms(stored: readonly string[], env: readonly string[]): string[] {
-  const key = `${stored.join('\u0000')}\u0001${env.join('\u0000')}`;
+  const key = JSON.stringify([stored, env]);
   if (formsCache?.key !== key) {
     const own = new Set([...stored, ...env]);
     const forms = [...storedValueForms(stored), ...storedValueForms(env, { credentialsInside: false })];

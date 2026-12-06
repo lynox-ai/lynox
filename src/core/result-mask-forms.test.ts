@@ -89,12 +89,83 @@ describe('a short derived form is masked only as a whole token', () => {
   });
 });
 
+describe('the forms as the URL parser writes them', () => {
+  // `@`, `/`, `:` and `'` stay as written in a path; `encodeURIComponent` would escape them.
+  const VALUE = "pl@ce/x:y'z^w`Q";
+
+  it('in a path: the parser\'s own form, which no other encoder writes', () => {
+    const path = new URL(`https://api.example.com/v1/${VALUE}`).pathname.slice('/v1/'.length);
+    expect(path).not.toBe(encodeURIComponent(VALUE));
+    expect(storedValueForms([VALUE])).toContain(path);
+    // Masked whole; a form of 16 characters or more keeps its last four in the mask, as everywhere.
+    expect(storeWith(VALUE).maskSecrets(`GET /v1/${path}`)).toBe(`GET /v1/***${path.slice(-4)}`);
+  });
+
+  it('in a query: the parser\'s own form, which differs from the path form', () => {
+    const query = new URL(`https://api.example.com/v1?k=${VALUE}`).search.slice('?k='.length);
+    const path = new URL(`https://api.example.com/v1/${VALUE}`).pathname.slice('/v1/'.length);
+    expect(query).not.toBe(path);
+    expect(storedValueForms([VALUE])).toContain(query);
+    expect(storeWith(VALUE).maskSecrets(`GET /v1?k=${query}`)).toBe(`GET /v1?k=***${query.slice(-4)}`);
+  });
+
+  it('without the tabs and line breaks the parser drops, and with a backslash read as a slash in a path', () => {
+    const value = 'tab\tbreak\nback\\slash-0000';
+    const path = new URL(`https://api.example.com/${value}`).pathname.slice(1);
+    expect(storedValueForms([value])).toContain(path);
+  });
+});
+
+describe('the mask does not take for a stored value what only resembles one', () => {
+  it('a number is not masked as the IPv4 address the host parser would read it as', () => {
+    const store = storeWith('12345678');
+    expect(store.maskSecrets('server 0.188.97.78 and 10.0.1.0 answered')).toBe('server 0.188.97.78 and 10.0.1.0 answered');
+  });
+
+  it('a field that only describes a credential is not one: its type, its endpoint, its id', () => {
+    const store = storeWith(JSON.stringify({ token_type: 'Bearer', token_uri: 'https://oauth2.example.com/token', key_id: 'placeholder-key-id-0', private_key: 'zzzz-zzzz-zzzz-zzzz-zzzz' }));
+    const text = 'POST https://oauth2.example.com/token with Authorization: Bearer x, key placeholder-key-id-0';
+    expect(store.maskSecrets(text)).toBe(text);
+    expect(store.maskSecrets('signed with zzzz-zzzz-zzzz-zzzz-zzzz')).not.toContain('zzzz-zzzz-zzzz');
+  });
+
+  it('a credential nested deeper inside a stored JSON value is taken too', () => {
+    const store = storeWith(JSON.stringify({ account: { auth: { refresh_token: 'placeholder-refresh-0000' } } }));
+    expect(store.maskSecrets('refresh with placeholder-refresh-0000')).not.toContain('placeholder-refresh');
+  });
+
+  it('a value that cannot be a host name has no lower-case form', () => {
+    expect(storedValueForms(['Pl ace-Holder'])).not.toContain('pl ace-holder');
+  });
+});
+
+describe('the derived forms follow the values', () => {
+  it('two stores with different values mask each their own, one after the other', () => {
+    const one = storeWith('First Placeholder 0000');
+    const two = storeWith('Second Placeholder 1111');
+    const encodedOne = encodeURIComponent('First Placeholder 0000');
+    const encodedTwo = encodeURIComponent('Second Placeholder 1111');
+    expect(one.maskSecrets(encodedOne)).not.toContain('First');
+    expect(two.maskSecrets(encodedTwo)).not.toContain('Second');
+    expect(one.maskSecrets(encodedTwo)).toContain('Second');
+  });
+
+  it('a derived form of eight characters is masked inside a word, one of seven only alone', () => {
+    // The parser path form of a value with one space is two characters longer than the value.
+    const seven = storeWith('A b3X');     // path form `A%20b3X`: 7 characters
+    const eight = storeWith('A b3XY');    // path form `A%20b3XY`: 8 characters
+    expect(seven.maskSecrets('xA%20b3Xy')).toBe('xA%20b3Xy');
+    expect(seven.maskSecrets('x A%20b3X y')).toBe('x *** y');
+    expect(eight.maskSecrets('xA%20b3XYy')).toBe('x***y');
+  });
+});
+
 describe('storedValueForms', () => {
-  it('holds the value, its parser path form and its lower case', () => {
-    const forms = storedValueForms(['A b']);
+  it('holds the value, its parser path form, and a host-capable value\'s lower case', () => {
+    const forms = storedValueForms(['A b', 'Host-Placeholder']);
     expect(forms).toContain('A b');
     expect(forms).toContain('A%20b');
-    expect(forms).toContain('a b');
+    expect(forms).toContain('host-placeholder');
   });
 
   it('CONTROL: a text without any stored value is unchanged', () => {
