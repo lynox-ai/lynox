@@ -5,7 +5,8 @@ vi.mock('node:dns/promises', () => ({
 }));
 
 import dns from 'node:dns/promises';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
@@ -18,6 +19,7 @@ import { SecretStore } from './secret-store.js';
 import { WorkerLoop } from './worker-loop.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
 import { BULK_MAX_SOURCE_BYTES } from './bulk-plan.js';
+import { EXPORT_TABLES } from './export-tables.js';
 import { setPinnedTransportForTests, type PinnedTransportInput } from './network-guard.js';
 import { createToolContext } from './tool-context.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
@@ -87,6 +89,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
     ackHosts: undefined,
     attach: async (_u, headers) => { headers['authorization'] = 'Basic fixture'; return { id: 'fixture', grantId: 'grant-1' }; },
     rateLimit: () => profileLimit,
+    rateLimitFreesInMs: () => null,
     scan: detectSecretInContent,
     connectedAccount: () => false,
     recordRead: null,
@@ -170,6 +173,65 @@ describe('reading a list', () => {
     }
   });
 
+  it('a loop that no longer holds its trigger\'s run lease does not close the list it read, and says it was displaced', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      const out = await runBulkPreview(id, deps({ underLease: () => false }));
+      expect(out).toMatchObject({ status: 'halted', displaced: true });
+      expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null });
+      expect(ledger.getListRun(id)!.state).toBe('pending');
+    } finally {
+      restore();
+    }
+  });
+
+  it('a loop that holds the lease closes the list with the write it handed the lease', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      const seen: Array<string | null> = [];
+      const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; } }));
+      expect(out.status).toBe('done');
+      expect(seen).toEqual([null, BULK_HALT_REASONS.listed]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('a loop that no longer holds the lease does not close the preview it read, and says it was displaced', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      await runBulkPreview(id, deps());
+      expect(ledger.resumePreview(id).ok).toBe(true);
+      const out = await runBulkPreview(id, deps({ underLease: () => false }));
+      expect(out).toMatchObject({ status: 'halted', displaced: true });
+      expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null, unread: 0 });
+    } finally {
+      restore();
+    }
+  });
+
+  it('a loop that holds the lease closes the preview with the write it handed the lease', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      await runBulkPreview(id, deps());
+      expect(ledger.resumePreview(id).ok).toBe(true);
+      const seen: string[] = [];
+      const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.phase); write(); seen.push(ledger.getStatus(id)!.phase); return true; } }));
+      expect(out.status).toBe('done');
+      expect(seen).toEqual(['planned', 'previewed']);
+    } finally {
+      restore();
+    }
+  });
+
   it('is refused by the stored contract alone: the page query is granted only on the in-memory copy', async () => {
     const s = shop(3);
     const restore = serve(s);
@@ -214,6 +276,29 @@ describe('reading a list', () => {
       await runBulkPreview(id, deps());
       expect(ledger.getStatus(id)!.invalidReasons).toEqual({ list_item_mismatch: 1 });
       expect(ledger.getStatus(id)!.changes.update).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  // An external run never creates (see bulk-external-apply.test.ts, „an external run never
+  // creates“): a listed element the host no longer has when it is read is refused, not planned
+  // as an entry to add, so no undo of the run can remove one.
+  it('refuses a listed target the host no longer has when it is read, rather than planning a create', async () => {
+    const s = shop(3);
+    const restore = serve(s);
+    try {
+      const id = startedList();
+      await runBulkPreview(id, deps());
+      // Listed, then gone before its own read.
+      s.items.delete(2);
+      expect(ledger.resumePreview(id).ok).toBe(true);
+      expect((await runBulkPreview(id, deps())).status).toBe('done');
+      const rows = engineDb.getDb().prepare('SELECT seq, change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id);
+      expect(rows).toEqual([
+        { seq: 0, change: 'update', error: null }, { seq: 1, change: 'invalid', error: 'not_found' }, { seq: 2, change: 'update', error: null },
+      ]);
+      expect(ledger.getStatus(id)!.changes.create).toBe(0);
     } finally {
       restore();
     }
@@ -440,11 +525,23 @@ describe('records the list does not need', () => {
     try {
       const id = startedList();
       expect((await runBulkPreview(id, deps())).status).toBe('halted');
-      expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.listTooLarge });
+      expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.listTooLarge, applied: 0, sentUnknown: 0 });
       expect(ledger.getListRun(id)!.state).toBe('pending');
     } finally {
       restore();
     }
+  });
+
+  // The page says of this halt "lynox changed nothing" (U-186): it holds because the halt is only
+  // set while a list is read, which only a run planned and never approved does.
+  it('is set only by the list read, which reads only a run that was never approved', async () => {
+    const SRC = fileURLToPath(new URL('.', import.meta.url));
+    const sites = readdirSync(SRC).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
+      .filter((f) => readFileSync(`${SRC}${f}`, 'utf8').includes('halt(BULK_HALT_REASONS.listTooLarge)'));
+    expect(sites).toEqual(['bulk-preview.ts']);
+    const id = startedList();
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'approved' WHERE id = ?`).run(id);
+    expect((await runBulkPreview(id, deps())).status).toBe('refused');
   });
 });
 
@@ -541,6 +638,36 @@ describe('a planned description on a list run (PRD shopify-preset §20.2 item 5,
     const id = await previewed({ description: '<p>New <a href="https://Evil.Example./x">deal</a></p>' });
     // The host as the check read it: lower case, the trailing dot dropped.
     expect(ledger.getPreview(id).map((t) => [t.error, t.linkDomain])).toEqual([['new_link_domain', 'evil.example'], ['new_link_domain', 'evil.example']]);
+  });
+
+  it('stores the refused link\'s domain encrypted, never in plain text, in a column the export map lists as encrypted', async () => {
+    await previewed({ description: '<p>New <a href="https://evil.example/x">deal</a></p>' });
+    const listed = EXPORT_TABLES['engine.db'].include;
+    const db = engineDb.getDb();
+    // Every column of the ledger's tables that holds a value as the store encrypts it, as written by
+    // the run above, must be in the map: the map is what migration and the keyless check read.
+    const holding: string[] = [];
+    for (const table of ['bulk_runs', 'bulk_targets']) {
+      const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+      for (const col of cols) {
+        const n = (db.prepare(`SELECT count(*) AS n FROM ${table} WHERE typeof("${col}") = 'text' AND "${col}" GLOB 'enc:*'`).get() as { n: number }).n;
+        if (n > 0) holding.push(`${table}.${col}`);
+      }
+    }
+    expect(holding).toContain('bulk_targets.link_domain');
+    const cells = db.prepare(`SELECT link_domain FROM bulk_targets WHERE link_domain IS NOT NULL`).all() as Array<{ link_domain: string }>;
+    expect(cells.length).toBeGreaterThan(0);
+    for (const { link_domain } of cells) expect(engineDb.dec(link_domain)).toBe('evil.example');
+    // Nowhere in either table in plain text.
+    for (const table of ['bulk_runs', 'bulk_targets']) {
+      const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+      for (const col of cols) {
+        const n = (db.prepare(`SELECT count(*) AS n FROM ${table} WHERE typeof("${col}") = 'text' AND instr("${col}", 'evil.example') > 0`).get() as { n: number }).n;
+        expect(n, `${table}.${col}`).toBe(0);
+      }
+    }
+    const unlisted = holding.filter((tc) => { const [t, c] = tc.split('.') as [string, string]; return !(listed[t]?.encrypted ?? []).includes(c); });
+    expect(unlisted).toEqual([]);
   });
 
   it('keeps no domain a plan spells only percent-encoded (1010)', async () => {

@@ -107,17 +107,41 @@ let _reservedInFlightUSD = 0;
  * cap still applies, and a daily or monthly cap that is set can no longer be
  * checked: every run is refused with that reason instead of running unchecked.
  */
-export function configurePersistentBudget(opts: {
-  costProvider: CostQueryProvider | null;
+export function configurePersistentBudget(opts: { costProvider: CostQueryProvider | null } & PersistentCaps): void {
+  _costProvider = opts.costProvider;
+  _configured = true;
+  setPersistentCaps(opts);
+}
+
+/** The persistent caps a run's headroom can come from. */
+export type BudgetCapName = 'daily' | 'monthly';
+
+/** The caps {@link setPersistentCaps} takes; an absent cap falls back to its default. */
+export interface PersistentCaps {
   sessionCapUSD?: number | undefined;
   dailyCapUSD?: number | undefined;
   monthlyCapUSD?: number | undefined;
-}): void {
-  _costProvider = opts.costProvider;
-  _configured = true;
-  _maxSessionCostUSD = opts.sessionCapUSD ?? DEFAULT_SESSION_COST_USD;
-  _dailyCapUSD = opts.dailyCapUSD ?? DEFAULT_DAILY_CAP_USD;
-  _monthlyCapUSD = opts.monthlyCapUSD ?? DEFAULT_MONTHLY_CAP_USD;
+  /** The caps an environment variable set: the owner cannot change those in the settings. */
+  setByEnv?: readonly BudgetCapName[] | undefined;
+}
+
+let _capsSetByEnv: readonly BudgetCapName[] = [];
+
+/**
+ * Set the caps without touching the cost provider or the runs in flight. Boot sets them
+ * through {@link configurePersistentBudget}; a config reload sets them again here, so a cap
+ * the owner changes takes effect for the next run without a restart.
+ */
+export function setPersistentCaps(caps: PersistentCaps): void {
+  _maxSessionCostUSD = caps.sessionCapUSD ?? DEFAULT_SESSION_COST_USD;
+  _dailyCapUSD = caps.dailyCapUSD ?? DEFAULT_DAILY_CAP_USD;
+  _monthlyCapUSD = caps.monthlyCapUSD ?? DEFAULT_MONTHLY_CAP_USD;
+  _capsSetByEnv = caps.setByEnv ?? [];
+}
+
+/** True when an environment variable set this cap, so changing it in the settings has no effect. */
+export function budgetCapSetByEnv(cap: BudgetCapName): boolean {
+  return _capsSetByEnv.includes(cap);
 }
 
 /**
@@ -328,12 +352,34 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
 }
 
 /**
+ * Every reservation {@link reservePersistentBudget} handed out that still holds money, by
+ * identity. A run's cost guard is told its budget is already held against the caps only by an
+ * object in here (see {@link isHeldReservation}), so a plain object with the same fields, built
+ * anywhere else or decoded from a request, is not one. ⚠ Only {@link releaseReservation} takes one
+ * out; a release by amount ({@link releasePersistentBudget}) gives the money back and leaves the
+ * object in, so an object that is handed on must be given back through `releaseReservation`.
+ */
+const _held = new WeakSet<PersistentBudgetReservation>();
+
+/** Whether `r` is a reservation this module issued and that `releaseReservation` has not given back. */
+export function isHeldReservation(r: unknown): r is PersistentBudgetReservation {
+  return typeof r === 'object' && r !== null && _held.has(r as PersistentBudgetReservation);
+}
+
+/** Give back a reservation by the object it was issued as; a second call is a no-op. */
+export function releaseReservation(r: PersistentBudgetReservation): void {
+  if (!_held.delete(r)) return;
+  releasePersistentBudget(r.reservedUSD);
+}
+
+/**
  * Admission control for parallel background dispatch. Projects `estimatedCostUSD`
  * (a run's WORST case) on top of recorded spend AND already-reserved in-flight
  * cost, then admits only if the projection stays within the caps — so a tick
  * that fires N due tasks at once can't collectively overshoot. On admission the
  * estimate is held in the module accumulator (visible to the next task in the
- * same synchronous tick); the caller MUST {@link releasePersistentBudget} it
+ * same synchronous tick); the caller MUST give it back — with {@link releaseReservation} when the
+ * object is handed on, else {@link releasePersistentBudget} —
  * once the run's actual cost has landed in the provider.
  *
  * Worst-case reservation is deliberate: it can defer a would-be-cheap task when
@@ -352,20 +398,32 @@ export function reservePersistentBudget(estimatedCostUSD: number): PersistentBud
   }
   const projectedToday = spend.todayCost + _reservedInFlightUSD + estimatedCostUSD;
   const projectedMonth = spend.monthCost + _reservedInFlightUSD + estimatedCostUSD;
+  // What a refused caller is told is left: from these same figures, the tighter cap's, never
+  // negative (spend can exceed a cap lowered mid-month).
+  const leftToday = _dailyCapUSD - spend.todayCost - _reservedInFlightUSD;
+  const leftMonth = _monthlyCapUSD - spend.monthCost - _reservedInFlightUSD;
+  const tighter = leftMonth < leftToday
+    ? { cap: 'monthly' as const, capUSD: _monthlyCapUSD, headroomUSD: Math.max(0, leftMonth) }
+    : { cap: 'daily' as const, capUSD: _dailyCapUSD, headroomUSD: Math.max(0, leftToday) };
   if (_dailyCapUSD < Infinity && projectedToday > _dailyCapUSD) {
     return {
       allowed: false, reservedUSD: 0,
       reason: `Daily spending cap ($${_dailyCapUSD}) would be exceeded by in-flight tasks.`,
+      ...tighter,
     };
   }
   if (_monthlyCapUSD < Infinity && projectedMonth > _monthlyCapUSD) {
     return {
       allowed: false, reservedUSD: 0,
       reason: `Monthly spending cap ($${_monthlyCapUSD}) would be exceeded by in-flight tasks.`,
+      ...tighter,
     };
   }
   _reservedInFlightUSD += estimatedCostUSD;
-  return { allowed: true, reservedUSD: estimatedCostUSD };
+  // Frozen: the amount a guard compares against and `releaseReservation` gives back is fixed.
+  const reservation: PersistentBudgetReservation = Object.freeze({ allowed: true, reservedUSD: estimatedCostUSD });
+  _held.add(reservation);
+  return reservation;
 }
 
 /**
@@ -406,6 +464,23 @@ export function persistentBudgetHeadroom(): number | null {
   return Math.max(0, Math.min(...remaining));
 }
 
+/**
+ * The caps to wait for before a run of `needUSD` can have its full room again: every cap
+ * whose room after recorded spend is below `needUSD` (both when both are). Empty when
+ * waiting does not give that room back: no cap is short on spend (runs still in flight took
+ * the room, and they hand it back when they settle), or a short cap is itself below
+ * `needUSD`, so a new day or month does not make it enough.
+ */
+export function budgetCapsToWaitFor(needUSD: number): readonly BudgetCapName[] {
+  const spend = computeRecordedSpend();
+  if (!spend) return [];
+  const short: Array<readonly [BudgetCapName, number]> = [];
+  if (_dailyCapUSD - spend.todayCost < needUSD) short.push(['daily', _dailyCapUSD]);
+  if (_monthlyCapUSD - spend.monthCost < needUSD) short.push(['monthly', _monthlyCapUSD]);
+  if (short.some(([, cap]) => cap < needUSD)) return [];
+  return short.map(([name]) => name);
+}
+
 /** Release a reservation held by {@link reservePersistentBudget}. */
 export function releasePersistentBudget(reservedUSD: number): void {
   if (reservedUSD <= 0) return;
@@ -436,4 +511,5 @@ export function resetPersistentBudget(): void {
   _reservedInFlightUSD = 0;
   _dailyCapUSD = DEFAULT_DAILY_CAP_USD;
   _monthlyCapUSD = DEFAULT_MONTHLY_CAP_USD;
+  _capsSetByEnv = [];
 }

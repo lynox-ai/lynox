@@ -91,6 +91,10 @@ export type RestoreOutcome =
 	| { kind: 'ask'; reason: string; mismatch: boolean }
 	/** Another restore is running on the engine (`restore_in_progress`): this one was not started. */
 	| { kind: 'running' }
+	/** A migration import is running on the engine (`import_in_progress`): this restore was not started. */
+	| { kind: 'import_running' }
+	/** The restore lock is held by a process the engine cannot check (`restore_lock_unchecked`): waiting does not end it. */
+	| { kind: 'lock_unchecked' }
 	| { kind: 'failed'; error: string | undefined };
 
 /**
@@ -110,6 +114,8 @@ export async function requestRestore(apiBase: string, backupId: string, allowUnv
 	}
 	if (data.code === 'unverified_backup' && !allowUnverified) return { kind: 'ask', reason: data.error ?? '', mismatch: data.provenance === 'mismatch' };
 	if (data.code === 'restore_in_progress') return { kind: 'running' };
+	if (data.code === 'import_in_progress') return { kind: 'import_running' };
+	if (data.code === 'restore_lock_unchecked') return { kind: 'lock_unchecked' };
 	return { kind: 'failed', error: data.error };
 }
 

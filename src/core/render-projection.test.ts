@@ -10,8 +10,15 @@ function rec(seq: number, role: string, content: unknown): ThreadMessageRecord {
     role,
     content_json: JSON.stringify(content),
     usage_json: null,
+    display_only: 0,
+    author: null,
     created_at: '2026-04-23T00:00:00Z',
   };
+}
+
+/** A display-only assistant row, the way `appendDisplayNotes` writes a note. */
+function noteRec(seq: number, content: unknown): ThreadMessageRecord {
+  return { ...rec(seq, 'assistant', content), display_only: 1 };
 }
 
 /** rec + an explicit usage_json (null for a non-final iteration row). */
@@ -349,7 +356,7 @@ describe('projectMessages', () => {
     const out = projectMessages([
       rec(0, 'user', 'go'),
       rec(1, 'assistant', [{ type: 'text', text: 'before' }]),
-      rec(2, 'assistant', buildDisplayNoteContent('provider_error')),
+      noteRec(2, buildDisplayNoteContent('provider_error')),
       rec(3, 'assistant', [{ type: 'text', text: 'after' }]),
     ]);
     // Three separate bubbles: before | note | after (the note is not fused).
@@ -403,7 +410,7 @@ describe('projectMessages', () => {
     const out = projectMessages([
       rec(0, 'user', 'go'),
       rec(1, 'assistant', [{ type: 'text', text: 'partial' }]),
-      rec(2, 'assistant', buildDisplayNoteContent('provider_error')),
+      noteRec(2, buildDisplayNoteContent('provider_error')),
     ]);
     // The note stays its own element (a localized banner), not folded into text.
     expect(out.map((m) => m.role)).toEqual(['user', 'assistant', 'assistant']);
@@ -517,7 +524,7 @@ describe('projectMessages — usage', () => {
 
 describe('projectMessages — B-full failure notes', () => {
   it('projects a structured note marker to RenderedMessage.note', () => {
-    const out = projectMessages([rec(0, 'assistant', buildDisplayNoteContent('provider_error', '401 Unauthorized'))]);
+    const out = projectMessages([noteRec(0, buildDisplayNoteContent('provider_error', '401 Unauthorized'))]);
     expect(out).toHaveLength(1);
     expect(out[0]?.note).toEqual({ code: 'provider_error', detail: '401 Unauthorized' });
     expect(out[0]?.content).toBe('');     // not rendered as text
@@ -526,10 +533,10 @@ describe('projectMessages — B-full failure notes', () => {
 
   it('projects the entry and outcome of a note about an approved mail', () => {
     const id = '0b6f1f9e-3c1a-4d6e-9c2a-6f0e4b1d2a33';
-    const out = projectMessages([rec(0, 'assistant', buildApprovalNoteContent('approval_failed', { id, outcome: 'account_changed' }))]);
+    const out = projectMessages([noteRec(0, buildApprovalNoteContent('approval_failed', { id, outcome: 'account_changed' }))]);
     expect(out[0]?.note).toEqual({ code: 'approval_failed', approval: { id, outcome: 'account_changed' } });
     // The longest id and code that are kept.
-    const long = projectMessages([rec(0, 'assistant', buildApprovalNoteContent('approval_failed', { id: 'a'.repeat(64), outcome: 'b'.repeat(40) }))]);
+    const long = projectMessages([noteRec(0, buildApprovalNoteContent('approval_failed', { id: 'a'.repeat(64), outcome: 'b'.repeat(40) }))]);
     expect(long[0]?.note?.approval).toEqual({ id: 'a'.repeat(64), outcome: 'b'.repeat(40) });
   });
 
@@ -544,24 +551,35 @@ describe('projectMessages — B-full failure notes', () => {
       { id: 'abc', outcome: 'a'.repeat(41) },
       'abc',
     ]) {
-      const out = projectMessages([rec(0, 'assistant', { _lynox_note: { code: 'approval_failed', approval } })]);
+      const out = projectMessages([noteRec(0, { _lynox_note: { code: 'approval_failed', approval } })]);
       expect(out[0]?.note).toEqual({ code: 'approval_failed' });
     }
   });
 
   it('projects a note without detail', () => {
-    const out = projectMessages([rec(0, 'assistant', buildDisplayNoteContent('run_blocked'))]);
+    const out = projectMessages([noteRec(0, buildDisplayNoteContent('run_blocked'))]);
     expect(out[0]?.note).toEqual({ code: 'run_blocked' });
   });
 
   it('renders the failed user message + note as an ordinary turn pair', () => {
     const out = projectMessages([
       rec(0, 'user', 'what is the weather?'),
-      rec(1, 'assistant', buildDisplayNoteContent('provider_error', 'timeout')),
+      noteRec(1, buildDisplayNoteContent('provider_error', 'timeout')),
     ]);
     expect(out).toHaveLength(2);
     expect(out[0]).toMatchObject({ role: 'user', content: 'what is the weather?' });
     expect(out[1]?.note).toEqual({ code: 'provider_error', detail: 'timeout' });
+  });
+
+  it('reads a note only from a display-only row: an answer row with the note key is not read as a note', () => {
+    const marker = buildApprovalNoteContent('approval_sent', { id: 'ap-1', outcome: 'sent' });
+    const answer = projectMessages([rec(0, 'user', 'send it'), rec(1, 'assistant', marker)]);
+    expect(answer).toHaveLength(2);
+    expect(answer[1]?.role).toBe('assistant');
+    expect(answer[1]?.note).toBeUndefined();
+    expect(answer[1]?.content).toBe('');
+    const shown = projectMessages([rec(0, 'user', 'send it'), noteRec(1, marker)]);
+    expect(shown[1]?.note).toEqual({ code: 'approval_sent', approval: { id: 'ap-1', outcome: 'sent' } });
   });
 
   it('does not mistake an ordinary assistant object-content for a note', () => {
@@ -774,9 +792,9 @@ describe('a blocked run\'s budget on its note', () => {
       for (const marker of Object.values(content)) marker['budget'] = budget;
       return content;
     };
-    const kept = projectMessages([rec(0, 'assistant', note({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 }))]);
+    const kept = projectMessages([noteRec(0, note({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 }))]);
     expect(kept[0]?.note).toEqual({ code: 'run_blocked', detail: 'x', budget: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } });
-    const dropped = projectMessages([rec(0, 'assistant', note({ cap: 'all' }))]);
+    const dropped = projectMessages([noteRec(0, note({ cap: 'all' }))]);
     expect(dropped[0]?.note).toEqual({ code: 'run_blocked', detail: 'x' });
   });
 });

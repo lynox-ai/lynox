@@ -13,8 +13,10 @@ vi.mock('./network-guard.js', async (importActual) => {
 
 import { WorkerLoop, extractWatchSignal, NOT_RUN_KEYS_MAX } from './worker-loop.js';
 import { WORKER_NOTICES, notRunReason, resetWhen } from './worker-notices.js';
+import type { RequestPrincipal } from './request-principal.js';
 import { admissionShortfall, configurePersistentBudget, releasePersistentBudget, resetPersistentBudget, reservePersistentBudget } from './session-budget.js';
 import { RunHistory } from './run-history.js';
+import { runAsHandRun, runAsTestRun } from './hand-run-door.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager as RealTaskManager } from './task-manager.js';
 import type { Engine } from './engine.js';
@@ -160,6 +162,14 @@ describe('a run the admission refused', () => {
     expect(router.sent[0]!.data, 'no thread to open').toBeUndefined();
     expect(router.sent[0]!.followUps).toBeUndefined();
     expect(lines.join(''), 'the log line stays').toContain('Not started');
+  });
+
+  it('refused at admission, a mandate\'s trigger tells the owner alone: there is no run it was for yet', async () => {
+    configurePersistentBudget({ costProvider: spendToday(100), dailyCapUSD: 100 });
+    const tm = makeTaskManager([makeTask({ created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA', confirmed_by: 'owner' })]);
+    const router = makeRouter();
+    await ticks(tm, router, 1);
+    expect(router.sent.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined]]);
   });
 
   it('less left under a cap not reached than a run is started with: told so, with the least it needs', async () => {
@@ -468,12 +478,78 @@ describe('a run the cap or a hook stopped inside the session', () => {
     }
   });
 
+  it('stopped in its run, the owner\'s trigger tells the owner\'s devices only', async () => {
+    const { router } = await runBlocked(blockedSession('Run blocked: x', undefined));
+    expect(router.sent.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined]]);
+  });
+
+  it('stopped in its run, a mandate\'s trigger tells the owner and that mandate, no other, the same notice', async () => {
+    const task = makeTask({ created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA', confirmed_by: 'owner' });
+    const { router } = await runBlocked(blockedSession('Run blocked: x', undefined), task);
+    expect(router.sent.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    expect(router.sent[1]!.body).toBe(router.sent[0]!.body);
+    expect(router.sent[1]!.title).toBe(router.sent[0]!.title);
+  });
+
+  // A test run by hand tells the owner nothing (the push filter drops it), so it must not mark the
+  // refusal as told either: once the owner stamps the proposal, the same cap refusing it at admission
+  // is still told to the owner. Mutation: mark it told from inside the test → the owner hears nothing.
+  it('a cap that stops a test run by hand is not marked told: the owner still hears of it once the proposal is stamped', async () => {
+    const task = makeTask({ created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA', confirmed_at: undefined });
+    const tm = makeTaskManager([task]);
+    const router = makeRouter();
+    const loop = new WorkerLoop(makeEngine(tm, blockedSession('Daily spending cap ($5) reached.', { cap: 'daily', limitUSD: 5, spentUSD: 5 })), router, 60_000);
+    const { restore } = quietStderr();
+    try {
+      const marker = loop.claimHandRunMinter()('task-1', { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' });
+      expect(await loop.runTriggerNow('task-1', marker)).toEqual({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(router.sent.map((m) => m.audience), 'the test tells its starter only').toEqual(['mandates']);
+      // The owner stamps it; the cap now refuses it at admission.
+      task.confirmed_at = '2026-01-01T00:00:00.000Z';
+      configurePersistentBudget({ costProvider: spendToday(5), dailyCapUSD: 5 });
+      await loop.tick();
+      expect(router.sent.slice(1).map((m) => [m.audience, m.title])).toEqual([['owner', '⚠ Daily Report did not run']]);
+    } finally {
+      restore();
+      loop.stop();
+    }
+  });
+
   it('a hook block: lynox\'s own sentence, the hook\'s text only in the log', async () => {
     const { tm, router, lines } = await runBlocked(blockedSession('Run blocked: tenant credit exhausted', undefined));
     expect(notRunCalls(tm)[0]![1]).toBe(`${EN.hookBlocked(false)} ${EN.notRunSkipped}`);
     expect(router.sent[0]!.title).toBe('⚠ Daily Report did not run');
     expect(router.sent[0]!.body).not.toContain('tenant credit');
     expect(lines.join(''), 'the reason is in the instance log').toContain('tenant credit exhausted');
+  });
+
+  it('nothing of the AI budget free: not_run with that reason, not a check before the run', async () => {
+    const session = { ...blockedSession('Run blocked: Nothing is left of the AI budget for this run right now.', undefined), getLastRunHoldExhausted: () => true } as unknown as Session;
+    const { tm, router } = await runBlocked(session);
+    expect(vi.mocked(tm.recordTaskRun).mock.calls.some((c) => c[2] === 'success'), 'never as a success').toBe(false);
+    expect(notRunCalls(tm)[0]![1]).toBe(`${EN.holdExhausted} ${EN.notRunSkipped}`);
+    expect(router.sent[0]!.body).not.toContain(EN.hookBlocked(false));
+    expect(router.sent[0]!.title).toBe('⚠ Daily Report did not run');
+  });
+
+  it('a hook block after a run with nothing of the AI budget free names the check again', async () => {
+    const tm = makeTaskManager([makeTask({ schedule_cron: '* * * * *' })]);
+    let hold = true;
+    const session = { ...blockedSession('Run blocked: x', undefined), getLastRunHoldExhausted: () => hold } as unknown as Session;
+    const loop = new WorkerLoop(makeEngine(tm, session), makeRouter(), 60_000);
+    const { restore } = quietStderr();
+    try {
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      hold = false;
+      vi.setSystemTime(new Date(Date.now() + 60_000));
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      restore();
+    }
+    expect(notRunCalls(tm).map((c) => c[1])).toEqual([`${EN.holdExhausted} ${EN.notRunSkipped}`, `${EN.hookBlocked(false)} ${EN.notRunSkipped}`]);
   });
 
   it('a cron a hook stops at two runs within the relog interval says so once in the log', async () => {
@@ -495,20 +571,28 @@ describe('a run the cap or a hook stopped inside the session', () => {
     expect(lines.filter((l) => l.includes('Did not run')), 'one log line').toHaveLength(1);
   });
 
-  it('a one-shot a cap stopped is due again when the cap opens, and says so', async () => {
-    const { tm } = await runBlocked(blockedSession('cap', { cap: 'daily', limitUSD: 5, spentUSD: 5 }), makeTask({ schedule_cron: undefined, source: 'task' }));
-    const call = notRunCalls(tm)[0]!;
-    expect(call[3]).toEqual({ retryAt: '2026-06-16T00:00:00.000Z' });
-    expect(call[1]).toContain('Next try tomorrow at');
-  });
-
-  it('a one-shot a hook stopped is due again in an hour', async () => {
-    const { tm } = await runBlocked(blockedSession('Run blocked: x', undefined), makeTask({ schedule_cron: undefined, source: 'task' }));
-    expect(notRunCalls(tm)[0]![3]).toEqual({ retryAt: '2026-06-15T13:00:00.000Z' });
+  // A one-shot stopped inside its run keeps the record it had before not_run existed: a success
+  // that ends it. Its answer is released by then; a retry would run it from the start without it.
+  it.each([
+    ['a cap', () => blockedSession('Daily spending cap ($5) reached.', { cap: 'daily', limitUSD: 5, spentUSD: 5 })],
+    ['a hook', () => blockedSession('Run blocked: x', undefined)],
+    ['nothing of the AI budget free', () => ({ ...blockedSession('Run blocked: x', undefined), getLastRunHoldExhausted: () => true }) as unknown as Session],
+    ['the content check', () => contentRefusedSession('⚠ Request blocked by content policy: x.')],
+  ])('a one-shot %s stopped in its run is recorded as before: a success with the session\'s sentence, no retry', async (_label, make) => {
+    const session = make();
+    const said = await (session.run as unknown as () => Promise<string>)();
+    vi.mocked(session.run).mockClear();
+    const { tm } = await runBlocked(session, makeTask({ schedule_cron: undefined, source: 'task' }));
+    expect(notRunCalls(tm), 'never not_run').toEqual([]);
+    const ends = vi.mocked(tm.recordTaskRun).mock.calls;
+    expect(ends).toHaveLength(1);
+    expect(ends[0]![1]).toBe(said);
+    expect(ends[0]![2]).toBe('success');
+    expect(ends[0]![3] ?? {}).not.toHaveProperty('retryAt');
   });
 });
 
-describe('a one-shot a hook stops, on a real schedule', () => {
+describe('a one-shot a hook stops, on a real schedule: ended as before, never run again', () => {
   let dir: string;
   let history: RunHistory;
   let engineDb: EngineDb;
@@ -533,7 +617,7 @@ describe('a one-shot a hook stops, on a real schedule', () => {
     if (!check()) throw new Error('until(): condition never held');
   }
 
-  it('is not run again at the next tick: its next run is the backoff', async () => {
+  it('ends with the session\'s sentence as its success, and the next tick starts no run', async () => {
     const t = tm.create({
       title: 'Once', taskType: 'scheduled', nextRunAt: '2020-01-01T00:00:00.000Z',
       createdBy: 'owner', confirmedAt: '2026-06-01T00:00:00.000Z', confirmedBy: 'owner',
@@ -541,10 +625,9 @@ describe('a one-shot a hook stops, on a real schedule', () => {
     const session = blockedSession('Run blocked: x', undefined);
     const loop = new WorkerLoop(makeEngine(tm as unknown as TaskManager, session), makeRouter(), 60_000);
     const { lines, restore } = quietStderr();
-    const before = Date.now();
     try {
       await loop.tick();
-      await until(() => tm.getTrigger(t.id)?.last_run_status === 'not_run');
+      await until(() => tm.getTrigger(t.id)?.last_run_status === 'success');
       await until(() => !(loop as unknown as { activeTasks: Map<string, unknown> }).activeTasks.has(t.id));
       await loop.tick();
       await new Promise((r) => setTimeout(r, 20));
@@ -553,14 +636,13 @@ describe('a one-shot a hook stops, on a real schedule', () => {
       loop.stop();
     }
     expect(session.run, 'the second tick started no run').toHaveBeenCalledTimes(1);
-    const next = Date.parse(tm.getTrigger(t.id)!.next_run_at!);
-    expect(next).toBeGreaterThanOrEqual(before + 60 * 60_000 - 1000);
-    expect(next).toBeLessThanOrEqual(Date.now() + 60 * 60_000);
-    expect(tm.getTrigger(t.id)!.status).toBe('open');
-    expect(lines.filter((l) => l.includes('Did not run')), 'one log line').toHaveLength(1);
+    const after = tm.getTrigger(t.id)!;
+    expect(after.status).toBe('completed');
+    expect(after.last_run_result).toBe('Run blocked: x');
+    expect(lines.filter((l) => l.includes('Did not run')), 'no not-run log line').toHaveLength(0);
   });
 
-  it('started by hand, keeps its schedule and is told to be started again by hand', async () => {
+  it('started by hand, keeps its schedule and records a success, as before', async () => {
     const at = '2030-01-01T00:00:00.000Z';
     const t = tm.create({
       title: 'Once', taskType: 'scheduled', nextRunAt: at,
@@ -570,15 +652,14 @@ describe('a one-shot a hook stops, on a real schedule', () => {
     const { restore } = quietStderr();
     try {
       expect(await loop.runTriggerNow(t.id)).toEqual({ ok: true });
-      await until(() => tm.getTrigger(t.id)?.last_run_status === 'not_run');
+      await until(() => tm.getTrigger(t.id)?.last_run_status === 'success');
     } finally {
       restore();
       loop.stop();
     }
     const after = tm.getTrigger(t.id)!;
     expect(after.next_run_at).toBe(at);
-    expect(after.last_run_result).toContain(EN.notRunByHand);
-    expect(after.last_run_result).not.toContain(EN.notRunWaits);
+    expect(after.last_run_result).toBe('Run blocked: x');
   });
 });
 
@@ -628,6 +709,48 @@ describe('a watch whose analysis was blocked', () => {
     expect(vi.mocked(tm.recordTaskRun).mock.calls[1]![2]).toBe('success');
     expect(tm.updateWatchConfig).toHaveBeenCalledTimes(1);
     expect(engine.escalateToUser).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('The price went from 10 to 12.') as unknown }));
+  });
+
+  // A watch's finding in a test run by hand escalates nothing: the escalation wakes the owner and
+  // every device past the worker's push filter. The test above is the counter-test: the same finding
+  // outside a test escalates. Mutation: escalate from a test run again → this fails.
+  it('a finding in a test run by hand escalates nothing; its record keeps it', async () => {
+    vi.useRealTimers();
+    const config = { url: URL, interval_minutes: 60, last_hash: hashOf('<p>old price 10</p>'), last_summary: 'The price is 10.' };
+    const task = makeTask({ id: 'w-t', title: 'Price', source: 'watch', schedule_cron: undefined, watch_config: JSON.stringify(config) });
+    const tm = makeTaskManager([task]);
+    const engine = makeEngine(tm, watchSession(() => false, 'The price went from 10 to 12.'));
+    const loop = new WorkerLoop(engine, makeRouter(), 60_000);
+    const fire = (loop as unknown as { executeWatch: (t: TriggerRecord) => Promise<void> }).executeWatch.bind(loop);
+    const { restore } = quietStderr();
+    try {
+      mockFetchPinned.mockResolvedValueOnce(new Response('<p>new price 12</p>', { status: 200 }));
+      await runAsHandRun('w-t', () => runAsTestRun('w-t', () => fire(task)));
+    } finally {
+      restore();
+    }
+    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('success');
+    expect(engine.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it('blocked for a mandate, tells the owner and that mandate, the same notice', async () => {
+    vi.useRealTimers();
+    const config = { url: URL, interval_minutes: 60, last_hash: hashOf('<p>old</p>'), last_summary: 'Old.' };
+    const task = makeTask({ id: 'w-m', title: 'Price', source: 'watch', schedule_cron: undefined, watch_config: JSON.stringify(config) });
+    const tm = makeTaskManager([task]);
+    const router = makeRouter();
+    const loop = new WorkerLoop(makeEngine(tm, watchSession(() => true, 'unused')), router, 60_000);
+    const fire = (loop as unknown as { executeWatch: (t: TriggerRecord, cap: number | null, starter: RequestPrincipal) => Promise<void> }).executeWatch.bind(loop);
+    const { restore } = quietStderr();
+    try {
+      mockFetchPinned.mockResolvedValueOnce(new Response('<p>new</p>', { status: 200 }));
+      await fire(task, null, { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' } as RequestPrincipal);
+    } finally {
+      restore();
+    }
+    expect(vi.mocked(tm.recordTaskRun).mock.calls[0]![2]).toBe('not_run');
+    expect(router.sent.map((m) => [m.audience, m.mandateId])).toEqual([['owner', undefined], ['mandates', 'TEST-GRANT-EVA']]);
+    expect(router.sent[1]!.body).toBe(router.sent[0]!.body);
   });
 
   it('on its first check names no last one', async () => {
@@ -683,8 +806,8 @@ function contentRefusedSession(said: string): Session {
 }
 
 describe('a task the content check refused', () => {
-  it('is recorded not_run with lynox\'s own sentence, never as a success, and a one-shot backs off', async () => {
-    const tm = makeTaskManager([makeTask({ schedule_cron: undefined, source: 'task' })]);
+  it('is recorded not_run with lynox\'s own sentence, never as a success, and a cron skips its time', async () => {
+    const tm = makeTaskManager([makeTask()]);
     const router = makeRouter();
     const loop = new WorkerLoop(makeEngine(tm, contentRefusedSession('⚠ Request blocked by content policy: x.')), router, 60_000);
     const { restore } = quietStderr();
@@ -696,8 +819,8 @@ describe('a task the content check refused', () => {
     }
     expect(vi.mocked(tm.recordTaskRun).mock.calls.some((c) => c[2] === 'success')).toBe(false);
     const call = notRunCalls(tm)[0]!;
-    expect(call[1]).toBe(`${EN.contentRefused} ${EN.contentNextTask} ${EN.logNamesReason} ${EN.notRunRetryAt(resetWhen(new Date('2026-06-15T13:00:00.000Z'), new Date(), 'en'))}`);
-    expect(call[3]).toEqual({ retryAt: '2026-06-15T13:00:00.000Z' });
+    expect(call[1]).toBe(`${EN.contentRefused} ${EN.contentNextTask} ${EN.logNamesReason} ${EN.notRunSkipped}`);
+    expect(call[3]).toBeUndefined();
     expect(router.sent).toHaveLength(1);
     expect(router.sent[0]!.title).toBe('⚠ Daily Report did not run');
     expect(router.sent[0]!.title).not.toContain('✓');
@@ -705,9 +828,10 @@ describe('a task the content check refused', () => {
 });
 
 describe('the edges', () => {
-  it('a webhook trigger stopped in its run is not given a one-shot\'s retry time', async () => {
+  it('a webhook trigger stopped in its run is not given a one-shot\'s retry time, and is told its event is not run again', async () => {
     // The due loop leaves webhook triggers to the drain, so the run is handed in directly: its
-    // work comes from the events it receives, not from a time of its own.
+    // work comes from the events it receives, not from a time of its own. The store makes no
+    // webhook trigger that runs here (each runs a workflow); this record is made by hand.
     const task = makeTask({ schedule_cron: undefined, source: 'webhook' });
     const tm = makeTaskManager([task]);
     const loop = new WorkerLoop(makeEngine(tm, blockedSession('Run blocked: x', undefined)), makeRouter(), 60_000);
@@ -720,7 +844,7 @@ describe('the edges', () => {
     }
     const call = notRunCalls(tm)[0]!;
     expect(call[3]).toBeUndefined();
-    expect(call[1], 'a check, not the budget, held it back').toBe(`${EN.hookBlocked(false)} ${EN.notRunWaitsCheck}`);
+    expect(call[1], 'its event has ended: not run again, never "stays due"').toBe(`${EN.hookBlocked(false)} ${EN.notRunEventNotAgain}`);
   });
 
   it('an update of a trigger already told does not clear what the others were told', async () => {
@@ -803,6 +927,12 @@ describe('the sentences', () => {
     expect(notRunReason('en', small, hosted)).toBe('Only $0.02 of the daily budget of $100.00 is left today, too little for a run of this kind (at least $0.05). A new day starts tomorrow at 01:00 AM GMT+1.');
     expect(notRunReason('de', waiting, self)).toBe('Wartet seit heute um 11:30 MEZ auf andere Läufe, die den Rest des Budgets belegen. Läuft, sobald die anderen Läufe enden.');
     expect(notRunReason('en', waiting, managed)).toBe('Waiting since today at 11:30 AM GMT+1 for other runs, which hold the rest of the budget. Runs once the other runs end.');
+    // Nothing of the AI budget free: the chat's note without its lead, its second sentence for the
+    // background; the same on every instance.
+    for (const ctx of [self, hosted, managed]) {
+      expect(notRunReason('en', { kind: 'hold' }, ctx)).toBe('Nothing is left of the AI budget for this run right now. If another task is running, some may be free again once it has finished; otherwise buy a credit pack or wait for your next billing period.');
+      expect(notRunReason('de', { kind: 'hold' }, ctx)).toBe('Für diesen Lauf ist vom KI-Budget gerade nichts mehr frei. Läuft gerade eine andere Aufgabe, kann nach ihrem Ende wieder etwas frei sein; sonst kauf ein Credit-Pack oder warte auf die nächste Abrechnungsperiode.');
+    }
     // The check's reason is in the instance's log: named only to a self-hosted owner, who reads it.
     expect(notRunReason('de', { kind: 'content' }, self)).toBe('Die Inhaltsprüfung hat den Auftrag nicht ans Modell weitergegeben. Prüf den Text des Auftrags unter Automation → Trigger. Den Grund nennt das lynox-Server-Log.');
     expect(notRunReason('en', { kind: 'content' }, self)).toBe('The content check did not pass the task on to the model. Check the task\'s text under Automation → Triggers. The lynox server log names the reason.');

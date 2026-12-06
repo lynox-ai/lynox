@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { FOREIGN_MAIL } from '../stores/link-policy.js';
 	import { t, getLocale } from '../i18n.svelte.js';
 	import { clickOutside } from '../utils/click-outside.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
@@ -18,6 +19,7 @@
 	} from '../stores/inbox.svelte.js';
 	import { addToast } from '../stores/toast.svelte.js';
 	import { inboxHeadline } from '../utils/inbox-headline.js';
+	import { shownReplyFraming } from '../utils/inbox-shown.js';
 	import InboxThreadHistory from './InboxThreadHistory.svelte';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import Icon from '../primitives/Icon.svelte';
@@ -41,7 +43,9 @@
 	// seeded with this mail item; the agent drafts + sends via mail_reply.
 	function replyInChat(item: InboxItem): void {
 		newChat();
-		const framing = `${t('inbox.reply_in_chat_prompt')} „${item.subject}".`;
+		// An item whose list row shows another mail than its own names none of that mail's values
+		// here: the server's context for the item carries them (see shownReplyFraming).
+		const framing = shownReplyFraming(item, t) ?? `${t('inbox.reply_in_chat_prompt')} „${item.subject}".`;
 		void sendMessage(framing, undefined, undefined, { context: { kind: 'mail', id: item.id } });
 		void goto('/app');
 	}
@@ -214,7 +218,7 @@
 						</p>
 					{:else}
 						<article class="prose prose-sm max-w-none">
-							<MarkdownRenderer content={full.body.md} streaming={false} />
+							<MarkdownRenderer links={FOREIGN_MAIL} content={full.body.md} streaming={false} />
 						</article>
 					{/if}
 					{#if thread && (thread.messages.length > 0 || thread.partial)}

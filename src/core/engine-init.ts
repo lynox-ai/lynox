@@ -24,10 +24,11 @@ import type {
 } from '../types/index.js';
 import type { RunHistory } from './run-history.js';
 import { Memory } from './memory.js';
-import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys } from './llm/provider-keys.js';
+import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, configApiKeyIsAnthropicKey, storedAnthropicKeyMaySend } from './llm/provider-keys.js';
 import { SecretVault } from './secret-vault.js';
-import { SecretStore } from './secret-store.js';
+import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
+import { anthropicKeyFitsDestination } from './llm/anthropic-key-shape.js';
 import { channels, type MemoryStoreMessage } from './observability.js';
 import type { AuditLog } from './audit-log.js';
 import { runOutsideCallSlot } from './call-connection.js';
@@ -35,7 +36,7 @@ import { ifReturned, ifStored, InstanceWriteUnrecorded, withInstanceWriteAs, typ
 import { ALL_NAMESPACES } from '../types/index.js';
 import { INSTANCE_WRITE_SITES } from './mandate-tool-lock.js';
 import type { KnowledgeStoreResult } from '../types/index.js';
-import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps } from './session-budget.js';
+import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps, type BudgetCapName, type PersistentCaps } from './session-budget.js';
 import { describeConnectionTokens } from './profile-secret-view.js';
 import { applyHttpRateLimits, applyEnforceHttps, applyNetworkPolicy } from './tool-context.js';
 import type { ToolContext } from './tool-context.js';
@@ -70,21 +71,17 @@ import type { Containment } from './containment.js';
  * refuse what they cannot count. The session cap and the egress settings
  * (`enforce_https`, `network_policy`, the operator host floor) do not, and are
  * applied whether or not RunHistory opened: an engine that boots without its
- * history must still enforce the limits it was configured with. Of these, only
- * the egress settings are applied again when the config is reloaded
- * (`applyEgressSettings`).
+ * history must still enforce the limits it was configured with. Of these, the
+ * session/daily/monthly caps (`budgetCapsFromConfig`) and the egress settings
+ * (`applyEgressSettings`) are applied again when the config is reloaded; the
+ * HTTP/mail rate limits are not.
  */
 export function configureBudgetAndRateLimits(
   runHistory: RunHistory | null,
   userConfig: LynoxUserConfig,
   toolContext: ToolContext,
 ): void {
-  configurePersistentBudget({
-    costProvider: runHistory,
-    sessionCapUSD: envFloat('LYNOX_MAX_SESSION_COST_USD') ?? userConfig.max_session_cost_usd,
-    dailyCapUSD: envFloat('LYNOX_MAX_DAILY_COST_USD') ?? userConfig.max_daily_cost_usd,
-    monthlyCapUSD: envFloat('LYNOX_MAX_MONTHLY_COST_USD') ?? userConfig.max_monthly_cost_usd,
-  });
+  configurePersistentBudget({ costProvider: runHistory, ...budgetCapsFromConfig(userConfig) });
   // Said at boot, not only at the first refused run: whoever reads the startup log sees
   // that nothing will run, next to the line that says why the history did not open.
   if (isPersistentBudgetUnverifiable()) {
@@ -92,6 +89,25 @@ export function configureBudgetAndRateLimits(
   }
   configureHistoryBackedLimits(runHistory, userConfig, toolContext);
   configureEgressPolicy(userConfig, toolContext);
+}
+
+/**
+ * The session/daily/monthly caps for this config. An environment variable wins over the
+ * config value and is recorded as such (`setByEnv`), so a stop can tell whether the owner
+ * can raise the cap in the settings at all.
+ */
+export function budgetCapsFromConfig(userConfig: LynoxUserConfig): PersistentCaps {
+  const dailyEnv = envFloat('LYNOX_MAX_DAILY_COST_USD');
+  const monthlyEnv = envFloat('LYNOX_MAX_MONTHLY_COST_USD');
+  const setByEnv: BudgetCapName[] = [];
+  if (dailyEnv !== undefined) setByEnv.push('daily');
+  if (monthlyEnv !== undefined) setByEnv.push('monthly');
+  return {
+    sessionCapUSD: envFloat('LYNOX_MAX_SESSION_COST_USD') ?? userConfig.max_session_cost_usd,
+    dailyCapUSD: dailyEnv ?? userConfig.max_daily_cost_usd,
+    monthlyCapUSD: monthlyEnv ?? userConfig.max_monthly_cost_usd,
+    setByEnv,
+  };
 }
 
 // Env vars override config (managed hosting sets tier-specific limits via env)
@@ -175,8 +191,12 @@ export function applyEgressSettings(userConfig: LynoxUserConfig, toolContext: To
   // control-plane calls. Still out of scope: the LLM provider call, push
   // notifications, error reporting, IMAP/SMTP mail, voice transcribe/TTS, and
   // a shell command outside sidecar mode (in sidecar mode with the egress
-  // proxy, a shell command reaches only the exact host names this policy lets
-  // http_request reach; src/shell-sidecar/egress.ts). The same list is stated in
+  // proxy, a shell command reaches only what src/shell-sidecar/egress.ts
+  // registers: under allow-all and no policy every host, until a tool round
+  // starts after the conversation took in foreign content; then, and under
+  // guarded, exact host names this policy names plus hosts the owner typed,
+  // and under guarded before that round a connected API's host;
+  // under allow-list the list; under deny-all none). The same list is stated in
   // network-guard.ts's deny-all case and in the `network_policy` doc comment.
   // The three move together: whoever edits one and not the others leaves two
   // statements behind that claim the opposite.
@@ -533,11 +553,30 @@ export function capSecretsListing(text: string, max: number): string {
   return `${kept}${SECRETS_CUT_NOTE}${SECRETS_CLOSER}`;
 }
 
+/**
+ * The `api_key` config.json holds on disk, read as plain JSON and without a word: also from a file
+ * the config schema rejects (the engine then runs without it, but the key is still on disk), and
+ * without repeating the warning `loadConfig` already wrote for such a file.
+ */
+function configFileApiKeyOnDisk(): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(getLynoxDir(), 'config.json'), 'utf-8'));
+    const value = typeof parsed === 'object' && parsed !== null ? (parsed as { api_key?: unknown }).api_key : undefined;
+    return typeof value === 'string' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   const parts: Part[] = [];
   let secretsBriefing: string | undefined;
   let vault: SecretVault | null = null;
   let store: SecretStore | null = null;
+  // The key config.json holds on disk, read before the move into the vault and before the
+  // environment's or the vault's key replaces `userConfig.api_key`. Where the move skips it (the
+  // Anthropic name is already filled), it stays in the file, so the store masks it as well.
+  const configFileApiKey = configFileApiKeyOnDisk();
 
   // Auto-generate vault key for new users (idempotent — Engine.init() already
   // hoists this ahead of _initPersistence so the stores are encrypted; this
@@ -575,6 +614,12 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       // the environment is the only one, and without it nothing is sent.
       const pool = poolSuppliesLLMKeys();
       const vaultApiKey = vault.get('ANTHROPIC_API_KEY');
+      // A value under the Anthropic name that is not an Anthropic key (one an older boot
+      // moved there from another provider's config) is not sent to api.anthropic.com: it
+      // is neither mirrored nor counted as a key below. It stays in the vault untouched.
+      // Checked only where the answer decides something, so the notice is not noise.
+      const vaultKeyUsable = (): boolean =>
+        !vaultApiKey || storedAnthropicKeyMaySend(vaultApiKey, userConfig.api_base_url);
       if (vaultApiKey && !process.env['ANTHROPIC_API_KEY']) {
         // Mirror the Anthropic-wire vault key into the legacy `api_key` field —
         // but NEVER onto a `provider:'openai'` box, whose api_base_url points at
@@ -584,7 +629,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         // change closes — and the vault is the SECOND door to it: loadConfig only
         // scoped the ENV path, and never sees this vault value. Same guard, shared
         // from config.ts, so the two paths cannot drift again.
-        if (anthropicKeyMayHoldApiKey(userConfig.provider) && !pool) {
+        if (anthropicKeyMayHoldApiKey(userConfig.provider) && !pool && vaultKeyUsable()) {
           userConfig.api_key = vaultApiKey;
         }
       } else if (vaultApiKey && process.env['ANTHROPIC_API_KEY']) {
@@ -613,8 +658,15 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         }
       }
 
-      // Inform config module about vault api_key presence
-      setVaultApiKeyExists(vault.has('ANTHROPIC_API_KEY'));
+      // Inform config module about vault api_key presence. On a pool tier the vault key is
+      // never used; otherwise only a value that may be sent to Anthropic counts as a key.
+      setVaultApiKeyExists(
+        vault.has('ANTHROPIC_API_KEY') && (pool || !vaultApiKey || anthropicKeyFitsDestination(
+          vaultApiKey,
+          // Off an Anthropic base the flag answers for a later switch to it: no proxy then.
+          configApiKeyIsAnthropicKey(userConfig.provider) ? userConfig.api_base_url : undefined,
+        )),
+      );
     } catch {
       vault = null;
       // Warn if vault.db exists but vault key is missing
@@ -626,6 +678,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       }
     }
     store = new SecretStore(userConfig, vault ?? undefined);
+    store.maskAlso(configFileApiKey);
 
     // One-shot: before endpoints had their own vault slots, every
     // OpenAI-compatible one shared MISTRAL_API_KEY. A user pointing the generic
@@ -670,8 +723,18 @@ function _migrateConfigSecretsToVault(vault: SecretVault, userConfig: LynoxUserC
     vaultName: string;
     configField: keyof LynoxUserConfig;
     envVar: string;
+    /** False when the field may not be stored under `vaultName`; then it stays in config.json. */
+    allowed: boolean;
   }> = [
-    { vaultName: 'ANTHROPIC_API_KEY', configField: 'api_key', envVar: 'ANTHROPIC_API_KEY' },
+    // `api_key` moves under the Anthropic name only where it is the Anthropic key: on an
+    // `anthropic` base or the legacy default, the same rule as the resolver's fallback
+    // (`configApiKeyIsAnthropicKey`). On `openai`, `custom` or `vertex` it belongs to that
+    // provider, and on a pool tier the pool key in the environment is the only LLM key; in
+    // those cases it stays in config.json.
+    {
+      vaultName: 'ANTHROPIC_API_KEY', configField: 'api_key', envVar: 'ANTHROPIC_API_KEY',
+      allowed: configApiKeyIsAnthropicKey(userConfig.provider) && !poolSuppliesLLMKeys(),
+    },
     // The Google pair is NOT in this list — see the paired migration below. The loop
     // is per-field and this value is a pair, and mixing those two shapes is exactly
     // the defect google-client-pair.ts exists to prevent.
@@ -682,6 +745,7 @@ function _migrateConfigSecretsToVault(vault: SecretVault, userConfig: LynoxUserC
   const fieldsToRemove: string[] = [];
 
   for (const m of migrations) {
+    if (!m.allowed) continue;
     if (vault.has(m.vaultName)) continue;
     const value = userConfig[m.configField];
     if (typeof value !== 'string' || !value) continue;
@@ -812,9 +876,10 @@ export async function initMemoryInstance(
 ): Promise<Memory | null> {
   if (config.memory === false) return null;
 
+  // Without a store, the engine's own env secrets: the flat file and its recall mirror are kept.
   const maskFn = secretStore
     ? (text: string) => secretStore.maskSecrets(text)
-    : undefined;
+    : maskEngineEnvSecrets;
   const { isFeatureEnabled } = await import('./features.js');
   // Provider-aware key resolution — mirror Engine._recreateClient (engine.ts).
   // The pre-fix code passed userConfig.api_key unconditionally; that is the
@@ -954,6 +1019,17 @@ function namespaceLabel(ns: unknown): string {
   return typeof ns === 'string' && (ALL_NAMESPACES as readonly string[]).includes(ns) ? ns : 'other';
 }
 
+/**
+ * The mask the flat file uses, for the graph: the store's when there is one, the engine's env
+ * secrets otherwise. Read per call, so a store set later is the one used.
+ */
+export function knowledgeMask(storeOf: () => Pick<SecretStore, 'maskSecrets'> | null | undefined): (text: string) => string {
+  return (text) => {
+    const store = storeOf();
+    return store ? store.maskSecrets(text) : maskEngineEnvSecrets(text);
+  };
+}
+
 export function setupMemoryStoreSubscription(
   knowledgeLayer: KnowledgeLayer | null,
   _embeddingProvider: EmbeddingProvider | null,
@@ -971,6 +1047,11 @@ export function setupMemoryStoreSubscription(
    * runs as before.
    */
   auditLogOf?: (() => AuditLog | null | undefined) | undefined,
+  /**
+   * Masks a published text before the graph stores it, as the flat file is masked: a publisher
+   * hands its text as given (an agent's tool input among them). Absent, the engine's env secrets.
+   */
+  mask: (text: string) => string = maskEngineEnvSecrets,
 ): void {
   if (!knowledgeLayer) return;
 
@@ -1005,7 +1086,7 @@ export function setupMemoryStoreSubscription(
         ? { type: data.scopeType as MemoryScopeType, id: data.scopeId }
         : { type: 'context', id: contextId };
       const store = (): Promise<KnowledgeStoreResult> => knowledgeLayer.store(
-        data.content,
+        mask(data.content),
         data.namespace as MemoryNamespace,
         scope,
         {

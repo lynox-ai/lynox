@@ -1,10 +1,13 @@
 import type { RunHooks } from '../types/orchestration.js';
 import type { AbortScope } from '../types/config.js';
 import { randomUUID } from 'node:crypto';
+import { lockedTierSlots, LockedSlotError } from './config.js';
 import type { UntrustedCause } from './untrusted-signals.js';
 
 import type { Engine, RunContext } from './engine.js';
-import { budgetRefusal, checkPersistentBudget } from './session-budget.js';
+import { checkPersistentBudget, budgetRefusal, getSessionCostCeiling } from './session-budget.js';
+import { formatUsdAmount } from './utils.js';
+import { fireAdmissionHooks, RunAdmissionRefusedError, type CombinedAdmission } from './run-admission.js';
 import { noticeLanguage, RUN_BLOCKED_PREFIX } from './notice-language.js';
 import { toolLockFor } from './mandate-tool-lock.js';
 import type { RequestPrincipal } from './request-principal.js';
@@ -15,6 +18,15 @@ import type { PlannedPipeline } from '../types/pipeline.js';
 import type { SubAgentPromptHandles } from '../orchestrator/runtime-adapter.js';
 import type { ApprovalFilingContext } from './approval-filing.js';
 import type { WorkflowQuestionWait } from './workflow-questions.js';
+
+/**
+ * Why a saved workflow was not started when the balance cannot cover the most one workflow
+ * run may spend, while the control plane asks the engine to admit runs only within the
+ * balance — and what the owner can do about it. `capUsd` is the amount the run is admitted on.
+ */
+export function workflowHoldRefusal(capUsd: number): string {
+  return `This workflow was not started: what is left of your AI budget is less than the ${formatUsdAmount(capUsd)} a workflow run may spend at most. Start it again after buying a credit pack or in your next billing period, or once a running task has finished.`;
+}
 
 /** `decideRunGrant` bound to this engine's schedules and keyed hash. */
 function grantDecider(engine: Engine, origin: GrantRunOrigin): (planned: PlannedPipeline) => GrantDecision {
@@ -112,6 +124,11 @@ export async function runGuardedSavedWorkflow(
     checkWorkflow?: ((planned: PlannedPipeline) => string | null) | undefined;
   },
 ): Promise<RunSavedWorkflowResult> {
+  // 0. Nothing runs while a saved tier holds a model this engine does not know: its steps would
+  // carry that tier's work to a provider not chosen for it (`assertNoLockedSlot`). The worker gates
+  // before it gets here; a run started over HTTP has no session that would.
+  const locked = lockedTierSlots();
+  if (locked.length > 0) return { ok: false, error: new LockedSlotError(locked).message };
   // 1. Persistent daily/monthly cap — same gate Session.run() checks first.
   const budgetCheck = checkPersistentBudget();
   if (!budgetCheck.allowed) {
@@ -148,17 +165,39 @@ export async function runGuardedSavedWorkflow(
 
   // 2. onBeforeRun credit gate — a hook throwing means "blocked" (managed
   //    budget exhausted / CP fail-closed). Mirror Session.run: abort the run.
-  for (const hook of engine.getHooks()) {
-    if (hook.onBeforeRun) {
-      try {
-        await hook.onBeforeRun(runContext.runId, runContext);
-      } catch (err: unknown) {
-        const reason = err instanceof Error ? err.message : String(err);
-        // The hook words its reason in the instance's language; the prefix follows it.
-        return { ok: false, error: `${RUN_BLOCKED_PREFIX[noticeLanguage(engine.config.language)]}${reason}` };
-      }
+  //    A workflow's spend is not bounded per run here, only per step by the session
+  //    ceiling, so it is admitted on that ceiling: a hook that admits only within the
+  //    balance refuses it unless that much is free, and holds it until the run ends.
+  let admission: CombinedAdmission;
+  const capUsd = getSessionCostCeiling();
+  try {
+    admission = await fireAdmissionHooks(engine.getHooks(), runContext.runId, {
+      ...runContext,
+      maxCostCents: capUsd * 100,
+    });
+  } catch (err: unknown) {
+    if (err instanceof RunAdmissionRefusedError) {
+      return { ok: false, error: `Run blocked: ${workflowHoldRefusal(capUsd)}`, refusal: { code: 'hold_exhausted', cap: formatUsdAmount(capUsd) } };
     }
+    const reason = err instanceof Error ? err.message : String(err);
+    // The hook words its reason in the instance's language; the prefix follows it.
+    return { ok: false, error: `${RUN_BLOCKED_PREFIX[noticeLanguage(engine.config.language)]}${reason}` };
   }
+  try {
+    return await runAdmittedWorkflow(engine, workflowId, params, opts, config, runContext);
+  } finally {
+    admission.release();
+  }
+}
+
+async function runAdmittedWorkflow(
+  engine: Engine,
+  workflowId: string,
+  params: Record<string, unknown> | undefined,
+  opts: Parameters<typeof runGuardedSavedWorkflow>[3],
+  config: ReturnType<Engine['getUserConfig']>,
+  runContext: RunContext,
+): Promise<RunSavedWorkflowResult> {
 
   // 3. Run the workflow. Pass the engine's tool set + tool-context + memory so
   //    inline steps can actually execute headless — the runner needs

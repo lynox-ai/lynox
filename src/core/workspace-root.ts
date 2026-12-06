@@ -36,9 +36,23 @@ export interface WorkspaceRoot {
   readonly mode: WorkspaceRootMode;
 }
 
-/** A root the engine cannot use. The message names the path and the cause. */
+/**
+ * Why the anchored root could not be reached, for a caller that words its own text: the root was
+ * moved, replaced or removed since the engine opened it; another data directory's workspace in
+ * shell sidecar mode; or the root could not be opened (`errno` when the open said one).
+ */
+export type WorkspaceRootReason =
+  | { readonly kind: 'moved'; readonly path: string }
+  | { readonly kind: 'sidecar' }
+  | { readonly kind: 'open'; readonly path: string; readonly errno: string | null };
+
+/**
+ * A root the engine cannot use. The message names the path and the cause. `reason` is set where
+ * the anchor is opened or checked (`workspace-access.ts`); it is not named `cause`, which an
+ * error's printer takes for a chained error. No `code` either: callers read a code as an errno.
+ */
 export class WorkspaceRootError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly reason?: WorkspaceRootReason) {
     super(message);
     this.name = 'WorkspaceRootError';
   }
