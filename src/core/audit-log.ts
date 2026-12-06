@@ -341,8 +341,9 @@ export function requestPathTarget(pathname: string, identifiers: ReadonlyArray<r
   const found = parts.map((sub) => sub.map((pieces) => pieces.map((p) => ('text' in p ? p.text : '\uFFFD')).join('')).join('/')).join('/');
   const masked = mask(found);
   const kept = asSent !== undefined && addressed[asSent] !== true ? asSent : undefined;
-  // The segment a masked row keeps as one: the one written as sent, else the one the view reads a name from.
-  const joined = kept ?? (oneSegment !== undefined && addressed[oneSegment] !== true ? oneSegment : undefined);
+  // The segment a masked row keeps as one: the one written as sent, else the one the view reads a
+  // name from. An address there is one piece already (its placeholder), so joining it changes nothing.
+  const joined = kept ?? oneSegment;
   const path = masked !== found
     ? maskedPath(masked, joined === undefined ? undefined : { before: piecesOf(parts.slice(0, joined)), after: piecesOf(parts.slice(joined + 1)) })
     // Masked once more as written: a shape the undone text broke (`\b` before an escaped letter) may stand whole in it.
