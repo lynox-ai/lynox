@@ -47,13 +47,13 @@ const CHATVIEW = readFileSync(fileURLToPath(new URL('./ChatView.svelte', import.
  * stands between the pieces. The box is the value the owner agrees to.
  */
 /** A glued element's text, as escaped markup: one to three hyphens and one grapheme of at most
- *  twelve UTF-16 units that is no space and no hyphen. */
+ *  twelve UTF-16 units that is no space, no hyphen and no break of its own (as `hyphenGlued` glues). */
 function oneGlue(escaped: string): boolean {
 	const text = escaped.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 	const m = /^[-\u2010\u2212]{1,3}/u.exec(text);
 	if (!m) return false;
 	const rest = [...new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text.slice(m[0].length))].map((g) => g.segment);
-	return rest.length === 1 && rest[0]!.length <= 12 && !/^[\s\-\u2010\u2212]/u.test(rest[0]!);
+	return rest.length === 1 && rest[0]!.length <= 12 && !/^[\s\-\u2010\u2212\u200b\u2060\u00ad]/u.test(rest[0]!);
 }
 
 function valueBoxProblems(html: string): string[] {
@@ -179,6 +179,10 @@ describe('a question in the question card hides nothing sideways', () => {
 		expect(valueBoxProblems(box(piece(`kunden${glue('-crm')}`))), 'a hyphen held with a word').not.toEqual([]);
 		expect(valueBoxProblems(box(piece(`a${glue('----b')}`))), 'a run of four').not.toEqual([]);
 		expect(valueBoxProblems(box(piece(`a${glue('- b')}`))), 'a hyphen held with a space').not.toEqual([]);
+		const mark = String.fromCodePoint(0x301);
+		expect(valueBoxProblems(box(piece(`a${glue(`-e${mark.repeat(11)}`)}`))), 'one character of twelve units').toEqual([]);
+		expect(valueBoxProblems(box(piece(`a${glue(`-e${mark.repeat(12)}`)}`))), 'one character of thirteen units').not.toEqual([]);
+		expect(valueBoxProblems(box(piece(`a${glue(`-${String.fromCodePoint(0x200b)}`)}`))), 'a hyphen held with a zero-width space').not.toEqual([]);
 	});
 
 	it('the check of the value box refuses what would hold a line sideways or hide a value', () => {

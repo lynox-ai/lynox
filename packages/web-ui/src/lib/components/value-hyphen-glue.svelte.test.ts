@@ -123,6 +123,9 @@ describe('a hyphen stays with its neighbours', () => {
 		const four = [man, String.fromCodePoint(0x1f469), String.fromCodePoint(0x1f467), String.fromCodePoint(0x1f466)].join(zwj);
 		expect(four.length).toBe(11);
 		expect(hyphenGlued(`x-${four}`)).toEqual([{ text: 'x', glued: false }, { text: `-${four}`, glued: true }]);
+		const twelve = `e${String.fromCodePoint(0x301).repeat(11)}`;
+		expect(twelve.length).toBe(12);
+		expect(hyphenGlued(`x-${twelve}y`)).toEqual([{ text: 'x', glued: false }, { text: `-${twelve}`, glued: true }, { text: 'y', glued: false }]);
 		const marked = `e${String.fromCodePoint(0x301).repeat(12)}`;
 		expect(hyphenGlued(`x-${marked}y`)).toEqual([{ text: `x-${marked}y`, glued: false }]);
 	});
