@@ -330,9 +330,10 @@ function maskedPath(masked: string, kept: { readonly before: number; readonly af
  * so the row names the id the handler looked up: `%61bc` asks for `%61bc`, not for `abc`, and the
  * view does not name `abc` for a read that was answered 404. It is still read undone to find a
  * secret or an address, and the row is masked once more as written. In a masked row that segment
- * stays one segment (`maskedPath`).
+ * stays one segment (`maskedPath`), and so does `oneSegment`, a segment written undone that the
+ * view reads a name from (a contact's): `Anna%2F<key>` is not a read of `Anna`.
  */
-export function requestPathTarget(pathname: string, identifiers: ReadonlyArray<readonly [string, string]> = [], asSent?: number): string {
+export function requestPathTarget(pathname: string, identifiers: ReadonlyArray<readonly [string, string]> = [], asSent?: number, oneSegment?: number): string {
   const mask = (s: string): string => maskSecretPatterns(s, { includeGeneric: true });
   const segments = pathname.split('/');
   const addressed = segments.map((segment) => segment.split(/%2F/i).some((piece) => holdsAddress(textOf(decodePieces(piece)))));
@@ -340,8 +341,10 @@ export function requestPathTarget(pathname: string, identifiers: ReadonlyArray<r
   const found = parts.map((sub) => sub.map((pieces) => pieces.map((p) => ('text' in p ? p.text : '\uFFFD')).join('')).join('/')).join('/');
   const masked = mask(found);
   const kept = asSent !== undefined && addressed[asSent] !== true ? asSent : undefined;
+  // The segment a masked row keeps as one: the one written as sent, else the one the view reads a name from.
+  const joined = kept ?? (oneSegment !== undefined && addressed[oneSegment] !== true ? oneSegment : undefined);
   const path = masked !== found
-    ? maskedPath(masked, kept === undefined ? undefined : { before: piecesOf(parts.slice(0, kept)), after: piecesOf(parts.slice(kept + 1)) })
+    ? maskedPath(masked, joined === undefined ? undefined : { before: piecesOf(parts.slice(0, joined)), after: piecesOf(parts.slice(joined + 1)) })
     // Masked once more as written: a shape the undone text broke (`\b` before an escaped letter) may stand whole in it.
     : mask(parts.map((sub, i) => (i === kept
       ? escapeForRow(segments[i] ?? '')

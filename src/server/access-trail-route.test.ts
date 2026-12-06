@@ -312,6 +312,15 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     expect(named.map((e) => e.name)).toEqual(['Anna Esc', 'Anna Esc']);
   });
 
+  it('names a contact read whose name holds a key behind an encoded slash by the whole masked name, never by its first part', async () => {
+    const key = `AKIA${'IOSFODNN7EXAMPLE'}`;
+    await (await ask(`/api/crm/contacts/Bea%2F${key}/deals`, mandateCookie)).arrayBuffer();
+    const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
+    const row = page.find((e) => e.action === 'GET /api/crm/contacts/:name/deals' && (e.target ?? '').includes('Bea'));
+    expect(row?.target).toBe('/api/crm/contacts/Bea%2F***MPLE/deals');
+    expect(row?.name).toBe('Bea/***MPLE');
+  });
+
   it('writes a named read refused for a mandate with its id as sent, so the view names no object for an escaped one', async () => {
     const threads = inner().engine.getThreadStore();
     if (threads === null) throw new Error('fixture: no thread store');

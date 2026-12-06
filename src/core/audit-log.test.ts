@@ -348,6 +348,17 @@ describe('requestPathTarget: no secret shape survives into a read row', () => {
     // Without `asSent` the masked row is written as before.
     expect(t(`/api/threads/th-1%2F${aws}/messages`)).toBe('/api/threads/th-1/***MPLE/messages');
   });
+
+  it('keeps a masked contact name one segment, written undone: a name and a key behind an encoded slash is not a read of the name', () => {
+    const aws = `AKIA${'IOSFODNN7EXAMPLE'}`;
+    const row = requestPathTarget(asParsed(`/api/crm/contacts/Anna%2F${aws}/deals`), [], undefined, 4);
+    expect(row).toBe('/api/crm/contacts/Anna%2F***MPLE/deals');
+    expect(row.split('/')[4]).not.toBe('Anna');
+    // Unmasked, the name is written undone as before, an encoded slash kept.
+    expect(requestPathTarget(asParsed('/api/crm/contacts/%41nna%2FB/deals'), [], undefined, 4)).toBe('/api/crm/contacts/Anna%2FB/deals');
+    // An address in that segment is replaced whole, and the masked row joins nothing to it.
+    expect(requestPathTarget(asParsed(`/api/crm/contacts/max%40firma.example/x%2F${aws}`), [], undefined, 4)).toBe('/api/crm/contacts/<address>/x/***MPLE');
+  });
 });
 
 

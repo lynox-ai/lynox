@@ -757,6 +757,15 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/files/download', { kind: 'file', query: 'path' }],
 ]);
 
+/**
+ * The path segment the view reads a named read's name or id from, whether it is written as sent or
+ * undone (`requestPathTarget`'s `oneSegment`): a masked row keeps it as one segment. A HEAD as its GET.
+ */
+export function readSegmentNamed(action: string): number | undefined {
+  const named = NAMED_READS.get(action.startsWith('HEAD ') ? `GET ${action.slice(5)}` : action);
+  return named === undefined || named.kind === 'file' ? undefined : named.segment;
+}
+
 /** Every read the view names, as `METHOD /route` (the census in `access-trail-route.test.ts` reads it). */
 export const NAMED_READ_ACTIONS: ReadonlySet<string> = new Set(NAMED_READS.keys());
 
