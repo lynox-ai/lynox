@@ -75,10 +75,12 @@ const NYLAS_SEGMENT = /^[A-Za-z0-9\-._~@+]+$/;
 /**
  * Whether a Nylas v3 path is a grant's contacts: `/v3/grants/{grant}/contacts` or a path
  * under it (`/contacts/{id}`, `/contacts/groups`). It is read as the request sends it, after
- * the URL parser has resolved `.` and `..`: an escape (`%2F`, `%2e`), an empty segment, a
- * segment of only dots or a name in other case is not a contacts path, so a spelling the
- * provider might read as something else is refused, never let through. One trailing slash
- * is allowed.
+ * the URL parser has resolved `.` and `..` (spelled `%2e` too, when that is the whole
+ * segment): an escape left inside a segment (`g1%2Fcontacts`, `contacts%2e`), an empty
+ * segment, a segment of only dots or a name in other case is not a contacts path, so a
+ * spelling the provider might read as something else is refused, never let through. An id
+ * with other characters (`=`, an escape) is refused too, which costs a write, never lets one
+ * through. One trailing slash is allowed.
  */
 function isNylasContactsPath(pathname: string): boolean {
   const trimmed = pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;

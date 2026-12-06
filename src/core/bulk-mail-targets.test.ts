@@ -160,6 +160,10 @@ describe('isMailProviderTarget', () => {
       // The URL parser resolves `.` and `..` before the path is sent; the result is contacts.
       'https://api.us.nylas.com/v3/grants/g1/messages/../contacts',
       'https://api.us.nylas.com/v3/grants/g1/./contacts',
+      'https://api.us.nylas.com/v3/grants/g1/messages/%2e%2E/contacts',
+      // Port and user info are not part of the path; a tab is dropped by the parser.
+      'https://u@api.us.nylas.com:443/v3/grants/g1/contacts',
+      'https://api.us.nylas.com/v3/grants/g1/con\ttacts',
     ])('leaves %s alone, a contacts path as sent', (url) => {
       expect(isMailProviderTarget(url)).toBe(false);
     });
@@ -189,7 +193,10 @@ describe('isMailProviderTarget', () => {
     it.each([
       ['an encoded slash', 'https://api.us.nylas.com/v3/grants/g1%2Fmessages%2F..%2F/contacts'],
       ['an encoded slash inside contacts', 'https://api.us.nylas.com/v3/grants/g1/contacts%2F..%2F..%2Fmessages'],
-      ['an encoded dot segment', 'https://api.us.nylas.com/v3/grants/g1/contacts/%2e%2e/messages'],
+      ['an encoded dot segment, resolved before the match', 'https://api.us.nylas.com/v3/grants/g1/contacts/%2e%2e/messages'],
+      ['an escape inside a segment', 'https://api.us.nylas.com/v3/grants/g1/contacts%2e'],
+      ['port and user info', 'https://u:p@api.us.nylas.com:443/v3/grants/g1/messages'],
+      ['a tab or a line break in the path', 'https://api.us.nylas.com/v3/grants/g1/con\ntacts/../messages'],
       ['a segment of only dots', 'https://api.us.nylas.com/v3/grants/.../contacts'],
       ['a double slash', 'https://api.us.nylas.com/v3/grants//contacts/messages'],
       ['a double slash before the grant', 'https://api.us.nylas.com/v3//grants/g1/contacts'],
