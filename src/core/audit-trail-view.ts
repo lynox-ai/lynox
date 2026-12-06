@@ -735,6 +735,8 @@ export interface TrailNames {
 type NamedRead =
   | { readonly kind: 'thread' | 'mail' | 'workflow' | 'contact' | 'artifact' | 'subject'; readonly segment: number; readonly exact?: true }
   | { readonly kind: 'file'; readonly query: string };
+// A route added here is written as sent by `readSegmentAsSent` unless it is a contact's: one whose
+// handler undoes the escapes must be excepted there, or its reads go unnamed.
 const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/threads/:id', { kind: 'thread', segment: 3 }],
   ['GET /api/threads/:id/messages', { kind: 'thread', segment: 3 }],
@@ -754,6 +756,19 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/files/read', { kind: 'file', query: 'path' }],
   ['GET /api/files/download', { kind: 'file', query: 'path' }],
 ]);
+
+/**
+ * The path segment of a named read whose handler reads it as sent (`requestPathTarget`'s `asSent`):
+ * the dispatcher hands a route its segment with the escapes left in, and every handler named here
+ * looks the id up as it is, except a contact's, which undoes them (`GET /api/crm/contacts/:name/…`).
+ * The row then names the id that was looked up, so an escaped id the handler did not find is not
+ * named after the object its undone form would be. Undefined for any other action.
+ */
+export function readSegmentAsSent(action: string): number | undefined {
+  // A HEAD runs the GET handler (the dispatcher's `dispatchMethod`), so it reads the segment as sent too.
+  const named = NAMED_READS.get(action.startsWith('HEAD ') ? `GET ${action.slice(5)}` : action);
+  return named === undefined || named.kind === 'file' || named.kind === 'contact' ? undefined : named.segment;
+}
 
 /** The longest name shown; a longer one is cut, so one subject cannot fill the line. */
 export const TRAIL_NAME_MAX = 80;
