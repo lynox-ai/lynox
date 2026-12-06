@@ -468,7 +468,7 @@ export function bulkResumeText(
 	i18n: BulkI18n,
 	/** How many targets the preview marks with a failure ({@link bulkShowsFailure}), or whether it
 	 *  marks any where the count is not known: only then does the page tell the owner to check the
-	 *  target or targets with an error below, in the singular for exactly one. */
+	 *  target or targets with an error in the preview, in the singular for exactly one. */
 	failureMarked: boolean | number,
 ): { cause: string; before: string | null; check: string | null; after: string | null; kept: string | null; soFar: string | null; allows: string | null } | null {
 	const kind = bulkResumeKind(run);
@@ -498,7 +498,7 @@ export function bulkResumeText(
 		: key === 'productWriteNotAsked' ? i18n.t(bulkHaltKeyOf(run, bulkWroteCount(run) === 0 && run.sentUnknown === 0 ? 'bulk.halt.productWriteNotAsked' : 'bulk.halt.productWriteNotAsked_more'))
 		: key === 'markupRuleChanged' ? i18n.t(bulkWroteCount(run) === 0 && run.sentUnknown === 0 ? 'bulk.halt.markupRuleChanged' : 'bulk.halt.markupRuleChanged_more')
 		: i18n.tf(bulkHaltKeyOf(run, `bulk.halt.${key}`), vars);
-	// "Check the targets with an error below" only where the preview marks one.
+	// "Check the targets with an error in the preview" only where the preview marks one.
 	const beforeKey = failures ? (failureMarked === false || failureMarked === 0 ? null : `bulk.halt.failures_before_${verb}${failureMarked === 1 ? '_one' : ''}`)
 		: key === 'credential' ? 'bulk.halt.credential_before'
 		: key === 'unauthorized' || key === 'unavailable' ? `bulk.halt.${key}_before`

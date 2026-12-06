@@ -1251,10 +1251,9 @@ describe('going on from a run that halted', () => {
 		// It stays where it counts more: earlier passes failed too.
 		expect(soFar({ failureLimit: 0, failedOnce: 3 })).toBe('3 Ziele sind bisher mindestens einmal gescheitert.');
 		expect(soFar({ heads: { ...HEADS0, failed: 2 }, passUnclear: 1, failedOnce: 4 }, EN)).toBe('4 targets have failed at least once so far.');
-
 		// It stays where the cause names no number of failed targets: a limit, or only unclear sends.
 		expect(soFar({ failureLimit: 5, failedOnce: 6 })).toBe('6 Ziele sind bisher mindestens einmal gescheitert.');
-		expect(soFar({ heads: { ...HEADS0, failed: 0 }, passUnclear: 2, failedOnce: 1 })).toBe('1 Ziel ist bisher mindestens einmal gescheitert.');
+		expect(soFar({ heads: { ...HEADS0, failed: 0 }, passUnclear: 2, failedOnce: 2 })).toBe('2 Ziele sind bisher mindestens einmal gescheitert.');
 		expect(bulkResumeText(w('consecutiveFailures', { failedOnce: 3 }), true, DE, true)?.soFar).toBe('3 Ziele sind bisher mindestens einmal gescheitert.');
 		// A run from before the count keeps its "at least" sentence.
 		expect(soFar({ failureLimit: 0, failedOnce: null, failed: 1 })).toBe('Bisher ist mindestens 1 Ziel ohne Bestätigung.');

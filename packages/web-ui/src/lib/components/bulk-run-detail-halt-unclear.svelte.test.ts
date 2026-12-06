@@ -7,7 +7,7 @@ import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
 
 // A halted run's sentences on a target whose send has no clear answer (U-364):
 // the halt names unclear targets apart from the ones that could not be written, the step "check
-// the targets with an error below" stands only where the preview marks one, an aborted run is
+// the targets with an error in the preview" stands only where the preview marks one, an aborted run is
 // called aborted, and the rest of a run with no way on has no result rather than being open.
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
