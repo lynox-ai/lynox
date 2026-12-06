@@ -128,6 +128,23 @@ describe('the time a send waits for its answer', () => {
 		expect(store.getChatError(), 'as after a 502 or 503 without a code, not as a lost connection').toBe(t('chat.error_instance_unresponsive'));
 	});
 
+	it('cut at the bound while another thread is open: its saved copy is shown as without an answer on coming back', async () => {
+		route = (url, _n, init) => (url.endsWith('/sessions/t1/run') ? later(init).promise : undefined);
+		void store.sendMessage('go');
+		await clock(100);
+		await store.resumeThread('t2');
+		await clock(100);
+
+		await clock(store.RUN_SEND_HEADERS_MS + 100);
+		await store.resumeThread('t1');
+		await clock(500);
+
+		const back = mine().find((m) => m.content === 'go');
+		expect(back?.failed, 'positive control: the saved copy is the failed message').toBe(true);
+		expect(back?.sendUnconfirmed).toBe(true);
+		expect(back?.noResponse, 'shown as without an answer, not as not sent').toBe(true);
+	});
+
 	it('a send that fails on the network before the bound is shown as not sent, not as without an answer, and the connection is said to be lost', async () => {
 		const { t } = await import('../i18n.svelte.js');
 		route = (url) => {
