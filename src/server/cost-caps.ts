@@ -40,7 +40,7 @@ export function ceilingSource(cap: CostCapName, tier: string | undefined): Ceili
  * page edits. Without a ceiling the fixed value is named unless a value from another file (a
  * project's) applies instead: then the page could not say truly what holds, so it names nothing.
  */
-export function costCapViews(config: LynoxUserConfig, tier: string | undefined, fileConfig: LynoxUserConfig = config): Record<CostCapName, CostCapView> {
+export function costCapViews(config: LynoxUserConfig, tier: string | undefined, fileConfig: LynoxUserConfig): Record<CostCapName, CostCapView> {
   const view = (cap: CostCapName): CostCapView => {
     const { ceilingUSD } = costCapState(config, cap);
     const field = COST_CAP_FIELDS[cap];

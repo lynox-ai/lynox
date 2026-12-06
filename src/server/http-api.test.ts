@@ -8972,6 +8972,18 @@ describe('LynoxHTTPApi', () => {
         expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(10000);
       });
 
+      it('GET reads the fixed value against the owner\'s own file, not against the merged config', async () => {
+        repayRateWindow();
+        const { loadConfig } = await import('../core/config.js');
+        // A project's config sets the daily cap; the owner's own file does not.
+        (loadConfig as unknown as { mockReturnValueOnce: (v: unknown) => void }).mockReturnValueOnce({ default_tier: 'deep', max_daily_cost_usd: 20 });
+        await stored({ ...DEFAULT_STORED });
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        const caps = body['cost_caps'] as Record<string, { default_usd: number | null }>;
+        expect(caps['daily']?.default_usd).toBeNull();
+        expect(caps['session']?.default_usd).toBe(50);
+      });
+
       it('PUT refuses an own daily cap above the ceiling, names it, and stores nothing', async () => {
         repayRateWindow();
         vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
