@@ -2,13 +2,13 @@ import { describe, it, expect } from 'vitest';
 import { maskSecretsAndPatterns } from './secret-store.js';
 
 /**
- * `wholeTokenBelow`: a value shorter than the threshold is masked only where it stands alone (no
- * letter or digit on either side); a longer one wherever it occurs. Off by default. Placeholders.
+ * `wholeTokenBelow`: a value below the threshold is matched as a whole token (no letter or digit
+ * on either side); a longer one wherever it occurs. Off by default. Placeholders.
  */
 
 const opts = { wholeTokenBelow: 8 };
 
-describe('the value masks can take a short value only as a whole token', () => {
+describe('the value masks can match a short value as a whole token', () => {
   it('masks a short value standing alone, at the start, at the end and between punctuation', () => {
     expect(maskSecretsAndPatterns('ab', ['ab'], opts)).toBe('***');
     expect(maskSecretsAndPatterns('ab is here', ['ab'], opts)).toBe('*** is here');
@@ -16,7 +16,7 @@ describe('the value masks can take a short value only as a whole token', () => {
     expect(maskSecretsAndPatterns('key=ab;', ['ab'], opts)).toBe('key=***;');
   });
 
-  it('leaves a short value inside a word or next to a digit in clear', () => {
+  it('matches a short value as a whole token, a word containing it is ordinary text', () => {
     expect(maskSecretsAndPatterns('about', ['ab'], opts)).toBe('about');
     expect(maskSecretsAndPatterns('crab', ['ab'], opts)).toBe('crab');
     expect(maskSecretsAndPatterns('ab1', ['ab'], opts)).toBe('ab1');

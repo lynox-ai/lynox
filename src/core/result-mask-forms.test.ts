@@ -8,7 +8,7 @@ import type { SecretVault } from './secret-vault.js';
  * The mask on what goes to the model (`maskSecrets`, and `maskEngineEnvSecrets` without a store)
  * finds a stored value also in the forms the engine itself writes it in: as the URL parser writes
  * it into a path or a query, as a host name, JSON-escaped, base64, and a credential inside a JSON
- * value on its own. A short derived form is masked only as a whole token. Placeholders only.
+ * value on its own. A short derived form is matched as a whole token. Placeholders only.
  */
 
 /** A store whose vault holds one value under a placeholder name. */
@@ -44,7 +44,7 @@ describe('the mask on a text to the model finds a stored value in the forms the 
     expect(masked).toMatch(/^host \*\*\*\S{0,4}\.example\.com$/);
   });
 
-  it('base64 of a value too short for the runs inside a longer encoded text', () => {
+  it('base64 of a short value', () => {
     const b64 = Buffer.from('pw-short', 'utf8').toString('base64');
     expect(storeWith('pw-short').maskSecrets(`auth ${b64}`)).toBe('auth ***');
   });
@@ -82,8 +82,8 @@ describe('the mask on a text to the model finds a stored value in the forms the 
   });
 });
 
-describe('a short derived form is masked only as a whole token', () => {
-  it('a lower-case form shorter than eight characters stands alone or stays', () => {
+describe('a short derived form is matched as a whole token', () => {
+  it('a short lower-case form is matched as a whole token, a word containing it is ordinary text', () => {
     const store = storeWith('Ab3X');
     expect(store.maskSecrets('code ab3x here')).toBe('code *** here');
     expect(store.maskSecrets('crab3xy')).toBe('crab3xy');
@@ -211,7 +211,7 @@ describe('a stored JSON value is secret as a whole, but for the fields that only
     expect(hidden(store, 'login-placeholder')).toBe(true);
   });
 
-  it('a user name stays only beside a password that is not empty', () => {
+  it('a user name beside a password stays, a user name alone or beside an empty password is masked', () => {
     const mail = storeWith(JSON.stringify({ user: 'someone@example.com', pass: 'app-pw-placeholder' }));
     const keyAsUser = storeWith(JSON.stringify({ user: 'key-as-user-placeholder', pass: '' }));
     const alone = storeWith(JSON.stringify({ User: 'user-alone-placeholder' }));
@@ -222,7 +222,7 @@ describe('a stored JSON value is secret as a whole, but for the fields that only
     expect(hidden(alone, 'user-alone-placeholder')).toBe(true);
   });
 
-  it('an integer of six digits or more is masked, a shorter one and a listed one stay', () => {
+  it('an integer of six digits or more is masked; a port, a count, a listed field and a fraction are ordinary text', () => {
     const store = storeWith(JSON.stringify({ pin: 482913, port: 993, count: 99999, expires_at: 1767225600000, ratio: 1234567.5 }));
     expect(store.maskSecrets('pin 482913 here')).toBe('pin *** here');
     expect(store.maskSecrets('x4829130')).toBe('x4829130');
@@ -273,7 +273,7 @@ describe('the derived forms follow the values', () => {
     expect(one.maskSecrets(encodedTwo)).toContain('Second');
   });
 
-  it('a derived form of eight characters is masked inside a word, one of seven only alone', () => {
+  it('a derived form at the threshold is masked inside a word, one below it as a whole token', () => {
     // The parser path form of a value with one space is two characters longer than the value.
     const seven = storeWith('A b3X');     // path form `A%20b3X`: 7 characters
     const eight = storeWith('A b3XY');    // path form `A%20b3XY`: 8 characters

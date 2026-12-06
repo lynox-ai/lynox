@@ -748,8 +748,7 @@ const BLOB_DESCRIPTIVE_KEYS: ReadonlySet<string> = new Set([
   'client_email',
   'private_key_id',
   // A mail account (`StoredCredentials`): the account address and when it was stored. `user`
-  // only beside a password that is not empty ({@link isDescriptive}): an API that takes its key
-  // as the user name has an empty password.
+  // beside a password ({@link isDescriptive}).
   'user',
   'storedat',
   // A Google or Microsoft sign-in (`TokenData`): the account, its tenant, what it may do, when it expires.
@@ -768,8 +767,8 @@ const BLOB_DESCRIPTIVE_KEYS: ReadonlySet<string> = new Set([
   'key_id',
 ]);
 
-/** An integer with this many digits or more is taken as a part of a stored JSON value (a PIN,
- *  an account number); a shorter one (a port, a count) is not. */
+/** An integer from this value up is taken as a part of a stored JSON value (a PIN, an account
+ *  number). */
 const BLOB_NUMBER_MIN = 100_000;
 
 /** Whether property `key` of `object` is descriptive ({@link BLOB_DESCRIPTIVE_KEYS}). */
@@ -780,11 +779,10 @@ function isDescriptive(key: string, object: Record<string, unknown>): boolean {
   return Object.entries(object).some(([k, x]) => ['pass', 'password'].includes(k.toLowerCase()) && typeof x === 'string' && x !== '');
 }
 
-/** The parts of a stored JSON value, at any depth: its strings, and its integers of six digits or
- *  more. A string or an array of strings directly under a descriptive property
- *  ({@link isDescriptive}) is not taken; an object under one is read like any other. None for a
- *  value that is not JSON. A stored JSON value is secret as a whole, so a part of it is masked
- *  on its own. */
+/** The parts of a stored JSON value, at any depth: its strings, and its integers from
+ *  {@link BLOB_NUMBER_MIN} up. A string or an array of strings directly under a descriptive
+ *  property ({@link isDescriptive}) is descriptive; an object under one is read like any other.
+ *  A stored JSON value is secret as a whole, so a part of it is masked on its own. */
 function blobLeaves(value: string): string[] {
   let parsed: unknown;
   try { parsed = JSON.parse(value); } catch { return []; }
@@ -809,8 +807,8 @@ function blobLeaves(value: string): string[] {
  * base64url (also the runs a value decides inside a longer encoded text, {@link shiftedBase64}),
  * URL-component-encoded, and as the URL parser writes it into a path or a query. A value that
  * can be a host name also as the parser writes a host: in lower case and in its ASCII form, but
- * not as an IPv4 address the parser reads a number as. Forms a model chooses (a value split,
- * reversed or encoded on its own) are not derived. `credentialsInside: false` for values whose
+ * not as an IPv4 address the parser reads a number as. The derived forms are the ones the engine
+ * writes. `credentialsInside: false` for values whose
  * credentials inside are already listed on their own (the engine's env values, whose top-level
  * names an operator chose).
  */
@@ -846,7 +844,7 @@ export function storedValueForms(values: readonly string[], opts?: { credentials
   return [...out];
 }
 
-/** Below this length a derived form is masked only as a whole token (`wholeTokenBelow`). */
+/** A derived form below this length is matched as a whole token (`wholeTokenBelow`). */
 const DERIVED_WHOLE_TOKEN_BELOW = 8;
 
 /** The derived forms of the last value lists asked for, so a mask on every result does not
@@ -865,8 +863,8 @@ function derivedForms(stored: readonly string[], env: readonly string[]): string
 
 /**
  * The mask on a text that goes to the model: every stored value wherever it occurs, as before,
- * and every form {@link storedValueForms} derives from it; a derived form shorter than
- * {@link DERIVED_WHOLE_TOKEN_BELOW} only as a whole token, so it does not mask inside words.
+ * and every form {@link storedValueForms} derives from it; a derived form below
+ * {@link DERIVED_WHOLE_TOKEN_BELOW} is matched as a whole token.
  */
 function maskStoredForms(text: string, stored: readonly string[], env: readonly string[]): string {
   const spans = valueSpans(text, [...stored, ...env]);
@@ -901,10 +899,9 @@ interface MaskSpan { start: number; end: number; suffix: boolean }
 /** Options of the value masks. */
 export interface ValueMaskOptions {
   /**
-   * A value shorter than this many characters is masked only as a whole token: no letter or digit
+   * A value below this many characters is matched as a whole token: no letter or digit
    * (`\p{L}`, `\p{N}`) right before or after it; the start and end of the text count as an edge.
-   * A longer value is masked wherever it occurs. Absent: every value wherever it occurs. Named
-   * remainder: a short value inside a word stays in clear.
+   * A longer value is matched wherever it occurs. Absent: every value wherever it occurs.
    */
   wholeTokenBelow?: number | undefined;
 }
