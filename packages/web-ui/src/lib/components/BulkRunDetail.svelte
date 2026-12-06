@@ -696,8 +696,10 @@
 	const undoApproving = $derived(run !== null && run.phase === 'previewed' && run.kind === 'undo');
 	const listed = $derived(undoApproving ? targets.filter((x) => x.change !== 'delete') : targets);
 	// A target is taken out of a write, and out of an undo, except of the undo of an atomic run: that
-	// restores all of its targets or none (the ledger refuses it, `atomic_undo`).
-	const takesOut = $derived(approving || (undoApproving && run !== null && !run.atomic));
+	// restores all of its targets or none (the ledger refuses it, `atomic_undo`). An undo refused as
+	// stale runs no more, so taking a target out of it changes nothing: neither the button nor the
+	// sentence that invites to it.
+	const takesOut = $derived(approving || (undoApproving && run !== null && !run.atomic && !staleUndo));
 	// The owner took out one of the targets that get a value back: the undo's sentence says so once
 	// nothing but its deletes is left.
 	const undoTookOut = $derived(undoApproving && listed.some((x) => x.deselected));
