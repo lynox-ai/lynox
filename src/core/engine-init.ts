@@ -38,6 +38,8 @@ import { INSTANCE_WRITE_SITES } from './mandate-tool-lock.js';
 import type { KnowledgeStoreResult } from '../types/index.js';
 import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps, type BudgetCapName, type PersistentCaps } from './session-budget.js';
 import { describeConnectionTokens } from './profile-secret-view.js';
+import { cpSuppliesLLMKey } from '../contract/vocab.js';
+import { readEnvAlias } from './env.js';
 import { applyHttpRateLimits, applyEnforceHttps, applyNetworkPolicy } from './tool-context.js';
 import type { ToolContext } from './tool-context.js';
 import { configureMailRateLimits } from '../integrations/mail/tools/rate-limit.js';
@@ -127,7 +129,12 @@ function ownValue(v: unknown): number | undefined {
 
 export function costCapState(userConfig: LynoxUserConfig, cap: CostCapName): CostCapState {
   const ceilingUSD = envFloat(COST_CAP_ENV[cap]);
-  const ownUSD = ownValue(userConfig[COST_CAP_FIELD[cap]]);
+  // On a managed plan the plan's caps hold alone, as before own values existed: its settings do
+  // not offer the caps, so an own value carried in (a migration import, a project config) could
+  // not be changed there. Under a ceiling, an own value not above 0 is no own value: the settings
+  // refuse it, and one carried in must not stop every run. Without a ceiling it keeps its meaning.
+  const raw = cpSuppliesLLMKey(readEnvAlias('LYNOX_BILLING_TIER')) ? undefined : ownValue(userConfig[COST_CAP_FIELD[cap]]);
+  const ownUSD = raw !== undefined && ceilingUSD !== undefined && !(raw > 0) ? undefined : raw;
   if (ownUSD === undefined) return { ceilingUSD, ownUSD, appliesUSD: ceilingUSD, ownHolds: false };
   if (ceilingUSD === undefined || ownUSD < ceilingUSD) return { ceilingUSD, ownUSD, appliesUSD: ownUSD, ownHolds: true };
   return { ceilingUSD, ownUSD, appliesUSD: ceilingUSD, ownHolds: false };

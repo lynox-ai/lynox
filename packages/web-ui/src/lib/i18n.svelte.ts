@@ -1843,6 +1843,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.note.budget.monthly': { de: 'Das Monatsbudget von {limit} ist erreicht (diesen Monat {spent}). {when} beginnt ein neuer Monat.', en: 'The monthly budget of {limit} is reached (this month {spent}). A new month starts {when}.' },
 	'chat.note.budget.own_daily': { de: 'Dein eigenes Tagesbudget von {limit} ist erreicht, heute {spent}. {when} beginnt ein neuer Tag.', en: 'Your own daily budget of {limit} is reached; today {spent}. A new day starts {when}.' },
 	'chat.note.budget.own_monthly': { de: 'Dein eigenes Monatsbudget von {limit} ist erreicht, diesen Monat {spent}. {when} beginnt ein neuer Monat.', en: 'Your own monthly budget of {limit} is reached; this month {spent}. A new month starts {when}.' },
+	'chat.note.budget.owner_set_daily': { de: 'Das vom Inhaber gesetzte Tagesbudget von {limit} ist erreicht, heute {spent}. {when} beginnt ein neuer Tag.', en: 'The daily budget the owner set, {limit}, is reached; today {spent}. A new day starts {when}.' },
+	'chat.note.budget.owner_set_monthly': { de: 'Das vom Inhaber gesetzte Monatsbudget von {limit} ist erreicht, diesen Monat {spent}. {when} beginnt ein neuer Monat.', en: 'The monthly budget the owner set, {limit}, is reached; this month {spent}. A new month starts {when}.' },
 	'chat.note.budget.own_next_self': { de: 'Ändern lässt es sich unter {link}.', en: 'You can change it under {link}.' },
 	'chat.note.budget.own_next_owner': { de: 'Ändern kann es der Inhaber.', en: 'The owner can change it.' },
 	'chat.note.budget.unverifiable': { de: 'lynox kann die Ausgaben gerade nicht prüfen und sendet deshalb nichts.', en: "lynox can't check spending right now, so it sends nothing." },

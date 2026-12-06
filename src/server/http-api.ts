@@ -118,6 +118,7 @@ import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from './cost-caps.js';
+import { costCapState } from '../core/engine-init.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
 import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
@@ -4411,9 +4412,9 @@ export class LynoxHTTPApi {
     } else if (isManagedTier) {
       budgetCents = 0;
     } else {
-      budgetCents = typeof config.max_monthly_cost_usd === 'number'
-        ? Math.round(config.max_monthly_cost_usd * 100)
-        : 0;
+      // The monthly cap that applies: the lower of the ceiling and the owner's own value.
+      const monthly = costCapState(config, 'monthly').appliesUSD;
+      budgetCents = monthly !== undefined ? Math.round(monthly * 100) : 0;
     }
 
     // Available = included budget + genuine top-ups (credit packs). The
@@ -9704,7 +9705,8 @@ export class LynoxHTTPApi {
       try {
         const audit = engine.getSecurityAudit();
         if (audit) {
-          const fields = Object.keys(parsed.data);
+          // A cap cleared with null left the body before the parse; it is a change all the same.
+          const fields = [...Object.keys(parsed.data), ...clearedCostCaps];
           audit.record({
             event_type: 'config_update',
             decision: 'applied',

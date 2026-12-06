@@ -4046,7 +4046,7 @@ export class WorkerLoop {
     const hookCeilingUSD = session.getLastRunHookCeilingUSD?.();
     const budgetBound = capUSD !== null && (hookCeilingUSD === undefined || hookCeilingUSD > capUSD);
     const wayOut = stop?.cause === 'budget_cap' && capBy.length > 0 && budgetBound
-      ? notices.budgetCutWaitWayOut(capBy, canRaiseBudget(capBy))
+      ? notices.budgetCutWaitWayOut(capBy, canRaiseBudget(capBy), capBy.every(cap => budgetCapIsOwn(cap)))
       : notices.budgetCutWayOut;
     const budgetCut = capStop === null ? null : `${capStop} ${wayOut}`;
     // Composed BEFORE the truncation, so the reason survives a long result rather than

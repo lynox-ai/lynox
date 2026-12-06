@@ -189,6 +189,7 @@ export function parseBudgetRef(v: unknown): BudgetNoteRef | null {
   const spentUSD = amount(r['spentUSD']);
   if (limitUSD !== undefined) ref.limitUSD = limitUSD;
   if (spentUSD !== undefined) ref.spentUSD = spentUSD;
+  if (r['own'] === true) ref.own = true;
   return ref;
 }
 

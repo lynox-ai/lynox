@@ -152,6 +152,8 @@
 				}),
 			});
 			await throwIfRefused(res);
+			// Every stale value was sent as null or replaced by a typed one: none is stored any more.
+			staleOwn = {};
 			addToast(t('cost_limits.saved'), 'success', 3000);
 		} catch (e) {
 			addToast(saveFailedText(e, t('cost_limits.save_failed')), 'error', 5000);

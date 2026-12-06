@@ -13,6 +13,8 @@ const CAPS = [
 
 function clearCeilings(): void {
   for (const { env } of CAPS) vi.stubEnv(env, '');
+  vi.stubEnv('LYNOX_BILLING_TIER', '');
+  vi.stubEnv('LYNOX_MANAGED_MODE', '');
 }
 
 afterEach(() => {
@@ -78,11 +80,29 @@ describe('the spending cap that applies', () => {
     expect(after.ownCaps).toEqual(['monthly']);
   });
 
-  it('an own value of 0 holds the cap at 0 and never raises it', () => {
+  it('under a ceiling, a carried-in own value not above 0 is no own value, so it does not stop every run', () => {
     clearCeilings();
     vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
-    expect(costCapState({ max_daily_cost_usd: 0 }, 'daily')).toEqual({ ceilingUSD: 25, ownUSD: 0, appliesUSD: 0, ownHolds: true });
+    expect(costCapState({ max_daily_cost_usd: 0 }, 'daily')).toEqual({ ceilingUSD: 25, ownUSD: undefined, appliesUSD: 25, ownHolds: false });
+    expect(costCapState({ max_daily_cost_usd: -3 }, 'daily').appliesUSD).toBe(25);
+    expect(budgetCapsFromConfig({ max_daily_cost_usd: 0 }).ownCaps).toEqual([]);
+  });
+
+  it('without a ceiling, an own value of 0 keeps its meaning and holds the cap at 0', () => {
+    clearCeilings();
     expect(budgetCapsFromConfig({ max_daily_cost_usd: 0 }).dailyCapUSD).toBe(0);
+  });
+
+  it('on a managed plan the plan\'s ceiling holds alone, whatever own value the config carries', () => {
+    clearCeilings();
+    vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+    vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+    expect(costCapState({ max_daily_cost_usd: 5 }, 'daily')).toEqual({ ceilingUSD: 25, ownUSD: undefined, appliesUSD: 25, ownHolds: false });
+    const caps = budgetCapsFromConfig({ max_daily_cost_usd: 5 });
+    expect(caps.dailyCapUSD).toBe(25);
+    expect(caps.ownCaps).toEqual([]);
+    vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+    expect(budgetCapsFromConfig({ max_daily_cost_usd: 5 }).dailyCapUSD).toBe(5);
   });
 
   it('treats an own value that is not a number as no own value', () => {

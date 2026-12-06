@@ -129,9 +129,13 @@ export function budgetNoteLines(
 		return lines;
 	}
 	const own = ref.own === true;
+	// An own cap reads as "your own" only to the owner; a mandate reads it as the owner's.
+	const ownKeys = audience === 'owner'
+		? { daily: 'chat.note.budget.owner_set_daily', monthly: 'chat.note.budget.owner_set_monthly' }
+		: { daily: 'chat.note.budget.own_daily', monthly: 'chat.note.budget.own_monthly' };
 	const lines: BudgetNoteLines = {
 		reasonKey: own
-			? (ref.cap === 'daily' ? 'chat.note.budget.own_daily' : 'chat.note.budget.own_monthly')
+			? ownKeys[ref.cap]
 			: (ref.cap === 'daily' ? 'chat.note.budget.daily' : 'chat.note.budget.monthly'),
 		reasonVars: {
 			limit: formatCapUSD(ref.limitUSD),

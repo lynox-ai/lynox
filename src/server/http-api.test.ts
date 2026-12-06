@@ -8928,6 +8928,18 @@ describe('LynoxHTTPApi', () => {
         await stored(DEFAULT_STORED);
       });
 
+      it('on a managed plan PUT stays closed for the caps: a changed value is refused by the lock, a null by the schema', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED });
+        const before = (await saveCalls()).length;
+        expect((await put({ max_daily_cost_usd: 10 })).status).toBe(403);
+        repayRateWindow();
+        expect((await put({ max_daily_cost_usd: null })).status).toBe(400);
+        expect((await saveCalls()).length).toBe(before);
+      });
+
       it('PUT refuses an own daily cap above the ceiling, names it, and stores nothing', async () => {
         repayRateWindow();
         vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');

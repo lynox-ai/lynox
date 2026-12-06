@@ -120,6 +120,9 @@ describe('the note\'s lines', () => {
 
 	it('an own cap tells a mandate that the owner can change it, without a link', () => {
 		const owner = budgetNoteLines({ ...daily, own: true }, 'owner', false, now, 'de');
+		// "your own" only to the owner: a mandate reads the budget the owner set.
+		expect(owner.reasonKey).toBe('chat.note.budget.owner_set_daily');
+		expect(budgetNoteLines({ ...daily, cap: 'monthly', own: true }, 'owner', false, now, 'de').reasonKey).toBe('chat.note.budget.owner_set_monthly');
 		expect(owner.nextKey).toBe('chat.note.budget.own_next_owner');
 		expect(owner.href).toBeUndefined();
 		expect(owner.linkKey).toBeUndefined();

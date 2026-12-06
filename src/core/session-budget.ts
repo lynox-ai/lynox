@@ -262,18 +262,20 @@ function capReason(cap: 'daily' | 'monthly', limitUSD: number, spentUSD: number,
 }
 
 /**
- * A reached budget the owner set below the ceiling: named as the owner's own, with where it
- * changes, so it does not read as the end of the plan or of the credit.
+ * A reached budget the owner set below the ceiling, named as set on this instance, so it does not
+ * read as the end of the plan or of the credit. It also reaches a mandate, so it says neither
+ * "your own" nor where it changes: the chat note and the background notice, which know who reads
+ * them, say that.
  */
 function ownCapReason(cap: 'daily' | 'monthly', limitUSD: number, spentUSD: number, language: NoticeLanguage): string {
   if (language === 'de') {
     return cap === 'daily'
-      ? `Dein eigenes Tagesbudget von ${usd(limitUSD)} ist erreicht, heute ${usd(spentUSD)}. Ändern lässt es sich unter Einstellungen → Limits.`
-      : `Dein eigenes Monatsbudget von ${usd(limitUSD)} ist erreicht, diesen Monat ${usd(spentUSD)}. Ändern lässt es sich unter Einstellungen → Limits.`;
+      ? `Das auf dieser Instanz gesetzte Tagesbudget von ${usd(limitUSD)} ist erreicht, heute ${usd(spentUSD)}.`
+      : `Das auf dieser Instanz gesetzte Monatsbudget von ${usd(limitUSD)} ist erreicht, diesen Monat ${usd(spentUSD)}.`;
   }
   return cap === 'daily'
-    ? `Your own daily budget of ${usd(limitUSD)} is reached; today ${usd(spentUSD)}. You can change it under Settings → Limits.`
-    : `Your own monthly budget of ${usd(limitUSD)} is reached; this month ${usd(spentUSD)}. You can change it under Settings → Limits.`;
+    ? `The daily budget set on this instance, ${usd(limitUSD)}, is reached; today ${usd(spentUSD)}.`
+    : `The monthly budget set on this instance, ${usd(limitUSD)}, is reached; this month ${usd(spentUSD)}.`;
 }
 
 /**
