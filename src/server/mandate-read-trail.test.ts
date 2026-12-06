@@ -159,7 +159,8 @@ describe('a mandate\'s reads in the actor trail (real engine)', () => {
   it('keeps the shape of the row out of the actor\'s hands', async () => {
     // A value cannot add a pair, an escaped `?` in the path stays a path, a slash inside a
     // segment stays escaped, and a bidi character stays escaped. An empty identifier is
-    // written as sent: the route may read it as "no filter".
+    // written as sent: the route may read it as "no filter". A chat's id is written as its
+    // handler got it, escapes left in and their signs escaped, so the view looks up that id.
     for (const path of [
       '/api/files/read?path=a%26hidden%3D1',
       '/api/threads/t1%3Fpath%3Dnotes%2Fx.txt',
@@ -171,8 +172,8 @@ describe('a mandate\'s reads in the actor trail (real engine)', () => {
     }
     expect(newReadRows().map((r) => r.target)).toEqual([
       '/api/files/read?path=a%26hidden%3D1',
-      '/api/threads/t1%3Fpath%3Dnotes%2Fx.txt',
-      '/api/threads/a%E2%80%AEb',
+      '/api/threads/t1%253Fpath%253Dnotes%252Fx.txt',
+      '/api/threads/a%25E2%2580%25AEb',
       '/api/history/runs?sessionId=&thread_id=t-9',
     ]);
   });
