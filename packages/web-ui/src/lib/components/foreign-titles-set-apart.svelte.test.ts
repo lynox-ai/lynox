@@ -191,6 +191,8 @@ describe('a profile in the API store', () => {
 		vi.stubGlobal('fetch', vi.fn(async (input: string) => {
 			const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api/, '');
 			if (path === '/config') return json(200, { viewer, locks: {} });
+			// The app a profile on a built-in provider signs in with, as the engine answers it.
+			if (path.endsWith('/client')) return json(200, { preset: 'shopify', client_id: null, client_secret_set: false, redirect_uri: 'https://x.example/api/oauth/callback', reads_other_names: false });
 			return json(200, { profiles, importWaiting: [] });
 		}));
 		const { default: ApiStoreView } = await import('./ApiStoreView.svelte');
@@ -263,21 +265,31 @@ describe('a profile in the API store', () => {
 			{ ...P, id: 'p1', name: 'Eigenes', description: MARK.own, created_by: 'owner', auth: { type: 'basic' } },
 			{ ...P, id: 'p2', name: 'Eigenes 2', description: ownWithMarks, created_by: 'owner' },
 			{ ...P, id: 'p3', name: 'CRM 2', description: memberWithMarks, created_by: `mandate:${MARK.helper}` },
+			// Signed in through a built-in provider: its chip names the provider in its own title.
+			{ ...P, id: 'p4', name: 'Shop', description: MARK.plan, created_by: 'owner', auth: { type: 'oauth2', oauth: { preset_id: 'shopify' } }, built_in_provider: 'Shopify' },
 		]);
 		// Nowhere else on the page either, not even its first 12 characters, with or without its
-		// attribute, nor in a tooltip or label anywhere in a card head; checked again with each card open.
+		// attribute, nor in a tooltip or label anywhere in a card, its head, its chip, its chat and
+		// delete buttons and what an open card shows; checked again with each card open.
 		const texts = [MARK.workflow, MARK.own, MARK.plan].map((x) => x.slice(0, 12));
 		const noneElsewhere = (opened?: Element): void => {
 			const page = (target.textContent ?? '').replace(opened?.textContent ?? '', '');
 			for (const x of texts) expect(page, 'the page outside the opened description').not.toContain(x);
 			const heads = [...target.querySelectorAll('button[aria-expanded]')];
-			const inHeads = heads.flatMap((h) => [h, ...h.querySelectorAll('*')]);
-			// The scan reaches the four heads, and inside them the names and the chips with their own title.
-			expect(heads, 'the card heads').toHaveLength(4);
-			expect(inHeads.filter((e) => e.matches('[data-profile-name], [data-testid="api-auth-chip"][title]')), 'names and titled chips in the heads').toHaveLength(6);
-			for (const h of inHeads) for (const x of texts) {
-				expect(h.getAttribute('title') ?? '', 'a head\'s title').not.toContain(x);
-				expect(h.getAttribute('aria-label') ?? '', 'a head\'s label').not.toContain(x);
+			const cards = heads.map((h) => h.closest('.rounded-\\[var\\(--radius-md\\)\\]'));
+			const inCards = cards.flatMap((c) => (c === null ? [] : [c, ...c.querySelectorAll('*')]));
+			// The scan reaches the five cards, and inside them the names, the chips with their own title
+			// (the provider's among them), the chat buttons with theirs and the delete buttons.
+			expect(heads, 'the card heads').toHaveLength(5);
+			expect(cards.filter((c) => c !== null), 'the cards around the heads').toHaveLength(5);
+			expect(inCards.filter((e) => e.matches('[data-profile-name], [data-testid="api-auth-chip"][title]')), 'names and titled chips in the cards').toHaveLength(8);
+			expect(inCards.filter((e) => e.matches('[data-testid="api-auth-chip"]') && e.getAttribute('title')?.includes('Shopify')), 'the provider\'s chip').toHaveLength(1);
+			expect(inCards.filter((e) => e.matches('[data-testid="preset-client-form"]')), 'the app form of the provider\'s card').toHaveLength(1);
+			expect(inCards.filter((e) => e.matches('button[title][aria-label]:not([aria-expanded])')), 'the chat buttons').toHaveLength(5);
+			expect(inCards.filter((e) => e.matches('button[aria-label]:not([title])')), 'the delete buttons').toHaveLength(5);
+			for (const e of inCards) for (const x of texts) {
+				expect(e.getAttribute('title') ?? '', 'a title in a card').not.toContain(x);
+				expect(e.getAttribute('aria-label') ?? '', 'a label in a card').not.toContain(x);
 			}
 		};
 		expect(target.querySelectorAll('[data-profile-description]'), 'no description in a closed card').toHaveLength(0);
@@ -299,6 +311,9 @@ describe('a profile in the API store', () => {
 		expect(memberMarked.textContent).toBe(`Beschreibung: ${literal}`);
 		expect(boxesIn(memberMarked)).toEqual([literal]);
 		noneElsewhere(memberMarked);
+		const shop = await openedDescription(4);
+		expect(shop.textContent).toBe(`Beschreibung: ${MARK.plan}`);
+		noneElsewhere(shop);
 	});
 
 	it('leaves the name unboxed in a member\'s view', async () => {
