@@ -615,7 +615,7 @@ describe('Google epochs', () => {
     const rewindTo84 = (): void => {
       expect(raw.prepare('SELECT (SELECT COUNT(*) FROM connection_epochs) + (SELECT COUNT(*) FROM connection_epoch_grants) AS n').get()).toEqual({ n: 0 });
       raw.exec(`ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at;
-        ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values;
+        ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_targets DROP COLUMN source_numbers;
         ALTER TABLE bulk_host_probes DROP COLUMN target_measured;
         DROP TABLE connection_epoch_grants; DROP TABLE connection_epochs;
         DELETE FROM schema_version WHERE version >= 85;`);
@@ -623,7 +623,7 @@ describe('Google epochs', () => {
     };
     // After the reopen: v85 and v86 are recorded again, and v85's tables are back.
     const expectRanAgain = (): void => {
-      expect(raw.prepare('SELECT version FROM schema_version WHERE version >= 85 ORDER BY version').all()).toEqual([{ version: 85 }, { version: 86 }]);
+      expect(raw.prepare('SELECT version FROM schema_version WHERE version >= 85 ORDER BY version').all()).toEqual([{ version: 85 }, { version: 86 }, { version: 87 }]);
       expect(raw.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('connection_epochs', 'connection_epoch_grants') ORDER BY name`).all())
         .toEqual([{ name: 'connection_epoch_grants' }, { name: 'connection_epochs' }]);
     };

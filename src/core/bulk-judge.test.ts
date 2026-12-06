@@ -1097,8 +1097,11 @@ describe('keeping and ending judged runs', () => {
     const hash = ledger.getJudgeRuleForOwner(id)!.hash;
     expect(ledger.resumePreview(id, started, { judgeRuleHash: hash, costCapUsd: 1 }).ok).toBe(true);
     const fresh = await plan(['B']);
+    // What a read kept of the target (`source_numbers`) goes with the run, as its context does.
+    engineDb.getDb().prepare('UPDATE bulk_targets SET source_numbers = ? WHERE run_id = ?').run(engineDb.enc('["1.5|l"]'), id);
     expect(ledger.expireStaleJudgedRuns()).toBe(1);
     expect(ledger.getStatus(id)).toBeNull();
+    expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ?').get(id)).toEqual({ n: 0 });
     expect(new TriggerStore(engineDb).get(bulkPreviewTriggerId(id))).toBeUndefined();
     // The one inside its 30 days stays.
     expect(start(fresh).ok).toBe(true);

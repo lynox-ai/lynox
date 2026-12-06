@@ -1844,6 +1844,12 @@ const MIGRATIONS: string[] = [
    ALTER TABLE bulk_targets ADD COLUMN markup_key_hmac TEXT;
    ALTER TABLE bulk_targets ADD COLUMN markup_values TEXT;
    ALTER TABLE bulk_host_probes ADD COLUMN target_measured INTEGER;`,
+  // v87: the numbers and measures a bulk target's read held, in any field (`sourceTokensOf`,
+  // bulk-unsourced.ts), encrypted, as a JSON list of `value|unit` keys and never as text: the
+  // preview marks a number the new text states that neither the before-image nor this read carries.
+  // NULL on every existing target (read before it was kept) and on one whose read did not plan.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
+   ALTER TABLE bulk_targets ADD COLUMN source_numbers TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

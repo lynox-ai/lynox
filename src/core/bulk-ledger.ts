@@ -25,6 +25,7 @@ import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { SHOPIFY_MEDIA_LIST_FORM, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
+import { targetUnsourced, unsourcedCount, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
 import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
@@ -910,6 +911,14 @@ export interface PreviewTarget {
   /** HTML fields whose before-image or after-state is past the reading bounds: not checked for
    *  hidden characters, named so the page says so instead of showing no mark. */
   hiddenUnchecked?: string[] | undefined;
+  /** Per changed text field an `update` or `create` target writes: the numbers and measures its
+   *  after-state states that neither its before-image nor the target's read carries
+   *  (`bulk-unsourced.ts`), with every place each stands. Not a refusal: the owner checks them. */
+  unsourced?: FieldUnsourced[] | undefined;
+  /** How many distinct ones {@link unsourced} names, whatever its places were cut to. For a target
+   *  whose value is one text (`field` `''`), the places count in its changed lines as the diff shows
+   *  them (`diff.added` joined by a line break), not in the whole text. */
+  unsourcedCount?: number | undefined;
   /** A target refused for `new_link_domain` (1010): the domain the refused link points to, as the
    *  check read it (ASCII, lower case, Punycode). Absent on a row recorded before it was kept. */
   linkDomain?: string | undefined;
@@ -1437,6 +1446,29 @@ export function unchangedFields(prior: Record<string, unknown>, after: Record<st
 export function classifyChange(before: BeforeImage, after: unknown, htmlFields: readonly string[] = []): BulkChange {
   if (before.absent) return 'create';
   return sameValue(before.value, after, htmlFields) ? 'unchanged' : 'update';
+}
+
+/** Whether a target's key is a WooCommerce product (`…/wp-json/wc/v3/products/<id>`, a site in a
+ *  subfolder and a closing slash too): what the preview's legend calls product data. */
+export function isWooProductKey(key: string): boolean {
+  try {
+    return /\/wp-json\/wc\/v3\/products\/\d+\/?$/.test(new URL(key).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** A target that is one text is shown by its changed lines ({@link diffTarget}): its places are
+ *  moved to count in those lines joined by a line break. A place in a line it leaves as it is
+ *  cannot be one (that line's numbers stand in the before-image), and is dropped all the same. */
+export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: TargetDiff): FieldUnsourced[] {
+  if (typeof after !== 'string' || diff.kind !== 'text') return fields;
+  const lines = after.split('\n');
+  const base = lines.slice(0, diff.from).reduce((n, l) => n + l.length + 1, 0);
+  const end = base + diff.added.join('\n').length;
+  return fields.map((f) => f.field !== '' ? f : {
+    ...f, spans: f.spans.filter(([a, b]) => a >= base && b <= end).map(([a, b]): [number, number] => [a - base, b - base]),
+  });
 }
 
 /** The diff between a before-image and the planned after-state. Text is diffed by
@@ -2082,13 +2114,14 @@ export class BulkLedger {
       `SELECT seq, target_key, change, undo, before, after_planned, error, judged_at, deselected_at,
          (((applied_at IS NOT NULL AND found_unsent = 0) OR (applied_at IS NULL AND write_sent = 1 AND undone_at IS NULL)) AND ${WRITING_SQL}) AS written,
          undone_at IS NOT NULL AS undone, applied_at IS NOT NULL AS applied, unknown_sends > 0 AS send_unclear,
-         shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, refusal_detail
+         shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, refusal_detail, source_numbers
        FROM bulk_targets WHERE run_id = ?${opts.changed === true ? " AND change != 'unchanged' ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
     ).all(runId, Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
       seq: number; target_key: string; change: BulkChange; undo: UndoKind | null;
       before: string | null; after_planned: string | null; error: string | null; judged_at: string | null;
       deselected_at: string | null; written: number; undone: number; applied: number; send_unclear: number; shop_added_markup: number; host_rewrote: number;
       context_secret_field: number | null; link_domain: string | null; target_title: string | null; refusal_detail: string | null;
+      source_numbers: string | null;
     }[];
     const run = this.runRow(runId);
     const external = externalHostOf(run?.target_system ?? '') !== null;
@@ -2150,6 +2183,8 @@ export class BulkLedger {
       const hiddenFields = (r.change === 'update' || r.change === 'create') && after !== null ? targetHiddenAdds(prior, after, htmlFields) : [];
       const hiddenAdds = hiddenFields.filter((h) => h.unread !== true);
       const hiddenUnchecked = hiddenFields.filter((h) => h.unread === true).map((h) => h.field);
+      const unsourced = (r.change === 'update' || r.change === 'create') && after !== null
+        ? inChangedLines(targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields), after, diff) : [];
       return {
         seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff,
         changedFields: undecided ? null : diff.kind === 'none' ? 0 : diff.kind === 'text' ? 1 : diff.fields.length,
@@ -2170,6 +2205,7 @@ export class BulkLedger {
         ...(shopMarkedAt !== undefined ? { shopMarkedAt } : {}),
         ...(hiddenAdds.length > 0 ? { hiddenAdds } : {}),
         ...(hiddenUnchecked.length > 0 ? { hiddenUnchecked } : {}),
+        ...(unsourced.length > 0 ? { unsourced, unsourcedCount: unsourcedCount(unsourced) } : {}),
         ...(undoOpen.has(r.seq) ? { undoOpen: true as const } : {}),
       };
     });
@@ -2206,6 +2242,48 @@ export class BulkLedger {
       if (fields.some((f) => f.unread === true)) unchecked++;
     }
     return { adds, unchecked };
+  }
+
+  /** The numbers and measures a target's read held (`source_numbers`), or null where none was kept. */
+  private sourceNumbersOf(cell: string | null): string[] | null {
+    if (cell === null) return null;
+    const v = JSON.parse(this.engineDb.dec(cell)) as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null;
+  }
+
+  /**
+   * How many targets the owner has not taken out state a number or measure that nothing they read
+   * carries ({@link PreviewTarget.unsourced}), of how many such targets the run writes: the sentence
+   * of an approval, so a mark among hundreds of targets is not left to be found. `read`: whether
+   * the run kept what its preview read for any target; a run read before that was kept compares
+   * with the before-image alone, and the page says so for the whole run. One pass, iterated, as
+   * {@link hiddenCounts}; a judged target without its verdict counts in neither number. `products`:
+   * whether the run writes a shop's products (a Shopify run, or a WooCommerce product among its
+   * targets), so the page says "product data" there and "data" for a file or a data store.
+   */
+  unsourcedCounts(runId: string): { targets: number; of: number; read: boolean; products: boolean } {
+    if (this.isPurged(runId)) return { targets: 0, of: 0, read: false, products: false };
+    const runRow = this.runRow(runId);
+    const judged = (runRow?.judge_rule ?? null) !== null;
+    let products = runRow !== undefined && this.shopifyFormOfRun(runRow) !== null;
+    const htmlFields = this.htmlFieldsOf(runId);
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT target_key, before, after_planned, judged_at, source_numbers FROM bulk_targets
+       WHERE run_id = ? AND deselected_at IS NULL AND change IN ('update', 'create')`,
+    ).iterate(runId) as IterableIterator<{ target_key: string; before: string | null; after_planned: string | null; judged_at: string | null; source_numbers: string | null }>;
+    let targets = 0;
+    let of = 0;
+    let read = false;
+    for (const r of rows) {
+      if (r.after_planned === null || (judged && r.judged_at === null)) continue;
+      of++;
+      if (r.source_numbers !== null) read = true;
+      if (!products && isWooProductKey(this.engineDb.dec(r.target_key))) products = true;
+      const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
+      const prior = before !== null && !before.absent ? before.value : null;
+      if (targetUnsourced(prior, JSON.parse(this.engineDb.dec(r.after_planned)), this.sourceNumbersOf(r.source_numbers), htmlFields).length > 0) targets++;
+    }
+    return { targets, of, read, products };
   }
 
   /**
@@ -3778,6 +3856,10 @@ export class BulkLedger {
     /** The context C the same read answered (PRD shopify-preset §20.2 item 7): stored beside the
      *  image for the judge, never part of it — not compared, not diffed, not undone. */
     context?: Readonly<Record<string, unknown>>,
+    /** The numbers and measures the same read holds, in any field (`sourceTokensOf`,
+     *  bulk-unsourced.ts): stored beside the image as what the preview read, never as text, so the
+     *  preview can mark a number the new text states that the read carries nowhere. */
+    sourceNumbers?: readonly string[],
   ): boolean {
     const db = this.engineDb.getDb();
     const guard = `run_id = ? AND seq = ? AND change != 'invalid' AND before IS NULL
@@ -3813,11 +3895,12 @@ export class BulkLedger {
     const change = (this.runRow(runId)?.judge_rule ?? null) !== null ? 'update' : saved ? 'unchanged' : classifyChange(before, after, html);
     return db.transaction((): boolean => {
       const title = bulkTargetTitleCell(titleNow);
-      const stored = db.prepare(`UPDATE bulk_targets SET before = ?, change = ?, error = NULL, after_planned = ?, context = ?, target_title = ? WHERE ${guard}`)
+      const stored = db.prepare(`UPDATE bulk_targets SET before = ?, change = ?, error = NULL, after_planned = ?, context = ?, target_title = ?, source_numbers = ? WHERE ${guard}`)
         .run(
           this.engineDb.enc(JSON.stringify(before)), change, this.engineDb.enc(JSON.stringify(after)),
           context === undefined ? null : this.engineDb.enc(JSON.stringify(context)),
-          title === null ? null : this.engineDb.enc(title), runId, seq, runId,
+          title === null ? null : this.engineDb.enc(title),
+          sourceNumbers === undefined ? null : this.engineDb.enc(JSON.stringify(sourceNumbers)), runId, seq, runId,
         ).changes === 1;
       if (stored) this.noteConnection(runId, seq, 'read', via);
       return stored;
@@ -4421,7 +4504,7 @@ export class BulkLedger {
     const digestOf = db.prepare('UPDATE bulk_targets SET markup_key_hmac = ?, markup_values = ? WHERE run_id = ? AND seq = ?');
     const emptyTargets = db.prepare(
       `UPDATE bulk_targets SET target_key = ?, before = NULL, after_planned = NULL, after_actual = NULL, result = NULL,
-         context = NULL, link_domain = NULL, target_title = NULL, refusal_detail = NULL WHERE run_id = ?`,
+         context = NULL, link_domain = NULL, target_title = NULL, refusal_detail = NULL, source_numbers = NULL WHERE run_id = ?`,
     );
     // `rule_hash` is NOT NULL: emptied to ''. A digest over the emptied run's keys and values is
     // gone with them, and nothing compares against it any more: every act on the run is refused.

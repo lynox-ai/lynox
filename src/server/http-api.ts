@@ -11524,6 +11524,9 @@ export class LynoxHTTPApi {
           const hidden = actionable ? ledger.hiddenCounts(params['id']!) : null;
           return { hiddenAddsTargets: hidden?.adds ?? null, hiddenUncheckedTargets: hidden?.unchecked ?? null };
         })(),
+        // The targets that state a number or measure nothing they read carries, of the targets the
+        // run writes, and whether it kept what it read: the approval's sentence and the legend.
+        unsourced: actionable ? ledger.unsourcedCounts(params['id']!) : null,
         // A judged run's verdicts that differ from the rest of it, listed first in the approval view:
         // a reading order, never a check (`bulk-outliers.ts`). Only where the run can be approved.
         judgeOutliers,

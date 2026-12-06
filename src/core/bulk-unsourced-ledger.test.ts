@@ -1,0 +1,196 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { OWNER_PRINCIPAL } from './request-principal.js';
+
+vi.mock('node:dns/promises', () => ({
+  default: { lookup: vi.fn() },
+}));
+
+import dns from 'node:dns/promises';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { EngineDb } from './engine-db.js';
+import { BulkLedger, BULK_IDLE_RETENTION_MS, BULK_MAX_PREVIEWED_RUNS, diffTarget, inChangedLines, isWooProductKey } from './bulk-ledger.js';
+import { targetUnsourced } from './bulk-unsourced.js';
+import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
+import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
+import { setPinnedTransportForTests } from './network-guard.js';
+import { createToolContext } from './tool-context.js';
+import { detectSecretInContent } from '../tools/builtin/http.js';
+
+/**
+ * The preview keeps the numbers a target's read holds (`source_numbers`, encrypted, never as text)
+ * and marks a number or measure the new text states that neither the before-image nor that read
+ * carries. Emptying a run, and dropping one, leaves none of it behind.
+ */
+
+const HOST = 'shop.example.com';
+const WOO = (id: number): string => `https://${HOST}/wp-json/wc/v3/products/${String(id)}`;
+const DAY = 24 * 60 * 60_000;
+
+let dir: string;
+let engineDb: EngineDb;
+let ledger: BulkLedger;
+
+function serve(items: Map<string, Record<string, unknown>>): () => void {
+  vi.mocked(dns.lookup).mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as unknown as Awaited<ReturnType<typeof dns.lookup>>);
+  return setPinnedTransportForTests(async (input) => {
+    const item = items.get(new URL(input.url).pathname);
+    if (!item) return new Response('{"error":"not found"}', { status: 404 });
+    return new Response(JSON.stringify(item), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+}
+
+function client(keys: string[]): ExternalClient {
+  return externalClient({
+    contract: mintBulkContract(HOST, keys),
+    hostPolicy: createToolContext({}),
+    ackHosts: undefined,
+    attach: async (_u, headers) => { headers['authorization'] = 'Bearer not-a-real-token-only-a-fixture'; return { id: 'fixture', grantId: 'grant-1' }; },
+    rateLimit: () => null,
+    rateLimitFreesInMs: () => null,
+    scan: detectSecretInContent,
+    connectedAccount: () => false,
+    recordRead: null,
+  });
+}
+
+function planRun(rows: { target: string; after: unknown }[]): string {
+  const targets = planExternal(rows, HOST, detectSecretInContent);
+  const keys = targets.filter((t) => !('invalid' in t)).map((t) => t.key);
+  const out = ledger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, targets, contract: mintBulkContract(HOST, keys) });
+  if (!out.ok) throw new Error(out.reason);
+  if (!ledger.resumePreview(out.status.id).ok) throw new Error('not started');
+  return out.status.id;
+}
+
+const deps = (c: ExternalClient): BulkPreviewDeps =>
+  ({ ledger, clientFor: () => c, budget: new BulkHostBudget(10_000, 0), sleep: async () => {} });
+
+const db = () => engineDb.getDb();
+const sourceCells = (runId: string): (string | null)[] =>
+  (db().prepare('SELECT source_numbers FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(runId) as { source_numbers: string | null }[]).map((r) => r.source_numbers);
+
+/** A product whose read carries a height and a volume in fields the run does not write. */
+const KANNE = {
+  id: 11, name: 'Teekanne Glas', description: '<p>Eine Kanne aus Glas.</p>', short_description: 'Fasst 1,3&nbsp;l',
+  dimensions: { length: '', width: '', height: '22' }, regular_price: '29.00',
+};
+
+async function previewed(after: Record<string, unknown>, item: Record<string, unknown> = KANNE): Promise<string> {
+  const restore = serve(new Map([['/wp-json/wc/v3/products/11', item]]));
+  try {
+    const runId = planRun([{ target: WOO(11), after }]);
+    expect((await runBulkPreview(runId, deps(client([WOO(11)])))).status).toBe('done');
+    return runId;
+  } finally {
+    restore();
+  }
+}
+
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'lynox-bulk-unsourced-')));
+  engineDb = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+  ledger = new BulkLedger(engineDb, null);
+});
+
+afterEach(() => {
+  engineDb.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('what the preview keeps of a read', () => {
+  it('stores the numbers of the whole read, encrypted and never as text', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 22 cm hoch.</p>' });
+    const [cell] = sourceCells(runId);
+    expect(cell).not.toBeNull();
+    // Encrypted: neither a key nor the product's text stands in the cell.
+    expect(cell).not.toContain('1.3|l');
+    expect(cell).not.toContain('Teekanne');
+    expect(JSON.parse(engineDb.dec(cell!)) as string[]).toEqual(expect.arrayContaining(['1.3|l', '22|', '29.00|', '11|']));
+  });
+});
+
+describe('the preview marks a number nothing the run read carries', () => {
+  it('marks a measure stated nowhere, at every place it stands, and counts the target', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1,5 l, für 1,5 l Tee.</p>' });
+    const [t] = ledger.getPreview(runId);
+    expect(t!.unsourced).toEqual([{ field: 'description', spans: [[24, 29], [35, 40]], claims: ['1.5|l'] }]);
+    expect(t!.unsourcedCount).toBe(1);
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: true, products: true });
+  });
+
+  it('counter: marks nothing where the numbers stand in fields of the read the run does not write', async () => {
+    // 1,3 l stands only in the short description, 22 only in the dimensions: both read, neither written.
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1.3 l, 22 cm hoch.</p>' });
+    const [t] = ledger.getPreview(runId);
+    expect(t!.unsourced).toBeUndefined();
+    expect(t!.unsourcedCount).toBeUndefined();
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true });
+  });
+
+  it('compares a target read before the read was kept with its before-image alone, and says so for the run', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne aus Glas, 1.3 l.</p>' });
+    db().prepare('UPDATE bulk_targets SET source_numbers = NULL WHERE run_id = ?').run(runId);
+    const [t] = ledger.getPreview(runId);
+    expect(t!.unsourced?.[0]?.claims).toEqual(['1.3|l']);
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: false, products: true });
+  });
+
+  it('leaves out a target the owner took out of the count', async () => {
+    const runId = await previewed({ description: '<p>9 kg</p>' });
+    const [t] = ledger.getPreview(runId);
+    expect(t!.unsourcedCount).toBe(1);
+    expect(ledger.deselectTarget(runId, t!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 0, read: false, products: false });
+  });
+});
+
+describe('a run emptied or dropped keeps none of what it read', () => {
+  it('purgeIdleRuns empties the kept numbers with the rest of the target', async () => {
+    const runId = await previewed({ description: '<p>Eine Kanne, 1,5 l.</p>' });
+    expect(sourceCells(runId)[0]).not.toBeNull();
+    expect(ledger.purgeIdleRuns(Date.now() + BULK_IDLE_RETENTION_MS + DAY)).toBeGreaterThanOrEqual(1);
+    expect(ledger.isPurged(runId)).toBe(true);
+    expect(sourceCells(runId)).toEqual([null]);
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 0, read: false, products: false });
+  });
+
+  it('a run a new planning drops goes with its targets, kept numbers included', async () => {
+    const first = await previewed({ description: '<p>Eine Kanne, 1,5 l.</p>' });
+    expect(sourceCells(first)[0]).not.toBeNull();
+    for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS; i++) await previewed({ description: `<p>Kanne ${String(i)}</p>` });
+    expect(ledger.getStatus(first)).toBeNull();
+    expect(sourceCells(first)).toEqual([]);
+  });
+});
+
+describe('a target that is one text', () => {
+  it('counts its places in the changed lines the preview shows, so a mark stands where the line shows the claim', () => {
+    const before = 'Kanne\nAus Glas.\nEnde';
+    const after = 'Kanne\nAus Glas, 1,5 l.\nEnde';
+    const diff = diffTarget({ absent: false, value: before }, after);
+    expect(diff).toMatchObject({ kind: 'text', from: 1, added: ['Aus Glas, 1,5 l.'] });
+    const whole = targetUnsourced(before, after, []);
+    expect(whole[0]!.spans).toEqual([[16, 21]]);
+    const shown = inChangedLines(whole, after, diff);
+    expect(shown).toEqual([{ field: '', spans: [[10, 15]], claims: ['1.5|l'] }]);
+    if (diff.kind !== 'text') throw new Error('text');
+    expect(diff.added.join('\n').slice(10, 15)).toBe('1,5 l');
+  });
+
+  it('leaves a target of fields as it is', () => {
+    const fields = targetUnsourced({ d: 'x' }, { d: '5 l' }, []);
+    expect(inChangedLines(fields, { d: '5 l' }, { kind: 'fields', fields: [] })).toBe(fields);
+  });
+});
+
+describe('isWooProductKey', () => {
+  it('names a WooCommerce product, under a subfolder and with a closing slash too, and nothing else', () => {
+    expect(isWooProductKey(WOO(11))).toBe(true);
+    expect(isWooProductKey(`https://${HOST}/shop/wp-json/wc/v3/products/7/`)).toBe(true);
+    expect(isWooProductKey(`https://${HOST}/wp-json/wc/v3/products/11/variations/3`)).toBe(false);
+    expect(isWooProductKey(`https://${HOST}/products/11`)).toBe(false);
+    expect(isWooProductKey('notes/kanne.txt')).toBe(false);
+  });
+});
