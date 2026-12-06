@@ -340,6 +340,20 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     expect(at('/api/threads/%2561bc-ref')?.name).toBeUndefined();
   });
 
+  it('names no contact for a read whose name would show other than asked, while the plain name is named', async () => {
+    for (const path of ['/api/crm/contacts/Zoe/deals', '/api/crm/contacts/Zoe%E2%80%8B/deals', '/api/crm/contacts/Zoe%20/interactions']) {
+      await (await ask(path, mandateCookie)).arrayBuffer();
+    }
+    const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
+    const zoe = page.filter((e) => (e.target ?? '').startsWith('/api/crm/contacts/Zoe'));
+    expect(zoe.map((e) => [e.target, e.name]).sort()).toEqual([
+      ['/api/crm/contacts/Zoe /interactions', undefined],
+      ['/api/crm/contacts/Zoe/deals', 'Zoe'],
+      // The row writes the hidden character escaped, as sent.
+      ['/api/crm/contacts/Zoe%E2%80%8B/deals', undefined],
+    ].sort());
+  });
+
   it('has a route for every read the view names, none refusing a mandate by its stance or scope', () => {
     // Only a refusal inside a handler (`_refuseUnlessOwner`) is not seen here; its row is written
     // with the id as sent like any refusal (the test above).

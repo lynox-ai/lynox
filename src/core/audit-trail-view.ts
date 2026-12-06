@@ -785,10 +785,13 @@ export function readSegmentAsSent(action: string): number | undefined {
 /** The longest name shown; a longer one is cut, so one subject cannot fill the line. */
 export const TRAIL_NAME_MAX = 80;
 
+/** A text on one line: control and format characters as a space, white space folded, trimmed. */
+const oneLine = (raw: string): string => raw.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').replace(/\s+/g, ' ').trim();
+
 /** A name as the view shows it: one line, no control or format characters, at most {@link TRAIL_NAME_MAX}. */
 function shownName(raw: string | undefined): string | undefined {
   if (raw === undefined) return undefined;
-  const one = raw.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  const one = oneLine(raw);
   if (one === '' || one === ADDRESS_PLACEHOLDER) return undefined;
   const chars = [...one];
   return chars.length <= TRAIL_NAME_MAX ? one : `${chars.slice(0, TRAIL_NAME_MAX - 1).join('')}…`;
@@ -815,7 +818,10 @@ function nameOf(action: string, target: string | null, names: TrailNames): strin
   const key = piece === undefined || piece === '' ? undefined : decoded(piece);
   if (key === undefined) return undefined;
   switch (named.kind) {
-    case 'contact': return shownName(key);
+    // A contact is named by the name asked for, which its lookup compares exactly: one that
+    // shows other than it was asked (a hidden character, a space at its end) names nothing, so
+    // `Anna` with a zero-width space is not shown as a read of Anna.
+    case 'contact': return oneLine(key) === key ? shownName(key) : undefined;
     case 'artifact': return shownName(names.artifact?.(key));
     case 'subject': return shownName(names.subject?.(key));
     case 'thread': return shownName(names.thread(key));

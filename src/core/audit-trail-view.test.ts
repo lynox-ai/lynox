@@ -509,6 +509,16 @@ describe('a named read whose id came escaped: the row names the id as sent, and 
     expect(readSegmentAsSent('HEAD /api/crm/contacts/:name/deals')).toBeUndefined();
   });
 
+  it('names a contact only by the name as asked: one that would show otherwise (a hidden character, a space at its end) names nothing', () => {
+    const action = 'GET /api/crm/contacts/:name/deals';
+    expect(nameOf(rowOf(action, '/api/crm/contacts/Anna/deals'))).toBe('Anna');
+    expect(nameOf(rowOf(action, '/api/crm/contacts/Anna%20Keller/deals'))).toBe('Anna Keller');
+    // Each is looked up as asked and finds no Anna; shown smoothed it would read as one.
+    for (const odd of ['Anna%E2%80%8B', 'Anna%20', '%20Anna', 'Anna%C2%A0', 'Anna%20%20Keller', 'Anna%0A']) {
+      expect(nameOf(rowOf(action, `/api/crm/contacts/${odd}/deals`)), odd).toBeUndefined();
+    }
+  });
+
   it('writes a HEAD as its GET: the GET handler ran on the segment as sent', () => {
     expect(readSegmentAsSent('HEAD /api/artifacts/:id')).toBe(3);
     expect(readSegmentAsSent('HEAD /api/inbox/items/:id/full')).toBe(4);
