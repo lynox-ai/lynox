@@ -67,9 +67,10 @@ export function readPreview(raw: unknown): StampPreview | null {
 	if (!Array.isArray(c) || !c.every((e) => isObj(e) && typeof e['id'] === 'string' && typeof e['profile'] === 'string' && typeof e['provider'] === 'string' && strOrNull(e['account']))) return null;
 	// Who else answers is part of what the owner consents to: absent or null (an older engine, a plan
 	// that asks only the owner) is no line; any other shape refuses the preview, so a fault never
-	// reads as "only you". The preview is taken as sent, like every other field.
+	// reads as "only you". The preview is taken as sent, like every other field. An empty name is
+	// a person a person erasure took the address of: the view names them "deleted person".
 	const a = raw['asks'];
-	if (a !== undefined && a !== null && !(typeof a === 'string' && a !== '')) return null;
+	if (a !== undefined && a !== null && typeof a !== 'string') return null;
 	return raw as unknown as StampPreview;
 }
 

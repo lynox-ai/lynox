@@ -359,10 +359,10 @@ export const TAKEOVER_REFUSALS: Record<TakeoverRefusal | 'changed' | 'prompts' |
  * and the address only when it is one — with more, each plan's own stamp says who it is. Null when
  * that is no one.
  */
-function asksShown(asked: readonly RequestPrincipal[]): { count: number; name: string | null } | null {
+export function asksShown(asked: readonly RequestPrincipal[]): { count: number; name: string | null } | null {
   const people = asked.filter((p) => p.kind === 'mandate');
   if (people.length === 0) return null;
-  return { count: people.length, name: people.length === 1 && people[0]!.kind === 'mandate' ? people[0]!.email : null };
+  return { count: people.length, name: people.length === 1 && people[0]!.kind === 'mandate' ? shownMandateEmail(people[0]!.email) : null };
 }
 
 /**
@@ -3197,7 +3197,8 @@ export class LynoxHTTPApi {
     const history = this.engine?.getRunHistory();
     if (!history) return null;
     const p = await planAsks(trigger, history, liveIn(this.engine?.getMandateEnds()));
-    return p !== undefined && p.kind === 'mandate' ? p.email : null;
+    // The preview shows it and the confirm hashes it: both the same shown value.
+    return p !== undefined && p.kind === 'mandate' ? shownMandateEmail(p.email) : null;
   }
 
   /** {@link #planAsksShown} with the reader in hand, without an await: for the confirm. */
@@ -3205,7 +3206,7 @@ export class LynoxHTTPApi {
     const history = this.engine?.getRunHistory();
     if (!history) return null;
     const p = planAsksWith(read, trigger, history, liveIn(this.engine?.getMandateEnds()));
-    return p !== undefined && p.kind === 'mandate' ? p.email : null;
+    return p !== undefined && p.kind === 'mandate' ? shownMandateEmail(p.email) : null;
   }
 
   /**

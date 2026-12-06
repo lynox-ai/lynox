@@ -1348,6 +1348,22 @@ describe('after a person erasure took the address of a person with access', () =
     expect(row(b, 'p')['paused_for']).toBe('[{"email":"ba@x.ch"');
   });
 
+  it('the workflow takeover names the plans that change by no pseudonym', () => {
+    const b = box();
+    workflow(b, 'w', { email: ADDR, grant: 'g1' });
+    plan(b, 'owners', { effect: 'run_workflow', workflow: 'w' });
+    ended(b, ADDR, 'g1');
+    erasePlanMarks(b.db, ADDR);
+    const d: WorkflowTakeoverDeps = {
+      db: b.db, triggers: b.triggers, isLive: (id) => b.ends.isLive(id), audit: b.audit, prompts: b.prompts,
+      workflows: b.workflows, hasher: b.engineDb, profiles: null, now: () => new Date(),
+    };
+    const p = workflowTakeoverPreview(d, 'w');
+    if (p.kind !== 'preview') throw new Error(p.kind);
+    expect(p.preview.memberChanges.map((c) => [c.id, c.before, c.after])).toEqual([['owners', 'mandate:', null]]);
+    expect(JSON.stringify(p.preview)).not.toMatch(/~|h@x\.ch/i);
+  });
+
   it('the push names a description, never the pseudonym', () => {
     const entry: PausedFor = { mandateId: 'g1', email: '~g1', reason: 'revoked', endsAt: nowS() - H, roles: ['created'], closedPrompt: false };
     const texts = [

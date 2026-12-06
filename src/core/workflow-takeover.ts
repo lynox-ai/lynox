@@ -28,7 +28,7 @@ import { connectionShown } from './profile-secret-view.js';
 import { stampFromRow } from './plan-stamp.js';
 import {
   MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, creatorCovered, editorCovered, isMandateTag, planAuthorshipOf, principalHasEnded, principalTag,
-  type RequestPrincipal, shownMandateEmail, isErasedMandateEmail } from './request-principal.js';
+  type RequestPrincipal, shownMandateEmail, isErasedMandateEmail, shownMandateTag } from './request-principal.js';
 import {
   COVER_FROM_MARKS, commitTakeover, coverAuditTarget, coverEffects, marksOf, release, releasedForDigest,
   workflowConfirmedAt, workflowCover, workflowRowOf,
@@ -321,7 +321,8 @@ export function workflowTakeoverPreview(deps: WorkflowTakeoverDeps, wfId: string
       workflow: { id: s.wf.id, name: s.wf.name },
       planned: withWorkflowDefaults(structuredClone(s.planned)),
       marks: s.marks,
-      memberChanges: s.memberChanges,
+      // As the plan takeover shows them: a person an erasure took the address of keeps only the prefix.
+      memberChanges: s.memberChanges.map((c) => ({ ...c, before: c.before === null ? null : shownMandateTag(c.before), after: c.after === null ? null : shownMandateTag(c.after) })),
       alsoReleased: s.released.map(brief),
       stillPaused: s.stillPaused.map(brief),
       lapsing: s.lapsing.map((l) => brief(l.trigger)),

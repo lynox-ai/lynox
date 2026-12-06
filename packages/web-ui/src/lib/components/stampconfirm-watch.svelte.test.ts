@@ -177,6 +177,15 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 		expect([...en!.querySelectorAll('[data-foreign-value]')].map((b) => b.textContent)).toEqual(['lena@kanzlei.example']);
 	});
 
+	it('names a person a person erasure took the address of as "gelöschte Person", set apart', async () => {
+		watchUrl = 'https://shop.example/preise';
+		asks = '';
+		await open();
+		const line = target.querySelector('[data-stamp-asks]');
+		expect([...line!.querySelectorAll('[data-foreign-value]')].map((b) => b.textContent)).toEqual(['gelöschte Person']);
+		expect(line?.textContent).not.toMatch(/@|~/);
+	});
+
 	it('shows an address past the display length whole: its end, the domain, is what says whose it is', async () => {
 		watchUrl = 'https://shop.example/preise';
 		asks = 'k'.repeat(90) + '@kanzlei.example';
@@ -199,7 +208,9 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 
 	it('refuses a preview whose answerer has another shape: a fault never reads as only the owner answering', async () => {
 		watchUrl = 'https://shop.example/preise';
-		for (const value of ['', 42, { email: 'lena@kanzlei.example' }]) {
+		// An empty name is not among them: it is a person a person erasure took the address of, and
+		// the line names them (the test above), never "only you".
+		for (const value of [42, { email: 'lena@kanzlei.example' }]) {
 			asks = value;
 			await open();
 			expect(target.querySelector('[data-stamp-failed]')).not.toBeNull();

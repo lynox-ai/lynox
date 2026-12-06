@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
-import { LynoxHTTPApi, TAKEOVER_REFUSALS } from './http-api.js';
+import { LynoxHTTPApi, TAKEOVER_REFUSALS, asksShown } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { PLAN_PAUSE_DEFAULT, setPlanPauseForTests, writePause } from '../core/plan-pause.js';
 import type { Engine } from '../core/engine.js';
@@ -474,6 +474,27 @@ describe('the pause is held to its takeover (real engine)', () => {
     const stamp = await ask('POST', `/api/tasks/${id}/confirm`, ownerCookie, { expect: shown.json['expect'] });
     expect([stamp.status, typeof stamp.json['confirmed_at']]).toEqual([200, 'string']);
     expect(taint()).toBe('external-tool');
+  });
+
+  it('a workflow\'s stamp names the one other person who answers by no pseudonym', () => {
+    expect(asksShown([{ kind: 'mandate', email: '~TEST-MANDATE-PAUSE', mandateId: 'TEST-MANDATE-PAUSE' }])).toEqual({ count: 1, name: '' });
+    expect(asksShown([{ kind: 'mandate', email: 'ida@example.invalid', mandateId: 'TEST-MANDATE-PAUSE' }])).toEqual({ count: 1, name: 'ida@example.invalid' });
+  });
+
+  it('the stamp preview names who else answers by no pseudonym, and the confirm takes the same value', async () => {
+    // The grant is live once its session has been seen.
+    await ask('GET', '/api/triggers', mandateCookie);
+    const id = `erased-asks-${String(++n)}`;
+    engine.getRunHistory()!.insertTrigger({
+      id, title: 'Weekly', source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z',
+      createdBy: 'mandate:~TEST-MANDATE-PAUSE', createdMandateId: 'TEST-MANDATE-PAUSE',
+    });
+    const shown = await ask('GET', `/api/tasks/${id}/stamp-preview`, ownerCookie);
+    expect(shown.status).toBe(200);
+    expect(shown.json['asks']).toBe('');
+    expect(JSON.stringify(shown.json)).not.toContain('~');
+    const stamp = await ask('POST', `/api/tasks/${id}/confirm`, ownerCookie, { expect: shown.json['expect'] });
+    expect([stamp.status, typeof stamp.json['confirmed_at']]).toEqual([200, 'string']);
   });
 
   it('the list shows a plan as paused, and filters on it', async () => {
