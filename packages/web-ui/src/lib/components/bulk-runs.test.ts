@@ -1388,6 +1388,20 @@ describe('going on from a run that halted', () => {
 			expect(bulkHaltSuffixKey({ haltKey: 'bulkRunsOff' })).toBe('bulk.halted_suffix');
 		});
 
+		it('a write run whose way on is to check, or that has nothing left to send, still says bulk runs work here again', () => {
+			const check = w('bulkRunsOff', { sentUnknown: 1, resumeSends: 0, failed: 0, failedOnce: 0 });
+			expect(bulkResumeKind(check)).toBe('check');
+			expect(bulkResumeText(check, true, DE, false)).toMatchObject({ cause: `${WROTE_DE} Was er schon geschrieben hat, bleibt so.`, before: 'Massenläufe laufen hier wieder.' });
+			expect(bulkResumeText(check, true, DE, false)!.check).toMatch(/^Nachprüfen liest bei /);
+			expect(bulkResumeText(check, true, EN, false)).toMatchObject({ cause: `${WROTE_EN} What it already wrote stays as it is.`, before: 'Bulk runs work here again.' });
+			const nothing = w('bulkRunsOff', { resumeOpen: 2, resumeTries: 2, resumeSends: 0, sentUnknown: 0, conflicts: 2, failed: 0, failedOnce: 0 });
+			expect(bulkResumeKind(nothing)).toBe('nothing');
+			expect(bulkResumeText(nothing, true, DE, false)).toMatchObject({ cause: `${WROTE_DE} Was er schon geschrieben hat, bleibt so.`, before: 'Massenläufe laufen hier wieder.' });
+			expect(bulkResumeText(nothing, true, EN, false)).toMatchObject({ cause: `${WROTE_EN} What it already wrote stays as it is.`, before: 'Bulk runs work here again.' });
+			// Neither promises continuing: there is nothing to continue with as it is.
+			for (const run of [check, nothing]) for (const i of [DE, EN]) expect(bulkResumeText(run, true, i, false)!.before).not.toMatch(/fortsetzen|continue/);
+		});
+
 		it('an undo: its own second line', () => {
 			const run = w('bulkRunsOff', { kind: 'undo', failed: 0, failedOnce: 0 });
 			expect(bulkResumeText(run, true, DE, false)!.cause).toBe(`${WROTE_DE} Was die Rücknahme schon zurückgenommen hat, bleibt so.`);

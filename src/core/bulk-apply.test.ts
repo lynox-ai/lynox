@@ -1462,7 +1462,7 @@ async function stopMidWrite(n: number, holdAt: string, opts: { atomic?: boolean;
  * tick on the real ledger: the tick must end the run as the owner's stop would, and write
  * nothing — not skip it and leave it unhalted with its trigger spent.
  */
-async function tickWhileOff(n: number, opts: { atomic?: boolean; heldElsewhere?: number; byOperator?: boolean; language?: 'de' | 'en' } = {}): Promise<{
+async function tickWhileOff(n: number, opts: { atomic?: boolean; heldElsewhere?: number; byOperator?: boolean; language?: 'de' | 'en'; ownerStopped?: boolean } = {}): Promise<{
   runId: string; state: Map<string, string>; writes: Map<string, number>; records: Array<[string, string, string]>;
   pushes: Array<{ title: string; body: string; audience?: string }>;
 }> {
@@ -1507,6 +1507,8 @@ async function tickWhileOff(n: number, opts: { atomic?: boolean; heldElsewhere?:
       triggers.updateFields(`bulk-${runId}`, { nextRunAt: new Date(Date.now() - 1_000).toISOString() });
     }
     on = false;
+    // The owner stopped the run before the tick that finds bulk runs off.
+    if (opts.ownerStopped === true) expect(ledger.requestStop(runId)).toBe(true);
     const before = records.length;
     await loop.tick();
     await vi.waitFor(() => expect(records.length).toBeGreaterThan(before), { timeout: 10_000 });
@@ -1683,6 +1685,17 @@ describe('bulk runs turned off by the lynox team while a run waits between ticks
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('a run the owner stopped before the tick stays the owner\'s stop when the lynox team turned bulk runs off: no team reason, no push', async () => {
+    const stopped = await tickWhileOff(4, { byOperator: true, ownerStopped: true });
+    expect(ledger.getStatus(stopped.runId)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    expect(stopped.records.map((r) => r[2])).toEqual(['stopped']);
+    expect(stopped.pushes).toEqual([]);
+    // Control: the same tick without the owner's mark is the team's off, and the owner is told.
+    const off = await tickWhileOff(4, { byOperator: true });
+    expect(ledger.getStatus(off.runId)!.haltReason).toBe(BULK_HALT_REASONS.bulkRunsOff);
+    expect(off.pushes.map((p) => p.audience)).toEqual(['owner']);
   });
 
   it('the owner\'s own off (or an engine that cannot say) stays the owner\'s stop: no push', async () => {

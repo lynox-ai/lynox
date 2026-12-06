@@ -527,7 +527,9 @@ export function bulkResumeText(
 	// could still send failed on what it would send: the other reason (a target changed at the
 	// provider) does not hold, so the page names the one that does (U-520 N1).
 	const secret = run.probeBlock?.stuck === 'secret' && bulkFirstSendWay(run) === 'nothing';
-	if (kind === 'nothing') return { cause, before: null, check: i18n.tf(`bulk.resume.nothing_left${run.kind === 'undo' ? '_undo' : secret ? '_secret' : ''}`, vars), after: null, kept: null, soFar: null, allows: null };
+	// Turned off by the lynox team: the page says they work again, though nothing is left to continue with.
+	const nothingBefore = key === 'bulkRunsOff' ? i18n.t('bulk.halt.bulkRunsOff_before_check') : null;
+	if (kind === 'nothing') return { cause, before: nothingBefore, check: i18n.tf(`bulk.resume.nothing_left${run.kind === 'undo' ? '_undo' : secret ? '_secret' : ''}`, vars), after: null, kept: null, soFar: null, allows: null };
 	// The next step is to check, not to continue: checking sends nothing, so the failures' "before
 	// you continue writing" does not apply. What would stop the check too (no access, a host the
 	// instance may not reach, Shopify bulk switched off) comes first and ends with checking; anything
@@ -542,6 +544,8 @@ export function bulkResumeText(
 			: key === 'storeAccessEnded' || key === 'storeClientMisnamed' ? `bulk.halt.${key}_before_check`
 			// A store refusing for its own cause refuses the check too, until the cause is gone.
 			: BULK_STORE_CAUSES_GOING_ON.has(key) ? `bulk.halt.${key}_before_check`
+			// Turned off by the lynox team: they work again, and checking is the way on.
+			: key === 'bulkRunsOff' ? 'bulk.halt.bulkRunsOff_before_check'
 			: null;
 		const then = key === 'unavailable' ? 'bulk.halt.unavailable_before_check'
 			: key === 'markupAddedByShop' ? bulkHaltKeyOf(run, 'bulk.halt.markupAddedByShop_before')

@@ -99,6 +99,10 @@ describe('a run halted because the lynox team turned bulk runs off', () => {
 			await render();
 			expect(cause()).toBe(SAID[lang].cause);
 			expect(target.textContent).toContain(SAID[lang].step);
+			// The button to continue, as the page labels it, and it can be pressed.
+			const button = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('bulk.resume.write'));
+			expect(button, t('bulk.resume.write')).toBeDefined();
+			expect(button!.disabled).toBe(false);
 			expect(supportLinks()).toBe(0);
 			expect(target.textContent).not.toContain(run.haltReason!);
 		});
