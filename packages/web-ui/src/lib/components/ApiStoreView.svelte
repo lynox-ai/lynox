@@ -252,26 +252,26 @@
 			{#each profiles as profile}
 				<div class="rounded-[var(--radius-md)] border border-border bg-bg-subtle overflow-hidden">
 					<button onclick={() => expanded = expanded === profile.id ? null : profile.id}
-							aria-expanded={expanded === profile.id}
-							class="block w-full min-w-0 px-4 py-3 text-left hover:bg-bg-muted transition-colors">
-							<!-- The row wraps its items whole, at their one-line width: when the name leaves no room
-							     the chip moves under it on one line. Only a chip wider than the whole row wraps its
-							     text, still one box and never cut. Its own border and surface keep it apart from the
-							     head's hover and open surface. The name breaks only where it does not fit, never right
-							     after a hyphen (`HyphenGlue`); a word longer than the row breaks inside rather than running
-							     out of the card (`overflow-wrap: anywhere`, which also lets the name shrink to the row). -->
-							<div class="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="api-card-title">
-								<span class="text-sm font-medium [overflow-wrap:anywhere]" data-profile-name>{#if setUpByMember(profile)}<MarkedLine text={shownWhole(profile.name)} mono={false} glueHyphens />{:else}<HyphenGlue text={profile.name} />{/if}</span>
-								{#if authChipLabel(profile.auth, profile.built_in_provider)}{@const chip = authChipLabel(profile.auth, profile.built_in_provider)!}{@const chipText = chip.values ? tf(chip.key, chip.values) : t(chip.key)}<span class="text-xs max-w-full rounded-[var(--radius-sm)] border border-border bg-bg px-1.5 py-0.5 text-text-muted" title={chipText} data-testid="api-auth-chip">{chipText}</span>{/if}
-							</div>
-							<!-- The address is the profile's own value: its invisible characters printed as their code
-							     point (`shownWhole`), kept whole between its dots and slashes. -->
-							<p class="text-xs text-text-subtle mt-1 font-mono"><WholeValue value={plainText(shownWhole(profile.base_url))} kind="url" testid="api-base-url" /></p>
-							{#if connectionLine(profile.oauth_grant)}
-								{@const conn = connectionParts(connectionLine(profile.oauth_grant)!)}
-								<p class="text-xs text-text-muted mt-1" data-testid="api-connection"><MarkedLine text={conn.lead} />{#if conn.account !== null}<MarkedValue text={conn.account} testid="api-connection-account" />{/if}{conn.after}</p>
-							{/if}
-						</button>
+						aria-expanded={expanded === profile.id}
+						class="block w-full min-w-0 px-4 py-3 text-left hover:bg-bg-muted transition-colors">
+						<!-- The row wraps its items whole, at their one-line width: when the name leaves no room
+						     the chip moves under it on one line. Only a chip wider than the whole row wraps its
+						     text, still one box and never cut. Its own border and surface keep it apart from the
+						     head's hover and open surface. The name breaks only where it does not fit, never right
+						     after a hyphen (`HyphenGlue`); a word longer than the row breaks inside rather than running
+						     out of the card (`overflow-wrap: anywhere`, which also lets the name shrink to the row). -->
+						<div class="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="api-card-title">
+							<span class="text-sm font-medium [overflow-wrap:anywhere]" data-profile-name>{#if setUpByMember(profile)}<MarkedLine text={shownWhole(profile.name)} mono={false} glueHyphens />{:else}<HyphenGlue text={profile.name} />{/if}</span>
+							{#if authChipLabel(profile.auth, profile.built_in_provider)}{@const chip = authChipLabel(profile.auth, profile.built_in_provider)!}{@const chipText = chip.values ? tf(chip.key, chip.values) : t(chip.key)}<span class="text-xs max-w-full rounded-[var(--radius-sm)] border border-border bg-bg px-1.5 py-0.5 text-text-muted" title={chipText} data-testid="api-auth-chip">{chipText}</span>{/if}
+						</div>
+						<!-- The address is the profile's own value: its invisible characters printed as their code
+						     point (`shownWhole`), kept whole between its dots and slashes. -->
+						<p class="text-xs text-text-subtle mt-1 font-mono"><WholeValue value={plainText(shownWhole(profile.base_url))} kind="url" testid="api-base-url" /></p>
+						{#if connectionLine(profile.oauth_grant)}
+							{@const conn = connectionParts(connectionLine(profile.oauth_grant)!)}
+							<p class="text-xs text-text-muted mt-1" data-testid="api-connection"><MarkedLine text={conn.lead} />{#if conn.account !== null}<MarkedValue text={conn.account} testid="api-connection-account" />{/if}{conn.after}</p>
+						{/if}
+					</button>
 					<!-- The actions in a row of their own, each with its name in view: a touch screen shows
 					     no tooltip, and texts that send the owner here name the button by its label. The head
 					     above keeps the whole width for the name, its chip and the address. -->
