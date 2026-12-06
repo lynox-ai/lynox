@@ -48,8 +48,12 @@ describe('sourceTokensOf', () => {
 });
 
 describe('a number without a unit stands behind a measure only from a field that names one', () => {
-  // Each word of MEASURE_WORDS as a field name: its bare 250 covers "250 ml".
-  for (const word of MEASURE_WORDS) {
+  // Each measure word, written out so a word taken off the list fails its own case: its bare 250 covers "250 ml".
+  const WORDS = ['weight', 'height', 'width', 'length', 'depth', 'size', 'volume', 'capacity', 'dimension', 'diameter', 'gewicht', 'höhe', 'breite', 'länge'];
+  it('names exactly these words', () => {
+    expect([...MEASURE_WORDS].sort()).toEqual([...WORDS].sort());
+  });
+  for (const word of WORDS) {
     it(`a field named ${word} carries its bare 250 as the measure 250 ml`, () => {
       expect(namesMeasure(word)).toBe(true);
       expect(targetUnsourced({ d: 'x' }, { d: 'Fasst 250 ml' }, sourceTokensOf({ [word]: '250' }))).toEqual([]);
@@ -163,6 +167,8 @@ describe('targetUnsourced', () => {
     expect(placesOf('&#x32;&#x35; cm &amp; 3&nbsp;kg', true).map((t) => `${t.value}|${t.unit}`)).toEqual(['25|cm', '3|kg']);
     // Leading zeros, as a browser reads them.
     expect(placesOf('&#x0000035; l und &#00052; kg', true).map((t) => `${t.value}|${t.unit}`)).toEqual(['5|l', '4|kg']);
+    // A number that ends in a reference is marked to that reference's end.
+    expect(placesOf('Fasst 25&#48;, gut', true).map((t) => [t.value, t.start, t.end])).toEqual([['250', 6, 13]]);
   });
 
   it('reads a value as markup on both sides alike, so a reference left as it was states nothing new', () => {
