@@ -77,6 +77,7 @@ const supportLinks = (): number => [...target.querySelectorAll('a')].filter((a) 
 
 const SAID = {
 	de: {
+		first: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten.',
 		cause: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten. Was er schon geschrieben hat, bleibt so.',
 		step: 'Massenläufe laufen hier wieder. Du kannst fortsetzen.',
 		atomic: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts. Massenläufe laufen hier wieder. Bitte lynox im Chat, den Lauf neu zu planen.',
@@ -84,6 +85,7 @@ const SAID = {
 		atomicUndo: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil diese Rücknahme nur ganz oder gar nicht gelten soll, hat lynox wiederhergestellt, was sie schon zurückgenommen hatte. Geändert ist nichts. Massenläufe laufen hier wieder. Bitte lynox im Chat, die Rücknahme neu zu planen.',
 	},
 	en: {
+		first: 'The lynox team turned off bulk runs for this instance, so the run is halted.',
 		cause: 'The lynox team turned off bulk runs for this instance, so the run is halted. What it already wrote stays as it is.',
 		step: 'Bulk runs work here again. You can continue.',
 		atomic: 'The lynox team turned off bulk runs for this instance. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed. Bulk runs work here again. Ask lynox in the chat to plan the run again.',
@@ -94,10 +96,13 @@ const SAID = {
 
 describe('a run halted because the lynox team turned bulk runs off', () => {
 	for (const lang of ['de', 'en'] as const) {
-		it(`says the cause and that bulk runs work here again, with the button to continue and no support link, in ${lang}`, async () => {
+		it(`says the cause and that bulk runs work here again, what stays only once, with the button to continue and no support link, in ${lang}`, async () => {
 			setLocale(lang);
 			await render();
-			expect(cause()).toBe(SAID[lang].cause);
+			// What stays is said once, by the block to write on; the cause leaves it out.
+			expect(cause()).toBe(SAID[lang].first);
+			expect(target.textContent).toContain(t('bulk.resume.kept_write'));
+			expect(target.textContent!.split(lang === 'de' ? 'bleibt' : 'stays').length - 1).toBe(1);
 			expect(target.textContent).toContain(SAID[lang].step);
 			// The button to continue, as the page labels it, and it can be pressed.
 			const button = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('bulk.resume.write'));

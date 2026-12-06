@@ -457,6 +457,27 @@ export function bulkResumeKind(
 	return BULK_RESUME_WRITE.has(run.haltKey) ? 'write' : null;
 }
 
+/**
+ * The key of the line under writing on that says what stays (`bulk.resume.kept_*`), for a run that
+ * writes on (`write`, `max`): null where the page shows none. The `_none` forms say nothing was
+ * confirmed as written yet. One source for the line and for the cause above it, which leaves out
+ * what this line says ({@link bulkHaltCause}).
+ */
+function bulkResumeKeptKey(
+	run: Pick<BulkRunDetailData, 'maxTargets' | 'resumeTries' | 'resumeOpen' | 'applied' | 'heads' | 'haltKey' | 'probeConfirmed' | 'changes' | 'sentUnknown'> & Partial<Pick<BulkRunDetailData, 'kind' | 'probeBlock'>>,
+	kind: BulkResumeKind,
+): string | null {
+	if (kind !== 'write' && kind !== 'max') return null;
+	// The refused first send's sentence already says what writing on sends: that change, no other
+	// target; "lynox now tries the remaining targets" would contradict it.
+	if (bulkFirstSendWay(run) === 'write') return null;
+	const verb = run.kind === 'undo' ? 'undo' : 'write';
+	const capped = kind === 'max' || run.resumeTries < run.resumeOpen;
+	// For an undo too: a target it found already back on the old value was not taken back by it.
+	const written = bulkWroteCount(run);
+	return `bulk.resume.kept_${verb}${written === 0 ? '_none' : ''}${capped ? '_capped' : ''}`;
+}
+
 /** How many targets the run's own writes reached: the head's written and taken back. A target
  *  found already holding its value (the head's `unchanged`) was not written by the run, by a write
  *  run or an undo alike, so a sentence that says what the run wrote stays does not count it. An
@@ -558,12 +579,8 @@ export function bulkResumeText(
 	// next try reads first and counts as written. A target found already holding its value was not
 	// written by the run (the head's `unchanged`), so it does not count: the applied ones less those
 	// are the head's written and taken back.
-	const capped = kind === 'max' || run.resumeTries < open;
-	// For an undo too: a target it found already back on the old value was not taken back by it.
-	const written = bulkWroteCount(run);
-	// The refused first send's sentence already says what writing on sends: that change, no other
-	// target; "lynox now tries the remaining targets" would contradict it.
-	const kept = bulkFirstSendWay(run) === 'write' ? null : i18n.t(`bulk.resume.kept_${verb}${written === 0 ? '_none' : ''}${capped ? '_capped' : ''}`);
+	const keptKey = bulkResumeKeptKey(run, kind);
+	const kept = keptKey === null ? null : i18n.t(keptKey);
 	if (!failures) return { cause, before, check: null, after: null, kept, soFar: null, allows: null };
 	const f = run.failed;
 	const soFar = run.failedOnce === null
@@ -1811,8 +1828,18 @@ export function bulkHaltCause(
 	startButton: string | null,
 	i18n: BulkI18n,
 	mandate = false,
+	/** Whether the page refuses writing on for good (`resumeHopeless` on the page): it then shows no
+	 *  line of what stays under the halt. */
+	hopeless = false,
 ): string {
 	if (bulkAtProbe(run) && run.haltKey === 'maxTargets') return i18n.t('bulk.halted_after_probe');
+	// Turned off by the lynox team: where the owner's block to write on follows with its line of what
+	// stays (`kept_write`, `kept_undo`, not their `_none`), the cause leaves out its own such sentence.
+	if (run.haltKey === 'bulkRunsOff' && !mandate && !hopeless) {
+		const kind = bulkResumeKind(run);
+		const keptKey = kind === null ? null : bulkResumeKeptKey(run, kind);
+		if (keptKey !== null && !keptKey.includes('_none')) return i18n.t(`${bulkHaltKeyOf(run, 'bulk.halt.bulkRunsOff')}_kept`);
+	}
 	const own = bulkHaltText(run, managed, i18n, false)?.cause ?? bulkResumeText(run, managed, i18n, false)?.cause ?? bulkRollbackText(run, i18n)?.cause
 		// A store's own cause has the page's sentence in every phase, never the engine's reason.
 		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined);

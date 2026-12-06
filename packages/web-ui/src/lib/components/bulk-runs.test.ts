@@ -1453,6 +1453,48 @@ describe('going on from a run that halted', () => {
 			expect(bulkRollbackText(rolled, bulkMandateI18n(EN))!.cause).toBe(`${UNDO_EN} Bulk runs work here again.`);
 		});
 
+		// Said once: where the owner's block to write on says what stays, the cause leaves it out.
+		it('leaves out what stays where the block to write on says it, and keeps it everywhere else', () => {
+			const KEPT = { de: 'Was er schon geschrieben hat, bleibt so.', en: 'What it already wrote stays as it is.' } as const;
+			const UNDO_KEPT = { de: 'Was die Rücknahme schon zurückgenommen hat, bleibt so.', en: 'What the undo already took back stays as it is.' } as const;
+			const wrote = { failed: 0, failedOnce: 0, applied: 3, heads: undefined };
+			const none = { failed: 0, failedOnce: 0, applied: 0, heads: undefined };
+			for (const [lang, i, first] of [['de', DE, WROTE_DE], ['en', EN, WROTE_EN]] as const) {
+				// A write run with something written: the block says „Was schon geschrieben ist, bleibt.“
+				const written = any('bulkRunsOff', wrote);
+				expect(bulkResumeText(written, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_write'));
+				expect(bulkHaltCause(written, true, null, i), lang).toBe(first);
+				// Under its maximum, capped: the same.
+				const capped = any('bulkRunsOff', { ...wrote, resumeTries: 2, resumeOpen: 5 });
+				expect(bulkResumeText(capped, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_write_capped'));
+				expect(bulkHaltCause(capped, true, null, i), lang).toBe(first);
+				// Nothing confirmed as written: the block says no target is, so the cause keeps its sentence.
+				const nothingYet = any('bulkRunsOff', none);
+				expect(bulkResumeText(nothingYet, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_write_none'));
+				expect(bulkHaltCause(nothingYet, true, null, i), lang).toBe(`${first} ${KEPT[lang]}`);
+				// A mandate sees no block: the sentence stays, and the step after it.
+				expect(bulkHaltCause(written, true, null, bulkMandateI18n(i), true), lang).toBe(`${first} ${KEPT[lang]} ${i.t('bulk.halt.bulkRunsOff_before_mandate')}`);
+				// Checking first: no line of what stays below, so the sentence stays.
+				const check = any('bulkRunsOff', { ...wrote, sentUnknown: 1, resumeSends: 0 });
+				expect(bulkResumeKind(check), lang).toBe('check');
+				expect(bulkHaltCause(check, true, null, i), lang).toBe(`${first} ${KEPT[lang]}`);
+				// Nothing left to send: likewise.
+				const nothing = any('bulkRunsOff', { ...wrote, resumeOpen: 2, resumeTries: 2, resumeSends: 0, sentUnknown: 0, conflicts: 2 });
+				expect(bulkResumeKind(nothing), lang).toBe('nothing');
+				expect(bulkHaltCause(nothing, true, null, i), lang).toBe(`${first} ${KEPT[lang]}`);
+				// A page that refuses writing on for good shows no block either.
+				expect(bulkHaltCause(written, true, null, i, false, true), lang).toBe(`${first} ${KEPT[lang]}`);
+				// An undo with something taken back: its block says „Was schon zurückgenommen ist, bleibt so.“
+				const undo = any('bulkRunsOff', { ...wrote, kind: 'undo' });
+				expect(bulkResumeText(undo, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo'));
+				expect(bulkHaltCause(undo, true, null, i), lang).toBe(first);
+				// An undo with nothing taken back yet: the sentence stays.
+				const undoNone = any('bulkRunsOff', { ...none, kind: 'undo' });
+				expect(bulkResumeText(undoNone, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo_none'));
+				expect(bulkHaltCause(undoNone, true, null, i), lang).toBe(`${first} ${UNDO_KEPT[lang]}`);
+			}
+		});
+
 		it('a mandate reads only that bulk runs work here again, as the step', () => {
 			const write = any('bulkRunsOff', { failed: 0, failedOnce: 0 });
 			expect(bulkHaltCause(write, true, null, bulkMandateI18n(DE), true)).toBe(`${WROTE_DE} Was er schon geschrieben hat, bleibt so. Massenläufe laufen hier wieder.`);
@@ -1464,8 +1506,9 @@ describe('going on from a run that halted', () => {
 				.toBe('Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts. Massenläufe laufen hier wieder.');
 			expect(bulkHaltCause(atomic, true, null, bulkMandateI18n(EN), true))
 				.toBe('The lynox team turned off bulk runs for this instance. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed. Bulk runs work here again.');
-			// The owner's page reads the cause alone there: the step stands with the button.
-			expect(bulkHaltCause(write, true, null, DE)).toBe(`${WROTE_DE} Was er schon geschrieben hat, bleibt so.`);
+			// The owner's page reads the cause alone there: the step stands with the button, and the line
+			// of what stays below it says what the cause's second sentence would.
+			expect(bulkHaltCause(write, true, null, DE)).toBe(WROTE_DE);
 		});
 	});
 
