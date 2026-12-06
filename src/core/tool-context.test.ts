@@ -44,7 +44,7 @@ describe('copyToolContext and the bulk ledger', () => {
     expect([child.bulkLedger, grandchild.bulkLedger]).toEqual([ledger, ledger]);
   });
 
-  it('cannot turn bulk runs on through the copy, and keeps every other field a copy of its own', () => {
+  it('cannot turn bulk runs on through the copy, and a field set on the copy stays off its source', () => {
     const engine = createToolContext({});
     const child = copyToolContext(engine);
     expect(() => { child.bulkLedger = ledger; }).toThrow(TypeError);
