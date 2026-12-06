@@ -160,6 +160,12 @@ describe('the time a question has left, on its card', () => {
 		expect(card()).toContain('Send the offer to the customer?');
 		expect(expiry()).toBeNull();
 	});
+
+	it('a time left below zero is not a time: no countdown, not one stuck at 0 s', async () => {
+		await ask('de', { timeoutMs: DAY, expiresInMs: -5_000 });
+		expect(card()).toContain('Send the offer to the customer?');
+		expect(expiry()).toBeNull();
+	});
 });
 
 describe('after a reload', () => {
