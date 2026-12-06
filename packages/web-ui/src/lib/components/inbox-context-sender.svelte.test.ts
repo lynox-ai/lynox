@@ -47,21 +47,32 @@ async function renderSidebar(sender: { address: string; name: string | null }): 
 	await settle();
 }
 
+function box(): Element {
+	const el = target.querySelector('[data-testid="inbox-context-sender-address"]');
+	expect(el).not.toBeNull();
+	return el!;
+}
+
 function pieces(): (string | null)[] {
-	const box = target.querySelector('[data-testid="inbox-context-sender-address"]');
-	expect(box).not.toBeNull();
-	return [...box!.querySelectorAll(':scope > span')].map((s) => s.textContent);
+	return [...box().querySelectorAll(':scope > span')].map((s) => s.textContent);
+}
+
+/** Each hyphen with the character after it, held on one line. */
+function glued(): string[] {
+	return [...box().querySelectorAll('[data-hyphen-glued]')].map((g) => g.textContent ?? '');
 }
 
 describe('the sender address in the context column', () => {
 	it('with a name: the address in brackets breaks after @ or a dot, never at a hyphen', async () => {
 		await renderSidebar({ address: 'kunde-service@muster-firma.example', name: 'Kundin Muster' });
 		expect(pieces()).toEqual(['<kunde-service@', 'muster-firma.', 'example>']);
+		expect(glued()).toEqual(['-s', '-f']);
 		expect(target.textContent).toContain('Kundin Muster');
 	});
 
 	it('without a name: the bare address breaks after @ or a dot, never at a hyphen', async () => {
 		await renderSidebar({ address: 'kunde-service@muster-firma.example', name: null });
 		expect(pieces()).toEqual(['kunde-service@', 'muster-firma.', 'example']);
+		expect(glued()).toEqual(['-s', '-f']);
 	});
 });
