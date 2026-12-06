@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+	import HyphenGlue from './HyphenGlue.svelte';
 	import { gluedSegments, moreLabel, moreText, type Segment } from '../utils/plan-takeover.js';
 	import type { FoldGroup } from '../utils/fold-group.svelte.js';
 	// A sentence of lynox's with the values someone else wrote in it (marked by `shownValue`) set
@@ -18,6 +19,8 @@
 	// than 1.2:1.
 	// `mono` sets the value in the code font, for a value inside a sentence; a title
 	// keeps its own font and width (`mono={false}`), and the box alone sets it apart.
+	// `glueHyphens` keeps a value from breaking right after a hyphen (`HyphenGlue`), for a name that
+	// stands alone, where a reader would take the break for a hyphenation.
 	// A list of plans past five (`planList`) keeps its rest folded: "and {n} more" is a button in
 	// the sentence, and pressing it puts the remaining titles in its place, in the same sentence,
 	// each in its own box. There is no folding back. Focus goes to the first title it put in, so a
@@ -25,7 +28,7 @@
 	// Punctuation right behind a box or the button (`gluedSegments`) is drawn with it in one element
 	// that does not wrap (`data-glued`), so it never stands alone at the start of the next line. The
 	// box inside it wraps as before (`whitespace-normal`): a long value still breaks within its box.
-	let { text, mono = true, group = undefined }: { text: string; mono?: boolean; group?: FoldGroup | undefined } = $props();
+	let { text, mono = true, group = undefined, glueHyphens = false }: { text: string; mono?: boolean; group?: FoldGroup | undefined; glueHyphens?: boolean } = $props();
 	// Given the dialog's fold group (`group`), a press opens the same list in every
 	// sentence that names it; on its own, the text the list was opened for: new text (another
 	// preview, another language) starts folded. Focus moves only in the sentence that was pressed,
@@ -38,4 +41,4 @@
 	const focusFirst = (node: HTMLElement): void => { node.focus(); };
 </script>
 
-{#snippet value(p: Segment, focus: boolean, glued: boolean)}{#if focus}<bdi data-foreign-value tabindex="-1" use:focusFirst class="{VALUE_BOX} {mono ? 'font-mono' : ''}{glued ? ' whitespace-normal' : ''} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">{p.text}</bdi>{:else}<bdi data-foreign-value class="{VALUE_BOX} {mono ? 'font-mono' : ''}{glued ? ' whitespace-normal' : ''}">{p.text}</bdi>{/if}{/snippet}{#snippet moreButton(n: number, key: string, glued: boolean)}<button type="button" class="underline underline-offset-2 rounded-[var(--radius-sm)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent{glued ? ' whitespace-normal' : ''}" aria-expanded="false" aria-label={moreLabel(n)} data-testid="plans-more" onclick={() => press(key)}>{moreText(n)}</button>{/snippet}{#each gluedSegments(text) as s, i (i)}{#if s.more !== undefined}{#if isOpen(s.more.key)}{@const pieces = s.opened ?? []}{@const last = pieces.length - 1}{@const first = pieces.findIndex((q) => q.foreign)}{#each pieces as p, j (j)}{@const tail = p.tail + (j === last ? s.tail : '')}{#if p.foreign}{#if tail !== ''}<span data-glued class="whitespace-nowrap">{@render value(p, pressedFor === text && j === first, true)}{tail}</span>{:else}{@render value(p, pressedFor === text && j === first, false)}{/if}{:else}{p.text}{tail}{/if}{/each}{:else}{gap}{#if s.tail !== ''}<span data-glued class="whitespace-nowrap">{@render moreButton(s.more.n, s.more.key, true)}{s.tail}</span>{:else}{@render moreButton(s.more.n, s.more.key, false)}{/if}{/if}{:else if s.foreign}{#if s.tail !== ''}<span data-glued class="whitespace-nowrap">{@render value(s, false, true)}{s.tail}</span>{:else}{@render value(s, false, false)}{/if}{:else}{s.text}{/if}{/each}
+{#snippet value(p: Segment, focus: boolean, glued: boolean)}{#if focus}<bdi data-foreign-value tabindex="-1" use:focusFirst class="{VALUE_BOX} {mono ? 'font-mono' : ''}{glued ? ' whitespace-normal' : ''} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">{#if glueHyphens}<HyphenGlue text={p.text} />{:else}{p.text}{/if}</bdi>{:else}<bdi data-foreign-value class="{VALUE_BOX} {mono ? 'font-mono' : ''}{glued ? ' whitespace-normal' : ''}">{#if glueHyphens}<HyphenGlue text={p.text} />{:else}{p.text}{/if}</bdi>{/if}{/snippet}{#snippet moreButton(n: number, key: string, glued: boolean)}<button type="button" class="underline underline-offset-2 rounded-[var(--radius-sm)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent{glued ? ' whitespace-normal' : ''}" aria-expanded="false" aria-label={moreLabel(n)} data-testid="plans-more" onclick={() => press(key)}>{moreText(n)}</button>{/snippet}{#each gluedSegments(text) as s, i (i)}{#if s.more !== undefined}{#if isOpen(s.more.key)}{@const pieces = s.opened ?? []}{@const last = pieces.length - 1}{@const first = pieces.findIndex((q) => q.foreign)}{#each pieces as p, j (j)}{@const tail = p.tail + (j === last ? s.tail : '')}{#if p.foreign}{#if tail !== ''}<span data-glued class="whitespace-nowrap">{@render value(p, pressedFor === text && j === first, true)}{tail}</span>{:else}{@render value(p, pressedFor === text && j === first, false)}{/if}{:else}{p.text}{tail}{/if}{/each}{:else}{gap}{#if s.tail !== ''}<span data-glued class="whitespace-nowrap">{@render moreButton(s.more.n, s.more.key, true)}{s.tail}</span>{:else}{@render moreButton(s.more.n, s.more.key, false)}{/if}{/if}{:else if s.foreign}{#if s.tail !== ''}<span data-glued class="whitespace-nowrap">{@render value(s, false, true)}{s.tail}</span>{:else}{@render value(s, false, false)}{/if}{:else}{s.text}{/if}{/each}

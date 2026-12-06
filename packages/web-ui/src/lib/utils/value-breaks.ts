@@ -22,3 +22,23 @@ export function placeholderParts(sentence: string, placeholder: string): { befor
 	const i = sentence.indexOf(placeholder);
 	return i < 0 ? { before: sentence, after: '' } : { before: sentence.slice(0, i), after: sentence.slice(i + placeholder.length) };
 }
+
+/**
+ * Text cut so that every hyphen stays with the characters on both sides of it: `acme-store` gives
+ * `acm`, `e-s` (glued), `tore`. The page draws a glued part in one element that does not wrap
+ * (`HyphenGlue`), so a line never ends right after a hyphen, where a reader takes it for a
+ * hyphenation and joins the parts without it. A text longer than its line still breaks, inside a
+ * word instead. Only the drawing changes: the parts join to the text, so it reads and copies as it is.
+ * A hyphen beside a space is left alone; the space is the break there.
+ */
+export function hyphenGlued(text: string): { text: string; glued: boolean }[] {
+	const out: { text: string; glued: boolean }[] = [];
+	let at = 0;
+	for (const m of text.matchAll(/[^\s-]?-+[^\s-]?/g)) {
+		if (m.index > at) out.push({ text: text.slice(at, m.index), glued: false });
+		out.push({ text: m[0], glued: true });
+		at = m.index + m[0].length;
+	}
+	if (at < text.length) out.push({ text: text.slice(at), glued: false });
+	return out;
+}
