@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { WORKFLOW_STOPPED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, workflowBoundError } from './workflow-stop.js';
+import { WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, workflowBoundError } from './workflow-stop.js';
 import { pinnedModelOfConfig } from '../core/profile-pair.js';
 import { isProvisionedInstance } from '../core/wire-capture.js';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import type { SessionCounters } from '../types/agent.js';
 import type { IMemory } from '../types/memory.js';
 import { loadAgentDef } from './agent-registry.js';
 import { buildStepContext, contextForEventRun, resolveTaskTemplate, resolveInputTemplate } from './context.js';
+import { runStepsIssue } from './template-refs.js';
 import { shouldRunStep, buildConditionContext } from './conditions.js';
 import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, undeclaredInlineStepTier, headlessStepModelOverride, resolveStepSlotCreds, type SubAgentPromptHandles, type StepToolRecorder, type RunTaint, type ChatOrigin, type StepSpawnResult } from './runtime-adapter.js';
 import { computePhases } from './graph.js';
@@ -213,6 +214,13 @@ export interface RunManifestOptions {
    */
   stopSignal?: AbortSignal | undefined;
   /**
+   * Aborted when the run that started this one ended, whatever ended it (a chat's stop, its time
+   * limit, the timeout of the step that ran it). Read where `stopSignal` is read, after it, so an
+   * owner's stop keeps its own cause; the run then starts no further step and ends with
+   * {@link WORKFLOW_CALLER_ENDED_ERROR}. Set by the in-session path, which has no owner-only stop.
+   */
+  endSignal?: AbortSignal | undefined;
+  /**
    * The question channel's state, for a scheduled run whose steps may ask its owner (PRD 3b-2
    * §4.5, G5): a question that went unanswered halts the run, after the owner's stop, and the
    * time spent waiting for answers does not count against the wall clock. Absent for every run
@@ -300,6 +308,13 @@ export interface RunCtxInput {
    * ending the step agents in flight is `abortScope`'s job, so a caller passes both.
    */
   stopSignal?: AbortSignal | undefined;
+  /**
+   * Aborted when the run that started this one ended, whatever ended it (a chat's stop, its time
+   * limit, the timeout of the step that ran it). Read where `stopSignal` is read, after it, so an
+   * owner's stop keeps its own cause; the run then starts no further step and ends with
+   * {@link WORKFLOW_CALLER_ENDED_ERROR}. Set by the in-session path, which has no owner-only stop.
+   */
+  endSignal?: AbortSignal | undefined;
   /** See `RunManifestOptions.questionWait`. */
   questionWait?: import('../core/workflow-questions.js').WorkflowQuestionWait | undefined;
   /** See `RunManifestOptions.chatOrigin`. */
@@ -348,6 +363,7 @@ export function buildRunCtx(input: RunCtxInput): StartedRunOptions {
     runTaint: input.runTaint,
     abortScope: input.abortScope,
     stopSignal: input.stopSignal,
+    endSignal: input.endSignal,
     questionWait: input.questionWait,
     chatOrigin: input.chatOrigin,
     parentChangeset: input.parentChangeset,
@@ -363,6 +379,16 @@ function stoppedByOwner(options: RunManifestOptions, state: RunState): boolean {
   if (state.status !== 'running') return true;
   state.status = 'failed';
   state.error = WORKFLOW_STOPPED_ERROR;
+  state.completedAt = new Date().toISOString();
+  return true;
+}
+
+/** Whether the run that started this one ended; if so, end this one with that cause. */
+function endedWithCaller(options: RunManifestOptions, state: RunState): boolean {
+  if (options.endSignal?.aborted !== true) return false;
+  if (state.status !== 'running') return true;
+  state.status = 'failed';
+  state.error = WORKFLOW_CALLER_ENDED_ERROR;
   state.completedAt = new Date().toISOString();
   return true;
 }
@@ -573,6 +599,15 @@ async function runManifestInGroup(
   if (preApproving) {
     throw new Error(`Invalid manifest: agents.${preApproving.id}.pre_approve: ${PRE_APPROVE_REMOVED}`);
   }
+
+  // Every manifest that runs, a nested pipeline's and a direct caller's included: a step id the
+  // context already uses, or a reference no run resolves (`template-refs.ts`).
+  // A caller outside the type system may leave `context` out, as the run's own spread allows. A
+  // nested run's steps are a `runtime: 'pipeline'` step's `pipeline` list, which no saved workflow holds.
+  const nested = depth > 0;
+  const stepsIssue = runStepsIssue(manifest.agents, (manifest.context as Record<string, unknown> | undefined) ?? {},
+    nested ? 'pipeline' : 'agents', { saved: !nested });
+  if (stepsIssue !== null) throw new Error(`Invalid manifest: ${nested ? 'in a nested pipeline, ' : ''}${stepsIssue}`);
 
   assertGatesEnforceable(manifest, options.gateAdapter !== undefined);
   const agentsDir = options.agentsDir ?? config.agents_dir ?? join(process.cwd(), 'agents');
@@ -935,6 +970,18 @@ async function mapAllSettledWithConcurrency<T, R>(
   return results;
 }
 
+/**
+ * The runs a step ended under `on_failure: 'stop'` — read by runParallel's pool, which then starts
+ * none of the steps it still holds. A latch, not `state.status`: a sibling's gate rejection that
+ * settles later overwrites the status with 'rejected', and the held steps would start after all.
+ * Only the stop branch of executeStep's catch adds to it. The other ways a run ends need no
+ * entry, because executeStep's halt block reads them again for every step: the owner's stop and
+ * the caller's end from their signals, an unanswered question from its wait, and the makers'
+ * access by checking it anew. A sub-run that ended for that access is held by the cause it wrote,
+ * or, when a sibling's rejection was written first, only by that fresh check.
+ */
+const stoppedOnFailure = new WeakSet<RunState>();
+
 async function runParallel(
   manifest: Manifest,
   state: RunState,
@@ -977,8 +1024,21 @@ async function runParallel(
     // one outcome a limiter must never produce. `parallelStepCapFor` maps a
     // present-but-malformed value to the tightest bound (1) instead.
     const cap = parallelStepCapFor(options.limits?.maxParallelSteps, 1);
+    // Under `on_failure: 'stop'` a failed step ends the run, so the pool starts none of the steps
+    // it still HOLDS — the ones past the first `cap`, which wait for a free worker. Each of them
+    // could write or send after the owner said to stop on failure. The first `cap` start
+    // together, as every step of an uncapped phase does, and finish: whether one of them starts
+    // must not depend on whether a sibling happened to fail before its first await. Read when a
+    // worker takes the step and before executeStep, so a held step does nothing at all. A step
+    // the retry already has an output for is not held back: it runs nothing, and its row keeps
+    // the retry's count and cost the same whatever the timing.
+    const held = new Set(cap !== undefined ? phase.stepIds.slice(cap) : []);
+    const runPooled = (stepId: string): Promise<StepResult> =>
+      held.has(stepId) && stoppedOnFailure.has(state) && options.cachedOutputs?.has(stepId) !== true
+        ? Promise.resolve('halt')
+        : runStep(stepId);
     const settled = cap !== undefined
-      ? await mapAllSettledWithConcurrency(phase.stepIds, cap, runStep)
+      ? await mapAllSettledWithConcurrency(phase.stepIds, cap, runPooled)
       : await Promise.allSettled(phase.stepIds.map(runStep));
 
     options.hooks?.onPhaseComplete?.(phase.phaseIndex);
@@ -1102,11 +1162,13 @@ async function executeStep(
   // next sequential step, the first step of the next phase, and a step of a wide phase the
   // pool hands out after the stop (the scope can only abort agents that already exist).
   if (stoppedByOwner(options, state)) return 'halt';
+  if (endedWithCaller(options, state)) return 'halt';
   if (questionUnanswered(options, state)) return 'halt';
   // A run already ended for its makers' access — by a sibling's sub-run, or by a check that threw
   // once — starts no further step, even when reading the access again would now let it: the
   // pool of a capped phase hands out every step it holds. Only that cause: a sibling's gate
-  // rejection or failure leaves the steps of its phase to finish, as the parallel contract says.
+  // rejection or failure leaves the steps of its phase to finish, as the parallel contract says
+  // (under `on_failure: 'stop'`, the pool of a capped phase starts none it still holds: runParallel).
   if (state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
   if (stopForEndedAuthor(options, state)) return 'halt';
 
@@ -1347,6 +1409,7 @@ async function executeStep(
     // A step that failed while the owner's stop is out ended because of it (its agent was
     // aborted) or ends the run anyway: a stopped run does not carry on to the next step.
     if (stoppedByOwner(options, state)) return 'halt';
+    if (endedWithCaller(options, state)) return 'halt';
     if (questionUnanswered(options, state)) return 'halt';
     // …and so does a sub-run that stopped for its makers' access: the run that holds it ends with
     // that cause as the sub-run read it, whatever `on_failure` says. Only that error: a step that
@@ -1376,6 +1439,7 @@ async function executeStep(
 
     const reported = err instanceof StepReportedFailureError;
     if (manifest.on_failure === 'stop') {
+      stoppedOnFailure.add(state);
       state.status = 'failed';
       state.error = error.message;
       state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;

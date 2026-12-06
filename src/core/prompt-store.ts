@@ -16,7 +16,8 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { PromptSegment, TabQuestion, SecretOutcome, PromptMeta, PromptOrigin } from '../types/index.js';
-import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, principalFromTag, principalTag, type RequestPrincipal } from './request-principal.js';
+import { isConsentKind, type ConsentKind, isConsentAction, type ConsentAction } from '../contract/prompt.js';
+import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, principalFromTag, principalTag, type RequestPrincipal, grantHasEnded } from './request-principal.js';
 import { MandateKeyInputError, mandateCredentialInput, maskCredentialInput, withoutTypedCredentials } from './secret-store.js';
 
 /**
@@ -120,6 +121,30 @@ export type PromptOutcome =
   | { status: 'answered'; row: PendingPromptRow }
   | { status: 'expired' }
   | { status: 'aborted' };
+
+/**
+ * The engine's own confirmation a stored question is, read from its engine-only marker
+ * (`insertAskUser`'s `consent`). Parsed, not substring-matched; anything else — no marker, a
+ * malformed one, a question stored before the marker existed — is no consent at all.
+ */
+export function consentOfPayload(payloadJson: string | null): ConsentKind | undefined {
+  if (payloadJson === null) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(payloadJson);
+    if (typeof parsed !== 'object' || parsed === null) return undefined;
+    const { kind, consent } = parsed as { kind?: unknown; consent?: unknown };
+    return kind === 'consent' && isConsentKind(consent) ? consent : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The action a stored consent names on its button (`PromptMeta.consentAction`), if it is one. */
+export function consentActionOfPayload(payloadJson: string | null): ConsentAction | undefined {
+  if (consentOfPayload(payloadJson) === undefined || payloadJson === null) return undefined;
+  const { action } = JSON.parse(payloadJson) as { action?: unknown };
+  return isConsentAction(action) ? action : undefined;
+}
 
 /**
  * Is this payload the engine-posed onboarding card?
@@ -275,6 +300,25 @@ export function principalOfPrompt(row: Pick<PendingPromptRow, 'created_by' | 'ma
 }
 
 /**
+ * Whether a mandate's test run by hand asked this question: the run that asked was a test of a
+ * proposal the owner has not confirmed (`hand_run`, set only for such a test), and the mandate is
+ * the one who started it. Only that mandate answers it.
+ */
+export function isHandTestQuestion(row: Pick<PendingPromptRow, 'hand_run' | 'created_by'>): boolean {
+  return row.hand_run === 1 && isMandateTag(row.created_by);
+}
+
+/**
+ * The address of the mandate whose test run by hand asked this question, for the line that names
+ * the question's source; undefined for any other question.
+ */
+export function handTestOf(row: Pick<PendingPromptRow, 'hand_run' | 'created_by'>): string | undefined {
+  if (!isHandTestQuestion(row)) return undefined;
+  const p = principalFromTag(row.created_by);
+  return p.kind === 'mandate' ? p.email : undefined;
+}
+
+/**
  * Who reads a question once it is stored. `attended`: the run's own chat shows it, with the run
  * above it (the `/run` stream, and `/pending-prompt` on reconnect). Anything else is answered
  * later without the run in view — from a notification, by someone who did not watch it.
@@ -370,6 +414,10 @@ export class PromptStore {
      *  Every other caller leaves it undefined. */
     triggerId?: string,
     stamp?: PromptStamp,
+    /** The engine's own confirmation this is (`PromptMeta.consent`); never set for a model's question. */
+    consent?: ConsentKind,
+    /** What that confirmation's button names (`PromptMeta.consentAction`). */
+    consentAction?: ConsentAction,
   ): string {
     return this._insert({
       sessionId,
@@ -385,7 +433,9 @@ export class PromptStore {
       secretName: null,
       secretKeyType: null,
       multiSelect: multiSelect === true,
-      payloadJson: null,
+      // The engine-only consent marker, like the onboarding card's: a question the model
+      // writes stores NULL here, so no option text can make it the engine's confirmation.
+      payloadJson: consent !== undefined ? JSON.stringify(consentAction !== undefined ? { kind: 'consent', consent, action: consentAction } : { kind: 'consent', consent }) : null,
       origin,
     });
   }
@@ -673,11 +723,11 @@ export class PromptStore {
    * onboarding card is left out, as `/pending-prompt` hides it. Read by `GET /api/runs/active`,
    * which marks the threads a scheduled run's question waits in.
    */
-  listPendingSessions(): Array<{ id: string; session_id: string; created_at: string }> {
-    const rows = this._getListPendingStmt().all() as Array<{ id: string; session_id: string; created_at: string; payload_json: string | null }>;
+  listPendingSessions(): Array<{ id: string; session_id: string; created_at: string; hand_test_of?: string | undefined }> {
+    const rows = this._getListPendingStmt().all() as Array<{ id: string; session_id: string; created_at: string; payload_json: string | null; hand_run: number; created_by: string | null }>;
     return rows
       .filter((row) => !isOnboardingBasicsPayload(row.payload_json))
-      .map((row) => ({ id: row.id, session_id: row.session_id, created_at: row.created_at }));
+      .map((row) => ({ id: row.id, session_id: row.session_id, created_at: row.created_at, hand_test_of: handTestOf(row) }));
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────────────
@@ -762,11 +812,12 @@ export class PromptStore {
    * could no longer be answered; the run waiting on one is released now, and reads the reason,
    * instead of waiting for the TTL. Only this thread's questions, and only live waits
    * (`trigger_id IS NULL`): a parked question belongs to its trigger's wait, which ends on its
-   * own deadline.
+   * own deadline. `includeParked` closes a parked one too, for a delete that blanked its text:
+   * nobody should answer a question they can no longer read.
    */
-  withdrawForDeletedThread(sessionId: string): number {
+  withdrawForDeletedThread(sessionId: string, includeParked = false): number {
     const rows = this.db
-      .prepare(`SELECT id FROM pending_prompts WHERE session_id = ? AND status = 'pending' AND trigger_id IS NULL`)
+      .prepare(`SELECT id FROM pending_prompts WHERE session_id = ? AND status = 'pending'${includeParked ? '' : ' AND trigger_id IS NULL'}`)
       .all(sessionId) as { id: string }[];
     const close = this.db.prepare(
       `UPDATE pending_prompts SET status = 'expired', closed_reason = 'thread_deleted' WHERE id = ? AND status = 'pending'`,
@@ -801,7 +852,7 @@ export class PromptStore {
     let closed = 0;
     for (const row of rows) {
       if (!isMandateTag(row.created_by)) continue;
-      if (row.mandate_id !== null && isLive(row.mandate_id)) continue;
+      if (!grantHasEnded(row.mandate_id, isLive)) continue;
       if (close.run(row.id).changes > 0) {
         closed += 1;
         this._emitSettled(row.id);
@@ -963,18 +1014,22 @@ export class PromptStore {
 
   /** Like waitForAnswer but distinguishes why the wait ended. */
   waitForSettled(promptId: string, signal?: AbortSignal): Promise<PromptOutcome> {
-    return new Promise<PromptOutcome>((resolve) => {
+    return new Promise<PromptOutcome>((resolve, reject) => {
       let settled = false;
       let timer: ReturnType<typeof setInterval> | undefined;
       const eventName = `settled:${promptId}`;
 
-      const settle = (outcome: PromptOutcome): void => {
-        if (settled) return;
+      /** The wait ends: no listener, no abort listener, no timer stays behind. */
+      const stop = (): boolean => {
+        if (settled) return false;
         settled = true;
         this.emitter.off(eventName, onSettled);
         signal?.removeEventListener('abort', onAbort);
         if (timer) clearInterval(timer);
-        resolve(outcome);
+        return true;
+      };
+      const settle = (outcome: PromptOutcome): void => {
+        if (stop()) resolve(outcome);
       };
 
       const evaluate = (): void => {
@@ -1001,8 +1056,14 @@ export class PromptStore {
       }
       timer = setInterval(evaluate, EXPIRY_CHECK_MS);
 
-      // Fast path: prompt already settled.
-      evaluate();
+      // Fast path: prompt already settled. A first read that fails ends the wait as refused,
+      // and like any end it leaves nothing behind: otherwise the timer would keep reading, in a
+      // callback whose failure nobody catches.
+      try {
+        evaluate();
+      } catch (err) {
+        if (stop()) reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -1056,7 +1117,7 @@ export class PromptStore {
 
   private _getListPendingStmt(): Database.Statement {
     return (this._stmtListPending ??= this.db.prepare(`
-      SELECT id, session_id, created_at, payload_json FROM pending_prompts
+      SELECT id, session_id, created_at, payload_json, hand_run, created_by FROM pending_prompts
       WHERE status = 'pending' AND ${NOT_EXPIRED}
       ORDER BY created_at DESC
     `));

@@ -17,6 +17,10 @@ import { getApiBase } from '../config.svelte.js';
 import { addToast } from './toast.svelte.js';
 import { t, tf } from '../i18n.svelte.js';
 import { migrationWorkspaceNotice } from '../backup-coverage.js';
+import { MIGRATION_BROWSER_CODES, knownMigrationCode, migrationErrorPlain, migrationErrorView, migrationNotStarted, type MigrationErrorParams, type MigrationRetry } from '../migration-error-text.js';
+import { isValidTargetUrl } from '../migration-target-url.js';
+
+export type { MigrationRetry } from '../migration-error-text.js';
 
 // ── Types ──
 
@@ -61,11 +65,67 @@ let doneWorkspace = $state<unknown>(undefined);
 let doneSkipped = $state<readonly string[]>([]);
 let targetUrl = $state('');
 let migrationToken = $state('');
+/**
+ * What the user can do after an error, as the engine says it (`retry` on its `error` event):
+ * start again now, wait until the target releases its session, check the target first, or nothing
+ * a retry would change (`none`: back to the inputs only).
+ */
+let retry = $state<MigrationRetry>('now');
+/** When the error came (ms); with `later` the target holds its session for at most 30 minutes from then. */
+let errorAt = $state(0);
+/** The step the error came from, so the step marks stay where it happened. */
+let errorStep = $state<MigrationStep>('preview');
+/** The error's code (the engine's, or the wizard's own) and its parameters; the card says it in the UI's language. */
+let errorCode = $state('');
+let errorParams = $state<MigrationErrorParams>({});
+/**
+ * The reason this instance gave for not starting the migration without a code, cleaned and cut.
+ * Shown next to the wizard's own sentence: a proxy in front of it can answer in its place.
+ */
+let errorReason = $state('');
+/** The migration never started (the start request was turned down), so the wizard does not say it did not finish. */
+let errorNotStarted = $state(false);
 let abortController: AbortController | null = null;
 
 // ── Getters ──
 
 export function getStep(): MigrationStep { return step; }
+export function getRetry(): MigrationRetry { return retry; }
+export function getErrorAt(): number { return errorAt; }
+export function getErrorStep(): MigrationStep { return errorStep; }
+export function getErrorCode(): string { return errorCode; }
+export function getErrorParams(): MigrationErrorParams { return errorParams; }
+export function getErrorReason(): string { return errorReason; }
+export function getErrorNotStarted(): boolean { return errorNotStarted; }
+
+/** The longest a target holds an unfinished session (30 minutes). */
+export const MIGRATION_HOLD_MS = 30 * 60 * 1000;
+
+/**
+ * The error card for `code`. An engine code the UI has no sentence for is said as one lynox could
+ * not read. `error` holds the sentence as one line; the card builds it from the code itself.
+ */
+function fail(code: string, from: { retry: MigrationRetry; params?: MigrationErrorParams; reason?: string }): void {
+	if (step !== 'error') errorStep = step;
+	const known = code === 'start_refused' || knownMigrationCode(code) ? code : 'unknown';
+	errorCode = known;
+	errorParams = known === code ? from.params ?? {} : {};
+	errorReason = from.reason ?? '';
+	errorNotStarted = migrationNotStarted(known);
+	error = migrationErrorPlain(migrationErrorView(errorCode, errorParams, errorReason, from.retry));
+	retry = from.retry;
+	errorAt = Date.now();
+	step = 'error';
+}
+
+/**
+ * The retry of one of the wizard's own codes. A cancel gives `check`: the engine stops before its
+ * next step, but a restore request already on its way runs, so whether the target restored the
+ * data is not known.
+ */
+function browserRetry(code: keyof typeof MIGRATION_BROWSER_CODES): MigrationRetry {
+	return MIGRATION_BROWSER_CODES[code];
+}
 export function getPreview(): MigrationPreview | null { return preview; }
 export function getLoading(): boolean { return loading; }
 export function getError(): string { return error; }
@@ -84,12 +144,14 @@ export async function loadPreview(): Promise<void> {
 	try {
 		const res = await fetch(`${getApiBase()}/migration/preview`);
 		if (!res.ok) {
-			const detail = await res.text().catch(() => '');
-			throw new Error(detail || 'Failed to load preview');
+			// The wizard's own sentence: the answer can be a proxy's page or the engine's English text.
+			await res.body?.cancel().catch(() => {});
+			error = t('migration.error_preview');
+			return;
 		}
 		preview = (await res.json()) as MigrationPreview;
-	} catch (err: unknown) {
-		error = err instanceof Error ? err.message : t('migration.error_preview');
+	} catch {
+		error = t('migration.error_preview');
 	} finally {
 		loading = false;
 	}
@@ -98,6 +160,19 @@ export async function loadPreview(): Promise<void> {
 export function goToPlan(): void {
 	step = 'plan';
 	error = '';
+}
+
+/** Back from an error to the inputs, as they were: the way out where a retry would change nothing. */
+export function backToInputs(): void {
+	step = 'plan';
+	error = '';
+	errorCode = '';
+	errorParams = {};
+	errorReason = '';
+	errorNotStarted = false;
+	retry = 'now';
+	errorAt = 0;
+	progress = null;
 }
 
 export function goBack(): void {
@@ -116,15 +191,13 @@ export function setTarget(url: string, token: string): void {
  */
 export async function startMigration(): Promise<void> {
 	if (!targetUrl || !migrationToken) {
-		error = t('migration.error_missing_target');
-		step = 'error';
+		fail('start_missing_input', { retry: 'none' });
 		return;
 	}
 
-	// Validate before sending
+	// The engine's rule, checked before sending: what it would turn down is not sent.
 	if (!isValidTargetUrl(targetUrl)) {
-		error = t('migration.error_invalid_url');
-		step = 'error';
+		fail('browser_invalid_url', { retry: browserRetry('browser_invalid_url') });
 		return;
 	}
 
@@ -135,24 +208,41 @@ export async function startMigration(): Promise<void> {
 	doneWorkspace = undefined;
 	doneSkipped = [];
 
-	abortController = new AbortController();
+	const attempt = new AbortController();
+	abortController = attempt;
+	// Still the attempt the wizard shows: not cancelled, reset or replaced by a newer start. A read that
+	// outlives its attempt must not write its result onto the attempt that came after it.
+	const current = (): boolean => abortController === attempt && step === 'transferring';
+	// Set once the engine has taken the request: from then on a step already on its way runs to its end.
+	let taken = false;
 
 	try {
 		const res = await fetch(`${getApiBase()}/migration/export`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ targetUrl, migrationToken }),
-			signal: abortController.signal,
+			signal: attempt.signal,
 		});
 
 		if (!res.ok) {
-			const detail = await res.text().catch(() => '');
-			throw new Error(detail || 'Migration request failed');
+			// Turned down before anything went out: the sentence for the engine's code, or, from an
+			// answer without one (a proxy, the auth layer), the wizard's sentence with the answer's reason.
+			// The answer is read first, so it cannot land on a state the user has moved on from.
+			const refused = await refusal(res);
+			// Cancelled or reset while the answer was read (`cancelMigration` has already said so), or a newer attempt runs.
+			if (!current()) return;
+			if (refused.code !== null && migrationNotStarted(refused.code) && knownMigrationCode(refused.code)) fail(refused.code, { retry: 'none' });
+			else fail('start_refused', { retry: browserRetry('start_refused'), reason: refused.reason });
+			return;
 		}
 
+		taken = true;
 		// Read SSE stream
 		const reader = res.body?.getReader();
-		if (!reader) throw new Error('No response stream');
+		if (!reader) {
+			fail('connection_lost', { retry: browserRetry('connection_lost') });
+			return;
+		}
 
 		const decoder = new TextDecoder();
 		let buffer = '';
@@ -160,6 +250,9 @@ export async function startMigration(): Promise<void> {
 		while (true) {
 			const { done, value } = await reader.read();
 			if (done) break;
+			// A stream still sending after its attempt ended (an error event, a cancel, a newer start) is not
+			// read on: its events would land on whatever the wizard shows now.
+			if (!current()) { void reader.cancel().catch(() => {}); return; }
 
 			buffer += decoder.decode(value, { stream: true });
 			const lines = buffer.split('\n');
@@ -179,26 +272,105 @@ export async function startMigration(): Promise<void> {
 			}
 		}
 
-		if (step === 'transferring') {
-			error = t('migration.error_incomplete');
-			step = 'error';
-		}
+		// The stream ended without a result: what happened on the target is not known.
+		if (current()) fail('connection_lost', { retry: browserRetry('connection_lost') });
 	} catch (err: unknown) {
 		if ((err as Error).name === 'AbortError') {
-			error = t('migration.cancelled');
-		} else {
-			error = err instanceof Error ? err.message : t('migration.error_unknown');
+			// `cancelMigration` has already said so.
+			if (current()) fail('cancelled', { retry: browserRetry('cancelled') });
+		} else if (current()) {
+			// The browser's own text goes to the console only. A request that never reached the engine can
+			// be sent again; a stream that broke after the engine took it is a lost connection, and the
+			// engine may still restore the data.
+			if (err instanceof Error) {
+				console.warn('[migration] the request to this instance failed:', err.message);
+				if (taken) fail('connection_lost', { retry: browserRetry('connection_lost') });
+				else fail('connection_failed', { retry: browserRetry('connection_failed') });
+			} else {
+				// Not a failure this code can read: what happened on the target is not known.
+				fail('unknown', { retry: 'check' });
+			}
 		}
-		if (step === 'transferring' || step === 'error') step = 'error';
 	} finally {
-		abortController = null;
+		if (abortController === attempt) abortController = null;
 	}
+}
+
+/** Longest reason shown from a refused start. */
+const REASON_MAX = 200;
+/** Most of a refused start's answer read for its reason (bytes); a longer answer gives none. */
+const REASON_READ_MAX = 8 * 1024;
+
+/** Longest wait for a refused start's answer (ms); an answer still open after it gives no reason. */
+export const REASON_READ_MS = 5_000;
+
+/**
+ * The answer's body up to `REASON_READ_MAX` bytes; null when it is longer, cannot be read or has not
+ * ended within `REASON_READ_MS`.
+ */
+async function readCapped(res: Response): Promise<string | null> {
+	const reader = res.body?.getReader();
+	if (!reader) return null;
+	const parts: Uint8Array[] = [];
+	let size = 0;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	// One timer per refused start, cleared when the read ends.
+	const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), REASON_READ_MS); });
+	try {
+		while (true) {
+			const next = await Promise.race([reader.read(), late]);
+			if (next === 'late') { void reader.cancel().catch(() => {}); return null; }
+			const { done, value } = next;
+			if (done) break;
+			size += value.byteLength;
+			if (size > REASON_READ_MAX) { await reader.cancel().catch(() => {}); return null; }
+			parts.push(value);
+		}
+	} catch {
+		return null;
+	} finally {
+		clearTimeout(timer);
+	}
+	const all = new Uint8Array(size);
+	let at = 0;
+	for (const p of parts) { all.set(p, at); at += p.byteLength; }
+	return new TextDecoder().decode(all);
+}
+
+/**
+ * The `code` and the `error` of a JSON answer that refused the start, the error without control
+ * characters, without the characters Unicode marks as default ignorable or as format characters, with
+ * at most four stacked marks on one character, on one line and cut at `REASON_MAX`; neither for any
+ * other body (a proxy's page, plain text).
+ */
+async function refusal(res: Response): Promise<{ code: string | null; reason: string }> {
+	let said: { error?: unknown; code?: unknown };
+	const body = await readCapped(res);
+	if (body === null) return { code: null, reason: '' };
+	try { said = JSON.parse(body) as { error?: unknown; code?: unknown }; } catch { return { code: null, reason: '' }; }
+	const code = typeof said?.code === 'string' ? said.code : null;
+	return { code, reason: typeof said?.error === 'string' ? reasonText(said.error) : '' };
+}
+
+function reasonText(said: string): string {
+	// The characters Unicode marks as default ignorable (zero-width, direction marks, invisible
+	// operators, tag characters, variation selectors) and the format characters that are not (such as
+	// the interlinear annotation marks, which may draw nothing and would let one run of marks follow
+	// another on the same place) go without a space. That takes the joiners out of emoji sequences too:
+	// a family emoji shows as its single members. Control characters and line and paragraph separators
+	// then become a space, so the reason stays on one line. At most four non-spacing or enclosing marks
+	// stay on one base character, as the engine keeps them in a dialog value: a longer run would draw
+	// far over the box; four still reach a little past it. Vietnamese needs two; a script that stacks
+	// more (Tibetan, Hebrew with cantillation) is cut too, accepted. Spacing marks are visible and stay.
+	const text = said.replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, '').replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim()
+		.replace(/([\p{Mn}\p{Me}]{4})[\p{Mn}\p{Me}]+/gu, '$1');
+	const chars = [...text];
+	return chars.length > REASON_MAX ? `${chars.slice(0, REASON_MAX - 1).join('')}…` : text;
 }
 
 export function cancelMigration(): void {
 	abortController?.abort();
-	step = 'error';
-	error = t('migration.cancelled');
+	fail('cancelled', { retry: browserRetry('cancelled') });
 	progress = null;
 }
 
@@ -207,6 +379,13 @@ export function reset(): void {
 	preview = null;
 	loading = false;
 	error = '';
+	retry = 'now';
+	errorAt = 0;
+	errorCode = '';
+	errorParams = {};
+	errorReason = '';
+	errorNotStarted = false;
+	errorStep = 'preview';
 	progress = null;
 	verification = null;
 	doneWorkspace = undefined;
@@ -215,23 +394,6 @@ export function reset(): void {
 	migrationToken = '';
 	abortController?.abort();
 	abortController = null;
-}
-
-// ── Validation ──
-
-function isValidTargetUrl(url: string): boolean {
-	try {
-		const parsed = new URL(url);
-		// Must be HTTPS or local network (for testing)
-		if (parsed.protocol === 'https:') return true;
-		if (parsed.protocol === 'http:') {
-			const host = parsed.hostname;
-			return host === 'localhost' || host === '127.0.0.1' || /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
-		}
-		return false;
-	} catch {
-		return false;
-	}
 }
 
 // ── SSE Event Handling ──
@@ -267,16 +429,31 @@ function handleSSEEvent(event: string, data: Record<string, unknown>): void {
 				else if (doneSkipped.length > 1) addToast(tf('migration.success_skipped_many', { n: String(doneSkipped.length) }), 'info', 8000);
 				else addToast(t('migration.success'), 'success', 5000);
 			} else {
-				error = t('migration.error_restore');
-				step = 'error';
+				// The engine says `done` only on success: anything else is a result lynox cannot read,
+				// and what the target restored is not known.
+				fail('unknown', { retry: 'check' });
 			}
 			break;
 		}
 
-		case 'error':
-			error = String(data['message'] ?? t('migration.error_unknown'));
-			step = 'error';
-			addToast(error, 'error', 5000);
+		case 'error': {
+			// Shown once, in the wizard's error card: no toast on top of it. The card says the code's
+			// sentence; the engine's English `message` is for the log and the API, not shown.
+			const said = data['retry'];
+			const next: MigrationRetry = said === 'later' || said === 'check' || said === 'none' ? said : 'now';
+			const code = typeof data['code'] === 'string' ? data['code'] : 'unknown';
+			fail(code, { retry: next, params: stopParams(data['params']) });
 			break;
+		}
 	}
+}
+
+/** The `params` of an `error` event: only plain values, anything else left out. */
+function stopParams(raw: unknown): MigrationErrorParams {
+	if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
+	const out: Record<string, string | number | boolean> = {};
+	for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+		if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = v;
+	}
+	return out;
 }

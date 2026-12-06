@@ -3,7 +3,9 @@ import { LinearJwtRegExp, JWT_SHAPE, JWT_EGRESS_WIDE, withFlags } from './jwt-sc
 import type { SecretScope, SecretStoreLike, LynoxUserConfig } from '../types/index.js';
 import { channels } from './observability.js';
 import type { SecretVault } from './secret-vault.js';
-import { PROVIDER_KEY_SLOTS } from './llm/provider-keys.js';
+import { PROVIDER_KEY_SLOTS, configApiKeyIsAnthropicKey } from './llm/provider-keys.js';
+import { LLM_CATALOG } from './llm/catalog.js';
+import { ANTHROPIC_KEY_PREFIX, ANTHROPIC_KEY_BODY } from './llm/anthropic-key-shape.js';
 import { isPresetClientSecretName } from './oauth-presets.js';
 import { ENV_REGISTRY } from '../contract/env-registry.js';
 
@@ -182,7 +184,7 @@ export function credentialShape(prefix: string, body: string, flags?: string, en
 
 export const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
   // Anthropic
-  { label: 'Anthropic API key', kind: 'vendor', pattern: credentialShape(String.raw`sk-ant-`, String.raw`[A-Za-z0-9_-]{20,}`) },
+  { label: 'Anthropic API key', kind: 'vendor', pattern: credentialShape(ANTHROPIC_KEY_PREFIX, ANTHROPIC_KEY_BODY) },
   // OpenAI. Two rules on purpose: the plain `sk-` form is alnum-only, but the
   // prefixed forms (`sk-proj-`, `sk-svcacct-`) carry `-` and `_` INSIDE the
   // token, so the alnum rule stops at the first dash and matches four
@@ -253,12 +255,25 @@ export const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
 const SECRET_PATTERNS: RegExp[] = SECRET_SHAPES.filter((s) => s.kind !== 'egress-wide').map((s) => s.pattern);
 
 /**
+ * The global forms the two maskers below scan with, built once. A mask is called per text, and a
+ * large export masks tens of thousands of texts: building each pattern again on every call cost
+ * about a third of a call. `replace` and `matchAll` do not keep state on a global pattern between
+ * calls (`replace` starts at 0, `matchAll` scans a copy), so one instance serves every call.
+ * Each keeps its shape's own flags and adds `g`, so both maskers read a shape the way the
+ * shape list wrote it (a case-insensitive shape stays case-insensitive).
+ */
+const SECRET_PATTERNS_SCAN: readonly RegExp[] = SECRET_PATTERNS.map((p) => withFlags(p, p.flags.includes('g') ? p.flags : `${p.flags}g`));
+
+/** Shortest text {@link matchesSecretPattern} reads with the generic long-token shape as well. */
+export const GENERIC_SHAPE_MIN_TEXT = 100;
+
+/**
  * Check if text likely contains a secret based on common key patterns.
  * Returns the first match or null.
  */
 export function matchesSecretPattern(text: string): string | null {
   // Skip the generic long-string pattern (last one) for short texts to reduce false positives
-  const patterns = text.length < 100 ? SECRET_PATTERNS.slice(0, -1) : SECRET_PATTERNS;
+  const patterns = text.length < GENERIC_SHAPE_MIN_TEXT ? SECRET_PATTERNS.slice(0, -1) : SECRET_PATTERNS;
   for (const pattern of patterns) {
     const match = pattern.exec(text);
     if (match) return match[0];
@@ -285,20 +300,24 @@ export function matchesSecretPatternStrict(text: string): string | null {
 }
 
 /**
- * Mask text that matches common secret patterns.
+ * Mask text that matches common secret patterns, and the engine's own env secrets by value.
  * Replaces detected secrets with their mask (`maskMatch`: `***<last4>`, or `***` for a short match or a credential in a URL).
+ *
+ * The env values come first, exactly: a credential without a known shape (the vault key, an
+ * operator's secret) has no pattern, and every sink that scrubs by pattern alone (debug bundle,
+ * error reports, client errors) would otherwise carry it on. Without env secrets set, this is the
+ * pattern pass alone.
  */
 export function maskSecretPatterns(text: string, opts?: { includeGeneric?: boolean }): string {
-  let result = text;
+  let result = maskValuesIn(text, engineEnvSecretValues());
   // The generic 40+ char catcher is skipped by default to avoid over-masking
   // ordinary prose. Callers that are scrubbing a machine-read sink rather than
   // something a person reads (error reports) pass `includeGeneric` — there,
   // masking a long opaque token that turns out to be a hash costs a little
   // diagnostic detail, while missing one that is a credential costs the
   // credential.
-  const patterns = opts?.includeGeneric === true ? SECRET_PATTERNS : SECRET_PATTERNS.slice(0, -1);
-  for (const pattern of patterns) {
-    const globalPattern = withFlags(pattern, 'g');
+  const patterns = opts?.includeGeneric === true ? SECRET_PATTERNS_SCAN : SECRET_PATTERNS_SCAN.slice(0, -1);
+  for (const globalPattern of patterns) {
     result = result.replace(globalPattern, (match) => maskMatch(match));
   }
   return result;
@@ -690,16 +709,26 @@ export function maskSecretsAndPatterns(
 ): string {
   // `suffix`: whether this span alone could show its last four. A merged span shows them only
   // if every span in it could, since the union's last four may belong to a short one.
-  const spans: Array<{ start: number; end: number; suffix: boolean }> = [];
+  const spans: MaskSpan[] = [];
 
-  const patterns = opts?.includeGeneric === true ? SECRET_PATTERNS : SECRET_PATTERNS.slice(0, -1);
-  for (const pattern of patterns) {
-    const global = withFlags(pattern, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  const patterns = opts?.includeGeneric === true ? SECRET_PATTERNS_SCAN : SECRET_PATTERNS_SCAN.slice(0, -1);
+  for (const global of patterns) {
     for (const m of text.matchAll(global)) {
       if (m.index !== undefined) spans.push({ start: m.index, end: m.index + m[0].length, suffix: matchShowsSuffix(m[0]) });
     }
   }
 
+  // A loop, not a spread: a long text can hold more matches than a call takes arguments.
+  for (const span of valueSpans(text, values)) spans.push(span);
+  return maskSpans(text, spans);
+}
+
+/** A stretch of a text to mask, and whether its mask may show its last four characters. */
+interface MaskSpan { start: number; end: number; suffix: boolean }
+
+/** Every occurrence of every value in `text`, as spans over the text as given. */
+function valueSpans(text: string, values: readonly string[]): MaskSpan[] {
+  const spans: MaskSpan[] = [];
   for (const value of values) {
     // Single characters would match everywhere; the store applies the same floor.
     if (value.length < 2) continue;
@@ -708,14 +737,23 @@ export function maskSecretsAndPatterns(
       const at = text.indexOf(value, from);
       if (at === -1) break;
       spans.push({ start: at, end: at + value.length, suffix: value.length >= MASK_SUFFIX_MIN_LENGTH });
-      from = at + value.length;
+      // One step on, not past the match: a value that overlaps itself (`XYZXYZ` in `XYZXYZXYZ`)
+      // is found again, and the merge joins the spans.
+      from = at + 1;
     }
   }
+  return spans;
+}
 
+/**
+ * Mask `spans` of `text`, all found over the text as given: overlapping and touching spans merge
+ * into one mask first, so two values that overlap leave no part of either in clear.
+ */
+function maskSpans(text: string, spans: MaskSpan[]): string {
   if (spans.length === 0) return text;
 
   spans.sort((a, b) => a.start - b.start || a.end - b.end);
-  const merged: Array<{ start: number; end: number; suffix: boolean }> = [];
+  const merged: MaskSpan[] = [];
   for (const span of spans) {
     const last = merged[merged.length - 1];
     // `<=`, not `<`: touching spans merge into one mask. That is presentation, because the
@@ -732,7 +770,9 @@ export function maskSecretsAndPatterns(
   for (const span of merged) {
     out += text.slice(cursor, span.start);
     const matched = text.slice(span.start, span.end);
-    out += span.suffix ? maskValue(matched) : '***';
+    const mask = span.suffix ? maskValue(matched) : '***';
+    // A value made of the mask's own characters (`***`) would stand in its own mask.
+    out += mask.includes(matched) ? '[redacted]' : mask;
     cursor = span.end;
   }
   return out + text.slice(cursor);
@@ -772,12 +812,77 @@ const MIN_ENV_SECRET_LENGTH = 8;
  */
 function engineEnvSecretValues(): string[] {
   const values: string[] = [];
+  const add = (value: string | undefined): void => {
+    if (value && value.length >= MIN_ENV_SECRET_LENGTH) values.push(value);
+  };
   for (const row of ENV_REGISTRY) {
     if (!row.secret || ENV_SECRETS_NOT_MASKED.has(row.name)) continue;
     const value = process.env[row.name];
-    if (value && value.length >= MIN_ENV_SECRET_LENGTH) values.push(value);
+    add(value);
+    // A JSON value is masked whole, and a credential inside it on its own as well: a run can
+    // print one key of the object without the rest.
+    if (row.valueKind === 'json' && value) for (const leaf of credentialLeavesOfJson(value)) add(leaf);
   }
+  // Provider keys a self-hosted engine reads from its environment by slot name, which the
+  // registry does not list (they are the owner's, not the platform's).
+  for (const name of [...PROVIDER_KEY_SLOTS, ...ENV_PROVIDER_KEYS_OUTSIDE_SLOTS]) {
+    if (!OPTIONAL_CREDENTIAL_SLOTS.has(name)) add(process.env[name]);
+  }
+  for (const value of processSecrets) add(value);
   return values;
+}
+
+/**
+ * Slots of local servers that take a key without needing one (`credential_optional`): operators
+ * set a placeholder there (`lm-studio`, `not-needed`), and masking it would hide the word, and
+ * refuse every text holding it, wherever it appears.
+ */
+const OPTIONAL_CREDENTIAL_SLOTS: ReadonlySet<string> = new Set(
+  LLM_CATALOG.filter((e) => e.credential_optional === true && typeof e.vault_slot === 'string').map((e) => e.vault_slot as string),
+);
+
+/** Environment keys an engine reads as provider credentials beside {@link PROVIDER_KEY_SLOTS}. */
+const ENV_PROVIDER_KEYS_OUTSIDE_SLOTS: readonly string[] = Object.freeze(['LYNOX_INBOX_MISTRAL_API_KEY']);
+
+/** A property name under which a JSON env value keeps a credential. */
+const CREDENTIAL_PROPERTY = /key|secret|token|password|credential/i;
+
+/**
+ * The string values of `json` held under a credential-named property ({@link CREDENTIAL_PROPERTY}),
+ * at any depth. Only those: a model id or a base URL in the same object is no secret, and masking
+ * it would hide it in every text that names it. Not JSON: none.
+ */
+function credentialLeavesOfJson(json: string): string[] {
+  let parsed: unknown;
+  try { parsed = JSON.parse(json); } catch { return []; }
+  const out: string[] = [];
+  // The top level's property names are names the operator chose (a profile, a tier) and decide
+  // nothing: a profile named `monkey` or `token-saver` must not make its model id and base URL
+  // credentials. Below it, a credential-named property makes everything under it one, nested
+  // objects and arrays included.
+  const walk = (v: unknown, underCredential: boolean, topLevel: boolean): void => {
+    if (typeof v === 'string') { if (underCredential) out.push(v); return; }
+    if (Array.isArray(v)) { for (const x of v) walk(x, underCredential, topLevel); return; }
+    if (v !== null && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+        walk(x, underCredential || (!topLevel && CREDENTIAL_PROPERTY.test(k)), false);
+      }
+    }
+  };
+  walk(parsed, false, true);
+  return out;
+}
+
+/**
+ * Credentials the process holds that come from neither the environment nor the vault (the web
+ * push private key, read from its own file). Mask-only, like the env values: registered once by
+ * the code that loads them, never listed or resolved.
+ */
+const processSecrets = new Set<string>();
+
+/** Mask `value` wherever the engine's own env secrets are masked. */
+export function registerProcessSecret(value: string): void {
+  if (value.length >= MIN_ENV_SECRET_LENGTH) processSecrets.add(value);
 }
 
 /**
@@ -827,6 +932,11 @@ export function maskEngineEnvSecrets(text: string): string {
   return maskValuesIn(text, engineEnvSecretValues());
 }
 
+/** {@link holdsValueAsHost} over the engine's own env secrets, for a caller that holds no store. */
+export function engineEnvSecretHeldAsHost(host: string): boolean {
+  return holdsValueAsHost(host, engineEnvSecretValues());
+}
+
 /** Below this length the mask shows no character of the value: four of five, or half of eight,
  *  would be most of it. From it on, the last four identify a key the way a provider dashboard does. */
 const MASK_SUFFIX_MIN_LENGTH = 16;
@@ -851,29 +961,12 @@ function maskMatch(match: string): string {
 }
 
 /**
- * Replace every value in `values` that occurs in `text` with its mask. Longest first: a
- * shorter value inside a longer one would otherwise be replaced first, and the rest of the
- * longer one would no longer match and stay in clear.
+ * Replace every value in `values` that occurs in `text` with its mask. Every occurrence is found
+ * over the text as given and the spans merge ({@link maskSpans}): a value inside or overlapping
+ * another is masked together with it, and no rest of either stays in clear.
  */
 function maskValuesIn(text: string, values: readonly string[]): string {
-  let result = text;
-  for (const value of [...values].sort((a, b) => b.length - a.length)) {
-    if (value.length < 2) continue;
-    let masked = maskValue(value);
-    // Guard against a degenerate mask that CONTAINS the raw value (a value made
-    // of the mask's own '*' chars, like "***" → "***"): it
-    // would both loop forever below AND leak the secret through its own
-    // replacement. Fall back to a fixed token that cannot embed the value.
-    if (masked.includes(value)) masked = '[redacted]';
-    // Single global pass — split+join replaces every (non-overlapping)
-    // occurrence at once (literal replacement, no regex special-char issues).
-    // The previous `while (result.includes(...))` loop re-scanned the output
-    // and hung whenever the mask re-introduced the pattern.
-    if (result.includes(value)) {
-      result = result.split(value).join(masked);
-    }
-  }
-  return result;
+  return maskSpans(text, valueSpans(text, values));
 }
 
 export class SecretStore implements SecretStoreLike {
@@ -881,6 +974,9 @@ export class SecretStore implements SecretStoreLike {
   private readonly consented = new Set<string>();
   /** Names whose value `_loadFromEnv` took from the process environment. */
   private readonly envNames = new Set<string>();
+  /** Values without a name: masked and detected like a secret, never listed or handed out.
+   *  Read by `_maskedValues` alone. */
+  private readonly maskOnlyValues: string[] = [];
   private readonly vault: SecretVault | null;
 
   isEnvironmentSecret(name: string): boolean {
@@ -960,14 +1056,25 @@ export class SecretStore implements SecretStoreLike {
   }
 
   private _loadFromConfig(config: LynoxUserConfig): void {
+    // `api_key` is listed under the Anthropic name only where it is the Anthropic key. On
+    // another base it is that provider's key: under the Anthropic name it would be shown as
+    // one and, once consented to, handed out as one. There it is kept for the maskers only.
+    const anthropic = configApiKeyIsAnthropicKey(config.provider);
+    if (!anthropic) this.maskAlso(config.api_key);
     const wellKnown: Array<[string, string | undefined]> = [
-      ['ANTHROPIC_API_KEY', config.api_key],
+      ['ANTHROPIC_API_KEY', anthropic ? config.api_key : undefined],
     ];
 
     for (const [name, value] of wellKnown) {
       if (!value) continue;
-      // Don't overwrite if already loaded
-      if (this.secrets.has(name)) continue;
+      // Don't overwrite if already loaded. A different value under the same name (the vault or
+      // the environment holds another key, so the move into the vault skipped this one) stays in
+      // config.json; the maskers still hide it.
+      const loaded = this.secrets.get(name);
+      if (loaded) {
+        if (loaded.value !== value) this.maskAlso(value);
+        continue;
+      }
       this.secrets.set(name, {
         name,
         value,
@@ -976,6 +1083,18 @@ export class SecretStore implements SecretStoreLike {
         ttlMs: 0,
       });
     }
+  }
+
+  /**
+   * Masks and detects `value` like a secret without listing it or handing it out. For a key
+   * that sits in a file the store was not built from as it is on disk: the engine's boot hands
+   * the store a config whose `api_key` the environment or the vault has already replaced, so
+   * the value config.json still holds would otherwise go unmasked.
+   */
+  maskAlso(value: string | undefined): void {
+    // A short value (a proxy's placeholder such as `none`) is not a key, and masking it would
+    // hide every text and refuse every host that contains it.
+    if (value && value.length >= MIN_ENV_SECRET_LENGTH && !this.maskOnlyValues.includes(value)) this.maskOnlyValues.push(value);
   }
 
   getMasked(name: string): string | null {
@@ -1111,10 +1230,12 @@ export class SecretStore implements SecretStoreLike {
     return [...exact, ...vendor];
   }
 
-  /** Every value the maskers hide: the stored secrets and the engine's own env secrets. */
+  /** Every value the maskers hide: the stored secrets, the nameless mask-only values and the
+   *  engine's own env secrets. */
   private _maskedValues(): string[] {
     const values: string[] = [];
     for (const secret of this.secrets.values()) values.push(secret.value);
+    values.push(...this.maskOnlyValues);
     values.push(...engineEnvSecretValues());
     return values;
   }
@@ -1157,13 +1278,19 @@ export class SecretStore implements SecretStoreLike {
    * whether raw bytes hold any of the export's forms of a stored value. Built once per export;
    * the values stay inside the closure, never in what it returns.
    */
-  exportGuard(): { mask: (text: string) => string; holds: (bytes: Buffer) => boolean; readonly maxNeedle: number } {
+  exportGuard(): {
+    mask: (text: string) => string; maskListed: (text: string) => string; holds: (bytes: Buffer) => boolean; readonly maxNeedle: number;
+  } {
     const values = exportMaskValues(this._maskedValues());
     // Shorter forms would occur by chance in almost any binary file and withhold it: the scan
     // looks for forms of at least EXPORT_SCAN_MIN characters (a named remainder below that).
     const needles = values.filter(v => v.length >= EXPORT_SCAN_MIN).map(v => Buffer.from(v, 'utf8'));
     return {
       mask: (text) => maskSecretsAndPatterns(text, values),
+      // What the stored lists of facts get: the same, and the long-token shape on a text long enough
+      // for the facts' own write check to read it, so a list carries nothing that check would have
+      // refused. One pass over the text as stored: a value inside a long token masks the whole span.
+      maskListed: (text) => maskSecretsAndPatterns(text, values, { includeGeneric: text.length >= GENERIC_SHAPE_MIN_TEXT }),
       holds: (bytes) => needles.some(n => bytes.includes(n)),
       maxNeedle: needles.reduce((m, n) => Math.max(m, n.length), 0),
     };

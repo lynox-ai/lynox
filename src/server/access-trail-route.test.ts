@@ -26,11 +26,14 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
   const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE', 'LYNOX_DURABLE_MEMORY_ENABLED'];
 
   type Inner = {
-    engine: { engineDb: { getDb: () => import('better-sqlite3').Database } };
+    engine: {
+      engineDb: { getDb: () => import('better-sqlite3').Database };
+      getThreadStore: () => import('../core/thread-store.js').ThreadStore | null;
+    };
     rateCounts: Map<string, unknown>;
     server: Server | null;
   };
-  type Entry = { kind: string; target?: string | null; person?: { email: string | null }; writeSteps?: number | null };
+  type Entry = { kind: string; target?: string | null; person?: { email: string | null }; writeSteps?: number | null; name?: string; status?: string | null; action?: string };
   type Page = { entries: Entry[]; before: number | null; complete: boolean };
   const inner = (): Inner => api as unknown as Inner;
 
@@ -128,6 +131,52 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     await res.arrayBuffer();
   });
 
+  it('names what a read was about from the store at the time it is asked, and nothing for what is gone', async () => {
+    const db = inner().engine.engineDb.getDb();
+    const threads = inner().engine.getThreadStore();
+    if (threads === null) throw new Error('fixture: no thread store');
+    threads.createThread('th-named', { title: 'Angebot Testfirma' });
+    const insert = db.prepare(
+      `INSERT INTO audit_log (ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, trail_form)
+       VALUES (?, 'mandate', 'ida@example.invalid', 'IDA', 'TEST-MANDATE-VIEW', ?, ?, 'read', ?, ?)`,
+    );
+    const at = new Date().toISOString();
+    insert.run(at, 'GET /api/threads/:id/messages', '/api/threads/th-named/messages', 'c-named', TRAIL_FORM);
+    insert.run(at, 'GET /api/threads/:id', '/api/threads/th-gone', 'c-gone', TRAIL_FORM);
+    const byTarget = async (): Promise<Map<string | null | undefined, Entry>> =>
+      new Map(((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries.map((e) => [e.target, e] as const));
+
+    let page = await byTarget();
+    expect(page.get('/api/threads/th-named/messages')?.name).toBe('Angebot Testfirma');
+    // No such chat: no name, and the route with its id is all the entry says.
+    expect(page.get('/api/threads/th-gone')).toBeDefined();
+    expect(page.get('/api/threads/th-gone')?.name).toBeUndefined();
+    // Renamed, then deleted: the name of today, then none.
+    threads.updateThread('th-named', { title: 'Angebot Testfirma, neu' });
+    page = await byTarget();
+    expect(page.get('/api/threads/th-named/messages')?.name).toBe('Angebot Testfirma, neu');
+    threads.deleteThread('th-named');
+    page = await byTarget();
+    expect(page.get('/api/threads/th-named/messages')?.name).toBeUndefined();
+    // Never written into a row.
+    const stored = db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE target LIKE '%Angebot%' OR action LIKE '%Angebot%'").get() as { n: number };
+    expect(stored.n).toBe(0);
+  });
+
+  it('says a remember step whose entry waits for review is saved for review, from the knowledge store', async () => {
+    const db = inner().engine.engineDb.getDb();
+    db.prepare("INSERT INTO knowledge_entries (id, text, status) VALUES ('k-review', 'x', 'pending_review')").run();
+    const insert = db.prepare(
+      `INSERT INTO audit_log (ts, actor_kind, actor_email, actor_display, mandate_id, action, target, phase, correlation_id, trail_form)
+       VALUES (?, 'mandate', 'ida@example.invalid', 'IDA', 'TEST-MANDATE-VIEW', 'instance:remember#create:create', ?, ?, 'c-review', ?)`,
+    );
+    const at = new Date().toISOString();
+    insert.run(at, 'knowledge', 'attempt', TRAIL_FORM);
+    insert.run(at, 'knowledge wrote=all created=k-review', 'returned', TRAIL_FORM);
+    const page = await (await ask('/api/access-trail', ownerCookie)).json() as Page;
+    expect(page.entries.find((e) => e.kind === 'step' && e.action === 'instance:remember#create:create')?.status).toBe('review');
+  });
+
   // Last, as it adds a run past the page bound to the shared engine.
   it('says a page is not complete, and counts no steps of a run it holds in part', async () => {
     const db = inner().engine.engineDb.getDb();
@@ -148,5 +197,102 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     const plan = page.entries.find((e) => e.kind === 'plan');
     expect(plan).toBeDefined();
     expect(plan?.writeSteps).toBeNull();
+  });
+
+  it('names an artifact by its title and a knowledge entry by its name, looked up when asked and never written into a row', async () => {
+    const db = inner().engine.engineDb.getDb();
+    const artifacts = (inner().engine as unknown as { getArtifactStore(): import('../core/artifact-store.js').ArtifactStore | null }).getArtifactStore();
+    if (artifacts === null) throw new Error('fixture: no artifact store');
+    const art = artifacts.save({ title: 'angebot-brunner.md', content: '<p>x</p>' });
+    const kept = artifacts.save({ title: 'offerte-keller.md', content: '<p>y</p>' });
+    // The subject graph is off on this engine; its store stands in for the lookup the route makes.
+    const engineAny = inner().engine as unknown as { _subjectStore: unknown };
+    const savedSubjects = engineAny._subjectStore;
+    const subjectNames = new Map<string, string>([['sub-anna', 'Anna Keller']]);
+    engineAny._subjectStore = { getSubject: (id: string) => (subjectNames.has(id) ? { id, name: subjectNames.get(id)! } : null) };
+    try {
+      // The helper's reads, each leaving its row through the real dispatcher.
+      for (const path of [`/api/artifacts/${art.id}`, `/api/artifacts/${kept.id}`, '/api/subjects/sub-anna/footprint']) {
+        await (await ask(path, mandateCookie)).arrayBuffer();
+      }
+      const byTarget = async (): Promise<Map<string | null | undefined, Entry>> =>
+        new Map(((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries.map((e) => [e.target, e] as const));
+
+      let page = await byTarget();
+      expect(page.get(`/api/artifacts/${art.id}`)?.name).toBe('angebot-brunner.md');
+      expect(page.get(`/api/artifacts/${kept.id}`)?.name).toBe('offerte-keller.md');
+      expect(page.get('/api/subjects/sub-anna/footprint')?.name).toBe('Anna Keller');
+      // Renamed: the name of today.
+      artifacts.save({ id: art.id, title: 'angebot-brunner-v2.md', content: '<p>x2</p>' });
+      subjectNames.set('sub-anna', 'Anna Keller-Brunner');
+      page = await byTarget();
+      expect(page.get(`/api/artifacts/${art.id}`)?.name).toBe('angebot-brunner-v2.md');
+      expect(page.get('/api/subjects/sub-anna/footprint')?.name).toBe('Anna Keller-Brunner');
+      // Gone: deleted, its file removed behind the index's back, the entry purged — the row stays, without a name.
+      artifacts.delete(art.id);
+      rmSync(artifacts.pathFor(kept.id), { force: true });
+      subjectNames.delete('sub-anna');
+      page = await byTarget();
+      for (const target of [`/api/artifacts/${art.id}`, `/api/artifacts/${kept.id}`, '/api/subjects/sub-anna/footprint']) {
+        expect(page.get(target), target).toBeDefined();
+        expect(page.get(target)?.name, target).toBeUndefined();
+      }
+      // The rows the dispatcher wrote carry ids, never a name.
+      const rows = db.prepare("SELECT target FROM audit_log WHERE target LIKE '/api/artifacts/%' OR target LIKE '/api/subjects/%'").all() as { target: string }[];
+      expect(rows.map((r) => r.target).sort()).toEqual([`/api/artifacts/${art.id}`, `/api/artifacts/${kept.id}`, '/api/subjects/sub-anna/footprint'].sort());
+    } finally {
+      engineAny._subjectStore = savedSubjects;
+    }
+  });
+
+  it('names no object for a read whose id came with an escaped letter, which the handler looked up as sent', async () => {
+    const db = inner().engine.engineDb.getDb();
+    const threads = inner().engine.getThreadStore();
+    if (threads === null) throw new Error('fixture: no thread store');
+    threads.createThread('th-esc', { title: 'Offerte Escaped' });
+    const artifacts = (inner().engine as unknown as { getArtifactStore(): import('../core/artifact-store.js').ArtifactStore | null }).getArtifactStore();
+    if (artifacts === null) throw new Error('fixture: no artifact store');
+    const art = artifacts.save({ title: 'preisliste-esc.md', content: '<p>z</p>' });
+    const engineAny = inner().engine as unknown as { _subjectStore: unknown };
+    const savedSubjects = engineAny._subjectStore;
+    engineAny._subjectStore = { getSubject: (id: string) => (id === 'sub-esc' ? { id, name: 'Brunner Esc AG' } : null) };
+    // The first letter of each id sent escaped (`%74` = `t`, …): the handler looks the id up as sent.
+    const escapedFirst = (id: string): string => `%${id.charCodeAt(0).toString(16)}${id.slice(1)}`;
+    const reads = [
+      { plain: '/api/threads/th-esc', escaped: `/api/threads/${escapedFirst('th-esc')}`, name: 'Offerte Escaped' },
+      { plain: `/api/artifacts/${art.id}`, escaped: `/api/artifacts/${escapedFirst(art.id)}`, name: 'preisliste-esc.md' },
+      { plain: '/api/subjects/sub-esc/footprint', escaped: `/api/subjects/${escapedFirst('sub-esc')}/footprint`, name: 'Brunner Esc AG' },
+    ];
+    try {
+      const answers = new Map<string, { status: number; body: string }>();
+      for (const r of reads) {
+        for (const path of [r.plain, r.escaped]) {
+          const res = await ask(path, mandateCookie);
+          answers.set(path, { status: res.status, body: await res.text() });
+        }
+      }
+      // The escaped reads were not served the object: the artifact 404, the chat as missing. (The
+      // footprint has no reader on this engine, the plain read included; its lookup is the view's.)
+      expect(answers.get(reads[0]!.escaped)?.body).toContain('"thread":null');
+      expect(answers.get(reads[0]!.plain)?.body).toContain('Offerte Escaped');
+      expect(answers.get(reads[1]!.escaped)?.status).toBe(404);
+      expect(answers.get(reads[1]!.plain)?.status).toBe(200);
+
+      const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
+      const at = (target: string): Entry | undefined => page.find((e) => e.target === target);
+      for (const r of reads) {
+        // The plain read still names its object.
+        expect(at(r.plain)?.name, r.plain).toBe(r.name);
+        // The escaped read stands with the id as sent, and without the object's name.
+        const sent = r.escaped.replace('%', '%25');
+        expect(at(sent), sent).toBeDefined();
+        expect(at(sent)?.name, sent).toBeUndefined();
+      }
+      // The rows carry the id as the handler looked it up, never the undone one for an escaped read.
+      const rows = db.prepare("SELECT target FROM audit_log WHERE target LIKE '%esc%' OR target LIKE ?").all(`/api/artifacts/%${art.id.slice(1)}`) as { target: string }[];
+      expect(rows.map((r) => r.target).sort()).toEqual([...reads.map((r) => r.plain), ...reads.map((r) => r.escaped.replace('%', '%25'))].sort());
+    } finally {
+      engineAny._subjectStore = savedSubjects;
+    }
   });
 });

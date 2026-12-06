@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  documentTargets,
   hostTargets,
   mailTargets,
   normalizeHostName,
@@ -13,6 +14,8 @@ import { createMailReplyTool } from '../integrations/mail/tools/mail-reply.js';
 import { httpRequestTool } from '../tools/builtin/http.js';
 import { createDriveTool } from '../integrations/google/google-drive.js';
 import { createCalendarTool } from '../integrations/google/google-calendar.js';
+import { createDocsTool } from '../integrations/google/google-docs.js';
+import { createSheetsTool } from '../integrations/google/google-sheets.js';
 
 const values = (targets: readonly { value: string }[] | null | undefined): string[] | null =>
   targets == null ? null : targets.map((t) => t.value);
@@ -127,5 +130,43 @@ describe('sendTargets on the sending tools', () => {
     expect(values(tool.sendTargets?.({ action: 'update_event', event_id: 'e', attendees: ['carla@firma.ch'] }))).toEqual(['carla@firma.ch']);
     expect(tool.sendTargets?.({ action: 'list_events' })).toBeNull();
     expect(tool.sendTargets?.({ action: 'delete_event', event_id: 'e' })).toBeNull();
+  });
+});
+
+describe('the document a write goes to', () => {
+  const ID = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+
+  it('is the ID as written, in the shape of a Google file ID', () => {
+    expect(documentTargets(ID)).toEqual([{ kind: 'document', value: ID }]);
+    expect(documentTargets('a_b-c0123456')).toEqual([{ kind: 'document', value: 'a_b-c0123456' }]);
+  });
+
+  it('anything else is unknown: empty, short, a space, a path, a URL, a line break, not a string', () => {
+    for (const bad of [undefined, null, 1, '', 'short', ` ${ID}`, `${ID} `, `${ID}\n`, `../${ID}`, `${ID}/edit`, `https://docs.google.com/document/d/${ID}/edit`, `${ID}?x=1`]) {
+      expect(() => documentTargets(bad), String(bad)).toThrow(UnknownSendTargetError);
+    }
+  });
+
+  it('google_docs append and replace declare it as a write target; create and read declare none', () => {
+    const tool = createDocsTool(() => null);
+    expect(tool.writeTargetsWhenLatched?.({ action: 'append', document_id: ID, content: 'x' })).toEqual([{ kind: 'document', value: ID }]);
+    expect(tool.writeTargetsWhenLatched?.({ action: 'replace', document_id: ID, find: 'a', replace_with: 'b' })).toEqual([{ kind: 'document', value: ID }]);
+    expect(tool.writeTargetsWhenLatched?.({ action: 'create', title: 't', content: 'x' })).toBeNull();
+    expect(tool.writeTargetsWhenLatched?.({ action: 'read', document_id: ID })).toBeNull();
+    expect(() => tool.writeTargetsWhenLatched?.({ action: 'append', content: 'x' })).toThrow(UnknownSendTargetError);
+    // A write, not a send and not a read: neither of the other fields.
+    expect(tool.sendTargets).toBeUndefined();
+    expect(tool.sendTargetsWhenLatched).toBeUndefined();
+  });
+
+  it('google_sheets write, append and format declare it as a write target; create, read and list declare none', () => {
+    const tool = createSheetsTool(() => null);
+    for (const action of ['write', 'append', 'format'] as const) {
+      expect(tool.writeTargetsWhenLatched?.({ action, spreadsheet_id: ID }), action).toEqual([{ kind: 'document', value: ID }]);
+      expect(() => tool.writeTargetsWhenLatched?.({ action, spreadsheet_id: 'x y' }), action).toThrow(UnknownSendTargetError);
+    }
+    for (const action of ['create', 'read', 'list'] as const) expect(tool.writeTargetsWhenLatched?.({ action, spreadsheet_id: ID }), action).toBeNull();
+    expect(tool.sendTargets).toBeUndefined();
+    expect(tool.sendTargetsWhenLatched).toBeUndefined();
   });
 });
