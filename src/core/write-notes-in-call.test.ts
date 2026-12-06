@@ -3,9 +3,8 @@ import type { ToolEntry, SecretStoreLike } from '../types/index.js';
 
 /**
  * A note names a URL by scheme, host and path (`urlForNote`). Inside a tool call the URL may
- * carry stored values filled in, and the parser gives a value with a space, a quote or a
- * non-ASCII character back percent-encoded, a form the mask on the call's result does not know.
- * Inside a call the note therefore leaves out the part that holds a stored value in any form.
+ * carry stored values filled in, and the parser may rewrite one into a form the result's mask
+ * does not match. Inside a call the note leaves out the part that holds a stored value in any form.
  * Placeholders only; only the LLM is mocked.
  */
 
@@ -87,6 +86,7 @@ describe('a tool call carries the mask its result passes', () => {
     const result = await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 't1', name: 'note_url', input: { url: 'https://api.example.com/v1/secret:TOKEN' } });
     const text = String(result.content);
     expect(text).toContain(`named https://api.example.com${PATH_HIDDEN}`);
+    expect(text).not.toContain(VALUE);
     expect(text).not.toContain(ENCODED);
     expect(text).not.toContain('holder');
   });
