@@ -63,7 +63,8 @@ const NAMED_REFS: Readonly<Record<string, string>> = { nbsp: '\u00a0', amp: '&',
 /** A tag where the page has one: `<` followed by a letter, `/`, `!` or `?`, up to its `>`. A `<`
  *  before a digit or a blank is text ("<5 % Zucker", "Flasche <500 ml>"). */
 const TAG_RE = /<[A-Za-z/!?][^<>]*>/y;
-const REF_RE = /&(#\d{1,7}|#[xX][\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});/y;
+// Leading zeros as a browser reads them (`&#x0000035;` is a 5).
+const REF_RE = /&(#0*\d{1,7}|#[xX]0*[\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});/y;
 
 /**
  * The numbers and measures a text holds where a reader of the page meets them, each at its place in
@@ -111,16 +112,30 @@ function keysOf(text: string, html: boolean): Set<string> {
  *  time, and taking it as a measure would let a made-up "250 ml" count as read. A field this list
  *  misses only marks more, the harmless direction. */
 export const MEASURE_WORDS: readonly string[] = [
-  'weight', 'height', 'width', 'length', 'depth', 'size', 'volume', 'capacity', 'dimension', 'diameter', 'content',
-  'gewicht', 'höhe', 'breite', 'länge', 'inhalt',
+  'weight', 'height', 'width', 'length', 'depth', 'size', 'volume', 'capacity', 'dimension', 'diameter',
+  'gewicht', 'höhe', 'breite', 'länge',
 ];
+
+/** Words that name a picture in a field's name. A picture's width or height is no measure of the
+ *  product (`images[].width: 1000` stands behind no "1000 g"): inside such a field no field names a
+ *  measure. A word too many on {@link MEASURE_WORDS} marks fewer, so neither "content" nor "inhalt"
+ *  stands there: in many sources that field is the description itself. */
+export const PICTURE_WORDS: readonly string[] = ['image', 'media', 'thumbnail', 'gallery', 'picture', 'photo'];
+
+/** Whether a field's name names a picture ({@link PICTURE_WORDS}), by its parts as {@link namesMeasure} splits them. */
+export function namesPicture(name: string): boolean {
+  return partsOf(name).some((p) => PICTURE_WORDS.some((w) => p.startsWith(w)));
+}
+
+function partsOf(name: string): string[] {
+  return name.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase().split(/[^\p{L}\d]+/u);
+}
 
 /** Whether a field's name names a measure ({@link MEASURE_WORDS}): one of its parts (split at `_`,
  *  `-`, blanks and camel case) starts with such a word, so `dimensions`, `package_weight` and
  *  `volumeMl` do and `product_id`, `position` or `sizzle` do not. */
 export function namesMeasure(name: string): boolean {
-  const parts = name.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase().split(/[^\p{L}\d]+/u);
-  return parts.some((p) => MEASURE_WORDS.some((w) => p.startsWith(w)));
+  return partsOf(name).some((p) => MEASURE_WORDS.some((w) => p.startsWith(w)));
 }
 
 /** A value that is an address, a path or a file name ("kanne-300x300.jpg"): its numbers are part of
@@ -150,17 +165,20 @@ export const SOURCE_TOKENS_MAX = 4000;
  *  unit. Kept beside the before-image as what the preview read, never as text. */
 export function sourceTokensOf(read: unknown): string[] {
   const keys = new Set<string>();
-  const walk = (v: unknown, depth: number, measure: boolean): void => {
+  const walk = (v: unknown, depth: number, measure: boolean, picture = false): void => {
     if (keys.size >= SOURCE_TOKENS_MAX || depth > 32) return;
     if (typeof v === 'string') {
       for (const k of sourceKeysOf(v, /[<&]/.test(v), measure)) keys.add(k);
     } else if (typeof v === 'number' && Number.isFinite(v)) {
       for (const k of sourceKeysOf(String(v), false, measure)) keys.add(k);
     } else if (Array.isArray(v)) {
-      for (const x of v) walk(x, depth + 1, measure);
+      for (const x of v) walk(x, depth + 1, measure, picture);
     } else if (v !== null && typeof v === 'object') {
       // A key is a name, not a value the product has: it carries nothing.
-      for (const [k, x] of Object.entries(v)) walk(x, depth + 1, measure || namesMeasure(k));
+      for (const [k, x] of Object.entries(v)) {
+        const inPicture = picture || namesPicture(k);
+        walk(x, depth + 1, !inPicture && (measure || namesMeasure(k)), inPicture);
+      }
     }
   };
   walk(read, 0, false);

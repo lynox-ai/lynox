@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { BulkLedger, BULK_IDLE_RETENTION_MS, BULK_MAX_PREVIEWED_RUNS, diffTarget, inChangedLines, isWooProductKey } from './bulk-ledger.js';
-import { targetUnsourced } from './bulk-unsourced.js';
+import { targetUnsourced, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
 import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
 import { setPinnedTransportForTests } from './network-guard.js';
@@ -196,6 +196,25 @@ describe('a target that is one text', () => {
     const found = [{ field: '', spans: [[6, 9], [20, 24]] as [number, number][], claims: ['2|kg', '8|l'] }];
     expect(inChangedLines(found, after, diff)).toEqual([{ field: '', spans: [[10, 14]], claims: ['2|kg'] }]);
     expect(inChangedLines([{ field: '', spans: [[6, 9]], claims: ['8|l'] }], after, diff)).toEqual([]);
+  });
+
+  it('reads a reference in a changed line as the engine reads it, counting the value the page shows', () => {
+    const before = 'Kanne\nAlt.';
+    const after = 'Kanne\nNur &#53; l.';
+    const diff = diffTarget({ absent: false, value: before }, after);
+    const shown = inChangedLines(targetUnsourced(before, after, []), after, diff);
+    expect(shown).toEqual([{ field: '', spans: [[4, 11]], claims: ['5|l'] }]);
+    if (diff.kind !== 'text') throw new Error('text');
+    expect(diff.added.join('\n').slice(4, 11)).toBe('&#53; l');
+  });
+
+  it('keeps the whole count of a field whose places were cut at the most it names', () => {
+    const before = 'Kanne\nAlt.';
+    const after = `Kanne\n${Array.from({ length: UNSOURCED_SPANS_MAX + 10 }, (_, i) => `${String(i + 1)} cm`).join(', ')}`;
+    const diff = diffTarget({ absent: false, value: before }, after);
+    const [shown] = inChangedLines(targetUnsourced(before, after, []), after, diff);
+    expect(shown!.spans).toHaveLength(UNSOURCED_SPANS_MAX);
+    expect(shown!.claims).toHaveLength(UNSOURCED_SPANS_MAX + 10);
   });
 
   it('leaves a target of fields as it is', () => {

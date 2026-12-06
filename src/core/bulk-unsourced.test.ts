@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { looksLikeAddress, namesMeasure, numbersIn, placesOf, sourceTokensOf, targetUnsourced, unsourcedCount, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
+import { looksLikeAddress, namesMeasure, namesPicture, PICTURE_WORDS, numbersIn, placesOf, sourceTokensOf, targetUnsourced, unsourcedCount, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
 
 const keys = (text: string): string[] => numbersIn(text).map((t) => `${t.value}|${t.unit}`);
 
@@ -86,8 +86,25 @@ describe('a number without a unit stands behind a measure only from a field that
     expect(targetUnsourced({ d: 'x', height: '30' }, { d: 'Rand 30 cm' }, [])).toEqual([]);
   });
 
+  it('counter: content and inhalt name no measure, a description field carries no bare number as one', () => {
+    for (const name of ['content', 'inhalt']) {
+      expect(namesMeasure(name)).toBe(false);
+      expect(targetUnsourced({ d: 'x' }, { d: 'Fasst 3 l' }, sourceTokensOf({ [name]: '3 Jahre Garantie' }))[0]!.claims).toEqual(['3|l']);
+    }
+  });
+
+  it('counter: inside a picture no field names a measure, a picture width covering no "1000 g"', () => {
+    for (const name of PICTURE_WORDS) {
+      expect(namesPicture(`${name}s`)).toBe(true);
+      const source = sourceTokensOf({ [`${name}s`]: [{ width: 1000, size: { height: 800 } }] });
+      expect(source).toEqual(['1000|', '800|']);
+      expect(targetUnsourced({ d: 'x' }, { d: 'Wiegt 1000 g, 800 mm hoch' }, source)[0]!.claims).toEqual(['1000|g', '800|mm']);
+    }
+    expect(sourceTokensOf({ featuredImage: { height: 9 }, dimensions: { height: 9 } })).toEqual(['9|', '9|*']);
+  });
+
   it('splits a name at its parts: package_weight, volumeMl and dimensions name a measure, position and sizzle do not', () => {
-    expect(['package_weight', 'volumeMl', 'dimensions', 'Inhalt', 'höhe_cm'].every(namesMeasure)).toBe(true);
+    expect(['package_weight', 'volumeMl', 'dimensions', 'Breite', 'höhe_cm'].every(namesMeasure)).toBe(true);
     expect(['position', 'sizzle', 'id', 'menu_order', 'rating_count'].filter(namesMeasure)).toEqual([]);
   });
 });
@@ -141,6 +158,8 @@ describe('targetUnsourced', () => {
     expect(out[0]!.claims).toEqual(['250|g', '250|ml']);
     expect(out[0]!.spans.map(([a, b]) => text.slice(a, b))).toEqual(['&#50;&#53;&#48; ml', '2&#53;0 g']);
     expect(placesOf('&#x32;&#x35; cm &amp; 3&nbsp;kg', true).map((t) => `${t.value}|${t.unit}`)).toEqual(['25|cm', '3|kg']);
+    // Leading zeros, as a browser reads them.
+    expect(placesOf('&#x0000035; l und &#00052; kg', true).map((t) => `${t.value}|${t.unit}`)).toEqual(['5|l', '4|kg']);
   });
 
   it('reads a value as markup on both sides alike, so a reference left as it was states nothing new', () => {
