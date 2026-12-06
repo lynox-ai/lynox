@@ -145,11 +145,14 @@ describe('an undo refused because the run it takes back changed', () => {
 		expect(target.querySelector('[data-testid="bulk-stale-source"]')).toBeNull();
 	});
 
-	it('turns approving off the same way, with the way to that run at the cause', async () => {
+	it('turns approving off the same way, drops the sentence of what comes back, and gives the way to that run at the cause', async () => {
 		shown = PREVIEWED;
 		await render();
 		const approve = (): HTMLButtonElement => button(t('bulk.undo.approve'));
+		const explain = (): Element | null => target.querySelector('[data-testid="bulk-undo-approve-explain"]');
 		expect(approve().disabled).toBe(false);
+		// Before the press the page says which targets get their value back.
+		expect(explain()).not.toBeNull();
 		approve().click();
 		await settle();
 		expect(posts).toBe(1);
@@ -158,6 +161,9 @@ describe('an undo refused because the run it takes back changed', () => {
 		expect(reason.textContent?.trim()).toBe(stale);
 		expect(approve().getAttribute('aria-describedby')).toBe(reason.id);
 		expect(document.activeElement).toBe(reason);
+		// No value comes back any more: the sentence that says one would is gone, not-now stays.
+		expect(explain()).toBeNull();
+		expect(button(t('bulk.not_now')).disabled).toBe(false);
 		target.querySelector<HTMLButtonElement>('[data-testid="bulk-stale-source"]')!.click();
 		expect(opened).toEqual(['r0']);
 	});
