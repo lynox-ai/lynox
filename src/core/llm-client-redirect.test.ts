@@ -174,6 +174,20 @@ describe('Anthropic-wire client on its own base: redirects', () => {
     expect(endpoint.seen).toHaveLength(1);
   });
 
+  it('refuses a 304 in its fixed words, as a 400 that is not retried', async () => {
+    const endpoint = await serve((_req, res) => {
+      res.writeHead(304);
+      res.end();
+    });
+
+    const err = await client(endpoint.port).beta.messages.create(params).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(APIError);
+    expect((err as APIError).status).toBe(400);
+    expect((err as Error).message).toContain('a redirect without a usable location (the endpoint answered 304)');
+    expect(isRetryable(err)).toBe(false);
+    expect(endpoint.seen).toHaveLength(1);
+  });
+
   it('reports a failed same-origin hop as a connection failure the agent classifies as retryable', async () => {
     const endpoint = await serve((req, res) => {
       if (req.url?.startsWith('/v1/messages')) {

@@ -65,8 +65,8 @@ export interface LLMClientOptions {
  * The fetch every Anthropic-wire client is built with: a redirect is followed only to the same
  * origin, as on the OpenAI-compatible wire, so the key and the conversation never go to a host
  * the base address did not name. A refused redirect answers with an error response in the
- * provider's own envelope, marked not to be retried, so the SDK reports it in these words
- * instead of as a connection error it would retry. A followed hop whose request fails is thrown,
+ * provider's own envelope, with a status the SDK does not retry, so it reports it in these
+ * words instead of as a connection error it would retry. A followed hop whose request fails is thrown,
  * with the runtime's error as its cause: the SDK reads that as a connection error and retries.
  */
 export const anthropicFetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -77,9 +77,13 @@ export const anthropicFetch = (input: string | URL | Request, init?: RequestInit
   }
   return fetchFollowingSameOrigin(input.toString(), init ?? {}, (status, why, cause) => {
     if (status === null) throw new Error(`Anthropic API error: ${why}`, { cause });
-    return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: why } }), {
-      status,
-      headers: { 'content-type': 'application/json', 'x-should-retry': 'false' },
+    // A 304 cannot carry a body, so it is answered as a 400 that names it; the SDK retries
+    // neither a 3xx nor a 400.
+    const shown = status === 304 ? 400 : status;
+    const message = status === 304 ? `${why} (the endpoint answered 304)` : why;
+    return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } }), {
+      status: shown,
+      headers: { 'content-type': 'application/json' },
     });
   });
 };
