@@ -465,6 +465,12 @@ describe('the migration wizard when this instance does not start the migration',
 		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} ta${acute.repeat(4)}rget o${ring.repeat(4)}k`);
 	});
 
+	it('does not let a format character between two runs of marks start a new run', async () => {
+		const [acute, annotation] = [String.fromCodePoint(0x0301), String.fromCodePoint(0xfff9)];
+		await refusedWith(() => new Response(JSON.stringify({ error: `ta${`${acute.repeat(4)}${annotation}`.repeat(10)}rget` }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} ta${acute.repeat(4)}rget`);
+	});
+
 	it('keeps every spacing mark of the reason, since each draws beside its letter', async () => {
 		const said = `ka${String.fromCodePoint(0x0915)}${String.fromCodePoint(0x093e).repeat(6)} done`;
 		await refusedWith(() => new Response(JSON.stringify({ error: said }), { status: 400 }));
@@ -472,7 +478,7 @@ describe('the migration wizard when this instance does not start the migration',
 	});
 
 	it('keeps the marks of a reason in Vietnamese, Hindi or Thai as they are', async () => {
-		// Vietnamese written with its marks apart (two on one letter), Hindi with spacing marks, Thai with a mark above.
+		// Vietnamese written with its marks apart (two on one letter), Hindi with spacing marks and one above, Thai with two above.
 		const said = `Vie${String.fromCodePoint(0x0323, 0x0302)}t ${String.fromCodePoint(0x0939, 0x093f, 0x0902, 0x0926, 0x0940)} ${String.fromCodePoint(0x0e17, 0x0e35, 0x0e48)}`;
 		await refusedWith(() => new Response(JSON.stringify({ error: said }), { status: 400 }));
 		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} ${said}`);
