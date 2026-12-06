@@ -801,13 +801,13 @@
 {#snippet fieldName(field: string)}{@const key = bulkFieldLabelKey(host, field)}{#if key !== null}{t(key)}{:else}<bdi class="rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text" data-testid="bulk-field-own-name">{bulkVisibleText(field)}</bdi>{/if}{/snippet}
 {#snippet fieldNames(fields: readonly string[])}{#each fields as f, i (i)}{i > 0 ? ', ' : ''}{@render fieldName(f)}{/each}{/snippet}
 <!-- The host the planner set, boxed as code wherever it stands among the page's words. -->
-<!-- The way on after an undo refused as stale: the page of the run it takes back. -->
-{#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<button type="button" class="{btnPlain} ml-1" data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button>{/if}{/snippet}
 {#snippet hostBox()}<BulkHost value={host ?? ''} />{/snippet}
 <!-- A text of the page that names the host among its words: the host boxed wherever it stands. -->
 {#snippet hostText(text: string)}{#each bulkHostSplit(text, host) as part, i (i)}{#if 'slot' in part}{@render hostBox()}{:else}{part.text}{/if}{/each}{/snippet}
 {#snippet ruleOrigin(step: 'start' | 'restart' | 'approve')}{#if run?.ruleFromArtifact}{@const title = bulkArtifactTitle(run.ruleFromArtifact.title)}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-from-artifact"><MarkedLine text={title !== null ? tf(bulkRuleFromArtifactKey(step, true), { title: shownValue(title) }) : t(bulkRuleFromArtifactKey(step, false))} mono={false} /></p>{:else}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-drafted">{t(`bulk.${step}.rule_drafted`)}</p>{/if}{/snippet}
 {#snippet sentence(parts: BulkSentencePart[], fields: readonly string[])}{#each parts as part, i (i)}{#if 'slot' in part}{@render fieldNames(fields)}{:else}{part.text}{/if}{/each}{/snippet}
+<!-- The way on after an undo refused as stale: the page of the run it takes back. -->
+{#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
      spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“
      for a Shopify product, else the address in the value box. -->
@@ -1281,7 +1281,8 @@
 						{#if staleUndo && bulkWroteCount(run) > 0}
 							<p class="text-sm" data-testid="bulk-resume-kept">{t('bulk.resume.kept_undo_stays')}</p>
 						{/if}
-						<p id="bulk-resume-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-resume-hopeless">{hopelessReason}{@render staleSource()}</p>
+						<p id="bulk-resume-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-resume-hopeless">{hopelessReason}</p>
+						{@render staleSource()}
 						<div class="flex flex-wrap gap-2">
 							<button type="button" class={btnPrimary} disabled aria-describedby="bulk-resume-hopeless">{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
 							<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
@@ -1442,7 +1443,8 @@
 						<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 					</div>
 					{#if hopelessReason !== null}
-						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}{@render staleSource()}</p>
+						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}</p>
+						{@render staleSource()}
 					{/if}
 				</div>
 			{:else if canUndo}

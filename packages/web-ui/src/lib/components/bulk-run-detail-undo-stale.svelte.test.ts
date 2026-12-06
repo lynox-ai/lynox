@@ -98,14 +98,15 @@ describe('an undo refused because the run it takes back changed', () => {
 	it('turns writing on off, says the cause at the button with the way to that run, drops the invitations, and keeps what was taken back', async () => {
 		await render();
 		const writeOn = (): HTMLButtonElement => button(t('bulk.resume.write_undo'));
-		// Before the press the page invites to go on.
+		// Before the press the page invites to go on, and says what writing on takes back.
 		expect(shownText()).toContain(t('bulk.resume.window_undo'));
+		expect(shownText()).toContain(t('bulk.resume.kept_undo'));
 		writeOn().click();
 		await settle();
 		expect(posts).toBe(1);
 		expect(writeOn().disabled).toBe(true);
 		const reason = target.querySelector('[data-testid="bulk-resume-hopeless"]')!;
-		expect(reason.textContent?.trim()).toBe(`${stale}${source}`);
+		expect(reason.textContent?.trim()).toBe(stale);
 		expect(writeOn().getAttribute('aria-describedby')).toBe(reason.id);
 		expect(document.activeElement).toBe(reason);
 		// The sentences that invite to go on are gone; what was taken back stays, said without the rest.
@@ -132,7 +133,7 @@ describe('an undo refused because the run it takes back changed', () => {
 		expect(target.querySelector('[data-testid="bulk-resume-kept"]')).toBeNull();
 	});
 
-	it('offers writing on again once the page loads the run anew', async () => {
+	it('offers writing on again when the page is opened anew', async () => {
 		await render();
 		button(t('bulk.resume.write_undo')).click();
 		await settle();
@@ -154,7 +155,7 @@ describe('an undo refused because the run it takes back changed', () => {
 		expect(posts).toBe(1);
 		expect(approve().disabled).toBe(true);
 		const reason = target.querySelector('[data-testid="bulk-approve-hopeless"]')!;
-		expect(reason.textContent?.trim()).toBe(`${stale}${source}`);
+		expect(reason.textContent?.trim()).toBe(stale);
 		expect(approve().getAttribute('aria-describedby')).toBe(reason.id);
 		expect(document.activeElement).toBe(reason);
 		target.querySelector<HTMLButtonElement>('[data-testid="bulk-stale-source"]')!.click();
@@ -168,5 +169,7 @@ describe('an undo refused because the run it takes back changed', () => {
 		await settle();
 		expect(button(t('bulk.resume.write_undo')).disabled).toBe(false);
 		expect(target.querySelector('[data-testid="bulk-stale-source"]')).toBeNull();
+		// The act's own error line carries the refusal.
+		expect([...target.querySelectorAll('p.text-danger')].map((p) => p.textContent?.trim() ?? '').some((l) => l.startsWith(t('bulk.resume.refused.shopify_off')))).toBe(true);
 	});
 });
