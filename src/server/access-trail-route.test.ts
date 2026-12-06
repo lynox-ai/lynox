@@ -244,4 +244,55 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       engineAny._subjectStore = savedSubjects;
     }
   });
+
+  it('names no object for a read whose id came with an escaped letter, which the handler looked up as sent', async () => {
+    const db = inner().engine.engineDb.getDb();
+    const threads = inner().engine.getThreadStore();
+    if (threads === null) throw new Error('fixture: no thread store');
+    threads.createThread('th-esc', { title: 'Offerte Escaped' });
+    const artifacts = (inner().engine as unknown as { getArtifactStore(): import('../core/artifact-store.js').ArtifactStore | null }).getArtifactStore();
+    if (artifacts === null) throw new Error('fixture: no artifact store');
+    const art = artifacts.save({ title: 'preisliste-esc.md', content: '<p>z</p>' });
+    const engineAny = inner().engine as unknown as { _subjectStore: unknown };
+    const savedSubjects = engineAny._subjectStore;
+    engineAny._subjectStore = { getSubject: (id: string) => (id === 'sub-esc' ? { id, name: 'Brunner Esc AG' } : null) };
+    // The first letter of each id sent escaped (`%74` = `t`, …): the handler looks the id up as sent.
+    const escapedFirst = (id: string): string => `%${id.charCodeAt(0).toString(16)}${id.slice(1)}`;
+    const reads = [
+      { plain: '/api/threads/th-esc', escaped: `/api/threads/${escapedFirst('th-esc')}`, name: 'Offerte Escaped' },
+      { plain: `/api/artifacts/${art.id}`, escaped: `/api/artifacts/${escapedFirst(art.id)}`, name: 'preisliste-esc.md' },
+      { plain: '/api/subjects/sub-esc/footprint', escaped: `/api/subjects/${escapedFirst('sub-esc')}/footprint`, name: 'Brunner Esc AG' },
+    ];
+    try {
+      const answers = new Map<string, { status: number; body: string }>();
+      for (const r of reads) {
+        for (const path of [r.plain, r.escaped]) {
+          const res = await ask(path, mandateCookie);
+          answers.set(path, { status: res.status, body: await res.text() });
+        }
+      }
+      // The escaped reads were not served the object: the artifact 404, the chat as missing. (The
+      // footprint has no reader on this engine, the plain read included; its lookup is the view's.)
+      expect(answers.get(reads[0]!.escaped)?.body).toContain('"thread":null');
+      expect(answers.get(reads[0]!.plain)?.body).toContain('Offerte Escaped');
+      expect(answers.get(reads[1]!.escaped)?.status).toBe(404);
+      expect(answers.get(reads[1]!.plain)?.status).toBe(200);
+
+      const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
+      const at = (target: string): Entry | undefined => page.find((e) => e.target === target);
+      for (const r of reads) {
+        // The plain read still names its object.
+        expect(at(r.plain)?.name, r.plain).toBe(r.name);
+        // The escaped read stands with the id as sent, and without the object's name.
+        const sent = r.escaped.replace('%', '%25');
+        expect(at(sent), sent).toBeDefined();
+        expect(at(sent)?.name, sent).toBeUndefined();
+      }
+      // The rows carry the id as the handler looked it up, never the undone one for an escaped read.
+      const rows = db.prepare("SELECT target FROM audit_log WHERE target LIKE '%esc%' OR target LIKE ?").all(`/api/artifacts/%${art.id.slice(1)}`) as { target: string }[];
+      expect(rows.map((r) => r.target).sort()).toEqual([...reads.map((r) => r.plain), ...reads.map((r) => r.escaped.replace('%', '%25'))].sort());
+    } finally {
+      engineAny._subjectStore = savedSubjects;
+    }
+  });
 });

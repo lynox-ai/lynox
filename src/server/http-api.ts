@@ -125,7 +125,7 @@ import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-conne
 import { noticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
-import { buildTrail, nameReads, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
+import { buildTrail, nameReads, readSegmentAsSent, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
 import { UndecryptableTextError } from '../core/engine-db.js';
 import {
@@ -3405,7 +3405,8 @@ export class LynoxHTTPApi {
         const identifiers = (READ_IDENTIFIERS.get(`GET ${routePath}`) ?? [])
           // As sent, an empty value too: a route may read it as "no filter" and so read more.
           .flatMap((name): Array<[string, string]> => { const v = query.get(name); return v === null ? [] : [[name, v]]; });
-        log.record({ principal, action: `${method} ${routePath}`, target: requestPathTarget(pathname, identifiers), phase: 'read', correlationId: newCorrelationId() });
+        const action = `${method} ${routePath}`;
+        log.record({ principal, action, target: requestPathTarget(pathname, identifiers, readSegmentAsSent(action)), phase: 'read', correlationId: newCorrelationId() });
       } catch {
         errorResponse(res, 503, 'This read cannot be recorded in the instance log right now, so it was not answered.');
         return false;

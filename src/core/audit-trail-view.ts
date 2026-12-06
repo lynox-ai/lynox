@@ -235,9 +235,10 @@ export interface TrailSources {
   /** Whether the plan run with this trail key is the run of its trigger in flight in this process now. */
   planRunRunning(triggerId: string, key: string): boolean;
   /**
-   * What a bulk run whose last window ended `pending`, or has no end row, stands at in the ledger:
-   * `running` while it is open, so another window follows; `ended` or `halted` when a check before
-   * its next window halted it, which writes no window of its own (`ended` for the owner's stop);
+   * What a bulk run whose last window ended `pending` or `displaced`, or has no end row, stands at
+   * in the ledger: `running` while it is open, so another window follows; `ended` or `halted` when
+   * a check before its next window halted it, which writes no window of its own (`ended` for the
+   * owner's stop);
    * `ended` too when the owner took the run back, which writes no window of the run's own;
    * `interrupted` when the ledger has no such run, or the run ended with no window saying how.
    */
@@ -320,7 +321,7 @@ function storeOf(value: string | undefined): 'files' | 'data_store' | null {
   return value === 'files' || value === 'data_store' ? value : null;
 }
 
-/** A bulk window's end, from its `outcome=`. `pending` is decided by the caller. */
+/** A bulk window's end, from its `outcome=`. `pending` and `displaced` are decided by the caller. */
 function bulkEndStatus(outcome: string | undefined): TrailStatus {
   switch (outcome) {
     case 'done': return 'done';
@@ -515,7 +516,10 @@ export function buildTrail(rows: readonly TrailRow[], src: TrailSources, opts: {
     if (last !== undefined) {
       const pairs = last.end === undefined ? undefined : targetPairs(last.end.target);
       const outcome = pairs?.get('outcome');
-      if (last.end === undefined || outcome === 'pending') status = src.bulkRunAfterWindow(runId);
+      // A window that says nothing of how the run ends: it returned (`pending`), or its loop lost the
+      // run's lease (`displaced`) to a loop that writes the run's next window, ends or halts the run
+      // without one, or halts it before its writer. Either way the ledger says where the run stands.
+      if (last.end === undefined || outcome === 'pending' || outcome === 'displaced') status = src.bulkRunAfterWindow(runId);
       // A run halted at its last window waits for the owner; once taken back, it waits no more.
       else if (outcome === 'halted' && src.bulkRunTakenBack(runId)) status = 'ended';
       else status = bulkEndStatus(outcome);
@@ -731,6 +735,8 @@ export interface TrailNames {
 type NamedRead =
   | { readonly kind: 'thread' | 'mail' | 'workflow' | 'contact' | 'artifact' | 'subject'; readonly segment: number; readonly exact?: true }
   | { readonly kind: 'file'; readonly query: string };
+// A route added here is written as sent by `readSegmentAsSent` unless it is a contact's: one whose
+// handler undoes the escapes must be excepted there, or its reads go unnamed.
 const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/threads/:id', { kind: 'thread', segment: 3 }],
   ['GET /api/threads/:id/messages', { kind: 'thread', segment: 3 }],
@@ -750,6 +756,19 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/files/read', { kind: 'file', query: 'path' }],
   ['GET /api/files/download', { kind: 'file', query: 'path' }],
 ]);
+
+/**
+ * The path segment of a named read whose handler reads it as sent (`requestPathTarget`'s `asSent`):
+ * the dispatcher hands a route its segment with the escapes left in, and every handler named here
+ * looks the id up as it is, except a contact's, which undoes them (`GET /api/crm/contacts/:name/…`).
+ * The row then names the id that was looked up, so an escaped id the handler did not find is not
+ * named after the object its undone form would be. Undefined for any other action.
+ */
+export function readSegmentAsSent(action: string): number | undefined {
+  // A HEAD runs the GET handler (the dispatcher's `dispatchMethod`), so it reads the segment as sent too.
+  const named = NAMED_READS.get(action.startsWith('HEAD ') ? `GET ${action.slice(5)}` : action);
+  return named === undefined || named.kind === 'file' || named.kind === 'contact' ? undefined : named.segment;
+}
 
 /** The longest name shown; a longer one is cut, so one subject cannot fill the line. */
 export const TRAIL_NAME_MAX = 80;

@@ -74,9 +74,10 @@ describe('the run result a trigger\'s owner reads', () => {
     }
     // Every kind of refusal, from either origin, one target or several or none readable, in both
     // languages: no stand-in left, no name, no way through the chat, no trigger.
-    // A record over the type: a new kind of target fails to compile here until it is listed.
+    // Every kind of target, listed by hand: test files are in no tsc project, so the type does not
+    // catch a new one here; add it.
     const EVERY: Record<TargetNoun, true> = {
-      mail: true, host: true, page: true, tokenUrl: true, document: true, spreadsheet: true,
+      mail: true, shareRecipient: true, host: true, page: true, tokenUrl: true, document: true, spreadsheet: true,
       fileMove: true, fileShare: true, folderMove: true, folderPut: true, fileFolderMove: true, calendarAdd: true, calendarChange: true, calendarDelete: true,
     };
     const NOUNS = Object.keys(EVERY) as TargetNoun[];
@@ -117,9 +118,9 @@ describe('the run result a trigger\'s owner reads', () => {
   it('a trigger from before its creator was recorded names the way out: "Confirm recipients"', () => {
     const origin: SendOrigin = { kind: 'triggerRun', name: 'Bericht', setUpBy: { kind: 'unknown' }, predatesRecord: true };
     expect(originRunNotice('Bericht', { targets: one('x@firma.ch'), noun: 'mail', origin }, 'de')).toBe(
-      'Der Trigger "Bericht" hat nicht an "x@firma.ch" gesendet: Er stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“, danach sendet er wieder.');
+      'Der Trigger "Bericht" hat nicht an "x@firma.ch" gesendet: Der Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“, danach sendet er wieder.');
     expect(originRunNotice('Bericht', { targets: one('x@firma.ch'), noun: 'mail', origin }, 'en')).toBe(
-      'The trigger "Bericht" did not send to "x@firma.ch": it dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it sends again.');
+      'The trigger "Bericht" did not send to "x@firma.ch": the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it sends again.');
     expect(originRefusedUnattended(one('x@firma.ch'), origin)).toBe(
       'Not sent: the trigger "Bericht" dates from before an update, so lynox cannot tell that the owner set it up, and "x@firma.ch" does not count as named by the owner. Do not try another recipient or address. Report that the owner can open the trigger under Triggers and choose "Confirm recipients"; after that it sends.');
     expect(originRefusedUnattended({ values: ['a@x.ch', 'b@y.ch'], unreadable: false }, origin)).toContain('"a@x.ch" and "b@y.ch" do not count as named by the owner');
@@ -443,12 +444,12 @@ describe('the question to the owner', () => {
       const run = (targets: OriginTargets, origin: SendOrigin, lang: 'de' | 'en', name: string | null = 'Ablage'): string => originRunNotice(name, { targets, noun: N, origin }, lang);
       expect(run(one('a@x.ch'), read, 'de')).toBe('Der Trigger "Ablage" hat die Datei nicht für "a@x.ch" freigegeben: Diesen Empfänger hast nicht du genannt, er stammt aus Inhalten, die lynox gelesen hat. Ein Lauf ohne dich kann nicht nachfragen. Soll die Datei trotzdem freigegeben werden, bitte lynox im Chat darum, dann fragt lynox dich.');
       expect(run(two, { kind: 'unknown' }, 'de')).toBe('Der Trigger "Ablage" hat die Datei nicht für "a@x.ch" und "b@y.ch" freigegeben: Woher diese Empfänger stammen, kann lynox nicht feststellen, darum gelten sie als nicht von dir genannt. Ein Lauf ohne dich kann nicht nachfragen. Soll die Datei trotzdem freigegeben werden, bitte lynox im Chat darum, dann fragt lynox dich.');
-      expect(run(one('a@x.ch'), old, 'de')).toBe('Der Trigger "Ablage" hat die Datei nicht für "a@x.ch" freigegeben: Er stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“, danach gibt er wieder frei.');
+      expect(run(one('a@x.ch'), old, 'de')).toBe('Der Trigger "Ablage" hat die Datei nicht für "a@x.ch" freigegeben: Der Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“, danach gibt er wieder frei.');
       expect(run(unread, read, 'de')).toBe('Der Trigger "Ablage" hat nichts freigegeben: lynox konnte den Empfänger nicht lesen. Prüfe den Trigger mit lynox im Chat.');
       expect(run(one('a@x.ch'), { kind: 'workflowRun', name: 'X' }, 'de', null)).toBe('Ein Plan aus einem nicht geteilten Chat hat die Datei nicht für "a@x.ch" freigegeben: Diesen Empfänger hast nicht du genannt, er stammt aus dem Workflow dieses Plans. Soll die Datei trotzdem freigegeben werden, wende dich an den Inhaber dieser Instanz.');
       expect(run(one('a@x.ch'), read, 'en')).toBe('The trigger "Ablage" did not share the file with "a@x.ch": you did not name this recipient; it comes from content lynox read. A run without you cannot ask. If the file should be shared anyway, ask lynox in the chat, and lynox will ask you.');
       expect(run(two, { kind: 'unknown' }, 'en')).toBe('The trigger "Ablage" did not share the file with "a@x.ch" and "b@y.ch": lynox cannot tell where these recipients come from, so they count as not named by you. A run without you cannot ask. If the file should be shared anyway, ask lynox in the chat, and lynox will ask you.');
-      expect(run(one('a@x.ch'), old, 'en')).toBe('The trigger "Ablage" did not share the file with "a@x.ch": it dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it shares again.');
+      expect(run(one('a@x.ch'), old, 'en')).toBe('The trigger "Ablage" did not share the file with "a@x.ch": the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it shares again.');
       expect(run(unread, read, 'en')).toBe('The trigger "Ablage" did not share the file: lynox could not read the recipient. Check the trigger with lynox in the chat.');
       expect(run(one('a@x.ch'), { kind: 'workflowRun', name: 'X' }, 'en', null)).toBe('A plan from an unshared chat did not share the file with "a@x.ch": you did not name this recipient; it comes from this plan\'s workflow. If the file should be shared anyway, contact the owner of this instance.');
     });
@@ -803,13 +804,13 @@ describe('a write to a document or a spreadsheet', () => {
       `The trigger "Bericht" did not write to the spreadsheet "${ID}": lynox cannot tell where this spreadsheet comes from, so it counts as not named by you. A run without you cannot ask. If lynox should write to the spreadsheet anyway, ask lynox in the chat, and lynox will ask you.`);
     const predates: SendOrigin = { kind: 'triggerRun', name: 'Bericht', setUpBy: { kind: 'unknown' }, predatesRecord: true };
     expect(originRunNotice('Bericht', { targets: one(ID), noun: 'document', origin: predates }, 'de')).toBe(
-      `Der Trigger "Bericht" hat nicht in das Dokument "${ID}" geschrieben: Er stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“; das bestätigt auch die Dokumente, in die er schreibt. Danach schreibt er wieder.`);
+      `Der Trigger "Bericht" hat nicht in das Dokument "${ID}" geschrieben: Der Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“; das bestätigt auch die Dokumente, in die er schreibt. Danach schreibt er wieder.`);
     expect(originRunNotice('Bericht', { targets: one(ID), noun: 'spreadsheet', origin: predates }, 'de')).toBe(
-      `Der Trigger "Bericht" hat nicht in die Tabelle "${ID}" geschrieben: Er stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“; das bestätigt auch die Tabellen, in die er schreibt. Danach schreibt er wieder.`);
+      `Der Trigger "Bericht" hat nicht in die Tabelle "${ID}" geschrieben: Der Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“; das bestätigt auch die Tabellen, in die er schreibt. Danach schreibt er wieder.`);
     expect(originRunNotice('Bericht', { targets: one(ID), noun: 'document', origin: predates }, 'en')).toBe(
-      `The trigger "Bericht" did not write to the document "${ID}": it dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients", which also confirms the documents it writes to; after that it writes again.`);
+      `The trigger "Bericht" did not write to the document "${ID}": the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients", which also confirms the documents it writes to; after that it writes again.`);
     expect(originRunNotice('Bericht', { targets: one(ID), noun: 'spreadsheet', origin: predates }, 'en')).toBe(
-      `The trigger "Bericht" did not write to the spreadsheet "${ID}": it dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients", which also confirms the spreadsheets it writes to; after that it writes again.`);
+      `The trigger "Bericht" did not write to the spreadsheet "${ID}": the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients", which also confirms the spreadsheets it writes to; after that it writes again.`);
     expect(originRunNotice('Bericht', { targets: { values: [], unreadable: true }, noun: 'spreadsheet', origin: read }, 'de')).toBe(
       'Der Trigger "Bericht" hat nicht geschrieben: lynox konnte die ID der Tabelle nicht lesen. Prüfe den Trigger mit lynox im Chat.');
   });
@@ -851,4 +852,43 @@ describe('a write to a document or a spreadsheet', () => {
     expect(originDenied(one(long), read, 'document')).toContain('whether to write to the document, and');
     expect(heldTargets(one(long), 'spreadsheet')).toContain('The spreadsheet named above by position, as given');
   });
+});
+
+describe('a run notice for a trigger from before an update names the trigger as its subject', () => {
+  const old: SendOrigin = { kind: 'triggerRun', name: 'Ablage', setUpBy: { kind: 'unknown' }, predatesRecord: true };
+  const run = (noun: TargetNoun, lang: 'de' | 'en'): string => originRunNotice('Ablage', { targets: one('f1abcdefghij'), noun, origin: old }, lang);
+
+  it('a move of a file, in German and English', () => {
+    expect(run('fileMove', 'de')).toBe('Der Trigger "Ablage" hat die Datei "f1abcdefghij" nicht verschoben: Der Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“; das bestätigt auch die Dateien, Ordner und Kalender, die er nennt. Danach läuft er wieder.');
+    expect(run('fileMove', 'en')).toBe('The trigger "Ablage" did not move the file "f1abcdefghij": the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients", which also confirms the files, folders and calendars it names; after that it runs again.');
+  });
+
+  it('no version starts its sentence on the update with "Er" or "it"', () => {
+    // Every target but the token address has this notice. Listed by hand: test files are in no tsc
+    // project, so a new target is not caught here; add it.
+    const nouns: readonly TargetNoun[] = ['mail', 'shareRecipient', 'host', 'page', 'document', 'spreadsheet',
+      'fileMove', 'fileShare', 'folderMove', 'folderPut', 'fileFolderMove', 'calendarAdd', 'calendarChange', 'calendarDelete'];
+    for (const noun of nouns) {
+      const targets = noun === 'fileFolderMove' ? { values: ['f1abcdefghij', 'g2abcdefghij'], unreadable: false } : one('f1abcdefghij');
+      for (const lang of ['de', 'en'] as const) {
+        const text = originRunNotice('Ablage', { targets, noun, origin: old }, lang);
+        expect(text, `${noun} ${lang}`).toContain(lang === 'de' ? ': Der Trigger stammt aus der Zeit vor einem Update' : ': the trigger dates from before an update');
+        expect(text, `${noun} ${lang}`).not.toMatch(/\b(Er stammt|it dates)\b/);
+      }
+    }
+  });
+});
+
+describe('the English question before a write shows the noun as lynox\'s word, not as a value', () => {
+  const fromMail: SendOrigin = { kind: 'readMail', sender: 's@z.ch' };
+  for (const noun of ['document', 'spreadsheet'] as const) {
+    for (const ids of [['doc1abcdefgh'], ['doc1abcdefgh', 'doc2abcdefgh']]) {
+      it(`${noun}, ${ids.length === 1 ? 'one' : 'two'}: only the IDs and the origin are values`, () => {
+        const prompt = originAsk(noun === 'document' ? 'google_docs' : 'google_sheets', { action: 'append' }, noun, { values: ids, unreadable: false }, fromMail, 'en');
+        const word = ids.length === 1 ? noun : `${noun}s`;
+        expect(promptSegments(prompt).filter((s) => s.kind === 'value').map((s) => s.text)).toEqual([...ids, 's@z.ch']);
+        expect(flattenPrompt(prompt)).toContain(`you did not name the ${word} "doc1abcdefgh"`);
+      });
+    }
+  }
 });
