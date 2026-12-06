@@ -361,6 +361,7 @@ describe('PromptStore', () => {
       vi.useFakeTimers();
       const id = store.insertAskUser('sess-a', 'q');
       const ac = new AbortController();
+      const listen = vi.spyOn(ac.signal, 'addEventListener');
       const unlisten = vi.spyOn(ac.signal, 'removeEventListener');
       const read = vi.spyOn(store, 'getById').mockImplementationOnce(() => { throw new Error('database is locked'); });
       await expect(store.waitForSettled(id, ac.signal), 'the wait is refused').rejects.toThrow('database is locked');
@@ -369,7 +370,67 @@ describe('PromptStore', () => {
       expect(read, 'no read on the timer').toHaveBeenCalledTimes(1);
       store.answerUser(id, 'a', OWNER_PRINCIPAL); // the answer's notice reaches no listener
       expect(read, 'no read on the answer').toHaveBeenCalledTimes(1);
-      expect(unlisten, 'the abort listener is removed').toHaveBeenCalledWith('abort', expect.any(Function));
+      expect(listen, 'positive control: an abort listener was added').toHaveBeenCalledTimes(1);
+      expect(unlisten, 'the abort listener is removed').toHaveBeenCalledTimes(1);
+      expect(unlisten.mock.calls[0]?.[0]).toBe('abort');
+      expect(unlisten.mock.calls[0]?.[1], 'the same function that was added').toBe(listen.mock.calls[0]?.[1]);
+    });
+  });
+
+  describe('a wait whose read on the timer fails', () => {
+    afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+    it('is refused with what was thrown, as thrown, and afterwards reads nothing more', async () => {
+      vi.useFakeTimers();
+      const id = store.insertAskUser('sess-a', 'q');
+      const thrown = { code: 'SQLITE_BUSY' }; // not an Error: handed on as it is
+      const original = store.getById.bind(store);
+      let reads = 0;
+      const read = vi.spyOn(store, 'getById').mockImplementation((promptId: string) => {
+        reads += 1;
+        if (reads === 2) throw thrown;
+        return original(promptId);
+      });
+      const wait = store.waitForSettled(id);
+      let refused: unknown;
+      wait.catch((err: unknown) => { refused = err; });
+      await vi.advanceTimersByTimeAsync(30_000); // the first expiry check
+      expect(read, 'positive control: the timer read was made').toHaveBeenCalledTimes(2);
+      expect(refused, 'refused with the thrown value itself').toBe(thrown);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(read, 'no read on the timer afterwards').toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('a wait whose read fails on another wait\'s notice', () => {
+    afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+    it('is refused itself and reads nothing more, while the wait that saw the expiry ends as expired', async () => {
+      vi.useFakeTimers();
+      const id = store.insertAskUser('sess-a', 'q');
+      const original = store.getById.bind(store);
+      let reads = 0;
+      const read = vi.spyOn(store, 'getById').mockImplementation((promptId: string) => {
+        reads += 1;
+        if (reads === 3) throw new Error('database is locked');
+        return original(promptId);
+      });
+      // Read 1: the waiting wait finds the question open.
+      const waiting = store.waitForSettled(id);
+      let waitingError: unknown;
+      waiting.catch((err: unknown) => { waitingError = err; });
+      db.prepare(`UPDATE pending_prompts SET expires_at = datetime('now', '-1 minute') WHERE id = ?`).run(id);
+      // Read 2: the second wait sees the expiry, closes the row and notifies; read 3 is the
+      // waiting wait's read on that notice, and it fails.
+      const seeing = store.waitForSettled(id);
+      expect(await seeing, 'the wait that saw the expiry').toEqual({ status: 'expired' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waitingError, 'the wait whose read failed is refused').toBeInstanceOf(Error);
+      expect((waitingError as Error).message).toBe('database is locked');
+      // Read 4 is the noticing wait hearing its own notice.
+      expect(read, 'positive control: four reads, the third failed').toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(120_000); // past several expiry checks
+      expect(read, 'no read on the timer afterwards').toHaveBeenCalledTimes(4);
     });
   });
 
