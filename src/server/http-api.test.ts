@@ -40,7 +40,7 @@ import type { MailConnectPromptData } from '../types/agent.js';
 import { RunAbortedError } from '../core/agent.js';
 import { AuditLog } from '../core/audit-log.js';
 import { CpRefusalTally, CpTrail } from '../core/cp-trail.js';
-import { BulkLedger, BULK_HALT_REASONS, BULK_UNKEYED_CHECKSUM_NOTE, type BulkOwnership } from '../core/bulk-ledger.js';
+import { BulkLedger, BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BULK_UNKEYED_CHECKSUM_NOTE, type BulkOwnership } from '../core/bulk-ledger.js';
 import { MARKUP_RULE_VERSION } from '../core/bulk-html.js';
 import { mintBulkContract } from '../core/bulk-external.js';
 import { BULK_LIST_NOTE, listReadContract, parseListSource } from '../core/bulk-list.js';
@@ -16343,12 +16343,37 @@ describe('LynoxHTTPApi', () => {
       expect([done.phase, done.checksum]).toEqual(['done', null]);
       const res = await jsonFetch(`/api/bulk/runs/${id}/undo`, { method: 'POST' });
       expect(res.status).toBe(201);
-      const undo = await res.json() as { id: string; kind: string; phase: string; checksum: string; sourceRunId: string };
+      const undo = await res.json() as { id: string; kind: string; phase: string; checksum: string; sourceRunId: string; dropped: unknown[]; previewCap: number };
       expect([undo.kind, undo.phase, undo.sourceRunId]).toEqual(['undo', 'previewed', id]);
       expect(undo.checksum).toBe(bulkLedger.computeChecksum(undo.id));
+      // Under the cap the planning deleted no plan, and the answer says so.
+      expect([undo.dropped, undo.previewCap]).toEqual([[], BULK_MAX_PREVIEWED_RUNS]);
       // Approving the undo is the second approval: it arms bulk_undo.
       await jsonFetch(`/api/bulk/runs/${undo.id}/approve`, { method: 'POST', body: JSON.stringify({ checksum: undo.checksum }) });
       expect(new TriggerStore(bulkDb).getById(`bulk-${undo.id}`)?.effect).toBe('bulk_undo');
+    });
+
+    it('names the plans an undo\'s planning deleted to stay under the cap, and the cap', async () => {
+      const oldest = planRun();
+      const source = planRun();
+      bulkLedger.approve(source, { checksum: bulkLedger.computeChecksum(source)! });
+      bulkLedger.setPhase(source, ['approved'], 'writing');
+      for (const seq of [0, 1]) {
+        expect(bulkLedger.claimTarget(source, seq)).toBe(true);
+        bulkLedger.recordApplied({ id: source, kind: 'apply', sourceRunId: null }, seq, 'ok');
+      }
+      bulkLedger.finish({ id: source, kind: 'apply', sourceRunId: null });
+      // A run outside the cap's set that joins it later, as one the owner's start of another replaces.
+      const replaced = planRun();
+      bulkLedger.approve(replaced, { checksum: bulkLedger.computeChecksum(replaced)! });
+      for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS - 1; i++) planRun();
+      bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted', halt_reason = ? WHERE id = ?`).run(BULK_HALT_REASONS.superseded, replaced);
+      const res = await jsonFetch(`/api/bulk/runs/${source}/undo`, { method: 'POST' });
+      expect(res.status).toBe(201);
+      const undo = await res.json() as { dropped: { id: string; targetSystem: string; targets: number; listUnread: boolean; replaced: boolean }[]; previewCap: number };
+      expect(undo.previewCap).toBe(BULK_MAX_PREVIEWED_RUNS);
+      expect(undo.dropped.map((d) => [d.id, d.targetSystem, d.targets, d.listUnread, d.replaced])).toEqual([[oldest, 'workspace', 2, false, false]]);
+      expect(bulkLedger.getStatus(oldest)).toBeNull();
     });
 
     it('says where the run is approved whether its checksum binds', async () => {

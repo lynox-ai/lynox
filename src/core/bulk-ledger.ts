@@ -3174,7 +3174,7 @@ export class BulkLedger {
    * shown, not overwritten. An undo of an undo is the same mechanism.
    */
   planUndo(sourceRunId: string, params: { createdBy?: string | undefined } = {}):
-    { ok: true; status: BulkRunStatus } | { ok: false; reason: 'not_found' | 'not_undoable' | 'nothing_to_undo' | 'atomic_partial' | 'undo_open' | 'mail_api' | 'phase_not_kept' } {
+    { ok: true; status: BulkRunStatus; dropped: readonly BulkDroppedRun[] } | { ok: false; reason: 'not_found' | 'not_undoable' | 'nothing_to_undo' | 'atomic_partial' | 'undo_open' | 'mail_api' | 'phase_not_kept' } {
     const src = this.runRow(sourceRunId);
     if (!src) return { ok: false, reason: 'not_found' };
     // An undo writes the same host and paths under the same contract, so it could never be
@@ -3255,7 +3255,7 @@ export class BulkLedger {
     const insertInvalid = db.prepare(
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, source_seq, error, target_title) VALUES (?, ?, ?, 'invalid', ?, ?, ?)`,
     );
-    db.transaction(() => {
+    const dropped = db.transaction((): BulkDroppedRun[] => {
       // An undo reads and writes what its source did: it is contained wherever its source is,
       // before its row, in the same transaction (`containment.ts`).
       containRunFromRun(db, sourceRunId, id);
@@ -3285,10 +3285,11 @@ export class BulkLedger {
           grantsCell(t.beforeGrants), grantsCell(t.writeGrants),
         );
       });
-      // An undo is the owner's: the owner's rule, over all planners.
-      this.pruneUnapproved(OWNER_PRINCIPAL);
+      // An undo is the owner's: the owner's rule, over all planners. The plans it drops go back to
+      // the owner's page, the one place left that can say which are gone.
+      return this.pruneUnapproved(OWNER_PRINCIPAL);
     })();
-    return { ok: true, status: this.getStatus(id)! };
+    return { ok: true, status: this.getStatus(id)!, dropped };
   }
 
   /**

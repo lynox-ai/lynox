@@ -1981,6 +1981,34 @@ export function bulkUndoneText(
 		: i18n.tf('bulk.undone.sentence', { date, time, n: String(run.undone) });
 }
 
+/** An unapproved plan the engine deleted to stay under its cap when the owner planned an undo, as
+ *  the undo's route names it (core `BulkDroppedRun`). */
+export interface BulkUndoDropped {
+	targetSystem: string;
+	/** UTC, as `datetime('now')` writes it. */
+	createdAt: string;
+	targets: number;
+	listUnread: boolean;
+	/** Already replaced by a run the owner started: nothing of it was lost. */
+	replaced: boolean;
+}
+
+/** The note over an undo just planned, naming the plans its planning deleted (U-552). A plan
+ *  another run had already replaced is not named: nothing of it was lost, as with one the owner
+ *  discarded. Null when no plan is left to name. Date and time of one plan do not break apart. */
+export function bulkUndoDroppedText(dropped: readonly BulkUndoDropped[], max: number, locale: string, i18n: BulkI18n): string | null {
+	const named = dropped.filter((d) => !d.replaced);
+	if (named.length === 0) return null;
+	const items = named.map((d) => i18n.tf('bulk.undo.dropped_run', {
+		// The plan is gone, so a list it had not read to the end will not be read: "not read".
+		run: bulkLabel({ kind: 'apply', total: d.targets, targetSystem: d.targetSystem }, i18n, false, d.listUnread ? 'never' : null),
+		when: bulkWhen(d.createdAt, locale, true).replace(/ /g, '\u00a0'),
+	}));
+	return named.length === 1
+		? i18n.tf('bulk.undo.dropped_one', { max: String(max), run: items[0]! })
+		: i18n.tf('bulk.undo.dropped', { max: String(max), n: String(named.length), runs: items.join('; ') });
+}
+
 /** The sentence of each reason a Shopify run leaves a target out for (core `BulkInvalidReason`),
  *  as the i18n key under `bulk.invalid.`. Reasons that read the same share a key. */
 const BULK_INVALID_SHOPIFY: Readonly<Record<string, string>> = {
