@@ -459,6 +459,25 @@ describe('the migration wizard when this instance does not start the migration',
 		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} family ${man}${woman}${girl} ${heart}`);
 	});
 
+	it('shows at most four stacked marks on one character of the reason', async () => {
+		const [acute, ring] = [String.fromCodePoint(0x0301), String.fromCodePoint(0x20dd)];
+		await refusedWith(() => new Response(JSON.stringify({ error: `ta${acute.repeat(40)}rget o${ring.repeat(12)}k` }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} ta${acute.repeat(4)}rget o${ring.repeat(4)}k`);
+	});
+
+	it('keeps every spacing mark of the reason, since each draws beside its letter', async () => {
+		const said = `ka${String.fromCodePoint(0x0915)}${String.fromCodePoint(0x093e).repeat(6)} done`;
+		await refusedWith(() => new Response(JSON.stringify({ error: said }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} ${said}`);
+	});
+
+	it('keeps the marks of a reason in Vietnamese, Hindi or Thai as they are', async () => {
+		// Vietnamese written with its marks apart (two on one letter), Hindi with spacing marks, Thai with a mark above.
+		const said = `Vie${String.fromCodePoint(0x0323, 0x0302)}t ${String.fromCodePoint(0x0939, 0x093f, 0x0902, 0x0926, 0x0940)} ${String.fromCodePoint(0x0e17, 0x0e35, 0x0e48)}`;
+		await refusedWith(() => new Response(JSON.stringify({ error: said }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} ${said}`);
+	});
+
 	it('clears the reason, and that it did not start, once the user starts over', async () => {
 		await refusedWith(() => new Response(JSON.stringify({ error: 'targetUrl must resolve to a public host' }), { status: 400 }));
 		expect(q('migration-error-reason')).not.toBeNull();

@@ -355,8 +355,12 @@ function reasonText(said: string): string {
 	// The characters Unicode marks as default ignorable (zero-width, direction marks, invisible
 	// operators, tag characters, variation selectors) go without a space. That takes the joiners out of
 	// emoji sequences too: a family emoji shows as its single members. Control characters and line and
-	// paragraph separators then become a space, so the reason stays on one line.
-	const text = said.replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim();
+	// paragraph separators then become a space, so the reason stays on one line. At most four
+	// non-spacing or enclosing marks stay on one base character, as the engine keeps them in a dialog
+	// value: a longer run would draw over the box. Vietnamese needs two; a script that stacks more
+	// (Tibetan, Hebrew with cantillation) is cut too, accepted. Spacing marks are visible and stay.
+	const text = said.replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim()
+		.replace(/([\p{Mn}\p{Me}]{4})[\p{Mn}\p{Me}]+/gu, '$1');
 	const chars = [...text];
 	return chars.length > REASON_MAX ? `${chars.slice(0, REASON_MAX - 1).join('')}…` : text;
 }
