@@ -5983,12 +5983,16 @@ export class Agent implements IAgent {
     // fields, type mismatches, and enum violations before the handler runs.
     // Returning the error as a tool_result lets the agent self-correct and
     // retry the call with proper arguments on the next turn.
-    const validation = validateToolInput(tool.definition.input_schema, processedInput);
+    // The check reads the input as the model wrote it, before any `secret:` reference is filled
+    // in: the report quotes property names, and it goes back to the model, so it must not quote
+    // a stored value. The report is masked as well, like every other tool result.
+    const validation = validateToolInput(tool.definition.input_schema, tc.input);
     if (!validation.ok) {
+      const report = `Input validation failed for tool "${tc.name}":\n${formatValidationErrors(validation.errors)}\n\nRetry with valid input matching the tool schema.`;
       return {
         type: 'tool_result',
         tool_use_id: tc.id,
-        content: `Input validation failed for tool "${tc.name}":\n${formatValidationErrors(validation.errors)}\n\nRetry with valid input matching the tool schema.`,
+        content: this.secretStore ? this.secretStore.maskSecrets(report) : maskEngineEnvSecrets(report),
         is_error: true,
       };
     }
