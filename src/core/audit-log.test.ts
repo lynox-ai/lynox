@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { EngineDb } from './engine-db.js';
 import { AuditLog, DISPLAY_NAME_SQL, MANDATE_PERSON_ANY_SQL, MANDATE_REVOKED_ACTION, recordMandateRevoked, OutwardReadUnrecorded, delegatedRedirects, httpTarget, namedTarget, outwardReadRecorder, requestOutcomePhase, requestPathTarget } from './audit-log.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
+import { maskSecretPatterns } from './secret-store.js';
 import { createMailReadTool } from '../integrations/mail/tools/mail-read.js';
 import { createMailSearchTool } from '../integrations/mail/tools/mail-search.js';
 import { createMailTriageTool } from '../integrations/mail/tools/mail-triage.js';
@@ -330,6 +331,22 @@ describe('requestPathTarget: no secret shape survives into a read row', () => {
     const escapedKey = [...key].map((c) => `%${c.charCodeAt(0).toString(16)}`).join('');
     expect(t(`/api/artifacts/${escapedKey}`, 3)).toBe('/api/artifacts/***Kp2L');
     expect(t(`/api/artifacts/${escapedKey}`, 3)).not.toContain('Q7x9');
+  });
+
+  it('masks a shape that stands whole only as sent, and keeps a masked segment one segment', () => {
+    const t = (p: string, asSent?: number): string => requestPathTarget(asParsed(p), [], asSent);
+    // Built at runtime: the public repo's scan looks for the literal.
+    const aws = `AKIA${'IOSFODNN7EXAMPLE'}`;
+    // Undone, an escaped letter right behind the key breaks its word boundary; as sent it does not.
+    const behind = t(`/api/artifacts/${aws}%41`, 3);
+    expect(behind).not.toContain(aws);
+    expect(maskSecretPatterns(behind, { includeGeneric: true })).toBe(behind);
+    // A key behind an encoded slash in the id: the masked row keeps the id and its rest one segment.
+    expect(t(`/api/threads/th-1%2F${aws}/messages`, 3)).toBe('/api/threads/th-1%2F***MPLE/messages');
+    expect(t(`/api/threads/th-1%2F${aws}/messages`, 3).split('/')[3]).not.toBe('th-1');
+    expect(t(`/api/inbox/items/i-1%2Fx%2F${aws}/full`, 4)).toBe('/api/inbox/items/i-1%2Fx%2F***MPLE/full');
+    // Without `asSent` the masked row is written as before.
+    expect(t(`/api/threads/th-1%2F${aws}/messages`)).toBe('/api/threads/th-1/***MPLE/messages');
   });
 });
 

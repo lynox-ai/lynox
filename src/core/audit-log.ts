@@ -286,6 +286,27 @@ function decodePieces(s: string): Piece[] {
 export const withoutAddresses = (value: string): string =>
   value.split('/').map((part) => (holdsAddress(part) ? ADDRESS_PLACEHOLDER : part)).join('/');
 
+/** How many `/`-separated pieces the undone text of these segments holds (an encoded slash splits one). */
+const piecesOf = (parts: ReadonlyArray<readonly unknown[]>): number => parts.reduce((n, sub) => n + sub.length, 0);
+
+/**
+ * The masked row, escaped. With `kept` (the pieces before and after a segment written as sent),
+ * that segment's pieces are joined by an encoded slash, so its masked rest stays one segment
+ * and the view never reads its first piece as the id: `<id>%2F<key>` was not a read of `<id>`.
+ * The pieces around it are a route's fixed words, which no mask touches; if a mask did join
+ * across them, the row is written as without `kept`.
+ */
+function maskedPath(masked: string, kept: { readonly before: number; readonly after: number } | undefined): string {
+  const pieces = masked.split('/');
+  if (kept === undefined || pieces.length < kept.before + kept.after + 1) return pieces.map(escapeForRow).join('/');
+  const end = pieces.length - kept.after;
+  return [
+    ...pieces.slice(0, kept.before).map(escapeForRow),
+    pieces.slice(kept.before, end).map(escapeForRow).join('%2F'),
+    ...pieces.slice(end).map(escapeForRow),
+  ].join('/');
+}
+
 /**
  * What a read row names as its target: the request's own path on this instance, plus the query
  * parameters the route declares as naming what it was asked for (`path=`, `threadId=`), each as
@@ -308,7 +329,8 @@ export const withoutAddresses = (value: string): string =>
  * (a route's id, `readSegmentAsSent`). That segment is written as sent, its escape signs escaped,
  * so the row names the id the handler looked up: `%61bc` asks for `%61bc`, not for `abc`, and the
  * view does not name `abc` for a read that was answered 404. It is still read undone to find a
- * secret or an address; a row that holds a secret is masked as above.
+ * secret or an address, and the row is masked once more as written. In a masked row that segment
+ * stays one segment (`maskedPath`).
  */
 export function requestPathTarget(pathname: string, identifiers: ReadonlyArray<readonly [string, string]> = [], asSent?: number): string {
   const mask = (s: string): string => maskSecretPatterns(s, { includeGeneric: true });
@@ -317,11 +339,13 @@ export function requestPathTarget(pathname: string, identifiers: ReadonlyArray<r
   const parts = segments.map((segment, i) => (addressed[i] === true ? [[{ text: ADDRESS_PLACEHOLDER }]] : segment.split(/%2F/i).map(decodePieces)));
   const found = parts.map((sub) => sub.map((pieces) => pieces.map((p) => ('text' in p ? p.text : '\uFFFD')).join('')).join('/')).join('/');
   const masked = mask(found);
+  const kept = asSent !== undefined && addressed[asSent] !== true ? asSent : undefined;
   const path = masked !== found
-    ? masked.split('/').map(escapeForRow).join('/')
-    : parts.map((sub, i) => (i === asSent && addressed[i] !== true
+    ? maskedPath(masked, kept === undefined ? undefined : { before: piecesOf(parts.slice(0, kept)), after: piecesOf(parts.slice(kept + 1)) })
+    // Masked once more as written: a shape the undone text broke (`\b` before an escaped letter) may stand whole in it.
+    : mask(parts.map((sub, i) => (i === kept
       ? escapeForRow(segments[i] ?? '')
-      : sub.map((pieces) => pieces.map((p) => ('text' in p ? escapeForRow(p.text) : p.raw)).join('')).join('%2F'))).join('/');
+      : sub.map((pieces) => pieces.map((p) => ('text' in p ? escapeForRow(p.text) : p.raw)).join('')).join('%2F'))).join('/'));
   const query = identifiers.map(([name, value]) => `${name}=${escapeForRow(mask(withoutAddresses(value)))}`).join('&');
   return query === '' ? path : `${path}?${query}`;
 }

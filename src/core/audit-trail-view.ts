@@ -731,6 +731,8 @@ export interface TrailNames {
 type NamedRead =
   | { readonly kind: 'thread' | 'mail' | 'workflow' | 'contact' | 'artifact' | 'subject'; readonly segment: number; readonly exact?: true }
   | { readonly kind: 'file'; readonly query: string };
+// A route added here is written as sent by `readSegmentAsSent` unless it is a contact's: one whose
+// handler undoes the escapes must be excepted there, or its reads go unnamed.
 const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/threads/:id', { kind: 'thread', segment: 3 }],
   ['GET /api/threads/:id/messages', { kind: 'thread', segment: 3 }],
@@ -759,7 +761,8 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
  * named after the object its undone form would be. Undefined for any other action.
  */
 export function readSegmentAsSent(action: string): number | undefined {
-  const named = NAMED_READS.get(action);
+  // A HEAD runs the GET handler (the dispatcher's `dispatchMethod`), so it reads the segment as sent too.
+  const named = NAMED_READS.get(action.startsWith('HEAD ') ? `GET ${action.slice(5)}` : action);
   return named === undefined || named.kind === 'file' || named.kind === 'contact' ? undefined : named.segment;
 }
 

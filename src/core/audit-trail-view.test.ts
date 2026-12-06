@@ -504,7 +504,24 @@ describe('a named read whose id came escaped: the row names the id as sent, and 
     }
     expect(readSegmentAsSent('GET /api/files/read')).toBeUndefined();
     expect(readSegmentAsSent('GET /api/threads')).toBeUndefined();
-    expect(readSegmentAsSent('HEAD /api/threads/:id')).toBeUndefined();
+    expect(readSegmentAsSent('HEAD /api/crm/contacts/:name/deals')).toBeUndefined();
+  });
+
+  it('writes a HEAD as its GET: the GET handler ran on the segment as sent', () => {
+    expect(readSegmentAsSent('HEAD /api/artifacts/:id')).toBe(3);
+    expect(readSegmentAsSent('HEAD /api/inbox/items/:id/full')).toBe(4);
+    expect(rowOf('HEAD /api/artifacts/:id', '/api/artifacts/%61bc').target).toBe('/api/artifacts/%2561bc');
+  });
+
+  it('names no object for a masked row whose id came with a key behind an encoded slash', () => {
+    const aws = `AKIA${'IOSFODNN7EXAMPLE'}`;
+    for (const [action, form] of ACTIONS) {
+      asked.length = 0;
+      const row = rowOf(action, form.replace('{id}', `abc%2F${aws}`));
+      expect(row.target, action).not.toContain(aws);
+      expect(nameOf(row), action).toBeUndefined();
+      expect(asked, action).not.toContain('abc');
+    }
   });
 });
 

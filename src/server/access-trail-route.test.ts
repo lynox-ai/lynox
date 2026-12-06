@@ -271,10 +271,11 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
           answers.set(path, { status: res.status, body: await res.text() });
         }
       }
-      // The escaped reads were not served the object: the artifact 404, the chat as missing, the entry not found.
+      // The escaped reads were not served the object: the artifact 404, the chat as missing. (The
+      // footprint has no reader on this engine, the plain read included; its lookup is the view's.)
       expect(answers.get(reads[0]!.escaped)?.body).toContain('"thread":null');
+      expect(answers.get(reads[0]!.plain)?.body).toContain('Offerte Escaped');
       expect(answers.get(reads[1]!.escaped)?.status).toBe(404);
-      expect(answers.get(reads[2]!.escaped)?.status).not.toBe(200);
       expect(answers.get(reads[1]!.plain)?.status).toBe(200);
 
       const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
