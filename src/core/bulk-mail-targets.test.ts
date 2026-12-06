@@ -198,6 +198,8 @@ describe('isMailProviderTarget', () => {
       ['contacts as the prefix of another segment', 'https://api.us.nylas.com/v3/grants/g1/contactsX'],
       ['contacts as the prefix of a hyphenated segment', 'https://api.us.nylas.com/v3/grants/g1/contacts-sync'],
       ['contacts as the grant', 'https://api.us.nylas.com/v3/grants/contacts/messages'],
+      ['a grant that ends in an encoded /contacts', 'https://api.us.nylas.com/v3/grants/g1%2Fcontacts/messages'],
+      ['contacts under something other than a grant', 'https://api.us.nylas.com/v3/connectors/google/contacts'],
       ['contacts after the resource', 'https://api.us.nylas.com/v3/grants/g1/messages/contacts'],
       ['contacts in the query', 'https://api.us.nylas.com/v3/grants/g1/messages?next=/v3/grants/g1/contacts'],
       ['contacts in the fragment', 'https://api.us.nylas.com/v3/grants/g1/messages#/contacts'],
