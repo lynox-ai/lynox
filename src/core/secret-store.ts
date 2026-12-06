@@ -702,6 +702,116 @@ export function exportMaskValues(values: readonly string[]): string[] {
   return [...out];
 }
 
+/** Characters the URL parser percent-encodes in a path, beyond controls and non-ASCII. */
+const PATH_ENCODED = new Set([' ', '"', '#', '<', '>', '?', '`', '{', '}']);
+/** Characters the URL parser percent-encodes in the query of an http(s) URL, beyond controls and non-ASCII. */
+const QUERY_ENCODED = new Set([' ', '"', '#', '<', '>', '\'']);
+
+/** `value` as the URL parser writes it into a path or a query: the set's characters, controls
+ *  and non-ASCII as UTF-8 percent-escapes in upper case. `undefined` for a lone surrogate. */
+function parserEncoded(value: string, set: ReadonlySet<string>): string | undefined {
+  let out = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20 || code > 0x7e || set.has(ch)) {
+      try { out += encodeURIComponent(ch); } catch { return undefined; }
+    } else out += ch;
+  }
+  return out;
+}
+
+/** A property of a stored JSON value whose string values are credentials (`pass` of a mail
+ *  account, `access_token`/`refresh_token` of a sign-in), at any depth. */
+const BLOB_CREDENTIAL_PROPERTY = /key|secret|token|pass|credential/i;
+
+/** The strings of a stored JSON value held under a credential-named property, at any depth;
+ *  none for a value that is not a JSON object or array. The other leaves (an address, a date,
+ *  a scope) are not credentials and stay in clear. */
+function blobCredentialLeaves(value: string): string[] {
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { return []; }
+  const out: string[] = [];
+  const walk = (v: unknown, under: boolean): void => {
+    if (typeof v === 'string') { if (under && v.length >= 2) out.push(v); return; }
+    if (Array.isArray(v)) { for (const x of v) walk(x, under); return; }
+    if (v !== null && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v as Record<string, unknown>)) walk(x, under || BLOB_CREDENTIAL_PROPERTY.test(k));
+    }
+  };
+  walk(parsed, false);
+  return out;
+}
+
+/**
+ * The forms a stored value takes in a text the engine itself builds from it, the value itself
+ * included: each value and each credential inside a stored JSON value
+ * ({@link blobCredentialLeaves}), and of each of these JSON-escaped once and twice, base64 and
+ * base64url (also the runs a value decides inside a longer encoded text, {@link shiftedBase64}),
+ * URL-component-encoded, as the URL parser writes it into a path or a query, and as a host name
+ * (lower case, and its ASCII form). Forms a model chooses (a value split, reversed or encoded on
+ * its own) are not derived. `credentialsInside: false` for values whose credentials inside are
+ * already listed on their own (the engine's env values, whose top-level names an operator chose).
+ */
+export function storedValueForms(values: readonly string[], opts?: { credentialsInside?: boolean }): string[] {
+  const inside = opts?.credentialsInside ?? true;
+  const out = new Set<string>();
+  for (const value of values) {
+    if (value.length < 2) continue;
+    for (const c of inside ? [value, ...blobCredentialLeaves(value)] : [value]) {
+      out.add(c);
+      const once = JSON.stringify(c).slice(1, -1);
+      out.add(once);
+      out.add(JSON.stringify(once).slice(1, -1));
+      const bytes = Buffer.from(c, 'utf8');
+      out.add(bytes.toString('base64'));
+      out.add(bytes.toString('base64url'));
+      try { out.add(encodeURIComponent(c)); } catch { /* a lone surrogate: no such form */ }
+      if (c.length >= EXPORT_SHIFT_MIN) for (const shifted of shiftedBase64(bytes)) {
+        out.add(shifted);
+        out.add(shifted.replace(/\+/g, '-').replace(/\//g, '_'));
+      }
+      for (const set of [PATH_ENCODED, QUERY_ENCODED]) {
+        const encoded = parserEncoded(c, set);
+        if (encoded !== undefined) out.add(encoded);
+      }
+      out.add(c.toLowerCase());
+      if (HOST_NAME_CHARS.test(c)) {
+        const ascii = domainToASCII(c);
+        if (ascii.length >= 2) out.add(ascii);
+      }
+    }
+  }
+  return [...out];
+}
+
+/** Below this length a derived form is masked only as a whole token (`wholeTokenBelow`). */
+const DERIVED_WHOLE_TOKEN_BELOW = 8;
+
+/** The derived forms of the last value list asked for, so a mask on every result does not
+ *  derive them again for the same values. */
+let formsCache: { key: string; derived: string[] } | undefined;
+
+function derivedForms(stored: readonly string[], env: readonly string[]): string[] {
+  const key = `${stored.join('\u0000')}\u0001${env.join('\u0000')}`;
+  if (formsCache?.key !== key) {
+    const own = new Set([...stored, ...env]);
+    const forms = [...storedValueForms(stored), ...storedValueForms(env, { credentialsInside: false })];
+    formsCache = { key, derived: [...new Set(forms)].filter((f) => !own.has(f)) };
+  }
+  return formsCache.derived;
+}
+
+/**
+ * The mask on a text that goes to the model: every stored value wherever it occurs, as before,
+ * and every form {@link storedValueForms} derives from it; a derived form shorter than
+ * {@link DERIVED_WHOLE_TOKEN_BELOW} only as a whole token, so it does not mask inside words.
+ */
+function maskStoredForms(text: string, stored: readonly string[], env: readonly string[]): string {
+  const spans = valueSpans(text, [...stored, ...env]);
+  for (const span of valueSpans(text, derivedForms(stored, env), { wholeTokenBelow: DERIVED_WHOLE_TOKEN_BELOW })) spans.push(span);
+  return maskSpans(text, spans);
+}
+
 export function maskSecretsAndPatterns(
   text: string,
   values: readonly string[],
@@ -953,7 +1063,7 @@ const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
  * headless workflow step): the values belong to the process, not to a store.
  */
 export function maskEngineEnvSecrets(text: string): string {
-  return maskValuesIn(text, engineEnvSecretValues());
+  return maskStoredForms(text, [], engineEnvSecretValues());
 }
 
 /** {@link holdsValueAsHost} over the engine's own env secrets, for a caller that holds no store. */
@@ -1285,8 +1395,13 @@ export class SecretStore implements SecretStoreLike {
     return maskSecretsAndPatterns(text, this._maskedValues(), opts);
   }
 
+  /** The mask on what goes to the model and into its records: every stored value, and the
+   *  forms the engine itself writes it in ({@link maskStoredForms}). */
   maskSecrets(text: string): string {
-    return maskValuesIn(text, this._maskedValues());
+    const stored: string[] = [];
+    for (const secret of this.secrets.values()) stored.push(secret.value);
+    stored.push(...this.maskOnlyValues);
+    return maskStoredForms(text, stored, engineEnvSecretValues());
   }
 
   /**
