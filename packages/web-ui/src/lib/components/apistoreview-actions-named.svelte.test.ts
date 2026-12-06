@@ -72,6 +72,9 @@ describe('the actions of a profile', () => {
 				const chat = q('api-manage-in-chat');
 				expect(chat?.textContent?.trim(), viewer).toBe(t('apis.manage_in_chat'));
 				expect(chat?.textContent?.trim(), viewer).toBe(lang === 'de' ? 'Im Chat verwalten' : 'Manage in chat');
+				// In view, not only for a screen reader: no part of the button is hidden.
+				const hidden = /^(sr-only|hidden|invisible|opacity-0)$/;
+				expect([chat!, ...chat!.querySelectorAll('*')].filter((e) => [...e.classList].some((c) => hidden.test(c))), viewer).toEqual([]);
 				// In the row of actions, not squeezed into the profile's header beside its text.
 				expect(chat?.closest('[data-testid="api-actions"]'), viewer).not.toBeNull();
 				// Delete only for the owner, also by its name, in the same row.
