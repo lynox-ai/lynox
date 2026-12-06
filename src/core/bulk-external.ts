@@ -793,7 +793,7 @@ export function externalWriter(client: ExternalClient, opts: {
   // Whether a write of this pass was accepted. Then the access may write, and a 403 to a later
   // write is about that target: the target fails and the run's failure rules decide, so an
   // access withdrawn mid-run still halts the run after a few targets. Without one, a 403 may be
-  // an access that may not write at all, and the run halts as on a 401. Counted in this pass
+  // an access that may not write at all, and the run halts as a refused write. Counted in this pass
   // only: between passes the access may have been connected again, with other permissions.
   let accepted = false;
   // `op`: what the request does, for the halt a 403 to it names. `targetOnly403`: a 403 to it is

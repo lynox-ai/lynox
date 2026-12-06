@@ -1100,7 +1100,7 @@ describe('applying an external run', () => {
   });
 
   describe('a 403 to a write', () => {
-    it('halts the run as a refused write when no write of the pass was accepted before it', async () => {
+    it('halts the run as a refused write when no write of the pass was accepted before it, and marks the refused target', async () => {
       const s = shop();
       s.special.set('PATCH /products/0', { status: 403 });
       const restore = serve(s);
@@ -1109,8 +1109,60 @@ describe('applying an external run', () => {
         const runId = await approvedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '15' } })), c);
         const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
         expect(out.status).toBe('halted');
-        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenWrite, applied: 0, failed: 0 });
+        // The halt's sentence names "this target": the page marks it, as a failed write.
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenWrite, applied: 0, failed: 1, sentUnknown: 0 });
+        expect(ledger.getPreview(runId).map((t) => t.error)).toEqual(['forbidden', null, null]);
         expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
+      } finally {
+        restore();
+      }
+    });
+
+    it('clears the refused target\'s mark on a resume and tries it again', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/0', { status: 403 });
+      const restore = serve(s);
+      try {
+        const c = client();
+        const runId = await approvedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '15' } })), c);
+        expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) })).status).toBe('halted');
+        expect(ledger.getPreview(runId)[0]!.error).toBe('forbidden');
+        // The cause at the host is gone: the resume sends the refused target again, and it lands.
+        s.special.delete('PATCH /products/0');
+        expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! }).ok).toBe(true);
+        expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) })).status).toBe('done');
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: null, applied: 3, failed: 0 });
+        expect(ledger.getPreview(runId).map((t) => t.error)).toEqual([null, null, null]);
+        expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(['/products/0', '/products/0', '/products/1', '/products/2']);
+      } finally {
+        restore();
+      }
+    });
+
+    it('sends nothing to a refused target in the undo: it still holds its old value', async () => {
+      const s = shop();
+      s.special.set('PATCH /products/1', { status: 403 });
+      const restore = serve(s);
+      try {
+        const runId = await approvedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '15.00' } })));
+        await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: contractWriter });
+        // Three targets allow no failure: the refused one halts the run, target 0 stays written.
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.failureRate, applied: 1, failed: 1 });
+        expect(ledger.getPreview(runId).map((t) => t.error)).toEqual([null, 'forbidden', null]);
+        const undo = ledger.planUndo(runId);
+        if (!undo.ok) throw new Error(undo.reason);
+        expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! }).ok).toBe(true);
+        const before = s.requests.length;
+        expect((await runBulkEffect(undo.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: contractWriter })).status).toBe('done');
+        // Only the written target is taken back. A refused send is still part of the undo, as any
+        // answered failure is (it may have landed): it is read, finds the old value, and gets nothing.
+        const undoRequests = s.requests.slice(before);
+        expect(undoRequests.filter((r) => r.path === '/products/1').map((r) => r.method)).toEqual(['GET']);
+        expect(undoRequests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(['/products/0']);
+        // Found already on the old value: done without a send, neither a conflict nor a failure.
+        expect(ledger.getStatus(undo.status.id)).toMatchObject({ applied: 2, failed: 0, conflicts: 0 });
+        expect(s.items.get('/products/0')!['price']).toBe('12.00');
+        expect(s.items.get('/products/1')!['price']).toBe('12.00');
       } finally {
         restore();
       }
@@ -1143,7 +1195,7 @@ describe('applying an external run', () => {
       }
     });
 
-    it('halts the run when the write before it was refused rather than accepted', async () => {
+    it('halts the run when the write before it was refused rather than accepted, and marks the 403 target, not only the other', async () => {
       const s = shop();
       s.special.set('PATCH /products/0', { status: 422 });
       s.special.set('PATCH /products/1', { status: 403 });
@@ -1153,7 +1205,8 @@ describe('applying an external run', () => {
         const runId = await approvedRun(rows, c);
         const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
         expect(out.status).toBe('halted');
-        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenWrite, applied: 0, failed: 1 });
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenWrite, applied: 0, failed: 2 });
+        expect(ledger.getPreview(runId).slice(0, 3).map((t) => t.error)).toEqual(['write_failed', 'forbidden', null]);
       } finally {
         restore();
       }
@@ -1188,7 +1241,8 @@ describe('applying an external run', () => {
         expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! }).ok).toBe(true);
         const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
         expect(out.status).toBe('halted');
-        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenWrite, applied: 1, failed: 0 });
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenWrite, applied: 1, failed: 1 });
+        expect(ledger.getPreview(runId)[1]!.error).toBe('forbidden');
       } finally {
         restore();
       }

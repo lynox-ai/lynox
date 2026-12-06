@@ -528,7 +528,11 @@ async function applyRunEffect(
     const via = carried?.() ?? null;
     if (outcome.kind === 'halt') {
       // The target is released unwritten, while it is still this loop's; a resume takes it again.
-      const released = lost ? 'claim' : asFenced(ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
+      // A write the host refused with a 403 marks its target instead: the halt's sentence points at
+      // it, and the refused send was answered, so it failed. A resume clears the mark and tries it again.
+      const released = lost ? 'claim' : asFenced(outcome.reason === BULK_HALT_REASONS.forbiddenWrite
+        ? ledger.recordFailed(runId, seq, 'forbidden', via, held.since, lease)
+        : ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
       if (released === 'lease') return displaced();
       return haltRun(outcome.reason, released !== true);
     }
