@@ -27,7 +27,7 @@
 	import { bulkHopelessKey, bulkWroteCount } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey } from './bulk-runs.js';
-	import { bulkFieldNameParts } from './bulk-runs.js';
+	import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
 
 	let { runId, onBack, onOpen }: { runId: string; onBack: () => void; onOpen: (id: string) => void } = $props();
 
@@ -810,8 +810,9 @@
      beside the box's last line in one flex row, so a line never starts with it and the box shrinks
      to leave it room (U-412). The box reads left to right whatever letter the name starts with:
      its parts are boxes of their own, which carry no direction, so a name led by a right-to-left
-     letter would otherwise show its parts in reverse (as `MarkedValue`). -->
-{#snippet fieldName(field: string, after: string = '')}{@const key = bulkFieldLabelKey(host, field)}{#if key !== null}{t(key)}{after}{:else}{@const parts = bulkFieldNameParts(bulkVisibleText(field))}<span class="inline-flex max-w-full items-baseline-last"><bdi dir="ltr" class="min-w-0 rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text" data-testid="bulk-field-own-name">{#each parts as part, i (i)}{#if i > 0}<wbr />{/if}<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]"><HyphenGlue text={part} /></span>{/each}</bdi>{after}</span>{/if}{/snippet}
+     letter would otherwise show its parts in reverse (as `MarkedValue`). Every hidden character in
+     the name is shown, also one running text keeps between letters: a name is not running text. -->
+{#snippet fieldName(field: string, after: string = '')}{@const key = bulkFieldLabelKey(host, field)}{#if key !== null}{t(key)}{after}{:else}{@const parts = bulkFieldNameParts(bulkVisibleName(field))}<span class="inline-flex max-w-full items-baseline-last"><bdi dir="ltr" class="min-w-0 rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text" data-testid="bulk-field-own-name">{#each parts as part, i (i)}{#if i > 0}<wbr />{/if}<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]"><HyphenGlue text={part} /></span>{/each}</bdi>{after}</span>{/if}{/snippet}
 {#snippet fieldNames(fields: readonly string[])}{#each fields as f, i (i)}{i > 0 ? ', ' : ''}{@render fieldName(f)}{/each}{/snippet}
 <!-- The host the planner set, boxed as code wherever it stands among the page's words. -->
 {#snippet hostBox()}<BulkHost value={host ?? ''} />{/snippet}

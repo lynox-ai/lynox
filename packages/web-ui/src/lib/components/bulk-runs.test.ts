@@ -11,7 +11,7 @@ import {
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX,
 } from './bulk-runs.js';
-import { bulkFieldNameParts } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
@@ -2378,6 +2378,15 @@ describe('bulkFieldShapeText with a negative zero or a negative bound', () => {
 	it('reads a negative value too small to show as 0, and keeps the sign of a negative bound', () => {
 		expect(bulkFieldShapeText({ type: 'number', minimum: -1e-30, maximum: 1 }, words, 'de-CH')).toBe('bulk.shape.number_range:0|1');
 		expect(bulkFieldShapeText({ type: 'number', minimum: -5, maximum: -0.5 }, words, 'en-GB')).toBe('bulk.shape.number_range:-5|-0.5');
+	});
+});
+
+describe('bulkVisibleName', () => {
+	it('shows a joiner, a soft hyphen and a direction mark between letters, which running text keeps', () => {
+		expect(bulkVisibleName('pri\u200cce')).toBe('pri⟨U+200C⟩ce');
+		expect(bulkVisibleName('pri\u00adce')).toBe('pri⟨U+00AD⟩ce');
+		expect(bulkVisibleName('a\u200f-1')).toBe('a⟨U+200F⟩-1');
+		expect(bulkVisibleName('price')).toBe('price');
 	});
 });
 

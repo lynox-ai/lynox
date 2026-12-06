@@ -250,6 +250,15 @@ describe('a Shopify run\'s page', () => {
 		expect([...(box?.children ?? [])].filter((e) => e.nodeName === 'SPAN').map((p) => p.textContent)).toEqual(['א.', 'price_', 'net']);
 	});
 
+	it('shows a joiner or a direction mark hidden between the letters of a field name, so it does not read as another name', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: 'workspace' });
+		const t1 = written(1, false);
+		targets = [{ ...t1, diff: { kind: 'fields', fields: [{ field: 'pri\u200cce', before: '', after: '1' }, { field: 'a\u200f-1', before: '', after: '2' }] } } as BulkTarget];
+		await render();
+		const boxes = [...target.querySelectorAll('[data-testid="bulk-field-own-name"]')].map((b) => b.textContent);
+		expect(boxes).toEqual(['pri⟨U+200C⟩ce', 'a⟨U+200F⟩-1']);
+	});
+
 	it('a Shopify field\'s readable name stands as lynox\'s own word, without the value box (U-333)', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null });
 		targets = [written(1, false)];
