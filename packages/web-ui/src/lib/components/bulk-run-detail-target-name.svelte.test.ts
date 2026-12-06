@@ -214,6 +214,7 @@ describe('a Shopify run\'s page', () => {
 			expect(p.classList.contains('inline-block')).toBe(true);
 			expect(p.classList.contains('max-w-full')).toBe(true);
 			expect(p.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+			expect(p.classList.contains('break-all')).toBe(true);
 		}
 		// A break opportunity stands after the dot and the underscore, not after the hyphen.
 		const before: string[] = [];
@@ -236,6 +237,17 @@ describe('a Shopify run\'s page', () => {
 		expect(box?.classList.contains('min-w-0')).toBe(true);
 		expect(glue?.textContent).toBe('meta.regular-price_net:');
 		expect(target.querySelector('[data-testid="bulk-field-name"]')?.textContent?.trim()).toBe('meta.regular-price_net:');
+	});
+
+	it('reads a field name led by a right-to-left letter left to right, its parts in their order', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: 'workspace' });
+		const t1 = written(1, false);
+		targets = [{ ...t1, diff: { kind: 'fields', fields: [{ field: 'א.price_net', before: '', after: '15.00' }] } } as BulkTarget];
+		await render();
+		const box = target.querySelector('[data-testid="bulk-field-name"] [data-testid="bulk-field-own-name"]');
+		// Its parts are boxes that carry no direction: the box sets one, or they would stand in reverse.
+		expect(box?.getAttribute('dir')).toBe('ltr');
+		expect([...(box?.children ?? [])].filter((e) => e.nodeName === 'SPAN').map((p) => p.textContent)).toEqual(['א.', 'price_', 'net']);
 	});
 
 	it('a Shopify field\'s readable name stands as lynox\'s own word, without the value box (U-333)', async () => {

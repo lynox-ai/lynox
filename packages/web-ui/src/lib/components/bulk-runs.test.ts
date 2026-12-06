@@ -2389,6 +2389,10 @@ describe('bulkFieldNameParts', () => {
 		expect(bulkFieldNameParts('a__b')).toEqual(['a_', '_', 'b']);
 		expect(bulkFieldNameParts('a.')).toEqual(['a.']);
 		expect(bulkFieldNameParts('price')).toEqual(['price']);
+		// An accent after a dot or an underscore stays with it as one character; it never opens a part alone.
+		expect(bulkFieldNameParts('a.\u0301b')).toEqual(['a.\u0301', 'b']);
+		expect(bulkFieldNameParts('a_\u0301_b')).toEqual(['a_\u0301', '_', 'b']);
+		expect(bulkFieldNameParts('')).toEqual(['']);
 	});
 
 	it('leaves a field name longer than the limit whole, and cuts one at the limit', () => {

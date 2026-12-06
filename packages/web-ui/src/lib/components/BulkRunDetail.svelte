@@ -805,11 +805,13 @@
 <!-- A field name's box moves to the next line as a whole, and breaks between its parts, after a
      dot or an underscore (U-341, U-387); a hyphen stays with the character after it (`HyphenGlue`),
      so no line ends after one. Each part is a box of its own, as in `WholeValue` (U-558): whole
-     while it fits on a line; only a part longer than a line breaks inside, so a long name neither
+     while it fits on a line; only a part longer than its box breaks inside, so a long name neither
      runs past its box nor widens its column. What follows the name (`after`, its colon) stands
      beside the box's last line in one flex row, so a line never starts with it and the box shrinks
-     to leave it room (U-412). -->
-{#snippet fieldName(field: string, after: string = '')}{@const key = bulkFieldLabelKey(host, field)}{#if key !== null}{t(key)}{after}{:else}{@const parts = bulkFieldNameParts(bulkVisibleText(field))}<span class="inline-flex max-w-full items-baseline-last"><bdi class="min-w-0 rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text" data-testid="bulk-field-own-name">{#each parts as part, i (i)}{#if i > 0}<wbr />{/if}<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]"><HyphenGlue text={part} /></span>{/each}</bdi>{after}</span>{/if}{/snippet}
+     to leave it room (U-412). The box reads left to right whatever letter the name starts with:
+     its parts are boxes of their own, which carry no direction, so a name led by a right-to-left
+     letter would otherwise show its parts in reverse (as `MarkedValue`). -->
+{#snippet fieldName(field: string, after: string = '')}{@const key = bulkFieldLabelKey(host, field)}{#if key !== null}{t(key)}{after}{:else}{@const parts = bulkFieldNameParts(bulkVisibleText(field))}<span class="inline-flex max-w-full items-baseline-last"><bdi dir="ltr" class="min-w-0 rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text" data-testid="bulk-field-own-name">{#each parts as part, i (i)}{#if i > 0}<wbr />{/if}<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]"><HyphenGlue text={part} /></span>{/each}</bdi>{after}</span>{/if}{/snippet}
 {#snippet fieldNames(fields: readonly string[])}{#each fields as f, i (i)}{i > 0 ? ', ' : ''}{@render fieldName(f)}{/each}{/snippet}
 <!-- The host the planner set, boxed as code wherever it stands among the page's words. -->
 {#snippet hostBox()}<BulkHost value={host ?? ''} />{/snippet}

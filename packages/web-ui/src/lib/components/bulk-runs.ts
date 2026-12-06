@@ -823,7 +823,16 @@ export function bulkKeyParts(key: string): string[] {
  *  longer than {@link BULK_KEY_PARTS_MAX} stays whole. */
 export function bulkFieldNameParts(name: string): string[] {
 	if (name.length > BULK_KEY_PARTS_MAX) return [name];
-	return name.split(/(?<=[._])/);
+	// Cut between the characters a reader sees, so a mark that follows a dot or an underscore (an
+	// accent) stays with it rather than opening the next part on its own.
+	const parts: string[] = [];
+	let part = '';
+	for (const g of graphemes(name)) {
+		part += g;
+		if (g[0] === '.' || g[0] === '_') { parts.push(part); part = ''; }
+	}
+	if (part !== '' || parts.length === 0) parts.push(part);
+	return parts;
 }
 
 /** At most this many characters of a refused link's domain on the page (U-311). */
