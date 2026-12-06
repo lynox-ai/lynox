@@ -251,10 +251,9 @@
 		<div class="space-y-2">
 			{#each profiles as profile}
 				<div class="rounded-[var(--radius-md)] border border-border bg-bg-subtle overflow-hidden">
-					<div class="flex items-stretch">
-						<button onclick={() => expanded = expanded === profile.id ? null : profile.id}
+					<button onclick={() => expanded = expanded === profile.id ? null : profile.id}
 							aria-expanded={expanded === profile.id}
-							class="flex-1 min-w-0 px-4 py-3 text-left hover:bg-bg-muted transition-colors">
+							class="block w-full min-w-0 px-4 py-3 text-left hover:bg-bg-muted transition-colors">
 							<!-- The row wraps its items whole, at their one-line width: when the name leaves no room
 							     the chip moves under it on one line. Only a chip wider than the whole row wraps its
 							     text, still one box and never cut. Its own border and surface keep it apart from the
@@ -273,17 +272,21 @@
 								<p class="text-xs text-text-muted mt-1" data-testid="api-connection"><MarkedLine text={conn.lead} />{#if conn.account !== null}<MarkedValue text={conn.account} testid="api-connection-account" />{/if}{conn.after}</p>
 							{/if}
 						</button>
-						<button onclick={() => manageInChat(profile)}
-							aria-label={t('apis.manage_in_chat')}
-							title={t('apis.manage_in_chat')}
-							class="shrink-0 px-3 text-sm text-text-subtle hover:text-text hover:bg-bg-muted transition-colors border-l border-border">
+					<!-- The actions in a row of their own, each with its name in view: a touch screen shows
+					     no tooltip, and texts that send the owner here name the button by its label. The head
+					     above keeps the whole width for the name, its chip and the address. -->
+					<div class="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2" data-testid="api-actions">
+						<button onclick={() => manageInChat(profile)} data-testid="api-manage-in-chat"
+							class="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-1 text-xs text-text-muted hover:text-text hover:bg-bg-muted transition-colors">
 							<Icon name="chat" size="xs" />
+							<span>{t('apis.manage_in_chat')}</span>
 						</button>
 						{#if isOwnerSession()}
 						<button onclick={() => deleteProfile(profile)}
 							disabled={deleting === profile.id}
 							aria-label={t('apis.delete')}
-							class="shrink-0 px-3 text-xs text-text-subtle hover:text-danger hover:bg-danger/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed border-l border-border">
+							data-testid="api-delete"
+							class="ml-auto rounded-[var(--radius-sm)] px-2 py-1 text-xs text-text-subtle hover:text-danger hover:bg-danger/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
 							{t('apis.delete')}
 						</button>
 						{/if}
