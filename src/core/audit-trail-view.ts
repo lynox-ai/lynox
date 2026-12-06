@@ -242,6 +242,11 @@ export interface TrailSources {
    * `interrupted` when the ledger has no such run, or the run ended with no window saying how.
    */
   bulkRunAfterWindow(runId: string): 'running' | 'ended' | 'halted' | 'interrupted';
+  /**
+   * Whether the owner took the bulk run back. Read after a window that ended `halted` or `refused`:
+   * the undo writes no window of this run, so that window stays its last.
+   */
+  bulkRunTakenBack(runId: string): boolean;
   /** An approval entry's state and who decided it; undefined when there is no such entry. */
   approvalOf(id: string): { readonly status: string; readonly decidedBy: string | null } | undefined;
   /** A memory entry's `status` in the knowledge store; undefined when there is no such entry or no store. */
@@ -512,6 +517,8 @@ export function buildTrail(rows: readonly TrailRow[], src: TrailSources, opts: {
       const outcome = pairs?.get('outcome');
       planned = pairs?.get('planned') === 'yes';
       if (last.end === undefined || outcome === 'pending') status = src.bulkRunAfterWindow(runId);
+      // A run halted or refused at its last window waits for the owner; once taken back, it waits no more.
+      else if ((outcome === 'halted' || outcome === 'refused') && src.bulkRunTakenBack(runId)) status = 'ended';
       else status = bulkEndStatus(outcome);
     }
     entries.push({
@@ -694,6 +701,7 @@ export function trailSources(deps: TrailSourceDeps): TrailSources {
       if (state.haltReason === null) return 'running';
       return state.haltReason === BULK_HALT_REASONS.stoppedByOwner ? 'ended' : 'halted';
     },
+    bulkRunTakenBack: (runId) => deps.bulkState(runId)?.phase === 'undone',
     approvalOf: deps.approval,
     knowledgeStatus: (id) => (knowledge?.get(id) as { status: string } | undefined)?.status,
   };

@@ -27,6 +27,7 @@ const quiet: TrailSources = {
   questionInSession: () => false,
   planRunRunning: () => false,
   bulkRunAfterWindow: () => 'interrupted',
+  bulkRunTakenBack: () => false,
   approvalOf: () => undefined,
   knowledgeStatus: () => undefined,
 };
@@ -113,6 +114,27 @@ describe('a bulk run: one entry over its windows', () => {
     expect([pending('b1').status, pending('b2').status, pending('b3').status, noEnd.status]).toEqual(['ended', 'ended', 'ended', 'ended']);
     // A window that ended says so itself, also on a run taken back later.
     expect((buildTrail(window('b1', 'outcome=done written=2 failed=0'), src)[0] as TrailBulkRun).status).toBe('done');
+  });
+
+  it('shows a run the owner took back after a halted or refused window as ended, and one still waiting as before', () => {
+    // A run's last window halted (or was refused), and the owner then took the run back instead of
+    // resuming it. The undo writes no window of this run, so the halted window stays its last.
+    const ledger = new Map<string, { phase: string; haltReason: string | null }>([
+      ['b1', { phase: 'undone', haltReason: BULK_HALT_REASONS.consecutiveFailures }],
+      ['b2', { phase: 'undone', haltReason: BULK_HALT_REASONS.expired }],
+      ['b3', { phase: 'writing', haltReason: BULK_HALT_REASONS.consecutiveFailures }],
+      ['b4', { phase: 'approved', haltReason: BULK_HALT_REASONS.expired }],
+    ]);
+    const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
+    const ended = (id: string, outcome: string) => (buildTrail(window(id, `outcome=${outcome} written=2 failed=0`), src)[0] as TrailBulkRun).status;
+    expect([ended('b1', 'halted'), ended('b2', 'refused')]).toEqual(['ended', 'ended']);
+    // Not taken back, or not in the ledger at all: the window's own end, as before.
+    expect([ended('b3', 'halted'), ended('b4', 'refused'), ended('b9', 'halted')]).toEqual(['halted', 'refused', 'halted']);
+    // Only a halt or a refusal waits for the owner; any other end says itself how the run ended.
+    expect([ended('b1', 'done'), ended('b1', 'stopped'), ended('b1', 'aborted'), ended('b1', 'error')]).toEqual(['done', 'ended', 'failed', 'failed']);
+    expect(src.bulkRunTakenBack('b1')).toBe(true);
+    expect(src.bulkRunTakenBack('b3')).toBe(false);
+    expect(src.bulkRunTakenBack('b9')).toBe(false);
   });
 
   it('maps each outcome of the last window to its status, and tells a planned halt from another', () => {
