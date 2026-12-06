@@ -25,7 +25,7 @@ import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { SHOPIFY_MEDIA_LIST_FORM, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
-import { targetUnsourced, unsourcedCount, type FieldUnsourced } from './bulk-unsourced.js';
+import { numbersIn, targetUnsourced, tokenKey, unsourcedCount, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
 import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
@@ -1466,8 +1466,12 @@ export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: T
   const lines = after.split('\n');
   const base = lines.slice(0, diff.from).reduce((n, l) => n + l.length + 1, 0);
   const end = base + diff.added.join('\n').length;
-  return fields.map((f) => f.field !== '' ? f : {
-    ...f, spans: f.spans.filter(([a, b]) => a >= base && b <= end).map(([a, b]): [number, number] => [a - base, b - base]),
+  return fields.flatMap((f) => {
+    if (f.field !== '') return [f];
+    const kept = f.spans.filter(([a, b]) => a >= base && b <= end);
+    // The count follows the places that stay, so a chip never names a claim no line marks.
+    const claims = [...new Set(kept.flatMap(([a, b]) => numbersIn(after.slice(a, b)).map(tokenKey)))].sort();
+    return claims.length === 0 ? [] : [{ ...f, spans: kept.map(([a, b]): [number, number] => [a - base, b - base]), claims }];
   });
 }
 
@@ -2183,7 +2187,8 @@ export class BulkLedger {
       const hiddenFields = (r.change === 'update' || r.change === 'create') && after !== null ? targetHiddenAdds(prior, after, htmlFields) : [];
       const hiddenAdds = hiddenFields.filter((h) => h.unread !== true);
       const hiddenUnchecked = hiddenFields.filter((h) => h.unread === true).map((h) => h.field);
-      const unsourced = (r.change === 'update' || r.change === 'create') && after !== null
+      // A target the owner took out is marked nowhere: the approval's sentence leaves it out too.
+      const unsourced = (r.change === 'update' || r.change === 'create') && after !== null && r.deselected_at === null
         ? inChangedLines(targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields), after, diff) : [];
       return {
         seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff,
@@ -2267,6 +2272,7 @@ export class BulkLedger {
     const judged = (runRow?.judge_rule ?? null) !== null;
     let products = runRow !== undefined && this.shopifyFormOfRun(runRow) !== null;
     const htmlFields = this.htmlFieldsOf(runId);
+    const compared = this.comparedAsHtml(runId);
     const rows = this.engineDb.getDb().prepare(
       `SELECT target_key, before, after_planned, judged_at, source_numbers FROM bulk_targets
        WHERE run_id = ? AND deselected_at IS NULL AND change IN ('update', 'create')`,
@@ -2281,7 +2287,11 @@ export class BulkLedger {
       if (!products && isWooProductKey(this.engineDb.dec(r.target_key))) products = true;
       const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
       const prior = before !== null && !before.absent ? before.value : null;
-      if (targetUnsourced(prior, JSON.parse(this.engineDb.dec(r.after_planned)), this.sourceNumbersOf(r.source_numbers), htmlFields).length > 0) targets++;
+      const after: unknown = JSON.parse(this.engineDb.dec(r.after_planned));
+      const found = targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields);
+      // Counted as the preview shows it: a target that is one text by its changed lines.
+      const shown = found.length > 0 && typeof after === 'string' && before !== null ? inChangedLines(found, after, diffTarget(before, after, compared)) : found;
+      if (shown.length > 0) targets++;
     }
     return { targets, of, read, products };
   }

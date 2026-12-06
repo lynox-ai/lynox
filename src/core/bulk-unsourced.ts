@@ -59,12 +59,12 @@ export function tokenKey(t: NumberToken): string {
   return `${t.value}|${t.unit}`;
 }
 
-/** `text` with every `<…>` and every character reference but a no-break space blanked out, length
+/** `text` with every `<…>` (a `<` without its `>` is text, as in "<20 CHF") and every character reference but a no-break space blanked out, length
  *  kept, so offsets still point into `text`. A reference is read by the parser instead
  *  ({@link keysOf}): `&#53;` is a 5 on the page, not the number 53. */
 function outsideTags(text: string): string {
   return text
-    .replace(/<[^>]*>?/g, (tag) => ' '.repeat(tag.length))
+    .replace(/<[^<>]*>/g, (tag) => ' '.repeat(tag.length))
     .replace(/&(?!nbsp;|#160;|#x[aA]0;)[#\w]{1,32};/g, (ref) => ' '.repeat(ref.length));
 }
 
@@ -85,6 +85,21 @@ function keysOf(text: string, html: boolean): Set<string> {
   return keys;
 }
 
+/** Parts of a field name that say its numbers are no measure of the product: an id, a date or time,
+ *  a stock count. A number without a unit in such a field (an id 250, a time 09:30) would otherwise
+ *  stand behind any measure of that value ("250 ml"), and a made-up measure would count as read.
+ *  A heuristic over the names shops and APIs use; a number with a unit there still counts. */
+export const NO_BARE_PARTS: readonly string[] = ['id', 'date', 'time', 'at', 'sku', 'stock', 'qty'];
+
+/** Whether a field's numbers without a unit stand behind no measure ({@link NO_BARE_PARTS}). The
+ *  name is split at `_`, `-`, blanks and camel case, so `product_id`, `createdAt` and `date_modified`
+ *  match and `width` or `hidden` do not; `timestamp`, `datetime` and `stock_quantity` match by their
+ *  first part. */
+export function coversNoBare(name: string): boolean {
+  const parts = name.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z\d]+/);
+  return parts.some((p) => NO_BARE_PARTS.includes(p) || p.startsWith('time') || p.startsWith('date') || p.endsWith('time'));
+}
+
 /** The most tokens kept of one read. Past it the rest is dropped: a number then counts as read
  *  nowhere and is marked, never the other way round. */
 export const SOURCE_TOKENS_MAX = 4000;
@@ -94,19 +109,20 @@ export const SOURCE_TOKENS_MAX = 4000;
  *  unit. Kept beside the before-image as what the preview read, never as text. */
 export function sourceTokensOf(read: unknown): string[] {
   const keys = new Set<string>();
-  const walk = (v: unknown, depth: number): void => {
+  const walk = (v: unknown, depth: number, noBare: boolean): void => {
     if (keys.size >= SOURCE_TOKENS_MAX || depth > 32) return;
     if (typeof v === 'string') {
-      for (const k of keysOf(v, /[<&]/.test(v))) keys.add(k);
+      for (const k of keysOf(v, /[<&]/.test(v))) if (!(noBare && k.endsWith('|'))) keys.add(k);
     } else if (typeof v === 'number' && Number.isFinite(v)) {
-      for (const t of numbersIn(String(v))) keys.add(tokenKey(t));
+      if (!noBare) for (const t of numbersIn(String(v))) keys.add(tokenKey(t));
     } else if (Array.isArray(v)) {
-      for (const x of v) walk(x, depth + 1);
+      for (const x of v) walk(x, depth + 1, noBare);
     } else if (v !== null && typeof v === 'object') {
-      for (const [k, x] of Object.entries(v)) { walk(k, depth + 1); walk(x, depth + 1); }
+      // A key is a name, not a value the product has: it carries nothing.
+      for (const [k, x] of Object.entries(v)) walk(x, depth + 1, noBare || coversNoBare(k));
     }
   };
-  walk(read, 0);
+  walk(read, 0, false);
   return [...keys].sort().slice(0, SOURCE_TOKENS_MAX);
 }
 
@@ -116,6 +132,13 @@ export function sourceTokensOf(read: unknown): string[] {
 function carried(t: NumberToken, source: ReadonlySet<string>, bareValues: ReadonlySet<string>): boolean {
   if (source.has(tokenKey(t)) || source.has(`${t.value}|`)) return true;
   return t.unit === '' && bareValues.has(t.value);
+}
+
+/** Whether a field's value is read as markup: one of the run's HTML fields, or a value that holds
+ *  a tag or a reference. The same on both sides, so a value left as it was never states a number
+ *  its before-image did not. */
+function isHtml(field: string, value: string, htmlFields: readonly string[]): boolean {
+  return htmlFields.includes(field) || /[<&]/.test(value);
 }
 
 /** The most marked places one field names. The count is never cut. */
@@ -144,22 +167,19 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
   // description named may move into the new title.
   const priorFields = prior !== null && typeof prior === 'object' && !Array.isArray(prior)
     ? Object.entries(prior as Record<string, unknown>) : [['', prior] as const];
-  for (const [f, v] of priorFields) if (typeof v === 'string') for (const k of keysOf(v, htmlFields.includes(f) || /[<&]/.test(v))) known.add(k);
+  for (const [f, v] of priorFields) {
+    if (typeof v !== 'string') continue;
+    for (const k of keysOf(v, isHtml(f, v, htmlFields))) if (!(coversNoBare(f) && k.endsWith('|'))) known.add(k);
+  }
   const bare = new Set([...known].map((k) => k.slice(0, k.indexOf('|'))));
   const one = (field: string, before: unknown, next: unknown): FieldUnsourced[] => {
     if (typeof next !== 'string' || next === before || !/\p{L}/u.test(next)) return [];
-    const html = htmlFields.includes(field);
-    const claims = [...keysOf(next, html)].filter((k) => {
-      const bar = k.indexOf('|');
-      return !carried({ value: k.slice(0, bar), unit: k.slice(bar + 1) }, known, bare);
-    });
-    if (claims.length === 0) return [];
-    const wanted = new Set(claims);
-    const spans: [number, number][] = [];
-    for (const t of numbersIn(html ? outsideTags(next) : next)) {
-      if (spans.length >= UNSOURCED_SPANS_MAX) break;
-      if (wanted.has(tokenKey(t))) spans.push([t.start, t.end]);
-    }
+    // Only a number that stands at a place of the text as the page shows it: one in an attribute
+    // or written as a reference would be counted where no mark can stand.
+    const found = numbersIn(isHtml(field, next, htmlFields) ? outsideTags(next) : next).filter((t) => !carried(t, known, bare));
+    if (found.length === 0) return [];
+    const claims = [...new Set(found.map(tokenKey))];
+    const spans = found.slice(0, UNSOURCED_SPANS_MAX).map((t): [number, number] => [t.start, t.end]);
     return [{ field, spans, claims: claims.sort() }];
   };
   if (after === null || typeof after !== 'object' || Array.isArray(after)) return one('', prior, after);

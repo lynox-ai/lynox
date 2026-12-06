@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { numbersIn, sourceTokensOf, targetUnsourced, unsourcedCount, SOURCE_TOKENS_MAX, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
+import { coversNoBare, numbersIn, sourceTokensOf, targetUnsourced, unsourcedCount, NO_BARE_PARTS, SOURCE_TOKENS_MAX, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
 
 const keys = (text: string): string[] => numbersIn(text).map((t) => `${t.value}|${t.unit}`);
 
@@ -46,6 +46,35 @@ describe('sourceTokensOf', () => {
   });
 });
 
+describe('a number without a unit stands behind a measure only from a field that may hold one', () => {
+  // Each part of NO_BARE_PARTS, as shops and APIs name such fields: its 250 (or 30) covers no "250 ml".
+  const named: Record<string, string> = { id: 'product_id', date: 'date_modified', time: 'updateTime', at: 'createdAt', sku: 'sku', stock: 'stock_quantity', qty: 'qty' };
+  for (const part of NO_BARE_PARTS) {
+    it(`a field named ${named[part]!} carries no measure 250 ml, its number with a unit still counts`, () => {
+      const source = sourceTokensOf({ [named[part]!]: '250', note: { [named[part]!]: 250 }, other: `${named[part]!} 7 cm` });
+      expect(source).not.toContain('250|');
+      expect(targetUnsourced({ d: 'x' }, { d: 'Fasst 250 ml' }, source)[0]!.claims).toEqual(['250|ml']);
+      expect(sourceTokensOf({ [named[part]!]: '9 kg' })).toEqual(['9|kg']);
+    });
+  }
+
+  it('a key of the read carries nothing; the same number as a value of a measure field covers it', () => {
+    expect(sourceTokensOf({ 250: 'x' })).toEqual([]);
+    const source = sourceTokensOf({ dimensions: { width: '250', height: '22' } });
+    expect(source).toEqual(['22|', '250|']);
+    expect(targetUnsourced({ d: 'x' }, { d: '250 mm breit, 22 cm hoch' }, source)).toEqual([]);
+  });
+
+  it('a before-image field named like one carries no measure either, a time 09:30 no "30 cm"', () => {
+    expect(targetUnsourced({ d: 'x', opens_at: '09:30' }, { d: 'Rand 30 cm' }, [])[0]!.claims).toEqual(['30|cm']);
+  });
+
+  it('splits a name at its parts: width, hidden and format hold measures, timestamp and product-id do not', () => {
+    expect(['width', 'hidden', 'format', 'weight', 'volume_ml'].filter(coversNoBare)).toEqual([]);
+    expect(['timestamp', 'product-id', 'dateCreated', 'variant ids'.replace(' ids', '_id')].every(coversNoBare)).toBe(true);
+  });
+});
+
 describe('targetUnsourced', () => {
   it('marks a measure the new text states that neither the before-image nor the read carries', () => {
     const prior = { seo_description: 'Eine Kanne aus Glas.' };
@@ -80,11 +109,24 @@ describe('targetUnsourced', () => {
     expect(unsourcedCount(out)).toBe(UNSOURCED_SPANS_MAX + 10);
   });
 
-  it('reads an HTML field as the page shows it: a reference counts, a tag does not hold a place', () => {
-    const out = targetUnsourced({ d: '<p>x</p>' }, { d: '<p width="80">Nur &#53; l</p>' }, [], ['d']);
-    // `&#53; l` is a 5 l a reader sees: counted, though it stands where no plain digit marks it.
-    expect(out[0]!.claims).toEqual(['5|l', '80|']);
-    expect(out[0]!.spans).toEqual([]);
+  it('counts only a number that stands at a place of the page, never one in an attribute or a reference, so every count has its mark', () => {
+    const out = targetUnsourced({ d: '<p>x</p>' }, { d: '<p width="80"><a href="/kanne-1500">Nur &#53; l</a>, 7 cm</p>' }, [], ['d']);
+    expect(out).toEqual([{ field: 'd', spans: [[53, 57]], claims: ['7|cm'] }]);
+    expect('<p width="80"><a href="/kanne-1500">Nur &#53; l</a>, 7 cm</p>'.slice(53, 57)).toBe('7 cm');
+    expect(unsourcedCount(out)).toBe(out[0]!.spans.length);
+  });
+
+  it('reads a value as markup on both sides alike, so a reference left as it was states nothing new', () => {
+    // No HTML field named (a run without a list form): the reference stands in the old and the new text.
+    expect(targetUnsourced({ d: 'Kanne &#8211; Glas' }, { d: 'Kanne &#8211; Glas, neu' }, [])).toEqual([]);
+    expect(targetUnsourced('Kanne &#8211; Glas', 'Kanne &#8211; Glas, neu', [])).toEqual([]);
+  });
+
+  it('reads a "<" without its ">" as text, so the numbers after it keep their places', () => {
+    const text = 'Preis <20 CHF, 500 g';
+    const out = targetUnsourced({ d: 'x &amp; y' }, { d: text }, []);
+    expect(out[0]!.claims).toEqual(['20|', '500|g']);
+    expect(out[0]!.spans.map(([a, b]) => text.slice(a, b))).toEqual(['20', '500 g']);
   });
 
   it('leaves out a field the run does not change, one that is not text, and a value that is only a number', () => {

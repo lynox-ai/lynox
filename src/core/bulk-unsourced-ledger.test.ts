@@ -107,7 +107,10 @@ describe('what the preview keeps of a read', () => {
     // Encrypted: neither a key nor the product's text stands in the cell.
     expect(cell).not.toContain('1.3|l');
     expect(cell).not.toContain('Teekanne');
-    expect(JSON.parse(engineDb.dec(cell!)) as string[]).toEqual(expect.arrayContaining(['1.3|l', '22|', '29.00|', '11|']));
+    const kept = JSON.parse(engineDb.dec(cell!)) as string[];
+    expect(kept).toEqual(expect.arrayContaining(['1.3|l', '22|', '29.00|']));
+    // The product's id 11 is a name, not a measure: it covers no "11 cm".
+    expect(kept).not.toContain('11|');
   });
 });
 
@@ -137,12 +140,16 @@ describe('the preview marks a number nothing the run read carries', () => {
     expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 1, of: 1, read: false, products: true });
   });
 
-  it('leaves out a target the owner took out of the count', async () => {
+  it('leaves out a target the owner took out, of the count and of the marks the filter shows', async () => {
     const runId = await previewed({ description: '<p>9 kg</p>' });
     const [t] = ledger.getPreview(runId);
     expect(t!.unsourcedCount).toBe(1);
     expect(ledger.deselectTarget(runId, t!.seq, { checksum: ledger.computeChecksum(runId)! })).toMatchObject({ ok: true });
     expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 0, read: false, products: false });
+    const [out] = ledger.getPreview(runId);
+    expect(out!.deselected).toBe(true);
+    expect(out!.unsourced).toBeUndefined();
+    expect(out!.unsourcedCount).toBeUndefined();
   });
 });
 
@@ -177,6 +184,15 @@ describe('a target that is one text', () => {
     expect(shown).toEqual([{ field: '', spans: [[10, 15]], claims: ['1.5|l'] }]);
     if (diff.kind !== 'text') throw new Error('text');
     expect(diff.added.join('\n').slice(10, 15)).toBe('1,5 l');
+  });
+
+  it('drops a claim whose places all stand in lines left as they were, so the count never names one no line marks', () => {
+    const before = 'Kanne 8 l\nAus Glas.';
+    const after = 'Kanne 8 l\nAus Glas, 2 kg.';
+    const diff = diffTarget({ absent: false, value: before }, after);
+    const found = [{ field: '', spans: [[6, 9], [20, 24]] as [number, number][], claims: ['2|kg', '8|l'] }];
+    expect(inChangedLines(found, after, diff)).toEqual([{ field: '', spans: [[10, 14]], claims: ['2|kg'] }]);
+    expect(inChangedLines([{ field: '', spans: [[6, 9]], claims: ['8|l'] }], after, diff)).toEqual([]);
   });
 
   it('leaves a target of fields as it is', () => {
