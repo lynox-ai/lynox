@@ -679,7 +679,7 @@ describe('RunHistory', () => {
     h.close();
   });
 
-  it('tells whether a run in a session has not ended, through completion, failure and the boot sweep', () => {
+  it('tells whether a run in a session has not ended, through completion, failure, abort and the boot sweep', () => {
     const h = createHistory();
     const run = (sessionId: string): string => h.insertRun({ sessionId, taskText: 't', modelTier: 'balanced', modelId: 'claude-sonnet-4-6' });
     const done = run('th-a');
@@ -689,6 +689,10 @@ describe('RunHistory', () => {
     const failing = run('th-a');
     expect(h.hasActiveRunInSession('th-a')).toBe(true);
     h.updateRun(failing, { status: 'failed' });
+    expect(h.hasActiveRunInSession('th-a')).toBe(false);
+    const stopped = run('th-a');
+    expect(h.hasActiveRunInSession('th-a')).toBe(true);
+    h.updateRun(stopped, { status: 'aborted' });
     expect(h.hasActiveRunInSession('th-a')).toBe(false);
     // A run in another session does not count for this one, nor for the empty session id.
     run('th-b');

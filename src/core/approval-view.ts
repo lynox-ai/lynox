@@ -416,6 +416,23 @@ export function approvalChatThread(
   return o.threadId;
 }
 
+/**
+ * Whether a run in a thread has not ended, as the card's `threadOf` reports it. When nothing can
+ * tell — no run history, or a read that fails — it reads as at work, and the card offers a new
+ * chat rather than a thread a run may still write to.
+ */
+export function threadRunActive(
+  runs: { hasActiveRunInSession(sessionId: string): boolean } | null,
+  threadId: string,
+): boolean {
+  if (runs === null) return true;
+  try {
+    return runs.hasActiveRunInSession(threadId);
+  } catch {
+    return true;
+  }
+}
+
 /** The side of `afterUntrusted` a stored origin records. A record filed before the sides were
  *  stored carries none and reads as the run's own, the sentence it was shown with. */
 function untrustedBy(o: ApprovalOrigin | null | undefined): 'run' | 'instruction' | 'both' | null {

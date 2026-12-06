@@ -2246,8 +2246,9 @@ export class RunHistory {
 
   /**
    * Whether a run in this session (thread) has not ended: its row still reads `running`. A run
-   * ends its row when it completes or fails; one a crash cut off is ended by
-   * {@link sweepStuckRuns} at the next boot.
+   * ends its row when it completes, fails or is aborted. A row stays `running` past its run when
+   * a crash cut the run off, or when recording its end failed; {@link sweepStuckRuns} ends such a
+   * row at the next boot. A run whose row could not be written at all is not seen here.
    */
   hasActiveRunInSession(sessionId: string): boolean {
     if (sessionId === '') return false;

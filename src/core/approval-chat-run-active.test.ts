@@ -205,7 +205,6 @@ describe('"change in chat" on a mail a trigger\'s run filed for its owner\'s app
     expect(last.role).toBe('assistant');
     expect(last.content_json).toContain('The report is waiting for your approval.');
     // Once the run has ended, the same card opens the run's own thread.
-    await waitUntil('the run\'s record to end', () => !engine.getRunHistory()!.hasActiveRunInSession(filed.threadId));
     expect(await cardChat(baseUrl, filed.entryId)).toBe(filed.threadId);
   });
 });

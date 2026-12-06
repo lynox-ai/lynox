@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  approvalCard, approvalChatThread, approvalOutcome, approvalScopeOf, listScopeOf, mandateNamer, OTHER_MANDATE, plainAddresses, SOME_MANDATE, replyRecipientDiffers, replyToElsewhere, setupLines, UNNAMED_MANDATE,
+  approvalCard, approvalChatThread, approvalOutcome, threadRunActive, approvalScopeOf, listScopeOf, mandateNamer, OTHER_MANDATE, plainAddresses, SOME_MANDATE, replyRecipientDiffers, replyToElsewhere, setupLines, UNNAMED_MANDATE,
   type ApprovalCardSources, type DisplayNameOf, type MandateNamer, type SetupMarks,
 } from './approval-view.js';
 import type { ApprovalEntry, MailReplyPayload, MailSendPayload, StoredAddress } from './approval-store.js';
@@ -538,6 +538,15 @@ describe('the thread "Im Chat ändern" continues', () => {
     expect(approvalCard(entry({ origin: { ...taskOrigin, threadId: 'th-run' } }), withThreads).chatThreadId).toBeNull();
     // The same thread after the run ended is continued.
     expect(approvalChatThread(entry({ origin: { ...taskOrigin, threadId: 'th-run' } }), (id) => ({ ...threads.get(id)!, runActive: false }))).toBe('th-run');
+  });
+
+  it('reads a thread as at work when no run history can tell or its read fails, and as the history says otherwise', () => {
+    expect(threadRunActive(null, 'th-1')).toBe(true);
+    expect(threadRunActive({ hasActiveRunInSession: () => { throw new Error('database is locked'); } }, 'th-1')).toBe(true);
+    const asked: string[] = [];
+    expect(threadRunActive({ hasActiveRunInSession: (id) => { asked.push(id); return false; } }, 'th-1')).toBe(false);
+    expect(threadRunActive({ hasActiveRunInSession: () => true }, 'th-1')).toBe(true);
+    expect(asked).toEqual(['th-1']);
   });
 
   it('is named on a decided entry too, so a moved draft can be opened again', () => {
