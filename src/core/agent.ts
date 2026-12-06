@@ -4977,6 +4977,14 @@ export class Agent implements IAgent {
     return new InputRequiredError(this.secretStore ? this.secretStore.maskSecrets(err.question) : maskEngineEnvSecrets(err.question));
   }
 
+  /** The mask a tool call's result passes, and the one the call's slot carries for the texts a
+   *  handler builds itself (`currentCallMask`): one mask, so the two cannot drift apart. Without
+   *  a store (a headless workflow step) the engine's own env secrets are still masked: they
+   *  belong to the process, not to a store. */
+  private _maskCallText(text: string): string {
+    return this.secretStore ? this.secretStore.maskSecrets(text) : maskEngineEnvSecrets(text);
+  }
+
   /** Longest tool input shown whole in a secret prompt; longer inputs are refused, not cut. */
   private static readonly SECRET_PROMPT_MAX_CHARS = 4000;
 
@@ -6047,6 +6055,8 @@ export class Agent implements IAgent {
     const callSlot: CallSlot = {
       abort: new AbortController(), twins: this._batchTwins?.get(tc) ?? 1, ...(filingCall ? { filing: true } : {}),
       ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
+      // The mask this call's result passes, for a text the handler builds from its input.
+      mask: (text: string) => this._maskCallText(text),
     };
     // A stop of the run reaches the call: a handler that passes `currentCallSignal()` to its
     // I/O ends it now instead of at its own limit. The call is still awaited — a handler that
@@ -6133,9 +6143,7 @@ export class Agent implements IAgent {
         if (typeof written === 'string' && written) this.changesetManager.recordWritten?.(typeof writeTarget === 'string' ? writeTarget : resolveToolPath(written));
       }
 
-      // Without a store (a headless workflow step) the engine's own env secrets are still
-      // masked: they belong to the process, not to a store.
-      let masked = this.secretStore ? this.secretStore.maskSecrets(result) : maskEngineEnvSecrets(result);
+      let masked = this._maskCallText(result);
       // Extra guard: if ask_user response looks like a secret, mask it pattern-based
       if (tc.name === 'ask_user') {
         masked = maskSecretPatterns(masked);
