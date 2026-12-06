@@ -205,8 +205,9 @@ describe('api_setup update: the sign-in fields an update leaves out keep their s
       expect(store.storedProfile('svc')?.auth?.oauth?.refresh_token_key).toBeUndefined();
     });
 
-    describe('a store named with capital letters is the same store', () => {
-      const PINNED = OAUTH_PRESETS.get('shopify')?.adminApiVersion ?? '';
+    describe('a store named with capital letters', () => {
+      const PINNED = OAUTH_PRESETS.get('shopify')?.adminApiVersion;
+      if (PINNED === undefined) throw new Error('the Shopify provider pins no admin API version');
       /** A store connection through the built-in provider, with its scope and token slot saved. */
       const storeWithSlot = (): ApiProfile => ({
         id: 'shop', name: 'Shop', base_url: `https://acme.myshopify.com/admin/api/${PINNED}`, description: 'The admin API of one store',
@@ -226,6 +227,26 @@ describe('api_setup update: the sign-in fields an update leaves out keep their s
         expect(oauth?.preset_params).toEqual({ shop: 'acme' });
         expect(oauth?.scope).toBe('read_products');
         expect(oauth?.refresh_token_key).toBe('SHOP_RT');
+      });
+
+      it('a stored file that names the store in capitals, never saved, lends an update nothing', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'lynox-update-auth-caps-'));
+        try {
+          const caps = storeWithSlot();
+          writeFileSync(join(dir, 'shop.json'), JSON.stringify({
+            ...caps, base_url: `https://Acme.myshopify.com/admin/api/${PINNED}`,
+            auth: { ...caps.auth, oauth: { ...caps.auth?.oauth, preset_params: { shop: 'Acme' } } },
+          }));
+          const store = new ApiStore();
+          expect(store.loadFromDirectory(dir)).toBe(1);
+          ok((await save(store, 'update', named('acme'))).result);
+          const oauth = store.storedProfile('shop')?.auth?.oauth;
+          expect(oauth?.preset_params).toEqual({ shop: 'acme' });
+          expect(oauth?.scope).toBeUndefined();
+          expect(oauth?.refresh_token_key).toBeUndefined();
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
       });
 
       it('control: an update to another store keeps neither', async () => {

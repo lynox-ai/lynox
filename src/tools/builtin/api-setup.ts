@@ -237,9 +237,9 @@ function sameCredentialEndpoints(a: ApiProfile, b: ApiProfile): boolean {
 }
 
 /**
- * `profile` with each built-in provider parameter the provider reads without regard to case in
- * lower case, as the save stores it (`normalizedPresetParams`). Only for comparing where a sign-in
- * goes: the save still checks what was written.
+ * `profile` with the case-insensitive parameters of its built-in provider lower-cased, as the save
+ * stores them (`normalizedPresetParams`). Only for comparing where an update's sign-in goes: the
+ * save still checks what was written.
  */
 function asSaved(profile: ApiProfile): ApiProfile {
   const preset = builtInPresetOf(profile);
@@ -2644,9 +2644,11 @@ ${draftJson}
         const merged = lends ? updatedAuth(stored.auth, profile.auth) : undefined;
         // An update that moves where the sign-in goes (another base origin, token endpoint or
         // provider parameter) is a new sign-in: it keeps no stored field, no secret slot included.
-        // Compared as saved: a value the provider reads without regard to case is stored in lower
-        // case below, so "Acme" names the store the stored "acme" does.
-        profile.auth = merged !== undefined && stored !== undefined && sameCredentialEndpoints(asSaved(stored), asSaved({ ...profile, auth: merged }))
+        // The update is compared as it will be saved: a value the provider reads without regard to
+        // case is stored in lower case below, so "Acme" names the store a saved "acme" does. The
+        // stored profile is compared as it is: one in capitals never passed a save, its endpoints do
+        // not derive, and it lends nothing, as the token check before the save also reads it.
+        profile.auth = merged !== undefined && stored !== undefined && sameCredentialEndpoints(stored, asSaved({ ...profile, auth: merged }))
           ? merged
           : updatedAuth(undefined, profile.auth);
       }
