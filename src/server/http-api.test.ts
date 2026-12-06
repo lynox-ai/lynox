@@ -16354,26 +16354,19 @@ describe('LynoxHTTPApi', () => {
     });
 
     it('names the plans an undo\'s planning deleted to stay under the cap, and the cap', async () => {
-      const oldest = planRun();
-      const source = planRun();
-      bulkLedger.approve(source, { checksum: bulkLedger.computeChecksum(source)! });
-      bulkLedger.setPhase(source, ['approved'], 'writing');
-      for (const seq of [0, 1]) {
-        expect(bulkLedger.claimTarget(source, seq)).toBe(true);
-        bulkLedger.recordApplied({ id: source, kind: 'apply', sourceRunId: null }, seq, 'ok');
+      // How a planning comes to delete a plan is the ledger's (bulk-judge.test.ts); the route passes it on.
+      const id = planRun();
+      const status = bulkLedger.getStatus(id)!;
+      const dropped = [{ id: 'old', targetSystem: 'http:demo.myshopify.com', createdAt: '2026-12-03 13:05:00', targets: 40, listUnread: false, replaced: false }];
+      const spy = vi.spyOn(bulkLedger, 'planUndo').mockReturnValue({ ok: true, status, dropped });
+      try {
+        const res = await jsonFetch(`/api/bulk/runs/${id}/undo`, { method: 'POST' });
+        expect(res.status).toBe(201);
+        const body = await res.json() as { id: string; dropped: unknown; previewCap: number };
+        expect([body.id, body.dropped, body.previewCap]).toEqual([id, dropped, BULK_MAX_PREVIEWED_RUNS]);
+      } finally {
+        spy.mockRestore();
       }
-      bulkLedger.finish({ id: source, kind: 'apply', sourceRunId: null });
-      // A run outside the cap's set that joins it later, as one the owner's start of another replaces.
-      const replaced = planRun();
-      bulkLedger.approve(replaced, { checksum: bulkLedger.computeChecksum(replaced)! });
-      for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS - 1; i++) planRun();
-      bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted', halt_reason = ? WHERE id = ?`).run(BULK_HALT_REASONS.superseded, replaced);
-      const res = await jsonFetch(`/api/bulk/runs/${source}/undo`, { method: 'POST' });
-      expect(res.status).toBe(201);
-      const undo = await res.json() as { dropped: { id: string; targetSystem: string; targets: number; listUnread: boolean; replaced: boolean }[]; previewCap: number };
-      expect(undo.previewCap).toBe(BULK_MAX_PREVIEWED_RUNS);
-      expect(undo.dropped.map((d) => [d.id, d.targetSystem, d.targets, d.listUnread, d.replaced])).toEqual([[oldest, 'workspace', 2, false, false]]);
-      expect(bulkLedger.getStatus(oldest)).toBeNull();
     });
 
     it('says where the run is approved whether its checksum binds', async () => {

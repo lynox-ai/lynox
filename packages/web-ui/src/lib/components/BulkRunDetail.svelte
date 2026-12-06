@@ -583,7 +583,14 @@
 
 	/** The plans the engine deleted to make room for the undo just planned, held for that undo's page
 	 *  only: the engine keeps nothing of them, so the note is not there when the undo is opened again. */
-	let undoDropped = $state<{ runId: string; dropped: BulkUndoDropped[]; max: number } | null>(null);
+	let undoDropped = $state<{ runId: string; dropped: BulkUndoDropped[]; max: number; shown: boolean } | null>(null);
+	// The page stays while the owner moves between runs. The note waits for the undo to open (the
+	// move there is a navigation, not instant); once the page has shown it and moves on, it is gone,
+	// so going back to the undo later does not show it again.
+	$effect(() => {
+		if (undoDropped === null) return;
+		if (undoDropped.runId === runId) { if (!undoDropped.shown) undoDropped.shown = true; } else if (undoDropped.shown) undoDropped = null;
+	});
 
 	/** Plan the undo of this run; it is a run of its own, opened for its second approval. */
 	function planUndo(): Promise<void> {
@@ -595,7 +602,7 @@
 				const dropped = Array.isArray(r.body.dropped) ? (r.body.dropped as BulkUndoDropped[]) : [];
 				const max = typeof r.body.previewCap === 'number' ? r.body.previewCap : null;
 				// An older engine sends neither: no note, as before.
-				undoDropped = dropped.length > 0 && max !== null ? { runId: r.body.id, dropped, max } : null;
+				undoDropped = dropped.length > 0 && max !== null ? { runId: r.body.id, dropped, max, shown: false } : null;
 				onOpen(r.body.id);
 			}
 			return null;

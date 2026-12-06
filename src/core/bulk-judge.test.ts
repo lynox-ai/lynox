@@ -1187,6 +1187,34 @@ describe('keeping and ending judged runs', () => {
     expect(ledger.getStatus(kept)).toBeNull();
   });
 
+  it('an undo planned after the owner discarded a started judged run deletes the oldest plan, and names it', async () => {
+    const source = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k0', before: { absent: false, value: 'v0' }, after: 'w0' }],
+    }).id;
+    ledger.approve(source, { checksum: ledger.computeChecksum(source)! });
+    ledger.setPhase(source, ['approved'], 'writing');
+    expect(ledger.claimTarget(source, 0)).toBe(true);
+    ledger.recordApplied({ id: source, kind: 'apply', sourceRunId: null }, 0, 'ok');
+    ledger.finish({ id: source, kind: 'apply', sourceRunId: null });
+    const oldest = await plan(['B']);
+    // Started, it is kept out of the cap's set; discarded, it joins it: one over the cap, which no
+    // planning dropped, so the undo's planning drops the oldest.
+    const judged = await plan(['A']);
+    expect(start(judged).ok).toBe(true);
+    for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS - 1; i++) await plan(['B']);
+    expect(ledger.getStatus(oldest)).not.toBeNull();
+    expect(ledger.discardRun(judged)).toBe(true);
+    const out = ledger.planUndo(source);
+    expect(out.ok).toBe(true);
+    const dropped = out.ok ? out.dropped : [];
+    expect(dropped.map((d) => [d.id, d.targetSystem, d.replaced])).toEqual([[oldest, 'data_store', false]]);
+    expect(ledger.getStatus(oldest)).toBeNull();
+    // A second undo, with the plans under the cap again, drops none.
+    const again = ledger.planUndo(source);
+    expect(again.ok ? again.dropped : 'refused').toEqual([]);
+  });
+
   it('the retention sweep ends a started judged run 30 days after its start, with its trigger', async () => {
     const id = await plan(['A']);
     const started = Date.now() - BULK_JUDGED_RETENTION_MS - 60_000;

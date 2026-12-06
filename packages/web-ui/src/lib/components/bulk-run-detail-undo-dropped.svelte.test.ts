@@ -33,7 +33,7 @@ describe('the note naming the plans an undo deleted', () => {
 			'40 Ziele · demo.myshopify.com, geplant am 03.12.2026,\u00a014:05. Von ihm ist nichts mehr da; brauchst du ihn noch, plane ihn neu.');
 	});
 
-	it('names several plans in German, oldest first, and counts them', () => {
+	it('names several plans in German, in the order the engine gives, and counts them', () => {
 		setLocale('de');
 		expect(bulkUndoDroppedText([plan(), plan({ targets: 1, createdAt: '2026-12-04 08:00:00' })], 10, 'de', i18n)).toBe(
 			'Höchstens 10 Pläne können auf deine Freigabe warten. Für diese Rücknahme hat lynox darum 2 ältere Pläne gelöscht: ' +
@@ -129,13 +129,18 @@ describe('the undo page right after its planning', () => {
 	}
 
 	/** The run page as the bulk view holds it: one page whose run changes when a run is opened. */
-	async function render(): Promise<{ opened: string[] }> {
+	/** The move to another run is a navigation in the bulk view (`goto`): it lands after the click's
+	 *  own work, which `later` stands for. */
+	async function render(later = false): Promise<{ opened: string[]; show: (id: string) => Promise<void> }> {
 		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
 		const opened: string[] = [];
-		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: (id: string) => { opened.push(id); props.runId = id; } });
+		const props = $state({
+			runId: 'r1', onBack: () => {},
+			onOpen: (id: string) => { opened.push(id); if (later) setTimeout(() => { props.runId = id; }, 0); else props.runId = id; },
+		});
 		component = mount(BulkRunDetail, { target, props });
 		await settle();
-		return { opened };
+		return { opened, show: async (id: string) => { props.runId = id; await settle(); } };
 	}
 
 	const note = (): string | undefined => target.querySelector('[data-testid="bulk-undo-dropped"]')?.textContent?.trim();
@@ -155,13 +160,36 @@ describe('the undo page right after its planning', () => {
 		expect(note()).toBe(bulkUndoDroppedText([plan()], 10, 'de', i18n));
 	});
 
-	it('shows no note when the planning deleted no plan, or only replaced ones', async () => {
+	it('waits for the undo to open when the move there lands later', async () => {
 		setLocale('de');
-		undoAnswer = { id: 'u1', dropped: [plan({ replaced: true })], previewCap: 10 };
-		const { opened } = await render();
+		const { opened } = await render(true);
 		await press(t('bulk.undo.prepare'));
 		expect(opened).toEqual(['u1']);
+		expect(note()).toBe(bulkUndoDroppedText([plan()], 10, 'de', i18n));
+	});
+
+	it('is gone once the page moves on: not on the run the undo came from, and not when the undo is opened again', async () => {
+		setLocale('de');
+		const { show } = await render();
+		await press(t('bulk.undo.prepare'));
+		expect(note()).toBeDefined();
+		await show('r1');
 		expect(note()).toBeUndefined();
+		await show('u1');
+		expect(note()).toBeUndefined();
+	});
+
+	it('shows no note when the planning deleted no plan, or only replaced ones', async () => {
+		setLocale('de');
+		for (const dropped of [[], [plan({ replaced: true })]]) {
+			undoAnswer = { id: 'u1', dropped, previewCap: 10 };
+			const { opened } = await render();
+			await press(t('bulk.undo.prepare'));
+			expect(opened, JSON.stringify(dropped)).toEqual(['u1']);
+			expect(target.querySelector('[data-testid="bulk-undo-dropped"]'), JSON.stringify(dropped)).toBeNull();
+			unmount(component!);
+			component = undefined;
+		}
 	});
 
 	it('shows no note from an engine that does not send the cap', async () => {
