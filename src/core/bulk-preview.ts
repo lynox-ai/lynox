@@ -43,6 +43,53 @@ import {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** A WooCommerce product's address: `/wp-json/wc/v3/products/<id>`, under a site in a subfolder
+ *  too, with or without a closing slash. The `?rest_route=` form is not named: its address stays. */
+const WOO_PRODUCT_PATH = /\/wp-json\/wc\/v3\/products\/\d+\/?$/;
+
+/** The named entities a WooCommerce name carries in practice (WordPress encodes `&` and quotes as it
+ *  saves); any other name stays as written. */
+const WOO_NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00A0',
+  ndash: '\u2013', mdash: '\u2014', hellip: '\u2026', lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201C', rdquo: '\u201D',
+  laquo: '\u00AB', raquo: '\u00BB', euro: '\u20AC', copy: '\u00A9', reg: '\u00AE', trade: '\u2122', times: '\u00D7', deg: '\u00B0',
+  auml: '\u00E4', ouml: '\u00F6', uuml: '\u00FC', Auml: '\u00C4', Ouml: '\u00D6', Uuml: '\u00DC', szlig: '\u00DF',
+  eacute: '\u00E9', egrave: '\u00E8', agrave: '\u00E0', ccedil: '\u00E7',
+};
+
+/**
+ * A name's HTML entities decoded exactly once, in one pass (`&amp;amp;` becomes `&amp;`, never `&`):
+ * named ones from {@link WOO_NAMED_ENTITIES} and numeric ones. A numeric entity outside Unicode, a
+ * surrogate or NUL stays as written. The result is text, never markup: the page shows it as text and
+ * makes control and bidi characters visible after this step, so `&#8238;` shows as U+202E.
+ */
+export function decodeNameEntities(name: string): string {
+  return name.replace(/&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z][A-Za-z0-9]{1,31}));/g,
+    (m, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
+      if (named !== undefined) return WOO_NAMED_ENTITIES[named] ?? m;
+      const cp = hex !== undefined ? parseInt(hex, 16) : parseInt(dec!, 10);
+      if (cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return m;
+      return String.fromCodePoint(cp);
+    });
+}
+
+/**
+ * The name a WooCommerce product read answered, as the target's title: what the owner knows the
+ * product by (the targets route serves it beside the key). Only for a key that is a
+ * WooCommerce product and only the store's own answer to this read, never the plan's; its entities
+ * decoded once (U-550), text, cut to its bound where it is stored (`bulkTargetTitleCell`).
+ * Undefined for any other target or a read without a name, so nothing is stored for it.
+ */
+export function wooProductNameOf(key: string, value: unknown): string | undefined {
+  let path: string;
+  try { path = new URL(key).pathname; } catch { return undefined; }
+  if (!WOO_PRODUCT_PATH.test(path) || !isRecord(value)) return undefined;
+  const raw = value['name'];
+  if (typeof raw !== 'string') return undefined;
+  const name = decodeNameEntities(raw);
+  return name.trim() !== '' ? name : undefined;
+}
+
 /**
  * Whether a planner's after-state adds markup the owner does not read (PRD shopify-preset §20.2
  * item 5, M4): the same rule a verdict's value goes through (`verdictTextRefusal`), for the
@@ -310,7 +357,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       }
       const markup = planMarkupRefusal(target.after, read.value, list, host, ledger.startDomainsOf(runId), holdsSecret);
       if (markup !== null) ledger.recordRead(runId, seq, markup);
-      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, undefined, contextOf(read.value));
+      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, wooProductNameOf(target.key, read.value), contextOf(read.value));
       consecutive = 0;
       continue;
     }

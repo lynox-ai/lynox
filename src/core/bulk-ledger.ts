@@ -809,10 +809,10 @@ export function bulkTargetTitleCell(title: string | null | undefined): string | 
 export interface PreviewTarget {
   seq: number;
   key: string;
-  /** A Shopify product target's title as the store answered the preview's read: what people
-   *  know the product by (the targets route: the owner and read-only mandates). Absent for an
-   *  image target, a target read before titles were kept, and a product without one. Text, never
-   *  markup. */
+  /** A Shopify product target's title, or a WooCommerce product's name, as the store answered the
+   *  preview's read: what people know the product by (the targets route: the owner and read-only
+   *  mandates). Absent for an image target, any other target, a target read before titles were
+   *  kept, and a product without one. Text, never markup. */
   title?: string | undefined;
   /** External targets: fields the write sends although their value does not change —
    *  because the source named them, or the provider requires them on every edit. Shown so
