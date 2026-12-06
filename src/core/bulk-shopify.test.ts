@@ -53,6 +53,7 @@ import ts from 'typescript';
 import { BULK_MAX_TARGETS } from './bulk-plan.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
+import { EXPORT_TABLES } from './export-tables.js';
 
 /** A connection that asked for and was granted `write_products`, confirmed under the current
  *  customer text: every field of a Shopify run is covered. */
@@ -3474,6 +3475,26 @@ describe('a product target\'s title', () => {
     const id = await previewed(source({ title: 'Neuer Name' }));
     expect(ledger.getPreview(id).map((t) => t.title)).toEqual(['T1', 'T2']);
     expect(ledger.getPreview(id).map((t) => (t.after as Record<string, unknown>)['title'])).toEqual(['Neuer Name', 'Neuer Name']);
+  });
+
+  it('is in a column the export map lists as encrypted, as is every column the run encrypts', async () => {
+    fill(2);
+    await previewed();
+    const listed = EXPORT_TABLES['engine.db'].include;
+    const db = engineDb.getDb();
+    // Every column of the ledger's tables that holds a value as the store encrypts it, as written by
+    // the run above: the map is what migration and the keyless check read, so none may be missing.
+    const holding: string[] = [];
+    for (const table of ['bulk_runs', 'bulk_targets']) {
+      const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+      for (const col of cols) {
+        const n = (db.prepare(`SELECT count(*) AS n FROM ${table} WHERE typeof("${col}") = 'text' AND "${col}" GLOB 'enc:*'`).get() as { n: number }).n;
+        if (n > 0) holding.push(`${table}.${col}`);
+      }
+    }
+    expect(holding).toContain('bulk_targets.target_title');
+    const unlisted = holding.filter((tc) => { const [t, c] = tc.split('.') as [string, string]; return !(listed[t]?.encrypted ?? []).includes(c); });
+    expect(unlisted).toEqual([]);
   });
 
   it('stays NULL where the store answered none, and an empty title is not stored either', async () => {
