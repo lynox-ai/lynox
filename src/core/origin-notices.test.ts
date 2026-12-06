@@ -74,9 +74,10 @@ describe('the run result a trigger\'s owner reads', () => {
     }
     // Every kind of refusal, from either origin, one target or several or none readable, in both
     // languages: no stand-in left, no name, no way through the chat, no trigger.
-    // A record over the type: a new kind of target fails to compile here until it is listed.
+    // Every kind of target, listed by hand: test files are in no tsc project, so the type does not
+    // catch a new one here; add it.
     const EVERY: Record<TargetNoun, true> = {
-      mail: true, host: true, page: true, tokenUrl: true, document: true, spreadsheet: true,
+      mail: true, shareRecipient: true, host: true, page: true, tokenUrl: true, document: true, spreadsheet: true,
       fileMove: true, fileShare: true, folderMove: true, folderPut: true, fileFolderMove: true, calendarAdd: true, calendarChange: true, calendarDelete: true,
     };
     const NOUNS = Object.keys(EVERY) as TargetNoun[];
@@ -863,6 +864,8 @@ describe('a run notice for a trigger from before an update names the trigger as 
   });
 
   it('no version starts its sentence on the update with "Er" or "it"', () => {
+    // Every target but the token address has this notice. Listed by hand: test files are in no tsc
+    // project, so a new target is not caught here; add it.
     const nouns: readonly TargetNoun[] = ['mail', 'shareRecipient', 'host', 'page', 'document', 'spreadsheet',
       'fileMove', 'fileShare', 'folderMove', 'folderPut', 'fileFolderMove', 'calendarAdd', 'calendarChange', 'calendarDelete'];
     for (const noun of nouns) {
