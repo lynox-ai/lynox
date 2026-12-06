@@ -818,9 +818,10 @@
 {#snippet fieldNames(fields: readonly string[])}{#each fields as f, i (i)}{i > 0 ? ', ' : ''}{@render fieldName(f)}{/each}{/snippet}
 <!-- The host the planner set, boxed as code wherever it stands among the page's words. -->
 {#snippet hostBox()}<BulkHost value={host ?? ''} />{/snippet}
-<!-- A deleted plan's words with its host boxed; the punctuation after the box is one block with it,
-     so it never starts a line of its own, and a long host still wraps inside its box. -->
-{#snippet droppedParts(parts: BulkUndoDroppedPart[])}{#each parts as part, i (i)}{#if 'host' in part}<span class="inline-block max-w-full"><BulkHost value={part.host} testid="bulk-undo-dropped-host" />{part.after}</span>{:else}{part.text}{/if}{/each}{/snippet}
+<!-- A deleted plan's words with its host boxed; the punctuation after the box is one group with it,
+     so it never starts a line of its own. The box may shrink to leave the mark its room, so a host
+     longer than the line wraps inside its box and the mark still stands beside it. -->
+{#snippet droppedParts(parts: BulkUndoDroppedPart[])}{#each parts as part, i (i)}{#if 'host' in part}<span class="inline-flex items-baseline max-w-full [&>code]:min-w-0" data-testid="bulk-undo-dropped-host-group"><BulkHost value={part.host} testid="bulk-undo-dropped-host" />{part.after}</span>{:else}{part.text}{/if}{/each}{/snippet}
 <!-- A text of the page that names the host among its words: the host boxed wherever it stands. -->
 {#snippet hostText(text: string)}{#each bulkHostSplit(text, host) as part, i (i)}{#if 'slot' in part}{@render hostBox()}{:else}{part.text}{/if}{/each}{/snippet}
 {#snippet ruleOrigin(step: 'start' | 'restart' | 'approve')}{#if run?.ruleFromArtifact}{@const title = bulkArtifactTitle(run.ruleFromArtifact.title)}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-from-artifact"><MarkedLine text={title !== null ? tf(bulkRuleFromArtifactKey(step, true), { title: shownValue(title) }) : t(bulkRuleFromArtifactKey(step, false))} mono={false} /></p>{:else}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-drafted">{t(`bulk.${step}.rule_drafted`)}</p>{/if}{/snippet}
