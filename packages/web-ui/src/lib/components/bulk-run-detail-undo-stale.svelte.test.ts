@@ -195,6 +195,23 @@ describe('an undo refused because the run it takes back changed', () => {
 		expect(atomic()).toBeNull();
 	});
 
+	it('offers no more to take a target out of a stale undo, nor says to under an unchecked field', async () => {
+		shown = PREVIEWED;
+		targets = TARGETS.map((x) => ({ ...x, hiddenUnchecked: ['title'] }));
+		await render();
+		const takeOut = (): HTMLButtonElement[] => [...target.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.trim() === t('bulk.deselect.off'));
+		const notes = (): (string | null)[] => [...target.querySelectorAll('[data-testid="bulk-unchecked"]')].map((e) => e.textContent);
+		// Before the press each target can be taken out, and the unchecked field says so.
+		expect(takeOut()).toHaveLength(2);
+		expect(notes()).toEqual([t('bulk.unchecked.field_take_out'), t('bulk.unchecked.field_take_out')]);
+		button(t('bulk.undo.approve')).click();
+		await settle();
+		expect(target.querySelector('[data-testid="bulk-approve-hopeless"]')?.textContent?.trim()).toBe(stale);
+		expect(takeOut()).toHaveLength(0);
+		// The field still says it was not checked, without the way out.
+		expect(notes()).toEqual([t('bulk.unchecked.field'), t('bulk.unchecked.field')]);
+	});
+
 	it('keeps any other refusal as the act\'s error, with no way to another run', async () => {
 		refuseWith = 'shopify_off';
 		await render();
