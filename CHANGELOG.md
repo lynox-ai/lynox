@@ -4,11 +4,25 @@
 
 ### Upgrade notes
 
+- The data export (`GET /api/export`) has a new `subjects` block: every subject
+  stored, of every kind, archived and merged ones included, with
+  `subjects_may_be_incomplete` beside it. Before, archived subjects and
+  subjects of a kind the knowledge graph block does not map were in no block,
+  and every subject was missing while the subject graph was off. A subject the
+  `knowledge_graph` block lists as an entity is listed in both. The durable
+  knowledge block's entries, sources and memory blocks are now masked with the
+  export's mask, which also finds a stored secret in its other written forms,
+  and long tokens in longer texts as well. A large knowledge graph is masked
+  without holding the server.
 - With durable memory switched off, turning a chat private now removes the
   durable knowledge entries that chat seeded while durable memory was on, and
   deleting a chat marks their source as a deleted chat. Switching durable memory
   off never deleted those entries, and until now both actions left them as they
   were.
+- When `engine.db` is on disk but did not open at boot, turning a chat private
+  and deleting a chat now answer with an error that names the durable knowledge
+  store, instead of answering as done while its entries stay. The private flag
+  is still stored, and the chat is not deleted.
 - Managed instances now sign the Google connect start token in the
   provider-bound v2 format. A control plane that does not accept v2 yet answers
   every Connect with `bad_signature`, so the control plane has to be updated
@@ -163,6 +177,21 @@
   subject's kind as a word in the page's language instead of the stored value
   in a code font, and the kind "other" is tinted like the rest. A kind the web
   UI does not know shows as "other", never as the stored value.
+
+### Fixed
+
+- The openai-compatible adapter no longer takes a reply that a provider ended
+  with `finish_reason: "error"` (OpenRouter, when the upstream model fails
+  mid-stream) for a finished one: the call ends as incomplete, and the Agent
+  retries its own calls. An empty or `false` `error` field on an otherwise
+  normal chunk no longer counts as an error, so it no longer causes a paid
+  retry.
+- A scheduled agent task or scheduled workflow whose instruction was set up or
+  changed in a chat after that chat had read outside content now records, on
+  every row it writes, that its sources include an unknown one. Until now such a
+  run recorded only the connections it read itself, not the ones the chat had
+  read, so a row it wrote from one of those could look as if it came from the
+  run's own connections alone.
 
 ## 2.18.0 — 2026-11-17
 

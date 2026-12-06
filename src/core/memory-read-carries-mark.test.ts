@@ -277,7 +277,9 @@ describe('memory text stored untrusted reaches the model marked', () => {
     await seed(layer, TEXT, true);
     const agent = agentWith(layer);
     await readThenStore(agent, { name: 'memory_promote', input: { namespace: 'knowledge', content_pattern: 'Alice Schmidt', from_scope: 'user:alex', to_scope: 'global' } }, CLEAN);
-    expect(resultOf(agent, 'r1')).toContain(`${UNTRUSTED_DATA_MARKER} source="memory:knowledge">\n${LINE}\n</untrusted_data>`);
+    const shown = resultOf(agent, 'r1');
+    expect(shown).toContain(`${UNTRUSTED_DATA_MARKER} source="memory:knowledge">\n${LINE}\n</untrusted_data>`);
+    expect(shown.split(LINE).length - 1, 'the line is quoted once, inside the marked block only').toBe(1);
     expect(rowIn(to, CLEAN)).toMatchObject({ source_untrusted: 1, source_type: 'external_unverified' });
   });
 

@@ -1750,6 +1750,83 @@ const MIGRATIONS: string[] = [
   // phase stays as it is; a resume clears the mark.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (83);
    ALTER TABLE bulk_runs ADD COLUMN stop_requested_at TEXT;`,
+  // v84: the version of the markup rule (`MARKUP_RULE_VERSION`, bulk-html.ts) a bulk run's values
+  // were shown under, set by the ledger when the run reaches `previewed` and never from input.
+  // A Shopify write the rule refuses at mint then halts with its own cause when the run was
+  // previewed under an older rule. NULL on every existing run: its version is not known, and it
+  // counts as older. Not part of the checksum.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (84);
+   ALTER TABLE bulk_runs ADD COLUMN markup_rule_version INTEGER;`,
+  // v85: epochs of a connection whose row does not carry one (`google`), and what a removal
+  // record says about the kind it ended, who ended it and which epoch it closed.
+  //
+  // `connection_epochs` holds one row per epoch: the grant it began with, its last grant (fixed
+  // when it closes) and, once closed, the record that closed it. At most one epoch per
+  // `(kind, connection_id)` is open. `connection_epoch_grants` maps every grant of such a kind
+  // to exactly one epoch, written in the mint's transaction. Neither table references
+  // `connection_grants` by a foreign key, as that table references nothing either.
+  //
+  // `connection_records` is rebuilt, because SQLite cannot alter a CHECK:
+  //  - `connection_kind` is the kind of the connection the record is about. Every record before
+  //    this version is an `api` one, and so is every record a writer that does not name a kind
+  //    writes; the list already holds `mail`, which no writer writes yet, so a later writer does
+  //    not need another rebuild.
+  //  - `principal` is who ended the connection. NULL with no default: no `api` record names one.
+  //  - `epoch_id` is the epoch of the grant the event named (`named_grant`), NULL when that grant
+  //    is unknown and for every `api` record; `closed_it` is 1 when this record closed it. Both
+  //    NULL with no default, like `principal`, so the existing `api` writers keep working.
+  //  - `cause` gains `client_switch` (a switch back to another client, without revoking),
+  //    `account_replaced`, `superseded` (a new consent ended the open epoch) and `ended_unseen`
+  //    (the boot found the epoch's token gone without a record).
+  // The `api` provider index and its conflict target stay exactly as they were.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (85);
+   CREATE TABLE IF NOT EXISTS connection_epochs (
+     epoch_id          TEXT PRIMARY KEY,
+     kind              TEXT NOT NULL,
+     connection_id     TEXT NOT NULL,
+     first_grant_id    TEXT NOT NULL,
+     last_grant_id     TEXT NOT NULL,
+     opened_at         TEXT NOT NULL,
+     closed_at         TEXT,
+     closed_record_id  INTEGER
+   );
+   CREATE UNIQUE INDEX IF NOT EXISTS idx_connection_epochs_open ON connection_epochs(kind, connection_id) WHERE closed_at IS NULL;
+   CREATE TABLE IF NOT EXISTS connection_epoch_grants (
+     grant_id  TEXT PRIMARY KEY,
+     epoch_id  TEXT NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS idx_connection_epoch_grants_epoch ON connection_epoch_grants(epoch_id);
+   CREATE TABLE connection_records_v85 (
+     id                  INTEGER PRIMARY KEY,
+     kind                TEXT NOT NULL CHECK (kind IN ('erasure', 'closing')),
+     connection_id       TEXT NOT NULL,
+     label               TEXT,
+     covered_grants_json TEXT NOT NULL DEFAULT '[]',
+     ended_grants_json   TEXT NOT NULL DEFAULT '[]',
+     runs_active_json    TEXT,
+     history_state       TEXT NOT NULL CHECK (history_state IN ('pending', 'done', 'not reached', 'failed', 'late', 'cancelled')),
+     created_at          TEXT NOT NULL,
+     deadline            TEXT NOT NULL,
+     done_at             TEXT,
+     wal_scrub_pending   INTEGER NOT NULL DEFAULT 0,
+     cause               TEXT NOT NULL DEFAULT 'owner_delete' CHECK (cause IN ('owner_delete', 'provider_revoked', 'client_switch', 'account_replaced', 'superseded', 'ended_unseen')),
+     hold_until          TEXT,
+     cancelled_at        TEXT,
+     revoked_grant       TEXT,
+     kept_after_hold     INTEGER,
+     connection_kind     TEXT NOT NULL DEFAULT 'api' CHECK (connection_kind IN ('api', 'google', 'mail')),
+     principal           TEXT CHECK (principal IN ('owner', 'mandate', 'cp', 'provider', 'system')),
+     epoch_id            TEXT,
+     named_grant         TEXT,
+     closed_it           INTEGER CHECK (closed_it IN (0, 1))
+   );
+   INSERT INTO connection_records_v85 (id, kind, connection_id, label, covered_grants_json, ended_grants_json, runs_active_json, history_state, created_at, deadline, done_at, wal_scrub_pending, cause, hold_until, cancelled_at, revoked_grant, kept_after_hold)
+     SELECT id, kind, connection_id, label, covered_grants_json, ended_grants_json, runs_active_json, history_state, created_at, deadline, done_at, wal_scrub_pending, cause, hold_until, cancelled_at, revoked_grant, kept_after_hold FROM connection_records;
+   DROP TABLE connection_records;
+   ALTER TABLE connection_records_v85 RENAME TO connection_records;
+   CREATE INDEX idx_connection_records_connection ON connection_records(connection_id);
+   CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant)
+     WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled';`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

@@ -85,6 +85,20 @@ export class BulkWriterHalt extends Error {
   }
 }
 
+/**
+ * Thrown by a writer that met the owner's stop while it waited between two requests of one target
+ * (a rate limit's pause): it sends nothing more to that target. Where it reaches the loop, the
+ * request before the pause was refused or never left, so the target is given back unwritten, not
+ * failed, and the run ends on the stop as it does between targets. In the pause before a
+ * read-back the write has landed: the writer keeps the target written, as on a failed read-back.
+ */
+export class BulkWriterStopped extends Error {
+  constructor() {
+    super('stopped');
+    this.name = 'BulkWriterStopped';
+  }
+}
+
 /** Thrown at a send by a loop whose claim on the target another loop holds now: nothing is sent. */
 class BulkClaimLost extends Error {
   constructor() {
@@ -281,16 +295,20 @@ async function applyRunEffect(
   const now = deps.now ?? Date.now;
   const heartbeatMs = deps.claimHeartbeatMs ?? BULK_CLAIM_HEARTBEAT_MS;
   const lease = deps.lease ?? null;
+  // A refusal read off the run before any record: a loop that lost the lease meanwhile reads
+  // what the loop holding it did, so it ends displaced like every record of it would.
+  const refusedUnlessDisplaced = (out: BulkEffectOutcome): BulkEffectOutcome =>
+    lease !== null && !ledger.holdsLease(lease) ? displaced() : out;
   const run = ledger.getRunForApply(runId);
-  if (!run) return { status: 'refused', summary: say.noRun };
+  if (!run) return refusedUnlessDisplaced({ status: 'refused', summary: say.noRun });
   if ((effect === 'bulk_undo') !== (run.kind === 'undo')) {
-    return { status: 'refused', summary: say.effectMismatch };
+    return refusedUnlessDisplaced({ status: 'refused', summary: say.effectMismatch });
   }
   if (run.phase !== 'approved' && run.phase !== 'writing') {
-    return { status: 'refused', summary: summarize(ledger, runId, say.notApproved(run.phase), say) };
+    return refusedUnlessDisplaced({ status: 'refused', summary: summarize(ledger, runId, say.notApproved(run.phase), say) });
   }
   if (run.haltReason !== null) {
-    return { status: 'refused', summary: summarize(ledger, runId, say.haltedResume, say) };
+    return refusedUnlessDisplaced({ status: 'refused', summary: summarize(ledger, runId, say.haltedResume, say) });
   }
   if (run.expiresAt === null || now() > Date.parse(run.expiresAt)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.expired, lease) === 'lease') return displaced();
@@ -312,6 +330,19 @@ async function applyRunEffect(
   if (apply === null && host !== null && isShopifyStoreHostName(host)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
+  }
+  // A value the markup rule now refuses, in a run previewed under an older rule: halted before its
+  // writer is built, so nothing of the run is sent, on the first call and on every resume. The
+  // rule is never the older one: a run previewed before a stricter rule must not get past it.
+  if (apply !== null && apply.markupRuleChanged) {
+    if (ledger.halt(runId, BULK_HALT_REASONS.markupRuleChanged, lease) === 'lease') return displaced();
+    const nothingYet = run.applied === 0 && ledger.sentCount(runId) === 0;
+    return {
+      status: 'refused',
+      summary: summarize(ledger, runId, say.markupRuleChanged(nothingYet), say),
+      // The push takes the reason's short form, which fits the web-push cut with the counts (U-516 N1).
+      pushSummary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.markupRuleChanged), say),
+    };
   }
   // A Shopify run that writes a field its connection was not confirmed for writes nothing: halted
   // before its writer is built, on the first call and on every resume. An undo of a run that was not
@@ -348,6 +379,15 @@ async function applyRunEffect(
     if (ledger.halt(runId, BULK_HALT_REASONS.unavailable, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.unavailable), say) };
   }
+  // A run stopped before its first write (the owner's stop, or bulk runs switched off while it
+  // waited for its first tick) sends nothing to the host: it is halted here, before its row is
+  // written, so the log shows no attempt that never reached the host. It stays `approved`, as a run
+  // halted by any check above does. Only an `approved` run: it has written nothing, so nothing to
+  // roll back, and as a rule no row yet (a call that lost its lease or failed between its row and
+  // the phase change below leaves one, which then stays its last). A run already `writing` has a
+  // row from an earlier call, and its stop goes on to the row and the loop, which end it as before,
+  // so the log shows how it ended.
+  if (run.phase === 'approved' && stopRequested()) return haltStopped();
   // Before anything of this call is read or written: a run whose row cannot be written does
   // not run.
   const trail = deps.trailFor(run);
@@ -482,6 +522,17 @@ async function applyRunEffect(
       if (released === 'lease') return displaced();
       return haltRun(outcome.reason, released !== true);
     }
+    if (outcome.kind === 'stopped') {
+      // Stopped in a pause: given back unwritten while it is still this loop's, as on a halt, so
+      // a resume takes it again; then the run ends on the stop as it does between two targets.
+      // A target another loop took in the pause is that loop's: this one goes on, and the checks
+      // before the next target read what the run is now before ending it on the stop. Where no
+      // target follows, the end after the loop decides, as for a stop during a lost last write.
+      const released = lost ? 'claim' : asFenced(ledger.releaseClaim(runId, seq, held.since, lease), 'claim');
+      if (released === 'lease') return displaced();
+      if (released !== true) continue;
+      return endStopped();
+    }
     if (outcome.kind === 'applied') {
       const recorded = asFenced(ledger.recordApplied(run, seq, outcome.result, now(), outcome.actual, via, outcome.hostAddedMarkup === true, outcome.hostRewrote === true, held.since, lease), 'claim');
       if (recorded === 'lease') return displaced();
@@ -579,6 +630,11 @@ async function applyRunEffect(
       if (rolled.status === 'displaced') return rolled;
       return { ...rolled, status: 'stopped' };
     }
+    return haltStopped();
+  }
+
+  /** Halt the run on the owner's stop without a rollback: it can be resumed like any other. */
+  function haltStopped(): BulkEffectOutcome {
     if (ledger.halt(runId, BULK_HALT_REASONS.stoppedByOwner, lease) === 'lease') return displaced();
     return { status: 'stopped', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.stoppedByOwner), say) };
   }
@@ -588,7 +644,7 @@ async function applyRunEffect(
     w: TargetWriter, t: ApplyTarget, carried: (() => AttachedConnection | null) | null,
     /** This loop's claim on the target: renewed at each send, and lost once another loop holds it. */
     held: { since: number; lost: boolean; displaced: boolean },
-  ): Promise<{ kind: 'applied'; result: string; actual: ActualImage | null; hostAddedMarkup?: true; hostRewrote?: true } | { kind: BulkTargetError } | { kind: 'halt'; reason: BulkHaltReason } | { kind: 'lost' }> {
+  ): Promise<{ kind: 'applied'; result: string; actual: ActualImage | null; hostAddedMarkup?: true; hostRewrote?: true } | { kind: BulkTargetError } | { kind: 'halt'; reason: BulkHaltReason } | { kind: 'stopped' } | { kind: 'lost' }> {
     let localSent = false;
     try {
       const cur = await w.read(t.key, fieldsOf(t));
@@ -619,6 +675,7 @@ async function applyRunEffect(
       // target is recorded still left a row saying whose credential reached the host.
       // Each send first renews this loop's claim, a retry after a 429 included: a loop that lost
       // it to another sends nothing, whatever it read before.
+      let openSends = 0;
       const sent = (): void => {
         const at = now();
         const marked = held.lost ? 'claim' : asFenced(ledger.markSent(runId, t.seq, carried?.() ?? null, { since: held.since, now: at }, lease), 'claim');
@@ -628,8 +685,16 @@ async function applyRunEffect(
           throw new BulkClaimLost();
         }
         held.since = at;
+        openSends++;
       };
-      const refused = (): void => { ledger.markRefused(runId, t.seq, lease); };
+      // Only a send this pass marked: a request refused before it left (a blocked address, a
+      // mail target) was never counted, and booking it would take back another loop's send —
+      // one that may have landed, which the count of open sends must keep.
+      const refused = (): void => {
+        if (openSends === 0) return;
+        openSends--;
+        ledger.markRefused(runId, t.seq, lease);
+      };
       if (w.reportsSend !== true) { sent(); localSent = true; }
       // The run's stamp, or the one an undo target writes back (`ApplyTarget.writeGrants`).
       const out = await w.write(t.key, t.after, sent, refused, t.writeGrants !== undefined ? t.writeGrants : run!.plannerGrants);
@@ -647,6 +712,7 @@ async function applyRunEffect(
       if (localSent) ledger.markRefused(runId, t.seq, lease);
       if (err instanceof BulkClaimLost) return { kind: 'lost' };
       if (err instanceof BulkWriterHalt) return { kind: 'halt', reason: err.reason };
+      if (err instanceof BulkWriterStopped) return { kind: 'stopped' };
       if (err instanceof BulkRedirectError) return { kind: 'redirect' };
       if (err instanceof BulkSecretError) return { kind: 'secret' };
       return { kind: 'write_failed' };
@@ -690,7 +756,17 @@ async function rollBack(
       // Taken back with the stamp the row held before the run wrote it. A row the run deleted is
       // re-created, and its recorded stamp may be older than the row it removed: `unknown` beside
       // it (`recreatedGrants`).
-      await writer.write(t.key, t.expected, undefined, undefined, t.change === 'delete' ? recreatedGrants(t.beforeGrants) : t.beforeGrants);
+      let restored = true;
+      try {
+        await writer.write(t.key, t.expected, undefined, undefined, t.change === 'delete' ? recreatedGrants(t.beforeGrants) : t.beforeGrants);
+      } catch {
+        // A writer can land the write and throw after it, as forwards: read again, and book the
+        // target taken back where it holds its value from before the run; otherwise it stays one
+        // to check by hand.
+        const again = await writer.read(t.key, null);
+        restored = again !== 'path_changed' && again !== 'foreign' && sameImage(again, t.expected);
+      }
+      if (!restored) { complete = false; continue; }
       const booked = recorded ? ledger.recordRolledBack(run, t.seq, now(), lease) : ledger.recordUnrecordedSettled(run.id, t.seq, now(), lease);
       if (booked === 'lease') return displaced;
     } catch {

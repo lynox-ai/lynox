@@ -9,6 +9,7 @@ function freshDb(): Database.Database {
   const db = new BetterSqlite3(':memory:');
   db.exec(`
     CREATE TABLE deleted_threads (id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE TABLE allowed_link_targets (key TEXT NOT NULL, address TEXT NOT NULL, source TEXT NOT NULL, at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (key, address));
     CREATE TABLE threads (
       created_by TEXT,
       id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', model_tier TEXT NOT NULL DEFAULT 'balanced', model_tier_source TEXT NOT NULL DEFAULT 'unknown',
@@ -87,6 +88,15 @@ describe('escalateToUser (the Agent→User escalation primitive, Slice B3)', () 
     const pushed = notify.mock.calls[0]![0] as NotificationMessage;
     expect(pushed.data).toMatchObject({ taskId: 'task-1', threadId: 'escalation-task-1' });
     expect(pushed.priority).toBe('high');
+  });
+
+  it('sends a report for the owner alone to the owner\'s devices, with its thread and without one', () => {
+    escalateToUser(store, router, { key: 'task-o', title: '\u2717 Report', opener: 'What happened?', body: 'Step 3 failed', audience: 'owner' });
+    escalateToUser(null, router, { key: 'task-p', title: '\u2717 Report', opener: 'What happened?', body: 'Step 3 failed', audience: 'owner' });
+    expect(notify.mock.calls.map(([m]) => (m as NotificationMessage).audience)).toEqual(['owner', 'owner']);
+    // Control: without it, every device, as an escalation always went.
+    escalateToUser(store, router, { key: 'task-q', title: '\u2717 Report', opener: 'What happened?', body: 'Step 3 failed' });
+    expect((notify.mock.calls[2]![0] as NotificationMessage).audience).toBeUndefined();
   });
 
   it('never lands the owner\'s detail in a thread a mandate holds — a bare push instead', () => {

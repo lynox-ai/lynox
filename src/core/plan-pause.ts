@@ -19,8 +19,12 @@ import type Database from 'better-sqlite3';
 import type { NotificationMessage } from './notification-router.js';
 import type { NoticeLanguage } from './notice-language.js';
 import type { RequestPrincipal } from './request-principal.js';
-import { MANDATE_TAG_PREFIX, planAuthorshipOfWorkflow, planMandate, planMembers, principalHasEnded } from './request-principal.js';
+import {
+  MANDATE_TAG_PREFIX, creatorCovered, editorCovered, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate, planMembers, principalHasEnded,
+} from './request-principal.js';
 import { processErrorText } from './error-egress.js';
+import { liveIn } from './mandate-ends.js';
+import type { NewPlanRefusalKind } from './workflow-stamp.js';
 
 /**
  * On since the owner can take a plan over from the view (641c-2): a pause without a way out would
@@ -68,6 +72,12 @@ export interface PausedFor {
   readonly closedPrompt: boolean;
   /** Set by the advance warning before an end. */
   readonly warned?: boolean | undefined;
+  /**
+   * When this entry was written (unix seconds, the `nowS` of the pause that added it; a later pause
+   * of the same mandate keeps it). Its roles are the marks as they stood then, so a takeover after
+   * it (`covered_at`) covers them (`plan-takeover.ts`). Missing on an entry written before the field.
+   */
+  readonly recordedAt?: number | undefined;
 }
 
 /** A `mandate_ends` row. */
@@ -170,12 +180,16 @@ export function consentLetsThrough(row: Pick<PausePlanRow, 'effect' | 'confirmed
   return !(unstamped && (row.edited_by ?? row.created_by ?? '').startsWith(MANDATE_TAG_PREFIX));
 }
 
-/** The roles a member has on one side of the plan, from that side's columns. */
+/**
+ * The roles a member has on one side of the plan, from that side's columns. A mark the owner took
+ * over (its covered copy, `creatorCovered`/`editorCovered`) is the owner's now and gives no role.
+ */
 function rolesOn(a: WorkflowAuthorRow, member: Extract<RequestPrincipal, { kind: 'mandate' }>, side: 'trigger' | 'workflow'): PauseRole[] {
   const tag = `${MANDATE_TAG_PREFIX}${member.email}`;
+  const cover = planAuthorshipOf(a);
   const roles: PauseRole[] = [];
-  if (a.created_by === tag && a.created_mandate_id === (member.mandateId ?? null)) roles.push(side === 'trigger' ? 'created' : 'workflow-created');
-  if (a.mandate_editor === tag && a.mandate_editor_id === (member.mandateId ?? null)) roles.push(side === 'trigger' ? 'edited' : 'workflow-edited');
+  if (a.created_by === tag && a.created_mandate_id === (member.mandateId ?? null) && !creatorCovered(cover)) roles.push(side === 'trigger' ? 'created' : 'workflow-created');
+  if (a.mandate_editor === tag && a.mandate_editor_id === (member.mandateId ?? null) && !editorCovered(cover)) roles.push(side === 'trigger' ? 'edited' : 'workflow-edited');
   return roles;
 }
 
@@ -277,7 +291,7 @@ export function writePause(db: Database.Database, id: string, entries: readonly 
     const { entries: before, broken } = pausedForOf(stored.paused_for);
     if (broken) process.stderr.write(`[lynox] plan ${id}: the record of who ended could not be read and is written again\n`);
     const merged = [...before];
-    for (const e of entries) if (!merged.some((m) => m.mandateId === e.mandateId)) merged.push(e);
+    for (const e of entries) if (!merged.some((m) => m.mandateId === e.mandateId)) merged.push({ ...e, recordedAt: nowS });
     if (broken || merged.length !== before.length) {
       db.prepare('UPDATE triggers SET paused_for = ? WHERE id = ?').run(JSON.stringify(merged), id);
     }
@@ -323,7 +337,11 @@ export type PausedDoneWorkflow =
   | { readonly kind: 'unknown' }
   // Read only for a person with access, whose new plan on it would be refused (`scheduleRefusal`):
   // its mark is another live person's, or its marks cannot be read (U-489).
-  | { readonly kind: 'foreign' | 'unreadable'; readonly workflowId: string; readonly name: string | null };
+  | { readonly kind: 'foreign' | 'unreadable'; readonly workflowId: string; readonly name: string | null }
+  // A new plan on it would be refused for what the workflow is (`newPlanRefusalKind`), for whoever
+  // reads: not saved in the library, asks for more than an answer, or waits for the owner's review
+  // of its steps (where the reader's create path refuses that). `owner`: the reader is the owner.
+  | { readonly kind: NewPlanRefusalKind; readonly workflowId: string; readonly name: string | null; readonly owner: boolean };
 
 /** The reads `pausedDoneWorkflow` needs: the workflow as `RunHistory` answers it, and `MandateEnds.isLive`. */
 export interface PausedDoneWorkflowReader {
@@ -336,6 +354,13 @@ export interface PausedDoneWorkflowReader {
    * or null. Absent for the owner, who may plan on any workflow.
    */
   scheduleRefusal?: ((workflowId: string) => 'foreign' | 'unreadable' | null) | undefined;
+  /**
+   * Why a new plan on this workflow would be refused for what it is (`newPlanRefusalKind`, the rule
+   * `task_create` and `POST /api/tasks` refuse by), as this reader's create path asks it, or null.
+   */
+  newPlanRefusal?: ((workflowId: string) => NewPlanRefusalKind | null) | undefined;
+  /** Whether the reader is the owner: the way a refusal names differs for the owner. */
+  owner?: boolean | undefined;
 }
 
 /** The reader from the engine's stores; null when either is missing, so the case reads `unknown`. */
@@ -343,13 +368,17 @@ export function pausedDoneReaderOf(
   history: Pick<PausedDoneWorkflowReader, 'getWorkflowExact' | 'getWorkflowAuthorship'> | null | undefined,
   ends: { isLive(mandateId: string): boolean } | null | undefined,
   scheduleRefusal?: PausedDoneWorkflowReader['scheduleRefusal'],
+  newPlanRefusal?: PausedDoneWorkflowReader['newPlanRefusal'],
+  owner?: boolean,
 ): PausedDoneWorkflowReader | null {
   if (!history || !ends) return null;
   return {
     getWorkflowExact: (id) => history.getWorkflowExact(id),
     getWorkflowAuthorship: (id) => history.getWorkflowAuthorship(id),
-    isLive: (id) => ends.isLive(id),
+    isLive: liveIn(ends),
     scheduleRefusal,
+    newPlanRefusal,
+    owner,
   };
 }
 
@@ -379,7 +408,16 @@ export function pausedDoneWorkflow(
     } catch {
       kind = 'unreadable';
     }
-    return kind === null ? other : { kind, workflowId: id, name: nameOf() };
+    if (kind !== null) return { kind, workflowId: id, name: nameOf() };
+    // Then what the workflow is: a new plan on it would be refused for that, whoever sets it up (U-522).
+    // A definition that cannot be read leaves the case as it was: the create path decides then.
+    let refusal: NewPlanRefusalKind | null;
+    try {
+      refusal = reader.newPlanRefusal?.(id) ?? null;
+    } catch {
+      refusal = null;
+    }
+    return refusal === null ? other : { kind: refusal, workflowId: id, name: nameOf(), owner: reader.owner === true };
   };
   // The marks decide; the definition only names the workflow, so it is read after the decision.
   // Marks that are not there (no row, or no store to read them from) are not known.
@@ -411,9 +449,51 @@ const PAUSED_DONE_UNREADABLE_WAY = 'lynox could not read who set up its workflow
 export const PAUSED_DONE_FOREIGN_API = 'completed and paused because an access ended; it cannot be taken over or run again. Its workflow was set up or last changed by another person with access, so you cannot create a new plan on it; to run it again, ask the owner to create one, or have lynox write a workflow of your own for this task in chat.';
 export const PAUSED_DONE_UNREADABLE_API = 'completed and paused because an access ended; it cannot be taken over or run again. lynox cannot read who set up its workflow, so only the owner may create a new plan on it; to run it again, ask them to, or have lynox write a workflow of your own for this task in chat.';
 
-/** That end for a refused case, or null when a new plan is the way (U-489). */
+/**
+ * The ends of the sentence where a new plan on the workflow would be refused for what it is (U-522):
+ * for the model, which tells the user; the owner's way and a person with access's differ where the
+ * owner acts on the workflow itself.
+ */
+const PAUSED_DONE_NOT_SAVED_WAY = 'Its workflow is not saved in the workflow library, so no new plan can be created on it; if it should run again, offer to save it to the library, then to set up a new plan.';
+const PAUSED_DONE_ASKS_MORE_WAY = 'Its workflow may ask for more than an answer from the owner while it runs, which only works in chat, so no plan can run it on a schedule; if it should run again, offer to start it in chat when the user needs it, or to change it so a plan can run it and then set up a new plan.';
+const PAUSED_DONE_ASKS_MORE_HELPER_WAY = 'Its workflow may ask for more than an answer from the owner while it runs, which only works in chat, so no plan can run it on a schedule; if it should run again, offer to start it in chat when the user needs it, or tell them to ask the owner to have lynox change it so a plan can run it; after that they can create a new plan.';
+const PAUSED_DONE_AWAITS_STAMP_WAY = 'Its workflow is waiting for the owner to review its steps, so no new plan can be created on it yet; if it should run again, ask the user to review and confirm them under Automation → Workflows with "Review steps", then offer to set up a new plan.';
+// The chat refuses this to a person with access too; the page does not, and creates the plan (U-522 c).
+const PAUSED_DONE_AWAITS_STAMP_HELPER_WAY = 'Its workflow is waiting for the owner to review its steps, so no new plan can be created on it in chat yet; if it should run again, tell them to ask the owner to review and confirm its steps; the page under Triggers still lets them create the plan.';
+
+/** The API's refusal for those cases: the person reads it themselves (U-522). */
+const PAUSED_DONE_API = 'completed and paused because an access ended; it cannot be taken over or run again.';
+export const PAUSED_DONE_NOT_SAVED_API = `${PAUSED_DONE_API} Its workflow is not saved in the workflow library, so no new plan can be created on it; to run it again, ask lynox in chat to save it to the library, then create a new plan.`;
+export const PAUSED_DONE_ASKS_MORE_API = `${PAUSED_DONE_API} Its workflow may ask for more than an answer from you while it runs. That only works in chat, so no plan can run it on a schedule; to run it again, start it in chat when you need it, or have lynox change it in chat so a plan can run it, then create a new plan.`;
+export const PAUSED_DONE_ASKS_MORE_HELPER_API = `${PAUSED_DONE_API} Its workflow may ask for more than an answer from the owner while it runs. That only works in chat, so no plan can run it on a schedule; to run it again, start it in chat when you need it, or ask the owner to have lynox change it so a plan can run it; after that you can create a new plan.`;
+export const PAUSED_DONE_AWAITS_STAMP_API = `${PAUSED_DONE_API} Its workflow is waiting for you to review its steps, so no new plan can be created on it yet; to run it again, review and confirm them under Automation → Workflows with "Review steps", then create a new plan.`;
+
+/** That end for a refused case, or null when a new plan is the way (U-489, U-522). */
 export function pausedDoneRefusedWay(c: PausedDoneWorkflow): string | null {
-  return c.kind === 'foreign' ? PAUSED_DONE_FOREIGN_WAY : c.kind === 'unreadable' ? PAUSED_DONE_UNREADABLE_WAY : null;
+  switch (c.kind) {
+    case 'foreign': return PAUSED_DONE_FOREIGN_WAY;
+    case 'unreadable': return PAUSED_DONE_UNREADABLE_WAY;
+    case 'not_saved': return PAUSED_DONE_NOT_SAVED_WAY;
+    case 'asks_more': return c.owner ? PAUSED_DONE_ASKS_MORE_WAY : PAUSED_DONE_ASKS_MORE_HELPER_WAY;
+    case 'awaits_stamp': return c.owner ? PAUSED_DONE_AWAITS_STAMP_WAY : PAUSED_DONE_AWAITS_STAMP_HELPER_WAY;
+    default: return null;
+  }
+}
+
+/**
+ * The API's whole refusal for a case where a new plan would be refused, or null where a new plan is
+ * the way. The page reads the case at the plan, so only the owner reads a workflow that waits for
+ * its review there (U-522 c).
+ */
+export function pausedDoneRefusedApi(c: PausedDoneWorkflow): string | null {
+  switch (c.kind) {
+    case 'foreign': return PAUSED_DONE_FOREIGN_API;
+    case 'unreadable': return PAUSED_DONE_UNREADABLE_API;
+    case 'not_saved': return PAUSED_DONE_NOT_SAVED_API;
+    case 'asks_more': return c.owner ? PAUSED_DONE_ASKS_MORE_API : PAUSED_DONE_ASKS_MORE_HELPER_API;
+    case 'awaits_stamp': return PAUSED_DONE_AWAITS_STAMP_API;
+    default: return null;
+  }
 }
 
 /** What this case adds to a sentence for the model or an API reader, never with the workflow's name. */

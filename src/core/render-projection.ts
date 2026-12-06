@@ -149,6 +149,9 @@ export interface RenderedMessage {
   /** Set when this row is a B-full failure note — the client renders a
    *  localized banner from `note.code` instead of `content`. */
   note?: DisplayNoteMarker;
+  /** On a user row: the key the chat client gave this message (`ChatRunIdempotency`), when it
+   *  sent one. The client recognises its own message by it after a reload. */
+  client_key?: string;
   created_at: string;
 }
 
@@ -456,6 +459,7 @@ export function projectMessages(
         seq: r.seq,
         role: 'user',
         content: text,
+        ...(typeof r.client_key === 'string' ? { client_key: r.client_key } : {}),
         created_at: r.created_at,
       });
       continue;
@@ -464,8 +468,10 @@ export function projectMessages(
     // role === 'assistant'
     // B-full failure note: a display-only assistant row whose content is a
     // structured marker. Emit it as `note` (localized client-side) rather than
-    // running it through the normal text/block projection.
-    const note = parseDisplayNote(r.content_json);
+    // running it through the normal text/block projection. Only a display-only row is read as a
+    // note: the engine writes every note that way (`appendDisplayNotes`), and an ordinary
+    // answer row is never read as a note, whatever its content looks like.
+    const note = r.display_only === 1 ? parseDisplayNote(r.content_json) : null;
     if (note) {
       out.push({ seq: r.seq, role: 'assistant', content: '', note, created_at: r.created_at });
       continue;

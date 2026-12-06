@@ -25,7 +25,7 @@ import { WorkerLoop } from './worker-loop.js';
 import { ApiStore } from './api-store.js';
 import { createToolContext, applyNetworkPolicy } from './tool-context.js';
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
-import { bulkPlanTool, bulkStatusTool } from '../tools/builtin/bulk.js';
+import { bulkPlanTool, bulkStatusTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
@@ -98,6 +98,7 @@ function client(opts: { attach?: boolean; refuse?: StoreAttachRefusal; rateLimit
       return opts.connection?.() ?? { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: () => opts.rateLimit ?? null,
+    rateLimitFreesInMs: () => null,
     scan: detectSecretInContent,
     connectedAccount: () => false,
     recordRead: opts.recordRead ?? null,
@@ -825,6 +826,63 @@ describe('the preview effect', () => {
   });
 });
 
+// ── A halt under the trigger's run lease ─────────────────────────────────────
+
+describe('a preview halt under the trigger\'s run lease', () => {
+  /** A run whose host the loop cannot reach: the preview halts it as unavailable. */
+  const unreachable = (extra: Partial<BulkPreviewDeps>): BulkPreviewDeps =>
+    ({ ledger, clientFor: () => null, budget: new BulkHostBudget(10_000, 0), sleep: noSleep, ...extra });
+
+  it('a loop that no longer holds the lease writes no halt and says it was displaced', async () => {
+    const runId = planRun([{ target: url(0), after: { price: '1.00' } }]);
+    const out = await runBulkPreview(runId, unreachable({ underLease: () => false }));
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(runId)!.haltReason).toBeNull();
+  });
+
+  it('a loop that holds the lease halts the run, with the halt written inside the lease', async () => {
+    const runId = planRun([{ target: url(0), after: { price: '1.00' } }]);
+    const seen: Array<string | null> = [];
+    const out = await runBulkPreview(runId, unreachable({
+      underLease: (write) => { seen.push(ledger.getStatus(runId)!.haltReason); write(); seen.push(ledger.getStatus(runId)!.haltReason); return true; },
+    }));
+    expect(out.status).toBe('halted');
+    expect(out.displaced).toBeUndefined();
+    // Not halted before the lease was asked, halted by the write it was handed.
+    expect(seen).toEqual([null, BULK_HALT_REASONS.unavailable]);
+  });
+});
+
+describe('an owner\'s stop another engine process wrote while this one reads', () => {
+  it('ends the read before its next request', async () => {
+    const s = shop();
+    const restore = serve(s);
+    const other = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+    try {
+      const runId = planRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '1.00' } })));
+      const real = client();
+      let gets = 0;
+      const stopping: ExternalClient = {
+        get sent() { return real.sent; },
+        track: real.track.bind(real),
+        async get(u, sig) {
+          gets++;
+          // The loop that lost the lease, in the other process, writes the owner's stop as it is told it.
+          new BulkLedger(other, null).haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner);
+          return real.get(u, sig);
+        },
+      } as ExternalClient;
+      const out = await runBulkPreview(runId, previewDeps(stopping));
+      expect(gets).toBe(1);
+      expect(out.status).toBe('halted');
+      expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    } finally {
+      other.close();
+      restore();
+    }
+  });
+});
+
 // ── The checksum ─────────────────────────────────────────────────────────────
 
 describe('the approval checksum of an external run', () => {
@@ -883,7 +941,10 @@ function workerFor(opts: { ack?: boolean; token?: string | null; costUsd?: numbe
     getSecretStore: () => ({ resolve: (k: string) => (k === 'SHOP_TOKEN' ? token : opts.secrets?.[k] ?? null) }),
     getToolContext: () => ({ ...createToolContext({}), vaultNameBindings: bindingsAsMigrated(apiStore) }),
     getAuditLog: () => opts.auditLog ?? null,
-    getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => { opts.beforeRearm?.(); return triggers.updateFields(id, p); } }),
+    getRunHistory: () => ({
+      updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => { opts.beforeRearm?.(); return triggers.updateFields(id, p, o); },
+      underTriggerLease: triggers.underLease.bind(triggers),
+    }),
     getUserConfig: () => ({}),
     getEngineDb: () => null,
     getMandateEnds: () => null,
@@ -906,7 +967,7 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
     writeFileSync(join(ws, 'src.json'), JSON.stringify([{ target: url(0), after: { price: '15.00' } }]));
     const grant = { kind: 'mandate' as const, email: 'helper@example.invalid', mandateId: 'grant-1' };
     const agent = { toolContext: { bulkLedger: ledger }, currentThreadId: 'thread-1', principal: grant } as unknown as IAgent;
-    const planned = await bulkPlanTool.handler({ target_system: 'http', target_host: HOST, source_file: 'src.json' }, agent);
+    const planned = await bulkPlanAnswer({ target_system: 'http', target_host: HOST, source_file: 'src.json' }, agent);
     const runId = /Bulk run ([0-9a-f-]{36})/.exec(planned)![1]!;
     expect(engineDb.getDb().prepare('SELECT created_by, principal, mandate_id FROM bulk_runs WHERE id = ?').get(runId))
       .toEqual({ created_by: 'thread-1', principal: 'mandate:helper@example.invalid', mandate_id: 'grant-1' });
@@ -924,7 +985,7 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         { target: url(1), after: { price: '12.00' } },
       ]));
       const agent = { toolContext: { bulkLedger: ledger }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
-      const planned = await bulkPlanTool.handler({ target_system: 'http', target_host: 'SHOP.example.com.', source_file: 'src.json' }, agent);
+      const planned = await bulkPlanAnswer({ target_system: 'http', target_host: 'SHOP.example.com.', source_file: 'src.json' }, agent);
       expect(planned).toContain('Nothing is read either until the user starts it outside this chat.');
       expect(planned).toContain('phase planned');
       expect(planned).toContain(`Halted: ${BULK_HALT_REASONS.awaitingStart}.`);
@@ -932,11 +993,11 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
       expect(s.requests).toEqual([]);
       const runId = /Bulk run ([0-9a-f-]{36})/.exec(planned)![1]!;
       // An external host has no rollback: an atomic external plan is refused.
-      expect(await bulkPlanTool.handler({ target_system: 'http', target_host: HOST, source_file: 'src.json', atomic: true }, agent))
+      expect(await bulkPlanAnswer({ target_system: 'http', target_host: HOST, source_file: 'src.json', atomic: true }, agent))
         .toMatch(/cannot be atomic/);
       // The owner starts it; while it reads, a second external plan is refused.
       expect(ledger.resumePreview(runId).ok).toBe(true);
-      expect(await bulkPlanTool.handler({ target_system: 'http', target_host: HOST, source_file: 'src.json' }, agent)).toMatch(/another external dry run/);
+      expect(await bulkPlanAnswer({ target_system: 'http', target_host: HOST, source_file: 'src.json' }, agent)).toMatch(/another external dry run/);
 
       const apiStore = new ApiStore();
       apiStore.register({
@@ -963,7 +1024,10 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         getSecretStore: () => ({ resolve: (k: string) => (k === 'SHOP_TOKEN' ? TOKEN : null) }),
         getToolContext: () => ({ ...createToolContext({}), vaultNameBindings: bindingsAsMigrated(apiStore) }),
         getAuditLog: () => null,
-        getRunHistory: () => ({ updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1]) => triggers.updateFields(id, p) }),
+        getRunHistory: () => ({
+          updateTrigger: (id: string, p: Parameters<TriggerStore['updateFields']>[1], o?: Parameters<TriggerStore['updateFields']>[2]) => triggers.updateFields(id, p, o),
+          underTriggerLease: triggers.underLease.bind(triggers),
+        }),
         getUserConfig: () => ({}),
         getEngineDb: () => null,
         getMandateEnds: () => null,

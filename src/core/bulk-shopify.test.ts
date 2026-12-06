@@ -37,13 +37,14 @@ import { shopifyConnectedBy, shopifyMediaAccess, shopifyBeforeImage, shopifyCont
 import { SHOPIFY_READ_DOCUMENTS, shopifyProductReadBody, shopifyProductWriteBody } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
 import { MARKUP_MAX_TAGS, canonicalHtml, htmlEqual, normalizeHtml } from './html-tree.js';
+import { MARKUP_RULE_VERSION } from './bulk-html.js';
 import { ApiStore } from './api-store.js';
 import { TriggerStore } from './trigger-store.js';
 import { SecretStore } from './secret-store.js';
 import { REMINDER_BODY_MAX, WorkerLoop } from './worker-loop.js';
 import { mintStorePass } from './store-pass.js';
 import { withListQuery, withShopifyApply, withShopifyRead, type ListQueryConstraints, type ShopifyReadPhase } from '../tools/permission-guard.js';
-import { bulkPlanTool } from '../tools/builtin/bulk.js';
+import { bulkPlanTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import type Anthropic from '@anthropic-ai/sdk';
 import { runBulkJudge, type BulkJudgeDeps } from './bulk-judge.js';
 import { SHOPIFY_CONTEXT_FIELDS, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
@@ -261,6 +262,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
       return { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: () => null,
+    rateLimitFreesInMs: () => null,
     scan,
     connectedAccount: () => true,
     recordRead: null,
@@ -384,6 +386,24 @@ describe('reading a store\'s product list narrowed by a filter', () => {
     const started = ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! });
     if (!started.ok) throw new Error(started.reason);
   }
+
+  it('a loop that no longer holds its trigger\'s run lease does not close the store\'s list it read, and says it was displaced', async () => {
+    groups();
+    const id = startedList(filtered({ vendor: 'Acme', product_type: 'Tee' }));
+    const out = await runBulkPreview(id, deps({ underLease: () => false }));
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null });
+    expect(ledger.getListRun(id)!.state).toBe('pending');
+  });
+
+  it('a loop that holds the lease closes the store\'s list with the write it handed the lease', async () => {
+    groups();
+    const id = startedList(filtered({ vendor: 'Acme', product_type: 'Tee' }));
+    const seen: Array<string | null> = [];
+    const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; } }));
+    expect(out.status).toBe('done');
+    expect(seen).toEqual([null, BULK_HALT_REASONS.listed]);
+  });
 
   it('is stored under the filtered form, and sends the filter in $q of every page and every grant', async () => {
     groups();
@@ -744,6 +764,30 @@ describe('reading a store\'s product list narrowed by a filter', () => {
     expect(s.requests).toEqual([]);
   });
 
+  it('a loop that no longer holds its trigger\'s run lease writes no halt on a withdrawn source and says it was displaced', async () => {
+    groups();
+    const id = planned(filtered({ vendor: 'Acme' }));
+    storedAs(id, { ...filtered({ vendor: 'Acme' }), filters: { tag: 'Acme' } });
+    start(id);
+    const out = await runBulkPreview(id, deps({ underLease: () => false }));
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)!.haltReason).toBeNull();
+    expect(minted).toEqual([]);
+    expect(s.requests).toEqual([]);
+  });
+
+  it('a loop that holds the lease halts a withdrawn source with the write it handed the lease', async () => {
+    groups();
+    const id = planned(filtered({ vendor: 'Acme' }));
+    storedAs(id, { ...filtered({ vendor: 'Acme' }), filters: { tag: 'Acme' } });
+    start(id);
+    const seen: Array<string | null> = [];
+    const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; } }));
+    expect(out.status).toBe('halted');
+    expect(out.displaced).toBeUndefined();
+    expect(seen).toEqual([null, BULK_HALT_REASONS.listFilterWithdrawn]);
+  });
+
   it('is refused by an engine from before the filter, which read a shopify source as every product', () => {
     // isOfferedListSource as it stood before the filtered form, verbatim but for the import names:
     // the filtered form is neither `shopify` nor a list form of its own, so the old engine halts.
@@ -835,6 +879,20 @@ describe('reading a listed store\'s before-images', () => {
     expect((await runBulkPreview(id, deps())).status).toBe('halted');
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.shopInactive);
     expect(s.requests).toHaveLength(1);
+  });
+
+  // An external run never creates (see bulk-external-apply.test.ts, „an external run never
+  // creates“): a listed product the store no longer has when it is read is refused, not planned
+  // as a product to add, so no undo of the run can remove one.
+  it('refuses a listed product the store no longer has when it is read, rather than planning a create', async () => {
+    const id = await listed(3);
+    s.productAnswer = (g) => (g === gid(20) ? { data: { product: null } } : undefined);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    const rows = engineDb.getDb().prepare('SELECT seq, change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id);
+    expect(rows).toEqual([
+      { seq: 0, change: 'update', error: null }, { seq: 1, change: 'invalid', error: 'not_found' }, { seq: 2, change: 'update', error: null },
+    ]);
+    expect(ledger.getStatus(id)!.changes.create).toBe(0);
   });
 });
 
@@ -942,7 +1000,7 @@ describe('the switch', () => {
 
 describe('bulk_plan with a Shopify source', () => {
   const agent = (): IAgent => ({ toolContext: { bulkLedger: ledger, apiStore: IMAGE_WRITING_STORE }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL }) as unknown as IAgent;
-  const plan = (input: Record<string, unknown>): Promise<string> => bulkPlanTool.handler(
+  const plan = (input: Record<string, unknown>): Promise<string> => bulkPlanAnswer(
     { target_system: 'http', target_host: HOST, source_list: { form: 'shopify', after: { title: 'x' } }, ...input } as Parameters<typeof bulkPlanTool.handler>[0], agent(),
   );
 
@@ -1079,8 +1137,8 @@ describe('bulk_plan with a Shopify source', () => {
   it('refuses a write method', async () => {
     vi.stubEnv(FLAG, '1');
     try {
-      expect(await plan({ write_method: 'PATCH' })).toMatch(/does not take write_method/);
-      expect(await plan({ source_list: { form: 'shopify', after: { descriptionHtml: '<p>x</p>' } }, write_method: 'PATCH' })).toMatch(/does not take write_method/);
+      expect(await plan({ write_method: 'POST' })).toMatch(/does not take write_method/);
+      expect(await plan({ source_list: { form: 'shopify', after: { descriptionHtml: '<p>x</p>' } }, write_method: 'POST' })).toMatch(/does not take write_method/);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -1245,7 +1303,7 @@ describe('a product run\'s description classified as HTML (PRD shopify-preset §
   const REFORMATTED = '<P>x<br/></P>';
   const CANONICAL = '<p>x<br></p>';
   /** One product listed and read, then set back to unread with a description in its planned after-state. */
-  async function unreadWithDescription(): Promise<[string, number]> {
+  async function unreadWithDescription(after: Record<string, unknown> = { seo_title: null, seo_description: 'D1', descriptionHtml: CANONICAL }): Promise<[string, number]> {
     vi.stubEnv(FLAG, '1');
     fill(1);
     const id = startedList();
@@ -1256,9 +1314,31 @@ describe('a product run\'s description classified as HTML (PRD shopify-preset §
     const db = engineDb.getDb();
     db.prepare(`UPDATE bulk_runs SET phase = 'planned', halt_reason = NULL WHERE id = ?`).run(id);
     db.prepare('UPDATE bulk_targets SET before = NULL, change = ?, after_planned = ? WHERE run_id = ? AND seq = ?')
-      .run('update', engineDb.enc(JSON.stringify({ seo_title: null, seo_description: 'D1', descriptionHtml: CANONICAL })), id, seq);
+      .run('update', engineDb.enc(JSON.stringify(after)), id, seq);
     return [id, seq];
   }
+
+  it('shows only the other field as changed when the product holds the description in another form', async () => {
+    const [id, seq] = await unreadWithDescription({ seo_title: 'Neu', seo_description: 'D1', descriptionHtml: CANONICAL });
+    expect(ledger.recordRead(id, seq, { before: { seo_title: null, seo_description: 'D1', descriptionHtml: REFORMATTED } })).toBe(true);
+    const [t] = ledger.getPreview(id);
+    expect(t!.change).toBe('update');
+    expect(t!.diff).toEqual({ kind: 'fields', fields: [{ field: 'seo_title', before: null, after: 'Neu' }] });
+    expect(t!.changedFields).toBe(1);
+    expect(t!.sentUnchanged).toEqual(['descriptionHtml', 'seo_description']);
+  });
+
+  it('still shows a description with one character changed as changed', async () => {
+    const [id, seq] = await unreadWithDescription({ seo_title: 'Neu', seo_description: 'D1', descriptionHtml: '<p>y<br></p>' });
+    expect(ledger.recordRead(id, seq, { before: { seo_title: null, seo_description: 'D1', descriptionHtml: REFORMATTED } })).toBe(true);
+    const [t] = ledger.getPreview(id);
+    expect(t!.diff).toEqual({ kind: 'fields', fields: [
+      { field: 'descriptionHtml', before: REFORMATTED, after: '<p>y<br></p>' },
+      { field: 'seo_title', before: null, after: 'Neu' },
+    ] });
+    expect(t!.changedFields).toBe(2);
+    expect(t!.sentUnchanged).toEqual(['seo_description']);
+  });
 
   it('is unchanged at the preview when the product holds the planned description in another form', async () => {
     const [id, seq] = await unreadWithDescription();
@@ -1784,7 +1864,7 @@ describe('applying a Shopify run', () => {
     // the run held back: the halt holds the lease in the same statement, as every other one does.
     describe('a loop that lost its lease before a Shopify run is held back', () => {
       /** The run approved; its lease taken by loop B, then over by loop A once B's lapsed. */
-      const takenOver = (id: string, approvedTrigger: string): { triggerId: string; holder: string } => {
+      const takenOver = (approvedTrigger: string): { triggerId: string; holder: string } => {
         const triggers = new TriggerStore(engineDb);
         const later = new Date(Date.now() + 15 * 60_000).toISOString();
         expect(triggers.claimLease(approvedTrigger, 'B', later, new Date().toISOString())).toBe('claimed');
@@ -1828,7 +1908,7 @@ describe('applying a Shopify run', () => {
       ];
       it.each(cases)('records no halt on the other loop\'s run and pushes nothing: %s', async (_what, setup) => {
         const { id, grant } = await setup();
-        const lease = takenOver(id, approved(id));
+        const lease = takenOver(approved(id));
         const product = JSON.stringify(s.products.get(10));
         const out = await runBulkEffect(id, 'bulk_apply', {
           ledger, trailFor: () => null, lease, shopifyGrantOf: (host) => (host === HOST ? grant : undefined),
@@ -2216,7 +2296,106 @@ describe('applying a Shopify run', () => {
       expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
       // The read was granted and sent; the write was left out of the phase, not the run.
       expect(s.requests.map((r) => r.variables)).toEqual([{ id: gid(10) }]);
-      expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [gid(10)], writes: [] });
+      expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [gid(10)], writes: [], markupRuleChanged: false });
+    });
+
+    describe('a run previewed under an older markup rule', () => {
+      const ruleVersion = (id: string): unknown =>
+        (engineDb.getDb().prepare('SELECT markup_rule_version AS v FROM bulk_runs WHERE id = ?').get(id) as { v: unknown }).v;
+      const setRuleVersion = (id: string, v: number | null): void => {
+        engineDb.getDb().prepare('UPDATE bulk_runs SET markup_rule_version = ? WHERE id = ?').run(v, id);
+      };
+
+      it('keeps the rule version the preview showed the values under', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        expect(ruleVersion(id)).toBe(MARKUP_RULE_VERSION);
+      });
+
+      it('halts with its own cause and sends nothing when the current rule refuses a value', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        // What a stricter rule now refuses, in a run whose preview ran under the rule before it.
+        plant(id, gid(10), { descriptionHtml: `<p>x</p>${SCRIPT}` });
+        setRuleVersion(id, MARKUP_RULE_VERSION - 1);
+        approvedOne(id);
+        s.requests.length = 0;
+        const first = await apply(id) as { status: string; summary?: string; pushSummary?: string };
+        expect(first.status).toBe('refused');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.markupRuleChanged, applied: 0 });
+        // The summary says nothing was written and the way on; the push takes the short form.
+        expect(first.summary).toContain(BULK_NOTICES.en.markupRuleChanged(true));
+        expect(first.pushSummary).toContain(BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS.markupRuleChanged));
+        // Halted before the writer is built: not even the read leaves.
+        expect(s.requests).toEqual([]);
+        expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
+        // The current rule, never the run's older one: the write is still left out.
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: true });
+        // A resume meets the same halt.
+        expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 1 })).toMatchObject({ ok: true });
+        expect((await apply(id)).status).toBe('refused');
+        expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.markupRuleChanged);
+        expect(s.requests).toEqual([]);
+        // Where an earlier pass of the run wrote a target, the summary says what was written stays.
+        engineDb.getDb().prepare('UPDATE bulk_runs SET targets_applied = 1 WHERE id = ?').run(id);
+        expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 1 })).toMatchObject({ ok: true });
+        const later = await apply(id) as { status: string; summary?: string };
+        expect(later.summary).toContain(BULK_NOTICES.en.markupRuleChanged(false));
+        expect(s.requests).toEqual([]);
+      });
+
+      it('does not name a value the run already wrote as the cause of a halt', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: `<p>x</p>${SCRIPT}` });
+        setRuleVersion(id, null);
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: true });
+        // Written in an earlier pass: left out as before, and not the cause of a halt.
+        engineDb.getDb().prepare("UPDATE bulk_targets SET applied_at = '2026-12-03T10:00:00.000Z' WHERE run_id = ?").run(id);
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
+      });
+
+      it('halts a run from before the version was kept only where the current rule refuses a value, with the same cause', async () => {
+        fill(1);
+        const refused = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(refused, gid(10), { descriptionHtml: `<p>x</p>${SCRIPT}` });
+        setRuleVersion(refused, null);
+        approvedOne(refused);
+        s.requests.length = 0;
+        expect((await apply(refused)).status).toBe('refused');
+        expect(ledger.getStatus(refused)).toMatchObject({ haltReason: BULK_HALT_REASONS.markupRuleChanged, applied: 0 });
+        expect(s.requests).toEqual([]);
+      });
+
+      it('writes a run from before the version was kept as before, when the current rule passes its values', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        setRuleVersion(id, null);
+        approvedOne(id);
+        expect((await apply(id)).status).not.toBe('halted');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: null, applied: 1 });
+        expect(s.products.get(10)!['descriptionHtml']).toBe('<p>x</p>');
+      });
+
+      it('keeps a run\'s checksum whatever version it holds, none included', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        const kept = ledger.computeChecksum(id);
+        setRuleVersion(id, null);
+        expect(ledger.computeChecksum(id)).toBe(kept);
+        setRuleVersion(id, MARKUP_RULE_VERSION - 1);
+        expect(ledger.computeChecksum(id)).toBe(kept);
+      });
+
+      it('takes no version from the approval, and an approval does not change it', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        setRuleVersion(id, MARKUP_RULE_VERSION - 1);
+        // Whatever the approving side sends along, the run keeps what its preview set.
+        const params = { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1, markupRuleVersion: MARKUP_RULE_VERSION, markup_rule_version: MARKUP_RULE_VERSION };
+        expect(ledger.approve(id, params)).toMatchObject({ ok: true });
+        expect(ruleVersion(id)).toBe(MARKUP_RULE_VERSION - 1);
+      });
     });
 
     it('marks an undo whose read-back holds markup it did not send, though its before-image holds that markup (#12)', async () => {
@@ -2456,12 +2635,66 @@ describe('approving a Shopify run', () => {
     return id;
   };
 
-  it('writes an unmeasured form: confirmed by name, one target before its own probe', async () => {
+  /** Replaces one writing target's change and approved after-state, as a planner could have stored them; its seq. */
+  const plantTarget = (id: string, change: string, after: Record<string, unknown>): number => {
+    const seq = (engineDb.getDb().prepare("SELECT seq FROM bulk_targets WHERE run_id = ? AND change = 'update' ORDER BY seq LIMIT 1").get(id) as { seq: number }).seq;
+    engineDb.getDb().prepare('UPDATE bulk_targets SET change = ?, after_planned = ? WHERE run_id = ? AND seq = ?')
+      .run(change, engineDb.enc(JSON.stringify(after)), id, seq);
+    return seq;
+  };
+
+  it('writes a measured form without a confirmation, and still one target before its own probe', async () => {
     const id = await previewed();
+    // The run changes only the SEO title; the unchanged description goes with it as the pair the body sends.
+    const afters = (engineDb.getDb().prepare("SELECT after_planned FROM bulk_targets WHERE run_id = ? AND change = 'update'").all(id) as { after_planned: string }[])
+      .map((r) => JSON.parse(engineDb.dec(r.after_planned)) as Record<string, unknown>);
+    expect(afters.length).toBeGreaterThan(0);
+    for (const a of afters) expect(Object.keys(a).sort()).toEqual(['seo_description', 'seo_title']);
+    expect(ledger.getStatus(id)!.writeForm).toBe('measured');
     const checksum = ledger.computeChecksum(id)!;
-    expect(ledger.approve(id, { checksum })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
-    expect(ledger.approve(id, { checksum, unmeasuredConfirmed: true, maxTargets: 2 })).toEqual({ ok: false, reason: 'probe_required', probe: { missing: [{ kind: 'shopify_product', cause: 'own_missing' }], step: null } });
+    expect(ledger.approve(id, { checksum, maxTargets: 2 })).toEqual({ ok: false, reason: 'probe_required', probe: { missing: [{ kind: 'shopify_product', cause: 'own_missing' }], step: null } });
+    expect(ledger.approve(id, { checksum, maxTargets: 1 })).toMatchObject({ ok: true });
+    // Its probe is its own: confirming it covers this run only, measured form or not, so the
+    // owner's page does not say it reaches later runs.
+    ledger.setPhase(id, ['approved'], 'writing');
+    const seq = (engineDb.getDb().prepare("SELECT seq FROM bulk_targets WHERE run_id = ? AND change = 'update' ORDER BY seq LIMIT 1").get(id) as { seq: number }).seq;
+    expect(ledger.claimTarget(id, seq)).toBe(true);
+    ledger.recordApplied({ id, kind: 'apply', sourceRunId: null }, seq, 'written');
+    ledger.halt(id, BULK_HALT_REASONS.maxTargets);
+    expect(ledger.probeKey(id)).not.toBeNull();
+    expect(ledger.probeWidens(id)).toBe(false);
+  });
+
+  it('writes an unmeasured form, a target that clears the title, only when confirmed by name', async () => {
+    const id = await previewed();
+    plantTarget(id, 'update', { title: null });
+    // One unmeasured target makes the run unmeasured, though the other target is a measured write.
+    expect(ledger.getStatus(id)!.total).toBe(2);
+    expect(ledger.getStatus(id)!.writeForm).toBe('unmeasured');
+    const checksum = ledger.computeChecksum(id)!;
+    expect(ledger.approve(id, { checksum, maxTargets: 1 })).toEqual({ ok: false, reason: 'unmeasured_unconfirmed' });
     expect(ledger.approve(id, { checksum, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+  });
+
+  it('leaves out a target the owner took out: the run is measured again', async () => {
+    const id = await previewed();
+    const seq = plantTarget(id, 'update', { title: null });
+    expect(ledger.getStatus(id)!.writeForm).toBe('unmeasured');
+    expect(ledger.deselectTarget(id, seq, { checksum: ledger.computeChecksum(id)! }).ok).toBe(true);
+    expect(ledger.getStatus(id)!.writeForm).toBe('measured');
+  });
+
+  it('counts a stored after-state that does not parse as unmeasured, rather than failing the status', async () => {
+    const id = await previewed();
+    const seq = (engineDb.getDb().prepare("SELECT seq FROM bulk_targets WHERE run_id = ? AND change = 'update' ORDER BY seq LIMIT 1").get(id) as { seq: number }).seq;
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ? WHERE run_id = ? AND seq = ?').run(engineDb.enc('{not json'), id, seq);
+    expect(ledger.getStatus(id)!.writeForm).toBe('unmeasured');
+  });
+
+  it('counts a target to create as unmeasured: the form only updates', async () => {
+    const id = await previewed();
+    plantTarget(id, 'create', { seo_title: 'Neu', seo_description: 'D1' });
+    expect(ledger.getStatus(id)!.writeForm).toBe('unmeasured');
   });
 
   it('is neither approved nor resumed while the store reads are switched off', async () => {
@@ -2572,6 +2805,21 @@ describe('a judged Shopify run', () => {
       const read = { status: 'halted' as const, gone: true as const, summary: 'Bulk preview stopped.' };
       const out = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => read });
       expect(out).toMatchObject({ status: 'halted', gone: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('passes on that its read found its loop no longer holding the trigger\'s run lease, and writes no halt', async () => {
+    fill(2);
+    vi.stubEnv(FLAG, '1');
+    try {
+      const id = await judgedRun();
+      expect(ledger.listUnread(id).length).toBeGreaterThan(0);
+      const read = { status: 'halted' as const, displaced: true as const, summary: 'Bulk preview stopped.' };
+      const out = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => read });
+      expect(out).toMatchObject({ status: 'halted', displaced: true });
+      expect(ledger.getStatus(id)!.haltReason).toBeNull();
     } finally {
       vi.unstubAllEnvs();
     }

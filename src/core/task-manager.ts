@@ -1201,14 +1201,18 @@ export class TaskManager {
    */
   recordTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; leaseHolder?: string | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
     //   in one transaction with the check: for a bulk run, whose loop another engine process may
     //   have taken over. Nothing is booked, and no retry scheduled, when it does not.
+    // @param opts.onLeaseLost Called when nothing was booked because the holder no longer holds
+    //   the lease, read in the same transaction: `false` alone also means "no retry", so a caller
+    //   that tells the owner about the run tells the two apart here.
     const holder = opts?.leaseHolder;
     if (holder !== undefined) {
       const booked = this.history.underTriggerLease(id, holder, () => this.#recordTaskRun(id, result, status, opts));
+      if (!booked.held) opts?.onLeaseLost?.();
       return booked.held && booked.value;
     }
     return this.#recordTaskRun(id, result, status, opts);

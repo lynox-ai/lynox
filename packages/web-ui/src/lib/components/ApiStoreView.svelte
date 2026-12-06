@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { getApiBase } from '../config.svelte.js';
 	import { getLocale, t, tf } from '../i18n.svelte.js';
+	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { apiDeleteNotice } from '../utils/api-delete-notice.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
@@ -144,12 +145,12 @@
 		error = '';
 		try {
 			const res = await fetch(`${getApiBase()}/api-profiles`);
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			const data = (await res.json()) as { profiles: ApiProfile[]; importWaiting?: ImportWait[] };
 			profiles = data.profiles;
 			importWaiting = data.importWaiting ?? [];
-		} catch {
-			error = t('common.load_failed');
+		} catch (e) {
+			error = loadFailedText(e);
 		}
 		loading = false;
 	}
@@ -302,6 +303,8 @@
 									<p data-testid="api-erasure-avert">{tf('apis.erasure_reconnected_avert', { who: view.who })}</p>
 								{:else if view.kind === 'connectedAgain'}
 									<p data-testid="api-erasure-avert">{t('apis.erasure_connected_again_avert')}</p>
+								{:else if view.kind === 'pending'}
+									<p data-testid="api-erasure-avert">{t('apis.erasure_pending_avert')}</p>
 								{/if}
 							{/if}
 							{#if viewLinks(view)}
@@ -317,7 +320,7 @@
 									<p data-testid="api-reconnect-not-yours">{t('apis.reconnect_not_yours')}</p>
 								{/if}
 							{/if}
-							{#if view.notice && view.kind !== 'pending'}
+							{#if view.notice}
 								{@const dates = { revoked: longDay(view.notice.revokedAt, getLocale()), earliest: longDay(view.notice.holdUntil, getLocale()), latest: longDay(view.notice.deadline, getLocale()) }}
 								<details data-testid="api-erasure-details">
 									<summary class="cursor-pointer text-text-subtle hover:text-text">{t('apis.erasure_details')}</summary>
@@ -327,6 +330,8 @@
 										<p class="mt-2" data-testid="api-erasure-reconnected">{tf('apis.erasure_reconnected_notice', { ...dates, who: view.who })}</p>
 									{:else if view.kind === 'connectedAgain'}
 										<p class="mt-2" data-testid="api-erasure-connected-again">{tf('apis.erasure_connected_again_notice', dates)}</p>
+									{:else if view.kind === 'pending'}
+										<p class="mt-2" data-testid="api-erasure-pending">{tf('apis.erasure_pending_notice', dates)}</p>
 									{/if}
 								</details>
 							{/if}

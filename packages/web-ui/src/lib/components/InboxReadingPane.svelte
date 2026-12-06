@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { FOREIGN_MAIL } from '../stores/link-policy.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { clickOutside } from '../utils/click-outside.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
@@ -166,12 +167,27 @@
 	};
 
 	/**
+	 * A fixed rule held back for the classifier's check, which did not see the mail as handled or
+	 * could not run: a rule on the sender because the receiving server did not confirm the mail's
+	 * sender, a rule on the list-id always. It is a fixed rule already, so no fixed rule is offered
+	 * for it.
+	 */
+	function unconfirmedFixed(w: InboxRuleWithheld): boolean {
+		return (w.matcherKind === 'from' || w.matcherKind === 'list_id')
+			&& (w.reason === 'rule_withheld_classifier' || w.reason === 'rule_withheld_unchecked');
+	}
+
+	/**
 	 * The hint's sentence, split around the rule's name so the name can link to the rule. A mandate
 	 * cannot create a rule, so where the sentence ends by offering a fixed rule, it reads the
 	 * variant that says the owner can.
 	 */
 	function withheldParts(w: InboxRuleWithheld): { before: string; name: string | null; after: string } {
-		const key = w.reason !== 'rule_withheld_sensitive' && isMandateSession() ? `${WITHHELD_KEYS[w.reason]}_mandate` : WITHHELD_KEYS[w.reason];
+		const key = unconfirmedFixed(w)
+			? (w.matcherKind === 'list_id'
+				? (w.reason === 'rule_withheld_classifier' ? 'inbox.rule_withheld_list_classifier' : 'inbox.rule_withheld_list_unchecked')
+				: (w.reason === 'rule_withheld_classifier' ? 'inbox.rule_withheld_unconfirmed_classifier' : 'inbox.rule_withheld_unconfirmed_unchecked'))
+			: w.reason !== 'rule_withheld_sensitive' && isMandateSession() ? `${WITHHELD_KEYS[w.reason]}_mandate` : WITHHELD_KEYS[w.reason];
 		if (w.name === null || w.name.length === 0) return { before: t(`${key}_unnamed`), name: null, after: '' };
 		const template = t(key);
 		const at = template.indexOf('{name}');
@@ -180,11 +196,13 @@
 	}
 
 	/**
-	 * A sensitive mail would be held back from a fixed rule too: no way to one is offered. Creating
+	 * A sensitive mail would be held back from a fixed rule too: no way to one is offered, nor for a
+	 * fixed rule held back for the classifier's check (on a sender or a list-id), which is one
+	 * already. Creating
 	 * a rule is the owner's, so a mandate's session is offered none either.
 	 */
 	function offersFixedRule(w: InboxRuleWithheld): boolean {
-		return w.reason !== 'rule_withheld_sensitive' && !isMandateSession();
+		return w.reason !== 'rule_withheld_sensitive' && !unconfirmedFixed(w) && !isMandateSession();
 	}
 
 	/**
@@ -468,7 +486,7 @@
 					</p>
 				{:else}
 					<article class="prose prose-sm max-w-none">
-						<MarkdownRenderer content={full.body.md} streaming={false} />
+						<MarkdownRenderer links={FOREIGN_MAIL} content={full.body.md} streaming={false} />
 					</article>
 				{/if}
 				{#if thread && (thread.messages.length > 0 || thread.partial)}

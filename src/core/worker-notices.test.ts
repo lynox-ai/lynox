@@ -739,7 +739,7 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete',
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
     'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifyReadOff',
-    'shopifySelfHosted', 'storeRequestRefused', 'shopifyNoApiVersion', 'markupAddedByShop', 'superseded', 'discarded', 'costCap', 'spendLimit',
+    'shopifySelfHosted', 'storeRequestRefused', 'shopifyNoApiVersion', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
     'creditRefused', 'judgeModel',
   ]);
 

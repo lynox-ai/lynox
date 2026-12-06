@@ -54,6 +54,12 @@ export function callsOf(text: string, name: string): string[][] {
  */
 const HIDDEN = /\.remove\s+\(|\[['"]remove['"]\]|\.remove\.(call|apply|bind)\b|\{[^}\n]*\bremove\b[^}\n]*\}\s*=|\.remove\s*\?\.\s*\(|=\s*[\w$.]+\.remove\b(?!\s*\()/;
 
+/** A statement that writes a removal record row. A table of another name (the migration's rebuild) does not count. */
+const RECORD_INSERT = /INSERT\s+INTO\s+connection_records\b/;
+
+/** A call that opens, joins or closes an epoch, or mints a grant of the Google connection. */
+const EPOCH_WRITE = /\.(?:startEpoch|joinEpoch|closeEpoch)\s*\(|\.mint\s*\([^)]*'google'/;
+
 /** Whether a `.remove(` call in `text` spreads its arguments, which the scan cannot count. */
 function spreadsIntoRemove(text: string): boolean {
   return callsOf(text, '.remove').some((args) => args.some((a) => a.startsWith('...')));
@@ -101,6 +107,64 @@ describe('only the api_setup delete writes an erasure record', () => {
     // The cancel ends a held record and writes none; it is called from the save, the delete and its module.
     expect(callers('cancelHeldProviderRecords')).toEqual(['core/api-store.ts', 'core/connection-erasure.ts', 'core/connection-store.ts']);
     expect(callers('recordDb')).toEqual(['core/api-store.ts', 'core/connection-store.ts']);
+  });
+
+  it('a record of the Google connection has one writer, reached from the routes, the credential\'s hooks and the boot, each with its own cause', () => {
+    const callers = (name: string): string[] => files.filter(({ text }) => callsOf(text, name).length > 0).map(({ path }) => path).sort();
+    const textOf = (path: string): string => files.find((f) => f.path === path)!.text;
+    const erasure = textOf('core/connection-erasure.ts');
+    // The writer of every record that is not `api`, and the one close by grant: in their module only.
+    expect(callers('writeNonApiRecord')).toEqual(['core/connection-erasure.ts']);
+    expect(callsOf(erasure, 'writeNonApiRecord')).toHaveLength(3);
+    expect(callers('closeGoogleByGrant')).toEqual(['core/connection-erasure.ts']);
+    expect(callsOf(erasure, 'closeGoogleByGrant').slice(1)).toEqual([
+      ['engineDb', 'cause', 'principal', 'grantId', 'now'],
+      ['engineDb', "'provider_revoked'", "'provider'", 'grantId', 'now'],
+    ]);
+    // The epoch functions are reached from the engine's glue only, with these arguments.
+    const glue = textOf('core/google-epochs.ts');
+    for (const name of ['closeGoogleRemoval', 'closeGoogleOnProviderRefusal', 'closeGoogleEndedUnseen', 'mintGoogleGrant', 'googleEpochOpen']) {
+      expect(callers(name), name).toEqual(['core/connection-erasure.ts', 'core/google-epochs.ts']);
+    }
+    expect(callsOf(glue, 'closeGoogleRemoval')).toEqual([['engineDb', 'cause', 'principal', 'grantId', 'now']]);
+    expect(callsOf(glue, 'closeGoogleOnProviderRefusal')).toEqual([['engineDb', 'grantId', 'new Date()']]);
+    expect(callsOf(glue, 'closeGoogleEndedUnseen')).toEqual([['engineDb', 'now'], ['engineDb', 'now']]);
+    expect(callsOf(glue, 'mintGoogleGrant')).toEqual([
+      ['engineDb', 'request.reason', 'request.previousGrantId', 'new Date()'],
+      ['engineDb', "'backfill'", 'undefined', 'now', '(minted) => { google.storeGrantId(minted); }'],
+    ]);
+    // The glue is reached from the engine (the credential's two hooks, the boot) and the routes.
+    expect(callers('googleMintHandler')).toEqual(['core/engine.ts', 'core/google-epochs.ts']);
+    expect(callers('googleProviderRevokedHandler')).toEqual(['core/engine.ts', 'core/google-epochs.ts']);
+    expect(callers('runGoogleEpochBoot')).toEqual(['core/engine.ts', 'core/google-epochs.ts']);
+    expect(callsOf(textOf('core/engine.ts'), 'runGoogleEpochBoot')).toEqual([['this.engineDb.getDb()', 'this.secretVault', 'this._googleAuth', 'new Date()']]);
+    // The boot step runs once, after the boot builds the credential and before the mail context's
+    // init, which can refresh the token.
+    const engine = textOf('core/engine.ts');
+    const bootStep = engine.indexOf('this._bootGoogleEpochs();');
+    expect(engine.indexOf('this._bootGoogleEpochs();', bootStep + 1)).toBe(-1);
+    expect(bootStep).toBeGreaterThan(engine.indexOf('this._googleAuth = await this._createGoogleAuth(googlePair);'));
+    expect(bootStep).toBeGreaterThan(engine.indexOf('this._googleAuth = await this._brokeredGoogleAuthFromVault();'));
+    expect(bootStep).toBeLessThan(engine.indexOf('await mailCtx.init();'));
+    expect(callers('recordGoogleRemoval')).toEqual(['core/engine.ts', 'core/google-epochs.ts', 'server/http-api.ts']);
+    expect(callsOf(textOf('server/http-api.ts'), 'recordGoogleRemoval')).toEqual([
+      ['google', "'owner_delete'", "this._cpAdminRequests.has(req) ? 'cp' : 'owner'"],
+      ['google', "'client_switch'", "'owner'"],
+    ]);
+    // A Google record never goes through the `api` writers, which keep their callers above.
+    expect(callers('writeConnectionRecord')).toEqual(['core/api-store.ts', 'core/connection-erasure.ts', 'core/connection-store.ts']);
+    // No other file writes a record row, or opens, joins or closes an epoch, or mints a Google grant,
+    // around these functions: matched on the content of every source file.
+    expect(files.filter(({ text }) => RECORD_INSERT.test(text)).map(({ path }) => path)).toEqual(['core/connection-erasure.ts']);
+    expect(files.filter(({ text }) => EPOCH_WRITE.test(text)).map(({ path }) => path)).toEqual(['core/connection-erasure.ts']);
+  });
+
+  it('the record and epoch scans see each shape they forbid (positive control)', () => {
+    for (const shape of ['db.prepare(`INSERT INTO connection_records (kind) VALUES (?)`)', "INSERT  INTO\n connection_records(kind)"]) expect(RECORD_INSERT.test(shape), shape).toBe(true);
+    // The migration's rebuild writes a table of another name.
+    expect(RECORD_INSERT.test('INSERT INTO connection_records_v85 (id) SELECT id FROM connection_records')).toBe(false);
+    for (const shape of ['ledger.startEpoch(k, c, g, now)', 'l.joinEpoch(e, g)', 'new GrantLedger(db).closeEpoch(e, r, now)', "ledger.mint(GOOGLE_CONNECTION_ID, 'google', 'consent')", 'ledger.startEpoch (k)']) expect(EPOCH_WRITE.test(shape), shape).toBe(true);
+    for (const shape of ["ledger.mint(id, 'api', reason)", 'ledger.openEpoch(k, c)', 'ledger.epochGrants(e)']) expect(EPOCH_WRITE.test(shape), shape).toBe(false);
   });
 
   it('no call reaches remove in a shape the scan above cannot read, and the store writes a record from one place', () => {

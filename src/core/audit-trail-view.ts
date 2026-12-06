@@ -21,6 +21,7 @@
  */
 import type Database from 'better-sqlite3';
 import { ADDRESS_PLACEHOLDER, TRAIL_FORM } from './audit-log.js';
+import { BULK_HALT_REASONS } from './bulk-ledger.js';
 
 /** One row as the view reads it. */
 export interface TrailRow {
@@ -233,8 +234,14 @@ export interface TrailSources {
   questionInSession(runId: string, since: string): boolean;
   /** Whether the plan run with this trail key is the run of its trigger in flight in this process now. */
   planRunRunning(triggerId: string, key: string): boolean;
-  /** Whether a bulk run is still open in the ledger, so a `pending` window will be followed by another. */
-  bulkRunOpen(runId: string): boolean;
+  /**
+   * What a bulk run whose last window ended `pending`, or has no end row, stands at in the ledger:
+   * `running` while it is open, so another window follows; `ended` or `halted` when a check before
+   * its next window halted it, which writes no window of its own (`ended` for the owner's stop);
+   * `ended` too when the owner took the run back, which writes no window of the run's own;
+   * `interrupted` when the ledger has no such run, or the run ended with no window saying how.
+   */
+  bulkRunAfterWindow(runId: string): 'running' | 'ended' | 'halted' | 'interrupted';
   /** An approval entry's state and who decided it; undefined when there is no such entry. */
   approvalOf(id: string): { readonly status: string; readonly decidedBy: string | null } | undefined;
   /** A memory entry's `status` in the knowledge store; undefined when there is no such entry or no store. */
@@ -504,7 +511,7 @@ export function buildTrail(rows: readonly TrailRow[], src: TrailSources, opts: {
       const pairs = last.end === undefined ? undefined : targetPairs(last.end.target);
       const outcome = pairs?.get('outcome');
       planned = pairs?.get('planned') === 'yes';
-      if (last.end === undefined || outcome === 'pending') status = src.bulkRunOpen(runId) ? 'running' : 'interrupted';
+      if (last.end === undefined || outcome === 'pending') status = src.bulkRunAfterWindow(runId);
       else status = bulkEndStatus(outcome);
     }
     entries.push({
@@ -639,7 +646,7 @@ export function trailSourceDeps(stores: TrailStores): TrailSourceDeps {
   };
 }
 
-/** A bulk run's phases after which no window follows; a `writing` run with a halt is stopped too (bulk-ledger.ts). */
+/** A bulk run's phases after which no window follows. */
 const BULK_CLOSED: ReadonlySet<string> = new Set(['done', 'aborted', 'undone']);
 
 /** The sources the owner's view reads statuses from, over the engine's stores. */
@@ -675,9 +682,17 @@ export function trailSources(deps: TrailSourceDeps): TrailSources {
     questionOfRun: (runId, since) => single?.get(runId) !== undefined && ownQuestion?.get(runId, since) !== undefined,
     questionInSession: (runId, since) => sessionQuestion?.get(runId, since) !== undefined,
     planRunRunning: (triggerId, key) => deps.runningPlanRun(triggerId) === key,
-    bulkRunOpen: (runId) => {
+    bulkRunAfterWindow: (runId) => {
       const state = deps.bulkState(runId);
-      return state !== undefined && !BULK_CLOSED.has(state.phase) && !(state.phase === 'writing' && state.haltReason !== null);
+      // Taken back by the owner: the undo is a run of its own and writes no window of this one.
+      if (state?.phase === 'undone') return 'ended';
+      if (state === undefined || BULK_CLOSED.has(state.phase)) return 'interrupted';
+      // A halted run, approved or writing, writes no window until the owner resumes it (bulk-apply.ts
+      // `applyRunEffect` refuses it). A check before the writer halts it without a window, so the
+      // halt, not the last window, says where it stands. The atomic stops end the run (`aborted`)
+      // within a window, whose end row says so.
+      if (state.haltReason === null) return 'running';
+      return state.haltReason === BULK_HALT_REASONS.stoppedByOwner ? 'ended' : 'halted';
     },
     approvalOf: deps.approval,
     knowledgeStatus: (id) => (knowledge?.get(id) as { status: string } | undefined)?.status,

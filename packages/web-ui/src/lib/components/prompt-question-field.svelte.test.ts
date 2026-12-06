@@ -14,6 +14,9 @@ type SvelteClient = {
 const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 const { default: PromptQuestionField } = await import('./PromptQuestionField.svelte');
 const { setLocale } = await import('../i18n.svelte.js');
+const { VALUE_BOX_CLASS, VALUE_PIECE_CLASS } = await import('../utils/value-box.js');
+const { splitPromptHead } = await import('../utils/prompt-head.js');
+const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
 
 // jsdom does no layout. Each value line is LINE px high and stacked from the field's top; the field
 // shows FIELD px of it and is scrolled by its own scrollTop, as a browser would lay it out.
@@ -45,9 +48,11 @@ let tooLow = false;
 const field = (): HTMLElement => host.querySelector<HTMLElement>('[data-prompt-field]')!;
 const readMore = (): HTMLButtonElement | null => host.querySelector<HTMLButtonElement>('[data-prompt-read-more]');
 
-type Seg = { kind: 'frame' | 'value'; text: string };
-async function show(headIn: string | Seg[], lines: string[]): Promise<void> {
+type Seg = { kind: 'frame' | 'value'; text: string; marks?: { open: string; close: string } };
+/** Mounts the field. A line given as text is one value (a command's line); an empty one has none. */
+async function show(headIn: string | Seg[], linesIn: (string | Seg[])[]): Promise<void> {
 	const head: Seg[] = typeof headIn === 'string' ? (headIn ? [{ kind: 'frame', text: headIn }] : []) : headIn;
+	const lines: Seg[][] = linesIn.map((l) => (typeof l !== 'string' ? l : l === '' ? [] : [{ kind: 'value', text: l }]));
 	const total = lines.reduce((a, _l, i) => a + (wraps[i] ?? 1) * LINE, 0);
 	fieldHeights = { client: Math.min(fieldBottom, total), scroll: total };
 	app = mount(PromptQuestionField, {
@@ -306,5 +311,228 @@ describe('a confirmation\'s question field at little height', () => {
 		fieldBottom = 100;
 		await show('⚠ Command: delete files (cannot be undone) — "', fourteen);
 		expect(tooLow).toBe(false);
+	});
+});
+
+describe('a value in the head of a confirmation', () => {
+	const head = (value: string): Seg[] => [{ kind: 'frame', text: '⚠ Request to "' }, { kind: 'value', text: value }, { kind: 'frame', text: '": send data (cannot be undone) — "' }];
+	const boxes = (): HTMLElement[] => [...host.querySelectorAll<HTMLElement>('[data-prompt-head] [data-prompt-value]')];
+	/** What stands in a box outside its pieces: only the value's own white space may. */
+	function outsidePieces(box: HTMLElement): string {
+		const clone = box.cloneNode(true) as HTMLElement;
+		for (const p of clone.querySelectorAll('span')) p.remove();
+		return clone.textContent ?? '';
+	}
+
+	it('stands in the value box of every question, isolated and left to right', async () => {
+		await show(head('api.example.com'), fourteen);
+		const [box, more] = boxes();
+		expect(more).toBeUndefined();
+		expect(box!.tagName).toBe('BDI');
+		expect(box!.hasAttribute('data-foreign-value')).toBe(true);
+		expect(box!.getAttribute('dir')).toBe('ltr');
+		expect(box!.className).toBe(VALUE_BOX_CLASS);
+		expect(box!.textContent).toBe('api.example.com');
+	});
+
+	it('breaks a host only after a dot, never at its hyphen', async () => {
+		await show(head('tracking-beispiel.example.ch'), fourteen);
+		const box = boxes()[0]!;
+		const pieces = [...box.querySelectorAll('span')];
+		expect(pieces.map((p) => p.textContent)).toEqual(['tracking-beispiel.', 'example.', 'ch']);
+		expect(pieces.every((p) => p.className === VALUE_PIECE_CLASS)).toBe(true);
+		expect(box.querySelectorAll('wbr')).toHaveLength(2);
+		expect(outsidePieces(box)).toBe('');
+	});
+
+	it('keeps the value\'s own white space between its pieces, and nothing else outside them', async () => {
+		await show(head('Quarterly report.pdf'), fourteen);
+		const box = boxes()[0]!;
+		expect(box.textContent).toBe('Quarterly report.pdf');
+		expect(outsidePieces(box)).toBe(' ');
+	});
+
+	it('shows markup in a value as its text, never as an element', async () => {
+		await show(head('<img src=x onerror=alert(1)>&amp;'), fourteen);
+		const box = boxes()[0]!;
+		expect(box.textContent).toBe('<img src=x onerror=alert(1)>&amp;');
+		expect(host.querySelector('img')).toBeNull();
+	});
+
+	it('gives each value its own box, with the frame\'s marks inside, and leaves the frame between them as it is', async () => {
+		// As the card renders it: through the split, which moves each pair of marks into its box.
+		const segments: Seg[] = [{ kind: 'frame', text: 'Copy “' }, { kind: 'value', text: 'a.txt' }, { kind: 'frame', text: '” to “' }, { kind: 'value', text: 'b.txt' }, { kind: 'frame', text: '” — “' }, { kind: 'value', text: 'x'.repeat(90) }, { kind: 'frame', text: '”' }];
+		const split = splitPromptHead(segments.map((g) => g.text).join(''), segments);
+		await show(split.head, split.lines);
+		expect(boxes().map((b) => b.textContent)).toEqual(['“a.txt”', '“b.txt”']);
+		const shown = host.querySelector('[data-prompt-head]')!.cloneNode(true) as Element;
+		for (const m of shown.querySelectorAll('.sr-only')) m.remove();
+		expect(shown.textContent).toBe('Copy a.txt to b.txt — ');
+		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Copy “a.txt” to “b.txt” — ');
+	});
+});
+
+describe('a value in the field of a confirmation', () => {
+	/** The question as the engine sends it, through the same split the card uses. */
+	async function ask(segments: Seg[]): Promise<void> {
+		const split = splitPromptHead(segments.map((s) => s.text).join(''), segments);
+		await show(split.head, split.lines);
+	}
+	const boxes = (): HTMLElement[] => [...host.querySelectorAll<HTMLElement>('[data-prompt-field] [data-prompt-value]')];
+	/** What is seen: the text without what only a screen reader and a copy read. */
+	function seen(el: Element): string {
+		const c = el.cloneNode(true) as Element;
+		for (const m of c.querySelectorAll('.sr-only')) m.remove();
+		return c.textContent ?? '';
+	}
+	const host_ = 'api.tracking-beispiel.ch';
+	const guard = (value: string): Seg[] => [{ kind: 'frame', text: '⚠ Request: send data — “' }, { kind: 'value', text: value }, { kind: 'frame', text: '” — to an outside host' }];
+
+	it('boxes a short value between two frames, the common case, in the field', async () => {
+		await ask(guard(host_));
+		expect(host.querySelector('[data-prompt-head]')).toBeNull();
+		const [box, more] = boxes();
+		expect(more).toBeUndefined();
+		expect(seen(box!)).toBe(host_);
+		expect(box!.className).toBe(VALUE_BOX_CLASS);
+		expect([...box!.querySelectorAll(`span:not(.sr-only)`)].every((p) => p.className === VALUE_PIECE_CLASS)).toBe(true);
+	});
+
+	it('keeps a direction mark in the host inside the isolated box, so it cannot turn the frame around', async () => {
+		await ask(guard(`\u202E${host_}`));
+		const box = boxes()[0]!;
+		expect(box.tagName).toBe('BDI');
+		expect(box.getAttribute('dir')).toBe('ltr');
+		expect(box.textContent).toContain('\u202E');
+		// The frame on either side stands outside the box, as text of the line itself.
+		const line = box.closest('[data-prompt-line]')!;
+		const outside = [...line.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
+		expect(outside).toBe('⚠ Request: send data — ' + ' — to an outside host');
+		expect(outside).not.toContain('\u202E');
+	});
+
+	it('moves the frame\'s pair of marks into the box: not seen, but read aloud and copied', async () => {
+		await ask(guard(host_));
+		const line = host.querySelector('[data-prompt-line]')!;
+		expect(line.textContent).toBe(`⚠ Request: send data — “${host_}” — to an outside host`);
+		expect(seen(line)).toBe(`⚠ Request: send data — ${host_} — to an outside host`);
+		expect([...boxes()[0]!.querySelectorAll('.sr-only')].map((m) => m.textContent)).toEqual(['“', '”']);
+	});
+
+	it('drops the marks only as a pair: a lone mark of the frame stays where it is', async () => {
+		await ask([{ kind: 'frame', text: 'Screen 27"' }, { kind: 'value', text: 'x' }, { kind: 'frame', text: ' wide?' }]);
+		expect(seen(host.querySelector('[data-prompt-line]')!)).toBe('Screen 27"x wide?');
+		await ask([{ kind: 'frame', text: 'Range „' }, { kind: 'value', text: 'A1' }, { kind: 'frame', text: '”?' }]);
+		expect(seen(host.querySelectorAll('[data-prompt-line]')[1]!)).toBe('Range „A1”?');
+	});
+
+	it('shows a quoted value as written, and keeps its escapes for a screen reader and a copy', async () => {
+		// Seen, the box is the boundary. Read aloud or copied, the frame's marks around it are
+		// there too, so a mark in the value must keep its escape there, or it would end the value.
+		await ask(guard('/etc/a\\”b'));
+		expect(seen(boxes()[0]!)).toBe('/etc/a”b');
+		expect(boxes()[0]!.textContent).toBe('“/etc/a\\”b”');
+		expect([...boxes()[0]!.querySelectorAll(`.${VALUE_PIECE_CLASS.split(' ').join('.')} .sr-only`)].map((m) => m.textContent)).toEqual(['\\']);
+	});
+
+	it('keeps an unquoted value\'s backslash in sight: only a quoted value has escapes', async () => {
+		await ask([{ kind: 'frame', text: 'Open ' }, { kind: 'value', text: 'C:\\a\\"b' }, { kind: 'frame', text: '?' }]);
+		expect(seen(boxes()[0]!)).toBe('C:\\a\\"b');
+	});
+
+	it('boxes a long value on a line of its own, with the marks inside, and the frame around it on its own lines', async () => {
+		const long = '/srv/kunde/projekte/tracking-beispiel-kunden.ch/config/production/secrets/.ssh/authorized_keys';
+		await ask([{ kind: 'frame', text: '⚠ File access: read sensitive path:\n“' }, { kind: 'value', text: long }, { kind: 'frame', text: '”\nThis path contains system files.' }]);
+		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('⚠ File access: read sensitive path:');
+		const lines = [...host.querySelectorAll('[data-prompt-line]')];
+		expect(lines.map(seen)).toEqual([long, 'This path contains system files.']);
+		expect(lines[0]!.textContent).toBe(`“${long}”`);
+	});
+
+	it('shows a value with markup or an entity in it as written, as text', async () => {
+		await ask(guard('<b>x</b>&amp;'));
+		expect(seen(boxes()[0]!)).toBe('<b>x</b>&amp;');
+		expect(host.querySelector('[data-prompt-field] b')).toBeNull();
+	});
+
+	it('still shows an empty value as an empty box, so a value with nothing in it is seen', async () => {
+		await ask(guard(''));
+		expect(boxes().map(seen)).toEqual(['']);
+	});
+
+	it('keeps the frame\'s marks of a value that ends or starts with a line break', async () => {
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: 'echo hi\n' }, { kind: 'frame', text: '” now.' }]);
+		expect(host.querySelector('[data-prompt-field]')!.textContent).toContain('“echo hi”');
+		expect(boxes().map((b) => b.textContent)).toEqual(['“echo hi”']);
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\necho hi' }, { kind: 'frame', text: '” now.' }]);
+		expect(boxes().slice(-1).map((b) => b.textContent)).toEqual(['“echo hi”']);
+	});
+
+	it('shows a value of only line breaks as one empty box with its marks', async () => {
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
+		expect(boxes().map((b) => [seen(b), b.textContent])).toEqual([['', '“”']]);
+	});
+
+	it('puts the empty box of a value of only line breaks on the line the value begins on', async () => {
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n\n' }, { kind: 'frame', text: '” now.' }]);
+		const lines = [...host.querySelectorAll('[data-prompt-line]')];
+		expect(lines.map((l) => l.textContent)).toEqual(['“”', '', ' now.']);
+		expect(lines[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(1);
+		const x = 'x'.repeat(90);
+		await ask([{ kind: 'frame', text: 'A “' }, { kind: 'value', text: x }, { kind: 'frame', text: '” and “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
+		const second = [...host.querySelectorAll('[data-prompt-line]')].slice(-2);
+		expect(second.map((l) => l.textContent)).toEqual([`“${x}” and “”`, ' now.']);
+		expect(second[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(2);
+	});
+
+	it('shows a value broken over lines in a box on each line, the marks on the first and the last', async () => {
+		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: 'a\nb\nc' }, { kind: 'frame', text: '” now.' }]);
+		const lines = [...host.querySelectorAll('[data-prompt-line]')];
+		// A value with a line break is a long one: the frame before it is the head.
+		expect(host.querySelector('[data-prompt-head]')!.textContent).toBe('Run ');
+		expect(lines.map(seen)).toEqual(['a', 'b', 'c now.']);
+		expect(boxes().map((b) => b.textContent)).toEqual(['“a', 'b', 'c”']);
+	});
+
+	it('gives two values on one line of the field a box each', async () => {
+		await ask([{ kind: 'frame', text: 'Copy “' }, { kind: 'value', text: 'a.txt' }, { kind: 'frame', text: '” to “' }, { kind: 'value', text: 'b.txt' }, { kind: 'frame', text: '”?' }]);
+		expect(host.querySelectorAll('[data-prompt-line]')).toHaveLength(1);
+		expect(boxes().map(seen)).toEqual(['a.txt', 'b.txt']);
+	});
+
+	it('keeps a space that does not break inside a piece, so it cannot hold a line past the box', async () => {
+		await ask(guard('a\u00A0b\u202Fc d'));
+		const box = boxes()[0]!;
+		const pieces = [...box.querySelectorAll(`span:not(.sr-only)`)].map((p) => p.textContent);
+		expect(pieces).toEqual(['a\u00A0b\u202Fc', 'd']);
+	});
+
+	it('shows the question as written when the engine sends no segments in its list', async () => {
+		const split = splitPromptHead('Allow this?\nIt cannot be undone.', []);
+		await show(split.head, split.lines);
+		expect([...host.querySelectorAll('[data-prompt-line]')].map((l) => l.textContent)).toEqual(['Allow this?', 'It cannot be undone.']);
+	});
+
+	it('shows each value in the same box as a question rendered as markup', async () => {
+		// An entity in a value is left out: the field shows it as written, the markup path still
+		// decodes one (see the test of markup below).
+		for (const v of ['a.b/c-d', '  x  y ', ' ', 'x', '<b>x</b>', '', 'a\\”b', 'a\u00A0b c']) {
+			const segments = guard(v);
+			await ask(segments);
+			const field = boxes().at(-1)!;
+			const doc = new DOMParser().parseFromString(renderPromptSegments(segments), 'text/html');
+			const marked = doc.querySelector('bdi[data-foreign-value]')!;
+			// Element by element, all the way down: a hidden escape in a piece is part of the shape.
+			// Text next to text is one run, whatever comment (a framework's anchor) stood between.
+			const shape = (el: Element): string[] => [...el.childNodes].reduce<string[]>((out, n) => {
+				if (n.nodeType === 8 || (n.nodeType === 3 && n.textContent === '')) return out;
+				if (n.nodeType !== 3) return [...out, `${(n as Element).tagName}.${(n as Element).className}[${shape(n as Element).join('|')}]`];
+				const last = out.at(-1);
+				return last?.startsWith('#') ? [...out.slice(0, -1), last + (n.textContent ?? '')] : [...out, `#${n.textContent}`];
+			}, []);
+			expect(shape(field), v).toEqual(shape(marked));
+			expect(field.className).toBe(marked.className);
+			expect(field.getAttribute('dir')).toBe(marked.getAttribute('dir'));
+		}
 	});
 });

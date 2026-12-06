@@ -3,13 +3,14 @@ import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type Anthropic from '@anthropic-ai/sdk';
+import { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } from '@anthropic-ai/sdk';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
 import { BulkLedger, BULK_HALT_REASONS, BULK_JUDGED_RETENTION_MS, BULK_MAX_PREVIEWED_RUNS, OUTLIER_CHUNK } from './bulk-ledger.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
-import { bulkPlanTool, bulkStatusTool } from '../tools/builtin/bulk.js';
+import { bulkPlanTool, bulkStatusTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
 import { dataStoreColumns } from './bulk-plan.js';
 import { judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
@@ -85,7 +86,7 @@ afterEach(() => {
 async function plan(skus: string[], judge: unknown = RULE): Promise<string> {
   const ws = join(dir, 'workspace');
   writeFileSync(join(ws, 'skus.csv'), ['target', ...skus].join('\n'));
-  const out = await bulkPlanTool.handler(
+  const out = await bulkPlanAnswer(
     { target_system: 'data_store', target_collection: 'products', source_file: 'skus.csv', judge }, agent(),
   );
   return runIdOf(out);
@@ -159,8 +160,8 @@ describe('bulk_plan with judge — planned, waiting for the owner\'s start', () 
   it('refuses a workspace target and an atomic run', async () => {
     const ws = join(dir, 'workspace');
     writeFileSync(join(ws, 'f.csv'), 'target\na.md');
-    expect(await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'f.csv', judge: RULE }, agent())).toMatch(/judge needs target_system/);
-    expect(await bulkPlanTool.handler(
+    expect(await bulkPlanAnswer({ target_system: 'workspace', source_file: 'f.csv', judge: RULE }, agent())).toMatch(/judge needs target_system/);
+    expect(await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_file: 'f.csv', judge: RULE, atomic: true }, agent(),
     )).toMatch(/cannot be atomic/);
     expect(ledger.listRuns()).toEqual([]);
@@ -168,7 +169,7 @@ describe('bulk_plan with judge — planned, waiting for the owner\'s start', () 
 
   it('refuses a rule with a character the owner does not see, and plans none', async () => {
     writeFileSync(join(dir, 'workspace', 'skus.csv'), 'target\nA');
-    const planRule = (rule: string): Promise<string> => bulkPlanTool.handler(
+    const planRule = (rule: string): Promise<string> => bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_file: 'skus.csv', judge: { ...RULE, rule } }, agent(),
     );
     for (const cp of [0xe0041, 0x202e, 0x200b]) {
@@ -189,7 +190,7 @@ describe('bulk_plan with judge — planned, waiting for the owner\'s start', () 
     });
     store.insertRecords({ collection: 'stock', records: [{ sku: 'A', qty: 1, live: true }], stamp: TEST_STAMP });
     writeFileSync(join(dir, 'workspace', 's.csv'), 'target\nA');
-    const planStock = (schema: Record<string, unknown>): Promise<string> => bulkPlanTool.handler(
+    const planStock = (schema: Record<string, unknown>): Promise<string> => bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'stock', source_file: 's.csv', judge: { rule: 'x', schema } }, agent(),
     );
     expect(await planStock({ qty: { type: 'string', maxLength: 5 } })).toMatch(/qty the type string, which its number column does not take/);
@@ -481,17 +482,20 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.judge).toMatchObject({ judged: 2, unjudged: 0 });
   });
 
-  it('a target read as absent (an external read that found nothing) is invalid not_found, without a call', async () => {
+  it('a target whose before-image is absent is invalid not_found, without a call', async () => {
     const id = await plan(['A', 'B']);
     expect(start(id).ok).toBe(true);
-    // Test seam: the state an external preview leaves for a target its host no longer has. A
-    // data-store plan refuses a missing row already at plan time, so only the read reaches this.
+    // Test seam: no path leaves this state today. A data-store plan refuses a missing row at plan
+    // time, and an external read refuses a target its host no longer has as not_found before the
+    // judge sees it (bulk-external-apply.test.ts, „an external run never creates“). The judge
+    // refuses an absent image anyway, so a later path that leaves one cannot hand it a create.
     const db = engineDb.getDb();
     db.prepare('UPDATE bulk_targets SET before = ? WHERE run_id = ? AND seq = (SELECT MIN(seq) FROM bulk_targets WHERE run_id = ?)')
       .run(engineDb.enc(JSON.stringify({ absent: true })), id, id);
     const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }));
     await runBulkJudge(id, h.deps);
-    expect(h.calls).toHaveLength(1);
+    // The one call is for B: the absent A was refused without one.
+    expect(h.calls.map((c) => title(c.user))).toEqual(['new old b']);
     expect(ledger.getStatus(id)!.invalidReasons).toMatchObject({ not_found: 1 });
   });
 
@@ -528,7 +532,7 @@ describe('runBulkJudge over data-store rows', () => {
       { sku: 'D', meta: '['.repeat(100) + ']'.repeat(100) },
     ], stamp: TEST_STAMP });
     writeFileSync(join(dir, 'workspace', 'd.csv'), 'target\nN\nK\nC\nS\nB\nD');
-    const id = runIdOf(await bulkPlanTool.handler(
+    const id = runIdOf(await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'docs', source_file: 'd.csv', judge: { rule: 'x', schema: { meta: { type: 'string', maxLength: 20 } } } }, agent(),
     ));
     expect(start(id).ok).toBe(true);
@@ -660,6 +664,24 @@ describe('runBulkJudge over data-store rows', () => {
     expect((await runBulkJudge(id, ok.deps)).status).toBe('done');
   });
 
+  it('a call the signal aborted leaves its target unjudged, gives its claim back, and pauses the run without halting it', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const stop = new AbortController();
+    const h = harness(() => {
+      stop.abort();
+      throw new APIUserAbortError({ message: `Request was aborted. ${MARK}` });
+    }, { signal: stop.signal });
+    const out = await runBulkJudge(id, h.deps);
+    expect([out.status, out.summary]).toEqual(['pending', 'Bulk judge paused. Judged 0, invalid 0, without a verdict 2 of 2 targets.']);
+    expect(h.calls).toHaveLength(1);
+    const s = ledger.getStatus(id)!;
+    expect([s.haltReason, s.judge!.unjudged, s.changes.invalid]).toEqual([null, 2, 0]);
+    // The claim is free at once: a new loop takes the target without waiting for it to expire.
+    expect(ledger.claimJudge(id, ledger.listUnjudged(id)[0]!, 'next-loop', Date.now(), 60 * 60_000)).toBe(true);
+    expect(h.captured).toEqual([]);
+  });
+
   it('any other failure halts the run, never invalid, and reports only the class', async () => {
     const id = await plan(['A']);
     expect(start(id).ok).toBe(true);
@@ -678,18 +700,30 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
   });
 
-  it('a call with no answer at all keeps its worst case in the run\'s and the day\'s spend; the control plane is not told', async () => {
+  // A timeout, and a connection the network dropped: no status, no reply — the provider may have
+  // billed it. The SDK's own errors, as its client throws them: the dropped connection carries the
+  // failed fetch as its cause.
+  it.each([
+    ['a timeout', () => new APIConnectionTimeoutError()],
+    ['a dropped connection (ECONNRESET)', () => new APIConnectionError({ cause: Object.assign(new TypeError(`fetch failed ${MARK}`), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) }) })],
+  ])('a call with no answer at all, %s: halts the run as unavailable, leaves its target unjudged and none invalid, keeps its worst case in the run\'s and the day\'s spend; the control plane is not told', async (_name, failure) => {
     const id = await plan(['A']);
     expect(start(id).ok).toBe(true);
-    // A timeout or a dropped connection: no status, no reply — the provider may have billed it.
     const before = abortedCallCounts().notBilled['bulk_judge.unanswered'] ?? 0;
-    const h = harness(() => { throw Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }); });
-    expect((await runBulkJudge(id, h.deps)).status).toBe('halted');
+    const err = failure();
+    const h = harness(() => { throw err; });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out.status).toBe('halted');
+    const s = ledger.getStatus(id)!;
+    expect([s.haltReason, s.judge!.unjudged, s.changes.invalid]).toEqual([BULK_HALT_REASONS.unavailable, 1, 0]);
     expect(h.booked).toHaveLength(1);
     expect(h.booked[0]!.costUsd).toBeGreaterThan(0);
-    expect(ledger.getStatus(id)!.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
+    expect(s.costUsd).toBeCloseTo(h.booked[0]!.costUsd, 10);
     expect(h.reports).toHaveLength(0);
     expect(abortedCallCounts().notBilled['bulk_judge.unanswered']).toBe(before + 1);
+    // The tracker reads the class, never the message the error carried.
+    expect(h.captured.map((e) => e.message)).toEqual([`bulk_judge call failed: ${err.name}`]);
+    expect(out.summary).not.toContain(MARK);
   });
 
   it('a call the helper refuses before sending it is taken back', async () => {
@@ -880,6 +914,68 @@ describe('runBulkJudge over data-store rows', () => {
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.judgeModel);
   });
 
+  it('a loop that no longer holds its trigger\'s run lease writes no halt and says it was displaced', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), { resolveModel: () => null, underLease: () => false });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)!.haltReason).toBeNull();
+  });
+
+  it('a loop that no longer holds the lease does not close the run it judged, and says it was displaced', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), { underLease: () => false });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null });
+  });
+
+  it('a loop that holds the lease closes the run with the write it handed the lease', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const seen: string[] = [];
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), {
+      underLease: (write) => { seen.push(ledger.getStatus(id)!.phase); write(); seen.push(ledger.getStatus(id)!.phase); return true; },
+    });
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    expect(seen).toEqual(['planned', 'previewed']);
+  });
+
+  it('an owner\'s stop another engine process wrote while this one judges ends the judging before its next model call', async () => {
+    const id = await plan(['A', 'B', 'C']);
+    expect(start(id, 5).ok).toBe(true);
+    const other = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+    try {
+      const h = harness((user) => {
+        // The loop that lost the lease, in the other process, writes the owner's stop as it is told it.
+        new BulkLedger(other, null).haltPreview(id, BULK_HALT_REASONS.stoppedByOwner);
+        return { data: change({ title: title(user) }), costUsd: 0.01 };
+      });
+      const out = await runBulkJudge(id, h.deps);
+      expect(h.calls).toHaveLength(1);
+      expect(out.status).toBe('halted');
+      expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    } finally {
+      other.close();
+    }
+  });
+
+  it('a loop that holds the lease halts with the write it handed the lease', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const seen: Array<string | null> = [];
+    const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }), {
+      resolveModel: () => null,
+      underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; },
+    });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out.status).toBe('halted');
+    expect(out.displaced).toBeUndefined();
+    expect(seen).toEqual([null, BULK_HALT_REASONS.judgeModel]);
+  });
+
   it('refuses a run that was not started', async () => {
     const id = await plan(['A']);
     const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }));
@@ -976,7 +1072,7 @@ describe('a column named keep', () => {
 
   it('is judged like any other field, inside after', async () => {
     writeFileSync(join(dir, 'workspace', 'f.csv'), 'target\nA');
-    const out = await bulkPlanTool.handler(
+    const out = await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'flags', source_file: 'f.csv', judge: { rule: 'x', schema: { keep: { type: 'string', maxLength: 10 } } } }, agent(),
     );
     const id = runIdOf(out);

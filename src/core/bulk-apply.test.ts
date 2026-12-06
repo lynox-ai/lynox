@@ -14,7 +14,7 @@ import { BULK_NOTICES } from './bulk-notices.js';
 import { deriveSourceEffect } from './task-manager.js';
 import { WorkerLoop } from './worker-loop.js';
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
-import { bulkPlanTool, bulkStatusTool } from '../tools/builtin/bulk.js';
+import { bulkPlanTool, bulkStatusTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { taskListTool } from '../tools/builtin/task.js';
 import { recallToolResultTool } from '../tools/builtin/recall-tool-result.js';
 import { ToolResultBlobStore } from './tool-result-blob-store.js';
@@ -58,7 +58,7 @@ function runIdOf(result: string): string {
 /** Plan workspace targets through the model-facing tool, the way a run starts. */
 async function planFiles(rows: { target: string; after: string }[], atomic = false): Promise<string> {
   writeFileSync(join(ws, 'src.json'), JSON.stringify(rows));
-  const out = await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'src.json', atomic }, agent());
+  const out = await bulkPlanAnswer({ target_system: 'workspace', source_file: 'src.json', atomic }, agent());
   return runIdOf(out);
 }
 
@@ -302,7 +302,7 @@ describe('approval → trigger → worker effect → handler (§7 b)', () => {
     } as unknown as Engine;
     const loop = new WorkerLoop(engine, { hasChannels: () => false, notify: vi.fn() } as unknown as NotificationRouter, 60_000);
     await loop.tick();
-    await vi.waitFor(() => expect(recordTaskRun).toHaveBeenCalledWith('bulk-x', expect.stringContaining('not available'), 'failed', { leaseHolder: expect.any(String) }), { timeout: 10_000 });
+    await vi.waitFor(() => expect(recordTaskRun).toHaveBeenCalledWith('bulk-x', expect.stringContaining('not available'), 'failed', { leaseHolder: expect.any(String), onLeaseLost: expect.any(Function) }), { timeout: 10_000 });
   });
 });
 
@@ -1524,7 +1524,8 @@ describe('bulk runs switched off while a run waits between ticks', () => {
     const out = await tickWhileOff(4, { atomic: true });
     expect(out.writes.size, 'nothing written').toBe(0);
     const s = ledger.getStatus(out.runId)!;
-    expect([s.phase, s.applied, s.haltReason]).toEqual(['writing', 0, BULK_HALT_REASONS.stoppedByOwner]);
+    // Halted before it began to write: it never left `approved`.
+    expect([s.phase, s.applied, s.haltReason]).toEqual(['approved', 0, BULK_HALT_REASONS.stoppedByOwner]);
     expect(out.records.map((r) => r[2])).toEqual(['stopped']);
     // Resumable: once on again, the run writes all of it.
     expect(ledger.resume(out.runId, { checksum: ledger.computeChecksum(out.runId)! }).ok).toBe(true);
@@ -1612,6 +1613,108 @@ describe('the owner stops a running write — between targets, never inside one'
     const s = ledger.getStatus(out.runId)!;
     expect([s.phase, s.haltReason]).toEqual(['done', null]);
     expect(out.records[0]![2]).toBe('success');
+  });
+});
+
+/** A run trail that counts its rows: the audit row before a call and the row after it. */
+function countingTrail(): { trail: BulkRunTrail; begun: () => number; ended: () => Array<Parameters<BulkRunTrail['end']>> } {
+  let begun = 0;
+  const ended: Array<Parameters<BulkRunTrail['end']>> = [];
+  return {
+    trail: { begin: () => { begun++; }, end: (...a) => { ended.push(a); } },
+    begun: () => begun,
+    ended: () => ended,
+  };
+}
+
+describe('a run stopped before its call sends anything writes no audit row', () => {
+  it('a non-atomic run stopped in the ledger before its first target writes no row before or after, is halted as stopped and sends nothing', async () => {
+    const { runId, initial } = recordMemoryRun(4);
+    approve(runId);
+    expect(ledger.requestStop(runId)).toBe(true);
+    const { writer: inner, state } = memory(initial);
+    const { writer, writes } = counting(inner);
+    const t = countingTrail();
+    const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail });
+    expect([t.begun(), t.ended().length], 'no row before, no row after').toEqual([0, 0]);
+    expect(out.status).toBe('stopped');
+    expect(out.summary).toContain('Stopped manually.');
+    const s = ledger.getStatus(runId)!;
+    expect([s.applied, s.haltReason]).toEqual([0, BULK_HALT_REASONS.stoppedByOwner]);
+    expect(writes.size, 'nothing sent').toBe(0);
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2', 'v3']);
+  });
+
+  it('a run whose stop the ledger refused to mark writes no row before or after, is halted as stopped and sends nothing', async () => {
+    const { runId, initial } = recordMemoryRun(4);
+    approve(runId);
+    const { writer: inner, state } = memory(initial);
+    const { writer, writes } = counting(inner);
+    const t = countingTrail();
+    const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail, stopMarkFailed: () => true });
+    expect([t.begun(), t.ended().length], 'no row before, no row after').toEqual([0, 0]);
+    expect(out.status).toBe('stopped');
+    expect(ledger.isStopRequested(runId), 'the stop came by the signal, not the mark').toBe(false);
+    const s = ledger.getStatus(runId)!;
+    expect([s.applied, s.haltReason]).toEqual([0, BULK_HALT_REASONS.stoppedByOwner]);
+    expect(writes.size, 'nothing sent').toBe(0);
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2', 'v3']);
+  });
+
+  it('a stopped ATOMIC run with recorded writes writes its row before and after, and rolls back', async () => {
+    const { runId, initial } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    // Another loop holds the first target: the first call writes the other two and ends pending.
+    expect(ledger.claimTarget(runId, 0)).toBe(true);
+    const { writer: inner, state } = memory(initial);
+    const { writer } = counting(inner);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('pending');
+    expect([state.get('k001'), state.get('k002')]).toEqual(['w1', 'w2']);
+    expect(ledger.requestStop(runId)).toBe(true);
+    const t = countingTrail();
+    const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail });
+    expect(t.begun(), 'one row before').toBe(1);
+    expect(t.ended().map((e) => e[0]), 'one row after, stopped').toEqual(['stopped']);
+    expect(out.status).toBe('stopped');
+    expect([state.get('k001'), state.get('k002')], 'rolled back').toEqual(['v1', 'v2']);
+    const s = ledger.getStatus(runId)!;
+    expect([s.phase, s.haltReason]).toEqual(['aborted', BULK_HALT_REASONS.atomicStoppedRolledBack]);
+  });
+
+  it('a run already writing, its last call ended pending, then stopped: writes its row before and after with the stop, and sends nothing more', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    // Another loop holds the first target: the first call writes the other two and ends pending.
+    expect(ledger.claimTarget(runId, 0)).toBe(true);
+    const { writer: inner, state } = memory(initial);
+    const { writer, writes } = counting(inner);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('pending');
+    expect(ledger.getStatus(runId)!.phase).toBe('writing');
+    const sends = (): number => [...writes.values()].reduce((a, b) => a + b, 0);
+    const sentBefore = sends();
+    expect(ledger.requestStop(runId)).toBe(true);
+    const t = countingTrail();
+    const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail });
+    expect(t.begun(), 'one row before').toBe(1);
+    expect(t.ended().map((e) => e[0]), 'one row after, stopped').toEqual(['stopped']);
+    expect(out.status).toBe('stopped');
+    expect(sends(), 'nothing more sent').toBe(sentBefore);
+    expect(state.get('k000')).toBe('v0');
+    const s = ledger.getStatus(runId)!;
+    expect([s.phase, s.haltReason]).toEqual(['writing', BULK_HALT_REASONS.stoppedByOwner]);
+  });
+
+  it('a run without a stop writes its row before and after, and writes every target', async () => {
+    const { runId, initial } = recordMemoryRun(4);
+    approve(runId);
+    const { writer: inner, state } = memory(initial);
+    const { writer } = counting(inner);
+    const t = countingTrail();
+    const out = await runBulkEffect(runId, 'bulk_apply', { ...effectDeps(writer), trailFor: () => t.trail });
+    expect(t.begun(), 'one row before').toBe(1);
+    expect(t.ended().map((e) => `${e[0]} ${String(e[1])}`), 'one row after, done, four written').toEqual(['done 4']);
+    expect(out.status).toBe('done');
+    expect([...state.values()]).toEqual(['w0', 'w1', 'w2', 'w3']);
   });
 });
 
@@ -1978,7 +2081,11 @@ describe('undo — a second approval, its own run (§7 d)', () => {
     if (!redo.ok) throw new Error(redo.reason);
     approve(redo.status.id, { maxTargets: 1 });
     expect((await runBulkEffect(redo.status.id, 'bulk_undo', effectDeps(writer))).status).toBe('halted');
+    // Halted before v79, the run stood as an undo left it: taken back, no phase kept. Since then
+    // the write of the undo of the undo puts the run back at once (its value stands again on one
+    // target), so the state is set here as such an older halt left it.
     forgetPhase(runId);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone' WHERE id = ?`).run(runId);
     expect(ledger.resume(redo.status.id, { checksum: ledger.computeChecksum(redo.status.id)!, maxTargets: 2 })).toEqual({ ok: false, reason: 'phase_not_kept' });
     // The one it wrote stays, as a halt leaves it; the other is not written.
     expect([...state.values()].filter((v) => v.startsWith('w'))).toHaveLength(1);
@@ -2033,6 +2140,289 @@ describe('undo — a second approval, its own run (§7 d)', () => {
     expect([...state.values()]).toEqual(['w0', 'w1', 'w2']);
     expect(ledger.getStatus(redo.status.id)!.phase).toBe('done');
   });
+
+  // On the loop the walk up meets each target at several distances; the nearest decides. The
+  // undo's targets (one link up) are taken back, the run's (two) stand again, and the undo of the
+  // undo's own (three) read taken back although they stand: only broken data links like this.
+  it('an undo whose chain loops back on itself marks each run of the loop by its nearest distance', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    const { writer } = memory(initial);
+    await runBulkEffect(runId, 'bulk_apply', effectDeps(writer));
+    const undo = ledger.planUndo(runId);
+    if (!undo.ok) throw new Error(undo.reason);
+    approve(undo.status.id);
+    await runBulkEffect(undo.status.id, 'bulk_undo', effectDeps(writer));
+    const redo = ledger.planUndo(undo.status.id);
+    if (!redo.ok) throw new Error(redo.reason);
+    approve(redo.status.id);
+    const db = engineDb.getDb();
+    db.prepare('UPDATE bulk_runs SET source_run_id = ? WHERE id = ?').run(redo.status.id, runId);
+    db.prepare('UPDATE bulk_targets SET source_seq = seq WHERE run_id = ?').run(runId);
+    expect((await runBulkEffect(redo.status.id, 'bulk_undo', effectDeps(writer))).status).toBe('done');
+    const marks = (id: string): number[] => (db.prepare('SELECT undone_at IS NOT NULL AS u FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { u: number }[]).map((r) => r.u);
+    expect(marks(runId)).toEqual([0, 0, 0]);
+    expect(marks(undo.status.id)).toEqual([1, 1, 1]);
+    expect(marks(redo.status.id)).toEqual([1, 1, 1]);
+    expect([ledger.getStatus(runId)!.phase, ledger.getStatus(undo.status.id)!.phase]).toEqual(['done', 'undone']);
+  });
+
+  /** A run and three undos in a row, the last one approved but not started. */
+  const chainOfUndos = async (opts: { atomic?: boolean } = {}): Promise<{ runId: string; u1: string; u2: string; u3: string; writer: TargetWriter; state: Map<string, string> }> => {
+    const { runId, initial } = recordMemoryRun(3, opts);
+    approve(runId);
+    const { writer, state } = memory(initial);
+    await runBulkEffect(runId, 'bulk_apply', effectDeps(writer));
+    const ids = [runId];
+    for (let i = 0; i < 3; i++) {
+      const u = ledger.planUndo(ids[i]!);
+      if (!u.ok) throw new Error(u.reason);
+      ids.push(u.status.id);
+      if (i < 2) {
+        approve(u.status.id);
+        expect((await runBulkEffect(u.status.id, 'bulk_undo', effectDeps(writer))).status).toBe('done');
+      }
+    }
+    const [, u1, u2, u3] = ids as [string, string, string, string];
+    return { runId, u1, u2, u3, writer, state };
+  };
+  /** Each run reads taken back exactly when none of its targets stands. */
+  const phaseMatchesTargets = (id: string): void => {
+    const s = ledger.getStatus(id)!;
+    expect({ id, undone: s.phase === 'undone' }).toEqual({ id, undone: s.undone === s.total });
+  };
+
+  // An undo halted part way: the targets it wrote flipped those up the chain, and the runs there
+  // read as those targets stand now, not as they stood before it started or only at its end.
+  it('an undo that halts part way down a chain leaves each run above its source in the phase its targets give', async () => {
+    const { runId, u1, u2, u3, state } = await chainOfUndos();
+    const { writer } = memory(Object.fromEntries(state));
+    approve(u3, { maxTargets: 1 });
+    expect((await runBulkEffect(u3, 'bulk_undo', effectDeps(writer))).status).toBe('halted');
+    // One link up from the source: the undo that took the run back has one target standing again.
+    expect(ledger.getStatus(u1)).toMatchObject({ phase: 'done', undone: 2 });
+    // Two links up: the run has one target taken back again, two of its writes still stand.
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'done', undone: 1 });
+    phaseMatchesTargets(u1);
+    phaseMatchesTargets(runId);
+    // The source keeps its phase while the undo is on its way: two of its targets still stand.
+    expect(ledger.getStatus(u2)).toMatchObject({ phase: 'done', undone: 1 });
+  });
+
+  // The halt can come before the loop records the write it already sent: the write recorded after
+  // the halt still sets the runs above, with no second halt or end to settle them.
+  it('an undo of the undo whose write is recorded after its halt reads the run done again', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    const { writer } = memory(initial);
+    await runBulkEffect(runId, 'bulk_apply', effectDeps(writer));
+    const undo = ledger.planUndo(runId);
+    if (!undo.ok) throw new Error(undo.reason);
+    approve(undo.status.id);
+    await runBulkEffect(undo.status.id, 'bulk_undo', effectDeps(writer));
+    const redo = ledger.planUndo(undo.status.id);
+    if (!redo.ok) throw new Error(redo.reason);
+    approve(redo.status.id);
+    let halted = false;
+    const haltFirst: TargetWriter = {
+      read: (k, f) => writer.read(k, f),
+      write: async (k, a, ...rest) => {
+        if (!halted) { halted = true; ledger.halt(redo.status.id, BULK_HALT_REASONS.unavailable); }
+        return writer.write(k, a, ...rest);
+      },
+    };
+    expect((await runBulkEffect(redo.status.id, 'bulk_undo', effectDeps(haltFirst))).status).toBe('halted');
+    expect(ledger.getStatus(redo.status.id)).toMatchObject({ phase: 'writing', applied: 1 });
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'done', undone: 2 });
+  });
+
+  // An older engine recorded the writes of an undo of the undo without setting the runs above,
+  // and the loop died before its end: the end, with nothing left to write, sets them.
+  it('an undo of the undo that ends after an older engine recorded its writes sets the run above by its targets', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    const { writer } = memory(initial);
+    await runBulkEffect(runId, 'bulk_apply', effectDeps(writer));
+    const undo = ledger.planUndo(runId);
+    if (!undo.ok) throw new Error(undo.reason);
+    approve(undo.status.id);
+    await runBulkEffect(undo.status.id, 'bulk_undo', effectDeps(writer));
+    const redo = ledger.planUndo(undo.status.id);
+    if (!redo.ok) throw new Error(redo.reason);
+    approve(redo.status.id);
+    expect((await runBulkEffect(redo.status.id, 'bulk_undo', effectDeps(writer))).status).toBe('done');
+    // As the older engine left it: every write recorded, the run still taken back, the undo of
+    // the undo still writing and its source not yet closed.
+    const db = engineDb.getDb();
+    db.prepare(`UPDATE bulk_runs SET phase_before_undo = phase, phase = 'undone' WHERE id = ?`).run(runId);
+    db.prepare(`UPDATE bulk_runs SET phase = 'writing' WHERE id = ?`).run(redo.status.id);
+    db.prepare(`UPDATE bulk_runs SET phase = phase_before_undo, phase_before_undo = NULL WHERE id = ?`).run(undo.status.id);
+    expect(ledger.getStatus(runId)!.phase).toBe('undone');
+    expect(ledger.finish({ id: redo.status.id, kind: 'undo', sourceRunId: undo.status.id })).toBe(true);
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'done', undone: 0 });
+    expect(ledger.getStatus(undo.status.id)).toMatchObject({ phase: 'undone', undone: 3 });
+  });
+
+  // A rollback of an atomic undo of the undo takes its writes back, and the run above reads taken
+  // back again — unless the rollback leaves a write of it standing, then the run is not.
+  it.each([
+    ['takes every write back', false, 'undone', 3],
+    ['leaves one write standing', true, 'done', 2],
+  ] as const)('an atomic undo of the undo whose rollback %s leaves the run in the phase its targets give', async (_, stuck, phase, undone) => {
+    const { runId, initial } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    const { writer, state } = memory(initial);
+    await runBulkEffect(runId, 'bulk_apply', effectDeps(writer));
+    const undo = ledger.planUndo(runId);
+    if (!undo.ok) throw new Error(undo.reason);
+    approve(undo.status.id);
+    await runBulkEffect(undo.status.id, 'bulk_undo', effectDeps(writer));
+    const redo = ledger.planUndo(undo.status.id);
+    if (!redo.ok) throw new Error(redo.reason);
+    approve(redo.status.id);
+    // The first write lands, the second is refused, and the rollback of the first fails when `stuck`.
+    let refused = false;
+    const refusing: TargetWriter = {
+      read: (k, f) => writer.read(k, f),
+      write: async (k, a, ...rest) => {
+        if (k === 'k001' && !refused) { refused = true; throw new Error('refused'); }
+        if (refused && stuck && k === 'k000') throw new Error('stuck');
+        return writer.write(k, a, ...rest);
+      },
+    };
+    expect((await runBulkEffect(redo.status.id, 'bulk_undo', effectDeps(refusing))).status).toBe('aborted');
+    expect(state.get('k000')).toBe(stuck ? 'w0' : 'v0');
+    expect(ledger.getStatus(runId)).toMatchObject({ phase, undone });
+    phaseMatchesTargets(runId);
+  });
+
+  // A loop that lost its lease mid-rollback records nothing: the target stays written, and the run
+  // above keeps the phase that write gave it. The loop that holds the run records the rollback.
+  it('a rollback recorded without the run lease leaves the run above as the write left it', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    const { writer } = memory(initial);
+    await runBulkEffect(runId, 'bulk_apply', effectDeps(writer));
+    const undo = ledger.planUndo(runId);
+    if (!undo.ok) throw new Error(undo.reason);
+    approve(undo.status.id);
+    await runBulkEffect(undo.status.id, 'bulk_undo', effectDeps(writer));
+    const redo = ledger.planUndo(undo.status.id);
+    if (!redo.ok) throw new Error(redo.reason);
+    approve(redo.status.id, { maxTargets: 1 });
+    expect((await runBulkEffect(redo.status.id, 'bulk_undo', effectDeps(writer))).status).toBe('halted');
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'done', undone: 2 });
+    const { seq } = engineDb.getDb().prepare('SELECT seq FROM bulk_targets WHERE run_id = ? AND applied_at IS NOT NULL').get(redo.status.id) as { seq: number };
+    const run = { id: redo.status.id, kind: 'undo' as const, sourceRunId: undo.status.id };
+    expect(ledger.recordRolledBack(run, seq, Date.now(), { triggerId: 'gone', holder: 'gone' })).toBe('lease');
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'done', undone: 2 });
+    expect(ledger.recordRolledBack(run, seq)).toBe(true);
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'undone', undone: 3 });
+  });
+
+  // A failed write the rollback settles: it finds the target as before the run and marks it
+  // settled. The preview says so (undone, not applied), and the page reads the row as standing
+  // before the run instead of open.
+  it('an atomic local run settles its failed write in the rollback, and the preview says the target is undone, not applied', async () => {
+    const { runId, initial } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    const { writer, state } = memory(initial, new Set(['k001']));
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('aborted');
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2']);
+    expect(ledger.getPreview(runId).find((t) => t.key === 'k001')).toMatchObject({ error: 'write_failed', undone: true, applied: false });
+    expect(ledger.getStatus(runId)!.heads).toMatchObject({ settled: 1, takenBack: 1 });
+  });
+
+  /** A writer whose write to `k001` lands and then throws, and every write after it too, the
+   *  rollback's included; with `lands` false a write back (the second to a key) throws without
+   *  landing. */
+  const throwsAfter = (initial: Record<string, string>, lands: boolean): { writer: TargetWriter; state: Map<string, string>; reads: Map<string, number> } => {
+    const { writer, state } = memory(initial);
+    let failing = false;
+    const sent = new Set<string>();
+    const reads = new Map<string, number>();
+    return {
+      state,
+      reads,
+      writer: {
+        read: (k, f) => { reads.set(k, (reads.get(k) ?? 0) + 1); return writer.read(k, f); },
+        write: async (k, a, ...rest) => {
+          const back = sent.has(k);
+          sent.add(k);
+          if (k === 'k001') failing = true;
+          if (!failing) return writer.write(k, a, ...rest);
+          if (!back || lands) await writer.write(k, a, ...rest);
+          throw new Error('answered with an error');
+        },
+      },
+    };
+  };
+
+  // The write lands and the writer throws, forwards and on the way back: the rollback reads the
+  // target again, finds its value from before the run, and books it taken back.
+  it('an atomic local run whose writes back land and throw reads each target again and rolls back complete', async () => {
+    const { runId, initial } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    const { writer, state, reads } = throwsAfter(initial, true);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('aborted');
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2']);
+    // Each target the rollback wrote back is read three times: forwards, before its write back,
+    // and again after that write threw.
+    expect(Object.fromEntries(reads)).toEqual({ k000: 3, k001: 3 });
+    expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.atomicRolledBack, undone: 1 });
+    const preview = ledger.getPreview(runId);
+    expect(preview.find((t) => t.key === 'k000')).toMatchObject({ undone: true });
+    expect(preview.find((t) => t.key === 'k001')).toMatchObject({ error: 'write_failed', applied: false, undone: true });
+    expect(ledger.getStatus(runId)!.heads).toMatchObject({ settled: 1, takenBack: 1 });
+  });
+
+  // The writes back throw without landing: the targets still hold the run's values, and the
+  // rollback says so instead of booking them taken back.
+  it('an atomic local run whose writes back throw without landing leaves its targets to check by hand', async () => {
+    const { runId, initial } = recordMemoryRun(3, { atomic: true });
+    approve(runId);
+    const { writer, state } = throwsAfter(initial, false);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('aborted');
+    expect([...state.values()]).toEqual(['w0', 'w1', 'v2']);
+    expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.atomicRollbackIncomplete, undone: 0 });
+    const preview = ledger.getPreview(runId);
+    expect(preview.find((t) => t.key === 'k000')).toMatchObject({ written: true, undone: false });
+    expect(preview.find((t) => t.key === 'k001')).toMatchObject({ error: 'write_failed', undone: false });
+  });
+
+  // The chain walks are bounded at 64 links (flipChain and finish alike): the last undo of a
+  // chain of 66 runs reaches the run 64 links above it and not the one 65 above.
+  it('an undo at the end of a chain of 66 runs sets the run 64 links up and leaves the one 65 up', async () => {
+    const { runId, initial } = recordMemoryRun(1);
+    approve(runId);
+    const { writer, state } = memory(initial);
+    await runBulkEffect(runId, 'bulk_apply', effectDeps(writer));
+    const chain = [runId];
+    for (let i = 0; i < 65; i++) {
+      // Before the last undo the run's target is marked taken back (nothing of it stands): a walk
+      // that reached 65 links would take the run back; one bounded at 64 leaves it done.
+      if (i === 64) engineDb.getDb().prepare(`UPDATE bulk_targets SET undone_at = '2026-11-29T00:00:00.000Z' WHERE run_id = ?`).run(runId);
+      const u = ledger.planUndo(chain.at(-1)!);
+      if (!u.ok) throw new Error(`${String(i)}: ${u.reason}`);
+      approve(u.status.id);
+      expect((await runBulkEffect(u.status.id, 'bulk_undo', effectDeps(writer))).status).toBe('done');
+      chain.push(u.status.id);
+    }
+    // 65 undos: an odd number, so the run's value is taken back.
+    expect(state.get('k000')).toBe('v0');
+    const undone = (id: string): number => (engineDb.getDb().prepare('SELECT undone_at IS NOT NULL AS u FROM bulk_targets WHERE run_id = ?').get(id) as { u: number }).u;
+    // 64 links up from the last undo (index 65) is index 1, an undo: an even distance, its write
+    // stands again, so it reads done and its target is not marked taken back.
+    expect(ledger.getStatus(chain[1]!)!.phase).toBe('done');
+    expect(undone(chain[1]!)).toBe(0);
+    // 63 links up, index 2: taken back.
+    expect(ledger.getStatus(chain[2]!)!.phase).toBe('undone');
+    expect(undone(chain[2]!)).toBe(1);
+    // 65 links up is the run itself, past the bound of both walks: its phase and its target's mark
+    // are left as they were.
+    expect(ledger.getStatus(runId)!.phase).toBe('done');
+    expect((engineDb.getDb().prepare('SELECT undone_at AS at FROM bulk_targets WHERE run_id = ?').get(runId) as { at: string }).at).toBe('2026-11-29T00:00:00.000Z');
+  }, 60_000);
 
   it('an atomic undo of the undo that rolls back leaves the run taken back', async () => {
     const { runId, initial } = recordMemoryRun(3, { atomic: true });
@@ -2664,7 +3054,7 @@ describe('data-store runs', () => {
     const rows = [];
     for (let i = 0; i < 210; i++) rows.push({ target: `S${String(i)}`, price: 1000 + i });
     writeFileSync(join(ws, 'prices.json'), JSON.stringify(rows));
-    const runId = runIdOf(await bulkPlanTool.handler(
+    const runId = runIdOf(await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_file: 'prices.json' }, agent()));
     approve(runId);
     const writerFor = (run: Parameters<typeof bulkWriterFor>[0]) => bulkWriterFor(run, store);
@@ -2944,6 +3334,20 @@ describe('data-store runs', () => {
       expect(ledger.getRunForApply(await undoOf(clean))!.plannerUntrusted).toBe(false);
     });
 
+    it('plans the undo of a run with no recorded mark (from before the mark existed) as marked', async () => {
+      seedStore();
+      stage([{ target: 'NEW1', price: 1 }], false);
+      const runId = await planStaged(agentRead(false));
+      expect(ledger.getRunForApply(runId)!.plannerUntrusted).toBe(false);
+      // A run recorded before the column existed holds no mark at all, not a clean one.
+      engineDb.getDb().prepare('UPDATE bulk_runs SET planner_untrusted = NULL WHERE id = ?').run(runId);
+      expect(engineDb.getDb().prepare('SELECT planner_untrusted AS m FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ m: null });
+      const undo = await undoOf(runId);
+      expect(ledger.getRunForApply(undo)!.plannerUntrusted).toBe(true);
+      // Stored as a set mark, not passed on empty.
+      expect(engineDb.getDb().prepare('SELECT planner_untrusted AS m FROM bulk_runs WHERE id = ?').get(undo)).toEqual({ m: 1 });
+    });
+
     it('a row a clean undo re-creates is marked, so a mark it held before its undo deleted it is not lost', async () => {
       seedStore();
       stage([{ target: 'NEW1', price: 1 }], false);
@@ -3000,7 +3404,7 @@ describe('data-store runs', () => {
   it('a data-store run whose collection is gone halts as unavailable', async () => {
     seedStore();
     writeFileSync(join(ws, 'p.json'), JSON.stringify([{ target: 'S1', price: 5 }]));
-    const runId = runIdOf(await bulkPlanTool.handler(
+    const runId = runIdOf(await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_file: 'p.json' }, agent()));
     approve(runId);
     store.dropCollection('products');
@@ -3012,7 +3416,7 @@ describe('data-store runs', () => {
   it('tells a German owner of a run with no writer in German, lead and counts alike (ux U-105)', async () => {
     seedStore();
     writeFileSync(join(ws, 'p.json'), JSON.stringify([{ target: 'S1', price: 5 }]));
-    const runId = runIdOf(await bulkPlanTool.handler(
+    const runId = runIdOf(await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_file: 'p.json' }, agent()));
     approve(runId);
     const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: () => null, notices: BULK_NOTICES.de });
@@ -3044,7 +3448,7 @@ describe('§7(i) before-images reach no model context', () => {
     rows.push({ target: `pages/${IN_KEY}-bad.md`, after: 42 as unknown as string });
     const seen: string[] = [];
     writeFileSync(join(ws, 'src.json'), JSON.stringify(rows));
-    const planned = await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'src.json' }, agent());
+    const planned = await bulkPlanAnswer({ target_system: 'workspace', source_file: 'src.json' }, agent());
     seen.push(planned);
     const runId = runIdOf(planned);
     approve(runId);
@@ -3078,7 +3482,7 @@ describe('§7(i) before-images reach no model context', () => {
     // the trigger's last result — the failed-run detail line is where a result shows.
     rmSync(join(ws, 'src.json'));
     writeFileSync(join(ws, 'src2.json'), JSON.stringify(rows.map((r) => ({ ...r, after: `${r.after}${IN_AFTER}-2` }))));
-    const planned2 = await bulkPlanTool.handler({ target_system: 'workspace', source_file: 'src2.json' }, agent());
+    const planned2 = await bulkPlanAnswer({ target_system: 'workspace', source_file: 'src2.json' }, agent());
     seen.push(planned2);
     const runId2 = runIdOf(planned2);
     approve(runId2, { now: Date.now() - 2 * 24 * 60 * 60_000 });

@@ -32,7 +32,7 @@ import {
 import { createToolContext } from './tool-context.js';
 import { mintStorePass } from './store-pass.js';
 import { withShopifyApply, withShopifyRead, type ListQueryConstraints, type ShopifyReadPhase } from '../tools/permission-guard.js';
-import { bulkPlanTool } from '../tools/builtin/bulk.js';
+import { bulkPlanTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { BULK_MAX_TARGETS } from './bulk-plan.js';
 import type { IAgent } from '../types/index.js';
 
@@ -290,6 +290,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
       return { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: () => null,
+    rateLimitFreesInMs: () => null,
     scan,
     connectedAccount: () => true,
     recordRead: null,
@@ -425,7 +426,7 @@ describe('applying a media run', () => {
     expect(ledger.shopifyApplyOf(id)).toEqual({ form: 'shopify_media_alt', reads: [image(11), image(12)], writes: [
       { form: 'shopify_media_alt', gid: image(11), after: { alt: 'New alt' } },
       { form: 'shopify_media_alt', gid: image(12), after: { alt: 'New alt' } },
-    ] });
+    ], markupRuleChanged: false });
     // An image's alt is not compared in the form a store saves a product in: nothing of it is measured.
     expect(ledger.comparedInSavedForm(id)).toBe(false);
   });
@@ -551,7 +552,7 @@ describe('applying a media run', () => {
 
 describe('bulk_plan with a Shopify media source', () => {
   const agent = (): IAgent => ({ toolContext: { bulkLedger: ledger, apiStore: IMAGE_WRITING_STORE }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL }) as unknown as IAgent;
-  const plan = (input: Record<string, unknown>): Promise<string> => bulkPlanTool.handler(
+  const plan = (input: Record<string, unknown>): Promise<string> => bulkPlanAnswer(
     { target_system: 'http', target_host: HOST, source_list: { form: 'shopify_media', after: { alt: 'x' } }, ...input } as Parameters<typeof bulkPlanTool.handler>[0], agent(),
   );
 
@@ -566,7 +567,7 @@ describe('bulk_plan with a Shopify media source', () => {
   it('refuses a judge and a write method, naming its form', async () => {
     vi.stubEnv(FLAG, '1');
     expect(await plan({ judge: { rule: 'r', fields: { alt: { type: 'string' } } } })).toMatch(/form shopify_media does not take judge/);
-    expect(await plan({ write_method: 'PATCH' })).toMatch(/form shopify_media does not take write_method/);
+    expect(await plan({ write_method: 'POST' })).toMatch(/form shopify_media does not take write_method/);
     expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
   });
 });

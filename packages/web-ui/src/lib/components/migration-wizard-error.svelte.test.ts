@@ -315,6 +315,50 @@ describe('the migration wizard after an error', () => {
 		release?.();
 		await running;
 	});
+
+	it('asks to keep the page open while the data goes over, the restore included, in both languages', async () => {
+		const before = getLocale();
+		try {
+			for (const [lang, said] of [
+				['de', 'Lass diese Seite offen, bis die Migration fertig ist. Schliesst du sie vorher oder bricht die Verbindung ab, überträgt lynox nichts mehr.'],
+				['en', 'Keep this page open until the migration is finished. If you close it earlier or the connection breaks, lynox stops transferring.'],
+			] as const) {
+				setLocale(lang);
+				expect(t('migration.keep_open')).toBe(said);
+				reset();
+				const { default: MigrationWizard } = await import('./MigrationWizard.svelte');
+				let release: (() => void) | undefined;
+				vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+					const u = String(url);
+					if (u.endsWith('/migration/export')) {
+						const body = new ReadableStream<Uint8Array>({
+							start(c) {
+								c.enqueue(new TextEncoder().encode(sse('progress', { phase: 'restoring', message: 'Restoring data on target...' })));
+								release = () => c.close();
+							},
+						});
+						return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+					}
+					return new Response(JSON.stringify(u.endsWith('/config') ? {} : { secrets: 1, databases: ['engine.db'], artifacts: 0, hasConfig: true }), { status: 200 });
+				}));
+				component = mount(MigrationWizard, { target });
+				await settle();
+				expect(target.textContent).not.toContain(said);
+				setTarget('https://target.example.com', 'a'.repeat(64));
+				const running = startMigration();
+				await settle();
+				expect(getStep()).toBe('transferring');
+				expect(target.textContent).toContain(said);
+				release?.();
+				await running;
+				await settle();
+				unmount(component);
+				component = undefined;
+			}
+		} finally {
+			setLocale(before);
+		}
+	});
 });
 
 describe('the migration wizard when this instance does not start the migration', () => {
@@ -390,6 +434,29 @@ describe('the migration wizard when this instance does not start the migration',
 		expect(reason.startsWith(`${t('migration.error_reason')} bad line x`)).toBe(true);
 		expect(reason.endsWith('…')).toBe(true);
 		expect([...reason].length).toBe([...`${t('migration.error_reason')} `].length + 200);
+	});
+
+	for (const code of [0x200b, 0x200c, 0x200d, 0x2060, 0xfeff, 0x2062, 0x00ad, 0xe0041]) {
+		it(`shows the reason without the invisible character U+${code.toString(16).toUpperCase().padStart(4, '0')}`, async () => {
+			const zw = String.fromCodePoint(code);
+			await refusedWith(() => new Response(JSON.stringify({ error: `tar${zw}get${zw} refused` }), { status: 400 }));
+			expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} target refused`);
+		});
+	}
+
+	it('shows the reason without direction marks, inside a word as well as between words', async () => {
+		const [rlo, alm] = [String.fromCodePoint(0x202e), String.fromCodePoint(0x061c)];
+		await refusedWith(() => new Response(JSON.stringify({ error: `tar${rlo}get ${alm}refused${rlo}` }), { status: 400 }));
+		const reason = text('migration-error-reason') ?? '';
+		expect(reason).not.toContain(rlo);
+		expect(reason).not.toContain(alm);
+		expect(reason).toBe(`${t('migration.error_reason')} target refused`);
+	});
+
+	it('shows an emoji sequence in the reason as its single members, without joiners or variation selectors', async () => {
+		const [man, woman, girl, zwj, heart, vs16] = [0x1f468, 0x1f469, 0x1f467, 0x200d, 0x2764, 0xfe0f].map((c) => String.fromCodePoint(c));
+		await refusedWith(() => new Response(JSON.stringify({ error: `family ${man}${zwj}${woman}${zwj}${girl} ${heart}${vs16}` }), { status: 400 }));
+		expect(text('migration-error-reason')).toBe(`${t('migration.error_reason')} family ${man}${woman}${girl} ${heart}`);
 	});
 
 	it('clears the reason, and that it did not start, once the user starts over', async () => {

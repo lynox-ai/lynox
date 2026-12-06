@@ -21,6 +21,8 @@ export interface ArtifactMeta {
 
 export interface Artifact extends ArtifactMeta {
 	content: string;
+	/** Served only for an artifact no chat made: the link targets of the run that saved it. */
+	allowedTargets?: Array<{ address: string; source: string }>;
 }
 
 let artifacts = $state<ArtifactMeta[]>([]);

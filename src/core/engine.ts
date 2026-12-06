@@ -5,6 +5,7 @@ import type { RunFailure } from './provider-failure.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
 import { pinTlsFloor } from './tls-floor.js';
 import { resolveProviderApiKey, enrichTierSetCreds, enrichSlotCreds, poolSuppliesLLMKeys } from './llm/provider-keys.js';
+import { hasAnthropicKeyShape, anthropicWireTargetsAnthropicApi, recordEngineAnthropicEnvCopy } from './llm/anthropic-key-shape.js';
 import { resolveInboxMistralKey } from '../integrations/inbox/mistral-key.js';
 import { evaluateEndpointBootGate, buildBootRefusalMessage, buildBootAcceptedWarning } from './llm/endpoint-allowlist.js';
 import type {
@@ -22,6 +23,7 @@ import type { Memory } from './memory.js';
 import { BatchIndex } from './batch-index.js';
 import { ToolRegistry } from '../tools/registry.js';
 import { loadConfig, getLynoxDir } from './config.js';
+import { resetProviderOffList } from './exchange-provider-reset.js';
 import { readEnvAlias } from './env.js';
 import { RunHistory } from './run-history.js';
 import { pruneWireSinks, isProvisionedInstance } from './wire-capture.js';
@@ -37,7 +39,7 @@ import { OnboardingFlagStore } from './onboarding-flag-store.js';
 import { AuditLog, recordMandateRevoked } from './audit-log.js';
 import { auditRetentionState, sqliteErrorCode, sweepAuditLog, type AuditSweepRecord } from './audit-retention.js';
 import type { AuditRetentionState } from '../contract/http.js';
-import { MandateEnds } from './mandate-ends.js';
+import { MandateEnds, liveIn } from './mandate-ends.js';
 import { OwnerSessions, OWNER_SESSIONS_GENERATION_KEY } from './owner-sessions.js';
 import { pauseEndedPlans } from './plan-pause.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
@@ -121,12 +123,15 @@ import {
   bulkStatusTool,
 } from '../tools/builtin/index.js';
 import { BulkLedger } from './bulk-ledger.js';
-import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps } from './connection-erasure.js';
+import { setPersistentCaps } from './session-budget.js';
+import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps, type GoogleRemovalCause } from './connection-erasure.js';
+import { googleMintHandler, googleProviderRevokedHandler, recordGoogleRemoval, runGoogleEpochBoot, type GoogleGrantHolder, type GoogleRemovalOutcome } from './google-epochs.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import type { ToolContext } from './tool-context.js';
 import { hostPolicyOf, createToolContext } from './tool-context.js';
 import {
   configureBudgetAndRateLimits,
+  budgetCapsFromConfig,
   applyEgressSettings,
   generateInitBriefing,
   initSecrets,
@@ -241,6 +246,17 @@ export const RESTORE_INBOX_BOUND_MS = 2 * DEFAULT_PER_JOB_TIMEOUT_MS;
 export const RESTORE_HOOKS_BOUND_MS = 50_000;
 
 /**
+ * How long the migration restore route waits for the engine's whole shutdown before it gives up,
+ * restores nothing and restarts. The inbox and hook bounds above cover their own parts only; the
+ * hooks of a shutdown whose inbox settled, and the closes after them, have no bound of their own.
+ * Well above the two bounds together (110 s) plus the closes, so a healthy but slow shutdown still
+ * restores: a 120 s watchdog over the whole shutdown would cut off such a one. Below the source's
+ * wait for the restore (`TARGET_REQUEST_TIMEOUTS_MS.restore`, 15 min), so the source still gets
+ * the failure, unless the migration's overall deadline ends first.
+ */
+export const RESTORE_SHUTDOWN_BOUND_MS = 3 * 60_000;
+
+/**
  * A shutdown on a signal (SIGTERM, SIGINT) has until the container runtime kills the process:
  * 10 s by default, and no deploy path sets another grace. The inbox keeps classifying for
  * `SHUTDOWN_INBOX_CLASSIFY_MS` and surfaces what still waits unclassified; a job still running at
@@ -259,8 +275,8 @@ export const SHUTDOWN_INBOX_CUTOFF_MS = 8_000;
 export const REBOOTSTRAP_INBOX_DRAIN_MS = 2 * DEFAULT_PER_JOB_TIMEOUT_MS;
 export const REBOOTSTRAP_INBOX_HANDOVER_MS = 5_000;
 
-/** Await `work` for at most `ms`; true when it settled in time. */
-async function settlesWithinMs(work: Promise<void>, ms: number): Promise<boolean> {
+/** Await `work` for at most `ms`; true when it settled in time. A rejection of `work` in time rejects. */
+export async function settlesWithinMs(work: Promise<void>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   // run-group-starter: a single timeout, cleared below whichever way this ends; its callback
   // only settles a local promise and reports no spend.
@@ -397,6 +413,13 @@ export class Engine {
    *  so the agent doesn't silently fabricate search results when search
    *  is unavailable. */
   private _webSearchStatus: 'configured' | 'fallback' | 'none' = 'none';
+  /**
+   * Why the boot did not use the configured SearXNG URL, by its code (`searxngUrlProblem`) or the
+   * egress rule that refused it (`policy-<rule>`), with the URL it was found for, or null. The
+   * settings status reads this, not a live check: until a restart the engine keeps what the boot
+   * decided, and only for that URL.
+   */
+  private _searxngBootRefusal: { readonly url: string; readonly code: string } | null = null;
   /** The web-search provider that landed in the registry (SearXNG or the DDG
    *  fallback), kept for direct non-agent callers (e.g. onboarding domain derive). */
   private _searchProvider: import('../integrations/search/index.js').SearchProvider | null = null;
@@ -549,6 +572,13 @@ export class Engine {
   private _modelDerivedFromDefaultTier = false;
 
   constructor(config: LynoxConfig) {
+    // Before the first load: with the Shopify exchange on, a Mistral pick goes back to Anthropic
+    // (`exchange-provider-reset.ts`). A failed write leaves the pick, which the provider list refuses.
+    try {
+      if (resetProviderOffList() !== null) process.stderr.write('[lynox] Shopify exchange is on: the provider pick went from Mistral back to Anthropic.\n');
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox] Could not move the provider pick off Mistral: ${processErrorText(err)}\n`);
+    }
     this.userConfig = loadConfig();
     // Apply user config defaults if not already set in LynoxConfig. The
     // main-chat tier comes from `default_tier` (the "Main chat model" picker),
@@ -694,6 +724,10 @@ export class Engine {
     // `network_policy`, host floor or `enforce_https` changed at runtime is stored and
     // reported back while the tools keep enforcing the boot value until a restart.
     applyEgressSettings(this.userConfig, this._toolContext);
+    // The same for the session/daily/monthly caps: a cap raised or lowered under
+    // Settings → Limits holds from the next admission or budget check on, not after
+    // the next restart. An env value still wins over the config, as at boot.
+    setPersistentCaps(budgetCapsFromConfig(this.userConfig));
     // Bulk runs follow the config live: no restart, and a run under way when they go
     // off is stopped as by its owner.
     this._applyBulkSwitch(bulkRunsOn(this.userConfig, readEnvAlias('LYNOX_BILLING_TIER')));
@@ -762,6 +796,7 @@ export class Engine {
     // This path installs a freshly loaded config as well, so the tools must read its egress
     // settings too (see `reloadUserConfig`).
     applyEgressSettings(this.userConfig, this._toolContext);
+    setPersistentCaps(budgetCapsFromConfig(this.userConfig));
     // The fresh config may switch bulk runs too (a config.json edited by hand, then a secret
     // written): the tools and the ledger follow it here as in `reloadUserConfig`.
     this._applyBulkSwitch(bulkRunsOn(this.userConfig, readEnvAlias('LYNOX_BILLING_TIER')));
@@ -842,8 +877,17 @@ export class Engine {
     // docs_url bootstrap, etc.) pick it up. Only for Anthropic — for
     // openai/custom the adapter consumes the key directly via constructor,
     // and we must NOT leak a Mistral/custom key into ANTHROPIC_API_KEY.
-    if (apiKey && this.userConfig.provider === 'anthropic') {
+    // Those instances take no base URL of ours: they go to `ANTHROPIC_BASE_URL`, else to
+    // api.anthropic.com. A key cleared for the configured proxy goes there only when it is
+    // an Anthropic key. A copy the engine writes is recorded, so the resolver checks it as the
+    // stored value it is and does not take it for a key the user set in the environment.
+    if (
+      apiKey && this.userConfig.provider === 'anthropic' &&
+      (hasAnthropicKeyShape(apiKey) || !anthropicWireTargetsAnthropicApi(undefined)) &&
+      process.env['ANTHROPIC_API_KEY'] !== apiKey
+    ) {
       process.env['ANTHROPIC_API_KEY'] = apiKey;
+      recordEngineAnthropicEnvCopy(apiKey);
     }
     // Vertex AI: resolve GCP credentials from env > vault > config
     const gcpProjectId = process.env['GCP_PROJECT_ID']
@@ -1598,7 +1642,7 @@ export class Engine {
         // The sweep reads engine.db as well; it fails on its own, so a failure there leaves the
         // questions working and is tried again on the next sweep.
         const promptStore = this._promptStore;
-        const mandateLive = (mandateId: string): boolean => this._mandateEnds?.isLive(mandateId) ?? false;
+        const mandateLive = (mandateId: string): boolean => liveIn(this._mandateEnds)(mandateId);
         const sweepEnded = (): void => {
           try {
             promptStore.expireEndedMandates(mandateLive);
@@ -2321,10 +2365,23 @@ export class Engine {
     // fallback-quality prompt suffix so the agent never silently
     // fabricates search results when search is unavailable.
     this._webSearchStatus = 'none';
+    // A URL the boot refuses (`searxngUrlProblem`), as against one that is not reachable.
+    let searxngRefused = false;
     if (searxngUrl) {
       try {
-        const { SearXNGProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        const { SearXNGProvider, createWebSearchTool, searxngUrlProblem, searxngPolicyRefusal } = await import('../integrations/search/index.js');
+        const problem = searxngUrlProblem(searxngUrl);
+        searxngRefused = problem !== undefined;
+        this._searxngBootRefusal = problem === undefined ? null : { url: searxngUrl, code: problem.code };
         const searxng = new SearXNGProvider(searxngUrl);
+        // The egress settings every `web_research` runs under (set above, `configureBudgetAndRateLimits`):
+        // a URL they refuse for every search is not search set up either.
+        const policy = searxngPolicyRefusal(searxngUrl, this._toolContext);
+        if (policy !== undefined) {
+          searxngRefused = true;
+          this._searxngBootRefusal = { url: searxngUrl, code: policy.rule === 'policy' ? 'policy' : `policy-${policy.rule}` };
+          throw new Error(`SearXNG URL ${new URL(searxngUrl).origin} is refused for every search by this instance's network settings: ${policy.message}`);
+        }
         let healthy = await searxng.healthCheck();
         if (!healthy) {
           // SearXNG may still be starting (Docker Compose race) — retry with backoff
@@ -2355,11 +2412,17 @@ export class Engine {
     if (this._webSearchStatus === 'none') {
       try {
         const { DuckDuckGoProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        // Registered even when the egress settings refuse it too (deny-all, an allow-list without
+        // it): each call is then refused with the reason. Leaving `web_research` out instead would
+        // hand the agent the provider-side web_search, which runs outside `network_policy`
+        // (agent.ts, `builtinTools`).
         const ddg = new DuckDuckGoProvider();
         this.registry.register(createWebSearchTool(ddg));
         this._searchProvider = ddg;
         this._webSearchStatus = 'fallback';
-        process.stderr.write('[lynox] No SearXNG configured — using DuckDuckGo HTML-scrape fallback (best-effort). Set SEARXNG_URL or run via `docker compose up` for higher-quality results.\n');
+        // A URL the boot refused is configured, just not usable, so the line says so.
+        const lead = searxngRefused ? '[lynox] SearXNG URL refused, using' : '[lynox] No SearXNG configured — using';
+        process.stderr.write(`${lead} DuckDuckGo HTML-scrape fallback (best-effort). Set SEARXNG_URL or run via \`docker compose up\` for higher-quality results.\n`);
       } catch (err) {
         process.stderr.write(`[lynox] DuckDuckGo fallback init failed: ${err instanceof Error ? err.message : String(err)}\n`);
         process.stderr.write('[lynox] No web search configured. Use docker-compose for built-in SearXNG, or set SEARXNG_URL.\n');
@@ -2390,6 +2453,10 @@ export class Engine {
       // Before the mail context below, which takes the credential as a value.
       this._googleAuth = await this._brokeredGoogleAuthFromVault();
     }
+    // The Google epochs, after the credential is built and before the mail context's init, which
+    // can refresh the token: a refresh before this could drop the token's grant, or be refused
+    // with no grant to name.
+    this._bootGoogleEpochs();
 
     // Provider-agnostic Mail integration (IMAP/SMTP + OAuth-Gmail).
     // Always initialised when a vault is available — the state DB is cheap
@@ -2959,7 +3026,7 @@ export class Engine {
         mail: () => this.getMailContext(),
         audit: () => this.getAuditLog(),
         threads: () => this.getThreadStore(),
-        isMandateLive: (id) => this._mandateEnds?.isLive(id) ?? false,
+        isMandateLive: (id) => liveIn(this._mandateEnds)(id),
       });
     }
     return this._approvalExecutor;
@@ -3043,7 +3110,7 @@ export class Engine {
 
   /** Ends what mandates whose grant has ended are running (§3.13 B8). See the sweep in `init`. */
   private endEndedMandateRuns(): void {
-    const isLive = (mandateId: string): boolean => this._mandateEnds?.isLive(mandateId) ?? false;
+    const isLive = (mandateId: string): boolean => liveIn(this._mandateEnds)(mandateId);
     const parts: ReadonlyArray<readonly [string, () => unknown]> = [
       // First, so a run of a plan paused now is stopped by the part after it.
       ['plan pauses', () => this.pausePlansOfEndedMandates()],
@@ -3109,7 +3176,7 @@ export class Engine {
   getBulkOwnership(): import('./bulk-ledger.js').BulkOwnership {
     const threads = this._threadStore;
     return {
-      isLive: (mandateId) => this._mandateEnds?.isLive(mandateId) ?? false,
+      isLive: (mandateId) => liveIn(this._mandateEnds)(mandateId),
       threadCreator: (threadId) => threads?.getThread(threadId)?.created_by,
       threadsKnown: threads !== null,
     };
@@ -3197,7 +3264,34 @@ export class Engine {
       // built under.
       hostPolicy: hostPolicyOf(this._toolContext),
       onTokenChange: (event) => { this._onGoogleTokenChange(event); },
+      // The grant a stored token belongs to, and the record of Google's refusal of it, both in
+      // engine.db. Read through the getter: engine.db can be absent (degraded mode), and then the
+      // token is stored without a grant and the next boot with engine.db gives it one.
+      mintGrant: googleMintHandler(() => this.engineDb?.getDb() ?? null),
+      onProviderRevoked: googleProviderRevokedHandler(() => this.engineDb?.getDb() ?? null),
     });
+  }
+
+  /** The boot's Google part (`runGoogleEpochBoot`). A failure costs the record, never the boot. */
+  private _bootGoogleEpochs(): void {
+    if (this.engineDb === null) {
+      process.stderr.write('[lynox:google] engine.db is not available: the Google epochs are left as they are.\n');
+      return;
+    }
+    try {
+      runGoogleEpochBoot(this.engineDb.getDb(), this.secretVault, this._googleAuth, new Date());
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:google] The Google epoch boot failed, retried next boot: ${processErrorText(err)}\n`);
+    }
+  }
+
+  /**
+   * The record of a person's removal of the Google connection, written by its route before the
+   * removal runs, by the grant `google` holds now. Synchronous: the route calls it before its first
+   * await. Best effort: it never fails the removal (`recordGoogleRemoval`).
+   */
+  recordGoogleRemoval(google: GoogleGrantHolder, cause: GoogleRemovalCause, principal: 'owner' | 'cp'): GoogleRemovalOutcome {
+    return recordGoogleRemoval(this.engineDb?.getDb() ?? null, this.secretVault, google, cause, principal, new Date());
   }
 
   private _onGoogleTokenChange(
@@ -3288,7 +3382,7 @@ export class Engine {
    * docks here with no second pour.
    */
   escalateToUser(opts: EscalateOpts): { threadId: string } | null {
-    return runEscalation(this.getThreadStore(), this.getNotificationRouter(), { ...opts, onReported: this.escalationReporter(opts.onReported) });
+    return runEscalation(this.getThreadStore(), this.getNotificationRouter(), { ...opts, onReported: this.escalationReporter(opts.onReported) }, this.getRunHistory());
   }
 
   /**
@@ -3449,6 +3543,8 @@ export class Engine {
    *                   told to refuse search and ask for SEARXNG_URL.
    *  Drives the honesty-fallback / fallback-quality prompt suffixes. */
   getWebSearchStatus(): 'configured' | 'fallback' | 'none' { return this._webSearchStatus; }
+  /** Why the boot did not use the configured SearXNG URL (`_searxngBootRefusal`), or null. */
+  getSearxngBootRefusal(): { readonly url: string; readonly code: string } | null { return this._searxngBootRefusal; }
   /** The web-search provider (SearXNG or DDG fallback), or null if none landed.
    *  For direct non-agent search (onboarding domain derive). */
   getSearchProvider(): import('../integrations/search/index.js').SearchProvider | null { return this._searchProvider; }

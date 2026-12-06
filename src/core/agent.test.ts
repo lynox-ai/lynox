@@ -7723,6 +7723,26 @@ describe('actor trail — a mandate\'s outward tool call', () => {
     for (const r of recs) expect(r.principal).toEqual(MANDATE);
   });
 
+  it('names a Sheets write by its spreadsheet and range, never a value', async () => {
+    const { log, recs } = recorder();
+    const sheets = createSheetsTool(() => null);
+    const tool: ToolEntry = { ...outward('google_sheets', sheets.outwardWrite as ToolEntry['outwardWrite'], vi.fn().mockResolvedValue('ok')), outwardWriteTarget: sheets.outwardWriteTarget as ToolEntry['outwardWriteTarget'] };
+    await run(tool, { action: 'write', spreadsheet_id: 'sid', range: 'Sheet1!B2:C3', values: [['secret-cell']] }, { principal: MANDATE, auditLog: log });
+    expect(recs.map(r => [r.phase, r.action, r.target])).toEqual([
+      ['attempt', 'google_sheets:write', 'google_sheets write spreadsheet=sid range=Sheet1!B2:C3'],
+      ['returned', 'google_sheets:write', 'google_sheets write spreadsheet=sid range=Sheet1!B2:C3'],
+    ]);
+  });
+
+  it('writes the row with the label alone when the target declaration throws, and runs the call', async () => {
+    const { log, recs } = recorder();
+    const handler = vi.fn().mockResolvedValue('ok');
+    const tool: ToolEntry = { ...outward('google_sheets', () => 'write', handler), outwardWriteTarget: () => { throw new TypeError('boom'); } };
+    await run(tool, { action: 'write' }, { principal: MANDATE, auditLog: log });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(recs.map(r => r.target)).toEqual(['google_sheets write', 'google_sheets write']);
+  });
+
   it('records nothing for a call that writes nothing outside, and nothing for the owner', async () => {
     const a = recorder();
     await run(outward('http_request', httpRequestTool.outwardWrite, vi.fn().mockResolvedValue('ok')), { url: 'https://api.example.invalid/', method: 'GET' }, { principal: MANDATE, auditLog: a.log });

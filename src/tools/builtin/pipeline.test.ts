@@ -62,6 +62,8 @@ import {
 } from './pipeline.js';
 import { targetPairs } from '../../core/audit-trail-view.js';
 import { ConversationGrants, UNKNOWN_GRANT } from '../../core/conversation-grants.js';
+import { CreatedDocuments } from '../../core/created-documents.js';
+import { AllowedTargets } from '../../core/allowed-targets.js';
 import type { RunTaint } from '../../orchestrator/runtime-adapter.js';
 import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
@@ -1170,25 +1172,45 @@ describe('run_workflow — stored workflow (workflow_id)', () => {
     expect(agents[0]!['input_from']).toBeUndefined();
   });
 
-  it('a run whose copy dropped step a still reads {{a.result}} as step a, not as a stored step a.result', async () => {
-    // The remove check reads the placeholder before hidden characters are stripped; after the strip it
-    // is `{{a.result}}` in a copy without step a. Read against the stored ids it still means step a.
+  it('a run that removes step a is refused when another step reads it only through a character that renders as nothing, with the refusal the plain reference gets', async () => {
+    // A run strips those characters from each task before it resolves a placeholder, so
+    // `{{a<ZWSP>.result}}` reads step a there. The remove check reads it the same way and refuses
+    // the edit with its own sentence, before the run's manifest is built or checked.
+    const refusal = async (task: string): Promise<unknown> => {
+      const agent = makePipelineAgent();
+      const pipelineId = seedStoredPipeline([
+        { id: 'a', task: 'step a' },
+        { id: 'a.result', task: 'step R' },
+        { id: 'send', task: 'Send it', input_from: ['a.result'] },
+      ]);
+      return runWorkflowTool.handler({
+        workflow_id: pipelineId,
+        modifications: [{ step_id: 'a', action: 'remove' }, { step_id: 'send', action: 'update_task', value: task }],
+      }, agent);
+    };
+    const plain = await refusal('Send {{a.result}}');
+    expect(String(plain)).toMatch(/^Error: /);
+    expect(String(plain)).toContain('step "send"');
+    expect(await refusal('Send {{a\u200B.result}}')).toBe(plain);
+    expect(await refusal('Send {{\u200Ba.result}}')).toBe(plain);
+    expect(mockRunManifest).not.toHaveBeenCalled();
+  });
+
+  it('CONTROL: the same remove goes to the run when no remaining step reads step a, with the task stripped', async () => {
     const agent = makePipelineAgent();
     const pipelineId = seedStoredPipeline([
       { id: 'a', task: 'step a' },
-      { id: 'a.result', task: 'step R' },
-      { id: 'send', task: 'Send it', input_from: ['a.result'] },
+      { id: 'send', task: 'Send it' },
     ]);
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     await runWorkflowTool.handler({
       workflow_id: pipelineId,
-      modifications: [{ step_id: 'a', action: 'remove' }, { step_id: 'send', action: 'update_task', value: 'Send {{a\u200B.result}}' }],
+      modifications: [{ step_id: 'a', action: 'remove' }, { step_id: 'send', action: 'update_task', value: 'Send\u200B it later' }],
     }, agent);
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
     const agents = (mockRunManifest.mock.calls[0]![0] as Record<string, unknown>)['agents'] as Array<Record<string, unknown>>;
-    expect(agents.map(x => x['id'])).toEqual(['step-2', 'send']);
-    // The placeholder keeps naming step a; moved, it would read the stored step a.result (`{{step-2}}`).
-    expect(agents[1]!['task']).toBe('Send {{a.result}}');
-    expect(agents[1]!['input_from']).toEqual(['step-2']);
+    expect(agents.map(x => x['id'])).toEqual(['send']);
+    expect(agents[0]!['task']).toBe('Send it later');
   });
 
   it('applies update_task modification', async () => {
@@ -1606,6 +1628,38 @@ describe('runSavedWorkflow', () => {
     expect(result.originRefusals).toEqual([refusal]);
   });
 
+  it('a run with no chat records what its steps read under its own run id, the one it runs under', async () => {
+    const id = seedSavedWorkflow();
+    const written: Array<[string, string, string]> = [];
+    const threadStore = { addAllowedTarget: (key: string, source: string, address: string) => { written.push([key, source, address]); } };
+    let ranAs: string | undefined;
+    mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runId?: string; runTaint?: { allowedTargets?: { noteRead(u: string): void; runId?: string } } }) => {
+      ranAs = opts.runId;
+      expect(opts.runTaint?.allowedTargets?.runId).toBe(opts.runId);
+      // A step's 2xx read, as `http_request` notes it on the agent's holder.
+      opts.runTaint?.allowedTargets?.noteRead('https://www.gold.de/kurse/goldpreis/');
+      return makeRunState({ runId: opts.runId ?? 'none' });
+    });
+    const result = await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, toolContext: { threadStore } as never });
+    expect(ranAs).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(result.runId).toBe(ranAs);
+    expect(written).toEqual([[`run:${ranAs}`, 'read', 'https://www.gold.de/kurse/goldpreis/']]);
+  });
+
+  it('a run whose caller holds its id records under that id', async () => {
+    const id = seedSavedWorkflow();
+    const written: string[] = [];
+    const threadStore = { addAllowedTarget: (key: string) => { written.push(key); } };
+    const held = '0b6f9a52-1c1e-4d43-9b7e-2f0b1c9d8e11';
+    mockRunManifest.mockImplementationOnce(async (_m: unknown, _c: unknown, opts: { runId?: string; runTaint?: { allowedTargets?: { noteListed(u: string[]): void } } }) => {
+      expect(opts.runId).toBe(held);
+      opts.runTaint?.allowedTargets?.noteListed(['https://www.lbma.org.uk/']);
+      return makeRunState({ runId: held });
+    });
+    await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, runId: held, toolContext: { threadStore } as never });
+    expect(written).toEqual([`run:${held}`]);
+  });
+
   it('a send its steps refused before the run threw still comes back with the failure', async () => {
     const id = seedSavedWorkflow();
     const refusal = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
@@ -1742,15 +1796,19 @@ describe('runSavedWorkflow', () => {
       expect((mockRunManifest.mock.calls[0]![2] as Record<string, unknown>)['hooks']).toBe(hooks);
     });
 
-    it('emits BOTH keys as undefined for a caller that holds no claim', async () => {
+    it('emits no hooks and a fresh run id of its own for a caller that holds no claim', async () => {
       // The other direction, so "always forward a fixed object" cannot satisfy the two
-      // above: the cron executor passes neither, and must keep minting its own id.
+      // above: the cron executor passes neither. The run's id is chosen here, before it
+      // starts, so its set of link targets has its key (`runTargetSink`): a new one per run.
       const id = seedSavedWorkflow();
       mockRunManifest.mockResolvedValue(makeRunState());
       await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL });
-      const ctx = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
-      expect(ctx['runId']).toBeUndefined();
-      expect(ctx['hooks']).toBeUndefined();
+      await runSavedWorkflow(id, fakeRunHistory as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL });
+      const [first, second] = mockRunManifest.mock.calls.map((c) => (c[2] as Record<string, unknown>)['runId']);
+      expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(second).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(second).not.toBe(first);
+      expect((mockRunManifest.mock.calls[0]![2] as Record<string, unknown>)['hooks']).toBeUndefined();
     });
   });
 
@@ -2631,7 +2689,12 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
-    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', onOriginRefused: expect.any(Function) });
+    // Its own record of the files its create calls make, and its own set of link targets,
+    // both empty: nothing from outside is in them.
+    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', onOriginRefused: expect.any(Function), createdDocuments: expect.any(CreatedDocuments), allowedTargets: expect.any(AllowedTargets) });
+    const targets = (opts['runTaint'] as { allowedTargets: AllowedTargets }).allowedTargets;
+    expect(targets.entries()).toEqual([]);
+    expect(targets.runId).toBe(opts['runId']);
   });
 
   it('seeds the headless run from what the scheduling session had taken in', async () => {
@@ -2645,7 +2708,9 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, seed: 'external-tool' });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
-    expect(opts['runTaint']).toEqual({ seeded: 'external-tool', earned: 'none', onOriginRefused: expect.any(Function) });
+    expect(opts['runTaint']).toMatchObject({ seeded: 'external-tool', earned: 'none', onOriginRefused: expect.any(Function) });
+    // A seeded schedule writes under unknown: its creating session's grants are not stored.
+    expect((opts['runTaint'] as { grants?: { members(): string[] } }).grants?.members()).toEqual([UNKNOWN_GRANT]);
   });
 
   it('leaves secretStore undefined for a chat agent with no vault (backward-compat)', async () => {
@@ -2943,6 +3008,18 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
 describe('headlessRunTaint: the parameters of a run with no conversation', () => {
   const params = { customer: 'from outside' };
 
+  it('a run with no conversation has its own record of the files its create calls make, shared by its steps and empty at the start', () => {
+    const run = headlessRunTaint(undefined, undefined, 'schedule:t1');
+    const created = run.createdDocuments;
+    expect(created).toBeDefined();
+    expect(created?.has('MadeByStepOne_0123456789')).toBe(false);
+    created?.note('MadeByStepOne_0123456789');
+    // The same holder, so a later step's agent reads what an earlier step's create noted.
+    expect(run.createdDocuments?.has('MadeByStepOne_0123456789')).toBe(true);
+    // Another run starts empty.
+    expect(headlessRunTaint(undefined, undefined, 'schedule:t1').createdDocuments?.has('MadeByStepOne_0123456789')).toBe(false);
+  });
+
   it('a run a person started in the library with typed parameters starts clean', () => {
     expect(headlessRunTaint(undefined, params, 'library:cookie:owner').grants).toBeUndefined();
   });
@@ -2964,6 +3041,16 @@ describe('headlessRunTaint: the parameters of a run with no conversation', () =>
 
   it('keeps the seed', () => {
     expect(headlessRunTaint('external-tool', undefined, undefined)).toMatchObject({ seeded: 'external-tool', earned: 'none' });
+  });
+
+  it.each([['marker'], ['external-tool']] as const)('a schedule created after outside content (%s) starts with unknown, without parameters and from the library too', (seed) => {
+    expect(headlessRunTaint(seed, undefined, 'schedule:t1').grants?.members()).toEqual([UNKNOWN_GRANT]);
+    expect(headlessRunTaint(seed, {}, 'schedule:t1').grants?.members()).toEqual([UNKNOWN_GRANT]);
+    expect(headlessRunTaint(seed, params, 'library:cookie:owner').grants?.members()).toEqual([UNKNOWN_GRANT]);
+  });
+
+  it('the seed none adds nothing', () => {
+    expect(headlessRunTaint('none', undefined, 'schedule:t1').grants).toBeUndefined();
   });
 });
 
@@ -3013,7 +3100,7 @@ describe('A1: §4.5 drift fixes', () => {
     expect(manifest.context.params['client']).toBe('Acme');
   });
 
-  it('non-template reentrancy: a retry while the run is in flight is rejected, not 404', async () => {
+  it('non-template reentrancy: a retry while the run is in flight is rejected, not 404, and a fresh run as already executed', async () => {
     const id = seedStoredPipeline(); // template:false → non-template
     let resolveRun!: (v: RunState) => void;
     mockRunManifest.mockImplementationOnce(() => new Promise<RunState>(res => { resolveRun = res; }));
@@ -3023,6 +3110,8 @@ describe('A1: §4.5 drift fixes', () => {
     await Promise.resolve();
     const retry = await runWorkflowTool.handler({ workflow_id: id, retry: true }, agent);
     expect(retry).toMatch(/still running/);
+    // A fresh run in the same window is refused as already executed: the run is not gone, only not done.
+    expect(await runWorkflowTool.handler({ workflow_id: id }, agent)).toBe(`Error: Workflow "${id}" has already been executed.`);
 
     resolveRun(makeRunState());
     await inFlight;
@@ -3393,6 +3482,60 @@ describe('a stored workflow run from a chat follows its author: retry, log, ways
     mockValidateManifest.mockImplementation((m: unknown) => m);
   });
 
+  it('at a workflow that runs once and has run, the refusal offers no new run, which would be refused too', async () => {
+    const { RETRY_OTHER_PRINCIPAL_REFUSAL, RETRY_OTHER_PRINCIPAL_ONE_SHOT_REFUSAL } = await import('./pipeline.js');
+    storePipeline(WF, {
+      id: WF, name: 'wf', goal: 'g', steps: [{ id: 'one', task: 'do one thing' }], reasoning: 'r', estimatedCost: 0.01,
+      createdAt: new Date().toISOString(), executed: false, executionMode: 'orchestrated', mode: 'autonomous',
+    });
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, () => OWNER_AUTHORSHIP).agent);
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).toBe(`Error: ${RETRY_OTHER_PRINCIPAL_ONE_SHOT_REFUSAL}`);
+    // What the sentence says: a new run is refused as well.
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).toMatch(/already been executed/);
+    expect(RETRY_OTHER_PRINCIPAL_ONE_SHOT_REFUSAL).not.toMatch(/start a new run/i);
+    expect(mockRetryManifest).not.toHaveBeenCalled();
+    // A run-once workflow whose flag was reset after its run (a failure after the run was recorded)
+    // may be started again, so there the refusal keeps "start a new run" — and a new run is not refused.
+    _resetPipelineStore();
+    const reset = {
+      id: WF, name: 'wf', goal: 'g', steps: [{ id: 'one', task: 'do one thing' }], reasoning: 'r', estimatedCost: 0.01,
+      createdAt: new Date().toISOString(), executed: false, executionMode: 'orchestrated' as const, mode: 'autonomous' as const,
+    };
+    storePipeline(WF, reset);
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, () => OWNER_AUTHORSHIP).agent);
+    reset.executed = false;
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).toBe(`Error: ${RETRY_OTHER_PRINCIPAL_REFUSAL}`);
+    mockRunManifest.mockClear();
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).not.toMatch(/^Error/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
+    // CONTROL: a saved workflow, which runs again, keeps "start a new run".
+    _resetPipelineStore();
+    seed();
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, () => OWNER_AUTHORSHIP).agent);
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).toBe(`Error: ${RETRY_OTHER_PRINCIPAL_REFUSAL}`);
+    expect(RETRY_OTHER_PRINCIPAL_REFUSAL).toMatch(/Start a new run instead/);
+    // A saved workflow runs again even if its record said it ran (no write sets that today; the refusal
+    // keys on the saved kind, not on the flag): the old refusal holds.
+    _resetPipelineStore();
+    const ran = {
+      id: WF, name: 'wf', goal: 'g', steps: [{ id: 'one', task: 'do one thing' }], reasoning: 'r', estimatedCost: 0.01,
+      createdAt: new Date().toISOString(), executed: false, executionMode: 'orchestrated' as const, template: true, mode: 'autonomous' as const,
+    };
+    storePipeline(WF, ran);
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, () => OWNER_AUTHORSHIP).agent);
+    ran.executed = true;
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).toBe(`Error: ${RETRY_OTHER_PRINCIPAL_REFUSAL}`);
+    mockRunManifest.mockClear();
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(A, () => OWNER_AUTHORSHIP).agent)).not.toMatch(/^Error/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
+  });
+
   it('a retry is refused under anyone but whom the earlier run was for, before any step', async () => {
     const id = seed();
     // The owner ran the owner's workflow; A, which may run it as itself, may not retry that run.
@@ -3479,6 +3622,34 @@ describe('a stored workflow run from a chat follows its author: retry, log, ways
     const outcome = (recs: Rec[]): unknown => runRows(recs).map((r) => targetPairs(r.target).get('outcome') ?? null)[1];
     expect([outcome(first.recs), outcome(second.recs), outcome(beside.recs)]).toEqual(['failed', 'failed', 'success']);
     // The session's collector holds the run's line, so the worker ends the session with it.
+    expect(outer.notes.has(line)).toBe(true);
+  });
+
+  it('a run\'s line reaches the session\'s collector as it is noted, before the run ends', async () => {
+    const { noteMemberConnection, runCollectingMemberNotes, MEMBER_CONNECTION_PREFIX } = await import('../../core/member-connection-notes.js');
+    const line = `${MEMBER_CONNECTION_PREFIX} a@example.invalid set up this connection`;
+    const id = seed();
+    const run = agentAs(OWNER_PRINCIPAL, () => madeBy(A));
+    let release: () => void = () => undefined;
+    let noted: () => void = () => undefined;
+    const wasNoted = new Promise<void>((r) => { noted = r; });
+    let seenMidRun: boolean | undefined;
+    const outer = runCollectingMemberNotes(async () => {
+      // The run notes its refusal and then keeps going, as one does that the session stopped waiting for.
+      mockRunManifest.mockImplementationOnce(async () => {
+        noteMemberConnection(line);
+        noted();
+        await new Promise<void>((r) => { release = r; });
+        return makeRunState();
+      });
+      const pending = runWorkflowTool.handler({ workflow_id: id }, run.agent);
+      await wasNoted;
+      seenMidRun = outer.notes.has(line);
+      release();
+      await pending;
+    });
+    await outer.done;
+    expect(seenMidRun).toBe(true);
     expect(outer.notes.has(line)).toBe(true);
   });
 

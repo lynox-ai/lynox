@@ -681,6 +681,22 @@ const MIGRATIONS: Migration[] = [
       db.exec(OWNER_KNOWN_DDL);
     })();
   },
+
+  // v26: what a withheld rule matched (`from`, `list_id`, `matches_description`), so an item names
+  // a fixed rule withheld because its sender was not confirmed apart from a description rule the
+  // classifier overruled: the two are shown differently. NULL on rows from before, which only a
+  // description rule withheld as `rule_withheld_classifier` or `_unchecked`. No CHECK: the kinds
+  // are read against the type's list, and an unknown one reads as NULL. Added only when missing,
+  // as v25, so the step can run twice.
+  (db) => {
+    db.transaction(() => {
+      db.prepare('INSERT OR IGNORE INTO schema_version (version) VALUES (26)').run();
+      const columns = db.prepare<[], { name: string }>('PRAGMA table_info(inbox_items)').all();
+      if (!columns.some((c) => c.name === 'rule_withheld_matcher')) {
+        db.exec('ALTER TABLE inbox_items ADD COLUMN rule_withheld_matcher TEXT');
+      }
+    })();
+  },
 ];
 
 export interface MailStateDbOptions {

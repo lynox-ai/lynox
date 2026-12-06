@@ -3903,6 +3903,32 @@ describe('Engine + Session (Orchestrator)', () => {
       expect((title()![2] as Ctx).runGroupId).toBe('run-a');
     });
 
+    // The run cap reads from a run's scope whether it has a model request open; the HTTP layer
+    // gets that scope through onRunScope, which an internal run (it opens no scope) never calls.
+    it('hands the run its own scope through onRunScope before it runs, and an internal run none', async () => {
+      const { startModelCall } = await import('./run-group.js');
+      const { engine, session } = await createEngineAndSession();
+      // The title is started inside the run's scope after it ends; stubbed, it sends nothing.
+      stubTitleStream(engine);
+      const handles: Array<{ quietSince: () => number | null }> = [];
+      let seenInRun: number | null | 'unset' = 'unset';
+      mockSend.mockImplementationOnce(async () => {
+        expect(handles, 'the hook ran before the run did').toHaveLength(1);
+        const end = startModelCall();
+        seenInRun = handles[0]!.quietSince();
+        end();
+        return 'ok';
+      });
+      await session.run('Plan the Q3 budget', { onRunScope: (h) => { handles.push(h); } });
+      expect(handles).toHaveLength(1);
+      expect(seenInRun, 'a request inside the run is open in the handed scope').toBeNull();
+      expect(handles[0]!.quietSince()).not.toBeNull();
+      const internal = vi.fn();
+      mockSend.mockResolvedValueOnce('summary text');
+      await session.run('Summarize this conversation concisely.', { noTools: true, internal: true, onRunScope: internal });
+      expect(internal).not.toHaveBeenCalled();
+    });
+
     // A summary of another thread runs as an internal run in a session of its own. Its prompt is
     // that thread's history, so it gets no title, and no second model call for one.
     it('an internal run in a fresh session gets no title (control: a first user turn does)', async () => {
@@ -4196,9 +4222,25 @@ describe('Engine + Session (Orchestrator)', () => {
       });
       await expect(session.run('go')).resolves.toBe('response');
       expect(sendOpts()?.runCostCeilingUSD).toBe(1.2);
+      // A background run reads the bound to tell which limit stopped it. Kills: not recording it.
+      expect(session.getLastRunHookCeilingUSD()).toBe(1.2);
       // Kills: a release on only one of several hooks.
       expect(a.held()).toBe(0);
       expect(b.held()).toBe(0);
+    });
+
+    it('reports no hook bound for a run no hook bounded, and clears an earlier one', async () => {
+      // Kills: a bound that outlives its run (a later run would read the earlier balance).
+      const { engine, session } = await createEngineAndSession();
+      let bound = true;
+      engine.registerHooks({ onBeforeRun: () => (bound ? { maxCostCents: 120, release: () => {} } : undefined) });
+      mockSend.mockResolvedValueOnce('response');
+      await session.run('go');
+      expect(session.getLastRunHookCeilingUSD()).toBe(1.2);
+      bound = false;
+      mockSend.mockResolvedValueOnce('response');
+      await session.run('again');
+      expect(session.getLastRunHookCeilingUSD()).toBeUndefined();
     });
 
     it('gives the reservation back when the run fails', async () => {

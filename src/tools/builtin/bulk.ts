@@ -1,5 +1,5 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
-import { BULK_HALT_REASONS, BulkPreviewCapError, bulkFoundAsPlannedNote, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
+import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
 import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, planExternal } from '../../core/bulk-external.js';
 import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
 import { shopifyBulkReadEnabled, shopifyMediaAccess, type ShopifyMediaAccess } from '../../core/bulk-shopify.js';
@@ -18,6 +18,8 @@ import { htmlFieldsOfFormName } from '../../core/bulk-html.js';
 import { JUDGE_MAX_HTML, contextFieldsOfListForm, judgeFields, judgeRuleFromArtifact, judgeTemplate, judgedTargets, normalizeJudgeRule, type JudgeRule, type JudgeRuleSource } from '../../core/bulk-judge-rule.js';
 import { SHOPIFY_ALT_MAX_CHARS, SHOPIFY_FILTER_VALUE_RULE, SHOPIFY_LIST_FILTER_MAX_VALUES, SHOPIFY_LIST_STATUS_VALUES, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_WRITABLE_FIELDS, isShopifyStoreHostName } from '../../core/shopify-graphql.js';
 import { chatThreadOf } from './private-thread.js';
+import { shopifyPlanNames, shopifyPlanNamesNote } from './bulk-shopify-plan-names.js';
+import { scanToolResult } from '../../core/output-guard.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import { deriveTurnUntrusted } from '../../core/untrusted-signals.js';
 
@@ -31,7 +33,7 @@ import { deriveTurnUntrusted } from '../../core/untrusted-signals.js';
  * context. What the model gets is counts and a fixed vocabulary of reasons.
  */
 
-interface BulkPlanInput {
+export interface BulkPlanInput {
   target_system: BulkTargetSystem | 'http';
   target_collection?: string | undefined;
   target_host?: string | undefined;
@@ -79,6 +81,25 @@ export function nothingToApprove(s: BulkRunStatus): boolean {
     && s.changes.update + s.changes.create + s.changes.delete === 0
     && s.changes.invalid > 0 && s.deselected === 0
     && (s.judge === null || s.judge.unjudged === 0);
+}
+
+/** The line a planning's answer carries for the unapproved runs it dropped to stay under the cap
+ *  (none: no line). The run is deleted with its preview, so this answer is the only place left that
+ *  says which one is gone. */
+export function formatDropped(dropped: readonly BulkDroppedRun[]): string[] {
+  if (dropped.length === 0) return [];
+  // Planned in another chat too: the planner knows nothing of the run but this. What the run
+  // changes is stored encrypted and is not named here.
+  const runs = dropped.map((d) => {
+    const count = `${String(d.targets)} target${d.targets === 1 ? '' : 's'}`;
+    const size = !d.listUnread ? count : d.targets === 0 ? 'its list not read yet' : `${count} read so far, its list not read to the end`;
+    // `datetime('now')` is UTC; to the minute is enough to tell plans apart for a person.
+    return `run ${d.id} (${d.targetSystem}, ${size}, created ${d.createdAt.slice(0, 16)} UTC${d.replaced ? ', already replaced by a run the user started' : ''})`;
+  }).join('; ');
+  return [`To keep at most ${String(BULK_MAX_PREVIEWED_RUNS)} unapproved plans, recording this one discarded ` +
+    `${dropped.length === 1 ? 'an older unapproved plan' : `${String(dropped.length)} older unapproved plans`}: ${runs}. ` +
+    'Nothing of a discarded plan is kept: tell the user which plans are gone, described by system, size and date rather than by run id, ' +
+    'and offer to plan again any that is still wanted and was not replaced.'];
 }
 
 export function formatStatus(s: BulkRunStatus): string {
@@ -428,10 +449,18 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
   if (input.atomic === true) throw new BulkSourceError('target_system "http" cannot be atomic: an external host has no rollback.');
   let listInput = input.source_list;
   const listForm = typeof listInput === 'object' && listInput !== null ? (listInput as Record<string, unknown>)['form'] : undefined;
+  let namesNote: string | null = null;
   if (isPlannerShopifyForm(listForm)) {
     const form = listForm;
     // Checked when the run is planned and again on every tick of it (`bulk-preview.ts`).
     if (!shopifyBulkReadEnabled()) throw new BulkSourceError(SHOPIFY_READ_OFF);
+    // REST names and parts that cannot change the run, read as the form takes them, before its
+    // checks; the answer says what was read how (`bulk-shopify-plan-names.ts`).
+    const names = shopifyPlanNames(form, input.write_method, listInput as Record<string, unknown>, judgeInput);
+    input = { ...input, source_list: names.list, write_method: names.writeMethod as BulkPlanInput['write_method'] };
+    listInput = names.list;
+    judgeInput = names.judge;
+    namesNote = shopifyPlanNamesNote(form, names.changes);
     // A judge plans its fields F like an after-state: the Shopify parse below bounds them to the
     // writable fields. Only the product form takes one: an image run writes its alt text from
     // source_list.after until a judge is decided for it. A verb would name a write nothing grants.
@@ -475,16 +504,19 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
     createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, host, source, readContract: listReadContract(host, source), judge,
   });
   if (!out.ok) {
-    return 'Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.';
+    throw new BulkPlanRefusal('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
   }
+  announcePlannedRun(agent, out.status.id);
   return [
     'List dry run recorded — nothing was sent, read or written. Nothing is read until the user starts it outside this chat.',
     formatStatus(out.status),
+    ...formatDropped(out.status.dropped),
     ...(judge ? [JUDGE_NOTE, ...ruleSourceNote(judge)] : []),
     'Once started, the engine reads the list page by page with the host\'s stored API credential and stops, so the user sees how many targets it holds. ' +
       'Each target is read only after the user starts the run a second time; bulk_status shows phase previewed when that is done. ' +
       'What the list and the targets hold is in the run\'s ledger for the user to review; it is not shown to you.',
-    NO_PLACE_NOTE,
+    ...(namesNote === null ? [] : [namesNote]),
+    RUN_PLACE_NOTE,
   ].join('\n');
 }
 
@@ -498,11 +530,37 @@ const JUDGE_COLUMN_TYPES: Record<string, readonly string[]> = {
 };
 
 // A model asked where the run is guesses: a walk found it naming the tab by its English label in a
-// German interface, under a menu that does not exist; measured, it also made up URLs. Said with the
-// result, where the reply is written; it names no place, so it cannot go stale with the interface.
-// tests/online/bulk-plan-run-place-eval.test.ts: worded without the opening clause, one provider
-// still named places the hand judge found wrong.
-export const NO_PLACE_NOTE = 'This result does not tell you where in lynox the user finds this run: do not name a tab, page, menu, button or link for it, and do not make one up. When you say where it is, say only that they find it in lynox, outside this chat.';
+// German interface, under a menu that does not exist; measured, it also made up URLs. So the result
+// names the place itself, as fixed text: the menu and tab labels of the web UI in each of its
+// languages (a test holds them to the i18n source, so a renamed tab fails there, not in a reply),
+// never a link, which the model would learn to build. It says what the user does there (sees and
+// takes targets out and approves, once the targets are read: a list plan or an external plan has read none yet), not what to decide, and that only the owner can start, approve or discard a run (the routes are
+// owner-only), so a chat acting for someone else does not send them to a page where they can do nothing.
+// It names what the page offers and what it does not: measured, a model filled a bare "decide" with
+// editing a value, which the run's page does not offer, and with all-or-nothing writing, which a list
+// plan does not do. The page lets the owner discard a run that is planned or previewed, so the note
+// says so: a note that named only taking out and approving would leave an owner who wants to reject
+// a run without the way the page has.
+// tests/online/bulk-plan-run-place-eval.test.ts counts the places a reply names, right and wrong.
+export const BULK_RUNS_PLACE = {
+  en: { menu: 'Activity & Cost', tab: 'Bulk runs' },
+  de: { menu: 'Aktivität & Kosten', tab: 'Massenläufe' },
+} as const;
+
+export const RUN_PLACE_NOTE = `The user finds this run in lynox under ${BULK_RUNS_PLACE.en.menu} › ${BULK_RUNS_PLACE.en.tab} ` +
+  `(in a German interface: ${BULK_RUNS_PLACE.de.menu} › ${BULK_RUNS_PLACE.de.tab}). There they follow it: once its targets are read, they see each target's before and after, can take single targets out of the run and approve the rest. ` +
+  'Until it is approved, they can also discard it there. They cannot change a value on that page. ' +
+  'Only the owner of this lynox can start, approve or discard it. ' +
+  'If you say where it is, use exactly these labels, in the language of the interface, as plain text and not as a link. ' +
+  'Each lynox has its own address and you do not know this one, so write no URL, not even one that looks likely, and name no other tab, page, menu or button. ' +
+  'You do not know what the run\'s page shows step by step, so give no steps beyond this.';
+
+// The chat opens a recorded run's page with a button under the answer. The run id goes to the web UI
+// on the stream only, as the ledger minted it; the model's text never shapes the address, and the
+// model is not told about the button, so the result above stays as it was measured.
+function announcePlannedRun(agent: IAgent, runId: string): void {
+  void agent.toolContext.streamHandler?.({ type: 'bulk_run_planned', runId });
+}
 
 /** Where a run's rule came from, when it was named by its artifact: the planner says so, and does
  *  not retype the rule in its reply as if it were the rule. */
@@ -516,10 +574,34 @@ const JUDGE_NOTE = 'With judge, no model is called until the user starts the run
   'Then a model decides each target\'s new values with your rule, one target at a time, without tools. ' +
   'The user reviews every verdict before anything is written.';
 
+/**
+ * A plan `bulk_plan` refuses. Thrown, not returned: a returned text is a result the chat marks as
+ * done, and a refused plan showed a check mark where nothing was planned. Thrown, the call is a
+ * failed one — for the chat's tool line, for the thread as it is reloaded and for the call ledger —
+ * and the model reads the same words, now marked as an error, to correct its plan.
+ */
+export class BulkPlanRefusal extends Error {
+  constructor(text: string) {
+    super(text);
+    this.name = 'BulkPlanRefusal';
+  }
+}
+
+/** What a `bulk_plan` call answers, as the model reads it: its result, or a refusal's text. For the
+ *  callers that read the answer itself (tests, evals); anything else is thrown on. */
+export async function bulkPlanAnswer(input: BulkPlanInput, agent: IAgent): Promise<string> {
+  try {
+    return await bulkPlanTool.handler(input, agent);
+  } catch (err: unknown) {
+    if (err instanceof BulkPlanRefusal) return err.message;
+    throw err;
+  }
+}
+
 export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
   // Writes only the ledger — but recording a run also drops the oldest unapproved
   // previews beyond the cap (a planner who is not the owner: only its own, else it is
-  // refused), and nothing keeps what was dropped.
+  // refused), and nothing keeps what was dropped: the answer names each dropped run.
   undo: 'none',
   definition: {
     name: 'bulk_plan',
@@ -581,7 +663,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
   },
   handler: async (input: BulkPlanInput, agent: IAgent): Promise<string> => {
     const ledger = agent.toolContext.bulkLedger;
-    if (!ledger) return 'Bulk runs are not available on this instance.';
+    if (!ledger) throw new BulkPlanRefusal('Bulk runs are not available on this instance.');
     try {
       refusePlannerStartDomains(input);
       const sources = [input.source_file, input.source_collection, input.source_list].filter((v) => v !== undefined).length;
@@ -686,18 +768,20 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
           createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, host, targets: external, contract: mintBulkContract(host, keys, method), judge,
         });
         if (!out.ok) {
-          return 'Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.';
+          throw new BulkPlanRefusal('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
         }
+        announcePlannedRun(agent, out.status.id);
         return [
           out.status.phase === 'planned'
             ? 'External dry run recorded — nothing was sent or written. Nothing is read either until the user starts it outside this chat.'
             : 'Dry run recorded — nothing was written, and no target was valid, so there is nothing to read.',
           formatStatus(out.status),
+          ...formatDropped(out.status.dropped),
           // With no valid target there is nothing to judge: the judge note would promise verdicts.
           ...(judge && !nothingToApprove(out.status) ? [JUDGE_NOTE, ...ruleSourceNote(judge)] : []),
           ...(nothingToApprove(out.status) ? [] : ['Once the user has started it, the engine reads each target in the background and bulk_status shows phase previewed when it is done. ' +
             'The before- and after-state of each target is then in the run\'s ledger for the user to review; it is not shown to you. ' +
-            'Only the user can start and approve it, outside this chat.', NO_PLACE_NOTE]),
+            'Only the owner can start and approve it, outside this chat.', RUN_PLACE_NOTE]),
         ].join('\n');
       } else {
         throw new BulkSourceError('target_system must be "workspace", "data_store" or "http".');
@@ -720,23 +804,27 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         // no mark of where its text came from: the run counts as marked.
         plannerUntrusted: deriveTurnUntrusted(agent) || sourceUntrusted || fromArtifact !== null,
       });
+      announcePlannedRun(agent, status.id);
       return [
         'Dry run recorded — nothing was written to any target.',
         formatStatus(status),
+        ...formatDropped(status.dropped),
         ...(judge ? [JUDGE_NOTE, ...ruleSourceNote(judge)] : []),
         nothingToApprove(status)
           ? 'The before- and after-state of each target is in the run\'s ledger for the user to review; it is not shown to you.'
           : 'The before- and after-state of each target is in the run\'s ledger for the user to review; it is not shown to you. ' +
-            'Only the user can approve and apply it, outside this chat; bulk_status shows how far it got.',
-        ...(nothingToApprove(status) ? [] : [NO_PLACE_NOTE]),
+            'Only the owner can approve and apply it, outside this chat; bulk_status shows how far it got.',
+        ...(nothingToApprove(status) ? [] : [RUN_PLACE_NOTE]),
       ].join('\n');
     } catch (err: unknown) {
-      if (err instanceof BulkSourceError) return `Error: ${err.message}${shopifyHostHint(input, agent)}`;
+      if (err instanceof BulkPlanRefusal) throw err;
+      if (err instanceof BulkSourceError) throw new BulkPlanRefusal(`Error: ${err.message}${shopifyHostHint(input, agent)}`);
       // The cap refuses a planner who is not the owner; its text is ux's and names no run.
-      if (err instanceof BulkPreviewCapError) return `Error: ${err.message}`;
+      if (err instanceof BulkPreviewCapError) throw new BulkPlanRefusal(`Error: ${err.message}`);
       // Data-store errors name the collection or filter column the caller passed —
-      // the caller's own strings, not a target's content.
-      return `Error: the dry run failed: ${err instanceof Error ? err.message : String(err)}`;
+      // the caller's own strings, not a target's content. A failure no branch above foresaw may
+      // quote anything, and a thrown refusal skips the scan a returned result gets: scanned here.
+      throw new BulkPlanRefusal(scanToolResult(`Error: the dry run failed: ${err instanceof Error ? err.message : String(err)}`, 'bulk_plan'));
     }
   },
 };
