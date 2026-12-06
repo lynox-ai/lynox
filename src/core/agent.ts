@@ -5983,9 +5983,8 @@ export class Agent implements IAgent {
     // fields, type mismatches, and enum violations before the handler runs.
     // Returning the error as a tool_result lets the agent self-correct and
     // retry the call with proper arguments on the next turn.
-    // The check reads the input as the model wrote it, before any `secret:` reference is filled
-    // in: the report quotes property names, and it goes back to the model, so it must not quote
-    // a stored value. The report is masked as well, like every other tool result.
+    // The check reads the input as the model wrote it, before stored values are filled in; its
+    // report goes back to the model and is masked like every other tool result.
     const validation = validateToolInput(tool.definition.input_schema, tc.input);
     if (!validation.ok) {
       const report = `Input validation failed for tool "${tc.name}":\n${formatValidationErrors(validation.errors)}\n\nRetry with valid input matching the tool schema.`;
