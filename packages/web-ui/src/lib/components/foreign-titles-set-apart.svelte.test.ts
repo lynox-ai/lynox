@@ -192,7 +192,7 @@ describe('a profile in the API store', () => {
 			const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api/, '');
 			if (path === '/config') return json(200, { viewer, locks: {} });
 			// The app a profile on a built-in provider signs in with, as the engine answers it.
-			if (path.endsWith('/client')) return json(200, { preset: 'shopify', client_id: null, client_secret_set: false, redirect_uri: 'https://x.example/api/oauth/callback' });
+			if (path.endsWith('/client')) return json(200, { preset: 'shopify', client_id: null, client_secret_set: false, redirect_uri: 'https://x.example/api/oauth/callback', reads_other_names: false });
 			return json(200, { profiles, importWaiting: [] });
 		}));
 		const { default: ApiStoreView } = await import('./ApiStoreView.svelte');
@@ -284,6 +284,7 @@ describe('a profile in the API store', () => {
 			expect(cards.filter((c) => c !== null), 'the cards around the heads').toHaveLength(5);
 			expect(inCards.filter((e) => e.matches('[data-profile-name], [data-testid="api-auth-chip"][title]')), 'names and titled chips in the cards').toHaveLength(8);
 			expect(inCards.filter((e) => e.matches('[data-testid="api-auth-chip"]') && e.getAttribute('title')?.includes('Shopify')), 'the provider\'s chip').toHaveLength(1);
+			expect(inCards.filter((e) => e.matches('[data-testid="preset-client-form"]')), 'the app form of the provider\'s card').toHaveLength(1);
 			expect(inCards.filter((e) => e.matches('button[title][aria-label]:not([aria-expanded])')), 'the chat buttons').toHaveLength(5);
 			expect(inCards.filter((e) => e.matches('button[aria-label]:not([title])')), 'the delete buttons').toHaveLength(5);
 			for (const e of inCards) for (const x of texts) {
@@ -310,6 +311,9 @@ describe('a profile in the API store', () => {
 		expect(memberMarked.textContent).toBe(`Beschreibung: ${literal}`);
 		expect(boxesIn(memberMarked)).toEqual([literal]);
 		noneElsewhere(memberMarked);
+		const shop = await openedDescription(4);
+		expect(shop.textContent).toBe(`Beschreibung: ${MARK.plan}`);
+		noneElsewhere(shop);
 	});
 
 	it('leaves the name unboxed in a member\'s view', async () => {
