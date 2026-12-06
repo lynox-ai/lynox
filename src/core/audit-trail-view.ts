@@ -710,6 +710,10 @@ export function trailSources(deps: TrailSourceDeps): TrailSources {
 
 /** What {@link nameReads} asks for a name; undefined when the store has no such object, or no store. */
 export interface TrailNames {
+  /** An artifact's title. */
+  artifact?(id: string): string | undefined;
+  /** A knowledge entry's name (a person, an organisation, a project …), read at its footprint. */
+  subject?(id: string): string | undefined;
   /** A chat's title. */
   thread(id: string): string | undefined;
   /** A mail's subject in the inbox. */
@@ -721,10 +725,11 @@ export interface TrailNames {
 /**
  * The routes whose read names one object, by the action the row carries, and where its id or name
  * sits in the row's target: a path segment (counted from the leading slash), or a query value.
- * A contact and a file are named in the target itself; the others are looked up.
+ * A contact and a file are named in the target itself; the others (a chat, a mail, a workflow run,
+ * an artifact, a knowledge entry at its footprint) are looked up.
  */
 type NamedRead =
-  | { readonly kind: 'thread' | 'mail' | 'workflow' | 'contact'; readonly segment: number; readonly exact?: true }
+  | { readonly kind: 'thread' | 'mail' | 'workflow' | 'contact' | 'artifact' | 'subject'; readonly segment: number; readonly exact?: true }
   | { readonly kind: 'file'; readonly query: string };
 const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/threads/:id', { kind: 'thread', segment: 3 }],
@@ -740,6 +745,8 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/workflows/:id/steps', { kind: 'workflow', segment: 3, exact: true }],
   ['GET /api/crm/contacts/:name/interactions', { kind: 'contact', segment: 4 }],
   ['GET /api/crm/contacts/:name/deals', { kind: 'contact', segment: 4 }],
+  ['GET /api/artifacts/:id', { kind: 'artifact', segment: 3 }],
+  ['GET /api/subjects/:id/footprint', { kind: 'subject', segment: 3 }],
   ['GET /api/files/read', { kind: 'file', query: 'path' }],
   ['GET /api/files/download', { kind: 'file', query: 'path' }],
 ]);
@@ -778,6 +785,8 @@ function nameOf(action: string, target: string | null, names: TrailNames): strin
   if (key === undefined) return undefined;
   switch (named.kind) {
     case 'contact': return shownName(key);
+    case 'artifact': return shownName(names.artifact?.(key));
+    case 'subject': return shownName(names.subject?.(key));
     case 'thread': return shownName(names.thread(key));
     case 'mail': return shownName(names.mail(key));
     case 'workflow': {
@@ -795,6 +804,8 @@ function nameOf(action: string, target: string | null, names: TrailNames): strin
  */
 export function nameReads(entries: readonly TrailEntry[], names: TrailNames): TrailEntry[] {
   const safe: TrailNames = {
+    artifact: (id) => { try { return names.artifact?.(id); } catch { return undefined; } },
+    subject: (id) => { try { return names.subject?.(id); } catch { return undefined; } },
     thread: (id) => { try { return names.thread(id); } catch { return undefined; } },
     mail: (id) => { try { return names.mail(id); } catch { return undefined; } },
     workflow: (id) => { try { return names.workflow(id); } catch { return undefined; } },
