@@ -7,6 +7,7 @@ import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { TRAIL_FORM } from '../core/audit-log.js';
+import { NAMED_READ_ACTIONS } from '../core/audit-trail-view.js';
 
 /**
  * The owner's view of the actor trail (`GET /api/access-trail`) — measured on a real engine,
@@ -293,6 +294,33 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       expect(rows.map((r) => r.target).sort()).toEqual([...reads.map((r) => r.plain), ...reads.map((r) => r.escaped.replace('%', '%25'))].sort());
     } finally {
       engineAny._subjectStore = savedSubjects;
+    }
+  });
+
+  it('names a contact read whose name came with an escaped letter like the plain one, its row holding the name undone as its handler reads it', async () => {
+    const plain = '/api/crm/contacts/Anna%20Esc/deals';
+    const escaped = '/api/crm/contacts/%41nna%20Esc/deals';
+    for (const path of [plain, escaped]) await (await ask(path, mandateCookie)).arrayBuffer();
+    // Both rows carry the name undone, as the handler reads it, not the escape as sent.
+    const db = inner().engine.engineDb.getDb();
+    const rows = db.prepare("SELECT target FROM audit_log WHERE target LIKE '/api/crm/contacts/%Esc%' OR target LIKE '/api/crm/contacts/%25%'").all() as { target: string }[];
+    expect(rows.map((r) => r.target)).toEqual(['/api/crm/contacts/Anna Esc/deals', '/api/crm/contacts/Anna Esc/deals']);
+    const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
+    const named = page.filter((e) => e.target === '/api/crm/contacts/Anna Esc/deals');
+    expect(named.map((e) => e.name)).toEqual(['Anna Esc', 'Anna Esc']);
+  });
+
+  it('has a route for every read the view names, none of which refuses a mandate, so no refused row of one is written', () => {
+    // A refused row is written with the path undone (`_recordMandateRefusal`), not as sent: if a
+    // named read ever refuses a mandate, that row must take `readSegmentAsSent` as the read row
+    // does, or the view names the object of the undone id for the attempt.
+    const table = api.routeStancesForTesting();
+    expect(NAMED_READ_ACTIONS.size).toBe(16);
+    for (const action of NAMED_READ_ACTIONS) {
+      const route = table.find((r) => `${r.method} ${r.path}` === action);
+      expect(route, action).toBeDefined();
+      expect(route?.scope, action).toBe('user');
+      expect(route?.stance?.kind, action).not.toBe('owner-only');
     }
   });
 });

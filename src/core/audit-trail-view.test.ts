@@ -485,6 +485,8 @@ describe('a named read whose id came escaped: the row names the id as sent, and 
   for (const [action, form, kind] of ACTIONS) {
     it(`${action}: the plain id is named, the id with an escaped letter is not (${String(kind)})`, () => {
       expect(nameOf(rowOf(action, form.replace('{id}', 'abc')))).toBeDefined();
+      // A refused row in this form is the view's contract only: no named read refuses a mandate
+      // today, so the server writes none (the census in `access-trail-route.test.ts`).
       for (const phase of ['read', 'refused']) {
         asked.length = 0;
         const row = rowOf(action, form.replace('{id}', '%61bc'), phase);

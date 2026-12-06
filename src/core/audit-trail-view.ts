@@ -757,6 +757,9 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/files/download', { kind: 'file', query: 'path' }],
 ]);
 
+/** Every read the view names, as `METHOD /route` (the census in `access-trail-route.test.ts` reads it). */
+export const NAMED_READ_ACTIONS: ReadonlySet<string> = new Set(NAMED_READS.keys());
+
 /**
  * The path segment of a named read whose handler reads it as sent (`requestPathTarget`'s `asSent`):
  * the dispatcher hands a route its segment with the escapes left in, and every handler named here
