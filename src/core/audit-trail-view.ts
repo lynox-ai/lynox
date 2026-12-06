@@ -238,6 +238,7 @@ export interface TrailSources {
    * What a bulk run whose last window ended `pending`, or has no end row, stands at in the ledger:
    * `running` while it is open, so another window follows; `ended` or `halted` when a check before
    * its next window halted it, which writes no window of its own (`ended` for the owner's stop);
+   * `ended` too when the owner took the run back, which writes no window of the run's own;
    * `interrupted` when the ledger has no such run, or the run ended with no window saying how.
    */
   bulkRunAfterWindow(runId: string): 'running' | 'ended' | 'halted' | 'interrupted';
@@ -683,6 +684,8 @@ export function trailSources(deps: TrailSourceDeps): TrailSources {
     planRunRunning: (triggerId, key) => deps.runningPlanRun(triggerId) === key,
     bulkRunAfterWindow: (runId) => {
       const state = deps.bulkState(runId);
+      // Taken back by the owner: the undo is a run of its own and writes no window of this one.
+      if (state?.phase === 'undone') return 'ended';
       if (state === undefined || BULK_CLOSED.has(state.phase)) return 'interrupted';
       // A halted run, approved or writing, writes no window until the owner resumes it (bulk-apply.ts
       // `applyRunEffect` refuses it). A check before the writer halts it without a window, so the

@@ -98,6 +98,23 @@ describe('a bulk run: one entry over its windows', () => {
     expect([pending('b1').status, pending('b2').status]).toEqual(['halted', 'ended']);
   });
 
+  it('shows a run the owner took back after a pending window as ended, not interrupted', () => {
+    // A run's call ended pending, the owner stopped it and then took it back. The undo is a run of
+    // its own, so no window of this run says how it ended; the ledger does.
+    const ledger = new Map<string, { phase: string; haltReason: string | null }>([
+      ['b1', { phase: 'undone', haltReason: BULK_HALT_REASONS.stoppedByOwner }],
+      ['b2', { phase: 'undone', haltReason: null }],
+      ['b3', { phase: 'undone', haltReason: BULK_HALT_REASONS.expired }],
+    ]);
+    const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
+    const pending = (id: string) => buildTrail(window(id, 'outcome=pending written=2 failed=0'), src)[0] as TrailBulkRun;
+    const noEnd = buildTrail(window('b2', null), src)[0] as TrailBulkRun;
+    // Taken back wins over any halt the run carried before: no window follows either way.
+    expect([pending('b1').status, pending('b2').status, pending('b3').status, noEnd.status]).toEqual(['ended', 'ended', 'ended', 'ended']);
+    // A window that ended says so itself, also on a run taken back later.
+    expect((buildTrail(window('b1', 'outcome=done written=2 failed=0'), src)[0] as TrailBulkRun).status).toBe('done');
+  });
+
   it('maps each outcome of the last window to its status, and tells a planned halt from another', () => {
     const cases: Array<[string, string]> = [['done', 'done'], ['halted', 'halted'], ['refused', 'refused'], ['stopped', 'ended'], ['aborted', 'failed'], ['error', 'failed']];
     for (const [outcome, status] of cases) {
@@ -764,9 +781,10 @@ describe('trailSources over run history', () => {
     });
     expect([src.planRunRunning('po-1', 'k1'), src.planRunRunning('po-1', 'k2'), src.planRunRunning('po-2', 'k1')]).toEqual([true, false, false]);
     // Open and unhalted: another window follows. Halted, approved or writing: no window follows until
-    // the owner resumes it, and the halt says how it stands. Ended, or not in the ledger: interrupted.
+    // the owner resumes it, and the halt says how it stands. Taken back by the owner: ended. Ended
+    // any other way, or not in the ledger: interrupted.
     expect(['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'].map((id) => src.bulkRunAfterWindow(id)))
-      .toEqual(['running', 'interrupted', 'interrupted', 'ended', 'running', 'halted', 'halted', 'ended', 'interrupted', 'interrupted']);
+      .toEqual(['running', 'interrupted', 'interrupted', 'ended', 'running', 'halted', 'halted', 'ended', 'interrupted', 'ended']);
   });
 });
 
