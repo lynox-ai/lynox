@@ -1313,7 +1313,7 @@ describe('after a person erasure took the address of a person with access', () =
     expect([r['created_by'], r['mandate_editor'], r['edited_by']]).toEqual(['mandate:~g1', 'mandate:~g2', 'mandate:~g2']);
   });
 
-  it('marks without a grant get one value per person and run, not a bare mark two people would share', () => {
+  it('marks without a grant get one value per person within a run, not a bare mark two people would share', () => {
     const b = box();
     plan(b, 'p1', { by: ADDR, grant: null });
     plan(b, 'p2', { by: ADDR, grant: null });
@@ -1341,6 +1341,7 @@ describe('after a person erasure took the address of a person with access', () =
     expect(holdsWholeAddress('{"email":"ba@x.ch"', 'a@x.ch')).toBe(false);
     expect(holdsWholeAddress('{"email":"x.a@x.ch"', 'a@x.ch')).toBe(false);
     expect(holdsWholeAddress('{"email":"a@x.chx"', 'a@x.ch')).toBe(false);
+    expect(holdsWholeAddress('{"email":"a@x.ch"', 'x.ch')).toBe(false);
     const b = box();
     plan(b, 'p', {});
     b.db.prepare("UPDATE triggers SET paused_for = ? WHERE id = 'p'").run('[{"email":"ba@x.ch"');

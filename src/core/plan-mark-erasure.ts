@@ -29,12 +29,13 @@ function sameAddress(a: string, b: string): boolean {
 
 /**
  * Whether a text that is not readable as a record holds the address as a whole: not as the end
- * of a longer one (`ba@x.ch`, `x.a@x.ch`) nor as its start. Bounded by the characters an address
- * may hold, not by a word boundary, which a `.` would satisfy.
+ * of a longer one (`ba@x.ch`, `x.a@x.ch`) nor as its start, nor a value without a local part
+ * inside one (`x.ch` in `a@x.ch`). Bounded by the characters an address may hold, `@` among them,
+ * not by a word boundary, which a `.` would satisfy.
  */
 export function holdsWholeAddress(text: string, address: string): boolean {
   const a = address.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return a !== '' && new RegExp(`(?<![A-Za-z0-9._+-])${a}(?![A-Za-z0-9._+-])`).test(text.toLowerCase());
+  return a !== '' && new RegExp(`(?<![A-Za-z0-9._+@-])${a}(?![A-Za-z0-9._+@-])`).test(text.toLowerCase());
 }
 
 function namesAddress(tag: string | null | undefined, address: string): boolean {
