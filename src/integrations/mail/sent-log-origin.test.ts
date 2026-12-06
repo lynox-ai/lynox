@@ -174,6 +174,7 @@ describe('the recipients of a removed mailbox', () => {
     expect(db.deleteAccount('acct')).toBe(true);
     expect(rows((db as unknown as { db: BetterSqlite3.Database }).db)).toEqual(['bert@firma.ch']);
     expect(db.isOwnerKnownRecipient('bert@firma.ch')).toBe(true);
+    expect(db.isOwnerKnownRecipient('anna@firma.ch')).toBe(false);
   });
 
   describe('migration v27', () => {
