@@ -3519,7 +3519,9 @@ export class LynoxHTTPApi {
     try {
       const log = this.engine?.getAuditLog() ?? null;
       if (log === null) throw new Error('no audit log');
-      log.record({ principal, action: `${route.method} ${route.routePath}`, target: target ?? requestPathTarget(route.pathname), phase: 'refused', correlationId: newCorrelationId() });
+      const action = `${route.method} ${route.routePath}`;
+      // A named read's id as sent, as its read row writes it (`_recordedMandateRead`): the view names a refused read too.
+      log.record({ principal, action, target: target ?? requestPathTarget(route.pathname, [], readSegmentAsSent(action)), phase: 'refused', correlationId: newCorrelationId() });
     } catch (err: unknown) {
       process.stderr.write(`[lynox] a mandate's refused attempt could not be recorded: ${processErrorText(err)}\n`);
     }

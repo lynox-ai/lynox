@@ -33,6 +33,8 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     };
     rateCounts: Map<string, unknown>;
     server: Server | null;
+    _dispatchRoute: WeakMap<object, { method: string; routePath: string; pathname: string }>;
+    _recordMandateRefusal: (req: object, principal: unknown) => void;
   };
   type Entry = { kind: string; target?: string | null; person?: { email: string | null }; writeSteps?: number | null; name?: string; status?: string | null; action?: string };
   type Page = { entries: Entry[]; before: number | null; complete: boolean };
@@ -297,23 +299,41 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     }
   });
 
-  it('names a contact read whose name came with an escaped letter like the plain one, its row holding the name undone as its handler reads it', async () => {
+  it('names a contact read whose name came with an escaped letter like the plain one, its row holding the name undone', async () => {
     const plain = '/api/crm/contacts/Anna%20Esc/deals';
     const escaped = '/api/crm/contacts/%41nna%20Esc/deals';
     for (const path of [plain, escaped]) await (await ask(path, mandateCookie)).arrayBuffer();
-    // Both rows carry the name undone, as the handler reads it, not the escape as sent.
+    // Both rows carry the name undone, as its handler undoes it (`decodeURIComponent`), not the escape as sent.
     const db = inner().engine.engineDb.getDb();
-    const rows = db.prepare("SELECT target FROM audit_log WHERE target LIKE '/api/crm/contacts/%Esc%' OR target LIKE '/api/crm/contacts/%25%'").all() as { target: string }[];
+    const rows = db.prepare("SELECT target FROM audit_log WHERE target LIKE '/api/crm/contacts/%Esc%'").all() as { target: string }[];
     expect(rows.map((r) => r.target)).toEqual(['/api/crm/contacts/Anna Esc/deals', '/api/crm/contacts/Anna Esc/deals']);
     const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
     const named = page.filter((e) => e.target === '/api/crm/contacts/Anna Esc/deals');
     expect(named.map((e) => e.name)).toEqual(['Anna Esc', 'Anna Esc']);
   });
 
-  it('has a route for every read the view names, none of which refuses a mandate, so no refused row of one is written', () => {
-    // A refused row is written with the path undone (`_recordMandateRefusal`), not as sent: if a
-    // named read ever refuses a mandate, that row must take `readSegmentAsSent` as the read row
-    // does, or the view names the object of the undone id for the attempt.
+  it('writes a named read refused for a mandate with its id as sent, so the view names no object for an escaped one', async () => {
+    const threads = inner().engine.getThreadStore();
+    if (threads === null) throw new Error('fixture: no thread store');
+    threads.createThread('abc-ref', { title: 'Refused Named' });
+    const mandate = { kind: 'mandate', email: 'ida@example.invalid', display: 'IDA', mandateId: 'TEST-MANDATE-VIEW' };
+    // No named read refuses a mandate today (the census below), so the refusal is written as its
+    // writer would write it for one: the route as dispatched, the path as sent.
+    for (const pathname of ['/api/threads/abc-ref', '/api/threads/%61bc-ref']) {
+      const req = {};
+      inner()._dispatchRoute.set(req, { method: 'GET', routePath: '/api/threads/:id', pathname });
+      inner()._recordMandateRefusal(req, mandate);
+    }
+    const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
+    const at = (target: string): Entry | undefined => page.find((e) => e.target === target && e.action === 'GET /api/threads/:id');
+    expect(at('/api/threads/abc-ref')?.name).toBe('Refused Named');
+    expect(at('/api/threads/%2561bc-ref')).toBeDefined();
+    expect(at('/api/threads/%2561bc-ref')?.name).toBeUndefined();
+  });
+
+  it('has a route for every read the view names, none refusing a mandate by its stance or scope', () => {
+    // Only a refusal inside a handler (`_refuseUnlessOwner`) is not seen here; its row is written
+    // with the id as sent like any refusal (the test above).
     const table = api.routeStancesForTesting();
     expect(NAMED_READ_ACTIONS.size).toBe(16);
     for (const action of NAMED_READ_ACTIONS) {
