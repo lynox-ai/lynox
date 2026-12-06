@@ -324,26 +324,54 @@ describe('how the wait ends (§4.5)', () => {
     expect(h.scopeMember.abort).not.toHaveBeenCalled();
   });
 
-  it('a wait whose read on the timer fails closes the question and fails the step, and the slot is free again', async () => {
+  it('a wait whose read on the timer fails closes the question and ends the run as not asked, and the slot is free again', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const h = makeHarness();
     const answer = h.q.ask('Read me?');
-    let refused: unknown;
-    answer.catch((err: unknown) => { refused = err; });
     const id = await openQuestion(h);
     const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
-      vi.spyOn(h.prompts, 'getById').mockImplementationOnce(() => { throw new Error('database is locked'); });
+      const read = vi.spyOn(h.prompts, 'getById').mockImplementationOnce(() => { throw new Error('database is locked'); });
       await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
-      await vi.waitFor(() => { expect(refused).toBeDefined(); });
-      expect((refused as Error).message, 'the failure goes through').toBe('database is locked');
-      vi.mocked(h.prompts.getById).mockRestore();
+      read.mockRestore();
+      // The step gets no failure to carry on from: the run halts, as at a question it could not ask.
+      await expect(answer).resolves.toBe('__dismissed__');
+      expect(h.q.unansweredBecause, 'the run ends as not asked').toBe('not_asked');
+      expect(h.scopeMember.abort).toHaveBeenCalledTimes(1);
+      expect(String(write.mock.calls.map((c) => c[0]).join('')), 'the cause is logged').toContain('database is locked');
       expect(h.prompts.getById(id)!.status, 'the question is closed').toBe('expired');
       expect(h.prompts.getById(id)!.closed_reason).toBe('run_stopped');
       expect(() => h.prompts.insertAskUser(RUN_ID, 'Next?'), 'the slot is free again').not.toThrow();
     } finally {
       write.mockRestore();
     }
+  });
+
+  it('a wait whose read fails during a teardown keeps the question for the next process', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const h = makeHarness();
+    const answer = h.q.ask('Across a deploy?');
+    const id = await openQuestion(h);
+    h.tearingDown.value = true; // marked on the run, the database still open
+    const read = vi.spyOn(h.prompts, 'getById').mockImplementationOnce(() => { throw new Error('database is locked'); });
+    await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+    expect(read, 'positive control: the failing read was made').toHaveBeenCalledTimes(1);
+    read.mockRestore();
+    expect(await stillPending(answer), 'no answer, no failure').toBe(true);
+    expect(h.q.unanswered, 'nothing marked').toBe(false);
+    expect(h.prompts.getById(id)!.status, 'the question is kept').toBe('pending');
+  });
+
+  it('a wait whose read fails because the database closed keeps the question and answers nothing', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const h = makeHarness();
+    const answer = h.q.ask('Across a fast shutdown?');
+    await openQuestion(h);
+    h.history.close(); // nothing marked on the run; the next read throws
+    await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+    expect(await stillPending(answer.catch((err: unknown) => `REJECTED ${String(err)}`)), 'no answer, no failure').toBe(true);
+    expect(h.q.unanswered, 'nothing marked').toBe(false);
+    expect(h.scopeMember.abort).not.toHaveBeenCalled();
   });
 
   it('a question the store refuses ends the run as not asked, and leaves no message in the thread', async () => {

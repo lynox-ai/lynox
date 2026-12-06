@@ -403,7 +403,7 @@ describe('PromptStore', () => {
       expect(refused, 'refused with the thrown value itself').toBe(thrown);
       await vi.advanceTimersByTimeAsync(120_000);
       expect(read, 'no read on the timer afterwards').toHaveBeenCalledTimes(2);
-      store.answerUser(id, 'a', OWNER_PRINCIPAL); // the answer's notice reaches no listener
+      expect(store.answerUser(id, 'a', OWNER_PRINCIPAL), 'positive control: the answer landed and notified').toBe(true);
       expect(read, 'no read on a notice afterwards').toHaveBeenCalledTimes(2);
     });
   });
@@ -423,6 +423,7 @@ describe('PromptStore', () => {
       });
       // Read 1: the waiting wait finds the question open.
       const waiting = store.waitForSettled(id);
+      expect(listeners(id), 'positive control: the waiting wait listens').toBe(1);
       let waitingError: unknown;
       waiting.catch((err: unknown) => { waitingError = err; });
       db.prepare(`UPDATE pending_prompts SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 60_000).toISOString(), id);

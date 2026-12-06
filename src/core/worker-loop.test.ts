@@ -6375,7 +6375,7 @@ describe('WorkerLoop — background prompt via PromptStore', () => {
   // A wait refused because a read of its row failed (the store's expiry check on the timer)
   // closes the question: left alone it stayed answerable with nobody reading the answer and
   // held the session's slot for its TTL.
-  it('closes a question whose wait failed on a read, fails the call, and frees the slot', async () => {
+  it('closes a question whose wait failed on a read, fails the call and the run, and frees the slot', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let failed: unknown;
     let questionId: string | undefined;
@@ -6397,15 +6397,18 @@ describe('WorkerLoop — background prompt via PromptStore', () => {
         return 'Done.';
       }),
     };
+    const tm = makeTaskManager([makeTask()]);
     const engine = makeEngine({
-      taskManager: makeTaskManager([makeTask()]),
+      taskManager: tm,
       session: session as unknown as Session,
       promptStore: store,
     });
     const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
     closers.unshift(() => { loop.stop(); write.mockRestore(); vi.useRealTimers(); });
     await loop.tick();
-    await settle(() => failed !== undefined);
+    await settle(() => failed !== undefined && vi.mocked(tm.recordTaskRun).mock.calls.length > 0);
+    // The model carried on after the failed call ('Done.'); the run still ends failed.
+    expect(vi.mocked(tm.recordTaskRun).mock.calls.at(-1)?.[2], 'the run ends failed, not succeeded').toBe('failed');
     expect(questionId, 'positive control: the question was stored').toBeDefined();
     expect((failed as Error).message, 'the failure goes through').toBe('database is locked');
     expect(store.getById(questionId!)!.status, 'the question is closed').toBe('expired');

@@ -3816,8 +3816,11 @@ export class WorkerLoop {
         // A read of the row failed and the wait was refused (`waitForSettled`). Left alone the
         // question stays pending for its TTL: answerable with nobody reading the answer, and
         // holding this session's slot, so the next `ask_user` throws `PromptConflictError`.
-        // Close it, as the drain above does, then fail as before. A teardown keeps it for the
-        // next process, as above; a write that fails too is one line, the TTL still closes it.
+        // Close it, as the drain above does. The question went unanswered, so the run cannot
+        // end succeeded however the model carries on; the call itself fails as before. A
+        // teardown keeps it for the next process, as above; a write that fails too is one line,
+        // the TTL still closes it.
+        questionWentUnanswered = true;
         if (keepsQuestionForNextProcess(active)) {
           active!.questionKept = true;
         } else {

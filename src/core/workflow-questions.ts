@@ -202,15 +202,19 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
       }
       return DISMISSED_ANSWER;
     } catch (err: unknown) {
-      // A read of the row failed and the wait was refused (`waitForSettled`). Left alone the
-      // question stays pending for its TTL: answerable with nobody reading the answer, and
-      // holding the slot, so the next question cannot be asked. Close it, then fail as before.
-      // A database the engine already closed is the teardown, as after the wait.
-      if (!store.isOpen()) return neverSettles();
+      // A read of the row failed and the wait was refused (`waitForSettled`). A teardown keeps
+      // the question for the next process, as after the wait: marked on the run, or a database
+      // the engine already closed.
+      if (this.#causeOfEnd(meta?.signal) === 'teardown' || !store.isOpen()) return neverSettles();
+      // Otherwise the question goes: left pending it stays answerable with nobody reading the
+      // answer, and holds the slot for its TTL. And the run ends as one whose question could not
+      // be put, as at the insert above: a failed call would leave the step free to guess and the
+      // run to end succeeded with the owner told nothing.
+      process.stderr.write(`[lynox:worker] waiting on a workflow question failed: ${processErrorText(err)}\n`);
       try { store.expirePrompt(promptId, 'run_stopped'); } catch (expireErr: unknown) {
         process.stderr.write(`[lynox:worker] closing a workflow question after its wait failed: ${processErrorText(expireErr)}\n`);
       }
-      throw err;
+      return this.#endUnanswered('not_asked');
     } finally {
       if (this.#waitingSince !== undefined) this.#pausedMs += Date.now() - this.#waitingSince;
       this.#waitingSince = undefined;
