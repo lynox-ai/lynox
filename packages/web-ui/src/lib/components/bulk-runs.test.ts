@@ -1248,11 +1248,10 @@ describe('going on from a run that halted', () => {
 		expect(soFar({ failureLimit: 0, failedOnce: 1 }, EN)).toBeNull();
 		// An undo's cause counts it the same way.
 		expect(bulkResumeText(w('failureRate', { kind: 'undo', failureLimit: 0, failedOnce: 1 }), true, DE, true)?.soFar).toBeNull();
-		// This pass's failed targets named in the cause, and as many failed so far.
-		expect(soFar({ heads: { ...HEADS0, failed: 2 }, passUnclear: 1, failedOnce: 2 })).toBeNull();
 		// It stays where it counts more: earlier passes failed too.
 		expect(soFar({ failureLimit: 0, failedOnce: 3 })).toBe('3 Ziele sind bisher mindestens einmal gescheitert.');
 		expect(soFar({ heads: { ...HEADS0, failed: 2 }, passUnclear: 1, failedOnce: 4 }, EN)).toBe('4 targets have failed at least once so far.');
+
 		// It stays where the cause names no number of failed targets: a limit, or only unclear sends.
 		expect(soFar({ failureLimit: 5, failedOnce: 6 })).toBe('6 Ziele sind bisher mindestens einmal gescheitert.');
 		expect(soFar({ heads: { ...HEADS0, failed: 0 }, passUnclear: 2, failedOnce: 1 })).toBe('1 Ziel ist bisher mindestens einmal gescheitert.');
@@ -1261,6 +1260,13 @@ describe('going on from a run that halted', () => {
 		expect(soFar({ failureLimit: 0, failedOnce: null, failed: 1 })).toBe('Bisher ist mindestens 1 Ziel ohne Bestätigung.');
 		// Without the counting sentence the page still says what the next pass may fail.
 		expect(bulkResumeText(w('failureRate', { failureLimit: 0, failedOnce: 1 }), true, DE, true)?.allows).not.toBeNull();
+	});
+
+	it('keeps the counting sentence for a pass of 2 failed and 1 unclear target with 3 failed so far, the engine counting the unclear one too (U-573)', () => {
+		const run = w('failureRate', { failureLimit: 0, heads: { ...HEADS0, failed: 2, unclear: 1 }, passUnclear: 1, failedOnce: 3 });
+		expect(bulkResumeText(run, true, DE, true)?.cause).toBe('In diesem Durchgang liessen sich 2 Ziele nicht schreiben, und bei 1 Ziel blieb offen, ob die Änderung angekommen ist.');
+		expect(bulkResumeText(run, true, DE, true)?.soFar).toBe('3 Ziele sind bisher mindestens einmal gescheitert.');
+		expect(bulkResumeText(run, true, EN, true)?.soFar).toBe('3 targets have failed at least once so far.');
 	});
 
 	it('tells the owner to check the one target with an error in the singular, and more of them in the plural (U-573)', () => {

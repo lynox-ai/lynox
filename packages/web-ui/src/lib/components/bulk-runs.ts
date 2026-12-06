@@ -567,17 +567,15 @@ export function bulkResumeText(
 	return { cause, before, check: null, after: null, kept, soFar, allows: bulkResumeAllows(limit, open, i18n, run.kind === 'undo') };
 }
 
-/** How many failed targets the cause of a halt on failures names as a number ({@link bulkResumeText}):
- *  the targets of this pass that could not be written or taken back where the sentence counts them,
- *  null where it names a limit ("more than {limit}"), only unclear sends, or no number at all. */
+/** How many failed targets the cause of a halt on failures names as the whole count ({@link bulkResumeText}):
+ *  one, where the sentence says a single target could not be written or taken back; null wherever it
+ *  names a limit ("more than {limit}"), unclear sends, or no number. A pass with unclear sends is never
+ *  that one: the engine counts an unclear send among the targets failed so far as well. */
 function bulkCauseFailedCount(run: Pick<BulkRunDetailData, 'heads' | 'passUnclear'>, key: string, verb: 'write' | 'undo', limit: number): number | null {
-	if (key !== 'failureRate') return null;
-	if (verb === 'write') {
-		const f = run.heads?.failed;
-		const u = run.passUnclear;
-		if (f !== undefined && u !== undefined && u !== 0) return f === 0 ? null : f;
-	}
-	return limit === 0 ? 1 : null;
+	if (key !== 'failureRate' || limit !== 0) return null;
+	// A write's cause counts this pass's failed and unclear targets apart where both are known.
+	if (verb === 'write' && run.heads?.failed !== undefined && run.passUnclear !== undefined && run.passUnclear !== 0) return null;
+	return 1;
 }
 
 /** Why a write run halted on its failure rate, with this pass's numbers: the targets that failed
