@@ -94,13 +94,16 @@ describe('a number without a unit stands behind a measure only from a field that
   });
 
   it('counter: inside a picture no field names a measure, a picture width covering no "1000 g"', () => {
-    for (const name of PICTURE_WORDS) {
-      expect(namesPicture(`${name}s`)).toBe(true);
-      const source = sourceTokensOf({ [`${name}s`]: [{ width: 1000, size: { height: 800 } }] });
+    expect(PICTURE_WORDS).toHaveLength(6);
+    for (const name of ['images', 'media', 'thumbnails', 'galleries', 'pictures', 'photos', 'gallery', 'featured_image']) {
+      expect(namesPicture(name)).toBe(true);
+      const source = sourceTokensOf({ [name]: [{ width: 1000, size: { height: 800 } }] });
       expect(source).toEqual(['1000|', '800|']);
       expect(targetUnsourced({ d: 'x' }, { d: 'Wiegt 1000 g, 800 mm hoch' }, source)[0]!.claims).toEqual(['1000|g', '800|mm']);
     }
     expect(sourceTokensOf({ featuredImage: { height: 9 }, dimensions: { height: 9 } })).toEqual(['9|', '9|*']);
+    // A before-image field named for a picture is no measure either.
+    expect(targetUnsourced({ d: 'x', imageWidth: '800' }, { d: 'Breite 800 mm' }, [])[0]!.claims).toEqual(['800|mm']);
   });
 
   it('splits a name at its parts: package_weight, volumeMl and dimensions name a measure, position and sizzle do not', () => {

@@ -118,9 +118,9 @@ export const MEASURE_WORDS: readonly string[] = [
 
 /** Words that name a picture in a field's name. A picture's width or height is no measure of the
  *  product (`images[].width: 1000` stands behind no "1000 g"): inside such a field no field names a
- *  measure. A word too many on {@link MEASURE_WORDS} marks fewer, so neither "content" nor "inhalt"
+ *  measure. Each word is a prefix of a name's part (`galler` for gallery and galleries). A word too many on {@link MEASURE_WORDS} marks fewer, so neither "content" nor "inhalt"
  *  stands there: in many sources that field is the description itself. */
-export const PICTURE_WORDS: readonly string[] = ['image', 'media', 'thumbnail', 'gallery', 'picture', 'photo'];
+export const PICTURE_WORDS: readonly string[] = ['image', 'media', 'thumbnail', 'galler', 'picture', 'photo'];
 
 /** Whether a field's name names a picture ({@link PICTURE_WORDS}), by its parts as {@link namesMeasure} splits them. */
 export function namesPicture(name: string): boolean {
@@ -228,7 +228,7 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
     ? Object.entries(prior as Record<string, unknown>) : [['', prior] as const];
   for (const [f, v] of priorFields) {
     if (typeof v !== 'string') continue;
-    for (const k of sourceKeysOf(v, isHtml(f, v, htmlFields), namesMeasure(f))) known.add(k);
+    for (const k of sourceKeysOf(v, isHtml(f, v, htmlFields), namesMeasure(f) && !namesPicture(f))) known.add(k);
   }
   const values = new Set([...known].map((k) => k.slice(0, k.indexOf('|'))));
   const one = (field: string, before: unknown, next: unknown): FieldUnsourced[] => {
