@@ -117,6 +117,16 @@ describe('a hyphen stays with its neighbours', () => {
 		expect(hyphenGlued(`Mo${dash}Fr`)).toEqual([{ text: `Mo${dash}Fr`, glued: false }]);
 	});
 
+	it('leaves a hyphen free before a character too long to hold in one line, and holds one up to that length', () => {
+		const zwj = String.fromCodePoint(0x200d);
+		const man = String.fromCodePoint(0x1f468);
+		const four = [man, String.fromCodePoint(0x1f469), String.fromCodePoint(0x1f467), String.fromCodePoint(0x1f466)].join(zwj);
+		expect(four.length).toBe(11);
+		expect(hyphenGlued(`x-${four}`)).toEqual([{ text: 'x', glued: false }, { text: `-${four}`, glued: true }]);
+		const marked = `e${String.fromCodePoint(0x301).repeat(12)}`;
+		expect(hyphenGlued(`x-${marked}y`)).toEqual([{ text: `x-${marked}y`, glued: false }]);
+	});
+
 	it('holds a hyphen in a value of a confirmation together with the letter after it, as text', async () => {
 		const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
 		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'kunden-crm.example' }, { kind: 'frame', text: '?' }]);

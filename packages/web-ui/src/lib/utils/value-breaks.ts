@@ -38,6 +38,10 @@ const BREAK_AFTER = /^[\s\u200b\u2060\u00ad]/u;
  *  between words may end a line. The non-breaking hyphen (U+2011) never breaks anyway. */
 const HYPHENS = new Set(['-', '\u2010', '\u2212']);
 const ANY_HYPHEN = /[-\u2010\u2212]/u;
+/** A character after a hyphen longer than this (in UTF-16 units) is not glued: a grapheme has no
+ *  bound of its own (a chain of joined emoji, a letter under many marks), and an element that does
+ *  not wrap is kept narrow. A joined emoji of a family or a letter with two accents fits. */
+const GLUED_GRAPHEME_MAX = 12;
 /** A run of more hyphens than this is a separator line, not a word's hyphen: it is left free to break. */
 const HYPHEN_RUN_MAX = 3;
 
@@ -62,7 +66,7 @@ export function hyphenGlued(text: string): { text: string; glued: boolean }[] {
 		let j = i;
 		while (j < g.length && HYPHENS.has(g[j]!)) j++;
 		const next = g[j];
-		if (j - i <= HYPHEN_RUN_MAX && next !== undefined && !BREAK_AFTER.test(next)) {
+		if (j - i <= HYPHEN_RUN_MAX && next !== undefined && next.length <= GLUED_GRAPHEME_MAX && !BREAK_AFTER.test(next)) {
 			if (plain !== '') out.push({ text: plain, glued: false });
 			out.push({ text: g.slice(i, j + 1).join(''), glued: true });
 			plain = '';
