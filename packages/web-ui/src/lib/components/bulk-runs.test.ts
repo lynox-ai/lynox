@@ -1454,7 +1454,7 @@ describe('going on from a run that halted', () => {
 		});
 
 		// Said once: where the owner's block to write on says what stays, the cause leaves it out.
-		it('leaves out what stays where the block to write on says it, and keeps it everywhere else', () => {
+		it('leaves out what stays where the block below says it (writing on, or a stale undo\'s refusal), and keeps it everywhere else', () => {
 			const KEPT = { de: 'Was er schon geschrieben hat, bleibt so.', en: 'What it already wrote stays as it is.' } as const;
 			const UNDO_KEPT = { de: 'Was die Rücknahme schon zurückgenommen hat, bleibt so.', en: 'What the undo already took back stays as it is.' } as const;
 			const wrote = { failed: 0, failedOnce: 0, applied: 3, heads: undefined };
@@ -1488,8 +1488,17 @@ describe('going on from a run that halted', () => {
 				const undo = any('bulkRunsOff', { ...wrote, kind: 'undo' });
 				expect(bulkResumeText(undo, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo'));
 				expect(bulkHaltCause(undo, true, null, i), lang).toBe(first);
-				// An undo with nothing taken back yet: the sentence stays.
 				const undoNone = any('bulkRunsOff', { ...none, kind: 'undo' });
+				// Under its maximum, capped: the same for an undo.
+				const undoCapped = any('bulkRunsOff', { ...wrote, kind: 'undo', resumeTries: 2, resumeOpen: 5 });
+				expect(bulkResumeText(undoCapped, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo_capped'));
+				expect(bulkHaltCause(undoCapped, true, null, i), lang).toBe(first);
+				// Refused as stale, the page says what the undo took back under the refusal: the cause leaves it out;
+				// refused otherwise, or with nothing taken back, the cause keeps it.
+				expect(bulkHaltCause(undo, true, null, i, false, true, true), lang).toBe(first);
+				expect(bulkHaltCause(undo, true, null, i, false, true, false), lang).toBe(`${first} ${UNDO_KEPT[lang]}`);
+				expect(bulkHaltCause(undoNone, true, null, i, false, true, true), lang).toBe(`${first} ${UNDO_KEPT[lang]}`);
+				// An undo with nothing taken back yet: the sentence stays.
 				expect(bulkResumeText(undoNone, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo_none'));
 				expect(bulkHaltCause(undoNone, true, null, i), lang).toBe(`${first} ${UNDO_KEPT[lang]}`);
 			}

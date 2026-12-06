@@ -3075,7 +3075,7 @@ export class WorkerLoop {
     // lynox team's. A mark this tick did not set is read as the owner's stop, so neither the team's
     // reason nor a push; the mark does not record who set it.
     const markedHere = switchedOff && ledger.requestStop(task.bulk_run_id);
-    const stopCause = switchedOff && offCause === 'operator' && (markedHere || !ledger.isStopRequested(task.bulk_run_id)) ? 'operator' : 'owner';
+    const stopCause = switchedOff && offCause === 'operator' && markedHere ? 'operator' : 'owner';
     const { runBulkEffect, bulkWriterFor, BULK_RETRY_DELAY_MS } = await import('./bulk-apply.js');
     const { externalRunWriter } = await import('./bulk-external-writer.js');
     const dataStore = this.engine.getDataStore();

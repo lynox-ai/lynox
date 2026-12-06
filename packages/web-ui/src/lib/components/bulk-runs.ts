@@ -478,6 +478,13 @@ function bulkResumeKeptKey(
 	return `bulk.resume.kept_${verb}${written === 0 ? '_none' : ''}${capped ? '_capped' : ''}`;
 }
 
+/** Whether the page, refusing an undo as stale (`undo_stale`), says that what it took back stays
+ *  (`bulk.resume.kept_undo_stays`): only where it took something back. The page renders that line
+ *  by this, and the halt's cause leaves its own such sentence out by it ({@link bulkHaltCause}). */
+export function bulkStaleUndoKeeps(run: Pick<BulkRunDetailData, 'applied' | 'heads'>, staleUndo: boolean): boolean {
+	return staleUndo && bulkWroteCount(run) > 0;
+}
+
 /** How many targets the run's own writes reached: the head's written and taken back. A target
  *  found already holding its value (the head's `unchanged`) was not written by the run, by a write
  *  run or an undo alike, so a sentence that says what the run wrote stays does not count it. An
@@ -1828,17 +1835,21 @@ export function bulkHaltCause(
 	startButton: string | null,
 	i18n: BulkI18n,
 	mandate = false,
-	/** Whether the page refuses writing on for good (`resumeHopeless` on the page): it then shows no
-	 *  line of what stays under the halt. */
+	/** Whether the page refuses writing on for good (`resumeHopeless` on the page): it then shows the
+	 *  line of what stays under the halt only for an undo refused as stale ({@link bulkStaleUndoKeeps}). */
 	hopeless = false,
+	/** Whether that refusal was an undo's as stale (`staleUndo` on the page). */
+	staleUndo = false,
 ): string {
 	if (bulkAtProbe(run) && run.haltKey === 'maxTargets') return i18n.t('bulk.halted_after_probe');
-	// Turned off by the lynox team: where the owner's block to write on follows with its line of what
-	// stays (`kept_write`, `kept_undo`, not their `_none`), the cause leaves out its own such sentence.
-	if (run.haltKey === 'bulkRunsOff' && !mandate && !hopeless) {
+	// Turned off by the lynox team: where the owner's block below says what stays — the line under
+	// writing on (`kept_write`, `kept_undo`, not their `_none`), or under a stale undo's refusal
+	// (`kept_undo_stays`) — the cause leaves out its own such sentence.
+	if (run.haltKey === 'bulkRunsOff' && !mandate) {
 		const kind = bulkResumeKind(run);
 		const keptKey = kind === null ? null : bulkResumeKeptKey(run, kind);
-		if (keptKey !== null && !keptKey.includes('_none')) return i18n.t(`${bulkHaltKeyOf(run, 'bulk.halt.bulkRunsOff')}_kept`);
+		const staysBelow = hopeless ? bulkStaleUndoKeeps(run, staleUndo) : keptKey !== null && !keptKey.includes('_none');
+		if (staysBelow) return i18n.t(`${bulkHaltKeyOf(run, 'bulk.halt.bulkRunsOff')}_kept`);
 	}
 	const own = bulkHaltText(run, managed, i18n, false)?.cause ?? bulkResumeText(run, managed, i18n, false)?.cause ?? bulkRollbackText(run, i18n)?.cause
 		// A store's own cause has the page's sentence in every phase, never the engine's reason.
@@ -1847,8 +1858,9 @@ export function bulkHaltCause(
 		// A mandate sees no step to go on with: it reads that the owner can, where the page offers the owner that.
 		const key = run.haltKey;
 		if (mandate && key !== null && BULK_STORE_CAUSES_GOING_ON.has(key) && bulkOwnerGoesOn(run)) return `${own} ${i18n.t(`bulk.halt.${key}_before_mandate`)}`;
-		// Turned off by the lynox team: a mandate reads that bulk runs work again (the mandate's form of the owner's step).
-		if (mandate && key === 'bulkRunsOff' && bulkOwnerGoesOn(run)) return `${own} ${i18n.t('bulk.halt.bulkRunsOff_before')}`;
+		// Turned off by the lynox team: a mandate, or a session whose owner is not known yet, reads only
+		// that bulk runs work again, never the owner's "you can continue" (named, as the store causes do).
+		if (mandate && key === 'bulkRunsOff' && bulkOwnerGoesOn(run)) return `${own} ${i18n.t('bulk.halt.bulkRunsOff_before_mandate')}`;
 		return own;
 	}
 	if (mandate && bulkWaitsForStart(run)) return i18n.t('bulk.halt.wait_owner_only');

@@ -36,7 +36,8 @@ function makeRun(o: Partial<BulkRunDetailData> = {}): BulkRunDetailData {
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let run: BulkRunDetailData;
-let viewer: 'owner' | 'mandate';
+// `null`: the config answers without saying whose session it is (an older engine).
+let viewer: 'owner' | 'mandate' | null;
 const locale = getLocale();
 
 beforeEach(() => {
@@ -45,10 +46,12 @@ beforeEach(() => {
 	resetSettingsViewer();
 	run = makeRun();
 	viewer = 'owner';
-	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
-		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
-		if (u.endsWith('/config')) return reply({ managed: true, viewer });
+		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+		// Every press is refused as an undo whose run changed since it was planned.
+		if (init?.method === 'POST') return reply({ error: 'engine English', code: 'undo_stale' }, 409);
+		if (u.endsWith('/config')) return reply(viewer === null ? { managed: true } : { managed: true, viewer });
 		if (/\/targets\?offset=/.test(u)) return reply({ targets: [] });
 		return reply(run);
 	}));
@@ -62,14 +65,18 @@ afterEach(() => {
 	setLocale(locale);
 });
 
-async function render(): Promise<void> {
-	const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
-	component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
+async function settle(): Promise<void> {
 	for (let i = 0; i < 10; i++) {
 		await new Promise((r) => setTimeout(r, 0));
 		await tick();
 		flushSync();
 	}
+}
+
+async function render(): Promise<void> {
+	const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+	component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
+	await settle();
 }
 
 const cause = (): string | undefined => target.querySelector('[data-testid="bulk-halt-cause"]')?.textContent?.trim();
@@ -126,6 +133,29 @@ describe('a run halted because the lynox team turned bulk runs off', () => {
 			await render();
 			expect(cause()).toBe(SAID[lang].atomicUndo);
 			expect(supportLinks()).toBe(0);
+		});
+
+		it(`says what an undo took back only once after writing on is refused as stale, and the cause only its first sentence, in ${lang}`, async () => {
+			setLocale(lang);
+			run = makeRun({ kind: 'undo', sourceRunId: 'r0', haltKey: 'bulkRunsOff', applied: 2 });
+			await render();
+			const writeOn = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('bulk.resume.write_undo'));
+			expect(writeOn, t('bulk.resume.write_undo')).toBeDefined();
+			writeOn!.click();
+			await settle();
+			expect(target.querySelector('[data-testid="bulk-resume-hopeless"]')?.textContent?.trim()).toBe(t('bulk.resume.refused.undo_stale'));
+			expect(target.querySelector('[data-testid="bulk-resume-kept"]')?.textContent?.trim()).toBe(t('bulk.resume.kept_undo_stays'));
+			expect(cause()).toBe(SAID[lang].first);
+			expect(target.textContent!.split(lang === 'de' ? 'bleibt so' : 'stays').length - 1).toBe(1);
+		});
+
+		it(`keeps the long cause with only that bulk runs work again, and shows no block to continue, where the owner is not known, in ${lang}`, async () => {
+			setLocale(lang);
+			viewer = null;
+			await render();
+			expect(cause()).toBe(`${SAID[lang].cause} ${SAID[lang].mandate}`);
+			expect([...target.querySelectorAll('button')].some((b) => b.textContent?.trim() === t('bulk.resume.write'))).toBe(false);
+			expect(target.textContent).not.toContain(t('bulk.resume.kept_write'));
 		});
 
 		it(`tells a mandate only that bulk runs work here again, in ${lang}`, async () => {
