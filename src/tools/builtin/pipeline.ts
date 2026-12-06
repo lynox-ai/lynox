@@ -38,6 +38,7 @@ import { namedTarget, newCorrelationId, type AuditLog, type AuditPhase } from '.
 import { isOwnerPrincipal, mandateIdOf, principalTag, type RequestPrincipal } from '../../core/request-principal.js';
 import type { WorkflowAuthorship } from '../../core/workflow-store.js';
 import { currentPlanRun, runAsPlanOf, runAsWorkflowRun } from '../../core/plan-run-context.js';
+import { AllowedTargets, runTargetSink } from '../../core/allowed-targets.js';
 import { currentWorkerRunStart } from '../../core/worker-run-start.js';
 import { isEngineRowId } from '../../core/instance-trail.js';
 
@@ -1073,6 +1074,12 @@ export async function runSavedWorkflow(
     // still matches.
     const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
+    // The run's id, chosen here when the caller holds none, so the run's own set of link targets
+    // has its key before the first step reads anything: what a step reads with 2xx or a search
+    // lists is written under `run:<id>`, exactly as a conversation writes under its thread. What
+    // the run saves and the thread it asks its questions in read that set (`allowedTargetsKey`).
+    const runId = runtime?.runId ?? randomUUID();
+    headlessTaint.allowedTargets = new AllowedTargets(runTargetSink(() => runtime?.toolContext?.threadStore ?? null, runId), runId);
     const state = await runManifest(manifest, config, buildRunCtx({
       // A run of a saved workflow depends on the mandates that shaped it (`run-source.ts`).
       source: savedWorkflowSource(planned.id, runHistory ? (id) => runHistory.getWorkflowAuthorship(id) : undefined, runtime?.toolContext?.mandateEnds),
@@ -1098,8 +1105,9 @@ export async function runSavedWorkflow(
       // (`runtime.seed`). The accumulator still carries taint ACROSS steps — a saved workflow
       // whose step 1 reads external content must not land step 2's durable write as active.
       runTaint: headlessTaint,
-      // The claim seam: both are undefined for every caller that holds no claim.
-      runId: runtime?.runId,
+      // The claim seam: the hooks are undefined for every caller that holds no claim; the id is
+      // the caller's when it holds one, else the one chosen above.
+      runId,
       hooks: runtime?.hooks,
       // The stop seam: undefined for every caller that has no stop to deliver.
       stopSignal: runtime?.stopSignal,

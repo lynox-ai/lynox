@@ -262,6 +262,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
       return { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: () => null,
+    rateLimitFreesInMs: () => null,
     scan,
     connectedAccount: () => true,
     recordRead: null,
@@ -385,6 +386,24 @@ describe('reading a store\'s product list narrowed by a filter', () => {
     const started = ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! });
     if (!started.ok) throw new Error(started.reason);
   }
+
+  it('a loop that no longer holds its trigger\'s run lease does not close the store\'s list it read, and says it was displaced', async () => {
+    groups();
+    const id = startedList(filtered({ vendor: 'Acme', product_type: 'Tee' }));
+    const out = await runBulkPreview(id, deps({ underLease: () => false }));
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null });
+    expect(ledger.getListRun(id)!.state).toBe('pending');
+  });
+
+  it('a loop that holds the lease closes the store\'s list with the write it handed the lease', async () => {
+    groups();
+    const id = startedList(filtered({ vendor: 'Acme', product_type: 'Tee' }));
+    const seen: Array<string | null> = [];
+    const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; } }));
+    expect(out.status).toBe('done');
+    expect(seen).toEqual([null, BULK_HALT_REASONS.listed]);
+  });
 
   it('is stored under the filtered form, and sends the filter in $q of every page and every grant', async () => {
     groups();
@@ -745,6 +764,30 @@ describe('reading a store\'s product list narrowed by a filter', () => {
     expect(s.requests).toEqual([]);
   });
 
+  it('a loop that no longer holds its trigger\'s run lease writes no halt on a withdrawn source and says it was displaced', async () => {
+    groups();
+    const id = planned(filtered({ vendor: 'Acme' }));
+    storedAs(id, { ...filtered({ vendor: 'Acme' }), filters: { tag: 'Acme' } });
+    start(id);
+    const out = await runBulkPreview(id, deps({ underLease: () => false }));
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)!.haltReason).toBeNull();
+    expect(minted).toEqual([]);
+    expect(s.requests).toEqual([]);
+  });
+
+  it('a loop that holds the lease halts a withdrawn source with the write it handed the lease', async () => {
+    groups();
+    const id = planned(filtered({ vendor: 'Acme' }));
+    storedAs(id, { ...filtered({ vendor: 'Acme' }), filters: { tag: 'Acme' } });
+    start(id);
+    const seen: Array<string | null> = [];
+    const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; } }));
+    expect(out.status).toBe('halted');
+    expect(out.displaced).toBeUndefined();
+    expect(seen).toEqual([null, BULK_HALT_REASONS.listFilterWithdrawn]);
+  });
+
   it('is refused by an engine from before the filter, which read a shopify source as every product', () => {
     // isOfferedListSource as it stood before the filtered form, verbatim but for the import names:
     // the filtered form is neither `shopify` nor a list form of its own, so the old engine halts.
@@ -836,6 +879,20 @@ describe('reading a listed store\'s before-images', () => {
     expect((await runBulkPreview(id, deps())).status).toBe('halted');
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.shopInactive);
     expect(s.requests).toHaveLength(1);
+  });
+
+  // An external run never creates (see bulk-external-apply.test.ts, „an external run never
+  // creates“): a listed product the store no longer has when it is read is refused, not planned
+  // as a product to add, so no undo of the run can remove one.
+  it('refuses a listed product the store no longer has when it is read, rather than planning a create', async () => {
+    const id = await listed(3);
+    s.productAnswer = (g) => (g === gid(20) ? { data: { product: null } } : undefined);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    const rows = engineDb.getDb().prepare('SELECT seq, change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id);
+    expect(rows).toEqual([
+      { seq: 0, change: 'update', error: null }, { seq: 1, change: 'invalid', error: 'not_found' }, { seq: 2, change: 'update', error: null },
+    ]);
+    expect(ledger.getStatus(id)!.changes.create).toBe(0);
   });
 });
 
@@ -2748,6 +2805,21 @@ describe('a judged Shopify run', () => {
       const read = { status: 'halted' as const, gone: true as const, summary: 'Bulk preview stopped.' };
       const out = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => read });
       expect(out).toMatchObject({ status: 'halted', gone: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('passes on that its read found its loop no longer holding the trigger\'s run lease, and writes no halt', async () => {
+    fill(2);
+    vi.stubEnv(FLAG, '1');
+    try {
+      const id = await judgedRun();
+      expect(ledger.listUnread(id).length).toBeGreaterThan(0);
+      const read = { status: 'halted' as const, displaced: true as const, summary: 'Bulk preview stopped.' };
+      const out = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => read });
+      expect(out).toMatchObject({ status: 'halted', displaced: true });
+      expect(ledger.getStatus(id)!.haltReason).toBeNull();
     } finally {
       vi.unstubAllEnvs();
     }

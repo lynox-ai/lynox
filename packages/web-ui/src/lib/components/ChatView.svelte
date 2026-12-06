@@ -4337,6 +4337,26 @@
 {/if}
 
 <style>
+	/* A link in the permission prompt must read as one at a glance, beside an address shown as text
+	   with its "not checked" note: the accent colour and an opaque underline (the colour alone sits
+	   too close to the text), two pixels on hover. Bold words inside it keep the link's colour. The
+	   same look as a link in a chat answer (MarkdownRenderer). */
+	div[data-prompt-markdown] :global(a[href]) {
+		color: var(--color-accent-text);
+		text-decoration-line: underline;
+		text-decoration-thickness: 1px;
+		text-decoration-color: currentColor;
+		text-underline-offset: 2px;
+	}
+
+	div[data-prompt-markdown] :global(a[href]:hover) {
+		text-decoration-thickness: 2px;
+	}
+
+	div[data-prompt-markdown] :global(a[href] strong) {
+		color: inherit;
+	}
+
 	/* On touch devices (no hover capability), reveal hover-only action buttons
 	   like the per-message copy + speak controls. Without this, the
 	   `opacity-0 group-hover/copy:opacity-100` Tailwind pattern leaves them

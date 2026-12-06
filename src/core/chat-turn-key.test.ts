@@ -328,6 +328,71 @@ describe('a finished turn whose end cannot be recorded in full', { timeout: 60_0
     expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('string or blob too big') && m.includes('kept without the answer text'))).toBe(true);
   });
 
+  it('a log line that throws does not end a finished run as failed: it ends completed with its spend, and the answer reaches the caller', async () => {
+    const full = await fullEnd();
+    expect(full.byKey, 'control: a turn recorded in full reads as run').toBe('completed');
+
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    const update = vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.responseText !== undefined) throw new Error('string or blob too big');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => { throw new Error('log sink gone'); });
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    expect(update.mock.calls.some(([, p]) => p.responseText !== undefined), 'control: the full record was tried').toBe(true);
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('kept without the answer text')), 'control: the kept line was tried').toBe(true);
+    const end = endOf(engine, session, KEY);
+    expect(end.spend).toEqual(full.spend);
+    expect(end.byKey).toBe('completed');
+  });
+
+  it('a log line that throws after the end was kept does not report the run as still running', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.responseText !== undefined) throw new Error('string or blob too big');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation((m: unknown) => {
+      if (typeof m === 'string' && m.includes('kept without the answer text')) throw new Error('log sink gone');
+    });
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    expect(endOf(engine, session, KEY).byKey).toBe('completed');
+    const keptAt = warn.mock.calls.findIndex(([m]) => typeof m === 'string' && m.includes('kept without the answer text'));
+    expect(keptAt, 'control: the kept line was tried').toBeGreaterThanOrEqual(0);
+    expect(warn.mock.results[keptAt]?.type, 'control: the kept line is the one that threw').toBe('throw');
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('stays running'))).toBe(false);
+  });
+
+  it('when neither the end nor its warning can be recorded, the answer still reaches the caller and the run is not ended as failed', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.status === 'completed') throw new Error('disk full');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation((m: unknown) => {
+      if (typeof m === 'string' && m.includes('stays running')) throw new Error('log sink gone');
+    });
+    answerWithUsage();
+    await expect(session.run('question', { clientKey: KEY })).resolves.toBe('the answer');
+
+    const stayAt = warn.mock.calls.findIndex(([m]) => typeof m === 'string' && m.includes('stays running'));
+    expect(warn.mock.results[stayAt]?.type, 'control: the stays-running line was tried and threw').toBe('throw');
+    expect(endOf(engine, session, KEY).byKey).toBe('running');
+  });
+
   it('when the end cannot be recorded at all, the run stays running, a warning names it, and its key does not read it as run', async () => {
     const engine = await boot();
     const session = engine.createSession();
@@ -347,6 +412,105 @@ describe('a finished turn whose end cannot be recorded in full', { timeout: 60_0
   });
 });
 
+describe('a failed turn whose end cannot be recorded in full', { timeout: 60_000 }, () => {
+  const SPEND = 'status, stop_reason, tokens_in, tokens_out, tokens_cache_read, tokens_cache_write, cost_usd, tool_call_count';
+
+  /** A turn that calls a tool, reports its usage, then fails at the provider. */
+  function failAfterUsage(): void {
+    handler.mockResolvedValue('probed');
+    mockProcess.mockImplementationOnce(async () => {
+      await stream.onEvent?.({ type: 'turn_end', stop_reason: 'tool_use', usage: { input_tokens: 700, output_tokens: 90, cache_read_input_tokens: 500, cache_creation_input_tokens: 150 }, agent: 'lynox' });
+      return toolUse('t1', {});
+    });
+    mockProcess.mockImplementationOnce(async () => {
+      await stream.onEvent?.({ type: 'turn_end', stop_reason: 'end_turn', usage: { input_tokens: 500, output_tokens: 250, cache_read_input_tokens: 300, cache_creation_input_tokens: 0 }, agent: 'lynox' });
+      throw new Error('provider went away');
+    });
+    mockProcess.mockRejectedValue(new Error('provider went away'));
+  }
+
+  /** The failed run's status and spend, and its texts. */
+  function endOf(engine: Engine, session: Session): { spend: unknown; errorText: unknown; responseText: unknown } {
+    const db = engine.getRunHistory()!.getDb();
+    const spend = db.prepare(`SELECT ${SPEND} FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1`).get(session.sessionId);
+    const { error_text: errorText, response_text: responseText } = db
+      .prepare('SELECT error_text, response_text FROM runs WHERE session_id = ? ORDER BY rowid DESC LIMIT 1')
+      .get(session.sessionId) as { error_text: unknown; response_text: unknown };
+    return { spend, errorText, responseText };
+  }
+
+  /** The same failed turn recorded in full, as the reference. */
+  async function fullEnd(): Promise<ReturnType<typeof endOf>> {
+    const engine = await boot();
+    const session = engine.createSession();
+    failAfterUsage();
+    await expect(session.run('question')).rejects.toThrow('provider went away');
+    return endOf(engine, session);
+  }
+
+  it('a full record that fails on the error text is followed by the end and the spend alone: failed, with the same spend as in full', async () => {
+    const full = await fullEnd();
+    expect(full.spend, 'control: the failed turn in full has a spend to compare').toMatchObject({ status: 'failed', tokens_out: 340, tokens_cache_read: 800, tokens_cache_write: 150, tool_call_count: 1 });
+    expect((full.spend as { cost_usd: number }).cost_usd, 'control: the failed turn in full has a cost').toBeGreaterThan(0);
+    expect(full.errorText, 'control: the failed turn in full has its error text').not.toBeNull();
+    expect(full.responseText, 'control: the failed turn in full has its error message as its text').not.toBe('');
+
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    const update = vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.errorText !== undefined) throw new Error('string or blob too big');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    failAfterUsage();
+    await expect(session.run('question')).rejects.toThrow('provider went away');
+
+    expect(update.mock.calls.some(([, p]) => p.errorText !== undefined), 'the full record was tried').toBe(true);
+    const end = endOf(engine, session);
+    expect(end.spend).toEqual(full.spend);
+    expect(end.errorText).toBeNull();
+    // The run's row starts with an empty text; the second write leaves it as it was.
+    expect(end.responseText).toBe('');
+    // The reason the full record failed is logged, not swallowed.
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes('string or blob too big') && m.includes('kept without the error text'))).toBe(true);
+  });
+
+  it('a log line that throws does not take the place of the run\'s own error: the end and spend are kept and the error reaches the caller', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.errorText !== undefined) throw new Error('string or blob too big');
+      real(id, params);
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => { throw new Error('log sink gone'); });
+    failAfterUsage();
+    await expect(session.run('question')).rejects.toThrow('provider went away');
+    expect(endOf(engine, session).spend).toMatchObject({ status: 'failed', tool_call_count: 1 });
+  });
+
+  it('when the end of a failed turn cannot be recorded at all, the run stays running and a warning names it', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const history = engine.getRunHistory()!;
+    const real = history.updateRun.bind(history);
+    vi.spyOn(history, 'updateRun').mockImplementation((id, params) => {
+      if (params.status === 'failed') throw new Error('disk full');
+      real(id, params);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    failAfterUsage();
+    await expect(session.run('question')).rejects.toThrow('provider went away');
+
+    const runId = (history.getDb().prepare('SELECT id FROM runs WHERE session_id = ?').get(session.sessionId) as { id: string }).id;
+    expect(endOf(engine, session).spend).toMatchObject({ status: 'running' });
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.includes(runId) && m.includes('could not be recorded') && m.includes('disk full'))).toBe(true);
+  });
+});
+
 describe('a turn refused before its run', { timeout: 60_000 }, () => {
   it('a budget refusal keeps the keyed user row and writes no run; the repeat is refused again without the model', async () => {
     const engine = await boot();
@@ -361,6 +525,163 @@ describe('a turn refused before its run', { timeout: 60_000 }, () => {
     const users = rowsOf(engine, session).filter((r) => r.role === 'user');
     expect(users).toHaveLength(2);
     expect(users.every((r) => r.client_key === KEY && r.display_only === 1)).toBe(true);
+  });
+});
+
+describe('a keyed turn whose question could not be written ahead of its run', { timeout: 60_000 }, () => {
+  /**
+   * The thread store's writes of messages fail while `failing(n)` holds for the n-th one, as on a
+   * full or locked disk. Returns the writes as they were asked for, failed ones included.
+   */
+  function failWrites(engine: Engine, failing: (n: number) => boolean): Array<{ roles: string; key: string | undefined; failed: boolean }> {
+    const store = engine.getThreadStore()!;
+    const write = store.appendMessages.bind(store);
+    const asked: Array<{ roles: string; key: string | undefined; failed: boolean }> = [];
+    vi.spyOn(store, 'appendMessages').mockImplementation((...args: Parameters<typeof write>) => {
+      const failed = failing(asked.length + 1);
+      asked.push({ roles: args[1].map((m) => m.role).join(','), key: args[6], failed });
+      if (failed) throw new Error('disk I/O error');
+      write(...args);
+    });
+    return asked;
+  }
+
+  /** The stored rows that carry a key, as role and key. */
+  function keyedRows(engine: Engine, session: Session): Array<[string, string]> {
+    return rowsOf(engine, session).filter((r) => r.client_key !== null).map((r) => [r.role, r.client_key ?? '']);
+  }
+
+  it('the run\'s first checkpoint writes the question with the key on its row, and on no answer or tool result row', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const asked = failWrites(engine, (n) => n === 1);
+    handler.mockResolvedValue('probed');
+    mockProcess.mockResolvedValueOnce(toolUse('t1', {})).mockResolvedValueOnce(endTurn('done'));
+    await session.run('hello', { clientKey: KEY });
+
+    // Control: the write that failed is the question ahead of the run, with its key, and the next
+    // one is the first checkpoint, the question with the first answer.
+    expect(asked[0]).toEqual({ roles: 'user', key: KEY, failed: true });
+    expect(asked[1]).toEqual({ roles: 'user,assistant', key: KEY, failed: false });
+    const rows = rowsOf(engine, session);
+    // Control: the turn left rows the key must not go on, a tool result (a user row) among them.
+    expect(rows.map((r) => r.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
+    expect(rows[0]!.content_json).toContain('hello');
+    expect(rows.slice(1).every((r) => r.client_key === null)).toBe(true);
+    // The client finds its message after a reload.
+    const shown = projectMessages(rows as Parameters<typeof projectMessages>[0]);
+    expect(shown.filter((m) => 'client_key' in m).map((m) => [m.role, m.client_key])).toEqual([['user', KEY]]);
+  });
+
+  it('when the checkpoint fails too, the end of the run writes the question with the key on its row only', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const asked = failWrites(engine, (n) => n <= 2);
+    mockProcess.mockResolvedValueOnce(endTurn('done'));
+    await session.run('hello', { clientKey: KEY });
+
+    // Control: the question ahead of the run and the checkpoint failed, a third write followed.
+    expect(asked.map((w) => [w.roles, w.failed])).toEqual([['user', true], ['user,assistant', true], ['user,assistant', false]]);
+    expect(rowsOf(engine, session).map((r) => r.role)).toEqual(['user', 'assistant']);
+    expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
+  });
+
+  it('after a stop that keeps the steps so far, the question is written with the key on its row only', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const disk = { full: true };
+    const asked = failWrites(engine, () => disk.full);
+    handler.mockResolvedValue('probed');
+    mockProcess
+      .mockResolvedValueOnce(toolUse('t1', {}))
+      .mockImplementationOnce(() => new Promise((_res, rej) => { setTimeout(() => rej(new Error('Aborted')), 30); }));
+    const turn = session.run('find the numbers', { clientKey: KEY });
+    await untilCalls(2);
+    disk.full = false;
+    session.abort();
+    await expect(turn).rejects.toBeInstanceOf(RunAbortedError);
+
+    // Control: nothing of the turn was written before the stop, so the stop writes all of it.
+    expect(asked.filter((w) => !w.failed).map((w) => w.roles)).toEqual(['user,assistant,user']);
+    const rows = rowsOf(engine, session);
+    expect(rows.map((r) => [r.role, r.display_only])).toEqual([['user', 0], ['assistant', 0], ['user', 0], ['assistant', 1]]);
+    expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
+    expect(rows[0]!.content_json).toContain('find the numbers');
+  });
+
+  it('a stop during the first model call, before any step, writes the question with the key on its row', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const asked = failWrites(engine, (n) => n === 1);
+    mockProcess.mockImplementationOnce(() => new Promise((_res, rej) => { setTimeout(() => rej(new Error('Aborted')), 30); }));
+    const turn = session.run('hello', { clientKey: KEY });
+    await untilCalls(1);
+    session.abort();
+    await expect(turn).rejects.toBeInstanceOf(RunAbortedError);
+
+    // Control: no step completed, so the question itself carries the stop and is the whole kept
+    // prefix; it reaches the disk only through the stop's own write.
+    expect(asked.map((w) => [w.roles, w.failed])).toEqual([['user', true], ['user', false]]);
+    const rows = rowsOf(engine, session);
+    expect(rows.map((r) => [r.role, r.display_only])).toEqual([['user', 0], ['assistant', 1]]);
+    expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
+  });
+
+  it('an earlier question still unwritten in the same delta does not get the later turn\'s key', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const OTHER = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
+    // Every write fails up to and including write number `failThrough`.
+    const disk = { failThrough: Number.POSITIVE_INFINITY };
+    const asked = failWrites(engine, (n) => n <= disk.failThrough);
+    // The first turn finishes, but nothing of it reaches the disk.
+    mockProcess.mockResolvedValueOnce(endTurn('first answer'));
+    await session.run('first question', { clientKey: OTHER });
+    expect(rowsOf(engine, session)).toEqual([]);
+    // The second turn's question fails ahead of the run too; its checkpoint then writes both turns.
+    disk.failThrough = asked.length + 1;
+    mockProcess.mockResolvedValueOnce(endTurn('second answer'));
+    await session.run('second question', { clientKey: KEY });
+
+    // Control: the write that put both turns on disk carried the second turn's key.
+    expect(asked.filter((w) => !w.failed)[0]).toEqual({ roles: 'user,assistant,user,assistant', key: KEY, failed: false });
+    const rows = rowsOf(engine, session);
+    expect(rows.map((r) => r.client_key)).toEqual([null, null, KEY, null]);
+    expect(rows[0]!.content_json).toContain('first question');
+    expect(rows[2]!.content_json).toContain('second question');
+  });
+
+  it('a stop before the agent heard the question writes the question with the key on its row', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    // The stop comes while the question is being written ahead of the run, which then fails.
+    const store = engine.getThreadStore()!;
+    const write = store.appendMessages.bind(store);
+    let first = true;
+    vi.spyOn(store, 'appendMessages').mockImplementation((...args: Parameters<typeof write>) => {
+      if (first) { first = false; session.abort(); throw new Error('disk I/O error'); }
+      write(...args);
+    });
+    await expect(session.run('hello', { clientKey: KEY })).rejects.toBeInstanceOf(RunAbortedError);
+
+    // Control: the model was never called; the question and the stop are on disk.
+    expect(mockProcess).not.toHaveBeenCalled();
+    const rows = rowsOf(engine, session);
+    expect(rows.map((r) => [r.role, r.display_only])).toEqual([['user', 0], ['assistant', 1]]);
+    expect(keyedRows(engine, session)).toEqual([['user', KEY]]);
+  });
+
+  it('a turn without a key writes no key on any row when its question could not be written ahead', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    const asked = failWrites(engine, (n) => n === 1);
+    mockProcess.mockResolvedValueOnce(endTurn('done'));
+    await session.run('hello');
+
+    expect(asked[0]).toEqual({ roles: 'user', key: undefined, failed: true });
+    expect(rowsOf(engine, session).map((r) => r.role)).toEqual(['user', 'assistant']);
+    expect(keyedRows(engine, session)).toEqual([]);
   });
 });
 

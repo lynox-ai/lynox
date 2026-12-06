@@ -955,8 +955,9 @@ export type TargetDiff =
 export interface BulkTarget {
 	seq: number;
 	key: string;
-	/** A Shopify product's title as the store answered the preview's read. Optional: an older
-	 *  engine sends none, nor does an image target or a product without one. Text, never markup. */
+	/** A Shopify product's title or a WooCommerce product's name as the store answered the preview's
+	 *  read. Optional: an older engine sends none, nor does an image target, any other target or a
+	 *  product without one. Text, never markup. */
 	title?: string | undefined;
 	sentUnchanged?: string[] | undefined;
 	change: BulkChange;
@@ -1142,6 +1143,48 @@ export function bulkTargetLabel(targetSystem: string, target: { key: string }, i
 	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleText(target.key);
 }
 
+/** A WooCommerce product's id, read from its address only when the address is exactly a product
+ *  (`…/wp-json/wc/v3/products/<id>`, a closing slash allowed); null for anything else. */
+const WOO_PRODUCT_ID = /\/wp-json\/wc\/v3\/products\/(\d+)\/?$/;
+function bulkWooProductId(key: string): string | null {
+	let path: string;
+	try { path = new URL(key).pathname; } catch { return null; }
+	// Leading zeros are not part of the id WooCommerce shows and writes (`products/0011` is product 11).
+	return WOO_PRODUCT_ID.exec(path)?.[1]?.replace(/^0+(?=\d)/, '') ?? null;
+}
+
+/** The probe's target as its sentence names it (U-550): by the title the store's read answered, in
+ *  the value box, with a WooCommerce product's id after it when its address gives one; without a
+ *  title, „Produkt <Zahl>“ for a Shopify product (lynox's own word, the admin link is below), else
+ *  the address in the value box. Every text is made visible (control and bidi characters shown). */
+export type BulkProbeTarget =
+	| { kind: 'name'; name: string; id: string | null }
+	| { kind: 'product'; text: string }
+	| { kind: 'key'; key: string };
+export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>): BulkProbeTarget {
+	const name = bulkTargetName(targetSystem, target);
+	if (target.title !== undefined && target.title.trim() !== '') {
+		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(target.key) : null };
+	}
+	if (name.number !== null) return { kind: 'product', text: i18n.tf('bulk.target.product', { n: name.number }) };
+	return { kind: 'key', key: bulkVisibleText(target.key) };
+}
+
+/** A name cut at its spaces, each piece keeping the spaces that end it: the box wraps only there
+ *  (U-423(1)), and a piece longer than the line breaks inside it. A no-break space stays inside its
+ *  piece: the store put it there so the line does not break (`0,8 l`). */
+export function bulkNameWords(name: string): string[] {
+	return name.match(/[^ \t\n\r]+[ \t\n\r]*|[ \t\n\r]+/g) ?? [];
+}
+
+/** The room the probe's name box leaves on its last line for what is bound to it (U-550): the no-break
+ *  space and „(ID n)“ (seven characters besides the digits) and one punctuation mark. Null: none, the
+ *  box may take the full width. */
+export function bulkProbeNameRoom(id: string | null, bound: boolean): string | null {
+	const chars = (id !== null ? id.length + 7 : 0) + (bound ? 1 : 0);
+	return chars === 0 ? null : `calc(100% - ${String(chars)}ch)`;
+}
+
 /** The fields a Shopify run writes or its judge reads (U-140), each with the i18n key of its readable name. */
 const SHOPIFY_FIELD_KEYS: Readonly<Record<string, string>> = {
 	title: 'bulk.field.shopify.title',
@@ -1296,6 +1339,31 @@ export function bulkTemplateParts(template: string, slots: readonly string[], va
 		else { const text = fillTemplate(piece, vars); if (text !== '') parts.push({ text }); }
 	}
 	return parts;
+}
+
+export type BulkPlacedPart = { text: string } | { slot: string; after: string };
+
+/** Punctuation that closes a sentence or a quote right after a value. */
+const BULK_BOUND_AFTER = /^[.,:;!?)\]\u201C\u201D\u2019"\u00BB]+/;
+
+/** A template's parts with the punctuation that directly follows a boxed value (one of `boxed`) taken
+ *  into that slot as `after`, so the page keeps it on the box's last line (U-389 N5, U-550 N1): a full
+ *  stop never starts a line alone. The rest of the text stays a text part. */
+export function bulkBindAfter(parts: readonly BulkTemplatePart[], boxed: readonly string[]): BulkPlacedPart[] {
+	const out: BulkPlacedPart[] = [];
+	for (let i = 0; i < parts.length; i++) {
+		const part = parts[i]!;
+		if ('text' in part) { out.push(part); continue; }
+		const next = parts[i + 1];
+		const after = boxed.includes(part.slot) && next !== undefined && 'text' in next ? (BULK_BOUND_AFTER.exec(next.text)?.[0] ?? '') : '';
+		out.push({ slot: part.slot, after });
+		if (after !== '') {
+			const rest = (next as { text: string }).text.slice(after.length);
+			if (rest !== '') out.push({ text: rest });
+			i++;
+		}
+	}
+	return out;
 }
 
 // A letter, mark, digit, format character or underscore beside a name makes it part of a longer
@@ -1574,7 +1642,7 @@ const BULK_ENDED: ReadonlySet<BulkPhase> = new Set(['done', 'aborted', 'undone']
  *  answer was never recorded, which the rollback wrote back or found as before) reads „wie
  *  vorher“, apart from the ones taken back: whether the send arrived is not known, so it is
  *  neither called taken back nor not written (U-491). An undo run's writes are what it took
- *  back, and what it in turn took back is restored. The rest is open while the run may still
+ *  back, and what it in turn took back is restored. The rest is pending while the run may still
  *  write it. Once the run has ended, or halted with no way on (`bulkResumeKind` `none`), lynox
  *  has no result for it: it may hold a send whose answer was never recorded, so it is not called
  *  not written. */

@@ -77,6 +77,8 @@ import type { CostGuardConfig } from '../types/index.js';
 /** A workflow in these tests counts as stamped when it carries `confirmedAt`, as before the stamp
  *  bound its steps (`workflow-stamp.ts`); the stamp's own tests are in workflow-stamp.test.ts. */
 const STAMPED_IF_CONFIRMED = (p: { confirmedAt?: string }): 'holds' | 'unconfirmed' => (p.confirmedAt ? 'holds' : 'unconfirmed');
+/** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`). */
+const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>() };
 
 function makeRunState(overrides?: Partial<RunState>): RunState {
   return {
@@ -4262,6 +4264,7 @@ describe('WorkerLoop', () => {
         getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-ref', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
+        ...NO_ORIGIN_CHATS,
       })),
       getEngineDb: () => null,
       getMandateEnds: () => null,
@@ -4291,6 +4294,47 @@ describe('WorkerLoop', () => {
     expect(router.notify).not.toHaveBeenCalled();
   });
 
+  // Only the owner stamps a workflow (the stamp routes are the owner's): a schedule that waits for
+  // its workflow's stamp is told to the owner's devices, and to no other.
+  it('tells only the owner that a schedule waits for its workflow\'s stamp', async () => {
+    vi.useRealTimers();
+    const task = makeTask({ id: 'pipe-task-stamp', pipeline_id: 'pipeline-stamp', effect: 'run_workflow' });
+    const planned = JSON.stringify({
+      id: 'pipeline-stamp', name: 'Weekly report', goal: 'report', steps: [{ id: 's1', task: 'fetch' }],
+      reasoning: 'plan', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z',
+      executed: false, executionMode: 'orchestrated', template: true, mode: 'autonomous',
+      confirmedAt: '2026-06-24T00:00:00.000Z', parameters: [],
+    });
+    const tm = makeTaskManager();
+    const engine = {
+      getTaskManager: vi.fn(() => tm),
+      getUserConfig: vi.fn(() => ({})), escalateToUser: vi.fn(() => null), workerRunModelOverride: vi.fn(() => ({})),
+      getSecretStore: vi.fn(() => null),
+      getContext: vi.fn(() => null),
+      getHooks: vi.fn(() => []),
+      getToolContext: vi.fn(() => ({ tools: [] })),
+      getMemory: vi.fn(() => null),
+      getRunHistory: vi.fn(() => ({
+        workflowStampState: () => 'awaits_owner_stamp',
+        workflowStampDigest: () => 'digest-1',
+        getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-stamp', manifest_json: planned })),
+        insertPipelineRun: vi.fn(),
+        insertPipelineStepResult: vi.fn(),
+        ...NO_ORIGIN_CHATS,
+      })),
+      getEngineDb: () => null,
+      getMandateEnds: () => null,
+    } as unknown as Engine;
+    const router = makeNotificationRouter(true);
+    const loop = new WorkerLoop(engine, router, 60_000);
+    const { _resetPipelineStore } = await import('../tools/builtin/pipeline.js');
+    _resetPipelineStore();
+
+    await (loop as unknown as { executePipeline: (t: TriggerRecord, ...handOver: unknown[]) => Promise<void> }).executePipeline(task, ...NO_STOP());
+    expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[0], c[2]])).toEqual([['pipe-task-stamp', 'halted']]);
+    expect(vi.mocked(router.notify).mock.calls.map(([m]) => [m.audience, m.title])).toEqual([['owner', `\u23F8 ${task.title}`]]);
+  });
+
   it('executePipeline records a step with a reserved id as a failure without a retry and tells the owner to rename it', async () => {
     vi.useRealTimers();
     const task = makeTask({ id: 'pipe-task-reserved', pipeline_id: 'pipeline-reserved', effect: 'run_workflow' });
@@ -4316,6 +4360,7 @@ describe('WorkerLoop', () => {
         getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-reserved', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
+        ...NO_ORIGIN_CHATS,
       })),
       getEngineDb: () => null,
       getMandateEnds: () => null,
@@ -7508,6 +7553,7 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     (engine as unknown as { getMandateEnds: () => unknown }).getMandateEnds = () => ({ isLive });
     (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({
       workflowStampState: STAMPED_IF_CONFIRMED,
+      ...NO_ORIGIN_CHATS,
       getPlannedPipeline: vi.fn(() => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) })),
       getWorkflowAuthorship: vi.fn(() => {
         if (workflow === 'throws') throw new Error('engine.db is gone');
@@ -7798,5 +7844,108 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     const de = 'Massenläufe sind auf dieser Instanz nicht verfügbar; übersprungen.';
     expect(recorded(engine)).toEqual([['p-bulk', de, 'failed', { leaseHolder: expect.any(String), onLeaseLost: expect.any(Function) }]]);
     expect(bodies()).toEqual([de]);
+  });
+});
+
+// A person with access who switches an owner's plan on is recorded as its last editor, and may then
+// test it by hand. Its pushes reach that person alone (`questionMandate`): each names the plan by the
+// name it has for them, so a plan whose workflow ran from the owner's contained chat stays unnamed,
+// as the trigger routes leave it unnamed for them (`planChatUnreadable`, `chatsReaderCannotRead`).
+describe('a test run by hand of an owner\'s plan by a person with access who switched it on', () => {
+  const EVA = { kind: 'mandate' as const, email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' };
+  const NAME = WORKER_NOTICES.en.unsharedChatPlan;
+  /** A workflow not saved to the library, confirmed by the owner. */
+  const WF_TEMPLATE = {
+    id: 'wf-unsaved', name: 'W', goal: 'g', steps: [{ id: 's', task: 'do' }], reasoning: 'chat',
+    estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', executed: false,
+    executionMode: 'orchestrated', template: false, mode: 'autonomous', confirmedAt: '2026-06-24T00:00:00.000Z',
+  };
+  // `authorship` is wrapped: an explicit `undefined` would take a default parameter's value.
+  async function setup(originOwner: string, authorship: { value: unknown } = { value: OWNER_WORKFLOW }): Promise<{ loop: WorkerLoop; router: NotificationRouter; task: TriggerRecord }> {
+    const { _resetPipelineStore, storePipeline } = await import('../tools/builtin/pipeline.js');
+    _resetPipelineStore();
+    storePipeline(WF_TEMPLATE.id, JSON.parse(JSON.stringify(WF_TEMPLATE)) as PlannedPipeline);
+    const task = makeTask({
+      id: 'hr-wf', effect: 'run_workflow', pipeline_id: WF_TEMPLATE.id, created_by: 'owner', edited_by: 'mandate:eva@kanzlei.example',
+      confirmed_at: undefined, schedule_cron: undefined, next_run_at: undefined,
+    });
+    const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession('Ran.'), threadOwners: { 'c-origin': originOwner } });
+    Object.assign(engine as unknown as Record<string, unknown>, {
+      getRunHistory: () => ({
+        getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(),
+        getPlannedPipeline: () => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) }),
+        getWorkflowAuthorship: () => authorship.value,
+      }),
+      getToolContext: () => ({ containment: { containedThreadIds: (ids: readonly string[]) => new Set(ids) } }),
+      getBulkLedger: () => null,
+    });
+    const router = makeNotificationRouter(true);
+    return { loop: new WorkerLoop(engine, router, 60_000), router, task };
+  }
+  const sent = (router: NotificationRouter) => vi.mocked(router.notify).mock.calls.map(([m]) => m);
+  type Loop = { executePipeline: (t: TriggerRecord) => Promise<void>; recordAndNotify: (t: TriggerRecord, s: string, e: boolean) => void };
+
+  it.each([
+    ['ends', '\u2713'],
+    ['fails', '\u2717'],
+  ] as const)('a run that %s tells them under the name, not the title', async (how, mark) => {
+    const { loop, router, task } = await setup('owner');
+    (loop as unknown as Loop).executePipeline = async (t) => {
+      if (how === 'fails') throw new Error('boom');
+      (loop as unknown as Loop).recordAndNotify(t, 'Ran.', true);
+    };
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    const [m] = sent(router);
+    expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `${mark} ${NAME}`]);
+    // A failure without its error, which can carry the chat's words.
+    if (how === 'fails') expect(m!.body).toBe(WORKER_NOTICES.en.failedUnshared);
+    expect(JSON.stringify(m)).not.toContain('boom');
+    expect(JSON.stringify(m)).not.toContain(task.title);
+    expect(JSON.stringify(m)).not.toContain(task.description!);
+  });
+
+  it('a run stopped on request tells them the stop, without its result or the stop\'s text', async () => {
+    const { RunAbortedError } = await import('./agent.js');
+    const { loop, router, task } = await setup('owner');
+    (loop as unknown as Loop).executePipeline = async () => {
+      // As `stopTask` marks the run, then the agent throws the base class (`wasStopped`).
+      (loop as unknown as { activeTasks: Map<string, { stopRequested?: boolean }> }).activeTasks.get('hr-wf')!.stopRequested = true;
+      throw new RunAbortedError('stopped while writing Quarterly invoices');
+    };
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    const [m] = sent(router);
+    expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `\u23F9 ${NAME}`]);
+    expect(m!.body).toBe(`${WORKER_NOTICES.en.stoppedUnshared} ${WORKER_NOTICES.en.resultLeftOutUnshared}`);
+    expect(m!.followUps).toBeUndefined();
+    expect(JSON.stringify(m)).not.toContain('Quarterly');
+    expect(JSON.stringify(m)).not.toContain(task.title);
+  });
+
+  // Refused before it runs (here: who set up its workflow cannot be read): the end of a run that did not run.
+  it('a run refused before it starts tells them under the name, not the title', async () => {
+    const { loop, router, task } = await setup('owner', { value: undefined });
+    // The run must not reach its workflow: a start would be another path than the refusal.
+    (loop as unknown as Loop).executePipeline = async () => { throw new Error('the refused run started'); };
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    const [m] = sent(router);
+    expect([m!.audience, m!.mandateId, m!.title]).toEqual(['mandates', 'TEST-GRANT-EVA', `\u2717 ${NAME}`]);
+    // The refusal's own words: the run ended at the gate, not in its workflow.
+    expect(m!.body).toContain(WORKER_NOTICES.en.planAuthorsUnreadable);
+    expect(JSON.stringify(m)).not.toContain(task.title);
+  });
+
+  it('CONTROL: a plan whose workflow ran from their own contained chat keeps its title for them', async () => {
+    const { loop, router, task } = await setup('mandate:eva@kanzlei.example');
+    (loop as unknown as Loop).executePipeline = async (t) => { (loop as unknown as Loop).recordAndNotify(t, 'Ran.', true); };
+    const mint = loop.claimHandRunMinter();
+    expect(await loop.runTriggerNow('hr-wf', mint('hr-wf', EVA))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sent(router)).toHaveLength(1));
+    expect(sent(router)[0]!.title).toBe(`\u2713 ${task.title}`);
   });
 });

@@ -4,7 +4,9 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 
 export interface VerifyResult {
@@ -57,6 +59,22 @@ export function verifySqliteIntegrity(dbPath: string): boolean {
 const CHECK_MAX_BYTES = 2 ** 31 - 1;
 /** The checksum is taken in blocks of this size, so a file costs no buffer of its size. */
 export const CHECK_BLOCK_BYTES = 1024 * 1024;
+/**
+ * The data-directory entry a database's integrity check copies it to (one folder per check). On
+ * the data disk, not in the temporary folder: a database may be larger than a memory-backed /tmp.
+ */
+export const BACKUP_CHECK_DIR = 'backup-check';
+/** The folder a manager over the data dir `lynoxDir` checks its databases in. */
+export function backupCheckDir(lynoxDir: string): string {
+  return join(lynoxDir, BACKUP_CHECK_DIR);
+}
+
+/** The copy for an integrity check could not be made: named apart from a backup file that cannot be read. */
+class CheckCopyError extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+  }
+}
 
 /**
  * One backup file, checked through a single descriptor. Opened without following a link
@@ -65,12 +83,13 @@ export const CHECK_BLOCK_BYTES = 1024 * 1024;
  * check to a file of this machine nor hold the whole process. Only a plain file of the entry's size
  * is read; its checksum is taken in blocks. Every failure is a named error, never an exception.
  *
- * Not through the descriptor: a database's integrity check. SQLite opens the database by its name,
- * as it always did (even a descriptor path under /proc is resolved back to that name), so a file swapped in after
- * the checksum is what it checks, and a FIFO swapped in there is waited on. Unencrypted backups only:
+ * A database's integrity check runs on a private copy of the same blocks (`privateCopy`), never on
+ * the name in the backup: SQLite opens a database by its name (even a descriptor path under /proc
+ * is resolved back to it), so a file swapped in after the checksum would be what it checks, a FIFO
+ * there would be waited on, and a `-wal` beside it would be read along. Unencrypted backups only:
  * in an encrypted one a database is checked as a file.
  */
-function checkEntry(fullPath: string, entry: BackupFileEntry): string[] {
+function checkEntry(fullPath: string, entry: BackupFileEntry, checkDir: string | undefined): string[] {
   let fd: number;
   try {
     fd = openSync(fullPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -82,8 +101,7 @@ function checkEntry(fullPath: string, entry: BackupFileEntry): string[] {
   }
   try {
     const st = fstatSync(fd);
-    // Asked even where the size would turn it away: an empty entry has the size of a FIFO, and the
-    // database check below opens the file by name, which would wait on one.
+    // Asked even where the size would turn it away: an empty entry has the size of a FIFO.
     if (!st.isFile()) return [`Not a plain file: ${entry.path}`];
     if (st.size !== entry.size_bytes) {
       return [`Size mismatch: ${entry.path} (expected ${String(entry.size_bytes)}, got ${String(st.size)})`];
@@ -92,18 +110,26 @@ function checkEntry(fullPath: string, entry: BackupFileEntry): string[] {
     const errors: string[] = [];
     const hash = createHash('sha256');
     const block = Buffer.alloc(Math.min(CHECK_BLOCK_BYTES, st.size));
-    for (let at = 0; at < st.size;) {
-      const n = readSync(fd, block, 0, Math.min(block.length, st.size - at), at);
-      if (n === 0) break; // shorter than at the open: the checksum below tells
-      hash.update(block.subarray(0, n));
-      at += n;
-    }
-    if (hash.digest('hex') !== entry.checksum_sha256) errors.push(`Checksum mismatch: ${entry.path}`);
-    if (entry.type === 'sqlite' && !verifySqliteIntegrity(fullPath)) {
-      errors.push(`SQLite integrity check failed: ${entry.path}`);
+    const copy = entry.type === 'sqlite' ? privateCopy(checkDir) : null;
+    try {
+      for (let at = 0; at < st.size;) {
+        const n = readSync(fd, block, 0, Math.min(block.length, st.size - at), at);
+        if (n === 0) break; // shorter than at the open: the checksum below tells
+        hash.update(block.subarray(0, n));
+        if (copy) copy.write(block.subarray(0, n));
+        at += n;
+      }
+      if (hash.digest('hex') !== entry.checksum_sha256) errors.push(`Checksum mismatch: ${entry.path}`);
+      if (copy) {
+        copy.close();
+        if (!verifySqliteIntegrity(copy.path)) errors.push(`SQLite integrity check failed: ${entry.path}`);
+      }
+    } finally {
+      copy?.remove();
     }
     return errors;
-  } catch {
+  } catch (err) {
+    if (err instanceof CheckCopyError) return [`No room to check the database: ${entry.path} (${err.reason})`];
     // A folder (EISDIR), an I/O error: named, never thrown.
     return [`Unreadable file: ${entry.path}`];
   } finally {
@@ -112,12 +138,140 @@ function checkEntry(fullPath: string, entry: BackupFileEntry): string[] {
 }
 
 /**
+ * How old a check's folder must be before a prune removes it: a check removes its own when it
+ * ends, so one left is from a process that died mid-check. Far beyond any check, also of a large
+ * database on a slow disk: a check that still runs must never lose its copy.
+ */
+export const STALE_CHECK_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Remove the folders checks left in `checkDir` that are older than `STALE_CHECK_MS` (by their
+ * mtime), so a copy a dead process left goes with the backups rather than staying for good. Only
+ * direct children named like a check's (`check-`) that are real folders of this process's own uid;
+ * a link, another name, or a folder of another uid stays, and so does `checkDir` itself. Nothing at
+ * all when `checkDir` is missing, not a folder of this process, or one others may write to. Removal does not follow links.
+ * Returns how many were removed; a folder that cannot be removed is tried again at the next
+ * prune. Throws only what reading `checkDir` throws.
+ */
+export function sweepStaleChecks(checkDir: string, now: number = Date.now()): number {
+  let st;
+  try {
+    st = lstatSync(checkDir);
+  } catch {
+    return 0;
+  }
+  const uid = process.getuid?.();
+  // The same folder `ensureCheckDir` makes copies in, and no other: one others may write to could
+  // have a check's folder swapped for theirs between the look and the removal.
+  if (!st.isDirectory() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o022) !== 0) return 0;
+  let removed = 0;
+  for (const name of readdirSync(checkDir)) {
+    if (!name.startsWith('check-')) continue;
+    const path = join(checkDir, name);
+    let child;
+    try {
+      child = lstatSync(path);
+    } catch {
+      continue; // gone meanwhile
+    }
+    if (!child.isDirectory() || (uid !== undefined && child.uid !== uid)) continue;
+    if (now - child.mtimeMs <= STALE_CHECK_MS) continue;
+    try {
+      rmSync(path, { recursive: true, force: true });
+      removed++;
+    } catch { /* tried again at the next prune */ }
+  }
+  return removed;
+}
+
+/** What a failure while making the copy is named by: its code, else its message. */
+const reasonOf = (err: unknown): string => (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.message : String(err));
+
+/**
+ * The folder the copies are made in, made 0700 when missing. Refused when it is anything but a
+ * real folder of this process's own uid that nobody else may write to: a link there would point
+ * the copy, and its removal, at whatever it names, and in a folder others write to, a copy's own
+ * folder could be renamed away and a link put in its place.
+ */
+function ensureCheckDir(dir: string): void {
+  let st;
+  try {
+    st = lstatSync(dir);
+  } catch {
+    mkdirSync(dir, { mode: 0o700 });
+    st = lstatSync(dir);
+  }
+  const uid = process.getuid?.();
+  if (!st.isDirectory() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o022) !== 0) {
+    throw new CheckCopyError(`${BACKUP_CHECK_DIR} in the data directory is not a directory of this process`);
+  }
+}
+
+/**
+ * A file of its own for a database's integrity check, in a fresh folder only this process can
+ * enter (mkdtemp, 0700) inside `checkDir` (the temporary folder when none is given), outside the
+ * backup. SQLite opens a database by its name and reads its companions (`-wal`, `-shm`) beside it;
+ * given the bytes the checksum was taken over, in a folder nobody else writes to, it checks exactly
+ * those bytes, waits on nothing someone swapped in, and leaves nothing in the backups folder.
+ * Removed with its folder, whatever the check found. Every failure in making it is a `CheckCopyError`.
+ */
+function privateCopy(checkDir: string | undefined): { path: string; write: (bytes: Buffer) => void; close: () => void; remove: () => void } {
+  let dir: string;
+  try {
+    if (checkDir !== undefined) ensureCheckDir(checkDir);
+    dir = mkdtempSync(join(checkDir ?? tmpdir(), checkDir === undefined ? 'lynox-verify-' : 'check-'));
+  } catch (err) {
+    throw err instanceof CheckCopyError ? err : new CheckCopyError(reasonOf(err));
+  }
+  const path = join(dir, 'check.db');
+  let fd = -1;
+  /** Closed once: the number is given up before the close, which frees it even when it throws. */
+  const close = (): void => {
+    const open = fd;
+    fd = -1;
+    if (open < 0) return;
+    try {
+      closeSync(open);
+    } catch (err) {
+      // A write the disk took late and then refused: the copy is not whole.
+      throw new CheckCopyError(reasonOf(err));
+    }
+  };
+  const remove = (): void => {
+    try { close(); } catch { /* the copy is removed below either way */ }
+    // Never in place of what the check found: a folder that stays is this process's own, 0700.
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* left behind, as a check a process died in leaves one */ }
+  };
+  const write = (bytes: Buffer): void => {
+    // A write may take fewer bytes than given (a disk running full): the rest is written, or it throws.
+    for (let done = 0; done < bytes.length;) {
+      let n: number;
+      try {
+        n = writeSync(fd, bytes, done, bytes.length - done);
+      } catch (err) {
+        throw new CheckCopyError(reasonOf(err));
+      }
+      if (n <= 0) throw new CheckCopyError('ENOSPC');
+      done += n;
+    }
+  };
+  try {
+    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  } catch (err) {
+    remove();
+    throw new CheckCopyError(reasonOf(err));
+  }
+  return { path, write, close, remove };
+}
+
+/**
  * Verify a complete backup against its manifest.
  * Checks: file existence, size, checksum, and SQLite integrity. Every file is checked through one
- * descriptor, by `checkEntry`, except a database's integrity check (see there); a file that cannot
- * be read is an error in the result, never an exception.
+ * descriptor, by `checkEntry`, a database's integrity check on a private copy of what that
+ * descriptor read, made in `checkDir` (the temporary folder when not given); a file that cannot be
+ * read is an error in the result, never an exception.
  */
-export function verifyBackup(backupDir: string, files: BackupFileEntry[]): VerifyResult {
+export function verifyBackup(backupDir: string, files: BackupFileEntry[], checkDir?: string): VerifyResult {
   const errors: string[] = [];
   let filesChecked = 0;
 
@@ -132,7 +286,7 @@ export function verifyBackup(backupDir: string, files: BackupFileEntry[]): Verif
       continue;
     }
 
-    errors.push(...checkEntry(fullPath, entry));
+    errors.push(...checkEntry(fullPath, entry, checkDir));
 
     filesChecked++;
   }

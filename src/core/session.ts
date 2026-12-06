@@ -80,7 +80,7 @@ import { noticeLanguage, type NoticeLanguage } from './notice-language.js';
 import type { Engine, RunContext, AccumulatedUsage, LynoxHooks } from './engine.js';
 import { capSecretsListing, setupHistorySubscriptions } from './engine-init.js';
 import { ReadOutsideUnrecordedError, allowedTargetsKey } from './thread-store.js';
-import { persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
+import { appendDelta, persistAgentMessages, persistFailedTurnDisplay, persistCompactionMarker, persistRefusedTurn, capStopNote, CONTENT_REFUSED_NOTE, type EngineNoticeCode } from './eager-persist.js';
 import { buildDisplayNoteContent, type BudgetNoteRef } from './render-projection.js';
 import { buildPostCompactionMessages } from './compaction-messages.js';
 import { buildCompactionSummaryPrompt } from './compaction-prompt.js';
@@ -1704,6 +1704,7 @@ export class Session {
           // Tell the agent its first pushed user message is already on disk, so
           // the identity-based eager-persist delta won't write it a second time.
           userMessagePrePersisted: userTurnPrePersisted,
+          ...(runClientKey !== undefined ? { clientKey: runClientKey } : {}),
           ...(runCostCeilingUSD !== undefined ? { runCostCeilingUSD } : {}),
         },
       );
@@ -1826,15 +1827,27 @@ export class Session {
         } catch (fullErr: unknown) {
           // The full record failed (the answer text's encryption, the write): record the end and
           // the spend on their own, so the run is finished and its cost is kept.
-          // An error's text goes to the log only through the egress rule: reduced for a contained thread.
-          const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
-          const fullMsg = errorText(fullErr, reduce);
+          let endErr: unknown;
+          let kept = false;
           try {
             runHistory.updateRun(this.currentRunId, ended);
-            console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the answer text`);
-          } catch (err: unknown) {
-            const msg = errorText(err, reduce);
-            console.warn(`[lynox] run ${this.currentRunId} finished but its end could not be recorded (${fullMsg}; ${msg}); it stays running${runClientKey !== undefined ? ', and a repeat of its chat key will run it again' : ''}`);
+            kept = true;
+          } catch (e: unknown) {
+            endErr = e;
+          }
+          // The log line must not misstate the run's end, nor leave this block: a throw here would
+          // run the failure path for a run that finished.
+          try {
+            // An error's text goes to the log only through the egress rule: reduced for a contained thread.
+            const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
+            const fullMsg = errorText(fullErr, reduce);
+            if (kept) {
+              console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the answer text`);
+            } else {
+              console.warn(`[lynox] run ${this.currentRunId} finished but its end could not be recorded (${fullMsg}; ${errorText(endErr, reduce)}); it stays running${runClientKey !== undefined ? ', and a repeat of its chat key will run it again' : ''}`);
+            }
+          } catch {
+            // Nothing to add: the run is finished and its answer still reaches the caller.
           }
         }
       }
@@ -1874,11 +1887,11 @@ export class Session {
           if (newMessages.length > 0) {
             // Combined append + rollup in one transaction (P1). Seqs start at
             // MAX(seq)+1 (deletion-safe), message_count tracks total rows.
-            threadStore.appendMessages(this.sessionId, newMessages, threadStore.getNextSeq(this.sessionId), {
+            appendDelta(threadStore, this.sessionId, newMessages, threadStore.getNextSeq(this.sessionId), {
               message_count: totalCount + newMessages.length,
               total_tokens: rollupTokens,
               total_cost_usd: rollupCost,
-            });
+            }, agent.currentUserTurn?.()?.clientKey, agent.currentUserTurn?.()?.message);
             // Advance the identity mark so a back-to-back eager checkpoint (or
             // the next run) sees these rows as already durable.
             agent.markPersisted(newMessages.length);
@@ -2058,6 +2071,40 @@ export class Session {
       });
 
       if (runHistory && this.currentRunId) {
+        // The run's end and its spend, without the error text. A run left `running` with no spend
+        // undercounts the day's and the thread's cost, and a sweep at the next boot ends it as
+        // failed without the spend.
+        const failedEnd = {
+          tokensIn: failedTokensIn,
+          tokensOut: failedTokensOut,
+          tokensCacheRead: failedCacheRead,
+          tokensCacheWrite: failedCacheWrite,
+          // Display, like the success path: the helper already debited itself, so this
+          // number must include it while `onAfterRun` below must not.
+          costUsd: failedCostUsd + (this.agent?.getHelperCostUsd?.() ?? 0),
+          // The tool calls this run made before it failed. The success path has
+          // always stamped this; the failure path did not, so a failed run
+          // reported 0 tools no matter how much work it had done. That reads as
+          // "this run did nothing and still cost money" in exactly the place the
+          // number matters most — a cost review looks at the priciest runs
+          // first, and those are disproportionately the ones that failed. A real
+          // case: a 28-minute run that made 60 http_request calls and died on
+          // the per-run cost ceiling was recorded as 0 tool calls, and the first
+          // reading of the day blamed a runaway loop rather than a ceiling that
+          // cut off genuine work (a customer instance, 2026-08-10).
+          //
+          // This is now this run's OWN tool calls and nothing else. The
+          // caveat that stood here — that the count came off a process-global
+          // channel and so could include another session's or a child's calls
+          // — was resolved by moving persistence to the injected sink: it
+          // advances this counter only for calls carrying this run's id.
+          toolCallCount: this.runToolCallSeq,
+          durationMs: Date.now() - startTime,
+          userWaitMs: this._userWaitMs,
+          status: isAbort ? 'aborted' as const : 'failed' as const,
+          // A loop guard's stop is an abort too; the reason tells it from a stop by the user.
+          ...(guardStop !== null ? { stopReason: guardStop } : {}),
+        };
         try {
           // Debug-export Tier 2: raw structured error detail (status/type/body/
           // cause) for failure-class triage. Masked for the user's KNOWN stored
@@ -2070,39 +2117,33 @@ export class Session {
           const errorDetail = extractErrorDetail(err);
           runHistory.updateRun(this.currentRunId, {
             responseText: getErrorMessage(err),
-            tokensIn: failedTokensIn,
-            tokensOut: failedTokensOut,
-            tokensCacheRead: failedCacheRead,
-            tokensCacheWrite: failedCacheWrite,
-            // Display, like the success path: the helper already debited itself, so this
-            // number must include it while `onAfterRun` below must not.
-            costUsd: failedCostUsd + (this.agent?.getHelperCostUsd?.() ?? 0),
-            // The tool calls this run made before it failed. The success path has
-            // always stamped this; the failure path did not, so a failed run
-            // reported 0 tools no matter how much work it had done. That reads as
-            // "this run did nothing and still cost money" in exactly the place the
-            // number matters most — a cost review looks at the priciest runs
-            // first, and those are disproportionately the ones that failed. A real
-            // case: a 28-minute run that made 60 http_request calls and died on
-            // the per-run cost ceiling was recorded as 0 tool calls, and the first
-            // reading of the day blamed a runaway loop rather than a ceiling that
-            // cut off genuine work (a customer instance, 2026-08-10).
-            //
-            // This is now this run's OWN tool calls and nothing else. The
-            // caveat that stood here — that the count came off a process-global
-            // channel and so could include another session's or a child's calls
-            // — was resolved by moving persistence to the injected sink: it
-            // advances this counter only for calls carrying this run's id.
-            toolCallCount: this.runToolCallSeq,
-            durationMs: Date.now() - startTime,
-            userWaitMs: this._userWaitMs,
-            status: isAbort ? 'aborted' : 'failed',
-            // A loop guard's stop is an abort too; the reason tells it from a stop by the user.
-            ...(guardStop !== null ? { stopReason: guardStop } : {}),
+            ...failedEnd,
             errorText: secretStore ? secretStore.maskSecrets(errorDetail) : maskEngineEnvSecrets(errorDetail),
           });
-        } catch {
-          // Fire-and-forget
+        } catch (fullErr: unknown) {
+          // The full record failed (the error text's encryption, the write): record the end and
+          // the spend on their own, as the success path does.
+          let endErr: unknown;
+          let kept = false;
+          try {
+            runHistory.updateRun(this.currentRunId, failedEnd);
+            kept = true;
+          } catch (e: unknown) {
+            endErr = e;
+          }
+          // The log line must not take the place of the run's own error, which is thrown below.
+          try {
+            // An error's text goes to the log only through the egress rule: reduced for a contained thread.
+            const reduce = errorTextReduced(this.getToolContext().containment, { threadId: this.sessionId });
+            const fullMsg = errorText(fullErr, reduce);
+            if (kept) {
+              console.warn(`[lynox] run ${this.currentRunId}: its full record failed (${fullMsg}); its end and spend are kept without the error text`);
+            } else {
+              console.warn(`[lynox] run ${this.currentRunId} ended ${failedEnd.status} but its end could not be recorded (${fullMsg}; ${errorText(endErr, reduce)}); it stays running`);
+            }
+          } catch {
+            // Nothing to add: the run's own error still reaches the caller.
+          }
         }
       }
 
@@ -2178,7 +2219,7 @@ export class Session {
       // the disk keeps the same rows. A stop before the send hands the question to
       // the agent first, so both cases leave the same history.
       if (!sentToAgent && failure.noteCode === 'run_interrupted' && runOptions?.internal !== true) {
-        runAgent?.keepUnsentQuestion?.(userContent as BetaMessageParam['content'], userTurnPrePersisted);
+        runAgent?.keepUnsentQuestion?.(userContent as BetaMessageParam['content'], userTurnPrePersisted, runClientKey);
       }
       const keep = runOptions?.internal === true ? null : runAgent?.takeInterruptKeep?.() ?? null;
       persistFailedTurnDisplay({
@@ -2187,6 +2228,8 @@ export class Session {
           before: keep.before,
           unpersisted: runAgent.getUnpersistedTail(),
           onPersisted: (n) => runAgent.markPersisted(n),
+          keyOn: runAgent.currentUserTurn?.()?.message ?? null,
+          clientKey: runAgent.currentUserTurn?.()?.clientKey,
         },
         // runStartSeq is the seq of this run's first row (the durably-persisted
         // user message). Flipping from here marks exactly this run's footprint
@@ -2709,6 +2752,8 @@ export class Session {
       sessionId: this.sessionId,
       delta: agent.getUnpersistedTail(),
       onPersisted: (count) => agent.markPersisted(count),
+      clientKey: agent.currentUserTurn?.()?.clientKey,
+      keyOn: agent.currentUserTurn?.()?.message,
     });
     // Stamp the durable boundary (run buffer high-water seq) into the run
     // registry so a reconnecting client replays from exactly here (Tier 2).

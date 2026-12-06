@@ -35,10 +35,10 @@ import { CONSENT_UNRECOGNISED, isConsentKind, type ConsentKind, isConsentAction,
 import { isMandateSession, isViewerKnown, loadSettingsViewer } from './settings-viewer.svelte.js';
 import { suppressSessionExpiredBanner } from './session.svelte.js';
 import { selectPendingPromptHead } from '../utils/pipeline-status.js';
-import { selectReattachTarget, scheduledQuestionWaits, offlineTurnArrived, shouldRefireOfflineTurn, shouldProbeServerAfterStream, trailingTurnNote, appendNoteOnce, type ReattachTarget, type ReattachOutcome } from '../utils/active-runs.js';
+import { selectReattachTarget, runIsAnotherMessages, transcriptHoldsKey, scheduledQuestionWaits, offlineTurnArrived, shouldRefireOfflineTurn, shouldProbeServerAfterStream, trailingTurnNote, appendNoteOnce, type ReattachTarget, type ReattachOutcome } from '../utils/active-runs.js';
 import { originFromEvent, originFromPending, type PromptOrigin } from '../utils/prompt-origin.js';
 import { containedTextKeys, readContainedUnknown, type ContainedUnknown } from './contained-text.js';
-import { newTurnKey, collapseKeyedRetries, answeredKeys } from '../utils/chat-turn-key.js';
+import { newTurnKey, collapseKeyedRetries, answeredKeys, type LiveRun } from '../utils/chat-turn-key.js';
 import { isChatRunClientKey, isChatRunConflictCode, type ChatRunConflictCode } from '../contract/http.js';
 import { targetKey, type LinkPolicy } from '../utils/allowed-targets.js';
 import { targetSet } from './link-policy.js';
@@ -844,6 +844,7 @@ if (typeof window !== 'undefined') {
 						let reached = false;
 						let lastRole: string | undefined;
 						let activeRun: boolean | undefined;
+						let anotherMessagesRun = false;
 						let scheduledQuestion = false;
 						let transcript: unknown = null;
 						if (!probeSid) return;
@@ -851,7 +852,9 @@ if (typeof window !== 'undefined') {
 							const ar = await fetch(`${getApiBase()}/runs/active`);
 							if (ar.ok) {
 								const body: unknown = await ar.json();
-								activeRun = selectReattachTarget(body, probeSid) !== null;
+								const target = selectReattachTarget(body, probeSid);
+								activeRun = target !== null;
+								anotherMessagesRun = runIsAnotherMessages(target, lastFailed.turnKey);
 								scheduledQuestion = scheduledQuestionWaits(body, probeSid);
 							}
 						} catch { /* leave undefined — treated as blind, not as "no run" */ }
@@ -897,8 +900,10 @@ if (typeof window !== 'undefined') {
 							// its tap-to-retry, which is the user's explicit decision.
 							// Only CLEAR the failed state when the server actually told us
 							// something — a live run or a persisted answer both mean the
-							// bubble is lying.
-							if (reached || activeRun === true) {
+							// bubble is lying. Not when the live run names another message's
+							// key: it is not this message's run, and this one stays failed,
+							// unless the transcript holds it by its key.
+							if ((reached || activeRun === true) && (!anotherMessagesRun || transcriptHoldsKey(transcript, lastFailed.turnKey))) {
 								lastFailed.failed = false;
 								lastFailed.failedOffline = false;
 								chatError = null;
@@ -1257,19 +1262,21 @@ function carriedOver(m: ChatMessage, serverKeys?: ReadonlySet<string>): boolean 
 /** The keys of the messages a server transcript holds as arrived: a key whose last row only a
  *  failure note (or nothing) answered is not among them (`answeredKeys`), so a local copy waiting
  *  to send that message again is kept, with its queue entry. */
-function keysIn(list: readonly ChatMessage[], runLive = false): Set<string> {
+function keysIn(list: readonly ChatMessage[], runLive: LiveRun = false): Set<string> {
 	return answeredKeys(list, (m) => m.turnKey, runLive);
 }
 
-/** Whether a transcript's `activeRun` is a run still going (running, or waiting for an answer). */
-function isLiveRun(run: { status: string } | null | undefined): boolean {
-	return run?.status === 'running' || run?.status === 'awaiting_input';
+/** Whether a transcript's `activeRun` is a run still going (running, or waiting for an answer),
+ *  with the key of the message it was started for when the server names one. */
+function liveRunOf(run: { status: string; clientKey?: unknown } | null | undefined): LiveRun {
+	if (run?.status !== 'running' && run?.status !== 'awaiting_input') return false;
+	return isChatRunClientKey(run.clientKey) ? { key: run.clientKey } : true;
 }
 
 /** How many messages of a local list the server can have: the ones {@link carryHeld} carries
  *  over are not counted when a server transcript is compared with it. `server` is that
  *  transcript, already folded (`collapseKeyedRetries`), so both sides count the same rows. */
-function serverLength(list: ChatMessage[], server?: readonly ChatMessage[], runLive = false): number {
+function serverLength(list: ChatMessage[], server?: readonly ChatMessage[], runLive: LiveRun = false): number {
 	const keys = server !== undefined ? keysIn(server, runLive) : undefined;
 	return list.filter((m) => !carriedOver(m, keys)).length;
 }
@@ -1277,7 +1284,7 @@ function serverLength(list: ChatMessage[], server?: readonly ChatMessage[], runL
 /** After a server transcript replaced the list: the messages the server never had (held, or
  *  still waiting in the send-queue) go on at its end. One the server has by its key is not
  *  carried, and its queue entry goes: it is not sent a second time. */
-function carryHeld(from: ChatMessage[], to: ChatMessage[], runLive = false): void {
+function carryHeld(from: ChatMessage[], to: ChatMessage[], runLive: LiveRun = false): void {
 	const keys = keysIn(to, runLive);
 	for (const m of from) {
 		if (m.role === 'user' && m.turnKey !== undefined && keys.has(m.turnKey) && !to.includes(m)) {
@@ -1299,18 +1306,20 @@ function unpersistedLocal(m: ChatMessage, serverKeys: ReadonlySet<string>): bool
 /** The run refused because no AI provider is set up (`code: 'llm_not_configured'`): the
  *  sentence for this reader, or null for any other answer. The server says whether this reader
  *  may set it up; only then does it name the provider, what is missing and the page to go to.
- *  `missing` is `['key']`, or the settings fields when the key is there. */
+ *  `missing` is `['key']`, or the settings fields when the key is there; `key_not_anthropic`
+ *  says a key is stored but is not an Anthropic key, so it was not sent. */
 function noLlmKeyText(status: number, detail: string): string | null {
 	if (status !== 400) return null;
 	let body: unknown;
 	try { body = JSON.parse(detail); } catch { return null; }
 	if (typeof body !== 'object' || body === null) return null;
-	const b = body as { code?: unknown; may_configure?: unknown; provider?: unknown; missing?: unknown };
+	const b = body as { code?: unknown; may_configure?: unknown; provider?: unknown; missing?: unknown; key_not_anthropic?: unknown };
 	if (b.code !== 'llm_not_configured') return null;
 	if (b.may_configure === false) return t('chat.error_no_llm_key_mandate');
 	if (b.may_configure !== true || typeof b.provider !== 'string' || b.provider === '') return null;
 	const label = t('settings.config');
 	const missing = Array.isArray(b.missing) ? b.missing : ['key'];
+	if (missing.includes('key') && b.key_not_anthropic === true) return tf('chat.error_llm_key_not_anthropic_owner', { provider: b.provider, label });
 	if (missing.includes('key')) return tf('chat.error_no_llm_key_owner', { provider: b.provider, label });
 	const names = missing.map((m) => (LLM_FIELDS.includes(m) ? t(`chat.llm_field.${String(m)}`) : null));
 	if (names.length === 0 || names.length > 2 || names.includes(null)) return null;
@@ -4523,6 +4532,9 @@ export type PromptKind = 'permission' | 'tabs' | 'secret' | 'mail';
 export interface PendingPromptHead {
 	kind: PromptKind;
 	question: string;
+	/** A confirmation's frame/value split, when the engine sent one: the bar shows its frame as the
+	 *  words its markdown reads as and each value in its box (`promptBarSegments`). */
+	segments?: PromptSegment[];
 	promptId?: string;
 	options?: string[];
 	/** The workflow step that raised it. The anchor is the surface shown when
@@ -5311,7 +5323,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 
 	// The thread's live run, captured from the messages endpoint (atomic with
 	// the transcript) and consumed after checkPendingPrompt to re-attach.
-	let resumeActiveRun: { runId: string; status: string; lastPersistedSeq: number } | null = null;
+	let resumeActiveRun: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null = null;
 	// True only when we adopted the server transcript (not the kept-local copy);
 	// the re-attach `since` aligns to the server transcript, so we re-attach only
 	// in that case to avoid a local/server seq mismatch.
@@ -5411,7 +5423,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 				messages: ServerRenderedMessage[];
 				// Tier-2: the thread's live run, read atomically with the transcript
 				// so `lastPersistedSeq` is exactly this transcript's durable boundary.
-				activeRun?: { runId: string; status: string; lastPersistedSeq: number } | null;
+				activeRun?: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null;
 				threadMissing?: boolean;
 				allowedTargets?: Array<{ address: string; source: string }>;
 			};
@@ -5464,7 +5476,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 			// is a proxy over a copy of `localMessages`, so those marks are not in `localMessages`.
 			const shown = messages === _hydratedLocal ? messages : localMessages;
 			// A local message the server has by its key is not unpersisted.
-			const runLive = isLiveRun(resumeActiveRun);
+			const runLive = liveRunOf(resumeActiveRun);
 			const serverKeys = keysIn(serverMessages, runLive);
 			const hasUnpersistedLocal = shown.some((m) => unpersistedLocal(m, serverKeys));
 			// The shorter-transcript adoption must NOT fire while a turn is streaming: the
@@ -5631,7 +5643,7 @@ export async function reconcileThread(): Promise<void> {
 		}
 		const data = (await res.json()) as {
 			messages: ServerRenderedMessage[];
-			activeRun?: { runId: string; status: string; lastPersistedSeq: number } | null;
+			activeRun?: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null;
 			threadMissing?: boolean;
 		};
 		// Missing/old thread returns 200 + threadMissing — never overwrite the
@@ -5670,7 +5682,7 @@ export async function reconcileThread(): Promise<void> {
 		// too, so a thread cached with the old fragmented shape picks up the #4
 		// merged projection instead of staying stale forever.
 		// A local message the server has by its key is not unpersisted.
-		const runLive = isLiveRun(data.activeRun);
+		const runLive = liveRunOf(data.activeRun);
 		const serverKeys = keysIn(serverMessages, runLive);
 		const hasUnpersistedLocal = messages.some((m) => unpersistedLocal(m, serverKeys));
 		let adopted = false;

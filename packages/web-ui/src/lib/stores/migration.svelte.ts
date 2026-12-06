@@ -119,8 +119,9 @@ function fail(code: string, from: { retry: MigrationRetry; params?: MigrationErr
 }
 
 /**
- * The retry of one of the wizard's own codes. A cancel gives `check`: the engine carries on after
- * the browser stops listening, so whether the target restored the data is not known.
+ * The retry of one of the wizard's own codes. A cancel gives `check`: the engine stops before its
+ * next step, but a restore request already on its way runs, so whether the target restored the
+ * data is not known.
  */
 function browserRetry(code: keyof typeof MIGRATION_BROWSER_CODES): MigrationRetry {
 	return MIGRATION_BROWSER_CODES[code];
@@ -208,7 +209,7 @@ export async function startMigration(): Promise<void> {
 	doneSkipped = [];
 
 	abortController = new AbortController();
-	// Set once the engine has taken the request: from then on it carries on without the browser.
+	// Set once the engine has taken the request: from then on a step already on its way runs to its end.
 	let taken = false;
 
 	try {
@@ -317,9 +318,9 @@ async function readCapped(res: Response): Promise<string | null> {
 }
 
 /**
- * The `code` and the `error` of a JSON answer that refused the start, the error without control and
- * bidi characters, on one line and cut at `REASON_MAX`; neither for any other body (a proxy's page,
- * plain text).
+ * The `code` and the `error` of a JSON answer that refused the start, the error without control
+ * characters and without the characters Unicode marks as default ignorable, on one line and cut at
+ * `REASON_MAX`; neither for any other body (a proxy's page, plain text).
  */
 async function refusal(res: Response): Promise<{ code: string | null; reason: string }> {
 	let said: { error?: unknown; code?: unknown };
@@ -331,7 +332,11 @@ async function refusal(res: Response): Promise<{ code: string | null; reason: st
 }
 
 function reasonText(said: string): string {
-	const text = said.replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
+	// The characters Unicode marks as default ignorable (zero-width, direction marks, invisible
+	// operators, tag characters, variation selectors) go without a space. That takes the joiners out of
+	// emoji sequences too: a family emoji shows as its single members. Control characters and line and
+	// paragraph separators then become a space, so the reason stays on one line.
+	const text = said.replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim();
 	const chars = [...text];
 	return chars.length > REASON_MAX ? `${chars.slice(0, REASON_MAX - 1).join('')}…` : text;
 }

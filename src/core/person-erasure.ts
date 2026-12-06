@@ -77,6 +77,9 @@ export const PERSON_ERASURE_REACH: Readonly<Record<string, ReadonlyArray<'covere
   'workspace': ['files'],
   'sweeps': ['files'],
   'backups': ['backups'],
+  // A database of a backup, copied for its integrity check: removed when the check ends, so empty
+  // unless a process died mid-check. What one left behind is a backup's copy, reached as the backups are.
+  'backup-check': ['backups'],
   // An export on its way out: a staged archive (decrypted stores, files) or a workspace copy. The
   // person erasure refuses while an export holds the slot, removes staged exports whose holder is
   // gone (`sweepStaleExports`), and holds the slot itself while it runs (`export-slot.ts`), so the

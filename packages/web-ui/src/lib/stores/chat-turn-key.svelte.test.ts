@@ -701,6 +701,112 @@ describe('fixes around the key', () => {
 		await settle();
 	});
 
+	it.each([
+		['an approved mail\'s outcome', { code: 'approval_sent', approval: { id: 'ap-1', outcome: 'sent' } }],
+		['an approved mail\'s failed send', { code: 'approval_failed', approval: { id: 'ap-1', outcome: 'other' } }],
+		['an approved mail\'s unknown outcome', { code: 'approval_unknown', approval: { id: 'ap-1', outcome: 'other' } }],
+		['a compaction marker', { code: 'context_compacted' }],
+	])('a reopen while the message\'s run is live and %s follows its row still counts it as arrived: one bubble, the queue entry goes, nothing is sent after the run ends', async (_what, note) => {
+		saveThread(
+			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
+			[{ id: 'q1', task: 'go', turnKey: KEY_A }],
+		);
+		const before = [
+			{ role: 'user', content: 'one', client_key: KEY_B }, { role: 'assistant', content: 'ok' },
+			{ role: 'user', content: 'go', client_key: KEY_A }, { role: 'assistant', content: '', note },
+		];
+		let ended = false;
+		const live = openStream();
+		serve((url) => {
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return live.response;
+			if (url.endsWith('/changeset')) return json({}, 500);
+			if (url.endsWith('/threads/t1/messages')) {
+				return json(ended
+					? { messages: [...before, { role: 'assistant', content: 'the answer' }], activeRun: null }
+					: { messages: before, activeRun: { runId: RUN_ID, status: 'running', lastPersistedSeq: 0 } });
+			}
+			return undefined;
+		});
+		await store.resumeThread('t1');
+		await settle();
+		expect(calls.some((u) => u.includes(`/runs/${RUN_ID}/stream`))).toBe(true);
+		expect(users().filter((m) => m.content === 'go')).toHaveLength(1);
+		expect(store.getQueueLength()).toBe(0);
+		ended = true;
+		live.close();
+		await settle();
+		await wait(300);
+		await settle();
+		expect(users().filter((m) => m.content === 'go')).toHaveLength(1);
+		expect(runPosts()).toBe(0);
+	});
+
+	it.each([
+		// Another message's run: the server row and the copy waiting to send it again both show, and
+		// the copy is sent once that run ends.
+		['names another message\'s key', 'dddddddd-4444-4444-8444-dddddddddddd', 1, 2, [KEY_A]],
+		['names this message\'s key', KEY_A, 0, 1, []],
+		// A key out of form is no key: the rule by position holds.
+		['names a key out of form', 'not a key', 0, 1, []],
+	] as const)('a reopen while a run is live that %s: the unanswered last row counts as the run\'s unless a valid key names another message, and what waits is sent after the run ends', async (_what, runKey, waiting, bubbles, sentAfter) => {
+		saveThread(
+			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
+			[{ id: 'q1', task: 'go', turnKey: KEY_A }],
+		);
+		// The last row has no answer and no note, as after a crash that wrote none.
+		const rows = [{ role: 'user', content: 'one', client_key: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', client_key: KEY_A }];
+		let ended = false;
+		const live = openStream();
+		serve((url) => {
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return live.response;
+			if (url.endsWith('/threads/t1/messages')) {
+				return json(ended
+					? { messages: rows, activeRun: null }
+					: { messages: rows, activeRun: { runId: RUN_ID, status: 'running', lastPersistedSeq: 0, clientKey: runKey } });
+			}
+			return undefined;
+		});
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getQueueLength()).toBe(waiting);
+		expect(users().filter((m) => m.content === 'go')).toHaveLength(bubbles);
+		expect(users().filter((m) => m.content === 'go' && m.queued === true && m.queueId === 'q1' && m.turnKey === KEY_A)).toHaveLength(waiting);
+		ended = true;
+		live.close();
+		await settle();
+		await wait(300);
+		await settle();
+		expect(runKeys).toEqual(sentAfter);
+	});
+
+	it('a reopen while a run is live keeps a message waiting when a note this client does not know follows its row', async () => {
+		saveThread(
+			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
+			[{ id: 'q1', task: 'go', turnKey: KEY_A }],
+		);
+		const live = openStream();
+		serve((url) => {
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return live.response;
+			if (url.endsWith('/changeset')) return json({}, 500);
+			if (url.endsWith('/threads/t1/messages')) {
+				return json({
+					messages: [
+						{ role: 'user', content: 'one', client_key: KEY_B }, { role: 'assistant', content: 'ok' },
+						{ role: 'user', content: 'go', client_key: KEY_A }, { role: 'assistant', content: '', note: { code: 'some_later_code' } },
+					],
+					activeRun: { runId: RUN_ID, status: 'running', lastPersistedSeq: 0 },
+				});
+			}
+			return undefined;
+		});
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getQueueLength()).toBe(1);
+		expect(users().filter((m) => m.content === 'go' && m.queued && m.queueId === 'q1' && m.turnKey === KEY_A)).toHaveLength(1);
+		live.close();
+		await settle();
+	});
+
 	it('after the most waits for a key being prepared the message is failed and unconfirmed, and nothing more is sent', async () => {
 		serve((url) => (url.endsWith('/run') ? json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 1 }, 409) : undefined));
 		void store.sendMessage('go');
@@ -812,6 +918,41 @@ describe('fixes around the key', () => {
 		await settle();
 		expect(users().filter((m) => m.content === 'go')).toHaveLength(1);
 		expect(store.getQueueLength()).toBe(0);
+		expect(runPosts()).toBe(0);
+		live.close();
+		await settle();
+	});
+
+	it.each([
+		['another message\'s key', 'dddddddd-4444-4444-8444-dddddddddddd', 1],
+		['this message\'s key', KEY_A, 0],
+	] as const)('a reconcile while a run is live that names %s counts the unanswered last row as arrived only for its own key', async (_what, runKey, waiting) => {
+		saveThread(
+			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
+			[{ id: 'q1', task: 'go', turnKey: KEY_A }],
+		);
+		const settled = [{ role: 'user', content: 'one', client_key: KEY_B }, { role: 'assistant', content: 'ok' }];
+		let running = false;
+		const live = openStream();
+		serve((url) => {
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return live.response;
+			// No answer about a review: the queue waits.
+			if (url.endsWith('/changeset')) return json({}, 500);
+			if (url.endsWith('/threads/t1/messages')) {
+				return json(running
+					? { messages: [...settled, { role: 'user', content: 'go', client_key: KEY_A }], activeRun: { runId: RUN_ID, status: 'running', lastPersistedSeq: 0, clientKey: runKey } }
+					: { messages: settled, activeRun: null });
+			}
+			return undefined;
+		});
+		await store.resumeThread('t1');
+		await settle();
+		expect(store.getQueueLength()).toBe(1);
+		running = true;
+		await store.reconcileThread();
+		await settle();
+		expect(store.getQueueLength()).toBe(waiting);
+		expect(users().filter((m) => m.content === 'go' && m.queued === true && m.queueId === 'q1' && m.turnKey === KEY_A)).toHaveLength(waiting);
 		expect(runPosts()).toBe(0);
 		live.close();
 		await settle();

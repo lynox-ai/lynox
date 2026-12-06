@@ -115,6 +115,8 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
         // or for a spawn_agent child or a workflow step the chat it runs for. The store keeps it on
         // later saves: an edit from another chat does not move where the artifact came from.
         ...(threadId ? { threadId } : {}),
+        // A run with no chat names its own set of link targets instead (`AllowedTargets.runId`).
+        ...(!threadId && agent.allowedTargets?.runId !== undefined ? { runId: agent.allowedTargets.runId } : {}),
       }), ifReturned);
       // Only an id the store chose: one passed in is the model's.
       if (!input.id && !artifact.overwrite) w.created('save', artifact.id);

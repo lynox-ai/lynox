@@ -3,8 +3,9 @@ import { LinearJwtRegExp, JWT_SHAPE, JWT_EGRESS_WIDE, withFlags } from './jwt-sc
 import type { SecretScope, SecretStoreLike, LynoxUserConfig } from '../types/index.js';
 import { channels } from './observability.js';
 import type { SecretVault } from './secret-vault.js';
-import { PROVIDER_KEY_SLOTS } from './llm/provider-keys.js';
+import { PROVIDER_KEY_SLOTS, configApiKeyIsAnthropicKey } from './llm/provider-keys.js';
 import { LLM_CATALOG } from './llm/catalog.js';
+import { ANTHROPIC_KEY_PREFIX, ANTHROPIC_KEY_BODY } from './llm/anthropic-key-shape.js';
 import { isPresetClientSecretName } from './oauth-presets.js';
 import { ENV_REGISTRY } from '../contract/env-registry.js';
 
@@ -183,7 +184,7 @@ export function credentialShape(prefix: string, body: string, flags?: string, en
 
 export const SECRET_SHAPES: ReadonlyArray<SecretShape> = [
   // Anthropic
-  { label: 'Anthropic API key', kind: 'vendor', pattern: credentialShape(String.raw`sk-ant-`, String.raw`[A-Za-z0-9_-]{20,}`) },
+  { label: 'Anthropic API key', kind: 'vendor', pattern: credentialShape(ANTHROPIC_KEY_PREFIX, ANTHROPIC_KEY_BODY) },
   // OpenAI. Two rules on purpose: the plain `sk-` form is alnum-only, but the
   // prefixed forms (`sk-proj-`, `sk-svcacct-`) carry `-` and `_` INSIDE the
   // token, so the alnum rule stops at the first dash and matches four
@@ -973,6 +974,9 @@ export class SecretStore implements SecretStoreLike {
   private readonly consented = new Set<string>();
   /** Names whose value `_loadFromEnv` took from the process environment. */
   private readonly envNames = new Set<string>();
+  /** Values without a name: masked and detected like a secret, never listed or handed out.
+   *  Read by `_maskedValues` alone. */
+  private readonly maskOnlyValues: string[] = [];
   private readonly vault: SecretVault | null;
 
   isEnvironmentSecret(name: string): boolean {
@@ -1052,14 +1056,25 @@ export class SecretStore implements SecretStoreLike {
   }
 
   private _loadFromConfig(config: LynoxUserConfig): void {
+    // `api_key` is listed under the Anthropic name only where it is the Anthropic key. On
+    // another base it is that provider's key: under the Anthropic name it would be shown as
+    // one and, once consented to, handed out as one. There it is kept for the maskers only.
+    const anthropic = configApiKeyIsAnthropicKey(config.provider);
+    if (!anthropic) this.maskAlso(config.api_key);
     const wellKnown: Array<[string, string | undefined]> = [
-      ['ANTHROPIC_API_KEY', config.api_key],
+      ['ANTHROPIC_API_KEY', anthropic ? config.api_key : undefined],
     ];
 
     for (const [name, value] of wellKnown) {
       if (!value) continue;
-      // Don't overwrite if already loaded
-      if (this.secrets.has(name)) continue;
+      // Don't overwrite if already loaded. A different value under the same name (the vault or
+      // the environment holds another key, so the move into the vault skipped this one) stays in
+      // config.json; the maskers still hide it.
+      const loaded = this.secrets.get(name);
+      if (loaded) {
+        if (loaded.value !== value) this.maskAlso(value);
+        continue;
+      }
       this.secrets.set(name, {
         name,
         value,
@@ -1068,6 +1083,18 @@ export class SecretStore implements SecretStoreLike {
         ttlMs: 0,
       });
     }
+  }
+
+  /**
+   * Masks and detects `value` like a secret without listing it or handing it out. For a key
+   * that sits in a file the store was not built from as it is on disk: the engine's boot hands
+   * the store a config whose `api_key` the environment or the vault has already replaced, so
+   * the value config.json still holds would otherwise go unmasked.
+   */
+  maskAlso(value: string | undefined): void {
+    // A short value (a proxy's placeholder such as `none`) is not a key, and masking it would
+    // hide every text and refuse every host that contains it.
+    if (value && value.length >= MIN_ENV_SECRET_LENGTH && !this.maskOnlyValues.includes(value)) this.maskOnlyValues.push(value);
   }
 
   getMasked(name: string): string | null {
@@ -1203,10 +1230,12 @@ export class SecretStore implements SecretStoreLike {
     return [...exact, ...vendor];
   }
 
-  /** Every value the maskers hide: the stored secrets and the engine's own env secrets. */
+  /** Every value the maskers hide: the stored secrets, the nameless mask-only values and the
+   *  engine's own env secrets. */
   private _maskedValues(): string[] {
     const values: string[] = [];
     for (const secret of this.secrets.values()) values.push(secret.value);
+    values.push(...this.maskOnlyValues);
     values.push(...engineEnvSecretValues());
     return values;
   }
