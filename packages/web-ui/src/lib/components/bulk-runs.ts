@@ -33,6 +33,8 @@ export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
 	// Only the owner plans an undo: a mandate reads that the owner starts a rolled-back one again.
 	'bulk.halt.atomicRolledBack_undo', 'bulk.halt.atomicTimeRolledBack_undo',
 	'bulk.invalid.before_has_shop_markup', 'bulk.invalid.before_has_shop_markup_undated',
+	// Bulk runs on again after the lynox team turned them off: a mandate reads only that, the owner goes on.
+	'bulk.halt.bulkRunsOff_before', 'bulk.halt.atomicOff_step', 'bulk.halt.atomicOff_step_undo',
 ]);
 
 /** `i18n` as a mandate's session reads it: the keys above in their `_mandate` form, a key's
@@ -56,7 +58,8 @@ export function bulkOne(key: string, n: number): string {
 const BULK_UNDO_HALT_WORDS: ReadonlySet<string> = new Set([
 	'bulk.halt.consentOutdated', 'bulk.halt.consentOutdated_more', 'bulk.halt.contract', 'bulk.halt.markupAddedByShop',
 	'bulk.halt.markupAddedByShop_before', 'bulk.halt.atomicRolledBack', 'bulk.halt.atomicTimeRolledBack', 'bulk.halt.discarded', 'bulk.halt.runUnrecorded',
-	'bulk.halt.storeRequestRefused', 'bulk.halt.storeRequestRefused_kept',
+	'bulk.halt.storeRequestRefused', 'bulk.halt.storeRequestRefused_kept', 'bulk.halt.bulkRunsOff',
+	'bulk.halt.atomicOffRolledBack', 'bulk.halt.atomicOff_step',
 ]);
 
 /** A halt sentence's key in the words of the run's kind: an undo's `_undo` form where it has one. */
@@ -280,6 +283,8 @@ const BULK_RESTART_AS_IS = new Set([
 	'unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized',
 	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
 	'storeAccessEnded', 'storeClientMisnamed',
+	// Turned off by the lynox team: the page opens only once bulk runs are on again, so going on helps.
+	'bulkRunsOff',
 	// A store's own cause: going on helps once it is gone (lynox fixed it, or a few minutes passed).
 	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable',
 ]);
@@ -325,7 +330,7 @@ const BULK_BEFORE_PROMISES_GOING_ON: ReadonlySet<string> = new Set([
 	'bulk.halt.spendLimit_before_managed', 'bulk.halt.spendLimit_before_selfhost', 'bulk.halt.consecutiveFailures_before',
 	'bulk.halt.storeAccessEnded_before', 'bulk.halt.storeClientMisnamed_before',
 	'bulk.halt.shopifyNotSetUp_before', 'bulk.halt.shopifyUnconfirmed_before', 'bulk.halt.shopifyNotCleared_before',
-	'bulk.halt.containmentUnwritable_before',
+	'bulk.halt.containmentUnwritable_before', 'bulk.halt.bulkRunsOff_before',
 ]);
 
 /** A store's own causes that going on moves past once they are gone (U-232): the cause says only
@@ -375,7 +380,8 @@ export function bulkHaltText(
 	// "Check the targets with an error below" only where the preview marks one.
 	if (key === 'consecutiveFailures' && !failureMarked) return { cause: i18n.tf(`bulk.halt.${key}`, vars), before: null };
 	const before = BULK_BEFORE_PROMISES_GOING_ON.has(beforeKey) && !offersRestart ? beforeKey : i18n.tf(beforeKey, vars);
-	const causeKey = judgedUnavailable ? 'bulk.halt.unavailable_judge' : `bulk.halt.${key}`;
+	// A read or judging run turned off by the lynox team wrote nothing: its own sentence says so.
+	const causeKey = judgedUnavailable ? 'bulk.halt.unavailable_judge' : key === 'bulkRunsOff' ? 'bulk.halt.bulkRunsOff_read' : `bulk.halt.${key}`;
 	return { cause: i18n.tf(causeKey, vars), before: before === beforeKey ? null : before };
 }
 
@@ -384,7 +390,7 @@ const BULK_RESUME_WRITE = new Set([
 	'runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'credential', 'blocked',
 	'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff', 'markupAddedByShop',
 	'storeAccessEnded', 'storeClientMisnamed',
-	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable',
+	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable', 'bulkRunsOff',
 ]);
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again). */
@@ -506,6 +512,7 @@ export function bulkResumeText(
 		// Writing on meets the same refusal until the store is connected again or its profile fixed.
 		: key === 'storeAccessEnded' || key === 'storeClientMisnamed' ? `bulk.halt.${key}_before`
 		: BULK_STORE_CAUSES_GOING_ON.has(key) ? `bulk.halt.${key}_before`
+		: key === 'bulkRunsOff' ? 'bulk.halt.bulkRunsOff_before'
 		// What a value carries is the owner's to take out before the run is planned again; an undo
 		// writes back what the store held, which has nothing to take out (U-232).
 		: key === 'storeRequestRefused' && run.kind !== 'undo' ? 'bulk.halt.storeRequestRefused_before'
@@ -1709,8 +1716,11 @@ export function bulkCanUndo(run: Pick<BulkRunDetailData, 'kind' | 'phase' | 'hal
 
 /** The halts that end an atomic run in a rollback, each with its own sentence on the page
  *  (`bulk.halt.<key>`). The incomplete ones name targets, which the page marks. */
-const BULK_ROLLED_BACK = new Set(['atomicRolledBack', 'atomicStoppedRolledBack', 'atomicTimeRolledBack']);
-const BULK_ROLLBACK_INCOMPLETE = new Set(['atomicRollbackIncomplete', 'atomicStoppedRollbackIncomplete', 'atomicTimeRollbackIncomplete']);
+const BULK_ROLLED_BACK = new Set(['atomicRolledBack', 'atomicStoppedRolledBack', 'atomicTimeRolledBack', 'atomicOffRolledBack']);
+const BULK_ROLLBACK_INCOMPLETE = new Set(['atomicRollbackIncomplete', 'atomicStoppedRollbackIncomplete', 'atomicTimeRollbackIncomplete', 'atomicOffRollbackIncomplete']);
+/** The rollbacks the lynox team turning bulk runs off ended in: the page opens only once they are
+ *  on again, and their sentence ends with the way on (a mandate's names no act of the owner's). */
+const BULK_ROLLED_BACK_OFF = new Set(['atomicOffRolledBack', 'atomicOffRollbackIncomplete']);
 
 /** The page's own sentence for an atomic run that rolled back, and whether the rollback left
  *  targets to mark. Null for any other run: it keeps the other sentences or the engine's reason.
@@ -1721,7 +1731,9 @@ export function bulkRollbackText(run: Pick<BulkRun, 'phase' | 'haltKey'> & Parti
 	const incomplete = BULK_ROLLBACK_INCOMPLETE.has(key);
 	if (!incomplete && !BULK_ROLLED_BACK.has(key)) return null;
 	// An undo's names the run it takes back: the page links those words ({@link bulkRolledBackParts}).
-	return { cause: i18n.tf(bulkHaltKeyOf(run, `bulk.halt.${key}`), { link: i18n.t('bulk.resume.none_undo_link') }), incomplete };
+	const cause = i18n.tf(bulkHaltKeyOf(run, `bulk.halt.${key}`), { link: i18n.t('bulk.resume.none_undo_link') });
+	// An undo's step names the undo; a mandate reads only that bulk runs work again (`_mandate`).
+	return { cause: BULK_ROLLED_BACK_OFF.has(key) ? `${cause} ${i18n.t(bulkHaltKeyOf(run, 'bulk.halt.atomicOff_step'))}` : cause, incomplete };
 }
 
 /** An atomic undo that rolled back says to start it again from the page of the run it undoes:
@@ -1804,6 +1816,8 @@ export function bulkHaltCause(
 		// A mandate sees no step to go on with: it reads that the owner can, where the page offers the owner that.
 		const key = run.haltKey;
 		if (mandate && key !== null && BULK_STORE_CAUSES_GOING_ON.has(key) && bulkOwnerGoesOn(run)) return `${own} ${i18n.t(`bulk.halt.${key}_before_mandate`)}`;
+		// Turned off by the lynox team: a mandate reads that bulk runs work again (the mandate's form of the owner's step).
+		if (mandate && key === 'bulkRunsOff' && bulkOwnerGoesOn(run)) return `${own} ${i18n.t('bulk.halt.bulkRunsOff_before')}`;
 		return own;
 	}
 	if (mandate && bulkWaitsForStart(run)) return i18n.t('bulk.halt.wait_owner_only');

@@ -151,7 +151,7 @@ import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
 import { isFeatureEnabled } from './features.js';
-import { bulkRunsOn } from './bulk-switch.js';
+import { bulkRunsOn, bulkRunsOffByOperator } from './bulk-switch.js';
 import type { MemoryScopeRef } from '../types/index.js';
 import { runMemoryGc, runGraphGc, runStartupReap } from './memory-gc.js';
 import { NotificationRouter, type DeliveryDetail, type DeliverySummary } from './notification-router.js';
@@ -3493,6 +3493,11 @@ export class Engine {
    *  the owner's stop would (`WorkerLoop`), instead of skipping and leaving the run unhalted. */
   getBulkLedgerSwitchedOff(): BulkLedger | null {
     return this._toolContext.bulkLedger === null ? this._bulkLedgerIfOn : null;
+  }
+  /** Whether bulk runs are off because the lynox team turned them off (`bulkRunsOffByOperator`),
+   *  not the owner. Only for the worker: a run it ends while they are off stores the team's reason. */
+  bulkOffByOperator(): boolean {
+    return bulkRunsOffByOperator(this.userConfig, readEnvAlias('LYNOX_BILLING_TIER'));
   }
 
   /**

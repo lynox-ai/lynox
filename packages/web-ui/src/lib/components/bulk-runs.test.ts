@@ -490,7 +490,7 @@ describe('going on from a run that halted', () => {
 	const ATOMIC = Object.keys(BULK_HALT_REASONS).filter((k) => k.startsWith('atomic'));
 
 	it('says in both languages why an atomic run rolled back, for every reason it can roll back with', () => {
-		expect(ATOMIC.length).toBe(6);
+		expect(ATOMIC.length).toBe(8);
 		for (const haltKey of ATOMIC) {
 			for (const [lang, i] of [['de', DE], ['en', EN]] as const) {
 				const said = bulkRollbackText({ phase: 'aborted', haltKey }, i);
@@ -511,7 +511,7 @@ describe('going on from a run that halted', () => {
 		expect(bulkRollbackText({ phase: 'aborted', haltKey: 'atomicTimeRollbackIncomplete' }, EN)!.cause)
 			.toBe('The time for this run ran out. lynox could not take everything back. On the targets marked “not taken back”, lynox did not take the change back. Check them and correct them by hand if needed.');
 		// The sentence points at the mark „not taken back“ by its name, in every form: a target taken back carries a mark too.
-		for (const haltKey of ['atomicRollbackIncomplete', 'atomicStoppedRollbackIncomplete', 'atomicTimeRollbackIncomplete']) {
+		for (const haltKey of ['atomicRollbackIncomplete', 'atomicStoppedRollbackIncomplete', 'atomicTimeRollbackIncomplete', 'atomicOffRollbackIncomplete']) {
 			expect(bulkRollbackText({ phase: 'aborted', haltKey }, DE)!.cause, haltKey).toContain('Bei den Zielen mit der Marke „nicht zurückgenommen“ hat lynox die Änderung nicht zurückgenommen.');
 			expect(bulkRollbackText({ phase: 'aborted', haltKey }, EN)!.cause, haltKey).toContain('On the targets marked “not taken back”, lynox did not take the change back.');
 		}
@@ -613,7 +613,7 @@ describe('going on from a run that halted', () => {
 		}
 	});
 
-	const AS_IS = ['unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized', 'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'unrecorded', 'listReadFailed', 'shopInactive', 'storeAccessEnded', 'storeClientMisnamed'];
+	const AS_IS = ['unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized', 'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'unrecorded', 'listReadFailed', 'shopInactive', 'storeAccessEnded', 'storeClientMisnamed', 'bulkRunsOff'];
 	const NONE = ['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'shopifyReadOff'];
 	const base = { phase: 'planned' as const, listFirstPage: null, judge: null, judgeServedBy: null, judgeOwnKey: false };
 	const judged = { judge: { tier: 'fast', unjudged: 3 }, judgeServedBy: { provider: 'mistral', label: 'Mistral Medium' } } as unknown as Pick<BulkRunDetailData, 'judge' | 'judgeServedBy'>;
@@ -692,7 +692,7 @@ describe('going on from a run that halted', () => {
 	it('places every halt the engine names', () => {
 		const STARTS = ['awaitingStart', 'listed'];
 		const ENDS_THE_RUN = ['superseded', 'mandateEnded', 'discarded'];
-		const WRITE_RUNS_ONLY = ['failureRate', 'expired', 'checksum', 'maxTargets', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'runUnrecorded', 'shopifyWriteOff', 'markupAddedByShop', 'consentOutdated', 'productWriteNotAsked', 'markupRuleChanged'];
+		const WRITE_RUNS_ONLY = ['failureRate', 'expired', 'checksum', 'maxTargets', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'runUnrecorded', 'shopifyWriteOff', 'markupAddedByShop', 'consentOutdated', 'productWriteNotAsked', 'markupRuleChanged'];
 		const left = [...STARTS, ...ENDS_THE_RUN, ...WRITE_RUNS_ONLY];
 		for (const haltKey of Object.keys(BULK_HALT_REASONS)) {
 			const kind = bulkRestartKind({ ...base, haltKey });
@@ -826,7 +826,7 @@ describe('going on from a run that halted', () => {
 		probeConfirmed: true, changes: { update: 1000, create: 0, delete: 0, unchanged: 0, invalid: 0 },
 		maxTargets: 1000, applied: 550, failed: 51, failedOnce: 70, failureLimit: 50, resumeOpen: 398, resumeTries: 398, resumeSends: 398, sentUnknown: 0, conflicts: 0, ...o,
 	});
-	const WRITE_ON = ['runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'credential', 'blocked', 'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff'];
+	const WRITE_ON = ['runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'credential', 'blocked', 'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff', 'bulkRunsOff'];
 
 	// The failed and unclear targets of this pass are counted in a write's cause only: an undo keeps
 	// its own words, whatever the pass left unclear (U-335).
@@ -1065,7 +1065,7 @@ describe('going on from a run that halted', () => {
 			// Neither clears by going on, so a write run halted on one is offered no resume: an
 			// instance that lost its control plane after approval is not set up again by resuming.
 			'shopifySelfHosted', 'shopifyNoApiVersion'];
-		const NO_WRITE_ON = ['superseded', 'mandateEnded', 'discarded', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete'];
+		const NO_WRITE_ON = ['superseded', 'mandateEnded', 'discarded', 'probeRequired', 'atomicRolledBack', 'atomicRollbackIncomplete', 'atomicStoppedRolledBack', 'atomicStoppedRollbackIncomplete', 'atomicTimeRolledBack', 'atomicTimeRollbackIncomplete', 'atomicOffRolledBack', 'atomicOffRollbackIncomplete'];
 		const left = [...PLANNING_ONLY, ...NO_WRITE_ON];
 		for (const haltKey of Object.keys(BULK_HALT_REASONS)) {
 			const kind = bulkResumeKind(w(haltKey));
@@ -1368,6 +1368,91 @@ describe('going on from a run that halted', () => {
 				bulkHaltCause(any(haltKey, { phase, haltReason: engine, probe: haltKey === 'probeRequired' ? PROBE : null }), true, 'Ziele lesen', DE));
 			expect(said.some((x) => x !== engine && !/bulk\.|\{/.test(x)), haltKey).toBe(true);
 		}
+	});
+
+	// Bulk runs turned off by the lynox team, not the owner: the page opens only once they are on
+	// again, so each step says they work here again. No support link: the push named support.
+	describe('a run halted because the lynox team turned bulk runs off', () => {
+		const WROTE_DE = 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten.';
+		const WROTE_EN = 'The lynox team turned off bulk runs for this instance, so the run is halted.';
+
+		it('a write run: its cause, the step to continue, writing on offered, no support link', () => {
+			const run = w('bulkRunsOff', { failed: 0, failedOnce: 0 });
+			expect(bulkResumeKind(run)).toBe('write');
+			const de = bulkResumeText(run, true, DE, false)!;
+			const en = bulkResumeText(run, true, EN, false)!;
+			expect([de.cause, de.before]).toEqual([`${WROTE_DE} Was er schon geschrieben hat, bleibt so.`, 'Massenläufe laufen hier wieder. Du kannst fortsetzen.']);
+			expect([en.cause, en.before]).toEqual([`${WROTE_EN} What it already wrote stays as it is.`, 'Bulk runs work here again. You can continue.']);
+			expect(bulkSupportMailto({ ...run, id: 'run-7', listFirstPage: null, judge: null, judgeServedBy: null, judgeOwnKey: false }, true, DE)).toBeNull();
+			expect(bulkHaltHeadKey({ haltKey: 'bulkRunsOff', phase: 'writing' })).toBe('bulk.head.halted');
+			expect(bulkHaltSuffixKey({ haltKey: 'bulkRunsOff' })).toBe('bulk.halted_suffix');
+		});
+
+		it('an undo: its own second line', () => {
+			const run = w('bulkRunsOff', { kind: 'undo', failed: 0, failedOnce: 0 });
+			expect(bulkResumeText(run, true, DE, false)!.cause).toBe(`${WROTE_DE} Was die Rücknahme schon zurückgenommen hat, bleibt so.`);
+			expect(bulkResumeText(run, true, EN, false)!.cause).toBe(`${WROTE_EN} What the undo already took back stays as it is.`);
+			expect(bulkResumeText(run, true, DE, false)!.before).toBe('Massenläufe laufen hier wieder. Du kannst fortsetzen.');
+		});
+
+		it('a read or judging run: it wrote nothing, and the step to continue goes with the restart', () => {
+			for (const o of [{}, judged]) {
+				const run = { ...base, ...o, haltKey: 'bulkRunsOff', targetSystem: 'http:shop.example.invalid', costUsd: 0, costCapUsd: null };
+				expect(bulkRestartKind(run), JSON.stringify(o)).not.toBeNull();
+				expect(bulkHaltText(run, true, DE, false), JSON.stringify(o)).toEqual({ cause: `${WROTE_DE} Geschrieben hat er nichts.`, before: 'Massenläufe laufen hier wieder. Du kannst fortsetzen.' });
+				expect(bulkHaltText(run, true, EN, false), JSON.stringify(o)).toEqual({ cause: `${WROTE_EN} It has not written anything.`, before: 'Bulk runs work here again. You can continue.' });
+				expect(bulkSupportMailto({ ...run, id: 'run-7', probe: null, haltReason: 'x', probeConfirmed: true, maxTargets: null, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, sentUnknown: 0, resumeSends: 0, resumeTries: 0, resumeOpen: 0, conflicts: 0 }, true, DE)).toBeNull();
+			}
+		});
+
+		it('an atomic run: its cause with the step after it, rolled back or not completely', () => {
+			expect(bulkRollbackText({ phase: 'aborted', haltKey: 'atomicOffRolledBack' }, DE)).toEqual({
+				cause: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts. Massenläufe laufen hier wieder. Bitte lynox im Chat, den Lauf neu zu planen.',
+				incomplete: false,
+			});
+			expect(bulkRollbackText({ phase: 'aborted', haltKey: 'atomicOffRolledBack' }, EN)!.cause)
+				.toBe('The lynox team turned off bulk runs for this instance. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed. Bulk runs work here again. Ask lynox in the chat to plan the run again.');
+			expect(bulkRollbackText({ phase: 'aborted', haltKey: 'atomicOffRollbackIncomplete' }, DE)).toEqual({
+				cause: `Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. ${DE.t('bulk.halt.atomicRollbackIncomplete')} Massenläufe laufen hier wieder. Bitte lynox im Chat, den Lauf neu zu planen.`,
+				incomplete: true,
+			});
+			expect(bulkRollbackText({ phase: 'aborted', haltKey: 'atomicOffRollbackIncomplete' }, EN)!.cause)
+				.toBe(`The lynox team turned off bulk runs for this instance. ${EN.t('bulk.halt.atomicRollbackIncomplete')} Bulk runs work here again. Ask lynox in the chat to plan the run again.`);
+			expect(bulkHaltHeadKey({ haltKey: 'atomicOffRolledBack', phase: 'aborted' })).toBe('bulk.head.aborted');
+		});
+
+		it('an atomic undo: its own cause and step, rolled back or not completely, and the mandate\'s step', () => {
+			const UNDO_DE = 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil diese Rücknahme nur ganz oder gar nicht gelten soll, hat lynox wiederhergestellt, was sie schon zurückgenommen hatte. Geändert ist nichts.';
+			const UNDO_EN = 'The lynox team turned off bulk runs for this instance. Because this undo is meant to apply completely or not at all, lynox restored what it had already taken back. Nothing is changed.';
+			const rolled = { phase: 'aborted' as const, haltKey: 'atomicOffRolledBack', kind: 'undo' as const };
+			expect(bulkRollbackText(rolled, DE)).toEqual({ cause: `${UNDO_DE} Massenläufe laufen hier wieder. Bitte lynox im Chat, die Rücknahme neu zu planen.`, incomplete: false });
+			expect(bulkRollbackText(rolled, EN)).toEqual({ cause: `${UNDO_EN} Bulk runs work here again. Ask lynox in the chat to plan the undo again.`, incomplete: false });
+			// Not completely: the cause's first sentence and the marks' sentence, then the undo's step.
+			const left = { phase: 'aborted' as const, haltKey: 'atomicOffRollbackIncomplete', kind: 'undo' as const };
+			expect(bulkRollbackText(left, DE)).toEqual({
+				cause: `Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. ${DE.t('bulk.halt.atomicRollbackIncomplete')} Massenläufe laufen hier wieder. Bitte lynox im Chat, die Rücknahme neu zu planen.`,
+				incomplete: true,
+			});
+			expect(bulkRollbackText(left, EN)!.cause)
+				.toBe(`The lynox team turned off bulk runs for this instance. ${EN.t('bulk.halt.atomicRollbackIncomplete')} Bulk runs work here again. Ask lynox in the chat to plan the undo again.`);
+			expect(bulkRollbackText(rolled, bulkMandateI18n(DE))!.cause).toBe(`${UNDO_DE} Massenläufe laufen hier wieder.`);
+			expect(bulkRollbackText(rolled, bulkMandateI18n(EN))!.cause).toBe(`${UNDO_EN} Bulk runs work here again.`);
+		});
+
+		it('a mandate reads only that bulk runs work here again, as the step', () => {
+			const write = any('bulkRunsOff', { failed: 0, failedOnce: 0 });
+			expect(bulkHaltCause(write, true, null, bulkMandateI18n(DE), true)).toBe(`${WROTE_DE} Was er schon geschrieben hat, bleibt so. Massenläufe laufen hier wieder.`);
+			expect(bulkHaltCause(write, true, null, bulkMandateI18n(EN), true)).toBe(`${WROTE_EN} What it already wrote stays as it is. Bulk runs work here again.`);
+			const planned = any('bulkRunsOff', { phase: 'planned' });
+			expect(bulkHaltCause(planned, true, null, bulkMandateI18n(DE), true)).toBe(`${WROTE_DE} Geschrieben hat er nichts. Massenläufe laufen hier wieder.`);
+			const atomic = any('atomicOffRolledBack', { phase: 'aborted' });
+			expect(bulkHaltCause(atomic, true, null, bulkMandateI18n(DE), true))
+				.toBe('Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts. Massenläufe laufen hier wieder.');
+			expect(bulkHaltCause(atomic, true, null, bulkMandateI18n(EN), true))
+				.toBe('The lynox team turned off bulk runs for this instance. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed. Bulk runs work here again.');
+			// The owner's page reads the cause alone there: the step stands with the button.
+			expect(bulkHaltCause(write, true, null, DE)).toBe(`${WROTE_DE} Was er schon geschrieben hat, bleibt so.`);
+		});
 	});
 
 	it('says a store\'s own cause with the page\'s sentence in every phase, and promises going on only where the page offers it (U-232)', () => {

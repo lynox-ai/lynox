@@ -22,6 +22,17 @@ export function bulkRunsOn(config: { bulk_runs_enabled?: boolean | undefined }, 
   return config.bulk_runs_enabled === true;
 }
 
+/**
+ * Whether bulk runs are off because the lynox team turned them off, not the owner: a pool tier
+ * whose control plane flag is not set, and whose owner did not turn them off in the config. The
+ * worker reads it when it ends a run while bulk runs are off, to store that run's halt under the
+ * team's reason instead of the owner's stop. False on every other tier, where only the owner
+ * decides, and while bulk runs are on.
+ */
+export function bulkRunsOffByOperator(config: { bulk_runs_enabled?: boolean | undefined }, billingTier: string | undefined): boolean {
+  return cpSuppliesLLMKey(billingTier) && config.bulk_runs_enabled !== false && !isFeatureEnabled('bulk-runs');
+}
+
 /** Where the answer of {@link bulkRunsOn} comes from, for the owner's settings page. */
 export type BulkRunsSource = 'config' | 'control-plane';
 

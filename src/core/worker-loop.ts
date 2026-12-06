@@ -2992,11 +2992,55 @@ export class WorkerLoop {
    * atomic run rolled back, any other halted where it stood — and writes nothing. Skipping
    * instead would leave a run that was waiting between ticks unhalted with its trigger spent,
    * and an atomic one half written. Null ledger only without engine.db.
+   *
+   * `stopCause`: who that stop came from. `operator` where the lynox team turned bulk runs off for
+   * this pool instance and the owner did not (`Engine.bulkOffByOperator`): the run's halt then
+   * stores the team's reason, and the owner is told. An engine without that reading (a test's
+   * stand-in) reads as the owner's, as before.
    */
-  private bulkTick(signal: AbortSignal, ownerStopped: () => boolean): { ledger: ReturnType<Engine['getBulkLedger']>; signal: AbortSignal; ownerStopped: () => boolean; switchedOff: boolean } {
+  private bulkTick(signal: AbortSignal, ownerStopped: () => boolean): { ledger: ReturnType<Engine['getBulkLedger']>; signal: AbortSignal; ownerStopped: () => boolean; switchedOff: boolean; stopCause: 'owner' | 'operator' } {
     const live = this.engine.getBulkLedger();
-    if (live) return { ledger: live, signal, ownerStopped, switchedOff: false };
-    return { ledger: this.engine.getBulkLedgerSwitchedOff?.() ?? null, signal: AbortSignal.abort(), ownerStopped: () => true, switchedOff: true };
+    if (live) {
+      // On again: a later turning off is a new one, and the owner hears of it again.
+      this.#operatorOffTold = false;
+      return { ledger: live, signal, ownerStopped, switchedOff: false, stopCause: 'owner' };
+    }
+    const stopCause = this.engine.bulkOffByOperator?.() === true ? 'operator' : 'owner';
+    return { ledger: this.engine.getBulkLedgerSwitchedOff?.() ?? null, signal: AbortSignal.abort(), ownerStopped: () => true, switchedOff: true, stopCause };
+  }
+
+  /**
+   * Whether the owner has been told that the lynox team turned bulk runs off, since this loop last
+   * saw them on. Kept in memory, not in engine.db: the team's off takes effect at a boot, and that
+   * boot's ticks halt every run that comes due while off, each once; a halted run fires no trigger
+   * again. A further boot while still off tells the owner again only when a run is halted after it
+   * (one whose trigger came due only then), which is news to the owner. Reset when bulk runs are
+   * seen on (`bulkTick`).
+   */
+  #operatorOffTold = false;
+
+  /**
+   * A bulk run the tick ended because the lynox team turned bulk runs off: recorded as stopped
+   * with `result`, each run with its own. The owner alone is told, once per turning off, not per
+   * run or tick, in the instance's language, with the way to get them back. Not a mandate: only the
+   * owner can write to support for the instance, and the run page cannot be opened while bulk runs
+   * are off. A loop that lost the run lease tells nobody.
+   */
+  #endOperatorStop(task: TriggerRecord, result: string): void {
+    if (this.#recordRun(this.engine.getTaskManager(), task.id, result, 'stopped').displaced) {
+      logDisplaced(task);
+      return;
+    }
+    if (this.#operatorOffTold || !this.notificationRouter.hasChannels()) return;
+    this.#operatorOffTold = true;
+    const look = RUN_END_LOOK.stopped;
+    void this.#notify({
+      title: `${look.mark} ${this.#pushTitleOf(task, 'stopped')}`,
+      body: this.#bulkNotices().bulkRunsOffPush,
+      taskId: task.id,
+      priority: look.priority,
+      audience: 'owner',
+    });
   }
 
   /**
@@ -3021,7 +3065,7 @@ export class WorkerLoop {
    */
   private async executeBulk(task: TriggerRecord, effect: BulkWriteEffect, stopMarkFailed: () => boolean = () => false): Promise<void> {
     // The live signal is not read here: the run reads the owner's stop from its ledger.
-    const { ledger, switchedOff } = this.bulkTick(AbortSignal.abort(), () => false);
+    const { ledger, switchedOff, stopCause } = this.bulkTick(AbortSignal.abort(), () => false);
     if (!ledger || task.bulk_run_id === undefined) {
       this.recordAndNotify(task, this.#bulkNotices().bulkOff, false);
       return;
@@ -3049,6 +3093,7 @@ export class WorkerLoop {
         // Every record of the run holds this trigger's lease, the one this loop runs under.
         lease: { triggerId: task.id, holder: this.leaseHolder },
         stopMarkFailed,
+        stopCause: switchedOff ? stopCause : 'owner',
         trailFor: (run) => bulkRunTrail(run, auditLog, trailTools),
         notices: this.#bulkNotices(),
         // Read at the call, so a connection confirmed again since the run halted counts.
@@ -3071,6 +3116,11 @@ export class WorkerLoop {
       // carries the run on, or the lease was released, or the schedule was deleted. This one
       // neither books the trigger nor tells the owner, since the run's end is not this loop's.
       logDisplaced(task);
+      return;
+    }
+    if (outcome.status === 'stopped' && switchedOff && stopCause === 'operator') {
+      // The lynox team turned bulk runs off, not the owner: recorded as stopped, and the owner is told.
+      this.#endOperatorStop(task, outcome.summary);
       return;
     }
     if (outcome.status === 'stopped') {
@@ -3100,7 +3150,7 @@ export class WorkerLoop {
    * go on; every other outcome ends the trigger — a halt waits for the owner's resume.
    */
   private async executeBulkPreview(task: TriggerRecord, liveSignal: AbortSignal, liveStopped: () => boolean): Promise<void> {
-    const { ledger, signal, ownerStopped } = this.bulkTick(liveSignal, liveStopped);
+    const { ledger, signal, ownerStopped, stopCause } = this.bulkTick(liveSignal, liveStopped);
     if (!ledger || task.bulk_run_id === undefined) {
       this.recordAndNotify(task, this.#bulkNotices().bulkOff, false);
       return;
@@ -3170,6 +3220,12 @@ export class WorkerLoop {
       // loop another engine process took the trigger over from reaches that loop only by this halt;
       // that loop stops before its next target, list page or model call. The halt writes only a run
       // still planned and unhalted (`haltPreview`); the booking stays under the lease.
+      if (signal.aborted && ownerStopped() && stopCause === 'operator') {
+        // The lynox team turned bulk runs off, not the owner: its own reason, and the owner is told.
+        ledger.haltPreview(task.bulk_run_id, BULK_HALT_REASONS.bulkRunsOff);
+        this.#endOperatorStop(task, 'Bulk preview stopped: bulk runs turned off by the lynox team.');
+        return;
+      }
       if (signal.aborted && ownerStopped()) {
         ledger.haltPreview(task.bulk_run_id, BULK_HALT_REASONS.stoppedByOwner);
         if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
@@ -3187,7 +3243,7 @@ export class WorkerLoop {
     }
     // A halt the pass did not write: another engine process holds the trigger and reads the run on.
     if (outcome.displaced === true) { logDisplaced(task); return; }
-    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview', BULK_HALT_REASONS.stoppedByOwner); return; }
+    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff); return; }
     this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
   }
 
@@ -3198,7 +3254,7 @@ export class WorkerLoop {
    * other outcome ends the trigger — a halt waits for the owner's start.
    */
   private async executeBulkJudge(task: TriggerRecord, liveSignal: AbortSignal, liveStopped: () => boolean): Promise<void> {
-    const { ledger, signal, ownerStopped } = this.bulkTick(liveSignal, liveStopped);
+    const { ledger, signal, ownerStopped, stopCause } = this.bulkTick(liveSignal, liveStopped);
     if (!ledger || task.bulk_run_id === undefined) {
       this.recordAndNotify(task, this.#bulkNotices().bulkOff, false);
       return;
@@ -3283,6 +3339,11 @@ export class WorkerLoop {
     if (outcome.status === 'pending') {
       // The owner's stop, not a deadline or shutdown: see `executeBulkPreview`.
       // Not under this loop's lease: see `executeBulkPreview`.
+      if (signal.aborted && ownerStopped() && stopCause === 'operator') {
+        ledger.haltPreview(runId, BULK_HALT_REASONS.bulkRunsOff);
+        this.#endOperatorStop(task, 'Bulk judge stopped: bulk runs turned off by the lynox team.');
+        return;
+      }
       if (signal.aborted && ownerStopped()) {
         ledger.haltPreview(runId, BULK_HALT_REASONS.stoppedByOwner);
         if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
@@ -3297,7 +3358,7 @@ export class WorkerLoop {
       return;
     }
     if (outcome.displaced === true) { logDisplaced(task); return; }
-    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge', BULK_HALT_REASONS.stoppedByOwner); return; }
+    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff); return; }
     this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
   }
 
@@ -4904,10 +4965,19 @@ export class WorkerLoop {
    * recorded and not pushed: the pass that took it on reports for itself. lynox wrote nothing in any of them. A ledger that cannot
    * be read, or a run still planned and unhalted, says nothing of the kind: it is told as before.
    */
-  #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge', stoppedByOwner: string): void {
+  #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge', stoppedByOwner: string, teamOff: string): void {
     const row = this.#readBulkRunRow(task);
     if (row === 'unreadable' || (row !== null && row.phase === 'planned' && row.haltReason === null)) {
       this.recordAndNotify(task, summary, false);
+      return;
+    }
+    // Halted because the lynox team turned bulk runs off, by a loop another engine process ran this
+    // run in: that loop told the owner. Ended stopped and not pushed here, to nobody, so the owner
+    // hears it once per turning off and a mandate not at all.
+    if (row !== null && row.phase === 'planned' && row.haltReason === teamOff) {
+      const taskManager = this.engine.getTaskManager();
+      const said = phase === 'preview' ? 'Bulk preview stopped: bulk runs turned off by the lynox team.' : 'Bulk judge stopped: bulk runs turned off by the lynox team.';
+      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) logDisplaced(task);
       return;
     }
     // The owner's stop, written by a loop another engine process ran this run in before this one
