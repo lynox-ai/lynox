@@ -995,6 +995,12 @@ class ThreadDeletedError extends Error {
 	constructor() { super('thread_deleted'); this.name = 'ThreadDeletedError'; }
 }
 
+/** A send that starts a turn got no headers within its bound (RUN_SEND_HEADERS_MS). The server
+ *  may have the message all the same, so it ends as one without an answer, not as one not sent. */
+class RunSendTimeoutError extends Error {
+	constructor() { super('run_send_timeout'); this.name = 'RunSendTimeoutError'; }
+}
+
 function handleSessionExpired(assistantIdx?: number, userMsgIdx?: number): void {
 	endStreaming();
 	streamingActivity = 'idle';
@@ -1659,7 +1665,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
 			console.error('[chat] a run failed after its stream began', err);
 			return;
 		}
-		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context);
+		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context, err instanceof RunSendTimeoutError);
 	}
 }
 
@@ -1669,7 +1675,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
  * the message is marked failed AND unconfirmed: it is never sent again without first asking
  * whether a turn is still running (`askBeforeResend`).
  */
-function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context']): void {
+function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false): void {
 	// Still the turn's thread: its own message is in the list (the list may have been rebuilt),
 	// or, for a turn that failed before adding one, the list is the one it started in.
 	let ownMsg = turn.userMsg && messages.includes(turn.userMsg) ? turn.userMsg : null;
@@ -1701,7 +1707,8 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			userMsg.queued = false;
 			userMsg.failed = true;
 			userMsg.sendUnconfirmed = true;
-			userMsg.noResponse = false;
+			// A send cut at its bound got no answer; it is not said to be not sent.
+			userMsg.noResponse = noAnswer;
 		}
 		let aIdx = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 		// In a reloaded copy the empty reply is a new object too: the one right after the turn.
@@ -1742,8 +1749,11 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 	// message stays on screen, failed, to be copied into a new chat.
 	// A session the server refused is not a lost connection. A rate limit says so; other refusals
 	// get the text their status maps to (often the general one), since the body is not read.
+	// A send cut at its bound is told as a 502 or 503 without a code is: the instance did not
+	// answer, which says neither that the message ran nor that it did not.
 	chatError = threadDeleted ? t('chat.error_thread_deleted')
 		: refusedStatus !== null ? mapApiError(refusedStatus, '')
+		: noAnswer ? t('chat.error_instance_unresponsive')
 		: t('chat.error_connection');
 	chatErrorDetail = null;
 	if (threadDeleted) {
@@ -2157,9 +2167,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// `[Now: …]` marker so scheduled times render in user wallclock, not UTC.
 	if (USER_TIMEZONE) payload['tz'] = USER_TIMEZONE;
 
-	// Each send of this turn ends when the headers of its answer do not come in RUN_SEND_HEADERS_MS,
-	// or RUN_SEND_HEADERS_FILES_MS when it carries files, whose upload is part of the wait. It then
-	// fails as a send without an answer does. Once the headers are in, nothing here cuts the body.
+	// The sends made here (the first, and the one again after a lost session, a rate limit or a
+	// provider error) each end when the headers of their answer do not come in RUN_SEND_HEADERS_MS,
+	// or RUN_SEND_HEADERS_FILES_MS when they carry files, whose upload is part of the wait. Such a
+	// send then fails as one without an answer (RunSendTimeoutError). Once the headers are in,
+	// nothing here cuts the body.
 	const headersMs = files !== undefined && files.length > 0 ? RUN_SEND_HEADERS_FILES_MS : RUN_SEND_HEADERS_MS;
 	const sendRun = async (): Promise<Response> => {
 		const own = new AbortController();
@@ -2172,6 +2184,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				body: JSON.stringify(payload),
 				signal: own.signal,
 			});
+		} catch (err) {
+			if (own.signal.aborted) throw new RunSendTimeoutError();
+			throw err;
 		} finally {
 			clearTimeout(timer);
 		}

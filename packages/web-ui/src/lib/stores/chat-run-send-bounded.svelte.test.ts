@@ -110,7 +110,7 @@ const mine = () => store.getMessages().filter((m) => m.role === 'user');
 const posts = (path: string): number => calls.filter((c) => c.startsWith('POST') && c.endsWith(path)).length;
 const FILE = { name: 'big.pdf', type: 'application/pdf', data: 'JVBERi0=' };
 describe('the time a send waits for its answer', () => {
-	it('without files is bound: past it the message is failed and unconfirmed, and the connection is said to be lost', async () => {
+	it('without files is bound: past it the message is failed, unconfirmed and shown as without an answer, and the instance is said not to have answered', async () => {
 		const { t } = await import('../i18n.svelte.js');
 		route = (url, _n, init) => (url.endsWith('/run') ? later(init).promise : undefined);
 		let over = false;
@@ -124,7 +124,23 @@ describe('the time a send waits for its answer', () => {
 		expect(posts('/run'), 'nothing is sent again').toBe(1);
 		expect(mine()[0]!.failed).toBe(true);
 		expect(mine()[0]!.sendUnconfirmed).toBe(true);
-		expect(store.getChatError()).toBe(t('chat.error_connection'));
+		expect(mine()[0]!.noResponse, 'shown as without an answer, not as not sent').toBe(true);
+		expect(store.getChatError(), 'as after a 502 or 503 without a code, not as a lost connection').toBe(t('chat.error_instance_unresponsive'));
+	});
+
+	it('a send that fails on the network before the bound is shown as not sent, not as without an answer, and the connection is said to be lost', async () => {
+		const { t } = await import('../i18n.svelte.js');
+		route = (url) => {
+			if (url.endsWith('/run')) throw new TypeError('Failed to fetch');
+			return undefined;
+		};
+		void store.sendMessage('go');
+		await clock(500);
+
+		expect(mine()[0]!.failed, 'positive control: failed').toBe(true);
+		expect(mine()[0]!.sendUnconfirmed).toBe(true);
+		expect(mine()[0]!.noResponse ?? false, 'a network failure keeps its own label').toBe(false);
+		expect(store.getChatError(), 'and its own banner').toBe(t('chat.error_connection'));
 	});
 
 	it('with files has the longer bound: an upload may take longer than the bound without files, and is cut at its own', async () => {
@@ -149,15 +165,22 @@ describe('the time a send waits for its answer', () => {
 		expect(mine()[0]!.sendUnconfirmed, 'the upload may have reached the server').toBe(true);
 	});
 
-	it('ends with the headers: a stream that came in time goes on past the bound and ends as the server ends it', async () => {
+	it('ends with the headers: a stream that came in time is not aborted past the bound, goes on and ends as the server ends it', async () => {
 		let stream!: ReturnType<typeof heldStream>;
-		route = (url, _n, init) => (url.endsWith('/run') ? (stream = heldStream(init?.signal)).response : undefined);
+		let signal: AbortSignal | null | undefined;
+		route = (url, _n, init) => {
+			if (!url.endsWith('/run')) return undefined;
+			signal = init?.signal;
+			return (stream = heldStream(init?.signal)).response;
+		};
 		let over = false;
 		void store.sendMessage('go').finally(() => { over = true; });
 		await clock(100);
 		expect(store.getIsStreaming(), 'positive control: the stream is open').toBe(true);
+		expect(signal, 'positive control: the send carries a signal').toBeInstanceOf(AbortSignal);
 
 		await clock(store.RUN_SEND_HEADERS_MS + 1000);
+		expect(signal?.aborted, 'the send\'s signal is not aborted past the bound').toBe(false);
 		stream.text('late answer');
 		await clock(100);
 		expect(over, 'the stream is still open past the bound').toBe(false);
@@ -245,7 +268,7 @@ describe('a rate-limited send', () => {
 	});
 });
 
-describe('every send of a turn has the bound', () => {
+describe('the send again at the start of a turn has the bound', () => {
 	it('the send again after a rate limit is cut at the bound too', async () => {
 		route = (url, n, init) => {
 			if (!url.endsWith('/run')) return undefined;
@@ -262,5 +285,44 @@ describe('every send of a turn has the bound', () => {
 		expect(posts('/run'), 'nothing more is sent').toBe(2);
 		expect(mine()[0]!.failed).toBe(true);
 		expect(mine()[0]!.sendUnconfirmed).toBe(true);
+		expect(mine()[0]!.noResponse, 'shown as without an answer').toBe(true);
+	});
+
+	it('the send again after a lost session is cut at the bound too', async () => {
+		route = (url, n, init) => {
+			if (!url.endsWith('/run')) return undefined;
+			return n === 1 ? json({ error: 'Session not found' }, 404) : later(init).promise;
+		};
+		let over = false;
+		void store.sendMessage('go').finally(() => { over = true; });
+		await clock(500);
+		expect(posts('/run'), 'positive control: sent again after the session was made again').toBe(2);
+
+		await clock(store.RUN_SEND_HEADERS_MS + 100);
+
+		expect(over, 'the second send is over at the bound').toBe(true);
+		expect(posts('/run'), 'nothing more is sent').toBe(2);
+		expect(mine()[0]!.failed).toBe(true);
+		expect(mine()[0]!.sendUnconfirmed).toBe(true);
+		expect(mine()[0]!.noResponse, 'shown as without an answer').toBe(true);
+	});
+
+	it('the send again after a provider error is cut at the bound too', async () => {
+		route = (url, n, init) => {
+			if (!url.endsWith('/run')) return undefined;
+			return n === 1 ? new Response('Bad Gateway', { status: 502 }) : later(init).promise;
+		};
+		let over = false;
+		void store.sendMessage('go').finally(() => { over = true; });
+		await clock(2500);
+		expect(posts('/run'), 'positive control: sent again after the wait').toBe(2);
+
+		await clock(store.RUN_SEND_HEADERS_MS + 100);
+
+		expect(over, 'the second send is over at the bound').toBe(true);
+		expect(posts('/run'), 'nothing more is sent').toBe(2);
+		expect(mine()[0]!.failed).toBe(true);
+		expect(mine()[0]!.sendUnconfirmed).toBe(true);
+		expect(mine()[0]!.noResponse, 'shown as without an answer').toBe(true);
 	});
 });
