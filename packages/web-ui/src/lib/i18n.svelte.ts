@@ -736,7 +736,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.halt.unrecorded': { de: 'lynox konnte einen Lesezugriff nicht im Protokoll dieser Instanz festhalten. Deshalb hat lynox an dieser Stelle nicht weitergelesen.', en: 'lynox could not record a read in this instance\'s log. So lynox stopped reading at that point.' },
 	'bulk.halt.timeBudget': { de: 'Der Lauf hat seine Zeit für diesen Durchgang aufgebraucht.', en: 'The run used up its time for this pass.' },
 	'bulk.halt.consecutiveFailures': { de: 'Dreimal hintereinander liess sich ein Ziel oder eine Seite der Liste nicht lesen.', en: 'Three times in a row a target or a page of the list could not be read.' },
-	'bulk.halt.consecutiveFailures_before': { de: 'Prüfe unten die Ziele mit Fehler, bevor du weitermachst.', en: 'Check the targets with an error below before you continue.' },
+	'bulk.halt.consecutiveFailures_before': { de: 'Prüfe in der Vorschau die Ziele mit Fehler, bevor du weitermachst.', en: 'Check the targets with an error in the preview before you continue.' },
 	'bulk.halt.stoppedByOwner': { de: 'Der Lauf wurde von Hand gestoppt.', en: 'The run was stopped by hand.' },
 	'bulk.halt.listUnreadable': { de: 'Eine Seite der Liste liess sich nicht lesen.', en: 'A page of the list could not be read.' },
 	'bulk.halt.credential': { de: 'lynox hat keinen gespeicherten Zugang zu {provider} gefunden.', en: 'lynox found no stored access to {provider}.' },
