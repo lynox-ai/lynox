@@ -697,6 +697,17 @@ const MIGRATIONS: Migration[] = [
       }
     })();
   },
+
+  // v27: the recipients of a removed mailbox's sends. `deleteAccount` now removes them with the
+  // mailbox; before, they stayed after the cascade had taken the log rows they belong to, and went
+  // on into the data export. No path keeps such a row on purpose (the check before a send joins
+  // the log row, and the file is backed up whole), so every row whose log row is gone goes here.
+  // Runs again without change: a second pass finds none.
+  `BEGIN;
+   INSERT OR IGNORE INTO schema_version (version) VALUES (27);
+   DELETE FROM mail_sent_owner_known
+     WHERE NOT EXISTS (SELECT 1 FROM mail_sent_log l WHERE l.id = mail_sent_owner_known.sent_id);
+   COMMIT;`,
 ];
 
 export interface MailStateDbOptions {
@@ -1264,7 +1275,9 @@ export class MailStateDb {
    * application invariant we enforce here. Dedup state (processed_mail_messages,
    * mail_followups) is left intact — caller decides whether to forget it.
    * Rows that still carry an FK onto mail_accounts go through its ON DELETE
-   * CASCADE, the Graph delta cursors (`mail_delta_cursors`) among them.
+   * CASCADE, the Graph delta cursors (`mail_delta_cursors`) among them. The
+   * recipients of its owner-known sends (`mail_sent_owner_known`) have no FK
+   * and are removed here.
    */
   deleteAccount(id: string): boolean {
     const txn = this.db.transaction(() => {
@@ -1273,6 +1286,11 @@ export class MailStateDb {
       // ON DELETE CASCADE) cleans up audits and drafts automatically.
       this.db.prepare('DELETE FROM inbox_items WHERE account_id = ?').run(id);
       this.db.prepare('DELETE FROM inbox_rules WHERE account_id = ?').run(id);
+      // The recipients of this mailbox's sends hang off its log rows by id only, with no key the
+      // cascade follows: removed here, while those log rows still name the mailbox.
+      this.db.prepare(
+        'DELETE FROM mail_sent_owner_known WHERE sent_id IN (SELECT id FROM mail_sent_log WHERE account_id = ?)',
+      ).run(id);
       const result = this.db.prepare('DELETE FROM mail_accounts WHERE id = ?').run(id) as { changes: number };
       return result.changes > 0;
     });

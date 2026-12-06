@@ -129,13 +129,13 @@ describe('migration v22', () => {
     fresh.recordSentMail({ accountId: 'acct', messageId: '<old@x>', to: [{ address: 'anna@firma.ch' }], subject: 's', bodyChars: 1, originOwnerKnown: true });
     fresh.close();
     const raw = new BetterSqlite3(path);
-    raw.exec('ALTER TABLE inbox_items DROP COLUMN rule_withheld_matcher; DELETE FROM schema_version WHERE version = 26; ALTER TABLE inbox_items DROP COLUMN prefilter_rule; DELETE FROM schema_version WHERE version = 25; ALTER TABLE inbox_items DROP COLUMN rule_withheld_reason; ALTER TABLE inbox_items DROP COLUMN rule_withheld_name; ALTER TABLE inbox_items DROP COLUMN rule_withheld_id; DELETE FROM schema_version WHERE version = 24; DROP TABLE mail_sent_owner_known; DELETE FROM schema_version WHERE version = 23; ALTER TABLE mail_sent_log DROP COLUMN origin_owner_known; DELETE FROM schema_version WHERE version = 22;');
+    raw.exec('ALTER TABLE inbox_items DROP COLUMN rule_withheld_matcher; DELETE FROM schema_version WHERE version = 27; DELETE FROM schema_version WHERE version = 26; ALTER TABLE inbox_items DROP COLUMN prefilter_rule; DELETE FROM schema_version WHERE version = 25; ALTER TABLE inbox_items DROP COLUMN rule_withheld_reason; ALTER TABLE inbox_items DROP COLUMN rule_withheld_name; ALTER TABLE inbox_items DROP COLUMN rule_withheld_id; DELETE FROM schema_version WHERE version = 24; DROP TABLE mail_sent_owner_known; DELETE FROM schema_version WHERE version = 23; ALTER TABLE mail_sent_log DROP COLUMN origin_owner_known; DELETE FROM schema_version WHERE version = 22;');
     raw.close();
 
     const migrated = new MailStateDb({ path });
     try {
       const conn = (migrated as unknown as { db: BetterSqlite3.Database }).db;
-      expect((conn.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(26);
+      expect((conn.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(27);
       expect(conn.prepare('SELECT origin_owner_known AS f FROM mail_sent_log').all()).toEqual([{ f: 0 }]);
       expect(migrated.isOwnerKnownRecipient('anna@firma.ch')).toBe(false);
     } finally {
@@ -156,5 +156,58 @@ describe('the log row and its owner-known recipients are written together', () =
     raw().exec("CREATE TRIGGER fail_recipient BEFORE INSERT ON mail_sent_owner_known BEGIN SELECT RAISE(ABORT, 'disk full'); END");
     send({ to: [{ address: 'a@firma.ch' }] }, false);
     expect(raw().prepare('SELECT COUNT(*) AS n FROM mail_sent_log').get()).toEqual({ n: 1 });
+  });
+});
+
+describe('the recipients of a removed mailbox', () => {
+  const OTHER = { ...ACCOUNT, id: 'other', address: 'you@x.example', isDefault: false };
+  const rows = (conn: BetterSqlite3.Database): string[] =>
+    (conn.prepare('SELECT address FROM mail_sent_owner_known ORDER BY address').all() as Array<{ address: string }>).map((r) => r.address);
+  const sendFrom = (target: MailStateDb, accountId: string, address: string): void => {
+    target.recordSentMail({ accountId, messageId: `<${accountId}-${address}@x>`, to: [{ address }], subject: 's', bodyChars: 1, originOwnerKnown: true });
+  };
+
+  it('go with the mailbox, and another mailbox keeps its own', () => {
+    db.upsertAccount(OTHER);
+    sendFrom(db, 'acct', 'anna@firma.ch');
+    sendFrom(db, 'other', 'bert@firma.ch');
+    expect(db.deleteAccount('acct')).toBe(true);
+    expect(rows((db as unknown as { db: BetterSqlite3.Database }).db)).toEqual(['bert@firma.ch']);
+    expect(db.isOwnerKnownRecipient('bert@firma.ch')).toBe(true);
+  });
+
+  describe('migration v27', () => {
+    let dir: string;
+    beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lynox-mail-v27-')); });
+    afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+    it('removes the rows whose send is gone, keeps the others, and changes nothing when it runs again', () => {
+      const path = join(dir, 'mail-state.db');
+      const fresh = new MailStateDb({ path });
+      fresh.upsertAccount(ACCOUNT);
+      fresh.upsertAccount(OTHER);
+      sendFrom(fresh, 'acct', 'anna@firma.ch');
+      sendFrom(fresh, 'other', 'bert@firma.ch');
+      fresh.close();
+      // As a mailbox removed before this version left it: the log rows gone, the recipients kept.
+      const raw = new BetterSqlite3(path);
+      raw.exec("DELETE FROM mail_sent_log WHERE account_id = 'acct'; DELETE FROM schema_version WHERE version = 27;");
+      expect(rows(raw)).toEqual(['anna@firma.ch', 'bert@firma.ch']);
+      raw.close();
+
+      for (let pass = 0; pass < 2; pass++) {
+        const migrated = new MailStateDb({ path });
+        try {
+          const conn = (migrated as unknown as { db: BetterSqlite3.Database }).db;
+          expect((conn.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(27);
+          expect(rows(conn)).toEqual(['bert@firma.ch']);
+          expect(migrated.isOwnerKnownRecipient('bert@firma.ch')).toBe(true);
+          // The second pass runs the step again on a database it already cleaned.
+          conn.exec('DELETE FROM schema_version WHERE version = 27;');
+        } finally {
+          migrated.close();
+        }
+      }
+    });
   });
 });
