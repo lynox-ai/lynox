@@ -679,6 +679,29 @@ describe('RunHistory', () => {
     h.close();
   });
 
+  it('tells whether a run in a session has not ended, through completion, failure and the boot sweep', () => {
+    const h = createHistory();
+    const run = (sessionId: string): string => h.insertRun({ sessionId, taskText: 't', modelTier: 'balanced', modelId: 'claude-sonnet-4-6' });
+    const done = run('th-a');
+    expect(h.hasActiveRunInSession('th-a')).toBe(true);
+    h.updateRun(done, { status: 'completed' });
+    expect(h.hasActiveRunInSession('th-a')).toBe(false);
+    const failing = run('th-a');
+    expect(h.hasActiveRunInSession('th-a')).toBe(true);
+    h.updateRun(failing, { status: 'failed' });
+    expect(h.hasActiveRunInSession('th-a')).toBe(false);
+    // A run in another session does not count for this one, nor for the empty session id.
+    run('th-b');
+    expect(h.hasActiveRunInSession('th-a')).toBe(false);
+    expect(h.hasActiveRunInSession('th-b')).toBe(true);
+    run('');
+    expect(h.hasActiveRunInSession('')).toBe(false);
+    // A run a crash cut off ends at the next boot's sweep.
+    h.sweepStuckRuns();
+    expect(h.hasActiveRunInSession('th-b')).toBe(false);
+    h.close();
+  });
+
   it('sweepStuckPipelineRuns flips orphaned running pipeline_runs to interrupted, leaving terminals untouched (2a/B4)', () => {
     const h = createHistory();
     h.insertPipelineRun({ id: 'crash', manifestName: 'wf', status: 'running', manifestJson: '{}' });

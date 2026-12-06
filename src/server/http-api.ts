@@ -11841,9 +11841,15 @@ export class LynoxHTTPApi {
       const displayNameOf = this.#displayNameReader();
       const threads = this.engine?.getThreadStore() ?? null;
       const containment = this.engine?.getToolContext().containment ?? null;
-      const threadOf = (threadId: string): { createdBy: string | null; contained: boolean } | undefined => {
+      // A run that is still at work in the thread keeps "change in chat" out of it; without a run
+      // history nothing can say so, and the card offers a new chat.
+      const runs = this.engine?.getRunHistory() ?? null;
+      const threadOf = (threadId: string): { createdBy: string | null; contained: boolean; runActive: boolean } | undefined => {
         const thread = threads?.getThread(threadId);
-        return thread === undefined ? undefined : { createdBy: thread.created_by, contained: threadIsContained(containment, threadId) };
+        return thread === undefined ? undefined : {
+          createdBy: thread.created_by, contained: threadIsContained(containment, threadId),
+          runActive: runs === null || runs.hasActiveRunInSession(threadId),
+        };
       };
       const now = Date.now();
       const cards = entries.map((entry) => {

@@ -2245,6 +2245,16 @@ export class RunHistory {
   }
 
   /**
+   * Whether a run in this session (thread) has not ended: its row still reads `running`. A run
+   * ends its row when it completes or fails; one a crash cut off is ended by
+   * {@link sweepStuckRuns} at the next boot.
+   */
+  hasActiveRunInSession(sessionId: string): boolean {
+    if (sessionId === '') return false;
+    return this.db.prepare("SELECT 1 FROM runs WHERE session_id = ? AND status = 'running' LIMIT 1").get(sessionId) !== undefined;
+  }
+
+  /**
    * Every run belonging to one session (thread), chronological — for the
    * comprehensive thread debug-export. Includes ALL statuses (completed/failed/
    * running) on purpose: a debugger needs to see the failed + in-flight turns,

@@ -367,8 +367,9 @@ export interface ApprovalCardSources {
   /** The trail's name for a grant; which grants the card may name by it is the scope's to say. */
   displayNameOf: DisplayNameOf;
   now: number;
-  /** Who opened a thread and whether it is contained, or undefined when there is no such thread. */
-  threadOf?: ((threadId: string) => { createdBy: string | null; contained: boolean } | undefined) | undefined;
+  /** Who opened a thread, whether it is contained, and whether a run in it has not ended yet; or
+   *  undefined when there is no such thread. */
+  threadOf?: ((threadId: string) => { createdBy: string | null; contained: boolean; runActive: boolean } | undefined) | undefined;
 }
 
 const copyAddresses = (list: ReadonlyArray<StoredAddress>): StoredAddress[] =>
@@ -399,7 +400,9 @@ function cardMail(entry: ApprovalEntry): ApprovalCardMail | null {
  * workflow run has no thread, and continuing a mandate's thread would put the owner's turn into
  * a conversation the mandate's run had, foreign content included. A contained thread may not
  * send mail, so changing the draft there could not end in a send: a new chat. A thread that is
- * gone, or a reader that cannot say who opened it, also means a new chat.
+ * gone, or a reader that cannot say who opened it, also means a new chat. So does a thread a run
+ * is still at work in: a run that filed goes on and writes its answer there, and a second session
+ * on the same thread would interleave with it. Once the run has ended, the thread is continued.
  */
 export function approvalChatThread(
   entry: Pick<ApprovalEntry, 'origin' | 'mandateId' | 'createdBy'>,
@@ -409,7 +412,7 @@ export function approvalChatThread(
   if (o === null || o.source !== 'task' || o.threadId === undefined || o.threadId === '') return null;
   if (entry.mandateId !== null || isMandateTag(entry.createdBy)) return null;
   const thread = threadOf?.(o.threadId);
-  if (thread === undefined || isMandateTag(thread.createdBy) || thread.contained) return null;
+  if (thread === undefined || isMandateTag(thread.createdBy) || thread.contained || thread.runActive) return null;
   return o.threadId;
 }
 

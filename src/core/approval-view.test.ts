@@ -500,11 +500,12 @@ describe('the scope a principal reads in', () => {
 
 describe('the thread "Im Chat ändern" continues', () => {
   const taskOrigin = { source: 'task' as const, triggerId: 'trg-1', runId: 'run-1', rootRunId: 'run-1', threadId: 'th-1' };
-  const threads = new Map<string, { createdBy: string | null; contained: boolean }>([
-    ['th-1', { createdBy: 'owner', contained: false }], ['th-old', { createdBy: null, contained: false }],
-    ['th-m', { createdBy: 'mandate:anna@example.com', contained: false }], ['th-c', { createdBy: 'owner', contained: true }],
+  const threads = new Map<string, { createdBy: string | null; contained: boolean; runActive: boolean }>([
+    ['th-1', { createdBy: 'owner', contained: false, runActive: false }], ['th-old', { createdBy: null, contained: false, runActive: false }],
+    ['th-m', { createdBy: 'mandate:anna@example.com', contained: false, runActive: false }], ['th-c', { createdBy: 'owner', contained: true, runActive: false }],
+    ['th-run', { createdBy: 'owner', contained: false, runActive: true }],
   ]);
-  const threadOf = (id: string): { createdBy: string | null; contained: boolean } | undefined => threads.get(id);
+  const threadOf = (id: string): { createdBy: string | null; contained: boolean; runActive: boolean } | undefined => threads.get(id);
   const withThreads: ApprovalCardSources = { ...owner, threadOf };
 
   it('is the run\'s own thread for a task the owner filed in a thread the owner opened', () => {
@@ -530,6 +531,13 @@ describe('the thread "Im Chat ändern" continues', () => {
     expect(approvalChatThread(entry({ origin: { ...taskOrigin, threadId: 'th-c' } }), threadOf)).toBeNull();
     // Control: the same thread, not contained, is continued.
     expect(approvalChatThread(entry({ origin: { ...taskOrigin, threadId: 'th-c' } }), (id) => ({ ...threads.get(id)!, contained: false }))).toBe('th-c');
+  });
+
+  it('is a new chat while a run is still at work in the thread, and the thread once it has ended', () => {
+    expect(approvalChatThread(entry({ origin: { ...taskOrigin, threadId: 'th-run' } }), threadOf)).toBeNull();
+    expect(approvalCard(entry({ origin: { ...taskOrigin, threadId: 'th-run' } }), withThreads).chatThreadId).toBeNull();
+    // The same thread after the run ended is continued.
+    expect(approvalChatThread(entry({ origin: { ...taskOrigin, threadId: 'th-run' } }), (id) => ({ ...threads.get(id)!, runActive: false }))).toBe('th-run');
   });
 
   it('is named on a decided entry too, so a moved draft can be opened again', () => {
