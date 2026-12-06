@@ -195,7 +195,8 @@ function haltFor(read: ExternalRead): BulkHaltReason | null {
   switch (read.kind) {
     case 'no_credential': return BULK_HALT_REASONS.credential;
     case 'store_refused': return BULK_HALT_REASONS[read.reason];
-    case 'unauthorized': return BULK_HALT_REASONS.unauthorized;
+    // A 403 does not say whether the access may not read or this target may not be read.
+    case 'unauthorized': return read.status === 403 ? BULK_HALT_REASONS.forbiddenRead : BULK_HALT_REASONS.unauthorized;
     case 'reconnect': return read.why === 'ended' ? BULK_HALT_REASONS.storeAccessEnded : BULK_HALT_REASONS.storeClientMisnamed;
     case 'blocked': return BULK_HALT_REASONS.blocked;
     case 'store_request_refused': return BULK_HALT_REASONS.storeRequestRefused;

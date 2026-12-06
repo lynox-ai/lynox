@@ -701,6 +701,8 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
   const OWNER_WAY: Readonly<Record<string, { readonly de: Said; readonly en: Said; readonly judge?: { readonly de: Said; readonly en: Said } }>> = {
     credential: { de: closing('lynox findet keinen gespeicherten Zugang zum Zielsystem.', 'de'), en: closing('lynox finds no stored access to the target system.', 'en') },
     unauthorized: { de: closing('Das Zielsystem hat den gespeicherten Zugang abgelehnt.', 'de'), en: closing('The target system refused the stored access.', 'en') },
+    forbiddenWrite: { de: closing('Das Zielsystem hat das Schreiben eines Ziels abgelehnt (HTTP 403) und sagt nicht, warum.', 'de'), en: closing('The target system refused to let lynox write a target (HTTP 403) and gave no reason.', 'en') },
+    forbiddenRead: { de: closing('Das Zielsystem hat das Lesen abgelehnt (HTTP 403) und sagt nicht, warum.', 'de'), en: closing('The target system refused to let lynox read (HTTP 403) and gave no reason.', 'en') },
     unavailable: {
       de: goesOn('Zielsystem nicht erreichbar oder Fehler in lynox.', 'Der Inhaber kann den Lauf fortsetzen; hält der Lauf gleich wieder an, ist das Zielsystem noch nicht erreichbar.'),
       en: goesOn('Target system not reachable, or an error in lynox.', 'The owner can continue the run; if it halts again right away, the target system is not reachable yet.'),

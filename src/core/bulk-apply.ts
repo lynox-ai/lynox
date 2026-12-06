@@ -115,6 +115,16 @@ export class BulkRedirectError extends Error {
   }
 }
 
+/** Thrown by a writer for a target the host refused with a 403 after a write of the same pass
+ *  was accepted: the access may write, so the refusal is about this target. It fails the target,
+ *  which counts toward the run's failure rules like any other. */
+export class BulkForbiddenError extends Error {
+  constructor() {
+    super('forbidden');
+    this.name = 'BulkForbiddenError';
+  }
+}
+
 /**
  * Thrown by a writer for a target whose request would carry what looks like a secret. It
  * belongs to the target, not the run: the same target fails the same way on every attempt,
@@ -714,6 +724,7 @@ async function applyRunEffect(
       if (err instanceof BulkWriterHalt) return { kind: 'halt', reason: err.reason };
       if (err instanceof BulkWriterStopped) return { kind: 'stopped' };
       if (err instanceof BulkRedirectError) return { kind: 'redirect' };
+      if (err instanceof BulkForbiddenError) return { kind: 'forbidden' };
       if (err instanceof BulkSecretError) return { kind: 'secret' };
       return { kind: 'write_failed' };
     }

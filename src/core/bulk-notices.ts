@@ -244,6 +244,9 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   unavailable: 'Target system not reachable, or an error in lynox. The run can be continued; if it halts again right away, the target system is not reachable yet.',
   credential: 'lynox finds no stored access to the target system. Reconnect it under Settings → API connections, or ask lynox in the chat to do so.',
   unauthorized: 'The target system refused the stored access. Once it is reconnected under Settings → API connections, the run can be continued.',
+  // U-551 N3: the cause the host does not give, then the way; the run page has the full step.
+  forbiddenWrite: 'The target system refused to let lynox write a target (HTTP 403) and gave no reason. Check the target, or reconnect the access with write permissions.',
+  forbiddenRead: 'The target system refused to let lynox read (HTTP 403) and gave no reason. If the access lacks permissions, reconnect it. Then the run can continue.',
   blocked: 'This instance is not allowed to reach this target system.',
   contract: 'A target is outside what the run may write.',
   // U-516, short form for the push cut: the cause and the way; the summary (`markupRuleChanged`) says what was written.
@@ -322,6 +325,8 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.unavailable]: 'Zielsystem nicht erreichbar oder Fehler in lynox. Der Lauf lässt sich fortsetzen; hält er gleich wieder an, ist das Zielsystem noch nicht erreichbar.',
     [BULK_HALT_REASONS.credential]: 'lynox findet keinen gespeicherten Zugang zum Zielsystem. Verbinde ihn unter Einstellungen → API-Verbindungen neu oder bitte lynox im Chat darum.',
     [BULK_HALT_REASONS.unauthorized]: 'Das Zielsystem hat den gespeicherten Zugang abgelehnt. Ist er unter Einstellungen → API-Verbindungen neu verbunden, lässt sich der Lauf fortsetzen.',
+    [BULK_HALT_REASONS.forbiddenWrite]: 'Das Zielsystem hat das Schreiben eines Ziels abgelehnt (HTTP 403) und sagt nicht, warum. Prüf das Ziel oder verbinde den Zugang mit Schreibrechten neu.',
+    [BULK_HALT_REASONS.forbiddenRead]: 'Das Zielsystem hat das Lesen abgelehnt (HTTP 403) und sagt nicht, warum. Fehlen dem Zugang Rechte, verbinde ihn neu. Dann lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.blocked]: 'Die Instanz darf dieses Zielsystem nicht erreichen.',
     [BULK_HALT_REASONS.contract]: 'Ein Ziel liegt ausserhalb dessen, was der Lauf schreiben darf.',
     [BULK_HALT_REASONS.markupRuleChanged]: 'lynox prüft HTML in Beschreibungen jetzt strenger als bei der Vorschau; ein Wert des Laufs fällt dabei durch. Bitte lynox im Chat, den Lauf neu zu planen.',
@@ -588,7 +593,7 @@ function ownerWayParts(reason: string, lang: NoticeLanguage): readonly OwnerWayP
   // reads that the owner continues. `from` is where in the sentence that way begins.
   const goingOn = (text: string, from: number, key: string): OwnerWayPart => [text.slice(from), '', ` ${ownerContinues()[lang][key] ?? ''}`];
   switch (reason) {
-    case R.credential: case R.unauthorized: case R.shopifyWriteOff: case R.storeAccessEnded: case R.storeClientMisnamed:
+    case R.credential: case R.unauthorized: case R.forbiddenWrite: case R.forbiddenRead: case R.shopifyWriteOff: case R.storeAccessEnded: case R.storeClientMisnamed:
       return [whole(say.halted('apply', reason))];
     case R.unavailable: {
       const judge = say.halted('judge', reason);

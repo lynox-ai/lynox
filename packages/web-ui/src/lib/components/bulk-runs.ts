@@ -286,6 +286,7 @@ export function bulkStartKind(run: Pick<BulkRunDetailData, 'phase' | 'haltKey' |
  *  (`bulk.halt.<key>`). The waiting halts (`awaitingStart`, `listed`) are starts, not restarts. */
 const BULK_RESTART_AS_IS = new Set([
 	'unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized',
+	'forbiddenWrite', 'forbiddenRead',
 	'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'costCap', 'unrecorded', 'listReadFailed', 'shopInactive',
 	'storeAccessEnded', 'storeClientMisnamed',
 	// A store's own cause: going on helps once it is gone (lynox fixed it, or a few minutes passed).
@@ -329,6 +330,7 @@ const BULK_NO_RESTART_BUTTON: ReadonlySet<BulkRestartKind> = new Set(['none', 'n
 /** A planned run's steps that tell the owner to go on, or that they can: shown only with a button to do so. */
 const BULK_BEFORE_PROMISES_GOING_ON: ReadonlySet<string> = new Set([
 	'bulk.halt.unavailable_before', 'bulk.halt.unavailable_judge_before', 'bulk.halt.unauthorized_before',
+	'bulk.halt.forbiddenWrite_before', 'bulk.halt.forbiddenRead_before',
 	'bulk.halt.blocked_before_managed', 'bulk.halt.blocked_before_selfhost', 'bulk.halt.creditRefused_before',
 	'bulk.halt.spendLimit_before_managed', 'bulk.halt.spendLimit_before_selfhost', 'bulk.halt.consecutiveFailures_before',
 	'bulk.halt.storeAccessEnded_before', 'bulk.halt.storeClientMisnamed_before',
@@ -390,6 +392,7 @@ export function bulkHaltText(
 /** A write run's halts that writing on moves on from, each with its own sentence on the page. */
 const BULK_RESUME_WRITE = new Set([
 	'runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'credential', 'blocked',
+	'forbiddenWrite', 'forbiddenRead',
 	'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff', 'markupAddedByShop',
 	'storeAccessEnded', 'storeClientMisnamed',
 	'shopifyNotSetUp', 'shopifyUnconfirmed', 'shopifyNotCleared', 'containmentUnwritable',
@@ -508,7 +511,7 @@ export function bulkResumeText(
 	// "Check the targets with an error below" only where the preview marks one.
 	const beforeKey = failures ? (failureMarked ? `bulk.halt.failures_before_${verb}` : null)
 		: key === 'credential' ? 'bulk.halt.credential_before'
-		: key === 'unauthorized' || key === 'unavailable' ? `bulk.halt.${key}_before`
+		: key === 'unauthorized' || key === 'unavailable' || key === 'forbiddenWrite' || key === 'forbiddenRead' ? `bulk.halt.${key}_before`
 		: key === 'blocked' || key === 'shopifyWriteOff' ? `bulk.halt.${key}_before_${tier}`
 		: key === 'markupAddedByShop' ? bulkHaltKeyOf(run, 'bulk.halt.markupAddedByShop_before')
 		// Writing on meets the same refusal until the store is connected again or its profile fixed.
@@ -537,6 +540,9 @@ export function bulkResumeText(
 		const check = run.sentUnknown === 1 ? i18n.tf('bulk.resume.check_before', vars)
 			: i18n.tf('bulk.resume.check_before_many', { ...vars, n: String(run.sentUnknown) });
 		const first = key === 'unauthorized' ? 'bulk.halt.unauthorized_before_check'
+			// The check reads too: an access that may not read cannot check either (U-551 N2). A refused
+			// write needs no step before it, since checking sends nothing.
+			: key === 'forbiddenRead' ? 'bulk.halt.forbiddenRead_before_check'
 			: key === 'blocked' || key === 'shopifyWriteOff' ? `bulk.halt.${key}_before_check_${tier}`
 			: key === 'credential' ? 'bulk.halt.credential_before'
 			// A store whose access ended or whose profile names its app wrongly cannot be read either.
@@ -595,7 +601,7 @@ export function bulkShowsFailure(target: Pick<BulkTarget, 'error' | 'change' | '
 /** The error codes a target still to write can carry, each with its own sentence under
  *  `bulk.target_error.`: a read in planning that failed once, and every write failure. */
 const BULK_TARGET_ERROR_CODES: ReadonlySet<string> = new Set([
-	'read_failed', 'write_failed', 'path_changed', 'redirect', 'secret', 'conflict', 'sent_unknown',
+	'read_failed', 'write_failed', 'forbidden', 'path_changed', 'redirect', 'secret', 'conflict', 'sent_unknown',
 ]);
 /** The codes that come before or after a send: their sentence says whether the change may have
  *  arrived, by whether a send to the target has no clear answer ({@link BulkTarget.sendUnclear}). */

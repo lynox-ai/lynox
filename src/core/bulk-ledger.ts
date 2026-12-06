@@ -449,6 +449,10 @@ export const BULK_HALT_REASONS = {
   unavailable: 'the target system is not available',
   credential: 'the access credential for this host cannot be attached',
   unauthorized: 'the host did not accept the stored credential',
+  // A 403: the host refused, and does not say whether the access may not or this one may not.
+  // To a write only where no write of the pass was accepted before it (`bulk-external.ts`).
+  forbiddenWrite: 'the host refused to let lynox write (HTTP 403) and did not say why',
+  forbiddenRead: 'the host refused to let lynox read (HTTP 403) and did not say why',
   blocked: 'the network policy does not allow this host',
   contract: 'a target lies outside the run\'s contract',
   // A Shopify write the markup rule refuses at mint, in a run previewed under an older rule
@@ -505,15 +509,17 @@ export type BulkHaltReason = (typeof BULK_HALT_REASONS)[keyof typeof BULK_HALT_R
 
 /** Per-target failure codes. Fixed for the same reason as {@link BULK_HALT_REASONS}.
  *  `redirect`: an external target answered a write with a redirect, which is never followed.
+ *  `forbidden`: an external target refused a write with a 403 after a write of the same pass
+ *  was accepted; the host does not say why, and the change did not arrive.
  *  `sent_unknown`: an external target an earlier send reached without a clear answer, and
  *  that still holds what the run expected; it is not sent to again. */
-export type BulkTargetError = 'conflict' | 'write_failed' | 'path_changed' | 'redirect' | 'secret' | 'sent_unknown';
+export type BulkTargetError = 'conflict' | 'write_failed' | 'forbidden' | 'path_changed' | 'redirect' | 'secret' | 'sent_unknown';
 
 /** The target errors that are a failed write: every {@link BulkTargetError} but `conflict`,
  *  which is not a failure (§3.5), and `sent_unknown`, which records no new attempt: the send
  *  that left it unclear was counted as a failure, halted the run, or belonged to a loop that
  *  died. Not `read_failed`, a read in planning that is tried again. */
-const WRITE_FAILURES = ['write_failed', 'path_changed', 'redirect', 'secret'] as const satisfies readonly BulkTargetError[];
+const WRITE_FAILURES = ['write_failed', 'forbidden', 'path_changed', 'redirect', 'secret'] as const satisfies readonly BulkTargetError[];
 /** Target errors that are not a failure and are not counted (see {@link WRITE_FAILURES}). */
 const NOT_FAILURES = ['conflict', 'sent_unknown'] as const satisfies readonly BulkTargetError[];
 // A new target error must be placed in one of the two, or this does not compile.

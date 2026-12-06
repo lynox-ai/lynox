@@ -1100,7 +1100,7 @@ describe('applying an external run', () => {
   });
 
   describe('a 403 to a write', () => {
-    it('halts the run as a refused access when no write of the pass was accepted before it', async () => {
+    it('halts the run as a refused write when no write of the pass was accepted before it', async () => {
       const s = shop();
       s.special.set('PATCH /products/0', { status: 403 });
       const restore = serve(s);
@@ -1109,7 +1109,7 @@ describe('applying an external run', () => {
         const runId = await approvedRun([0, 1, 2].map((i) => ({ target: url(i), after: { price: '15' } })), c);
         const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
         expect(out.status).toBe('halted');
-        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 0, failed: 0 });
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenWrite, applied: 0, failed: 0 });
         expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
       } finally {
         restore();
@@ -1136,7 +1136,7 @@ describe('applying an external run', () => {
         expect(out.status).toBe('done');
         // The refused send is answered: no send stays unclear.
         expect(ledger.getStatus(runId)).toMatchObject({ haltReason: null, applied: n - 1, failed: 1, sentUnknown: 0 });
-        expect(ledger.getPreview(runId).map((t) => t.error)).toEqual(Array.from({ length: n }, (_, i) => (i === 1 ? 'write_failed' : null)));
+        expect(ledger.getPreview(runId).map((t) => t.error)).toEqual(Array.from({ length: n }, (_, i) => (i === 1 ? 'forbidden' : null)));
         expect(s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path)).toEqual(Array.from({ length: n }, (_, i) => `/products/${String(i)}`));
       } finally {
         restore();
@@ -1153,13 +1153,13 @@ describe('applying an external run', () => {
         const runId = await approvedRun(rows, c);
         const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
         expect(out.status).toBe('halted');
-        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 0, failed: 1 });
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenWrite, applied: 0, failed: 1 });
       } finally {
         restore();
       }
     });
 
-    it('halts the run on a 403 to the read before a write, also after a write of the pass was accepted', async () => {
+    it('halts the run as a refused read on a 403 to the read before a write, also after a write of the pass was accepted', async () => {
       const s = shop();
       const restore = serve(s);
       try {
@@ -1168,7 +1168,7 @@ describe('applying an external run', () => {
         s.special.set('GET /products/1', { status: 403 });
         const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
         expect(out.status).toBe('halted');
-        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 1, failed: 0 });
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenRead, applied: 1, failed: 0 });
         expect(s.requests.filter((r) => r.method === 'PATCH')).toHaveLength(1);
       } finally {
         restore();
@@ -1188,7 +1188,7 @@ describe('applying an external run', () => {
         expect(ledger.resume(runId, { checksum: ledger.computeChecksum(runId)! }).ok).toBe(true);
         const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
         expect(out.status).toBe('halted');
-        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.unauthorized, applied: 1, failed: 0 });
+        expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenWrite, applied: 1, failed: 0 });
       } finally {
         restore();
       }
@@ -1223,6 +1223,7 @@ describe('applying an external run', () => {
         expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.consecutiveFailures, applied: 2, failed: 3 });
         const patches = s.requests.filter((r) => r.method === 'PATCH').map((r) => r.path);
         expect(patches).toEqual([0, 1, 2, 3, 4].map((i) => `/products/${String(i)}`));
+        expect(ledger.getPreview(runId).slice(0, 6).map((t) => t.error)).toEqual([null, null, 'forbidden', 'forbidden', 'forbidden', null]);
       } finally {
         restore();
       }

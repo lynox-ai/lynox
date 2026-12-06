@@ -613,7 +613,7 @@ describe('going on from a run that halted', () => {
 		}
 	});
 
-	const AS_IS = ['unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized', 'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'unrecorded', 'listReadFailed', 'shopInactive', 'storeAccessEnded', 'storeClientMisnamed'];
+	const AS_IS = ['unavailable', 'timeBudget', 'consecutiveFailures', 'stoppedByOwner', 'listUnreadable', 'credential', 'unauthorized', 'forbiddenWrite', 'forbiddenRead', 'blocked', 'creditRefused', 'spendLimit', 'judgeModel', 'unrecorded', 'listReadFailed', 'shopInactive', 'storeAccessEnded', 'storeClientMisnamed'];
 	const NONE = ['contract', 'listFormWithdrawn', 'listFilterWithdrawn', 'listNotAList', 'listTooLarge', 'listNoProgress', 'listOrder', 'formCost', 'shopifyReadOff'];
 	const base = { phase: 'planned' as const, listFirstPage: null, judge: null, judgeServedBy: null, judgeOwnKey: false };
 	const judged = { judge: { tier: 'fast', unjudged: 3 }, judgeServedBy: { provider: 'mistral', label: 'Mistral Medium' } } as unknown as Pick<BulkRunDetailData, 'judge' | 'judgeServedBy'>;
@@ -826,7 +826,34 @@ describe('going on from a run that halted', () => {
 		probeConfirmed: true, changes: { update: 1000, create: 0, delete: 0, unchanged: 0, invalid: 0 },
 		maxTargets: 1000, applied: 550, failed: 51, failedOnce: 70, failureLimit: 50, resumeOpen: 398, resumeTries: 398, resumeSends: 398, sentUnknown: 0, conflicts: 0, ...o,
 	});
-	const WRITE_ON = ['runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'credential', 'blocked', 'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff'];
+	const WRITE_ON = ['runUnrecorded', 'unavailable', 'timeBudget', 'stoppedByOwner', 'unrecorded', 'unauthorized', 'forbiddenWrite', 'forbiddenRead', 'credential', 'blocked', 'expired', 'failureRate', 'consecutiveFailures', 'shopifyWriteOff'];
+
+	// U-551 N1/N2: a 403 says the host refused, never why. A refused write points to the target first,
+	// then to the access; a refused read to the access. Word for word, both languages.
+	it('words a 403 to a write and to a read as the host\'s refusal, with the target first for a write, in both languages', () => {
+		const W = { de: 'shop.example.invalid hat das Schreiben dieses Ziels abgelehnt (HTTP 403) und sagt nicht, warum. Es kann an diesem Ziel liegen oder an den Rechten des Zugangs.', en: 'shop.example.invalid refused to let lynox write this target (HTTP 403) and does not say why. The cause may be this target or the permissions of the access.' };
+		const WB = { de: 'Sieh dir dieses Ziel bei shop.example.invalid an. Findest du dort keinen Grund, öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um den Zugang mit Schreibrechten neu zu verbinden. Danach kannst du fortsetzen.', en: 'Look at this target in shop.example.invalid. If you find no reason there, open Settings → API connections and tap the chat icon next to the connection for shop.example.invalid to reconnect the access with write permissions. Then you can continue.' };
+		const R = { de: 'shop.example.invalid hat das Lesen abgelehnt (HTTP 403) und sagt nicht, warum. Es kann an den Rechten des Zugangs liegen oder an dem, was lynox lesen wollte.', en: 'shop.example.invalid refused to let lynox read (HTTP 403) and does not say why. The cause may be the permissions of the access or what lynox tried to read.' };
+		const RB = { de: 'Fehlen dem Zugang Rechte, öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um ihn neu zu verbinden. Danach kannst du fortsetzen.', en: 'If the access lacks permissions, open Settings → API connections and tap the chat icon next to the connection for shop.example.invalid to reconnect it. Then you can continue.' };
+		const RC = { de: 'Fehlen dem Zugang Rechte, öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um ihn neu zu verbinden. Danach kannst du nachprüfen.', en: 'If the access lacks permissions, open Settings → API connections and tap the chat icon next to the connection for shop.example.invalid to reconnect it. Then you can check again.' };
+		const unclear = { probeConfirmed: false, maxTargets: 1, applied: 0, sentUnknown: 1, resumeOpen: 3, resumeTries: 1, resumeSends: 0 };
+		for (const [lang, i18n] of [['de', DE], ['en', EN]] as const) {
+			// A write run: the cause, then its step, and writing on is offered.
+			expect(bulkResumeKind(w('forbiddenWrite'))).toBe('write');
+			const write = bulkResumeText(w('forbiddenWrite'), true, i18n, true);
+			expect([write?.cause, write?.before]).toEqual([W[lang], WB[lang]]);
+			const read = bulkResumeText(w('forbiddenRead'), true, i18n, true);
+			expect([read?.cause, read?.before]).toEqual([R[lang], RB[lang]]);
+			// Checking reads too: a refused read needs the access first; a refused write needs nothing before it.
+			const checkRead = bulkResumeText(w('forbiddenRead', unclear), true, i18n, true);
+			expect([checkRead?.cause, checkRead?.before]).toEqual([R[lang], RC[lang]]);
+			const checkWrite = bulkResumeText(w('forbiddenWrite', unclear), true, i18n, true);
+			expect([checkWrite?.cause, checkWrite?.before]).toEqual([W[lang], null]);
+			// A planned run reads only: a refused read with its step, which it can be read again after.
+			expect(bulkRestartKind(at('forbiddenRead'))).toBe('read');
+			expect(bulkHaltText(at('forbiddenRead'), true, i18n, true)).toEqual({ cause: R[lang], before: RB[lang] });
+		}
+	});
 
 	// The failed and unclear targets of this pass are counted in a write's cause only: an undo keeps
 	// its own words, whatever the pass left unclear (U-335).
@@ -1001,7 +1028,7 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeText(w('credential', unclear), true, DE, true)?.before).toBe(DE.tf('bulk.halt.credential_before', { provider: 'shop.example.invalid', host: 'shop.example.invalid' }));
 		// No sentence around the check names continuing as the next step, for any halt that can come
 		// to it; a way to write on later (Shopify markup) may follow the check.
-		for (const key of ['unavailable', 'unauthorized', 'blocked', 'shopifyWriteOff', 'markupAddedByShop', 'credential', 'failureRate', 'consecutiveFailures', 'maxTargets', 'storeAccessEnded', 'storeClientMisnamed']) {
+		for (const key of ['unavailable', 'unauthorized', 'forbiddenWrite', 'forbiddenRead', 'blocked', 'shopifyWriteOff', 'markupAddedByShop', 'credential', 'failureRate', 'consecutiveFailures', 'maxTargets', 'storeAccessEnded', 'storeClientMisnamed']) {
 			for (const managed of [true, false]) {
 				const text = bulkResumeText(w(key, unclear), managed, DE, true);
 				expect(bulkResumeKind(w(key, unclear)), key).toBe('check');

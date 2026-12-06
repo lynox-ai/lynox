@@ -31,7 +31,7 @@ import { assertHostPolicy, fetchPinned, StoreRequestRefusedError, type HostPolic
 import type { StorePass } from './store-pass.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import { urlScanForms } from './url-scan-forms.js';
-import { BulkRedirectError, BulkSecretError, BulkWriterHalt, BulkWriterStopped, type TargetWriter } from './bulk-apply.js';
+import { BulkForbiddenError, BulkRedirectError, BulkSecretError, BulkWriterHalt, BulkWriterStopped, type TargetWriter } from './bulk-apply.js';
 import { isMailProviderTarget } from './bulk-mail-targets.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { BULK_HALT_REASONS, BULK_REQUEST_TIMEOUT_MS } from './bulk-ledger.js';
@@ -719,8 +719,9 @@ async function readCapped(res: Response, max: number): Promise<string | null> {
  * kept is what an undo must expect. Never a DELETE: an external target this run did not create is not removed.
  *
  * A missing credential, a refused one, a blocked host or a call outside the contract halts
- * the run (`BulkWriterHalt`) — except a 403 to a write after a write of the same pass was
- * accepted, which fails only its target; a redirect fails the target (`BulkRedirectError`), and so does a
+ * the run (`BulkWriterHalt`); a 403 halts it as a refused write or read, which the host does not
+ * explain — except a 403 to a write after a write of the same pass was accepted, which fails only
+ * its target (`BulkForbiddenError`); a redirect fails the target (`BulkRedirectError`), and so does a
  * request that looks like it carries a secret (`BulkSecretError`). One wait
  * per request: a 429 for its `Retry-After` (capped), a spent profile rate limit until it
  * refills when that is within the same cap, else for a second. Anything else that is not a
@@ -795,7 +796,9 @@ export function externalWriter(client: ExternalClient, opts: {
   // an access that may not write at all, and the run halts as on a 401. Counted in this pass
   // only: between passes the access may have been connected again, with other permissions.
   let accepted = false;
-  const call = async (once: () => Promise<ExternalRead>, targetOnly403 = false): Promise<ExternalRead> => {
+  // `op`: what the request does, for the halt a 403 to it names. `targetOnly403`: a 403 to it is
+  // the target's, returned to the caller rather than halting the run.
+  const call = async (once: () => Promise<ExternalRead>, op: 'read' | 'write', targetOnly403 = false): Promise<ExternalRead> => {
     let got = await once();
     if (got.kind === 'retry_after' || got.kind === 'rate_limited') {
       // A profile limit refills whole at a known time (`PerApiRateLimiter`). One that refills
@@ -816,8 +819,9 @@ export function externalWriter(client: ExternalClient, opts: {
       case 'no_credential': throw new BulkWriterHalt(BULK_HALT_REASONS.credential);
       case 'store_refused': throw new BulkWriterHalt(BULK_HALT_REASONS[got.reason]);
       case 'unauthorized':
-        if (targetOnly403 && got.status === 403) return got;
-        throw new BulkWriterHalt(BULK_HALT_REASONS.unauthorized);
+        if (got.status !== 403) throw new BulkWriterHalt(BULK_HALT_REASONS.unauthorized);
+        if (targetOnly403) return got;
+        throw new BulkWriterHalt(op === 'write' ? BULK_HALT_REASONS.forbiddenWrite : BULK_HALT_REASONS.forbiddenRead);
       case 'reconnect': throw new BulkWriterHalt(got.why === 'ended' ? BULK_HALT_REASONS.storeAccessEnded : BULK_HALT_REASONS.storeClientMisnamed);
       case 'blocked': throw new BulkWriterHalt(BULK_HALT_REASONS.blocked);
       case 'store_request_refused': throw new BulkWriterHalt(BULK_HALT_REASONS.storeRequestRefused);
@@ -832,7 +836,7 @@ export function externalWriter(client: ExternalClient, opts: {
     }
   };
   const readAnswer = async (key: string, fields: readonly string[]): Promise<{ image: ExternalImage; value: unknown } | 'foreign'> => {
-    const got = await call(() => io.read(key));
+    const got = await call(() => io.read(key), 'read');
     if (got.kind === 'not_found') return 'foreign';
     if (got.kind !== 'ok') throw new Error('read failed');
     const over = beforeOverFields(got.value, fields);
@@ -858,7 +862,8 @@ export function externalWriter(client: ExternalClient, opts: {
       // Each attempt reports its own send and its own refusal, so a 429 that is retried and
       // then times out leaves one send without a clear answer.
       const value = after.value as ExternalImage;
-      const got = await call(() => io.write(key, value, onSend, onRefused), accepted);
+      const got = await call(() => io.write(key, value, onSend, onRefused), 'write', accepted);
+      if (got.kind === 'unauthorized') throw new BulkForbiddenError();
       if (got.kind !== 'ok') throw new Error('write failed');
       accepted = true;
       // Read back once. When that fails the write stands; the undo then expects what was
