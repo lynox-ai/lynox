@@ -928,10 +928,13 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
     expect(nameOf(event('GET /api/workflows/:id/steps', '/api/workflows/w/steps'))).toBeUndefined();
   });
 
-  it('names a contact by the name in its route only where the CRM knows that exact name, asking nothing more of it', () => {
+  it('names a contact by the name in its route only where the CRM knows that exact name, asking no other store', () => {
     const asked: string[] = [];
+    const other: string[] = [];
     const known = (names: string[]): TrailNames => ({
-      thread: () => { throw new Error('asked'); }, mail: () => { throw new Error('asked'); }, workflow: () => { throw new Error('asked'); },
+      thread: (id) => { other.push(id); return undefined; }, mail: (id) => { other.push(id); return undefined; },
+      workflow: (id) => { other.push(id); return undefined; },
+      artifact: (id) => { other.push(id); return undefined; }, subject: (id) => { other.push(id); return undefined; },
       contact: (name) => { asked.push(name); return names.includes(name); },
     });
     const deals = (seg: string): TrailEvent => event('GET /api/crm/contacts/:name/deals', `/api/crm/contacts/${seg}/deals`);
@@ -952,6 +955,10 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
     // No lookup, or one that throws: no name.
     expect(nameOf(deals('Anna%20Muster'), { thread: () => undefined, mail: () => undefined, workflow: () => undefined })).toBeUndefined();
     expect(nameOf(deals('Anna%20Muster'), { ...crm, contact: () => { throw new Error('crm down'); } })).toBeUndefined();
+    // A masked address is not a name, even where the CRM would answer for the placeholder.
+    expect(nameOf(deals('<address>'), known(['<address>']))).toBeUndefined();
+    // No other store was asked for any of these.
+    expect(other).toEqual([]);
   });
 
   it('names a file by its path, without a lookup', () => {
@@ -960,8 +967,6 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
     expect(nameOf(event('GET /api/files/download', '/api/files/download?path=a.pdf'), none)).toBe('a.pdf');
     // Only the `path` value names the file, wherever it stands in the query.
     expect(nameOf(event('GET /api/files/read', '/api/files/read?other=x&path=a.md'), none)).toBe('a.md');
-    // A masked address is not a name.
-    expect(nameOf(event('GET /api/crm/contacts/:name/deals', '/api/crm/contacts/<address>/deals'), none)).toBeUndefined();
     expect(nameOf(event('GET /api/files/read', '/api/files/read'), none)).toBeUndefined();
   });
 

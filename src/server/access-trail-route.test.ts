@@ -385,6 +385,22 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     }
   });
 
+  it('names no contact while the CRM cannot answer, and asks it once per name for that answer', async () => {
+    for (const path of ['/api/crm/contacts/Una%20Down/deals', '/api/crm/contacts/Una%20Down/interactions']) {
+      await (await ask(path, mandateCookie)).arrayBuffer();
+    }
+    const spy = vi.spyOn(crmOf(), 'hasName').mockImplementation(() => { throw new Error('database is locked'); });
+    try {
+      const res = await ask('/api/access-trail', ownerCookie);
+      expect(res.status).toBe(200);
+      const una = ((await res.json()) as Page).entries.filter((e) => (e.target ?? '').startsWith('/api/crm/contacts/Una'));
+      expect(una.map((e) => e.name)).toEqual([undefined, undefined]);
+      expect(spy.mock.calls.filter((c) => c[0] === 'Una Down')).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('has a route for every read the view names, none refusing a mandate by its stance or scope', () => {
     // Only a refusal inside a handler (`_refuseUnlessOwner`) is not seen here; its row is written
     // with the id as sent like any refusal (the test above).

@@ -11757,7 +11757,12 @@ export class LynoxHTTPApi {
         },
         subject: (id) => engine.getSubjectStore()?.getSubject(id)?.name,
         contact: (name) => {
-          if (!contactKnown.has(name)) contactKnown.set(name, engine.getCRM()?.hasName(name) === true);
+          if (!contactKnown.has(name)) {
+            // A CRM that cannot answer now names nothing, and is not asked again for this answer.
+            let known = false;
+            try { known = engine.getCRM()?.hasName(name) === true; } catch { known = false; }
+            contactKnown.set(name, known);
+          }
           return contactKnown.get(name) === true;
         },
         thread: (id) => engine.getThreadStore()?.getThread(id)?.title,

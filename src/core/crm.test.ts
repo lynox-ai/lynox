@@ -482,6 +482,16 @@ describe('CRM', () => {
       for (const sql of prepared) {
         expect(sql, sql).toMatch(/^(SELECT \* FROM ds_collections WHERE name = \?|SELECT 1 FROM "ds_(contacts|deals|interactions)" WHERE "(name|contact_name)" = \? LIMIT 1)$/);
       }
+      // A collection or column name not of the stored form is not put into a query at all.
+      prepared.length = 0;
+      const again = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => { prepared.push(sql); return prepare(sql); });
+      try {
+        expect(ds.holdsValue('contacts" WHERE 1=1 --', 'name', 'Dana')).toBe(false);
+        expect(ds.holdsValue('contacts', 'name" OR 1=1 --', 'Dana')).toBe(false);
+        expect(prepared).toEqual([]);
+      } finally {
+        again.mockRestore();
+      }
     });
   });
 });
