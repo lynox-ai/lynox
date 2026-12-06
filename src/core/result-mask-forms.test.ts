@@ -222,7 +222,7 @@ describe('a stored JSON value is secret as a whole, but for the fields that only
     expect(hidden(alone, 'user-alone-placeholder')).toBe(true);
   });
 
-  it('an integer of six digits or more is masked; a port, a count, a listed field and a fraction are ordinary text', () => {
+  it('an integer of six digits or more is masked; a port, a count and a listed field are ordinary text', () => {
     const store = storeWith(JSON.stringify({ pin: 482913, port: 993, count: 99999, expires_at: 1767225600000, ratio: 1234567.5 }));
     expect(store.maskSecrets('pin 482913 here')).toBe('pin *** here');
     expect(store.maskSecrets('x4829130')).toBe('x4829130');
