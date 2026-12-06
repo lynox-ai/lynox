@@ -398,7 +398,15 @@ describe('PromptStore', () => {
       const wait = store.waitForSettled(id);
       let refused: unknown;
       wait.catch((err: unknown) => { refused = err; });
-      await vi.advanceTimersByTimeAsync(30_000); // the first expiry check
+      // A failed read that escapes the timer would throw the bare value out of the advance; catch it
+      // here so the test fails on an assert that names it, not on a value without a stack.
+      let escaped: unknown = 'nothing';
+      try {
+        await vi.advanceTimersByTimeAsync(30_000); // the first expiry check
+      } catch (err: unknown) {
+        escaped = err;
+      }
+      expect(escaped, 'the failed read does not escape the timer').toBe('nothing');
       expect(read, 'positive control: the timer read was made').toHaveBeenCalledTimes(2);
       expect(refused, 'refused with the thrown value itself').toBe(thrown);
       await vi.advanceTimersByTimeAsync(120_000);
