@@ -199,7 +199,7 @@ describe('a Shopify run\'s page', () => {
 		expect(box?.classList.contains('text-text')).toBe(true);
 	});
 
-	it('lets a field name\'s box break only after a hyphen, a dot or an underscore, never mid-word', async () => {
+	it('marks a field name\'s break points only after a dot or an underscore, not after a hyphen, and glues its colon on', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: 'workspace' });
 		const t1 = written(1, false);
 		targets = [{ ...t1, diff: { kind: 'fields', fields: [{ field: 'meta.regular-price_net', before: '', after: '15.00' }] } } as BulkTarget];
@@ -208,11 +208,18 @@ describe('a Shopify run\'s page', () => {
 		expect(box?.textContent).toBe('meta.regular-price_net');
 		// The cell breaks anywhere; the box does not inherit that and moves on as a whole.
 		expect(box?.classList.contains('inline-block')).toBe(true);
-		expect(box?.classList.contains('[overflow-wrap:normal]')).toBe(true);
+		// Only a part wider than the line alone breaks inside, so the name never runs past its box.
+		expect(box?.classList.contains('break-words')).toBe(true);
 		expect(box?.classList.contains('break-normal')).toBe(true);
-		// A break opportunity stands after each separator, and nowhere else.
+		expect(box?.classList.contains('whitespace-normal')).toBe(true);
+		// A break opportunity stands after the dot and the underscore, not after the hyphen.
 		const before = [...(box?.querySelectorAll('wbr') ?? [])].map((w) => w.previousSibling?.textContent);
-		expect(before).toEqual(['meta.', 'regular-', 'price_']);
+		expect(before).toEqual(['meta.', 'regular-price_']);
+		// The colon stands in the same unbreakable span as the box, right behind it.
+		const glue = box?.parentElement;
+		expect(glue?.classList.contains('whitespace-nowrap')).toBe(true);
+		expect(glue?.textContent).toBe('meta.regular-price_net:');
+		expect(target.querySelector('[data-testid="bulk-field-name"]')?.textContent?.trim()).toBe('meta.regular-price_net:');
 	});
 
 	it('a Shopify field\'s readable name stands as lynox\'s own word, without the value box (U-333)', async () => {

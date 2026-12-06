@@ -818,6 +818,14 @@ export function bulkKeyParts(key: string): string[] {
 	return key.split(/(?<=[-._])/);
 }
 
+/** A field name's parts, each a place its box may break after: an underscore or a dot, never a
+ *  hyphen, which stays with the character after it (U-387). A name longer than
+ *  {@link BULK_KEY_PARTS_MAX} stays whole. */
+export function bulkFieldNameParts(name: string): string[] {
+	if (name.length > BULK_KEY_PARTS_MAX) return [name];
+	return name.split(/(?<=[._])/);
+}
+
 /** At most this many characters of a refused link's domain on the page (U-311). */
 export const BULK_LINK_DOMAIN_SHOWN_MAX = 64;
 /** A refused link's domain as the page names it: visible as text, and cut with „…“ past
