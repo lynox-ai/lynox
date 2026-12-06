@@ -10,6 +10,8 @@ export interface BudgetNoteRef {
 	cap: 'daily' | 'monthly' | 'unknown';
 	limitUSD?: number;
 	spentUSD?: number;
+	/** The cap is the owner's own value, below the ceiling: named as theirs, with where it changes. */
+	own?: boolean;
 }
 
 /**
@@ -33,6 +35,7 @@ export function parseBudgetNoteRef(v: unknown): BudgetNoteRef | undefined {
 	const spentUSD = amount(r['spentUSD']);
 	if (limitUSD !== undefined) ref.limitUSD = limitUSD;
 	if (spentUSD !== undefined) ref.spentUSD = spentUSD;
+	if (r['own'] === true) ref.own = true;
 	return ref;
 }
 
@@ -125,14 +128,24 @@ export function budgetNoteLines(
 		else if (selfHosted === false) { lines.nextKey = 'chat.note.budget.support_if_stays'; lines.href = SUPPORT_MAILTO; lines.linkKey = 'chat.note.budget.link_support'; }
 		return lines;
 	}
+	const own = ref.own === true;
 	const lines: BudgetNoteLines = {
-		reasonKey: ref.cap === 'daily' ? 'chat.note.budget.daily' : 'chat.note.budget.monthly',
+		reasonKey: own
+			? (ref.cap === 'daily' ? 'chat.note.budget.own_daily' : 'chat.note.budget.own_monthly')
+			: (ref.cap === 'daily' ? 'chat.note.budget.daily' : 'chat.note.budget.monthly'),
 		reasonVars: {
 			limit: formatCapUSD(ref.limitUSD),
 			spent: formatSpentUSD(ref.spentUSD),
 			when: formatResetWhen(budgetResetAt(ref.cap, now), now, lang),
 		},
 	};
+	// An own cap: the owner changes it on the limits page on every tier that offers it; a mandate
+	// is told the owner can. A managed plan's page does not offer the caps, so no step there.
+	if (own) {
+		if (audience === 'self') { lines.nextKey = 'chat.note.budget.own_next_self'; lines.href = LIMITS_PAGE; lines.linkKey = 'chat.note.budget.link_limits'; }
+		else if (audience === 'owner') lines.nextKey = 'chat.note.budget.own_next_owner';
+		return lines;
+	}
 	if (audience === 'self' && selfHosted === true) { lines.nextKey = 'chat.note.budget.next_self'; lines.href = LIMITS_PAGE; lines.linkKey = 'chat.note.budget.link_limits'; }
 	else if (audience === 'owner') lines.nextKey = 'chat.note.budget.next_owner';
 	return lines;

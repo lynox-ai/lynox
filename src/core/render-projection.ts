@@ -137,6 +137,9 @@ export interface BudgetNoteRef {
   cap: 'daily' | 'monthly' | 'unknown';
   limitUSD?: number;
   spentUSD?: number;
+  /** The cap that stopped the run is the owner's own value, below the ceiling the environment
+   *  sets: the chat names it as the owner's own and where to change it. */
+  own?: boolean;
 }
 
 export interface RenderedMessage {

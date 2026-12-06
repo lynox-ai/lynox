@@ -117,6 +117,7 @@ import { acquireSlot, readSlot, sweepSlot, type HeldSlot } from '../core/export-
 import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
+import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from './cost-caps.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
 import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
@@ -9050,6 +9051,9 @@ export class LynoxHTTPApi {
           ? { tier: 'managed', contact_for_quotas: true }
           : limitsMod.getHardLimits(),
       };
+      // The spending caps' ceilings and who sets them, so the limits page can say that an own
+      // value holds only below them. Not on a managed plan, whose page does not offer the caps.
+      if (!isManagedTier) redacted['cost_caps'] = costCapViews(effectiveConfig, tier ?? undefined);
       // Whose session asks, as in `/api/approvals`. `PUT /api/config` is the owner's, so the
       // settings pages show a mandate the values as text instead of fields it cannot save.
       redacted['viewer'] = approvalScopeOf(this._principalOf(req))?.viewer ?? 'none';
@@ -9410,10 +9414,34 @@ export class LynoxHTTPApi {
       if ('confirm_custom_endpoint' in bodyObj) {
         delete bodyObj['confirm_custom_endpoint'];
       }
+      // An own spending cap sent as null is cleared, so the ceiling applies again: the schema
+      // takes numbers only, so the null is held here and applied at the merge below. Not on a
+      // managed plan, whose caps the lock gate keeps.
+      const tierForCaps = readEnvAlias('LYNOX_BILLING_TIER');
+      const clearedCostCaps: string[] = [];
+      if (!cpSuppliesLLMKey(tierForCaps)) {
+        for (const cap of COST_CAP_NAMES) {
+          const field = COST_CAP_FIELDS[cap];
+          if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
+        }
+      }
       const parsed = LynoxUserConfigSchema.safeParse(body);
       if (!parsed.success) {
         errorResponse(res, 400, `Invalid config: ${parsed.error.issues.map(i => i.message).join(', ')}`);
         return;
+      }
+      // An own spending cap: at most the ceiling the environment sets, and above 0. Only a CHANGE
+      // is checked, like the fields above: a stored value above a ceiling set later does not
+      // hold anyway (the lower one does) and must not block saving everything else.
+      if (!cpSuppliesLLMKey(tierForCaps)) {
+        const stored = readUserConfig();
+        for (const cap of COST_CAP_NAMES) {
+          const field = COST_CAP_FIELDS[cap];
+          const value = parsed.data[field];
+          if (value === undefined || value === stored[field]) continue;
+          const refusal = costCapRefusal(cap, value, stored, tierForCaps);
+          if (refusal !== null) { errorResponse(res, 400, refusal); return; }
+        }
       }
       // A page loaded before the Mistral move, or a stored value sent back unchanged, still names
       // Mistral's global endpoint. It is saved as the EU regional one, which the gates below and
@@ -9612,6 +9640,7 @@ export class LynoxHTTPApi {
           merged[key] = value;
         }
       }
+      for (const field of clearedCostCaps) delete merged[field];
       // Record the disclosure acceptance (dedup by host) into the durable config.
       if (acceptedHostToRecord) {
         const prior = Array.isArray(merged['accepted_custom_endpoints'])

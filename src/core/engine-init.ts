@@ -91,22 +91,70 @@ export function configureBudgetAndRateLimits(
   configureEgressPolicy(userConfig, toolContext);
 }
 
+/** A spending cap the owner can set, with the environment variable that sets its ceiling. */
+export type CostCapName = 'session' | BudgetCapName;
+
+export const COST_CAP_ENV: Readonly<Record<CostCapName, string>> = {
+  session: 'LYNOX_MAX_SESSION_COST_USD',
+  daily: 'LYNOX_MAX_DAILY_COST_USD',
+  monthly: 'LYNOX_MAX_MONTHLY_COST_USD',
+};
+
+const COST_CAP_FIELD = {
+  session: 'max_session_cost_usd',
+  daily: 'max_daily_cost_usd',
+  monthly: 'max_monthly_cost_usd',
+} as const satisfies Record<CostCapName, keyof LynoxUserConfig>;
+
 /**
- * The session/daily/monthly caps for this config. An environment variable wins over the
- * config value and is recorded as such (`setByEnv`), so a stop can tell whether the owner
- * can raise the cap in the settings at all.
+ * One cap as it applies: the ceiling the environment sets (on a control-plane instance its plan,
+ * on a self-hosted one its operator), the owner's own value from the config, and which of the two
+ * holds. The lower one holds: an own value can only take the cap down, never above the ceiling.
+ * Without a ceiling the own value alone holds, as before ceilings existed.
+ */
+export interface CostCapState {
+  ceilingUSD: number | undefined;
+  ownUSD: number | undefined;
+  appliesUSD: number | undefined;
+  /** The own value is the one that holds (it is set, and no ceiling is lower). */
+  ownHolds: boolean;
+}
+
+/** An own value as the config holds it: a number, or nothing. */
+function ownValue(v: unknown): number | undefined {
+  return typeof v === 'number' && !Number.isNaN(v) ? v : undefined;
+}
+
+export function costCapState(userConfig: LynoxUserConfig, cap: CostCapName): CostCapState {
+  const ceilingUSD = envFloat(COST_CAP_ENV[cap]);
+  const ownUSD = ownValue(userConfig[COST_CAP_FIELD[cap]]);
+  if (ownUSD === undefined) return { ceilingUSD, ownUSD, appliesUSD: ceilingUSD, ownHolds: false };
+  if (ceilingUSD === undefined || ownUSD < ceilingUSD) return { ceilingUSD, ownUSD, appliesUSD: ownUSD, ownHolds: true };
+  return { ceilingUSD, ownUSD, appliesUSD: ceilingUSD, ownHolds: false };
+}
+
+/**
+ * The session/daily/monthly caps for this config: per cap the lower of the environment's ceiling
+ * and the owner's own value ({@link costCapState}). Recorded with it: which caps have a ceiling
+ * (`setByEnv`) and where the owner's own value holds (`ownCaps`), so a stop can name the cap that
+ * stopped it and whether the owner can change it.
  */
 export function budgetCapsFromConfig(userConfig: LynoxUserConfig): PersistentCaps {
-  const dailyEnv = envFloat('LYNOX_MAX_DAILY_COST_USD');
-  const monthlyEnv = envFloat('LYNOX_MAX_MONTHLY_COST_USD');
+  const session = costCapState(userConfig, 'session');
+  const daily = costCapState(userConfig, 'daily');
+  const monthly = costCapState(userConfig, 'monthly');
   const setByEnv: BudgetCapName[] = [];
-  if (dailyEnv !== undefined) setByEnv.push('daily');
-  if (monthlyEnv !== undefined) setByEnv.push('monthly');
+  if (daily.ceilingUSD !== undefined) setByEnv.push('daily');
+  if (monthly.ceilingUSD !== undefined) setByEnv.push('monthly');
+  const ownCaps: BudgetCapName[] = [];
+  if (daily.ownHolds) ownCaps.push('daily');
+  if (monthly.ownHolds) ownCaps.push('monthly');
   return {
-    sessionCapUSD: envFloat('LYNOX_MAX_SESSION_COST_USD') ?? userConfig.max_session_cost_usd,
-    dailyCapUSD: dailyEnv ?? userConfig.max_daily_cost_usd,
-    monthlyCapUSD: monthlyEnv ?? userConfig.max_monthly_cost_usd,
+    sessionCapUSD: session.appliesUSD,
+    dailyCapUSD: daily.appliesUSD,
+    monthlyCapUSD: monthly.appliesUSD,
     setByEnv,
+    ownCaps,
   };
 }
 
