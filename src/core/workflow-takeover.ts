@@ -28,8 +28,7 @@ import { connectionShown } from './profile-secret-view.js';
 import { stampFromRow } from './plan-stamp.js';
 import {
   MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, creatorCovered, editorCovered, isMandateTag, planAuthorshipOf, principalHasEnded, principalTag,
-  type RequestPrincipal,
-} from './request-principal.js';
+  type RequestPrincipal, shownMandateEmail, isErasedMandateEmail } from './request-principal.js';
 import {
   COVER_FROM_MARKS, commitTakeover, coverAuditTarget, coverEffects, marksOf, release, releasedForDigest,
   workflowConfirmedAt, workflowCover, workflowRowOf,
@@ -228,11 +227,11 @@ export function workflowTakeoverOf(deps: WorkflowTakeoverDeps, wfId: string): Wo
     if (!isMandateTag(m.tag) || m.covered) continue;
     const email = m.tag!.slice(MANDATE_TAG_PREFIX.length);
     if (m.id === null || m.id === '') {
-      marks.push({ name: email, role: m.role, ended: true, undetermined: true });
+      marks.push({ name: shownMandateEmail(email), role: m.role, ended: true, undetermined: true });
       continue;
     }
     grantEmail.set(m.id, email);
-    marks.push({ name: email, role: m.role, ended: principalHasEnded({ kind: 'mandate', email, mandateId: m.id }, isLive) });
+    marks.push({ name: shownMandateEmail(email), role: m.role, ended: principalHasEnded({ kind: 'mandate', email, mandateId: m.id }, isLive) });
   }
   const coveredMandates = [...grantEmail.keys()].sort();
 
@@ -267,7 +266,8 @@ export function workflowTakeoverOf(deps: WorkflowTakeoverDeps, wfId: string): Wo
       if (!isMandateConnection(p) || grant === undefined) continue;
       const by = grantEmail.get(grant);
       // The provider is read here, with the rest: a profile gone or moved by the commit is `changed`.
-      if (by !== undefined) connections.push({ profileId: p.id, grant, provider: connectionShown(p).provider, account: p.oauth_grant?.account?.label ?? null, by });
+      // A person an erasure took the address of is named by neither address nor account.
+      if (by !== undefined) connections.push({ profileId: p.id, grant, provider: connectionShown(p).provider, account: isErasedMandateEmail(by) ? null : p.oauth_grant?.account?.label ?? null, by: shownMandateEmail(by) });
     }
     connections.sort((a, b) => (a.profileId < b.profileId ? -1 : a.profileId > b.profileId ? 1 : 0));
     // A step whose target can be read off its call is marked when that target is a mandate's

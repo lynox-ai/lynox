@@ -113,8 +113,8 @@ describe('person erasure', () => {
     const p = preview(f, f.anna);
     const r = erased(erasePerson(f.deps, { subjectId: f.anna, plan: p.plan, entryIds: [], memoryIds: [] }));
     expect(r.erased).toBe(true);
-    expect(r.done).toEqual(['durable_knowledge', 'memories_legacy', 'memories_engine', 'subject']);
-    expect(r.counts).toEqual({ entries: 1, memories: 1, legacyEntities: 0, subjects: 1 });
+    expect(r.done).toEqual(['durable_knowledge', 'memories_legacy', 'memories_engine', 'plan_marks', 'subject']);
+    expect(r.counts).toEqual({ entries: 1, memories: 1, legacyEntities: 0, subjects: 1, plans: 0 });
     expect(entryExists(f, f.annaEntry)).toBe(false);
     expect(f.layer.getDb().getMemory(f.annaMemory)).toBeNull();
     expect(f.stubs.getStub(f.annaMemory)).toBeNull();
@@ -308,7 +308,7 @@ describe('person erasure', () => {
     const p = preview(f, f.anna);
     vi.spyOn(f.subjects, 'eraseSubject').mockImplementationOnce(() => { throw new Error('constraint failed'); });
     const r = erased(erasePerson(f.deps, { subjectId: f.anna, plan: p.plan, entryIds: [], memoryIds: [] }));
-    expect(r).toMatchObject({ erased: false, done: ['durable_knowledge', 'memories_legacy', 'memories_engine'], failed: 'subject' });
+    expect(r).toMatchObject({ erased: false, done: ['durable_knowledge', 'memories_legacy', 'memories_engine', 'plan_marks'], failed: 'subject' });
     expect(subjectExists(f, f.anna)).toBe(true);
     const again = preview(f, f.anna);
     expect(erased(erasePerson(f.deps, { subjectId: f.anna, plan: again.plan, entryIds: [], memoryIds: [] })).erased).toBe(true);

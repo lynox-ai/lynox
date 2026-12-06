@@ -118,7 +118,7 @@ import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, shownMandateEmail, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -531,8 +531,8 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
   return {
     ...rest,
     paused,
-    paused_who: entries.map((e) => e.email),
-    paused_ended: entries.map((e) => ({ email: e.email, reason: e.reason, ends_at: new Date(e.endsAt * 1000).toISOString(), warned: e.warned === true })),
+    paused_who: entries.map((e) => shownMandateEmail(e.email)),
+    paused_ended: entries.map((e) => ({ email: shownMandateEmail(e.email), reason: e.reason, ends_at: new Date(e.endsAt * 1000).toISOString(), warned: e.warned === true })),
   };
 }
 
@@ -3241,7 +3241,7 @@ export class LynoxHTTPApi {
     if (plan.unreadable || plan.of === undefined) return { listed: null, by: null, workflow };
     return {
       listed: { wf: plan.workflowConfirmedAt, entries: stampEntriesFor(plan.of, apiStore, engine.getMandateEnds() ?? null) },
-      by: plan.of.email,
+      by: shownMandateEmail(plan.of.email),
       workflow,
     };
   }
@@ -9970,7 +9970,7 @@ export class LynoxHTTPApi {
             const ended = this._workflowAuthorEnded(runAs);
             // A mark without a grant id cannot tell whose access it was: the view names no one then.
             const undetermined = runAs.mandateId === undefined ? { undetermined: true as const } : {};
-            return { runs_as: { person: runAs.email, ended, ...undetermined, ...(ended ? { covered_by_takeover: coveredCount(row.id) } : {}) } };
+            return { runs_as: { person: shownMandateEmail(runAs.email), ended, ...undetermined, ...(ended ? { covered_by_takeover: coveredCount(row.id) } : {}) } };
           })(),
         });
       }
@@ -10091,7 +10091,7 @@ export class LynoxHTTPApi {
       // unreadable, before any step: the same answer as no row.
       const runAs = workflowRunsAs(plannedForRun === undefined ? undefined : authorshipOrNone(() => history.getWorkflowAuthorship(plannedForRun.id)));
       if (principalHasEnded(runAs, (id) => this._mandateLive(id))) {
-        errorResponse(res, 403, WORKFLOW_ENDED_REFUSAL, 'author_ended', { runs_as: runAs.kind === 'mandate' ? runAs.email : null });
+        errorResponse(res, 403, WORKFLOW_ENDED_REFUSAL, 'author_ended', { runs_as: runAs.kind === 'mandate' ? shownMandateEmail(runAs.email) : null });
         return;
       }
       // Loaded BEFORE the claim is taken, and that order is load-bearing: this was the one
@@ -11254,7 +11254,8 @@ export class LynoxHTTPApi {
       const { connectionBy, ...preview } = out.preview;
       const connections = out.preview.connections.flatMap((e, i) => {
         const p = known.get(e.profile);
-        return p === undefined ? [] : [{ id: p.id, profile: p.name, provider: connectionShown(p).provider, account: p.oauth_grant?.account?.label ?? null, by: connectionBy[i] ?? null }];
+        // `''`: a person an erasure took the address of; their account label is not shown either.
+        return p === undefined ? [] : [{ id: p.id, profile: p.name, provider: connectionShown(p).provider, account: connectionBy[i] === '' ? null : p.oauth_grant?.account?.label ?? null, by: connectionBy[i] ?? null }];
       });
       jsonResponse(res, 200, { ...preview, connections, refusal: null });
     }, ownerOnly('see what taking over a plan would do')));

@@ -16,6 +16,7 @@ export const PERSON_ERASURE_NOT_COVERED = [
 	'crm_records',
 	'flat_file_memory',
 	'tasks_and_automations',
+	'access_holder_marks',
 	'change_ledger',
 	'other_relationships',
 	'files',
@@ -25,7 +26,7 @@ export const PERSON_ERASURE_NOT_COVERED = [
 ] as const;
 export type PersonErasureNotCovered = (typeof PERSON_ERASURE_NOT_COVERED)[number];
 
-export type PersonErasureStep = 'durable_knowledge' | 'memories_legacy' | 'memories_engine' | 'subject';
+export type PersonErasureStep = 'durable_knowledge' | 'memories_legacy' | 'memories_engine' | 'plan_marks' | 'subject';
 
 export interface PersonErasureEntry {
 	id: string;
@@ -65,7 +66,7 @@ export interface PersonErasureResult {
 	failed: PersonErasureStep | null;
 	subjectId: string;
 	scrubbed: boolean;
-	counts: { entries: number; memories: number; legacyEntities: number; subjects: number };
+	counts: { entries: number; memories: number; legacyEntities: number; subjects: number; plans?: number | undefined };
 	left: { entries: number; memories: number; legacyEntities: number; blocks: Array<'profile' | 'playbook'> };
 	notCovered: PersonErasureNotCovered[];
 	/** Set-aside copies of the databases it deletes in (names only); `null` when they could not be listed. */

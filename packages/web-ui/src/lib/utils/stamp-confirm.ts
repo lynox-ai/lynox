@@ -143,7 +143,8 @@ function connectionText(c: StampPreview['connections'][number]): string {
  */
 export function connectionsParts(p: StampPreview): { lead: string; items: string[] } | null {
 	if (p.connections.length === 0) return null;
-	const vars = { person: says(p.by) ? foreignValue(p.by) : t('takeover.connection_someone') };
+	// `''`: a person an erasure took the address of, named by lynox's description in the same box (U-574).
+	const vars = { person: says(p.by) ? foreignValue(p.by) : p.by === '' ? foreignValue(t('mandate.deleted')) : t('takeover.connection_someone') };
 	const template = t('stamp.connections');
 	const at = template.indexOf('{connections}');
 	const texts = p.connections.map(connectionText);

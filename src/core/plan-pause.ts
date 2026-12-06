@@ -18,7 +18,7 @@
 import type Database from 'better-sqlite3';
 import type { NotificationMessage } from './notification-router.js';
 import type { NoticeLanguage } from './notice-language.js';
-import type { RequestPrincipal } from './request-principal.js';
+import { isErasedMandateEmail, type RequestPrincipal } from './request-principal.js';
 import {
   MANDATE_TAG_PREFIX, creatorCovered, editorCovered, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate, planMembers, principalHasEnded,
 } from './request-principal.js';
@@ -738,7 +738,7 @@ export function pauseNotice(entry: PausedFor, count: number, warned: 'all' | 'so
       : `${name} had access until ${dateOf(entry.endsAt)}. ${String(count)} plans in which they created or changed something are paused. The plans run again only once you take them over, even if the access has since been extended.${noAdvance}`);
   return {
     title: count === 1 ? '⏸ A plan is paused' : `⏸ ${String(count)} plans are paused`,
-    body: fitName(entry.email, body),
+    body: fitName(noticeName(entry.email, 'en'), body),
     priority: 'high',
     // The owner's devices only: the notice names a helper and how their access ended, which no
     // other helper is told (the list keeps `paused_who` to the owner too).
@@ -757,6 +757,15 @@ export const PAUSE_NOTICE_BODY_MAX = 240;
 
 /** The longest title a push carries: `web-push-channel.ts` cuts there too. */
 export const PAUSE_NOTICE_TITLE_MAX = 64;
+
+/**
+ * The name a notice gives a member: the address, or, for a person an erasure took the address of,
+ * a description in the place of a name. Never the pseudonym.
+ */
+function noticeName(email: string, lang: NoticeLanguage): string {
+  if (!isErasedMandateEmail(email)) return email;
+  return lang === 'de' ? 'einer gelöschten Person' : 'A deleted person';
+}
 
 function fitName(name: string, body: (name: string) => string, max: number = PAUSE_NOTICE_BODY_MAX): string {
   const full = body(name);
@@ -778,7 +787,7 @@ function pauseNoticeDe(entry: PausedFor, count: number, warned: 'all' | 'some' |
       ? `Eingetragenes Ende: ${dateIn(entry.endsAt, 'de')}. Ein Plan, in dem die Person etwas angelegt oder geändert hat, ist pausiert. Er läuft erst nach deiner Übernahme wieder, auch wenn der Zugang verlängert wurde.${noAdvance}`
       : `Eingetragenes Ende: ${dateIn(entry.endsAt, 'de')}. ${n} Pläne, in denen die Person etwas angelegt oder geändert hat, sind pausiert. Sie laufen erst nach deiner Übernahme wieder, auch wenn der Zugang verlängert wurde.${noAdvance}`);
   return {
-    title: fitName(entry.email, (name) => (count === 1 ? `⏸ Plan pausiert: Zugang von ${name}` : `⏸ ${n} Pläne pausiert: Zugang von ${name}`), PAUSE_NOTICE_TITLE_MAX),
+    title: fitName(noticeName(entry.email, 'de'), (name) => (count === 1 ? `⏸ Plan pausiert: Zugang von ${name}` : `⏸ ${n} Pläne pausiert: Zugang von ${name}`), PAUSE_NOTICE_TITLE_MAX),
     body,
     ...ownerOnly,
     data: Object.freeze({ pausedPlans: '1' }),
@@ -929,7 +938,7 @@ export function advanceWarning(email: string, endsAt: number, count: number, mor
     const plans = count === 1 ? (more ? 'pausiert noch ein Plan, in dem' : 'pausiert ein Plan, in dem') : `pausieren ${n} Pläne, in denen`;
     const after = count === 1 ? 'Pausiert er, kannst du ihn übernehmen.' : 'Pausieren sie, kannst du sie übernehmen.';
     return {
-      title: fitName(email, (name) => (count === 1 ? `Plan pausiert bald: Zugang von ${name}` : `${n} Pläne pausieren bald: Zugang von ${name}`), PAUSE_NOTICE_TITLE_MAX),
+      title: fitName(noticeName(email, 'de'), (name) => (count === 1 ? `Plan pausiert bald: Zugang von ${name}` : `${n} Pläne pausieren bald: Zugang von ${name}`), PAUSE_NOTICE_TITLE_MAX),
       body: `Zugang bis ${dateIn(endsAt, 'de')}. Dann ${plans} die Person etwas angelegt oder geändert hat, auch wenn du den Zugang verlängert hast, es sei denn, die Person meldet sich vorher einmal an. ${after}`,
       ...ownerOnly,
     };
@@ -940,7 +949,7 @@ export function advanceWarning(email: string, endsAt: number, count: number, mor
     `${name} has access until ${dateOf(endsAt)}. Then ${plans} in which they created or changed something will pause, even if you extended the access, unless they sign in once before then. Once paused, you can take ${them} over.`;
   return {
     title: count === 1 ? 'A plan will pause soon' : 'Plans will pause soon',
-    body: fitName(email, body),
+    body: fitName(noticeName(email, 'en'), body),
     priority: 'high',
     // The owner's devices only, like the pause notice: it names a helper and when their access ends.
     audience: 'owner',
