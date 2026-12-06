@@ -1998,6 +1998,24 @@ function requeueHeldInThread(sid: string, turn: TurnStart, task: string, files: 
  *  at most; then it is failed, for a tap. */
 const TURN_KEY_MAX_WAITS = 30;
 
+/** How long one send of a turn waits for the headers of its answer. Only that wait: once the
+ *  headers are in, the answer's body (the run's stream) has its own handling. */
+export const RUN_SEND_HEADERS_MS = 60_000;
+
+/** The same bound for a send that carries files: their upload is part of the wait. */
+export const RUN_SEND_HEADERS_FILES_MS = 300_000;
+
+/** The longest wait a rate limit's Retry-After gets before the one send again. */
+export const RUN_RETRY_AFTER_MAX_MS = 30_000;
+
+/** The wait a rate limit's Retry-After (seconds) names: 5 s when it names none a number can be
+ *  read from, never less than nothing, and never more than RUN_RETRY_AFTER_MAX_MS. */
+export function retryAfterWaitMs(header: string | null): number {
+	const seconds = Number.parseInt(header ?? '', 10);
+	if (!Number.isFinite(seconds) || seconds < 0) return 5_000;
+	return Math.min(seconds * 1000, RUN_RETRY_AFTER_MAX_MS);
+}
+
 /** The wait before such a send, as the server names it (`retryAfterMs`), within sane bounds. */
 function turnKeyWaitMs(retryAfterMs: number | undefined): number {
 	if (retryAfterMs === undefined || !Number.isFinite(retryAfterMs)) return 1000;
@@ -2139,11 +2157,27 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// `[Now: …]` marker so scheduled times render in user wallclock, not UTC.
 	if (USER_TIMEZONE) payload['tz'] = USER_TIMEZONE;
 
-	let res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify(payload)
-	});
+	// Each send of this turn ends when the headers of its answer do not come in RUN_SEND_HEADERS_MS,
+	// or RUN_SEND_HEADERS_FILES_MS when it carries files, whose upload is part of the wait. It then
+	// fails as a send without an answer does. Once the headers are in, nothing here cuts the body.
+	const headersMs = files !== undefined && files.length > 0 ? RUN_SEND_HEADERS_FILES_MS : RUN_SEND_HEADERS_MS;
+	const sendRun = async (): Promise<Response> => {
+		const own = new AbortController();
+		// run-group-starter: the bound on one send's wait for the headers of its answer.
+		const timer = setTimeout(() => own.abort(), headersMs);
+		try {
+			return await fetch(`${getApiBase()}/sessions/${sid}/run`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(payload),
+				signal: own.signal,
+			});
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+
+	let res = await sendRun();
 
 	// Session record missing (e.g. after container restart, eviction) —
 	// recreate via the resume path and retry. Without `resumeThreadId`, the
@@ -2163,25 +2197,16 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			}
 			throw err;
 		}
-		res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
+		res = await sendRun();
 	}
 
-	// Rate limited — show feedback, wait, and retry once
+	// Rate limited — show feedback, wait (at most RUN_RETRY_AFTER_MAX_MS), and retry once
 	if (res.status === 429 && !retried) {
-		const retryAfter = parseInt(res.headers.get('Retry-After') ?? '5', 10);
 		retryStatus = { attempt: 1, maxAttempts: 1 };
-		await new Promise(r => setTimeout(r, retryAfter * 1000));
+		await new Promise(r => setTimeout(r, retryAfterWaitMs(res.headers.get('Retry-After'))));
 		retryStatus = null;
 		retried = true;
-		res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
+		res = await sendRun();
 	}
 
 	// Provider error (502/503) — retry once after 2s (Vertex AI cold start). Not the server's own
@@ -2196,11 +2221,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		await new Promise(r => setTimeout(r, 2000));
 		retryStatus = null;
 		retried = true;
-		res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
+		res = await sendRun();
 	}
 
 	// The answers to this message's key (`client_key`): the same message is running, is being
