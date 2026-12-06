@@ -1375,6 +1375,9 @@ describe('going on from a run that halted', () => {
 	describe('a run halted because the lynox team turned bulk runs off', () => {
 		const WROTE_DE = 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten.';
 		const WROTE_EN = 'The lynox team turned off bulk runs for this instance, so the run is halted.';
+		// An undo that is not atomic says it is the undo that halted.
+		const UNDO_DE = 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist die Rücknahme angehalten.';
+		const UNDO_EN = 'The lynox team turned off bulk runs for this instance, so the undo is halted.';
 
 		it('a write run: its cause, the step to continue, writing on offered, no support link', () => {
 			const run = w('bulkRunsOff', { failed: 0, failedOnce: 0 });
@@ -1404,8 +1407,8 @@ describe('going on from a run that halted', () => {
 
 		it('an undo: its own second line', () => {
 			const run = w('bulkRunsOff', { kind: 'undo', failed: 0, failedOnce: 0 });
-			expect(bulkResumeText(run, true, DE, false)!.cause).toBe(`${WROTE_DE} Was die Rücknahme schon zurückgenommen hat, bleibt so.`);
-			expect(bulkResumeText(run, true, EN, false)!.cause).toBe(`${WROTE_EN} What the undo already took back stays as it is.`);
+			expect(bulkResumeText(run, true, DE, false)!.cause).toBe(`${UNDO_DE} Was die Rücknahme schon zurückgenommen hat, bleibt so.`);
+			expect(bulkResumeText(run, true, EN, false)!.cause).toBe(`${UNDO_EN} What the undo already took back stays as it is.`);
 			expect(bulkResumeText(run, true, DE, false)!.before).toBe('Massenläufe laufen hier wieder. Du kannst fortsetzen.');
 		});
 
@@ -1459,7 +1462,7 @@ describe('going on from a run that halted', () => {
 			const UNDO_KEPT = { de: 'Was die Rücknahme schon zurückgenommen hat, bleibt so.', en: 'What the undo already took back stays as it is.' } as const;
 			const wrote = { failed: 0, failedOnce: 0, applied: 3, heads: undefined };
 			const none = { failed: 0, failedOnce: 0, applied: 0, heads: undefined };
-			for (const [lang, i, first] of [['de', DE, WROTE_DE], ['en', EN, WROTE_EN]] as const) {
+			for (const [lang, i, first, undoFirst] of [['de', DE, WROTE_DE, UNDO_DE], ['en', EN, WROTE_EN, UNDO_EN]] as const) {
 				// A write run with something written: the block says „Was schon geschrieben ist, bleibt.“
 				const written = any('bulkRunsOff', wrote);
 				expect(bulkResumeText(written, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_write'));
@@ -1487,20 +1490,49 @@ describe('going on from a run that halted', () => {
 				// An undo with something taken back: its block says „Was schon zurückgenommen ist, bleibt so.“
 				const undo = any('bulkRunsOff', { ...wrote, kind: 'undo' });
 				expect(bulkResumeText(undo, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo'));
-				expect(bulkHaltCause(undo, true, null, i), lang).toBe(first);
+				expect(bulkHaltCause(undo, true, null, i), lang).toBe(undoFirst);
+				// A mandate sees no block: the undo's sentence stays, and the step after it.
+				expect(bulkHaltCause(undo, true, null, bulkMandateI18n(i), true), lang).toBe(`${undoFirst} ${UNDO_KEPT[lang]} ${i.t('bulk.halt.bulkRunsOff_before_mandate')}`);
 				const undoNone = any('bulkRunsOff', { ...none, kind: 'undo' });
 				// Under its maximum, capped: the same for an undo.
 				const undoCapped = any('bulkRunsOff', { ...wrote, kind: 'undo', resumeTries: 2, resumeOpen: 5 });
 				expect(bulkResumeText(undoCapped, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo_capped'));
-				expect(bulkHaltCause(undoCapped, true, null, i), lang).toBe(first);
+				expect(bulkHaltCause(undoCapped, true, null, i), lang).toBe(undoFirst);
 				// Refused as stale, the page says what the undo took back under the refusal: the cause leaves it out;
 				// refused otherwise, or with nothing taken back, the cause keeps it.
-				expect(bulkHaltCause(undo, true, null, i, false, true, true), lang).toBe(first);
-				expect(bulkHaltCause(undo, true, null, i, false, true, false), lang).toBe(`${first} ${UNDO_KEPT[lang]}`);
-				expect(bulkHaltCause(undoNone, true, null, i, false, true, true), lang).toBe(`${first} ${UNDO_KEPT[lang]}`);
+				expect(bulkHaltCause(undo, true, null, i, false, true, true), lang).toBe(undoFirst);
+				expect(bulkHaltCause(undo, true, null, i, false, true, false), lang).toBe(`${undoFirst} ${UNDO_KEPT[lang]}`);
+				expect(bulkHaltCause(undoNone, true, null, i, false, true, true), lang).toBe(`${undoFirst} ${UNDO_KEPT[lang]}`);
 				// An undo with nothing taken back yet: the sentence stays.
 				expect(bulkResumeText(undoNone, true, i, false)!.kept, lang).toBe(i.t('bulk.resume.kept_undo_none'));
-				expect(bulkHaltCause(undoNone, true, null, i), lang).toBe(`${first} ${UNDO_KEPT[lang]}`);
+				expect(bulkHaltCause(undoNone, true, null, i), lang).toBe(`${undoFirst} ${UNDO_KEPT[lang]}`);
+			}
+		});
+
+		// A session whose owner is not known yet reads the plain sentences (no mandate's wording), and no
+		// one is asked to plan: only that bulk runs work again, as for a mandate.
+		it('asks no one whose owner is not known to plan an atomic run or undo again, only that bulk runs work here again', () => {
+			const RUN = {
+				de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts.',
+				en: 'The lynox team turned off bulk runs for this instance. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed.',
+			} as const;
+			const UNDO = {
+				de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil diese Rücknahme nur ganz oder gar nicht gelten soll, hat lynox wiederhergestellt, was sie schon zurückgenommen hatte. Geändert ist nichts.',
+				en: 'The lynox team turned off bulk runs for this instance. Because this undo is meant to apply completely or not at all, lynox restored what it had already taken back. Nothing is changed.',
+			} as const;
+			const AGAIN = { de: 'Massenläufe laufen hier wieder.', en: 'Bulk runs work here again.' } as const;
+			for (const [lang, i] of [['de', DE], ['en', EN]] as const) {
+				const atomic = any('atomicOffRolledBack', { phase: 'aborted' });
+				expect(bulkHaltCause(atomic, true, null, i, true), lang).toBe(`${RUN[lang]} ${AGAIN[lang]}`);
+				const atomicUndo = any('atomicOffRolledBack', { phase: 'aborted', kind: 'undo' });
+				expect(bulkHaltCause(atomicUndo, true, null, i, true), lang).toBe(`${UNDO[lang]} ${AGAIN[lang]}`);
+				const left = any('atomicOffRollbackIncomplete', { phase: 'aborted' });
+				expect(bulkHaltCause(left, true, null, i, true), lang).toBe(`${RUN[lang].split('. ')[0]}. ${i.t('bulk.halt.atomicRollbackIncomplete')} ${AGAIN[lang]}`);
+				const leftUndo = any('atomicOffRollbackIncomplete', { phase: 'aborted', kind: 'undo' });
+				expect(bulkHaltCause(leftUndo, true, null, i, true), lang).toBe(`${RUN[lang].split('. ')[0]}. ${i.t('bulk.halt.atomicRollbackIncomplete')} ${AGAIN[lang]}`);
+				for (const run of [atomic, atomicUndo, left, leftUndo]) expect(bulkHaltCause(run, true, null, i, true), lang).not.toMatch(/neu zu planen|plan the (run|undo) again/);
+				// The owner, known, is asked to plan again.
+				expect(bulkHaltCause(atomic, true, null, i), lang).toMatch(/neu zu planen|plan the run again/);
 			}
 		});
 

@@ -85,6 +85,7 @@ const supportLinks = (): number => [...target.querySelectorAll('a')].filter((a) 
 const SAID = {
 	de: {
 		first: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten.',
+		undoFirst: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist die Rücknahme angehalten.',
 		cause: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten. Was er schon geschrieben hat, bleibt so.',
 		step: 'Massenläufe laufen hier wieder. Du kannst fortsetzen.',
 		atomic: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet. Weil dieser Lauf nur ganz oder gar nicht gelten soll, hat lynox alles zurückgenommen. Geändert ist nichts. Massenläufe laufen hier wieder. Bitte lynox im Chat, den Lauf neu zu planen.',
@@ -93,6 +94,7 @@ const SAID = {
 	},
 	en: {
 		first: 'The lynox team turned off bulk runs for this instance, so the run is halted.',
+		undoFirst: 'The lynox team turned off bulk runs for this instance, so the undo is halted.',
 		cause: 'The lynox team turned off bulk runs for this instance, so the run is halted. What it already wrote stays as it is.',
 		step: 'Bulk runs work here again. You can continue.',
 		atomic: 'The lynox team turned off bulk runs for this instance. Because this run is meant to apply completely or not at all, lynox took everything back. Nothing is changed. Bulk runs work here again. Ask lynox in the chat to plan the run again.',
@@ -145,7 +147,7 @@ describe('a run halted because the lynox team turned bulk runs off', () => {
 			await settle();
 			expect(target.querySelector('[data-testid="bulk-resume-hopeless"]')?.textContent?.trim()).toBe(t('bulk.resume.refused.undo_stale'));
 			expect(target.querySelector('[data-testid="bulk-resume-kept"]')?.textContent?.trim()).toBe(t('bulk.resume.kept_undo_stays'));
-			expect(cause()).toBe(SAID[lang].first);
+			expect(cause()).toBe(SAID[lang].undoFirst);
 			expect(target.textContent!.split(lang === 'de' ? 'bleibt so' : 'stays').length - 1).toBe(1);
 		});
 
@@ -156,6 +158,15 @@ describe('a run halted because the lynox team turned bulk runs off', () => {
 			expect(cause()).toBe(`${SAID[lang].cause} ${SAID[lang].mandate}`);
 			expect([...target.querySelectorAll('button')].some((b) => b.textContent?.trim() === t('bulk.resume.write'))).toBe(false);
 			expect(target.textContent).not.toContain(t('bulk.resume.kept_write'));
+		});
+
+		it(`asks no one whose owner is not known to plan an atomic run again, only that bulk runs work here again, in ${lang}`, async () => {
+			setLocale(lang);
+			viewer = null;
+			run = makeRun({ phase: 'aborted', atomic: true, haltKey: 'atomicOffRolledBack', haltReason: 'x', applied: 0 });
+			await render();
+			expect(cause()).toBe(`${SAID[lang].atomic.slice(0, SAID[lang].atomic.indexOf(lang === 'de' ? ' Massenläufe laufen' : ' Bulk runs work'))} ${SAID[lang].mandate}`);
+			expect(target.textContent).not.toMatch(/neu zu planen|plan the run again/);
 		});
 
 		it(`tells a mandate only that bulk runs work here again, in ${lang}`, async () => {

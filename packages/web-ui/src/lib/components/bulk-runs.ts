@@ -1753,15 +1753,23 @@ const BULK_ROLLED_BACK_OFF = new Set(['atomicOffRolledBack', 'atomicOffRollbackI
 /** The page's own sentence for an atomic run that rolled back, and whether the rollback left
  *  targets to mark. Null for any other run: it keeps the other sentences or the engine's reason.
  *  A rolled-back run offers no way on: it is aborted, so neither writing on nor an undo applies. */
-export function bulkRollbackText(run: Pick<BulkRun, 'phase' | 'haltKey'> & Partial<Pick<BulkRun, 'kind'>>, i18n: BulkI18n): { cause: string; incomplete: boolean } | null {
+export function bulkRollbackText(
+	run: Pick<BulkRun, 'phase' | 'haltKey'> & Partial<Pick<BulkRun, 'kind'>>,
+	i18n: BulkI18n,
+	/** A session the page offers no act (a mandate's, or one whose owner is not known yet): it is
+	 *  asked to plan nothing, so the lynox team's off reads only that bulk runs work again. */
+	noAct = false,
+): { cause: string; incomplete: boolean } | null {
 	const key = run.haltKey;
 	if (run.phase !== 'aborted' || key === null) return null;
 	const incomplete = BULK_ROLLBACK_INCOMPLETE.has(key);
 	if (!incomplete && !BULK_ROLLED_BACK.has(key)) return null;
 	// An undo's names the run it takes back: the page links those words ({@link bulkRolledBackParts}).
 	const cause = i18n.tf(bulkHaltKeyOf(run, `bulk.halt.${key}`), { link: i18n.t('bulk.resume.none_undo_link') });
-	// An undo's step names the undo; a mandate reads only that bulk runs work again (`_mandate`).
-	return { cause: BULK_ROLLED_BACK_OFF.has(key) ? `${cause} ${i18n.t(bulkHaltKeyOf(run, 'bulk.halt.atomicOff_step'))}` : cause, incomplete };
+	// An undo's step names the undo; a session with no act reads only that bulk runs work again, named
+	// here (`_mandate`), not left to the mandate's wording: a session whose owner is not known has none.
+	const stepKey = bulkHaltKeyOf(run, 'bulk.halt.atomicOff_step');
+	return { cause: BULK_ROLLED_BACK_OFF.has(key) ? `${cause} ${i18n.t(noAct ? `${stepKey}_mandate` : stepKey)}` : cause, incomplete };
 }
 
 /** An atomic undo that rolled back says to start it again from the page of the run it undoes:
@@ -1851,7 +1859,7 @@ export function bulkHaltCause(
 		const staysBelow = hopeless ? bulkStaleUndoKeeps(run, staleUndo) : keptKey !== null && !keptKey.includes('_none');
 		if (staysBelow) return i18n.t(`${bulkHaltKeyOf(run, 'bulk.halt.bulkRunsOff')}_kept`);
 	}
-	const own = bulkHaltText(run, managed, i18n, false)?.cause ?? bulkResumeText(run, managed, i18n, false)?.cause ?? bulkRollbackText(run, i18n)?.cause
+	const own = bulkHaltText(run, managed, i18n, false)?.cause ?? bulkResumeText(run, managed, i18n, false)?.cause ?? bulkRollbackText(run, i18n, mandate)?.cause
 		// A store's own cause has the page's sentence in every phase, never the engine's reason.
 		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined);
 	if (own !== undefined) {

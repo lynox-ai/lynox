@@ -740,11 +740,11 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.halt.stoppedByOwner': { de: 'Der Lauf wurde von Hand gestoppt.', en: 'The run was stopped by hand.' },
 	// The lynox team turned bulk runs off for this instance, not the owner. The page opens only once they are on again, so the step says so.
 	'bulk.halt.bulkRunsOff': { de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten. Was er schon geschrieben hat, bleibt so.', en: 'The lynox team turned off bulk runs for this instance, so the run is halted. What it already wrote stays as it is.' },
-	'bulk.halt.bulkRunsOff_undo': { de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten. Was die Rücknahme schon zurückgenommen hat, bleibt so.', en: 'The lynox team turned off bulk runs for this instance, so the run is halted. What the undo already took back stays as it is.' },
+	'bulk.halt.bulkRunsOff_undo': { de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist die Rücknahme angehalten. Was die Rücknahme schon zurückgenommen hat, bleibt so.', en: 'The lynox team turned off bulk runs for this instance, so the undo is halted. What the undo already took back stays as it is.' },
 	'bulk.halt.bulkRunsOff_read': { de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten. Geschrieben hat er nichts.', en: 'The lynox team turned off bulk runs for this instance, so the run is halted. It has not written anything.' },
 	// The first sentence alone, where the block to write on below says what stays.
 	'bulk.halt.bulkRunsOff_kept': { de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten.', en: 'The lynox team turned off bulk runs for this instance, so the run is halted.' },
-	'bulk.halt.bulkRunsOff_undo_kept': { de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist der Lauf angehalten.', en: 'The lynox team turned off bulk runs for this instance, so the run is halted.' },
+	'bulk.halt.bulkRunsOff_undo_kept': { de: 'Das lynox-Team hat Massenläufe für diese Instanz ausgeschaltet, darum ist die Rücknahme angehalten.', en: 'The lynox team turned off bulk runs for this instance, so the undo is halted.' },
 	'bulk.halt.bulkRunsOff_before': { de: 'Massenläufe laufen hier wieder. Du kannst fortsetzen.', en: 'Bulk runs work here again. You can continue.' },
 	'bulk.halt.bulkRunsOff_before_mandate': { de: 'Massenläufe laufen hier wieder.', en: 'Bulk runs work here again.' },
 	// Where the way on is to check, or nothing is left to send: only that they work again, no "continue".
