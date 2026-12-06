@@ -116,25 +116,37 @@ describe('a bulk run: one entry over its windows', () => {
     expect((buildTrail(window('b1', 'outcome=done written=2 failed=0'), src)[0] as TrailBulkRun).status).toBe('done');
   });
 
-  it('shows a run the owner took back after a halted or refused window as ended, and one still waiting as before', () => {
-    // A run's last window halted (or was refused), and the owner then took the run back instead of
-    // resuming it. The undo writes no window of this run, so the halted window stays its last.
+  it('shows a run the owner took back after a halted window as ended, and one still waiting as before', () => {
+    // A run's last window halted, and the owner then took the run back instead of resuming it. The
+    // undo writes no window of this run, so the halted window stays its last.
     const ledger = new Map<string, { phase: string; haltReason: string | null }>([
       ['b1', { phase: 'undone', haltReason: BULK_HALT_REASONS.consecutiveFailures }],
       ['b2', { phase: 'undone', haltReason: BULK_HALT_REASONS.expired }],
       ['b3', { phase: 'writing', haltReason: BULK_HALT_REASONS.consecutiveFailures }],
-      ['b4', { phase: 'approved', haltReason: BULK_HALT_REASONS.expired }],
     ]);
     const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
     const ended = (id: string, outcome: string) => (buildTrail(window(id, `outcome=${outcome} written=2 failed=0`), src)[0] as TrailBulkRun).status;
-    expect([ended('b1', 'halted'), ended('b2', 'refused')]).toEqual(['ended', 'ended']);
+    expect([ended('b1', 'halted'), ended('b2', 'halted')]).toEqual(['ended', 'ended']);
     // Not taken back, or not in the ledger at all: the window's own end, as before.
-    expect([ended('b3', 'halted'), ended('b4', 'refused'), ended('b9', 'halted')]).toEqual(['halted', 'refused', 'halted']);
-    // Only a halt or a refusal waits for the owner; any other end says itself how the run ended.
-    expect([ended('b1', 'done'), ended('b1', 'stopped'), ended('b1', 'aborted'), ended('b1', 'error')]).toEqual(['done', 'ended', 'failed', 'failed']);
+    expect([ended('b3', 'halted'), ended('b9', 'halted')]).toEqual(['halted', 'halted']);
+    // Only a halt waits for the owner; any other end says itself how the run ended.
+    expect([ended('b1', 'done'), ended('b1', 'refused'), ended('b1', 'stopped'), ended('b1', 'aborted'), ended('b1', 'error')])
+      .toEqual(['done', 'refused', 'ended', 'failed', 'failed']);
     expect(src.bulkRunTakenBack('b1')).toBe(true);
     expect(src.bulkRunTakenBack('b3')).toBe(false);
     expect(src.bulkRunTakenBack('b9')).toBe(false);
+  });
+
+  it('says a planned halt waits for the owner only while the run still stands halted', () => {
+    // A run halted as planned at its cap; the owner then took it back instead of resuming it.
+    const ledger = new Map<string, { phase: string; haltReason: string | null }>([
+      ['b1', { phase: 'undone', haltReason: BULK_HALT_REASONS.expired }],
+      ['b2', { phase: 'writing', haltReason: BULK_HALT_REASONS.expired }],
+    ]);
+    const src = trailSources({ historyDb: null, engineDb: null, runningPlanRun: () => undefined, bulkState: (id) => ledger.get(id), approval: () => undefined });
+    const of = (id: string) => buildTrail(window(id, 'outcome=halted written=4 failed=0 planned=yes'), src)[0] as TrailBulkRun;
+    expect(of('b1')).toMatchObject({ status: 'ended', planned: false });
+    expect(of('b2')).toMatchObject({ status: 'halted', planned: true });
   });
 
   it('maps each outcome of the last window to its status, and tells a planned halt from another', () => {
