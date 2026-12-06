@@ -951,8 +951,9 @@
 				<div>
 					<!-- An undo's count leaves out the entries it deletes, which are not in its table. -->
 					<h2 class="text-sm font-medium mb-2">{tf('bulk.preview.title', { k: String(listed.length), n: String(run.total - (targets.length - listed.length)) })}</h2>
-					{#if undoApproving && run.atomic && ownerActs}
-						<!-- Once over the table, instead of a button on each row that the ledger would refuse. -->
+					{#if undoApproving && run.atomic && ownerActs && !staleUndo}
+						<!-- Once over the table, instead of a button on each row that the ledger would refuse.
+						     Refused as stale, the undo restores nothing, so the sentence that says how is gone. -->
 						<p class="text-sm mb-2" data-testid="bulk-undo-atomic">{t('bulk.deselect.refused.atomic_undo')}</p>
 					{/if}
 					{#if skipped.text && !skipped.nothing}

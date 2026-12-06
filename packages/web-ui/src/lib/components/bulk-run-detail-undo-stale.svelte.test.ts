@@ -184,6 +184,17 @@ describe('an undo refused because the run it takes back changed', () => {
 		expect(shownText()).not.toContain(t('bulk.undo.creates_one'));
 	});
 
+	it('drops how an atomic stale undo would restore its targets', async () => {
+		shown = { ...PREVIEWED, atomic: true };
+		await render();
+		const atomic = (): Element | null => target.querySelector('[data-testid="bulk-undo-atomic"]');
+		expect(atomic()?.textContent?.trim()).toBe(t('bulk.deselect.refused.atomic_undo'));
+		button(t('bulk.undo.approve')).click();
+		await settle();
+		expect(target.querySelector('[data-testid="bulk-approve-hopeless"]')?.textContent?.trim()).toBe(stale);
+		expect(atomic()).toBeNull();
+	});
+
 	it('keeps any other refusal as the act\'s error, with no way to another run', async () => {
 		refuseWith = 'shopify_off';
 		await render();
