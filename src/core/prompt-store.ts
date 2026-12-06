@@ -1039,8 +1039,11 @@ export class PromptStore {
         if (row.status === 'expired') return settle({ status: 'expired' });
         if (new Date(row.expires_at).getTime() <= Date.now()) {
           this._getExpireOldStmt().run();
+          // This wait ends before it tells the others, so it does not hear its own notice: a read
+          // on that notice could only fail and refuse the wait that closed the row.
+          settle({ status: 'expired' });
           this._emitSettled(promptId);
-          return settle({ status: 'expired' });
+          return;
         }
       };
 
@@ -1067,7 +1070,7 @@ export class PromptStore {
         if (signal.aborted) return settle({ status: 'aborted' });
         signal.addEventListener('abort', onAbort, { once: true });
       }
-      // run-group-starter: the timer only reads this prompt's row, never spends, and stops with the wait
+      // run-group-starter: the timer reads and expires prompt rows, never spends, and stops with the wait
       timer = setInterval(read, EXPIRY_CHECK_MS);
 
       // Fast path: prompt already settled.

@@ -377,6 +377,10 @@ describe('PromptStore', () => {
     });
   });
 
+  /** How many waits still listen for this question's notice. */
+  const listeners = (promptId: string): number =>
+    (store as unknown as { emitter: { listenerCount(name: string): number } }).emitter.listenerCount(`settled:${promptId}`);
+
   describe('a wait whose read on the timer fails', () => {
     afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -399,6 +403,8 @@ describe('PromptStore', () => {
       expect(refused, 'refused with the thrown value itself').toBe(thrown);
       await vi.advanceTimersByTimeAsync(120_000);
       expect(read, 'no read on the timer afterwards').toHaveBeenCalledTimes(2);
+      store.answerUser(id, 'a', OWNER_PRINCIPAL); // the answer's notice reaches no listener
+      expect(read, 'no read on a notice afterwards').toHaveBeenCalledTimes(2);
     });
   });
 
@@ -419,18 +425,39 @@ describe('PromptStore', () => {
       const waiting = store.waitForSettled(id);
       let waitingError: unknown;
       waiting.catch((err: unknown) => { waitingError = err; });
-      db.prepare(`UPDATE pending_prompts SET expires_at = datetime('now', '-1 minute') WHERE id = ?`).run(id);
-      // Read 2: the second wait sees the expiry, closes the row and notifies; read 3 is the
-      // waiting wait's read on that notice, and it fails.
+      db.prepare(`UPDATE pending_prompts SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 60_000).toISOString(), id);
+      // Read 2: the second wait sees the expiry, closes the row, ends and then notifies; read 3
+      // is the waiting wait's read on that notice, and it fails.
       const seeing = store.waitForSettled(id);
       expect(await seeing, 'the wait that saw the expiry').toEqual({ status: 'expired' });
       await vi.advanceTimersByTimeAsync(0);
       expect(waitingError, 'the wait whose read failed is refused').toBeInstanceOf(Error);
       expect((waitingError as Error).message).toBe('database is locked');
-      // Read 4 is the noticing wait hearing its own notice.
-      expect(read, 'positive control: four reads, the third failed').toHaveBeenCalledTimes(4);
+      expect(read, 'positive control: three reads, the third failed').toHaveBeenCalledTimes(3);
       await vi.advanceTimersByTimeAsync(120_000); // past several expiry checks
-      expect(read, 'no read on the timer afterwards').toHaveBeenCalledTimes(4);
+      expect(read, 'no read on the timer afterwards').toHaveBeenCalledTimes(3);
+      expect(listeners(id), 'no read on a notice afterwards: nobody listens').toBe(0);
+    });
+  });
+
+  describe('a wait that sees the expiry itself', () => {
+    afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+    it('ends as expired before it notifies, so a read of its own notice cannot refuse it', async () => {
+      vi.useFakeTimers();
+      const id = store.insertAskUser('sess-a', 'q');
+      db.prepare(`UPDATE pending_prompts SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 60_000).toISOString(), id);
+      const original = store.getById.bind(store);
+      let reads = 0;
+      const read = vi.spyOn(store, 'getById').mockImplementation((promptId: string) => {
+        reads += 1;
+        if (reads === 2) throw new Error('database is locked'); // a read on its own notice
+        return original(promptId);
+      });
+      await expect(store.waitForSettled(id), 'the wait ends as expired').resolves.toEqual({ status: 'expired' });
+      expect(read, 'one read: its own notice reaches no listener of its own').toHaveBeenCalledTimes(1);
+      read.mockRestore();
+      expect(store.getById(id)!.status, 'positive control: the row is closed').toBe('expired');
     });
   });
 

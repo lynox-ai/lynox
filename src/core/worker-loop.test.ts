@@ -6372,6 +6372,47 @@ describe('WorkerLoop — background prompt via PromptStore', () => {
     expect(drained, 'a failing run still drains its question').toBeUndefined();
   });
 
+  // A wait refused because a read of its row failed (the store's expiry check on the timer)
+  // closes the question: left alone it stayed answerable with nobody reading the answer and
+  // held the session's slot for its TTL.
+  it('closes a question whose wait failed on a read, fails the call, and frees the slot', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let failed: unknown;
+    let questionId: string | undefined;
+    const store = makeRealStore();
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const session = {
+      sessionId: SESSION_ID,
+      _recreateAgent: vi.fn(),
+      promptUser: undefined as ((q: string, o?: string[]) => Promise<string>) | undefined,
+      run: vi.fn(async () => {
+        const asked = session.promptUser!('Allow?', ['Yes', 'No']);
+        asked.catch(() => { /* read below */ });
+        await new Promise((r) => setTimeout(r, 60)); // let the row land
+        questionId = store.getPending(SESSION_ID)?.id;
+        const read = vi.spyOn(store, 'getById').mockImplementation(() => { throw new Error('database is locked'); });
+        await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+        read.mockRestore();
+        try { await asked; } catch (err: unknown) { failed = err; }
+        return 'Done.';
+      }),
+    };
+    const engine = makeEngine({
+      taskManager: makeTaskManager([makeTask()]),
+      session: session as unknown as Session,
+      promptStore: store,
+    });
+    const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+    closers.unshift(() => { loop.stop(); write.mockRestore(); vi.useRealTimers(); });
+    await loop.tick();
+    await settle(() => failed !== undefined);
+    expect(questionId, 'positive control: the question was stored').toBeDefined();
+    expect((failed as Error).message, 'the failure goes through').toBe('database is locked');
+    expect(store.getById(questionId!)!.status, 'the question is closed').toBe('expired');
+    expect(store.getById(questionId!)!.closed_reason).toBe('run_stopped');
+    expect(() => store.insertAskUser(SESSION_ID, 'Next?'), 'the slot is free again').not.toThrow();
+  });
+
   // 12 — a TEARDOWN leaves the row alone, and the cancellation happens anyway.
   //
   // ⛔ THIS TEST ASSERTED THE OPPOSITE, and the reversal is the W2-13 fix rather than a

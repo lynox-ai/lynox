@@ -324,6 +324,28 @@ describe('how the wait ends (§4.5)', () => {
     expect(h.scopeMember.abort).not.toHaveBeenCalled();
   });
 
+  it('a wait whose read on the timer fails closes the question and fails the step, and the slot is free again', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const h = makeHarness();
+    const answer = h.q.ask('Read me?');
+    let refused: unknown;
+    answer.catch((err: unknown) => { refused = err; });
+    const id = await openQuestion(h);
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      vi.spyOn(h.prompts, 'getById').mockImplementationOnce(() => { throw new Error('database is locked'); });
+      await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+      await vi.waitFor(() => { expect(refused).toBeDefined(); });
+      expect((refused as Error).message, 'the failure goes through').toBe('database is locked');
+      vi.mocked(h.prompts.getById).mockRestore();
+      expect(h.prompts.getById(id)!.status, 'the question is closed').toBe('expired');
+      expect(h.prompts.getById(id)!.closed_reason).toBe('run_stopped');
+      expect(() => h.prompts.insertAskUser(RUN_ID, 'Next?'), 'the slot is free again').not.toThrow();
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it('a question the store refuses ends the run as not asked, and leaves no message in the thread', async () => {
     // The owner's own chat in the run's thread holds the session's one open slot. Nobody waited,
     // so the run does not say "expired" — but it stops, so no step acts on a guess.

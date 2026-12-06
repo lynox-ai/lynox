@@ -9,6 +9,7 @@ import type { NotificationMessage, NotifyReport, DeliveryDetail, DeliverySummary
 import { deliveryCase, inquiryOptions, summarizeDelivery } from './notification-router.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
 import { stripHidden } from './hidden-text.js';
+import { processErrorText } from './error-egress.js';
 
 /** Why a run lacks an answer it asked for. */
 export type UnansweredBecause = 'expired' | 'not_asked' | 'thread_deleted';
@@ -200,6 +201,16 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
         process.stderr.write(`[lynox:worker] withdrawing a workflow question failed: ${err instanceof Error ? err.message : String(err)}\n`);
       }
       return DISMISSED_ANSWER;
+    } catch (err: unknown) {
+      // A read of the row failed and the wait was refused (`waitForSettled`). Left alone the
+      // question stays pending for its TTL: answerable with nobody reading the answer, and
+      // holding the slot, so the next question cannot be asked. Close it, then fail as before.
+      // A database the engine already closed is the teardown, as after the wait.
+      if (!store.isOpen()) return neverSettles();
+      try { store.expirePrompt(promptId, 'run_stopped'); } catch (expireErr: unknown) {
+        process.stderr.write(`[lynox:worker] closing a workflow question after its wait failed: ${processErrorText(expireErr)}\n`);
+      }
+      throw err;
     } finally {
       if (this.#waitingSince !== undefined) this.#pausedMs += Date.now() - this.#waitingSince;
       this.#waitingSince = undefined;
