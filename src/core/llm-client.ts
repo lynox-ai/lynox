@@ -13,7 +13,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { LLMProvider, ProviderKey } from '../types/index.js';
 import { getProviderDescriptor } from '../types/index.js';
-import { OpenAIAdapter, type ApiKeyProvider } from './openai-adapter.js';
+import { OpenAIAdapter, fetchFollowingSameOrigin, type ApiKeyProvider } from './openai-adapter.js';
 import { createVertexOAuthProvider } from './vertex-oauth.js';
 import { withWireRules } from './llm-wire-rules.js';
 import { providerListApplies, refusedProviderClass, refusingClient } from './contained-providers.js';
@@ -60,6 +60,33 @@ export interface LLMClientOptions {
   /** Auth mode for 'openai' provider. 'google-vertex' uses GOOGLE_APPLICATION_CREDENTIALS to generate OAuth tokens. Default: 'static'. */
   openaiAuth?: 'static' | 'google-vertex' | undefined;
 }
+
+/**
+ * The fetch every Anthropic-wire client is built with: a redirect is followed only to the same
+ * origin, as on the OpenAI-compatible wire, so the key and the conversation never go to a host
+ * the base address did not name. A refused redirect answers with an error response in the
+ * provider's own envelope, with a status the SDK does not retry, so it reports it in these
+ * words instead of as a connection error it would retry. A followed hop whose request fails is thrown,
+ * with the runtime's error as its cause: the SDK reads that as a connection error and retries.
+ */
+export const anthropicFetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  // The SDK passes the URL as a string; a Request would carry headers and a body this rule
+  // does not see, so it is not taken.
+  if (typeof input !== 'string' && !(input instanceof URL)) {
+    return Promise.reject(new TypeError('the model client passes a URL, not a Request'));
+  }
+  return fetchFollowingSameOrigin(input.toString(), init ?? {}, (status, why, cause) => {
+    if (status === null) throw new Error(`Anthropic API error: ${why}`, { cause });
+    // A 304 cannot carry a body, so it is answered as a 400 that names it; the SDK retries
+    // neither a 3xx nor a 400.
+    const shown = status === 304 ? 400 : status;
+    const message = status === 304 ? `${why} (the endpoint answered 304)` : why;
+    return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } }), {
+      status: shown,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+};
 
 /**
  * Create an Anthropic-compatible client for the configured provider.
@@ -143,11 +170,13 @@ function buildLLMClient(opts: LLMClientOptions): { client: Anthropic; counted: b
   // Anthropic wire rules.
   // Wrapping sends nothing, so the list is checked on the wrapped client, whose `baseURL`,
   // `apiKey` and `authToken` are the SDK's own after its env defaults.
+  // Every request goes through lynox's own redirect rule (`anthropicFetch`), whichever base the
+  // SDK settles on, the configured one or its env default.
   const client = opts.apiKey
-    ? withWireRules(new Anthropic({ apiKey: opts.apiKey, baseURL: opts.apiBaseURL }))
+    ? withWireRules(new Anthropic({ apiKey: opts.apiKey, baseURL: opts.apiBaseURL, fetch: anthropicFetch }))
     : opts.apiBaseURL
-      ? withWireRules(new Anthropic({ baseURL: opts.apiBaseURL }))
-      : withWireRules(new Anthropic());
+      ? withWireRules(new Anthropic({ baseURL: opts.apiBaseURL, fetch: anthropicFetch }))
+      : withWireRules(new Anthropic({ fetch: anthropicFetch }));
   if (listApplies && refusedProviderClass({
     wire: 'anthropic', provider, baseURL: client.baseURL, apiKey: client.apiKey, authToken: client.authToken,
   }) !== null) return { client: refusingClient(), counted: false };
