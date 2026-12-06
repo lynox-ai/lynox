@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { APIError } from '@anthropic-ai/sdk';
+import { APIConnectionError, APIError } from '@anthropic-ai/sdk';
 import { createLLMClient, anthropicFetch } from './llm-client.js';
 import { isRetryable } from './agent.js';
 
@@ -199,14 +199,14 @@ describe('Anthropic-wire client on its own base: redirects', () => {
     });
 
     const err = await client(endpoint.port).beta.messages.create(params, { maxRetries: 0 }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(APIError);
+    expect(err).toBeInstanceOf(APIConnectionError);
     expect((err as APIError).status).toBeUndefined();
     expect(((err as Error).cause as Error).message).toBe('Anthropic API error: the redirect target could not be requested');
     expect(isRetryable(err)).toBe(true);
     expect(endpoint.seen.map((s) => s.path.split('?')[0])).toEqual(['/v1/messages', '/moved/v1/messages']);
   });
 
-  it('takes a URL, never a Request', async () => {
+  it('refuses a Request', async () => {
     await expect(anthropicFetch(new Request('http://127.0.0.1:1/v1/messages'))).rejects.toThrow('the model client passes a URL, not a Request');
   });
 
