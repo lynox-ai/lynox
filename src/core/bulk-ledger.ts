@@ -25,7 +25,7 @@ import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { SHOPIFY_MEDIA_LIST_FORM, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
-import { numbersIn, targetUnsourced, tokenKey, unsourcedCount, type FieldUnsourced } from './bulk-unsourced.js';
+import { isHtml, placesOf, targetUnsourced, tokenKey, unsourcedCount, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
 import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
@@ -1461,7 +1461,7 @@ export function isWooProductKey(key: string): boolean {
 /** A target that is one text is shown by its changed lines ({@link diffTarget}): its places are
  *  moved to count in those lines joined by a line break. A place in a line it leaves as it is
  *  cannot be one (that line's numbers stand in the before-image), and is dropped all the same. */
-export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: TargetDiff): FieldUnsourced[] {
+export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: TargetDiff, htmlFields: readonly string[] = []): FieldUnsourced[] {
   if (typeof after !== 'string' || diff.kind !== 'text') return fields;
   const lines = after.split('\n');
   const base = lines.slice(0, diff.from).reduce((n, l) => n + l.length + 1, 0);
@@ -1469,9 +1469,14 @@ export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: T
   return fields.flatMap((f) => {
     if (f.field !== '') return [f];
     const kept = f.spans.filter(([a, b]) => a >= base && b <= end);
-    // The count follows the places that stay, so a chip never names a claim no line marks.
-    const claims = [...new Set(kept.flatMap(([a, b]) => numbersIn(after.slice(a, b)).map(tokenKey)))].sort();
-    return claims.length === 0 ? [] : [{ ...f, spans: kept.map(([a, b]): [number, number] => [a - base, b - base]), claims }];
+    const spans = kept.map(([a, b]): [number, number] => [a - base, b - base]);
+    // Places cut at the most a field names keep its count whole, as the field's own count does.
+    if (f.spans.length >= UNSOURCED_SPANS_MAX) return [{ ...f, spans }];
+    // Otherwise the count follows the places that stay, read as the engine read them, so a chip never
+    // names a claim no line marks.
+    const at = new Set(kept.map(([a, b]) => `${String(a)}:${String(b)}`));
+    const claims = [...new Set(placesOf(after, isHtml('', after, htmlFields)).filter((t) => at.has(`${String(t.start)}:${String(t.end)}`)).map(tokenKey))].sort();
+    return claims.length === 0 ? [] : [{ ...f, spans, claims }];
   });
 }
 
@@ -2189,7 +2194,7 @@ export class BulkLedger {
       const hiddenUnchecked = hiddenFields.filter((h) => h.unread === true).map((h) => h.field);
       // A target the owner took out is marked nowhere: the approval's sentence leaves it out too.
       const unsourced = (r.change === 'update' || r.change === 'create') && after !== null && r.deselected_at === null
-        ? inChangedLines(targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields), after, diff) : [];
+        ? inChangedLines(targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields), after, diff, htmlFields) : [];
       return {
         seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff,
         changedFields: undecided ? null : diff.kind === 'none' ? 0 : diff.kind === 'text' ? 1 : diff.fields.length,
@@ -2290,7 +2295,7 @@ export class BulkLedger {
       const after: unknown = JSON.parse(this.engineDb.dec(r.after_planned));
       const found = targetUnsourced(prior, after, this.sourceNumbersOf(r.source_numbers), htmlFields);
       // Counted as the preview shows it: a target that is one text by its changed lines.
-      const shown = found.length > 0 && typeof after === 'string' && before !== null ? inChangedLines(found, after, diffTarget(before, after, compared)) : found;
+      const shown = found.length > 0 && typeof after === 'string' && before !== null ? inChangedLines(found, after, diffTarget(before, after, compared), htmlFields) : found;
       if (shown.length > 0) targets++;
     }
     return { targets, of, read, products };

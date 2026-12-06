@@ -6,7 +6,7 @@ vi.mock('node:dns/promises', () => ({
 }));
 
 import dns from 'node:dns/promises';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
@@ -17,6 +17,9 @@ import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
 import { setPinnedTransportForTests } from './network-guard.js';
 import { createToolContext } from './tool-context.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
+import { bulkPlanAnswer } from '../tools/builtin/bulk.js';
+import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
+import type { IAgent } from '../types/index.js';
 
 /**
  * The preview keeps the numbers a target's read holds (`source_numbers`, encrypted, never as text)
@@ -108,9 +111,9 @@ describe('what the preview keeps of a read', () => {
     expect(cell).not.toContain('1.3|l');
     expect(cell).not.toContain('Teekanne');
     const kept = JSON.parse(engineDb.dec(cell!)) as string[];
-    expect(kept).toEqual(expect.arrayContaining(['1.3|l', '22|', '29.00|']));
-    // The product's id 11 is a name, not a measure: it covers no "11 cm".
-    expect(kept).not.toContain('11|');
+    // The height 22 is kept as a measure; the price and the product's id 11 only as bare numbers.
+    expect(kept).toEqual(expect.arrayContaining(['1.3|l', '22|*', '29.00|', '11|']));
+    expect(kept).not.toContain('11|*');
   });
 });
 
@@ -208,5 +211,31 @@ describe('isWooProductKey', () => {
     expect(isWooProductKey(`https://${HOST}/wp-json/wc/v3/products/11/variations/3`)).toBe(false);
     expect(isWooProductKey(`https://${HOST}/products/11`)).toBe(false);
     expect(isWooProductKey('notes/kanne.txt')).toBe(false);
+  });
+});
+
+describe('a run of files, each one text: the preview and the approval count alike', () => {
+  let ws: string;
+  beforeEach(() => { ws = join(dir, 'workspace'); mkdirSync(ws); setTenantWorkspace(ws); });
+  afterEach(() => { clearTenantWorkspace(); });
+
+  it('counts a file in the approval exactly when its preview marks a place, a reference left as it was marking none', async () => {
+    writeFileSync(join(ws, 'a.txt'), 'Kanne 8 l\nAus Glas.');
+    writeFileSync(join(ws, 'b.txt'), 'Kanne &#8211; Glas 7\nAlt.');
+    writeFileSync(join(ws, 'c.txt'), 'Becher 3 dl\nAlt.');
+    writeFileSync(join(ws, 'src.json'), JSON.stringify([
+      { target: 'a.txt', after: 'Kanne 8 l\nAus Glas, 2 kg.' },
+      { target: 'b.txt', after: 'Kanne &#8211; Glas 7\nNeu.' },
+      { target: 'c.txt', after: 'Becher 3 dl\nNeu, 3 dl.' },
+    ]));
+    const agent = { toolContext: { bulkLedger: ledger }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
+    const out = await bulkPlanAnswer({ target_system: 'workspace', source_file: 'src.json' }, agent);
+    const runId = /Bulk run ([0-9a-f-]{36})/.exec(out)?.[1];
+    if (runId === undefined) throw new Error(out);
+    const preview = ledger.getPreview(runId);
+    const marked = preview.filter((t) => (t.unsourcedCount ?? 0) > 0);
+    expect(marked.map((t) => t.key.split('/').pop())).toEqual(['a.txt']);
+    expect(marked[0]!.unsourced).toEqual([{ field: '', spans: [[10, 14]], claims: ['2|kg'] }]);
+    expect(ledger.unsourcedCounts(runId)).toMatchObject({ targets: marked.length, of: 3, products: false });
   });
 });
