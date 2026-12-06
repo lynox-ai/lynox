@@ -237,6 +237,18 @@ function sameCredentialEndpoints(a: ApiProfile, b: ApiProfile): boolean {
 }
 
 /**
+ * `profile` with the case-insensitive parameters of its built-in provider lower-cased, as the save
+ * stores them (`normalizedPresetParams`). Only for comparing where an update's sign-in goes: the
+ * save still checks what was written.
+ */
+function asSaved(profile: ApiProfile): ApiProfile {
+  const preset = builtInPresetOf(profile);
+  const oauth = profile.auth?.oauth;
+  if (!preset || !profile.auth || !oauth || !isPlainRecord(oauth.preset_params)) return profile;
+  return { ...profile, auth: { ...profile.auth, oauth: { ...oauth, preset_params: normalizedPresetParams(preset, oauth.preset_params) } } };
+}
+
+/**
  * The refusal for a `base_url` that names another API version than the one its built-in provider
  * pins (`adminApiVersion`, read under `<apiPathPrefix>api/<version>`), else `null`. A base without
  * a version in its path passes: it names none, so it names no other one.
@@ -2632,7 +2644,11 @@ ${draftJson}
         const merged = lends ? updatedAuth(stored.auth, profile.auth) : undefined;
         // An update that moves where the sign-in goes (another base origin, token endpoint or
         // provider parameter) is a new sign-in: it keeps no stored field, no secret slot included.
-        profile.auth = merged !== undefined && stored !== undefined && sameCredentialEndpoints(stored, { ...profile, auth: merged })
+        // The update is compared as it will be saved: a value the provider reads without regard to
+        // case is stored in lower case below, so "Acme" names the store a saved "acme" does. The
+        // stored profile is compared as it is: one in capitals never passed a save, its endpoints do
+        // not derive, and it lends nothing, as the token check before the save also reads it.
+        profile.auth = merged !== undefined && stored !== undefined && sameCredentialEndpoints(stored, asSaved({ ...profile, auth: merged }))
           ? merged
           : updatedAuth(undefined, profile.auth);
       }
