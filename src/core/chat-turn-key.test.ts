@@ -762,7 +762,7 @@ describe('a turn opened with a loaded context, sent again after it did not finis
     expect(count(reload(engine, session)), 'the history after a reload').toBe(1);
   });
 
-  it('after a stop with a kept prefix: the context stands twice, as the question itself does', async () => {
+  it('after a stop with a kept prefix: each kept question carries its context', async () => {
     const engine = await boot();
     const session = engine.createSession();
     handler.mockImplementation((input: { n: number }) => Promise.resolve(`result ${String(input.n)}`));
@@ -777,7 +777,7 @@ describe('a turn opened with a loaded context, sent again after it did not finis
     await session.run(task, { clientKey: KEY });
 
     const history = reload(engine, session);
-    expect(history.filter((m) => m.role === 'user' && userText(m).includes('what is due')), 'positive control: the question stands twice').toHaveLength(2);
+    expect(history.filter((m) => m.role === 'user' && userText(m).includes('what is due')), 'positive control: the kept questions').toHaveLength(2);
     expect(count(history), 'the context with each').toBe(2);
     // Each at the head of its own question, where the bubble and the title strip it.
     const questions = history.filter((m) => m.role === 'user' && userText(m).includes('what is due'));
