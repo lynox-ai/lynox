@@ -472,14 +472,17 @@ describe('a turn queued before a reload waits for the review the server holds', 
 		await settle();
 		await store.resumeThread('t9');
 		await settle();
+		expect(store.getMessages().some((m) => m.content === 'held by the review'), 'positive control: the other thread is on screen').toBe(false);
 		refuse(); // held while another thread is open: the saved copy of t1 takes it
 		await settle();
 		const root = JSON.parse(saved.get('lynox-chat') ?? '{}') as {
 			threads?: Record<string, Array<{ content: string; queued?: boolean; context?: unknown }>>;
-			queues?: Record<string, Array<{ task: string; context?: unknown }>>;
+			queues?: Record<string, Array<{ task: string; context?: unknown; turnKey?: string }>>;
 		};
 		expect(root.threads?.t1?.find((m) => m.content === 'held by the review')?.queued, 'positive control: it waits in the saved copy').toBe(true);
-		expect(root.queues?.t1?.map((q) => [q.task, q.context]), 'the saved queue entry carries the context').toEqual([['held by the review', ctx]]);
+		expect(root.queues?.t1?.map((q) => [q.task, q.context, typeof q.turnKey]), 'the saved queue entry carries the context, with its key').toEqual([['held by the review', ctx, 'string']]);
+		expect(root.queues?.t9 ?? [], 'nothing waits in the thread on screen').toEqual([]);
+		expect(store.getQueueLength(), 'nor in its live queue').toBe(0);
 	});
 
 	it('the review of a run, answered after its thread was opened again, shows its card there', async () => {

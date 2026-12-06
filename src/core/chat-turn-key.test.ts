@@ -754,9 +754,10 @@ describe('a turn opened with a loaded context, sent again after it did not finis
     mockProcess.mockResolvedValueOnce(endTurn('the invoice'));
     await expect(session.run(task, { clientKey: KEY })).resolves.toBe('the invoice');
 
-    // The turn's own model call, not the title call after it: the one that carries the clock line.
-    const turnCall = streamParams.filter((p) => p.messages.some((m) => m.role === 'user' && userText(m).includes('[Now:'))).at(-1);
-    expect(turnCall, 'positive control: the new run called the model').toBeDefined();
+    // The turns' own model calls, not the title call after them: the ones that carry the clock line.
+    const turnCalls = streamParams.filter((p) => p.messages.some((m) => m.role === 'user' && userText(m).includes('[Now:')));
+    expect(turnCalls, 'positive control: one call for the failed turn, one for the new run').toHaveLength(2);
+    const turnCall = turnCalls.at(-1);
     expect(count(turnCall!.messages), 'the model input of the new run').toBe(1);
     expect(count(reload(engine, session)), 'the history after a reload').toBe(1);
   });
@@ -778,5 +779,8 @@ describe('a turn opened with a loaded context, sent again after it did not finis
     const history = reload(engine, session);
     expect(history.filter((m) => m.role === 'user' && userText(m).includes('what is due')), 'positive control: the question stands twice').toHaveLength(2);
     expect(count(history), 'the context with each').toBe(2);
+    // Each at the head of its own question, where the bubble and the title strip it.
+    const questions = history.filter((m) => m.role === 'user' && userText(m).includes('what is due'));
+    expect(questions.map((m) => userText(m).replace(/^\[Now:[^\]]*\]\n\n/, '').startsWith(closeLoadedContext(LOADED))), 'each copy opens its own question').toEqual([true, true]);
   });
 });
