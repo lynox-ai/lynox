@@ -36,24 +36,45 @@ async function draw(which: keyof typeof VIEWS, props: Record<string, unknown>): 
 }
 /** What does not wrap: the text of every glued element under `el`. */
 const glued = (el: Element): string[] => [...el.querySelectorAll('[data-hyphen-glued]')].map((g) => g.textContent ?? '');
-/** Every hyphen under `el` sits inside a glued element that does not wrap, with a character on each side. */
+/** Every hyphen under `el` sits inside a glued element that does not wrap, with the character after it. */
 function everyHyphenHeld(el: Element): boolean {
 	const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
 	for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
 		if (!(n.textContent ?? '').includes('-')) continue;
 		const g = n.parentElement?.closest('[data-hyphen-glued]');
-		if (!g || !g.classList.contains('whitespace-nowrap') || !/^[^\s-]-+[^\s-]$/.test(g.textContent ?? '')) return false;
+		if (!g || !g.classList.contains('whitespace-nowrap') || !/^-{1,3}[^\s-]/u.test(g.textContent ?? '')) return false;
 	}
 	return true;
 }
 
 describe('a hyphen stays with its neighbours', () => {
-	it('cuts a text so each hyphen is glued to the characters on both sides, and the parts join to the text', () => {
-		expect(hyphenGlued('acme-store')).toEqual([{ text: 'acm', glued: false }, { text: 'e-s', glued: true }, { text: 'tore', glued: false }]);
-		expect(hyphenGlued('a--b-c')).toEqual([{ text: 'a--b', glued: true }, { text: '-c', glued: true }]);
-		expect(hyphenGlued('Shop - DE')).toEqual([{ text: 'Shop ', glued: false }, { text: '-', glued: true }, { text: ' DE', glued: false }]);
+	it('cuts a text so each hyphen is glued to the character after it, and the parts join to the text', () => {
+		expect(hyphenGlued('acme-store')).toEqual([{ text: 'acme', glued: false }, { text: '-s', glued: true }, { text: 'tore', glued: false }]);
+		expect(hyphenGlued('a--b-c')).toEqual([{ text: 'a', glued: false }, { text: '--b', glued: true }, { text: '-c', glued: true }]);
+		expect(hyphenGlued('-lead')).toEqual([{ text: '-l', glued: true }, { text: 'ead', glued: false }]);
 		expect(hyphenGlued('plain')).toEqual([{ text: 'plain', glued: false }]);
-		for (const t of ['acme-store', 'a--b-c', 'Shop - DE', '-lead', 'trail-', 'x']) expect(hyphenGlued(t).map((p) => p.text).join('')).toBe(t);
+		for (const t of ['acme-store', 'a--b-c', 'Shop - DE', '-lead', 'trail-', 'x', '', 'a----b']) expect(hyphenGlued(t).map((p) => p.text).join('')).toBe(t);
+	});
+
+	it('leaves alone a hyphen before a space or at the end, and a run of more than three, which are no word\'s hyphen', () => {
+		expect(hyphenGlued('Shop - DE')).toEqual([{ text: 'Shop - DE', glued: false }]);
+		expect(hyphenGlued('trail-')).toEqual([{ text: 'trail-', glued: false }]);
+		expect(hyphenGlued('a----b')).toEqual([{ text: 'a----b', glued: false }]);
+		expect(hyphenGlued('a---b')).toEqual([{ text: 'a', glued: false }, { text: '---b', glued: true }]);
+	});
+
+	it('glues a hyphen to a whole character after it: an emoji, a letter with its accent, a joined emoji', () => {
+		const cart = String.fromCodePoint(0x1f6d2);
+		const accent = `e${String.fromCodePoint(0x301)}`;
+		const zwj = String.fromCodePoint(0x200d);
+		const family = [0x1f468, 0x1f469, 0x1f467].map((c) => String.fromCodePoint(c)).join(zwj);
+		expect(hyphenGlued(`${cart}-Shop`)).toEqual([{ text: cart, glued: false }, { text: '-S', glued: true }, { text: 'hop', glued: false }]);
+		expect(hyphenGlued(`x-${cart}`)).toEqual([{ text: 'x', glued: false }, { text: `-${cart}`, glued: true }]);
+		expect(hyphenGlued(`Caf${accent}-Bar`)).toEqual([{ text: `Caf${accent}`, glued: false }, { text: '-B', glued: true }, { text: 'ar', glued: false }]);
+		expect(hyphenGlued(`x-${accent}t`)).toEqual([{ text: 'x', glued: false }, { text: `-${accent}`, glued: true }, { text: 't', glued: false }]);
+		expect(hyphenGlued(`x-${family}y`)).toEqual([{ text: 'x', glued: false }, { text: `-${family}`, glued: true }, { text: 'y', glued: false }]);
+		// No part holds half of a character: each part is well-formed text.
+		for (const t of [`${cart}-Shop`, `x-${cart}`, `x-${family}y`]) for (const part of hyphenGlued(t)) expect(part.text.isWellFormed(), part.text).toBe(true);
 	});
 
 	it('holds a long hyphenated piece of an account in its box together at each hyphen, its text unchanged', async () => {
@@ -62,15 +83,18 @@ describe('a hyphen stays with its neighbours', () => {
 		const box = el.querySelector('bdi[data-foreign-value]')!;
 		expect(box.textContent).toBe(value);
 		expect([...box.querySelectorAll(':scope > span')].map((s) => s.textContent)).toEqual(['zentrale-buchhaltung-und-lohnabrechnung@', 'kunden-crm.', 'example']);
-		expect(glued(box)).toEqual(['e-b', 'g-u', 'd-l', 'n-c']);
+		expect(glued(box)).toEqual(['-b', '-u', '-l', '-c']);
+		// A piece of one-letter words joined by hyphens can still break, before a hyphen.
+		for (const piece of box.querySelectorAll(':scope > span')) expect(piece.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
 		expect(everyHyphenHeld(box)).toBe(true);
 	});
 
 	it('holds a host kept whole together at each hyphen, its text unchanged', async () => {
 		const el = await draw('whole', { value: 'acme-store-zentrale.myshopify.com' });
 		expect(el.textContent).toBe('acme-store-zentrale.myshopify.com');
-		expect(glued(el)).toEqual(['e-s', 'e-z']);
+		expect(glued(el)).toEqual(['-s', '-z']);
 		expect(everyHyphenHeld(el)).toBe(true);
+		for (const piece of el.querySelectorAll('span.inline-block > span.inline-block')) expect(piece.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
 	});
 
 	it('leaves a value in a sentence as it was unless asked to hold its hyphens', async () => {
@@ -79,7 +103,7 @@ describe('a hyphen stays with its neighbours', () => {
 		expect(plain.querySelector('bdi[data-foreign-value]')!.innerHTML.replace(/<!---->/g, '')).toBe('acme-store');
 		const held = await draw('line', { text: `Konto: ${shownValue('acme-store')}`, glueHyphens: true });
 		expect(held.querySelector('bdi[data-foreign-value]')!.textContent).toBe('acme-store');
-		expect(glued(held)).toEqual(['e-s']);
+		expect(glued(held)).toEqual(['-s']);
 	});
 });
 
@@ -104,7 +128,7 @@ describe('a profile name in its card head', () => {
 		// Without the hyphen as a break, a long word breaks inside instead of running out of the card,
 		// and lets the name shrink to the row.
 		expect(name.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
-		expect(glued(name)).toEqual(['e-s', 'e-z']);
+		expect(glued(name)).toEqual(['-s', '-z']);
 		expect(everyHyphenHeld(name)).toBe(true);
 	});
 
@@ -114,7 +138,7 @@ describe('a profile name in its card head', () => {
 		const box = name.querySelector('bdi[data-foreign-value]');
 		expect(box, 'the name in its box').not.toBeNull();
 		expect(box!.textContent).toBe('kunden-crm-export');
-		expect(glued(box!)).toEqual(['n-c', 'm-e']);
+		expect(glued(box!)).toEqual(['-c', '-e']);
 		expect(everyHyphenHeld(name)).toBe(true);
 	});
 });

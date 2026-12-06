@@ -3,7 +3,8 @@
  * next line whole; a longer one breaks between pieces, a host after a dot, a URL after a dot or a
  * slash (never inside the `//` of its scheme), so not inside a name or at a hyphen. The page keeps
  * each piece whole while it fits on a line, with a `<wbr>` between them (`WholeValue`); only a piece
- * longer than a line (a long id in a path) breaks inside, anywhere.
+ * longer than a line (a long id in a path) breaks inside, and there not right after a hyphen
+ * (`hyphenGlued`).
  */
 export type ValueKind = 'host' | 'url' | 'account';
 
@@ -23,22 +24,40 @@ export function placeholderParts(sentence: string, placeholder: string): { befor
 	return i < 0 ? { before: sentence, after: '' } : { before: sentence.slice(0, i), after: sentence.slice(i + placeholder.length) };
 }
 
+/** One user-perceived character each, so a hyphen is never glued to half of an emoji or an accent. */
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+/** A run of more hyphens than this is a separator line, not a word's hyphen: it is left free to break. */
+const HYPHEN_RUN_MAX = 3;
+
 /**
- * Text cut so that every hyphen stays with the characters on both sides of it: `acme-store` gives
- * `acm`, `e-s` (glued), `tore`. The page draws a glued part in one element that does not wrap
- * (`HyphenGlue`), so a line never ends right after a hyphen, where a reader takes it for a
- * hyphenation and joins the parts without it. A text longer than its line still breaks, inside a
- * word instead. Only the drawing changes: the parts join to the text, so it reads and copies as it is.
- * A hyphen beside a space is left alone; the space is the break there.
+ * Text cut so that every hyphen stays with the character after it: `acme-store` gives `acme`, `-s`
+ * (glued), `tore`. The page draws a glued part in one element that does not wrap (`HyphenGlue`), so a
+ * line never ends right after a hyphen, where a reader takes it for a hyphenation and joins the
+ * parts without it. A text longer than its line still breaks, inside a word instead. Only the
+ * drawing changes: the parts join to the text, so it reads and copies as it is.
+ * The character after the hyphen is a whole grapheme (an emoji, a letter with its accent). A hyphen
+ * before a space or at the end is left alone, and so is a run of more than `HYPHEN_RUN_MAX`.
  */
 export function hyphenGlued(text: string): { text: string; glued: boolean }[] {
+	const g = Array.from(graphemes.segment(text), (s) => s.segment);
 	const out: { text: string; glued: boolean }[] = [];
-	let at = 0;
-	for (const m of text.matchAll(/[^\s-]?-+[^\s-]?/g)) {
-		if (m.index > at) out.push({ text: text.slice(at, m.index), glued: false });
-		out.push({ text: m[0], glued: true });
-		at = m.index + m[0].length;
+	let plain = '';
+	let i = 0;
+	while (i < g.length) {
+		if (g[i] !== '-') { plain += g[i]; i++; continue; }
+		let j = i;
+		while (j < g.length && g[j] === '-') j++;
+		const next = g[j];
+		if (j - i <= HYPHEN_RUN_MAX && next !== undefined && !/\s/u.test(next)) {
+			if (plain !== '') out.push({ text: plain, glued: false });
+			out.push({ text: g.slice(i, j + 1).join(''), glued: true });
+			plain = '';
+			i = j + 1;
+		} else {
+			plain += g.slice(i, j).join('');
+			i = j;
+		}
 	}
-	if (at < text.length) out.push({ text: text.slice(at), glued: false });
+	if (plain !== '') out.push({ text: plain, glued: false });
 	return out;
 }
