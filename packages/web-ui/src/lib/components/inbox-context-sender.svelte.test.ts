@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // The sender address in the inbox context column is a value someone else wrote: it may break
-// after a dot or @, never at a hyphen, the same as in the reading pane.
+// after a dot or @, never right after a hyphen, the same as in the reading pane.
 
 const CLIENT_ENTRY = vi.hoisted(() => {
 	const { createRequire: req } = require('node:module') as typeof import('node:module');
@@ -59,18 +59,20 @@ function pieces(): (string | null)[] {
 
 /** Each hyphen with the character after it, held on one line. */
 function glued(): string[] {
-	return [...box().querySelectorAll('[data-hyphen-glued]')].map((g) => g.textContent ?? '');
+	const parts = [...box().querySelectorAll('[data-hyphen-glued]')];
+	for (const g of parts) expect(g.classList.contains('whitespace-nowrap'), g.textContent ?? '').toBe(true);
+	return parts.map((g) => g.textContent ?? '');
 }
 
 describe('the sender address in the context column', () => {
-	it('with a name: the address in brackets breaks after @ or a dot, never at a hyphen', async () => {
+	it('with a name: the address in brackets breaks after @ or a dot, never right after a hyphen', async () => {
 		await renderSidebar({ address: 'kunde-service@muster-firma.example', name: 'Kundin Muster' });
 		expect(pieces()).toEqual(['<kunde-service@', 'muster-firma.', 'example>']);
 		expect(glued()).toEqual(['-s', '-f']);
 		expect(target.textContent).toContain('Kundin Muster');
 	});
 
-	it('without a name: the bare address breaks after @ or a dot, never at a hyphen', async () => {
+	it('without a name: the bare address breaks after @ or a dot, never right after a hyphen', async () => {
 		await renderSidebar({ address: 'kunde-service@muster-firma.example', name: null });
 		expect(pieces()).toEqual(['kunde-service@', 'muster-firma.', 'example']);
 		expect(glued()).toEqual(['-s', '-f']);
