@@ -210,8 +210,8 @@ export async function startMigration(): Promise<void> {
 
 	const attempt = new AbortController();
 	abortController = attempt;
-	// Still the attempt the wizard shows: not cancelled and not replaced by a newer start. A read that
-	// outlives a cancel must not write its result onto the attempt that came after it.
+	// Still the attempt the wizard shows: not cancelled, reset or replaced by a newer start. A read that
+	// outlives its attempt must not write its result onto the attempt that came after it.
 	const current = (): boolean => abortController === attempt && step === 'transferring';
 	// Set once the engine has taken the request: from then on a step already on its way runs to its end.
 	let taken = false;
@@ -229,7 +229,7 @@ export async function startMigration(): Promise<void> {
 			// answer without one (a proxy, the auth layer), the wizard's sentence with the answer's reason.
 			// The answer is read first, so it cannot land on a state the user has moved on from.
 			const refused = await refusal(res);
-			// Cancelled while the answer was read (`cancelMigration` has already said so), or a newer attempt runs.
+			// Cancelled or reset while the answer was read (`cancelMigration` has already said so), or a newer attempt runs.
 			if (!current()) return;
 			if (refused.code !== null && migrationNotStarted(refused.code) && knownMigrationCode(refused.code)) fail(refused.code, { retry: 'none' });
 			else fail('start_refused', { retry: browserRetry('start_refused'), reason: refused.reason });
@@ -250,6 +250,9 @@ export async function startMigration(): Promise<void> {
 		while (true) {
 			const { done, value } = await reader.read();
 			if (done) break;
+			// A stream still sending after its attempt ended (an error event, a cancel, a newer start) is not
+			// read on: its events would land on whatever the wizard shows now.
+			if (!current()) { void reader.cancel().catch(() => {}); return; }
 
 			buffer += decoder.decode(value, { stream: true });
 			const lines = buffer.split('\n');

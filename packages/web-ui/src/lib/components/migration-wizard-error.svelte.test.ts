@@ -567,6 +567,43 @@ describe('the migration wizard when this instance does not start the migration',
 		expect(getError()).toBe(t('migration.stop.cancelled'));
 	});
 
+	it('does not let a stream that keeps sending after its error reach the next attempt', async () => {
+		// The first stream says its error and stays open; the second attempt's stream stays open too.
+		let late: (() => void) | undefined;
+		const first = (): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) {
+				c.enqueue(new TextEncoder().encode(sse('error', { code: 'chunk_unreachable', params: { part: 2, parts: 5, kind: 'config' }, message: SENTENCE, retry: 'now' })));
+				late = () => { c.enqueue(new TextEncoder().encode(sse('done', { success: true, verification: { secrets: 1, databases: 1, artifacts: 0 } }))); c.close(); };
+			},
+		}), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		let end: (() => void) | undefined;
+		const second = (): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) { end = () => c.close(); },
+		}), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		let calls = 0;
+		exportAnswer = () => (++calls === 1 ? first() : second());
+		const { default: MigrationWizard } = await import('./MigrationWizard.svelte');
+		component = mount(MigrationWizard, { target });
+		await settle();
+		setTarget('https://target.example.com', 'a'.repeat(64));
+		const older = startMigration();
+		await settle();
+		expect(getStep()).toBe('error');
+		const newer = startMigration();
+		await settle();
+		expect(getStep()).toBe('transferring');
+		// The first stream now says it is done.
+		late?.();
+		await older;
+		await settle();
+		expect(getStep()).toBe('transferring');
+		cancelMigration();
+		end?.();
+		await newer;
+		await settle();
+		expect(getError()).toBe(t('migration.stop.cancelled'));
+	});
+
 	it('shows the refusal without a reason when its answer does not end in time', async () => {
 		exportAnswer = () => new Response(new ReadableStream<Uint8Array>({
 			start(c) { c.enqueue(new TextEncoder().encode('{"error":"targetUrl must')); },
