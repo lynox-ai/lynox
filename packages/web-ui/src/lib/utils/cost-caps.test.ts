@@ -109,3 +109,15 @@ describe('filling a text', () => {
 		expect(capUSD(12.5)).toBe('$12.50');
 	});
 });
+
+describe('a stored value not above 0 under a ceiling', () => {
+	it('does not apply: shown empty with its own line, naming the ceiling', () => {
+		const plan = { ceilingUSD: 25, source: 'plan' as const, variable: null };
+		expect(staleOwnValue(0, plan)).toBe(0);
+		expect(staleOwnValue(-2, plan)).toBe(-2);
+		expect(staleOwnValue(10, plan)).toBeNull();
+		expect(staleLine(0, plan)).toEqual({ key: 'settings.workspace.limits.stale_nonpositive_plan', vars: { own: '$0.00', ceiling: '$25.00' } });
+		const env = { ceilingUSD: 25, source: 'env' as const, variable: 'LYNOX_MAX_DAILY_COST_USD' };
+		expect(staleLine(0, env)).toEqual({ key: 'settings.workspace.limits.stale_nonpositive_env', vars: { own: '$0.00', ceiling: '$25.00' }, variable: 'LYNOX_MAX_DAILY_COST_USD' });
+	});
+});

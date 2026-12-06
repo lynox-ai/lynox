@@ -2398,7 +2398,7 @@ describe('WorkerLoop', () => {
     describe('a stop on the room left in the daily or monthly budget says to wait, not to split', () => {
       const spent = (usd: number) => ({ getCostByDay: () => [{ day: FIXED_DAY, cost_usd: usd, run_count: 1 }] });
       /** The recorded result and the push of one budget-capped run under the given caps. */
-      async function stopUnder(caps: { dailyCapUSD?: number; monthlyCapUSD?: number; sessionCapUSD?: number; setByEnv?: Array<'daily' | 'monthly'> }, spentUSD = 0.22, hookCeilingUSD?: number): Promise<{ recorded: string; push: string }> {
+      async function stopUnder(caps: { dailyCapUSD?: number; monthlyCapUSD?: number; sessionCapUSD?: number; setByEnv?: Array<'daily' | 'monthly'>; ownCaps?: Array<'daily' | 'monthly'> }, spentUSD = 0.22, hookCeilingUSD?: number): Promise<{ recorded: string; push: string }> {
         configurePersistentBudget({ costProvider: spent(spentUSD), ...caps });
         const tm = makeTaskManager([makeTask()]);
         const router = makeNotificationRouter();
@@ -2489,6 +2489,15 @@ describe('WorkerLoop', () => {
         const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'] });
         expect(recorded).toContain(WORKER_NOTICES.en.budgetCutWaitWayOut(['daily'], false));
         expect(recorded).not.toContain('Settings → Limits');
+      });
+
+      it('an own cap under the plan\'s ceiling is named as the owner\'s own, with the way to raise it', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] });
+        // A hosted instance speaks German unless set otherwise.
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], true, true));
+        expect(recorded).toContain('Dein eigenes Tagesbudget war fast aufgebraucht.');
       });
 
       it('both budgets short and only one set by env: the settings are not offered', async () => {

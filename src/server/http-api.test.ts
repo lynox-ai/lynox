@@ -8921,10 +8921,12 @@ describe('LynoxHTTPApi', () => {
       beforeEach(() => {
         for (const env of CEILING_ENVS) vi.stubEnv(env, '');
         vi.stubEnv('LYNOX_BILLING_TIER', '');
+        vi.stubEnv('LYNOX_MANAGED_MODE', '');
       });
       afterEach(async () => {
         for (const env of CEILING_ENVS) vi.stubEnv(env, '');
         vi.stubEnv('LYNOX_BILLING_TIER', '');
+        vi.stubEnv('LYNOX_MANAGED_MODE', '');
         await stored(DEFAULT_STORED);
       });
 
@@ -8938,6 +8940,36 @@ describe('LynoxHTTPApi', () => {
         repayRateWindow();
         expect((await put({ max_daily_cost_usd: null })).status).toBe(400);
         expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('the audit of a save names a cap cleared with null as changed', async () => {
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10 });
+        const audit = { record: vi.fn() };
+        const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+        const origAudit = engineRef['getSecurityAudit'];
+        engineRef['getSecurityAudit'] = () => audit;
+        onTestFinished(() => { engineRef['getSecurityAudit'] = origAudit; });
+        expect((await put({ max_daily_cost_usd: null })).status).toBe(200);
+        const update = audit.record.mock.calls.map((c: unknown[]) => c[0] as { event_type: string; detail: string })
+          .find((e) => e.event_type === 'config_update');
+        expect(JSON.parse(update?.detail ?? '{}').fields_changed).toContain('max_daily_cost_usd');
+      });
+
+      it('the usage budget is the monthly cap that applies: the own value under the ceiling, else the ceiling', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '100');
+        api._clearUsageCache();
+        await stored({ ...DEFAULT_STORED, max_monthly_cost_usd: 40 });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(4000);
+        api._clearUsageCache();
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(10000);
+        api._clearUsageCache();
+        repayRateWindow();
+        await stored({ ...DEFAULT_STORED, max_monthly_cost_usd: 400 });
+        expect(((await (await jsonFetch('/api/usage/current')).json()) as Record<string, unknown>)['budget_cents']).toBe(10000);
       });
 
       it('PUT refuses an own daily cap above the ceiling, names it, and stores nothing', async () => {

@@ -130,7 +130,8 @@ export function budgetNoteLines(
 	}
 	const own = ref.own === true;
 	// An own cap reads as "your own" only to the owner; a mandate reads it as the owner's.
-	const ownKeys = audience === 'owner'
+	// Unknown reader is no one: neutral until it is known.
+	const ownKeys = audience !== 'self' && audience !== 'plan'
 		? { daily: 'chat.note.budget.owner_set_daily', monthly: 'chat.note.budget.owner_set_monthly' }
 		: { daily: 'chat.note.budget.own_daily', monthly: 'chat.note.budget.own_monthly' };
 	const lines: BudgetNoteLines = {

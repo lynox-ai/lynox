@@ -129,9 +129,10 @@ function ownValue(v: unknown): number | undefined {
 
 export function costCapState(userConfig: LynoxUserConfig, cap: CostCapName): CostCapState {
   const ceilingUSD = envFloat(COST_CAP_ENV[cap]);
-  // On a managed plan the plan's caps hold alone, as before own values existed: its settings do
-  // not offer the caps, so an own value carried in (a migration import, a project config) could
-  // not be changed there. Under a ceiling, an own value not above 0 is no own value: the settings
+  // On a managed plan the plan's caps hold alone: its settings do not offer the caps, so an own
+  // value carried in (a migration import, a project config) could not be changed there. Unlike
+  // before, a config value no longer stands in where the plan sets no ceiling; the control plane
+  // sets all three on every tier. Under a ceiling, an own value not above 0 is no own value: the settings
   // refuse it, and one carried in must not stop every run. Without a ceiling it keeps its meaning.
   const raw = cpSuppliesLLMKey(readEnvAlias('LYNOX_BILLING_TIER')) ? undefined : ownValue(userConfig[COST_CAP_FIELD[cap]]);
   const ownUSD = raw !== undefined && ceilingUSD !== undefined && !(raw > 0) ? undefined : raw;

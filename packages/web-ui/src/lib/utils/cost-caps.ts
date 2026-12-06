@@ -77,11 +77,17 @@ export function capFieldError(value: number | null | undefined, view: CostCapVie
  */
 export function staleOwnValue(own: number | null | undefined, view: CostCapView | undefined): number | null {
 	if (own === null || own === undefined || Number.isNaN(own) || view === undefined) return null;
-	return own > view.ceilingUSD ? own : null;
+	// Not above 0 under a ceiling: the engine takes it as no value, so it does not apply either.
+	return own > view.ceilingUSD || !(own > 0) ? own : null;
 }
 
 export function staleLine(own: number, view: CostCapView): CapText {
 	const vars = { own: capUSD(own), ceiling: capUSD(view.ceilingUSD) };
+	if (!(own > 0)) {
+		return view.source === 'plan'
+			? { key: 'settings.workspace.limits.stale_nonpositive_plan', vars }
+			: { key: 'settings.workspace.limits.stale_nonpositive_env', vars, variable: view.variable ?? '' };
+	}
 	return view.source === 'plan'
 		? { key: 'settings.workspace.limits.stale_plan', vars }
 		: { key: 'settings.workspace.limits.stale_env', vars, variable: view.variable ?? '' };

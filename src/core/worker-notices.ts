@@ -343,7 +343,7 @@ export interface WorkerNotices {
    * short (both when both are); `canRaise`: the owner can raise it under Settings → Limits (not on a plan
    * the control plane runs, and not where an environment variable set the cap).
    */
-  budgetCutWaitWayOut(caps: readonly BudgetCapName[], canRaise: boolean, own?: boolean): string;
+  budgetCutWaitWayOut(caps: readonly BudgetCapName[], canRaise: boolean, /** Every cap named is the owner's own value, and the owner reads it. */ own?: boolean): string;
   /** The ids the agent needs to diagnose the run when the owner replies. */
   workflowRef(runId: string | undefined, workflowId: string | undefined): string;
   workflowReply(ref: string): string;
