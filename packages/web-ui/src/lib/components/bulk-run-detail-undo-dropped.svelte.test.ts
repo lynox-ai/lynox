@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale } from '../i18n.svelte.js';
-import { bulkUndoDroppedText, type BulkI18n, type BulkRunDetailData, type BulkTarget, type BulkUndoDropped } from './bulk-runs.js';
+import { bulkUndoDroppedNote, type BulkI18n, type BulkRunDetailData, type BulkTarget, type BulkUndoDropped, type BulkUndoDroppedNote, type BulkUndoDroppedPart } from './bulk-runs.js';
 
 // Planning an undo can delete the oldest unapproved plans to keep at most the engine's cap of them
 // waiting; the engine keeps nothing of a deleted plan, so the undo's page is the one place that
@@ -25,55 +25,74 @@ let tz: string | undefined;
 beforeEach(() => { tz = process.env['TZ']; process.env['TZ'] = 'Europe/Zurich'; });
 afterEach(() => { if (tz === undefined) delete process.env['TZ']; else process.env['TZ'] = tz; });
 
+const words = (parts: BulkUndoDroppedPart[]): string => parts.map((p) => ('text' in p ? p.text : `[${p.host}]${p.after}`)).join('');
+/** The note as text, a host shown as [host]: one sentence, or head | each line | tail. */
+const read = (n: BulkUndoDroppedNote | null): string | null =>
+	n === null ? null : 'one' in n ? words(n.one) : [n.head, ...n.items.map(words), n.tail].join(' | ');
+
 describe('the note naming the plans an undo deleted', () => {
-	it('names one plan in German, by its size, its system and when it was planned', () => {
+	it('names one plan in German in one sentence, its host in a box with the comma after it', () => {
 		setLocale('de');
-		expect(bulkUndoDroppedText([plan()], 10, 'de', i18n)).toBe(
+		expect(read(bulkUndoDroppedNote([plan()], 10, 'de', i18n))).toBe(
 			'Höchstens 10 Pläne können auf deine Freigabe warten. Für diese Rücknahme hat lynox darum einen älteren Plan gelöscht: ' +
-			'40 Ziele · demo.myshopify.com, geplant am 03.12.2026,\u00a014:05. Von ihm ist nichts mehr da; brauchst du ihn noch, plane ihn neu.');
+			'40 Ziele · [demo.myshopify.com], geplant am 03.12.2026,\u00a014:05. Von ihm ist nichts mehr da; brauchst du ihn noch, plane ihn neu.');
 	});
 
-	it('names several plans in German, in the order the engine gives, and counts them', () => {
+	it('names several plans in German as a head, one line each in the order the engine gives, and a closing sentence', () => {
 		setLocale('de');
-		expect(bulkUndoDroppedText([plan(), plan({ targets: 1, createdAt: '2026-12-04 08:00:00' })], 10, 'de', i18n)).toBe(
-			'Höchstens 10 Pläne können auf deine Freigabe warten. Für diese Rücknahme hat lynox darum 2 ältere Pläne gelöscht: ' +
-			'40 Ziele · demo.myshopify.com, geplant am 03.12.2026,\u00a014:05; 1 Ziel · demo.myshopify.com, geplant am 04.12.2026,\u00a009:00. ' +
+		expect(read(bulkUndoDroppedNote([plan(), plan({ targets: 1, createdAt: '2026-12-04 08:00:00' })], 10, 'de', i18n))).toBe(
+			'Höchstens 10 Pläne können auf deine Freigabe warten. Für diese Rücknahme hat lynox darum 2 ältere Pläne gelöscht: | ' +
+			'40 Ziele · [demo.myshopify.com], geplant am 03.12.2026,\u00a014:05 | 1 Ziel · [demo.myshopify.com], geplant am 04.12.2026,\u00a009:00 | ' +
 			'Von ihnen ist nichts mehr da; brauchst du einen davon noch, plane ihn neu.');
 	});
 
 	it('names one plan and several plans in English', () => {
 		setLocale('en');
 		onTestFinished(() => setLocale('de'));
-		expect(bulkUndoDroppedText([plan()], 10, 'en', i18n)).toBe(
+		expect(read(bulkUndoDroppedNote([plan()], 10, 'en', i18n))).toBe(
 			'At most 10 plans can wait for your approval. To make room for this undo, lynox deleted an older plan: ' +
-			'40 targets · demo.myshopify.com, planned on 12/03/2026,\u00a002:05\u00a0PM. Nothing of it is left; if you still need it, plan it again.');
-		expect(bulkUndoDroppedText([plan(), plan({ targets: 1, createdAt: '2026-12-04 08:00:00' })], 10, 'en', i18n)).toBe(
-			'At most 10 plans can wait for your approval. To make room for this undo, lynox deleted 2 older plans: ' +
-			'40 targets · demo.myshopify.com, planned on 12/03/2026,\u00a002:05\u00a0PM; 1 target · demo.myshopify.com, planned on 12/04/2026,\u00a009:00\u00a0AM. ' +
+			'40 targets · [demo.myshopify.com], planned on 12/03/2026,\u00a002:05\u00a0PM. Nothing of it is left; if you still need it, plan it again.');
+		expect(read(bulkUndoDroppedNote([plan(), plan({ targets: 1, createdAt: '2026-12-04 08:00:00' })], 10, 'en', i18n))).toBe(
+			'At most 10 plans can wait for your approval. To make room for this undo, lynox deleted 2 older plans: | ' +
+			'40 targets · [demo.myshopify.com], planned on 12/03/2026,\u00a002:05\u00a0PM | 1 target · [demo.myshopify.com], planned on 12/04/2026,\u00a009:00\u00a0AM | ' +
 			'Nothing of them is left; if you still need one of them, plan it again.');
+	});
+
+	it('keeps the comma after a host with its box, in one sentence and in each line', () => {
+		setLocale('de');
+		const one = bulkUndoDroppedNote([plan()], 10, 'de', i18n)!;
+		const many = bulkUndoDroppedNote([plan(), plan()], 10, 'de', i18n)!;
+		const hosts = [...('one' in one ? one.one : []), ...('items' in many ? many.items.flat() : [])].filter((p) => 'host' in p);
+		expect(hosts).toEqual([1, 2, 3].map(() => ({ host: 'demo.myshopify.com', after: ',' })));
 	});
 
 	it('says the cap the engine sends, not a number of its own', () => {
 		setLocale('de');
-		expect(bulkUndoDroppedText([plan()], 7, 'de', i18n)).toMatch(/^Höchstens 7 Pläne können/);
+		expect(read(bulkUndoDroppedNote([plan()], 7, 'de', i18n))).toMatch(/^Höchstens 7 Pläne können/);
+		expect(read(bulkUndoDroppedNote([plan(), plan()], 7, 'de', i18n))).toMatch(/^Höchstens 7 Pläne können/);
 	});
 
 	it('names a plan whose list was not read by that, not by a size', () => {
 		setLocale('de');
-		expect(bulkUndoDroppedText([plan({ listUnread: true, targets: 0 })], 10, 'de', i18n))
-			.toContain('gelöscht: Liste nicht gelesen · demo.myshopify.com, geplant am 03.12.2026,\u00a014:05.');
+		expect(read(bulkUndoDroppedNote([plan({ listUnread: true, targets: 0 })], 10, 'de', i18n)))
+			.toContain('gelöscht: Liste nicht gelesen · [demo.myshopify.com], geplant am 03.12.2026,\u00a014:05.');
+	});
+
+	it('names a plan on a system lynox names as text, without a box', () => {
+		setLocale('de');
+		expect(read(bulkUndoDroppedNote([plan({ targetSystem: 'workspace', targets: 2 })], 10, 'de', i18n))).not.toContain('[');
 	});
 
 	it('does not name a plan another run had already replaced, nor count it', () => {
 		setLocale('de');
-		const text = bulkUndoDroppedText([plan({ replaced: true, targets: 3 }), plan()], 10, 'de', i18n);
-		expect(text).toContain('einen älteren Plan gelöscht: 40 Ziele · demo.myshopify.com');
+		const text = read(bulkUndoDroppedNote([plan({ replaced: true, targets: 3 }), plan()], 10, 'de', i18n));
+		expect(text).toContain('einen älteren Plan gelöscht: 40 Ziele · [demo.myshopify.com]');
 		expect(text).not.toContain('3 Ziele');
 	});
 
 	it('says nothing when every deleted plan had already been replaced, or none was deleted', () => {
-		expect(bulkUndoDroppedText([plan({ replaced: true }), plan({ replaced: true })], 10, 'de', i18n)).toBeNull();
-		expect(bulkUndoDroppedText([], 10, 'de', i18n)).toBeNull();
+		expect(bulkUndoDroppedNote([plan({ replaced: true }), plan({ replaced: true })], 10, 'de', i18n)).toBeNull();
+		expect(bulkUndoDroppedNote([], 10, 'de', i18n)).toBeNull();
 	});
 });
 
@@ -129,18 +148,16 @@ describe('the undo page right after its planning', () => {
 	}
 
 	/** The run page as the bulk view holds it: one page whose run changes when a run is opened. The
-	 *  move to another run is a navigation (`goto`): it lands after the click's own work, which
-	 *  `later` stands for. */
-	async function render(later = false): Promise<{ opened: string[]; show: (id: string) => Promise<void> }> {
+	 *  move to another run is a navigation (`goto`) that lands after the click's own work: with `held`,
+	 *  it lands only when the test calls `land()`, so the test decides what comes first. */
+	async function render(held = false): Promise<{ opened: string[]; show: (id: string) => Promise<void>; land: () => Promise<void> }> {
 		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
 		const opened: string[] = [];
-		const props = $state({
-			runId: 'r1', onBack: () => {},
-			onOpen: (id: string) => { opened.push(id); if (later) setTimeout(() => { props.runId = id; }, 0); else props.runId = id; },
-		});
+		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: (id: string) => { opened.push(id); if (!held) props.runId = id; } });
 		component = mount(BulkRunDetail, { target, props });
 		await settle();
-		return { opened, show: async (id: string) => { props.runId = id; await settle(); } };
+		const show = async (id: string): Promise<void> => { props.runId = id; await settle(); };
+		return { opened, show, land: async () => show(opened[opened.length - 1]!) };
 	}
 
 	const note = (): string | undefined => target.querySelector('[data-testid="bulk-undo-dropped"]')?.textContent?.trim();
@@ -151,28 +168,59 @@ describe('the undo page right after its planning', () => {
 		await settle();
 	};
 
-	it('names the deleted plan on the undo it opens', async () => {
+	const noteText = (id: string): string[] => [...target.querySelectorAll(`[data-testid="${id}"]`)].map((el) => el.textContent ?? '');
+
+	it('names one deleted plan on the undo it opens, in one sentence with the host boxed', async () => {
 		setLocale('de');
 		const { opened } = await render();
 		expect(note()).toBeUndefined();
 		await press(t('bulk.undo.prepare'));
 		expect(opened).toEqual(['u1']);
-		expect(note()).toBe(bulkUndoDroppedText([plan()], 10, 'de', i18n));
+		expect(note()).toBe('Höchstens 10 Pläne können auf deine Freigabe warten. Für diese Rücknahme hat lynox darum einen älteren Plan gelöscht: ' +
+			'40 Ziele · demo.myshopify.com, geplant am 03.12.2026,\u00a014:05. Von ihm ist nichts mehr da; brauchst du ihn noch, plane ihn neu.');
+		expect(noteText('bulk-undo-dropped-host')).toEqual(['demo.myshopify.com']);
+		expect(target.querySelector('[data-testid="bulk-undo-dropped"] ul')).toBeNull();
 	});
 
-	it('waits for the undo to open when the move there lands later', async () => {
+	it('names several deleted plans as a list between a head and a closing sentence, in German and English', async () => {
+		for (const [lang, head, items, tail] of [
+			['de', 'Höchstens 10 Pläne können auf deine Freigabe warten. Für diese Rücknahme hat lynox darum 2 ältere Pläne gelöscht:',
+				['40 Ziele · demo.myshopify.com, geplant am 03.12.2026,\u00a014:05', 'Liste nicht gelesen · shop.example.invalid, geplant am 04.12.2026,\u00a009:00'],
+				'Von ihnen ist nichts mehr da; brauchst du einen davon noch, plane ihn neu.'],
+			['en', 'At most 10 plans can wait for your approval. To make room for this undo, lynox deleted 2 older plans:',
+				['40 targets · demo.myshopify.com, planned on 12/03/2026,\u00a002:05\u00a0PM', 'List not read · shop.example.invalid, planned on 12/04/2026,\u00a009:00\u00a0AM'],
+				'Nothing of them is left; if you still need one of them, plan it again.'],
+		] as const) {
+			setLocale(lang);
+			undoAnswer = { id: 'u1', dropped: [plan(), plan({ targetSystem: 'http:shop.example.invalid', targets: 0, listUnread: true, createdAt: '2026-12-04 08:00:00' })], previewCap: 10 };
+			await render();
+			await press(t('bulk.undo.prepare'));
+			expect(noteText('bulk-undo-dropped-head'), lang).toEqual([head]);
+			expect(noteText('bulk-undo-dropped-item'), lang).toEqual([...items]);
+			expect(noteText('bulk-undo-dropped-tail'), lang).toEqual([tail]);
+			expect(noteText('bulk-undo-dropped-host'), lang).toEqual(['demo.myshopify.com', 'shop.example.invalid']);
+			unmount(component!);
+			component = undefined;
+		}
 		setLocale('de');
-		const { opened } = await render(true);
+	});
+
+	it('waits on the run it was planned from until the undo opens', async () => {
+		setLocale('de');
+		const { opened, land } = await render(true);
 		await press(t('bulk.undo.prepare'));
+		// The answer is in: the move to the undo was asked for and has not landed.
 		expect(opened).toEqual(['u1']);
-		expect(note()).toBe(bulkUndoDroppedText([plan()], 10, 'de', i18n));
+		expect(note()).toBeUndefined();
+		await land();
+		expect(note()).toMatch(/^Höchstens 10 Pläne/);
 	});
 
 	it('is gone once the page moves on: not on the run the undo came from, and not when the undo is opened again', async () => {
 		setLocale('de');
 		const { show } = await render();
 		await press(t('bulk.undo.prepare'));
-		expect(note()).toBeDefined();
+		expect(note()).toMatch(/^Höchstens 10 Pläne/);
 		await show('r1');
 		expect(note()).toBeUndefined();
 		await show('u1');
@@ -181,11 +229,10 @@ describe('the undo page right after its planning', () => {
 
 	it('is gone when the page moves to another run before the undo opens, and stays gone there', async () => {
 		setLocale('de');
-		const { show } = await render(true);
-		const button = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('bulk.undo.prepare'));
-		button!.click();
-		// The answer is in, the move to the undo has not landed: the owner opens another run first.
-		for (let i = 0; i < 3; i++) await tick();
+		const { opened, show } = await render(true);
+		await press(t('bulk.undo.prepare'));
+		// The answer is in before the owner moves: otherwise this would test nothing.
+		expect(opened).toEqual(['u1']);
 		await show('rX');
 		expect(note()).toBeUndefined();
 		await show('u1');
