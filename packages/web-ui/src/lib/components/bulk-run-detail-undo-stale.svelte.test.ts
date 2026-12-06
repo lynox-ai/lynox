@@ -195,21 +195,26 @@ describe('an undo refused because the run it takes back changed', () => {
 		expect(atomic()).toBeNull();
 	});
 
-	it('offers no more to take a target out of a stale undo, nor says to under an unchecked field', async () => {
+	it('offers no more to take a target out of a stale undo or put one back, nor says to under an unchecked field', async () => {
 		shown = PREVIEWED;
-		targets = TARGETS.map((x) => ({ ...x, hiddenUnchecked: ['title'] }));
+		// The second target was taken out before: its mark stays, its way back goes.
+		targets = TARGETS.map((x) => ({ ...x, hiddenUnchecked: ['title'], deselected: x.seq === 2 }));
 		await render();
-		const takeOut = (): HTMLButtonElement[] => [...target.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.trim() === t('bulk.deselect.off'));
+		const toggles = (): string[] => [...target.querySelectorAll<HTMLButtonElement>('button')].map((b) => b.textContent?.trim() ?? '')
+			.filter((l) => l === t('bulk.deselect.off') || l === t('bulk.deselect.on'));
 		const notes = (): (string | null)[] => [...target.querySelectorAll('[data-testid="bulk-unchecked"]')].map((e) => e.textContent);
-		// Before the press each target can be taken out, and the unchecked field says so.
-		expect(takeOut()).toHaveLength(2);
-		expect(notes()).toEqual([t('bulk.unchecked.field_take_out'), t('bulk.unchecked.field_take_out')]);
+		const takenOut = (): number => shownText().split(t('bulk.deselect.taken_out')).length - 1;
+		// Before the press the first target can be taken out, the second put back, and the unchecked field of the first says so.
+		expect(toggles()).toEqual([t('bulk.deselect.off'), t('bulk.deselect.on')]);
+		expect(notes()).toEqual([t('bulk.unchecked.field_take_out'), t('bulk.unchecked.field')]);
+		expect(takenOut()).toBe(1);
 		button(t('bulk.undo.approve')).click();
 		await settle();
 		expect(target.querySelector('[data-testid="bulk-approve-hopeless"]')?.textContent?.trim()).toBe(stale);
-		expect(takeOut()).toHaveLength(0);
-		// The field still says it was not checked, without the way out.
+		expect(toggles()).toEqual([]);
+		// The fields still say they were not checked, without the way out; the target taken out still says so.
 		expect(notes()).toEqual([t('bulk.unchecked.field'), t('bulk.unchecked.field')]);
+		expect(takenOut()).toBe(1);
 	});
 
 	it('keeps any other refusal as the act\'s error, with no way to another run', async () => {
