@@ -163,7 +163,10 @@ const RUN_CEILING_NOTHING_FREE = 'Nothing is left of the AI budget for this run 
 /** The `reason` a `run_blocked` warning carries when the run was refused within the balance. */
 export const RUN_BLOCKED_HOLD_EXHAUSTED = 'hold_exhausted';
 /** A run refused because its spending bound cannot be enforced: the agent has no cost guard. */
-const RUN_CEILING_WITHOUT_GUARD = 'This run has a spending bound, but nothing in this session can hold it to it.';
+const RUN_CEILING_WITHOUT_GUARD: Readonly<Record<NoticeLanguage, string>> = {
+  en: 'This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up; trying again will not change that.',
+  de: 'Für diesen Lauf ist eine Ausgabengrenze gesetzt, aber lynox kann sie hier nicht durchsetzen. Darum ist er nicht gestartet. Das liegt an der Einrichtung dieser Instanz, ein neuer Versuch ändert daran nichts.',
+};
 
 /** Thrown by `run()` when an `internal: true` run (only compaction, today) is
  *  stopped by a pre-run GUARD (persistent budget, a tenant/budget `onBeforeRun`
@@ -1241,7 +1244,7 @@ export class Session {
       const ceilingCents = admission.current.maxCostCents;
       if (ceilingCents !== undefined) {
         if (!(ceilingCents > 0)) throw new RunAdmissionRefusedError(RUN_CEILING_NOTHING_FREE);
-        if (this.agent.hasCostGuard?.() !== true) throw new Error(RUN_CEILING_WITHOUT_GUARD);
+        if (this.agent.hasCostGuard?.() !== true) throw new Error(RUN_CEILING_WITHOUT_GUARD[noticeLanguage(this.engine.config.language)]);
         runCostCeilingUSD = ceilingCents / 100;
         if (runOptions?.internal !== true) this._lastRunHookCeilingUSD = runCostCeilingUSD;
       }

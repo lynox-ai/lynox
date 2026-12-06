@@ -4283,9 +4283,19 @@ describe('Engine + Session (Orchestrator)', () => {
       const a = balanceHook(120);
       engine.registerHooks(a.hook);
       const result = await session.run('go');
-      expect(result).toMatch(/^Run blocked: /);
+      expect(result).toBe('Run blocked: This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up; trying again will not change that.');
       expect(mockSend).not.toHaveBeenCalled();
       expect(a.held()).toBe(0);
+    });
+
+    it('a German instance says in German why a bounded run without a cost guard did not start', async () => {
+      // Kills: the reason left in English after the German prefix (one sentence in two languages).
+      mockHasCostGuard.mockReturnValue(false);
+      const { engine, session } = await createEngineAndSession({ language: 'de' });
+      engine.registerHooks(balanceHook(120).hook);
+      const result = await session.run('los');
+      expect(result).toBe('Lauf blockiert: Für diesen Lauf ist eine Ausgabengrenze gesetzt, aber lynox kann sie hier nicht durchsetzen. Darum ist er nicht gestartet. Das liegt an der Einrichtung dieser Instanz, ein neuer Versuch ändert daran nichts.');
+      expect(mockSend).not.toHaveBeenCalled();
     });
 
     it('with no bound handed back, an agent without a cost guard runs normally', async () => {
