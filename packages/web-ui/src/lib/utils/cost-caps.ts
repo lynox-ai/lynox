@@ -71,7 +71,8 @@ export function capFieldError(value: number | null | undefined, view: CostCapVie
 }
 
 /**
- * A value stored before the ceiling held it, and above it: it does not apply (the lower one does).
+ * A stored own value that does not apply under a ceiling: above it (stored before the ceiling held
+ * it; the lower one holds), or not above 0 (the engine takes it as no value there).
  * The page shows the field empty, with this line, and the next save removes the stored value.
  * Null when the stored value holds or there is none.
  */

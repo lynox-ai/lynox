@@ -118,6 +118,12 @@ describe('the note\'s lines', () => {
 		}
 	});
 
+	it('an own cap reads neutral while the reader is not known yet, with no step', () => {
+		const unknown = budgetNoteLines({ ...daily, own: true }, null, null, now, 'de');
+		expect(unknown.reasonKey).toBe('chat.note.budget.owner_set_daily');
+		expect(unknown.nextKey).toBeUndefined();
+	});
+
 	it('an own cap tells a mandate that the owner can change it, without a link', () => {
 		const owner = budgetNoteLines({ ...daily, own: true }, 'owner', false, now, 'de');
 		// "your own" only to the owner: a mandate reads the budget the owner set.

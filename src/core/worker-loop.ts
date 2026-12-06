@@ -4045,9 +4045,9 @@ export class WorkerLoop {
     // plane's balance) stopped the run first, and a new day or month does not lift it.
     const hookCeilingUSD = session.getLastRunHookCeilingUSD?.();
     const budgetBound = capUSD !== null && (hookCeilingUSD === undefined || hookCeilingUSD > capUSD);
-    // A run a mandate's plan shaped is read by that mandate too, who can neither raise the owner's
-    // caps nor call them "your own": it gets the plain sentence.
-    const ownerReads = active?.planOf === undefined;
+    // A run that acts for a mandate (its plan, or its own run by hand) is read by that mandate too,
+    // who can neither raise the owner's caps nor call them "your own": it gets the plain sentence.
+    const ownerReads = isOwnerPrincipal(runAs);
     const wayOut = stop?.cause === 'budget_cap' && capBy.length > 0 && budgetBound
       ? notices.budgetCutWaitWayOut(capBy, ownerReads && canRaiseBudget(capBy), ownerReads && capBy.every(cap => budgetCapIsOwn(cap)))
       : notices.budgetCutWayOut;
