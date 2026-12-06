@@ -48,6 +48,7 @@ import { reloadConfig } from './config.js';
 import { SessionStore } from './session-store.js';
 import { projectMessages } from './render-projection.js';
 import { RunAbortedError } from './agent.js';
+import { closeLoadedContext } from './chat-context.js';
 import { RunUnrecordedError, type Session } from './session.js';
 import type { ToolEntry } from '../types/index.js';
 import type { LynoxConfig } from '../types/config.js';
@@ -732,5 +733,50 @@ describe('a keyed turn sent again after it did not finish', { timeout: 60_000 },
     expect(keyed).toBe(plain);
     // The question stands twice, as it does after a resend without a key.
     expect(keyed.split('find the numbers').length - 1).toBe(2);
+  });
+});
+
+describe('a turn opened with a loaded context, sent again after it did not finish', { timeout: 60_000 }, () => {
+  // The server puts the loaded context in front of the typed text (`composedTask` in the run
+  // route), so the context travels as part of the turn's question.
+  const LOADED = '[Loaded approval apr-1]\nThe draft to discuss.';
+  const task = `${closeLoadedContext(LOADED)}what is due`;
+  const count = (messages: BetaMessageParam[]): number =>
+    messages.filter((m) => m.role === 'user' && userText(m).includes('[Loaded approval apr-1]')).length;
+
+  it('after a failure: the model gets the context once in the new run, and the history holds it once', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    mockProcess.mockRejectedValue(new Error('boom'));
+    await expect(session.run(task, { clientKey: KEY })).rejects.toThrow('boom');
+
+    mockProcess.mockReset();
+    mockProcess.mockResolvedValueOnce(endTurn('the invoice'));
+    await expect(session.run(task, { clientKey: KEY })).resolves.toBe('the invoice');
+
+    // The turn's own model call, not the title call after it: the one that carries the clock line.
+    const turnCall = streamParams.filter((p) => p.messages.some((m) => m.role === 'user' && userText(m).includes('[Now:'))).at(-1);
+    expect(turnCall, 'positive control: the new run called the model').toBeDefined();
+    expect(count(turnCall!.messages), 'the model input of the new run').toBe(1);
+    expect(count(reload(engine, session)), 'the history after a reload').toBe(1);
+  });
+
+  it('after a stop with a kept prefix: the context stands twice, as the question itself does', async () => {
+    const engine = await boot();
+    const session = engine.createSession();
+    handler.mockImplementation((input: { n: number }) => Promise.resolve(`result ${String(input.n)}`));
+    mockProcess
+      .mockResolvedValueOnce(toolUse('tu_1', { n: 1 }))
+      .mockImplementationOnce(() => new Promise((_res, rej) => { setTimeout(() => rej(new Error('Aborted')), 30); }));
+    const turn = session.run(task, { clientKey: KEY });
+    await untilCalls(2);
+    session.abort();
+    await expect(turn).rejects.toBeInstanceOf(RunAbortedError);
+    mockProcess.mockResolvedValueOnce(endTurn('found them'));
+    await session.run(task, { clientKey: KEY });
+
+    const history = reload(engine, session);
+    expect(history.filter((m) => m.role === 'user' && userText(m).includes('what is due')), 'positive control: the question stands twice').toHaveLength(2);
+    expect(count(history), 'the context with each').toBe(2);
   });
 });

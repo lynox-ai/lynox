@@ -464,6 +464,24 @@ describe('a turn queued before a reload waits for the review the server holds', 
 		expect(runTasks, 'nothing sent past the review').toEqual([]);
 	});
 
+	it('a message with a context the open review holds, refused after another thread opened, waits in its thread\'s saved queue with that context', async () => {
+		const ctx = { kind: 'approval' as const, id: 'apr-1' };
+		let refuse!: () => void;
+		refuseNextRunForReview = new Promise<void>((r) => { refuse = r; });
+		void store.sendMessage('held by the review', undefined, undefined, { context: ctx });
+		await settle();
+		await store.resumeThread('t9');
+		await settle();
+		refuse(); // held while another thread is open: the saved copy of t1 takes it
+		await settle();
+		const root = JSON.parse(saved.get('lynox-chat') ?? '{}') as {
+			threads?: Record<string, Array<{ content: string; queued?: boolean; context?: unknown }>>;
+			queues?: Record<string, Array<{ task: string; context?: unknown }>>;
+		};
+		expect(root.threads?.t1?.find((m) => m.content === 'held by the review')?.queued, 'positive control: it waits in the saved copy').toBe(true);
+		expect(root.queues?.t1?.map((q) => [q.task, q.context]), 'the saved queue entry carries the context').toEqual([['held by the review', ctx]]);
+	});
+
 	it('the review of a run, answered after its thread was opened again, shows its card there', async () => {
 		changed = notes; // the run ends with a review (changeset_ready)
 		changedIn.set('t1', notes);
@@ -798,7 +816,7 @@ describe('a turn queued before a reload waits for the review the server holds', 
 			expect(runTasks, 'nothing sent on its own').toEqual(['edit the notes']);
 		});
 
-		it('a run still going after six minutes: a queued turn whose bubble the opening no longer shows comes back failed, with the context it was opened with', async () => {
+		it('a run still going after six minutes: a queued turn whose bubble was taken off the list comes back failed, with the context it was opened with', async () => {
 			vi.useFakeTimers({ shouldAdvanceTime: true });
 			const ctx = { kind: 'approval' as const, id: 'apr-1' };
 			await reopenAndLose('aborted', ctx);
