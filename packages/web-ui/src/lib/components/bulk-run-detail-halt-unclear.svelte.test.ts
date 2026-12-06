@@ -220,12 +220,20 @@ describe('the halt on three failures in a row', () => {
 });
 
 describe('the step to check the targets with an error', () => {
-	it('stands only where the preview marks a target with a failure', async () => {
-		const step = t('bulk.halt.failures_before_write');
+	it('stands only where the preview marks a target with a failure, in the singular for one and the plural for more', async () => {
+		const step = t('bulk.halt.failures_before_write_one');
+		const many = t('bulk.halt.failures_before_write');
 		run = halted(1, 0);
 		// A target recorded as applied shows no error, whatever a loop that lost its claim left on it.
 		allTargets = [{ ...field(0, 'write_failed'), written: true, applied: true }, field(1), field(2)];
 		await render();
+		expect(shown()).not.toContain(step);
+		expect(shown()).not.toContain(many);
+		unmount(component!);
+		// Two marked targets: the plural.
+		allTargets = [unread(0, 'write_failed'), unread(1, 'write_failed'), field(2)];
+		await render();
+		expect(shown()).toContain(many);
 		expect(shown()).not.toContain(step);
 		unmount(component!);
 		// A target with a diff shows its error under the diff, and is marked.
@@ -241,6 +249,7 @@ describe('the step to check the targets with an error', () => {
 		allTargets = [unread(0, 'conflict'), unread(1, 'sent_unknown'), field(2)];
 		await render();
 		expect(shown()).not.toContain(step);
+		expect(shown()).not.toContain(many);
 	});
 
 	it('counts a target left out after its second failed read, on a planned run halted on three failures in a row', async () => {
@@ -271,7 +280,7 @@ describe('the step to check the targets with an error', () => {
 		run = halted(1, 0, { total: 12, changes: UPDATES(12), heads: { ...NONE, failed: 1, open: 11 } });
 		allTargets = [...Array.from({ length: 10 }, (_, i) => field(i)), unread(10, 'write_failed'), field(11)];
 		await render();
-		expect(shown()).toContain(t('bulk.halt.failures_before_write'));
+		expect(shown()).toContain(t('bulk.halt.failures_before_write_one'));
 		expect(target.textContent).toContain('/products/11');
 	});
 
@@ -279,7 +288,7 @@ describe('the step to check the targets with an error', () => {
 		run = halted(1, 0, { phase: 'approved', total: 12, changes: UPDATES(12), heads: { ...NONE, failed: 1, open: 11 } });
 		allTargets = [...Array.from({ length: 10 }, (_, i) => field(i)), unread(10, 'write_failed'), field(11)];
 		await render();
-		expect(shown()).toContain(t('bulk.halt.failures_before_write'));
+		expect(shown()).toContain(t('bulk.halt.failures_before_write_one'));
 		expect(target.textContent).toContain('/products/11');
 	});
 
@@ -300,6 +309,7 @@ describe('the step to check the targets with an error', () => {
 			expect(target.textContent).not.toContain('/products/9');
 			// An ended run offers no step to check its failed targets.
 			expect(shown()).not.toContain(t('bulk.halt.failures_before_write'));
+			expect(shown()).not.toContain(t('bulk.halt.failures_before_write_one'));
 		});
 	}
 });

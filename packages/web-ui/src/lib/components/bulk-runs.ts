@@ -466,9 +466,10 @@ export function bulkResumeText(
 	run: Pick<BulkRunDetailData, 'phase' | 'haltKey' | 'probe' | 'haltReason' | 'probeConfirmed' | 'changes' | 'targetSystem' | 'maxTargets' | 'applied' | 'failed' | 'failedOnce' | 'failureLimit' | 'resumeOpen' | 'resumeTries' | 'sentUnknown' | 'resumeSends' | 'conflicts' | 'heads' | 'passUnclear'> & Partial<Pick<BulkRunDetailData, 'consentFields' | 'kind' | 'probeBlock'>>,
 	managed: boolean | null,
 	i18n: BulkI18n,
-	/** Whether the preview marks a target with a failure ({@link bulkShowsFailure}): only then
-	 *  does the page tell the owner to check the targets with an error below. */
-	failureMarked: boolean,
+	/** How many targets the preview marks with a failure ({@link bulkShowsFailure}), or whether it
+	 *  marks any where the count is not known: only then does the page tell the owner to check the
+	 *  target or targets with an error below, in the singular for exactly one. */
+	failureMarked: boolean | number,
 ): { cause: string; before: string | null; check: string | null; after: string | null; kept: string | null; soFar: string | null; allows: string | null } | null {
 	const kind = bulkResumeKind(run);
 	if (kind === null) return null;
@@ -498,7 +499,7 @@ export function bulkResumeText(
 		: key === 'markupRuleChanged' ? i18n.t(bulkWroteCount(run) === 0 && run.sentUnknown === 0 ? 'bulk.halt.markupRuleChanged' : 'bulk.halt.markupRuleChanged_more')
 		: i18n.tf(bulkHaltKeyOf(run, `bulk.halt.${key}`), vars);
 	// "Check the targets with an error below" only where the preview marks one.
-	const beforeKey = failures ? (failureMarked ? `bulk.halt.failures_before_${verb}` : null)
+	const beforeKey = failures ? (failureMarked === false || failureMarked === 0 ? null : `bulk.halt.failures_before_${verb}${failureMarked === 1 ? '_one' : ''}`)
 		: key === 'credential' ? 'bulk.halt.credential_before'
 		: key === 'unauthorized' || key === 'unavailable' ? `bulk.halt.${key}_before`
 		: key === 'blocked' || key === 'shopifyWriteOff' ? `bulk.halt.${key}_before_${tier}`
@@ -555,10 +556,28 @@ export function bulkResumeText(
 	const kept = bulkFirstSendWay(run) === 'write' ? null : i18n.t(`bulk.resume.kept_${verb}${written === 0 ? '_none' : ''}${capped ? '_capped' : ''}`);
 	if (!failures) return { cause, before, check: null, after: null, kept, soFar: null, allows: null };
 	const f = run.failed;
+	// The counting sentence only where it adds a number: not where every target that failed so far
+	// is the one or the ones the cause already counts in this pass (U-573).
+	if (run.failedOnce !== null && run.failedOnce === bulkCauseFailedCount(run, key, verb, limit)) {
+		return { cause, before, check: null, after: null, kept, soFar: null, allows: bulkResumeAllows(limit, open, i18n, run.kind === 'undo') };
+	}
 	const soFar = run.failedOnce === null
 		? (f === 1 ? i18n.t('bulk.resume.failed_so_far_at_least_one') : i18n.tf('bulk.resume.failed_so_far_at_least', { n: String(f) }))
 		: (run.failedOnce === 1 ? i18n.t('bulk.resume.failed_so_far_one') : i18n.tf('bulk.resume.failed_so_far', { n: String(run.failedOnce) }));
 	return { cause, before, check: null, after: null, kept, soFar, allows: bulkResumeAllows(limit, open, i18n, run.kind === 'undo') };
+}
+
+/** How many failed targets the cause of a halt on failures names as a number ({@link bulkResumeText}):
+ *  the targets of this pass that could not be written or taken back where the sentence counts them,
+ *  null where it names a limit ("more than {limit}"), only unclear sends, or no number at all. */
+function bulkCauseFailedCount(run: Pick<BulkRunDetailData, 'heads' | 'passUnclear'>, key: string, verb: 'write' | 'undo', limit: number): number | null {
+	if (key !== 'failureRate') return null;
+	if (verb === 'write') {
+		const f = run.heads?.failed;
+		const u = run.passUnclear;
+		if (f !== undefined && u !== undefined && u !== 0) return f === 0 ? null : f;
+	}
+	return limit === 0 ? 1 : null;
 }
 
 /** Why a write run halted on its failure rate, with this pass's numbers: the targets that failed

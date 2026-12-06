@@ -682,7 +682,8 @@
 	/** An undo refused because the run it takes back changed since it was planned (`undo_stale`). */
 	const staleUndo = $derived(hopelessReason !== null && hopeless?.code === 'undo_stale' && run?.kind === 'undo');
 	const resumeHopeless = $derived(hopelessReason !== null && resumeKind !== null && resumeKind !== 'none' && resumeKind !== 'nothing');
-	const resumeText = $derived(run ? bulkResumeText(run, managed, i18n, failureMarked) : null);
+	const failureMarkedCount = $derived(targets.filter(bulkShowsFailure).length);
+	const resumeText = $derived(run ? bulkResumeText(run, managed, i18n, failureMarkedCount) : null);
 	const resumeWords = $derived(run ? bulkResumeWords(run, i18n) : null);
 	const rolledBack = $derived(run ? bulkRolledBackParts(run, view) : null);
 	const sentUnknownText = $derived(run ? bulkSentUnknownText(run, view) : null);

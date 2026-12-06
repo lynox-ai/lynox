@@ -907,10 +907,10 @@ describe('going on from a run that halted', () => {
 		expect(bulkFirstSendWay(w('maxTargets', refused))).toBe('write');
 		expect(bulkResumeKind(w('maxTargets', refused))).toBe('write');
 		const de = bulkResumeText(w('maxTargets', refused), true, DE, true)!;
-		expect(de.cause).toBe('shop.example.invalid hat die eine Änderung abgelehnt, die dieser Lauf schreiben durfte. Den Grund siehst du unten beim Ziel. Liegt er bei shop.example.invalid, behebe ihn dort; Weiterschreiben schickt dieselbe Änderung dann noch einmal, ein weiteres Ziel schreibt der Lauf nicht. Liegt er am Wert, bitte lynox im Chat, den Lauf neu zu planen.');
-		// "lynox now tries the remaining targets" would contradict "no other target".
+		expect(de.cause).toBe('shop.example.invalid hat die eine Änderung abgelehnt, die dieser Lauf schreiben durfte. Den Grund siehst du unten beim Ziel. Liegt er beim Anbieter, behebe ihn dort und schreib weiter: Der Lauf schickt dieselbe Änderung noch einmal und sonst nichts. Liegt er am Wert, bitte lynox im Chat, den Lauf neu zu planen.');
+		// "lynox now tries the remaining targets" would contradict "nothing else".
 		expect(de.kept).toBeNull();
-		expect(bulkResumeText(w('maxTargets', refused), true, EN, true)!.cause).toBe('shop.example.invalid refused the one change this run was allowed to write. You can see why below, at the target. If the cause is at shop.example.invalid, fix it there; Continue writing then sends the same change again, and the run writes no other target. If the cause is the value, ask lynox in the chat to plan the run again.');
+		expect(bulkResumeText(w('maxTargets', refused), true, EN, true)!.cause).toBe('shop.example.invalid refused the one change this run was allowed to write. You can see why below, at the target. If the cause is with the provider, fix it there and continue writing: the run sends the same change again and nothing else. If the cause is the value, ask lynox in the chat to plan the run again.');
 		// Writing on would send nothing: the page says so, not an empty end.
 		const none = { ...answered, ...block(null) };
 		expect(bulkResumeKind(w('maxTargets', none))).toBe('nothing');
@@ -1238,6 +1238,41 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeText(w('consecutiveFailures', { failedOnce: 1 }), true, EN, true)?.soFar).toBe('1 target has failed at least once so far.');
 		expect(bulkResumeText(w('failureRate', { failedOnce: null }), true, DE, true)?.soFar).toBe('Bisher sind mindestens 51 Ziele ohne Bestätigung.');
 		expect(bulkResumeText(w('failureRate', { failedOnce: null, failed: 1 }), true, EN, true)?.soFar).toBe('So far, at least 1 target has no confirmation.');
+	});
+
+	const HEADS0 = { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
+	it('leaves the counting sentence out where the cause already counts every target failed so far, and keeps it where it adds a number (U-573)', () => {
+		const soFar = (o: Partial<BulkRunDetailData>, i: BulkI18n = DE) => bulkResumeText(w('failureRate', o), true, i, true)?.soFar;
+		// "In this pass, a target could not be written": the one target failed so far is that one.
+		expect(soFar({ failureLimit: 0, failedOnce: 1 })).toBeNull();
+		expect(soFar({ failureLimit: 0, failedOnce: 1 }, EN)).toBeNull();
+		// An undo's cause counts it the same way.
+		expect(bulkResumeText(w('failureRate', { kind: 'undo', failureLimit: 0, failedOnce: 1 }), true, DE, true)?.soFar).toBeNull();
+		// This pass's failed targets named in the cause, and as many failed so far.
+		expect(soFar({ heads: { ...HEADS0, failed: 2 }, passUnclear: 1, failedOnce: 2 })).toBeNull();
+		// It stays where it counts more: earlier passes failed too.
+		expect(soFar({ failureLimit: 0, failedOnce: 3 })).toBe('3 Ziele sind bisher mindestens einmal gescheitert.');
+		expect(soFar({ heads: { ...HEADS0, failed: 2 }, passUnclear: 1, failedOnce: 4 }, EN)).toBe('4 targets have failed at least once so far.');
+		// It stays where the cause names no number of failed targets: a limit, or only unclear sends.
+		expect(soFar({ failureLimit: 5, failedOnce: 6 })).toBe('6 Ziele sind bisher mindestens einmal gescheitert.');
+		expect(soFar({ heads: { ...HEADS0, failed: 0 }, passUnclear: 2, failedOnce: 1 })).toBe('1 Ziel ist bisher mindestens einmal gescheitert.');
+		expect(bulkResumeText(w('consecutiveFailures', { failedOnce: 3 }), true, DE, true)?.soFar).toBe('3 Ziele sind bisher mindestens einmal gescheitert.');
+		// A run from before the count keeps its "at least" sentence.
+		expect(soFar({ failureLimit: 0, failedOnce: null, failed: 1 })).toBe('Bisher ist mindestens 1 Ziel ohne Bestätigung.');
+		// Without the counting sentence the page still says what the next pass may fail.
+		expect(bulkResumeText(w('failureRate', { failureLimit: 0, failedOnce: 1 }), true, DE, true)?.allows).not.toBeNull();
+	});
+
+	it('tells the owner to check the one target with an error in the singular, and more of them in the plural (U-573)', () => {
+		const before = (marked: boolean | number, i: BulkI18n = DE, o: Partial<BulkRunDetailData> = {}) => bulkResumeText(w('failureRate', o), true, i, marked)?.before;
+		expect(before(1)).toBe('Prüfe unten das Ziel mit Fehler, bevor du weiterschreibst.');
+		expect(before(1, EN)).toBe('Check the target with an error below before you continue writing.');
+		expect(before(2)).toBe('Prüfe unten die Ziele mit Fehler, bevor du weiterschreibst.');
+		expect(before(true, EN)).toBe('Check the targets with an error below before you continue writing.');
+		expect(before(1, DE, { kind: 'undo' })).toBe('Prüfe unten das Ziel mit Fehler, bevor du die Rücknahme fortsetzt.');
+		expect(before(1, EN, { kind: 'undo' })).toBe('Check the target with an error below before you continue the undo.');
+		expect(before(0)).toBeNull();
+		expect(before(false)).toBeNull();
 	});
 
 	it('names targets of which it is open whether the change arrived apart from the written ones, in the undo offer', () => {
