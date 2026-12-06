@@ -115,6 +115,8 @@ describe('a hyphen stays with its neighbours', () => {
 		expect(hyphenGlued(`Saldo ${minus}120`)).toEqual([{ text: 'Saldo ', glued: false }, { text: `${minus}1`, glued: true }, { text: '20', glued: false }]);
 		expect(hyphenGlued(`a-${hy}b`)).toEqual([{ text: 'a', glued: false }, { text: `-${hy}b`, glued: true }]);
 		expect(hyphenGlued(`Mo${dash}Fr`)).toEqual([{ text: `Mo${dash}Fr`, glued: false }]);
+		// Also beside a hyphen that is held: the dash stays free in the same text.
+		expect(hyphenGlued(`x-y Mo${dash}Fr`)).toEqual([{ text: 'x', glued: false }, { text: '-y', glued: true }, { text: ` Mo${dash}Fr`, glued: false }]);
 	});
 
 	it('leaves a hyphen free before a character too long to hold in one line, and holds one up to that length', () => {
@@ -143,6 +145,9 @@ describe('a hyphen stays with its neighbours', () => {
 		expect(fb.textContent).toBe('a-<b>x</b>');
 		expect(fb.querySelector('b')).toBeNull();
 		expect(glued(fb)).toEqual(['-<']);
+		// The glued element holds the escaped text, as every other part of the value.
+		expect(forged).toContain('<span data-hyphen-glued class="whitespace-nowrap">-&lt;</span>');
+		expect(forged).not.toContain('-<</span>');
 	});
 
 	it('holds a hyphen in a watched page\'s address, in its host and its path', async () => {
