@@ -9054,7 +9054,7 @@ export class LynoxHTTPApi {
       };
       // The spending caps' ceilings and who sets them, so the limits page can say that an own
       // value holds only below them. Not on a managed plan, whose page does not offer the caps.
-      if (!isManagedTier) redacted['cost_caps'] = costCapViews(effectiveConfig, tier ?? undefined);
+      if (!isManagedTier) redacted['cost_caps'] = costCapViews(effectiveConfig, tier ?? undefined, config);
       // Whose session asks, as in `/api/approvals`. `PUT /api/config` is the owner's, so the
       // settings pages show a mandate the values as text instead of fields it cannot save.
       redacted['viewer'] = approvalScopeOf(this._principalOf(req))?.viewer ?? 'none';

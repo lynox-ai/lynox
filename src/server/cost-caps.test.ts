@@ -79,3 +79,18 @@ describe('the ceilings the limits page reads', () => {
     });
   });
 });
+
+describe('the fixed value of a cap without a ceiling', () => {
+  it('is named beside an own value from the owner\'s file, but not where another file\'s value applies', () => {
+    for (const env of ['LYNOX_MAX_SESSION_COST_USD', 'LYNOX_MAX_DAILY_COST_USD', 'LYNOX_MAX_MONTHLY_COST_USD']) vi.stubEnv(env, '');
+    vi.stubEnv('LYNOX_BILLING_TIER', '');
+    vi.stubEnv('LYNOX_MANAGED_MODE', '');
+    // The owner's own file holds the value: the line about the fixed value stays true beside it.
+    expect(costCapViews({ max_daily_cost_usd: 20 }, undefined, { max_daily_cost_usd: 20 }).daily.default_usd).toBe(100);
+    // A project's file sets it, the owner's does not: the page cannot say what holds, so it names nothing.
+    const views = costCapViews({ max_daily_cost_usd: 20 }, undefined, {});
+    expect(views.daily.default_usd).toBeNull();
+    expect(views.session.default_usd).toBe(50);
+    vi.unstubAllEnvs();
+  });
+});

@@ -248,7 +248,10 @@
 		     hidden. Inputs always rendered so the user can see what's gated. -->
 		<section aria-labelledby="wl-spend-heading" class="border-t border-border pt-6">
 			<h2 id="wl-spend-heading" class="text-lg font-medium mb-1">{t('settings.workspace.limits.spend_heading')}</h2>
-			<p class="text-xs text-text-muted mb-3">{t('settings.workspace.limits.spend_subtitle')}</p>
+			{#if !managed}
+				<!-- On a managed plan nothing stands under the fields: the plan sets them (note above). -->
+				<p class="text-xs text-text-muted mb-3">{t('settings.workspace.limits.spend_subtitle')}</p>
+			{/if}
 			<div class="grid gap-4 sm:grid-cols-3">
 				<div>
 				<label class="block" title={managed ? t('settings.workspace.limits.disabled_managed_tooltip') : undefined}>
@@ -297,7 +300,7 @@
 				<div>
 				<label class="block" title={managed ? t('settings.workspace.limits.disabled_managed_tooltip') : undefined}>
 					<span class="block text-sm mb-1">{t('config.session_limit')}</span>
-					<input type="number" step="0.5" min="0" placeholder={placeholderFor('session', '5.00')} disabled={!loaded || managed}
+					<input type="number" step="0.5" min="0" placeholder={placeholderFor('session', '—')} disabled={!loaded || managed}
 						aria-invalid={fieldErrors.session !== null}
 						aria-describedby="wl-cap-session-note"
 						class:border-danger={fieldErrors.session !== null}

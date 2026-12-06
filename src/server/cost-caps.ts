@@ -35,10 +35,17 @@ export function ceilingSource(cap: CostCapName, tier: string | undefined): Ceili
   return isHostedInstance(tier) ? { kind: 'plan' } : { kind: 'env', variable: COST_CAP_ENV[cap] };
 }
 
-export function costCapViews(config: LynoxUserConfig, tier: string | undefined): Record<CostCapName, CostCapView> {
+/**
+ * `config` is the effective one (every config file merged), `fileConfig` the owner's own file the
+ * page edits. Without a ceiling the fixed value is named unless a value from another file (a
+ * project's) applies instead: then the page could not say truly what holds, so it names nothing.
+ */
+export function costCapViews(config: LynoxUserConfig, tier: string | undefined, fileConfig: LynoxUserConfig = config): Record<CostCapName, CostCapView> {
   const view = (cap: CostCapName): CostCapView => {
     const { ceilingUSD } = costCapState(config, cap);
-    if (ceilingUSD === undefined) return { ceiling_usd: null, source: null, variable: null, default_usd: defaultCapUSD(cap) };
+    const field = COST_CAP_FIELDS[cap];
+    const fromOtherFile = config[field] !== undefined && config[field] !== fileConfig[field];
+    if (ceilingUSD === undefined) return { ceiling_usd: null, source: null, variable: null, default_usd: fromOtherFile ? null : defaultCapUSD(cap) };
     const source = ceilingSource(cap, tier);
     return { ceiling_usd: ceilingUSD, source: source.kind, variable: source.kind === 'env' ? source.variable : null, default_usd: null };
   };

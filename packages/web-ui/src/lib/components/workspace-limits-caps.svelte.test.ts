@@ -24,9 +24,11 @@ const localeBefore = getLocale();
 /** The body of every PUT the page sent. */
 let puts: Array<Record<string, unknown>>;
 
-const NO_CEILING = { ceiling_usd: null, source: null, variable: null };
-const PLAN_DAILY = { session: NO_CEILING, daily: { ceiling_usd: 25, source: 'plan', variable: null }, monthly: NO_CEILING };
-const ENV_DAILY = { session: NO_CEILING, daily: { ceiling_usd: 25, source: 'env', variable: 'LYNOX_MAX_DAILY_COST_USD' }, monthly: NO_CEILING };
+// As the server sends them: a cap without a ceiling carries the fixed value that holds there.
+const SESSION_DEFAULT = { ceiling_usd: null, source: null, variable: null, default_usd: 50 };
+const MONTHLY_DEFAULT = { ceiling_usd: null, source: null, variable: null, default_usd: 500 };
+const PLAN_DAILY = { session: SESSION_DEFAULT, daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null }, monthly: MONTHLY_DEFAULT };
+const ENV_DAILY = { session: SESSION_DEFAULT, daily: { ceiling_usd: 25, source: 'env', variable: 'LYNOX_MAX_DAILY_COST_USD', default_usd: null }, monthly: MONTHLY_DEFAULT };
 
 beforeEach(() => {
 	setLocale('en');
@@ -216,5 +218,34 @@ describe('a spending field without a ceiling', () => {
 		await render({ cost_caps: DEFAULTS });
 		expect(target.textContent).toContain('Höchstbeträge für die KI-Ausgaben dieser Instanz. Ein leeres Feld heisst: Es gilt der Wert, der darunter steht.');
 		expect(dailyNote().textContent?.trim()).toBe('Ohne eigenen Wert gilt hier $100.00.');
+	});
+});
+
+describe('one line under each field, whatever its siblings have', () => {
+	it('a field with a ceiling shows the ceiling line while the fields without one show their fixed value', async () => {
+		await render({ cost_caps: PLAN_DAILY });
+		expect(dailyNote().textContent?.trim()).toBe('Your plan allows at most $25.00 here. You can set a lower value.');
+		expect(target.querySelector('#wl-cap-session-note')?.textContent?.trim()).toBe('Without a value of your own, $50.00 applies here.');
+		expect(target.querySelector('#wl-cap-monthly-note')?.textContent?.trim()).toBe('Without a value of your own, $500.00 applies here.');
+	});
+
+	it('a value not above 0 without a ceiling shows only why it cannot be saved', async () => {
+		await render({ cost_caps: PLAN_DAILY });
+		const session = target.querySelector<HTMLInputElement>('input[aria-describedby="wl-cap-session-note"]')!;
+		type(session, '0');
+		expect(target.querySelector('#wl-cap-session-note')?.textContent?.trim()).toBe('Enter an amount above 0, or leave the field empty.');
+	});
+
+	it('an own value without a ceiling keeps the line about the fixed value, which stays true', async () => {
+		await render({ max_session_cost_usd: 20, cost_caps: PLAN_DAILY });
+		expect(target.querySelector<HTMLInputElement>('input[aria-describedby="wl-cap-session-note"]')!.value).toBe('20');
+		expect(target.querySelector('#wl-cap-session-note')?.textContent?.trim()).toBe('Without a value of your own, $50.00 applies here.');
+	});
+
+	it('on a managed plan no line stands under the fields, and no subtitle points to one', async () => {
+		await render({ managed: 'managed', cost_caps: PLAN_DAILY });
+		expect(dailyNote().textContent?.trim()).toBe('');
+		expect(target.querySelector('#wl-cap-session-note')?.textContent?.trim()).toBe('');
+		expect(target.textContent).not.toContain('An empty field means the value below it applies.');
 	});
 });
