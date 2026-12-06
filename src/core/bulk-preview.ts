@@ -375,6 +375,9 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     if (invalid !== null) ledger.recordRead(runId, seq, { invalid });
   }
 
+  // A stopped tick closes nothing, also when it found no target left to read (another loop read
+  // the last ones): it pauses as between two targets, and the worker reads why it stopped.
+  if (deps.signal?.aborted) return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview paused.');
   if (ledger.listUnread(runId).length > 0) return pending(now() + DEFAULT_RETRY_MS, 'Bulk preview has targets left to read.');
   // A judged run is read for its judge, which goes on in the same effect (`bulk-judge.ts`): its
   // targets have no after-state yet, so reading them does not make it previewed. The judge's own
