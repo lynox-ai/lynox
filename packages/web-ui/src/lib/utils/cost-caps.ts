@@ -70,6 +70,23 @@ export function capFieldError(value: number | null | undefined, view: CostCapVie
 		: { key: 'settings.workspace.limits.over_env', vars, variable: view.variable ?? '' };
 }
 
+/**
+ * A value stored before the ceiling held it, and above it: it does not apply (the lower one does).
+ * The page shows the field empty, with this line, and the next save removes the stored value.
+ * Null when the stored value holds or there is none.
+ */
+export function staleOwnValue(own: number | null | undefined, view: CostCapView | undefined): number | null {
+	if (own === null || own === undefined || Number.isNaN(own) || view === undefined) return null;
+	return own > view.ceilingUSD ? own : null;
+}
+
+export function staleLine(own: number, view: CostCapView): CapText {
+	const vars = { own: capUSD(own), ceiling: capUSD(view.ceilingUSD) };
+	return view.source === 'plan'
+		? { key: 'settings.workspace.limits.stale_plan', vars }
+		: { key: 'settings.workspace.limits.stale_env', vars, variable: view.variable ?? '' };
+}
+
 /** A text with its slots filled, split around `{var}` so the page can set the variable as code. */
 export function fillCapText(template: string, text: CapText): { before: string; variable: string | null; after: string } {
 	let filled = template;

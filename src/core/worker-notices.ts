@@ -1067,6 +1067,8 @@ export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotR
   const n = WORKER_NOTICES[lang];
   const step = ctx.selfHosted ? ` ${n.capNextSelf}` : '';
   const ifStays = ctx.selfHosted ? n.capRestart : n.capSupportIfStays;
+  // An own cap changes on the limits page, which a managed plan does not offer for the caps.
+  const ownStep = ctx.managed ? '' : ` ${n.ownCapNext}`;
   switch (cause.kind) {
     case 'hook': return n.hookBlocked(ctx.managed);
     case 'hold': return n.holdExhausted;
@@ -1076,13 +1078,13 @@ export function notRunReason(lang: NoticeLanguage, cause: NotRunCause, ctx: NotR
     case 'too_small': {
       const starts = n.periodStarts(cause.cap, resetAt(capResetAt(cause.cap, ctx.now), ctx.now, lang, ctx.timeZone));
       const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));
-      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${cause.own === true ? ` ${n.ownCapNext}` : step}`;
+      return `${n.capTooSmall(cause.cap, usd(cause.limitUSD), left, usd(cause.needUSD), cause.atLeast)} ${starts}${cause.own === true ? ownStep : step}`;
     }
     case 'cap': {
       const ref = cause.ref;
       if (ref.cap === 'unknown' || ref.limitUSD === undefined || ref.spentUSD === undefined) return `${n.capUnverifiable} ${ifStays}`;
       const starts = n.periodStarts(ref.cap, resetAt(capResetAt(ref.cap, ctx.now), ctx.now, lang, ctx.timeZone));
-      if (ref.own === true) return `${n.ownCapReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts} ${n.ownCapNext}`;
+      if (ref.own === true) return `${n.ownCapReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${ownStep}`;
       return `${n.capReached(ref.cap, usd(ref.limitUSD), usd(ref.spentUSD))} ${starts}${step}`;
     }
   }

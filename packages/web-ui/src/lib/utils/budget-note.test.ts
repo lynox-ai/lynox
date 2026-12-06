@@ -102,6 +102,36 @@ describe('the note\'s lines', () => {
 		// A cap reached without its amounts says no numbers either.
 		expect(budgetNoteLines({ cap: 'daily', limitUSD: 5 }, 'self', true, now, 'de').reasonKey).toBe('chat.note.budget.unverifiable');
 	});
+
+	it('an own daily or monthly cap is named as the owner\'s own, with its amounts', () => {
+		const own = budgetNoteLines({ ...daily, own: true }, 'self', true, now, 'de');
+		expect(own.reasonKey).toBe('chat.note.budget.own_daily');
+		expect(own.reasonVars).toEqual({ limit: '$5.00', spent: '$5.12', when: formatResetWhen(budgetResetAt('daily', now), now, 'de') });
+		expect(budgetNoteLines({ cap: 'monthly', limitUSD: 150, spentUSD: 150.4, own: true }, 'self', true, now, 'en').reasonKey).toBe('chat.note.budget.own_monthly');
+	});
+
+	it('an own cap leads the owner to the limits page on every tier, also a hosted one', () => {
+		for (const selfHosted of [true, false, null] as const) {
+			expect(budgetNoteLines({ ...daily, own: true }, 'self', selfHosted, now, 'de')).toMatchObject({
+				nextKey: 'chat.note.budget.own_next_self', href: LIMITS_PAGE, linkKey: 'chat.note.budget.link_limits',
+			});
+		}
+	});
+
+	it('an own cap tells a mandate that the owner can change it, without a link', () => {
+		const owner = budgetNoteLines({ ...daily, own: true }, 'owner', false, now, 'de');
+		expect(owner.nextKey).toBe('chat.note.budget.own_next_owner');
+		expect(owner.href).toBeUndefined();
+		expect(owner.linkKey).toBeUndefined();
+	});
+
+	it('an own cap on a managed plan gives the reason alone', () => {
+		const plan = budgetNoteLines({ ...daily, own: true }, 'plan', false, now, 'de');
+		expect(plan.reasonKey).toBe('chat.note.budget.own_daily');
+		expect(plan.nextKey).toBeUndefined();
+		expect(plan.href).toBeUndefined();
+		expect(plan.linkKey).toBeUndefined();
+	});
 });
 
 describe('reading a budget from the wire', () => {
@@ -112,6 +142,12 @@ describe('reading a budget from the wire', () => {
 		expect(parseBudgetNoteRef(null)).toBeUndefined();
 		expect(parseBudgetNoteRef({ cap: 'daily', limitUSD: -1, spentUSD: Number.NaN })).toEqual({ cap: 'daily' });
 		expect(parseBudgetNoteRef({ cap: 'daily', limitUSD: '5', spentUSD: Infinity })).toEqual({ cap: 'daily' });
+	});
+
+	it('keeps the own mark only when it is true', () => {
+		expect(parseBudgetNoteRef({ cap: 'daily', limitUSD: 5, spentUSD: 5.12, own: true })).toEqual({ cap: 'daily', limitUSD: 5, spentUSD: 5.12, own: true });
+		expect(parseBudgetNoteRef({ cap: 'daily', limitUSD: 5, spentUSD: 5.12, own: 'true' })).toEqual({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 });
+		expect(parseBudgetNoteRef({ cap: 'daily', limitUSD: 5, spentUSD: 5.12, own: false })).toEqual({ cap: 'daily', limitUSD: 5, spentUSD: 5.12 });
 	});
 });
 

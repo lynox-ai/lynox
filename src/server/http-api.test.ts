@@ -8903,6 +8903,127 @@ describe('LynoxHTTPApi', () => {
       expect(res.status).toBe(200);
     });
 
+    // ── The owner's own spending caps, held below the ceiling the environment sets ──
+    describe('own spending caps below their ceiling', () => {
+      const DEFAULT_STORED = { default_tier: 'deep', thinking_mode: 'adaptive', api_key: 'sk-ant-secret-key' };
+      const CEILING_ENVS = ['LYNOX_MAX_SESSION_COST_USD', 'LYNOX_MAX_DAILY_COST_USD', 'LYNOX_MAX_MONTHLY_COST_USD'] as const;
+      type ConfigMock = { mockReturnValue: (v: unknown) => void };
+      type SaveMock = { mock: { calls: Array<[Record<string, unknown>]> } };
+      const stored = async (cfg: Record<string, unknown>) => {
+        const { readUserConfig } = await import('../core/config.js');
+        (readUserConfig as unknown as ConfigMock).mockReturnValue(cfg);
+      };
+      const saveCalls = async () => {
+        const { saveUserConfig } = await import('../core/config.js');
+        return (saveUserConfig as unknown as SaveMock).mock.calls;
+      };
+      const put = (body: Record<string, unknown>) => jsonFetch('/api/config', { method: 'PUT', body: JSON.stringify(body) });
+      beforeEach(() => {
+        for (const env of CEILING_ENVS) vi.stubEnv(env, '');
+        vi.stubEnv('LYNOX_BILLING_TIER', '');
+      });
+      afterEach(async () => {
+        for (const env of CEILING_ENVS) vi.stubEnv(env, '');
+        vi.stubEnv('LYNOX_BILLING_TIER', '');
+        await stored(DEFAULT_STORED);
+      });
+
+      it('PUT refuses an own daily cap above the ceiling, names it, and stores nothing', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10 });
+        const before = (await saveCalls()).length;
+        const res = await put({ max_daily_cost_usd: 30, thinking_mode: 'disabled' });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          '$30.00 is above the $25.00 that the environment variable LYNOX_MAX_DAILY_COST_USD allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+        );
+        // Not stored, and not cut down to the ceiling either: the file is not written at all.
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT names the plan when the ceiling comes with a plan', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const before = (await saveCalls()).length;
+        const res = await put({ max_daily_cost_usd: 30 });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          '$30.00 is above the $25.00 your plan allows here. Enter at most $25.00, or leave the field empty to use $25.00.',
+        );
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT refuses an own cap that is not above 0 and stores nothing', async () => {
+        repayRateWindow();
+        const before = (await saveCalls()).length;
+        for (const value of [0, -1]) {
+          const res = await put({ max_monthly_cost_usd: value });
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { error: string }).error).toBe('Enter an amount above 0, or leave the field empty.');
+        }
+        expect((await saveCalls()).length).toBe(before);
+      });
+
+      it('PUT stores an own cap at or below the ceiling', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        for (const value of [25, 12.5]) {
+          const res = await put({ max_daily_cost_usd: value });
+          expect(res.status).toBe(200);
+          expect((await saveCalls()).at(-1)![0]['max_daily_cost_usd']).toBe(value);
+        }
+      });
+
+      it('PUT with null removes the stored own value, so the ceiling applies again', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 10, max_monthly_cost_usd: 80 });
+        const res = await put({ max_daily_cost_usd: null });
+        expect(res.status).toBe(200);
+        const saved = (await saveCalls()).at(-1)![0];
+        expect('max_daily_cost_usd' in saved).toBe(false);
+        expect(saved['max_monthly_cost_usd']).toBe(80);
+      });
+
+      it('PUT saves another field while a stored own value above a later ceiling is sent back unchanged', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        await stored({ ...DEFAULT_STORED, max_daily_cost_usd: 40 });
+        const res = await put({ max_daily_cost_usd: 40, thinking_mode: 'disabled' });
+        expect(res.status).toBe(200);
+        expect((await saveCalls()).at(-1)![0]['thinking_mode']).toBe('disabled');
+      });
+
+      it('GET names each ceiling and the plan as its source on a hosted instance', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'hosted');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect(body['cost_caps']).toEqual({
+          session: { ceiling_usd: null, source: null, variable: null },
+          daily: { ceiling_usd: 25, source: 'plan', variable: null },
+          monthly: { ceiling_usd: null, source: null, variable: null },
+        });
+      });
+
+      it('GET names the environment variable as the source on a self-hosted instance', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '100');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect((body['cost_caps'] as Record<string, unknown>)['monthly']).toEqual({ ceiling_usd: 100, source: 'env', variable: 'LYNOX_MAX_MONTHLY_COST_USD' });
+      });
+
+      it('GET sends no ceilings on a managed plan, whose page does not offer the caps', async () => {
+        repayRateWindow();
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+        const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
+        expect('cost_caps' in body).toBe(false);
+      });
+    });
+
     // ── Sonnet-variant selection (balanced_model, Sonnet 5 opt-in) ──
     it('GET exposes the resolved balanced_model (defaults to Sonnet 4.6 when unset)', async () => {
       // The base mock config sets no balanced_model → resolveBalancedModel

@@ -29,7 +29,7 @@
 	import OwnerOnlyNotice from './settings-readonly/OwnerOnlyNotice.svelte';
 	import ReadOnlyRows from './settings-readonly/ReadOnlyRows.svelte';
 	import { orNotSet } from './settings-readonly/values.js';
-	import { parseCostCaps, ceilingLine, capFieldError, capUSD, fillCapText, type CostCaps, type CostCapName, type CapText } from '../utils/cost-caps.js';
+	import { parseCostCaps, ceilingLine, capFieldError, capUSD, fillCapText, staleOwnValue, staleLine, type CostCaps, type CostCapName, type CapText } from '../utils/cost-caps.js';
 
 	interface UserConfig {
 		max_monthly_cost_usd?: number;
@@ -65,6 +65,8 @@
 	let managed = $state(false);
 	/** The ceilings the environment sets per spending cap; an own value holds only below them. */
 	let costCaps = $state<CostCaps>({});
+	/** Stored own values above their ceiling: they do not apply; shown empty, with a line. */
+	let staleOwn = $state<Partial<Record<CostCapName, number>>>({});
 	let loaded = $state(false);
 	let saving = $state(false);
 
@@ -89,6 +91,12 @@
 			};
 			managed = cpSuppliesLLMKey(body.managed);
 			costCaps = parseCostCaps(body.cost_caps);
+			const stale: Partial<Record<CostCapName, number>> = {};
+			for (const name of ['session', 'daily', 'monthly'] as const) {
+				const own = staleOwnValue(config[CAP_FIELD[name]], costCaps[name]);
+				if (own !== null) { stale[name] = own; config[CAP_FIELD[name]] = undefined; }
+			}
+			staleOwn = stale;
 			hardLimits = body.capabilities?.hard_limits ?? null;
 			loaded = true;
 		} catch (e) {
@@ -248,6 +256,8 @@
 				<div id="wl-cap-monthly-note">
 					{#if fieldErrors.monthly}
 						{@render capText(fieldErrors.monthly, 'text-danger')}
+					{:else if costCaps.monthly && !managed && staleOwn.monthly !== undefined && config.max_monthly_cost_usd == null}
+						{@render capText(staleLine(staleOwn.monthly, costCaps.monthly), 'text-text-muted')}
 					{:else if costCaps.monthly && !managed}
 						{@render capText(ceilingLine(costCaps.monthly), 'text-text-muted')}
 					{/if}
@@ -266,6 +276,8 @@
 				<div id="wl-cap-daily-note">
 					{#if fieldErrors.daily}
 						{@render capText(fieldErrors.daily, 'text-danger')}
+					{:else if costCaps.daily && !managed && staleOwn.daily !== undefined && config.max_daily_cost_usd == null}
+						{@render capText(staleLine(staleOwn.daily, costCaps.daily), 'text-text-muted')}
 					{:else if costCaps.daily && !managed}
 						{@render capText(ceilingLine(costCaps.daily), 'text-text-muted')}
 					{/if}
@@ -284,6 +296,8 @@
 				<div id="wl-cap-session-note">
 					{#if fieldErrors.session}
 						{@render capText(fieldErrors.session, 'text-danger')}
+					{:else if costCaps.session && !managed && staleOwn.session !== undefined && config.max_session_cost_usd == null}
+						{@render capText(staleLine(staleOwn.session, costCaps.session), 'text-text-muted')}
 					{:else if costCaps.session && !managed}
 						{@render capText(ceilingLine(costCaps.session), 'text-text-muted')}
 					{/if}
