@@ -610,7 +610,7 @@ describe('an update that ends sharing empties the reader\'s token slots before i
     expect(store.get('bexio-b')).toBeDefined();
   });
 
-  it('(a) an update without refresh_token_key empties the derived pair and the written names first, and keeps the record', async () => {
+  it('(a) an update that removes refresh_token_key (null) empties the derived pair and the written names first, and keeps the record', async () => {
     const store = booted();
     const vault = vaultOf(VAULT());
     const result = await update(store, vault, ending());

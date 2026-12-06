@@ -16,6 +16,7 @@ import { flattenPrompt } from '../../core/prompt-value.js';
 import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
+import { OAUTH_PRESETS } from '../../core/oauth-presets.js';
 
 /** An owner's agent in a chat that answers every question with `allow`. */
 function owner(store: ApiStore, asked: string[]) {
@@ -202,6 +203,40 @@ describe('api_setup update: the sign-in fields an update leaves out keep their s
       ok((await save(store, 'update', moved({ base_url: 'https://api.mistral.ai/v1' }))).result);
       expect(store.storedProfile('svc')?.base_url).toBe('https://api.mistral.ai/v1');
       expect(store.storedProfile('svc')?.auth?.oauth?.refresh_token_key).toBeUndefined();
+    });
+
+    describe('a store named with capital letters is the same store', () => {
+      const PINNED = OAUTH_PRESETS.get('shopify')?.adminApiVersion ?? '';
+      /** A store connection through the built-in provider, with its scope and token slot saved. */
+      const storeWithSlot = (): ApiProfile => ({
+        id: 'shop', name: 'Shop', base_url: `https://acme.myshopify.com/admin/api/${PINNED}`, description: 'The admin API of one store',
+        auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'acme' }, scope: 'read_products', refresh_token_key: 'SHOP_RT' } },
+      } as ApiProfile);
+      /** The update a model sends: the store as the owner sees it, scope and token slot left out. */
+      const named = (name: string): ApiProfile => ({
+        ...storeWithSlot(), base_url: `https://${name}.myshopify.com/admin/api/${PINNED}`,
+        auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: name } } },
+      } as ApiProfile);
+
+      it('an update that names the store as Acme keeps the stored scope and token slot', async () => {
+        const store = new ApiStore();
+        ok((await save(store, 'create', storeWithSlot())).result);
+        ok((await save(store, 'update', named('Acme'))).result);
+        const oauth = store.storedProfile('shop')?.auth?.oauth;
+        expect(oauth?.preset_params).toEqual({ shop: 'acme' });
+        expect(oauth?.scope).toBe('read_products');
+        expect(oauth?.refresh_token_key).toBe('SHOP_RT');
+      });
+
+      it('control: an update to another store keeps neither', async () => {
+        const store = new ApiStore();
+        ok((await save(store, 'create', storeWithSlot())).result);
+        ok((await save(store, 'update', named('Other'))).result);
+        const oauth = store.storedProfile('shop')?.auth?.oauth;
+        expect(oauth?.preset_params).toEqual({ shop: 'other' });
+        expect(oauth?.scope).toBeUndefined();
+        expect(oauth?.refresh_token_key).toBeUndefined();
+      });
     });
 
     it('control: another path on the same base origin keeps it', async () => {
