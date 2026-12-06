@@ -2049,6 +2049,72 @@ export function bulkUndoneText(
 		: i18n.tf('bulk.undone.sentence', { date, time, n: String(run.undone) });
 }
 
+/** An unapproved plan the engine deleted to stay under its cap when the owner planned an undo, as
+ *  the undo's route names it (core `BulkDroppedRun`). */
+export interface BulkUndoDropped {
+	targetSystem: string;
+	/** UTC, as `datetime('now')` writes it. */
+	createdAt: string;
+	targets: number;
+	listUnread: boolean;
+	/** Already replaced by a run the owner started: nothing of it was lost. */
+	replaced: boolean;
+}
+
+/** A piece of the note over an undo just planned: words, or a host the page shows in its value box
+ *  together with the punctuation that follows it, so the two do not break apart (U-552 N1). */
+export type BulkUndoDroppedPart = { text: string } | { host: string; after: string };
+
+/** The note over an undo just planned, naming the plans its planning deleted (U-552): one sentence
+ *  for one plan; for several a head, one line per plan and a closing sentence. */
+export type BulkUndoDroppedNote = { one: BulkUndoDroppedPart[] } | { head: string; items: BulkUndoDroppedPart[][]; tail: string };
+
+/** Text parts merged, and the punctuation after a host moved onto it. */
+function bulkBindAfterHost(parts: BulkUndoDroppedPart[]): BulkUndoDroppedPart[] {
+	const out: BulkUndoDroppedPart[] = [];
+	for (const part of parts) {
+		const last = out[out.length - 1];
+		if ('text' in part && last !== undefined && 'host' in last && last.after === '') {
+			const mark = /^[,.;:!?]+/.exec(part.text)?.[0] ?? '';
+			if (mark !== '') out[out.length - 1] = { host: last.host, after: mark };
+			const rest = part.text.slice(mark.length);
+			if (rest !== '') out.push({ text: rest });
+		} else if ('text' in part && last !== undefined && 'text' in last) {
+			out[out.length - 1] = { text: last.text + part.text };
+		} else if (!('text' in part) || part.text !== '') {
+			out.push(part);
+		}
+	}
+	return out;
+}
+
+/** One deleted plan: its label (the host boxed) and when it was planned, date and time unbroken. */
+function bulkUndoDroppedItem(d: BulkUndoDropped, locale: string, i18n: BulkI18n): BulkUndoDroppedPart[] {
+	const host = bulkHostOf(d.targetSystem);
+	// The plan is gone, so a list it had not read to the end will not be read: "not read".
+	const label = bulkLabelParts({ kind: 'apply', total: d.targets, targetSystem: d.targetSystem }, i18n, false, d.listUnread ? 'never' : null)
+		.map((p): BulkUndoDroppedPart => ('slot' in p ? { host: host ?? '', after: '' } : p));
+	const when = bulkWhen(d.createdAt, locale, true).replace(/ /g, '\u00a0');
+	return bulkSentenceParts(i18n.t('bulk.undo.dropped_run'), 'run', { when }).flatMap((p) => ('slot' in p ? label : [p]));
+}
+
+/** The note over an undo just planned (see {@link BulkUndoDroppedNote}). A plan another run had
+ *  already replaced is not named: nothing of it was lost, as with one the owner discarded. Null
+ *  when no plan is left to name. */
+export function bulkUndoDroppedNote(dropped: readonly BulkUndoDropped[], max: number, locale: string, i18n: BulkI18n): BulkUndoDroppedNote | null {
+	const named = dropped.filter((d) => !d.replaced);
+	if (named.length === 0) return null;
+	if (named.length === 1) {
+		const item = bulkUndoDroppedItem(named[0]!, locale, i18n);
+		return { one: bulkBindAfterHost(bulkSentenceParts(i18n.t('bulk.undo.dropped_one'), 'run', { max: String(max) }).flatMap((p) => ('slot' in p ? item : [p]))) };
+	}
+	return {
+		head: i18n.tf('bulk.undo.dropped_head', { max: String(max), n: String(named.length) }),
+		items: named.map((d) => bulkBindAfterHost(bulkUndoDroppedItem(d, locale, i18n))),
+		tail: i18n.t('bulk.undo.dropped_tail'),
+	};
+}
+
 /** The sentence of each reason a Shopify run leaves a target out for (core `BulkInvalidReason`),
  *  as the i18n key under `bulk.invalid.`. Reasons that read the same share a key. */
 const BULK_INVALID_SHOPIFY: Readonly<Record<string, string>> = {

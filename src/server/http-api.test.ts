@@ -40,7 +40,7 @@ import type { MailConnectPromptData } from '../types/agent.js';
 import { RunAbortedError } from '../core/agent.js';
 import { AuditLog } from '../core/audit-log.js';
 import { CpRefusalTally, CpTrail } from '../core/cp-trail.js';
-import { BulkLedger, BULK_HALT_REASONS, BULK_UNKEYED_CHECKSUM_NOTE, type BulkOwnership } from '../core/bulk-ledger.js';
+import { BulkLedger, BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BULK_UNKEYED_CHECKSUM_NOTE, type BulkOwnership } from '../core/bulk-ledger.js';
 import { MARKUP_RULE_VERSION } from '../core/bulk-html.js';
 import { mintBulkContract } from '../core/bulk-external.js';
 import { BULK_LIST_NOTE, listReadContract, parseListSource } from '../core/bulk-list.js';
@@ -16343,12 +16343,34 @@ describe('LynoxHTTPApi', () => {
       expect([done.phase, done.checksum]).toEqual(['done', null]);
       const res = await jsonFetch(`/api/bulk/runs/${id}/undo`, { method: 'POST' });
       expect(res.status).toBe(201);
-      const undo = await res.json() as { id: string; kind: string; phase: string; checksum: string; sourceRunId: string };
+      const undo = await res.json() as { id: string; kind: string; phase: string; checksum: string; sourceRunId: string; dropped: unknown[]; previewCap: number };
       expect([undo.kind, undo.phase, undo.sourceRunId]).toEqual(['undo', 'previewed', id]);
       expect(undo.checksum).toBe(bulkLedger.computeChecksum(undo.id));
+      // Under the cap the planning deleted no plan, and the answer says so.
+      expect([undo.dropped, undo.previewCap]).toEqual([[], BULK_MAX_PREVIEWED_RUNS]);
       // Approving the undo is the second approval: it arms bulk_undo.
       await jsonFetch(`/api/bulk/runs/${undo.id}/approve`, { method: 'POST', body: JSON.stringify({ checksum: undo.checksum }) });
       expect(new TriggerStore(bulkDb).getById(`bulk-${undo.id}`)?.effect).toBe('bulk_undo');
+    });
+
+    it('names the plans an undo\'s planning deleted to stay under the cap, and the cap', async () => {
+      // How a planning comes to delete a plan is the ledger's (bulk-judge.test.ts); the route passes it on.
+      const id = planRun();
+      const status = bulkLedger.getStatus(id)!;
+      // A plan already replaced goes along too: which plans the page names is the page's to decide.
+      const dropped = [
+        { id: 'old', targetSystem: 'http:demo.myshopify.com', createdAt: '2026-12-03 13:05:00', targets: 40, listUnread: false, replaced: false },
+        { id: 'gone', targetSystem: 'http:demo.myshopify.com', createdAt: '2026-12-03 13:06:00', targets: 2, listUnread: false, replaced: true },
+      ];
+      const spy = vi.spyOn(bulkLedger, 'planUndo').mockReturnValue({ ok: true, status, dropped });
+      try {
+        const res = await jsonFetch(`/api/bulk/runs/${id}/undo`, { method: 'POST' });
+        expect(res.status).toBe(201);
+        const body = await res.json() as { id: string; dropped: unknown; previewCap: number };
+        expect([body.id, body.dropped, body.previewCap]).toEqual([id, dropped, BULK_MAX_PREVIEWED_RUNS]);
+      } finally {
+        spy.mockRestore();
+      }
     });
 
     it('says where the run is approved whether its checksum binds', async () => {
