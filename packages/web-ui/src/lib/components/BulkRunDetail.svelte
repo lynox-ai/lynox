@@ -226,8 +226,9 @@
 				// So does one halted on its failures while the page may still offer the step to check the
 				// targets with an error: it stands only where one is marked, and a marked one may lie past
 				// the first page. A run that ended keeps its halt but offers no step, and opens on the
-				// targets it wrote.
-				|| ((r.body.haltKey === 'failureRate' || r.body.haltKey === 'consecutiveFailures')
+				// targets it wrote. So does one halted on a refused write: its sentence names "this
+				// target", which is marked, and may lie past the targets a first page shows.
+				|| ((r.body.haltKey === 'failureRate' || r.body.haltKey === 'consecutiveFailures' || r.body.haltKey === 'forbiddenWrite')
 					&& (r.body.phase === 'planned' || r.body.phase === 'approved' || r.body.phase === 'writing')));
 			// Every page is asked for the run this load opened, never for one the page has moved to since.
 			let firstChanged = !purged && !whole && (r.body.changes.unchanged > 0 || r.body.applied > 0);
