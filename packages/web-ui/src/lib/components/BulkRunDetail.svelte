@@ -1427,11 +1427,12 @@
 					<!-- The targets that get a value back are in the table above, each with the markup it writes
 					     back; the entries the source created are listed here. With nothing left to write, the
 					     sentence says why the approval is locked. Refused as stale, the undo gets no value back
-					     anywhere, so the sentence that says it would is gone. -->
+					     anywhere and deletes nothing, so the sentences that say it would are gone; the entries
+					     stand on the run it takes back, which its way on opens. -->
 					{#if !staleUndo}
 						<p id="bulk-undo-approve-explain" class="text-sm" data-testid="bulk-undo-approve-explain">{bulkUndoApproveText(run, i18n, { tookOut: undoTookOut, listed: listed.length > 0 })}</p>
 					{/if}
-					{#if run.changes.delete > 0}
+					{#if run.changes.delete > 0 && !staleUndo}
 						<div class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">
 							<p data-testid="bulk-undo-creates">{run.changes.delete === 1 ? t('bulk.undo.creates_one') : tf('bulk.undo.creates', { k: String(run.changes.delete) })}</p>
 							<ul class="list-disc pl-5 mt-1">

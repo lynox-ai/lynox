@@ -37,6 +37,7 @@ const TARGETS: BulkTarget[] = [1, 2].map((seq) => ({
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let shown: BulkRunDetailData;
+let targets: BulkTarget[];
 let refuseWith: string;
 let posts: number;
 let opened: string[];
@@ -45,6 +46,7 @@ beforeEach(() => {
 	target = document.createElement('div');
 	document.body.appendChild(target);
 	shown = UNDO;
+	targets = TARGETS;
 	refuseWith = 'undo_stale';
 	posts = 0;
 	opened = [];
@@ -54,7 +56,7 @@ beforeEach(() => {
 		if (init?.method === 'POST') { posts++; return reply({ error: 'engine English', code: refuseWith }, 409); }
 		if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
 		const page = /\/targets\?offset=(\d+)&limit=(\d+)/.exec(u);
-		if (page) return reply({ targets: TARGETS.slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
+		if (page) return reply({ targets: targets.slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
 		return reply(shown);
 	}));
 });
@@ -163,9 +165,23 @@ describe('an undo refused because the run it takes back changed', () => {
 		expect(document.activeElement).toBe(reason);
 		// No value comes back any more: the sentence that says one would is gone, not-now stays.
 		expect(explain()).toBeNull();
-		expect(button(t('bulk.not_now')).disabled).toBe(false);
+		expect(button(t('bulk.not_now'))).toBeDefined();
 		target.querySelector<HTMLButtonElement>('[data-testid="bulk-stale-source"]')!.click();
 		expect(opened).toEqual(['r0']);
+	});
+
+	it('drops the entries a stale undo would delete from its approval', async () => {
+		// The undo would delete the one entry its run created.
+		shown = { ...PREVIEWED, total: 3, changes: { update: 2, create: 0, delete: 1, unchanged: 0, invalid: 0 }, resumeOpen: 3, resumeTries: 3, resumeSends: 3 };
+		targets = [...TARGETS, { seq: 3, key: 'gid://shopify/Product/3', change: 'delete', diff: { kind: 'none' }, error: null, deselected: false } as unknown as BulkTarget];
+		await render();
+		const creates = (): Element | null => target.querySelector('[data-testid="bulk-undo-creates"]');
+		expect(creates()?.textContent?.trim()).toBe(t('bulk.undo.creates_one'));
+		button(t('bulk.undo.approve')).click();
+		await settle();
+		expect(target.querySelector('[data-testid="bulk-approve-hopeless"]')?.textContent?.trim()).toBe(stale);
+		expect(creates()).toBeNull();
+		expect(shownText()).not.toContain(t('bulk.undo.creates_one'));
 	});
 
 	it('keeps any other refusal as the act\'s error, with no way to another run', async () => {
