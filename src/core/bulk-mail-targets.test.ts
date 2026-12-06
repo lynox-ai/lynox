@@ -135,12 +135,76 @@ describe('isMailProviderTarget', () => {
     expect(isMailProviderTarget(url)).toBe(false);
   });
 
-  // The whole host, not its mail paths: contacts and an organisation's users go with it.
+  // Zoho Mail as a whole host, not its mail paths: an organisation's users go with it (their
+  // aliases, forwarding and incoming mail are set through the same paths). Nylas's retired v2
+  // hosts as a whole too, even on a path that would be contacts on v3.
   it.each([
-    'https://api.us.nylas.com/v3/grants/g1/contacts',
     'https://mail.zoho.eu/api/organization/1/accounts',
-  ])('refuses %s, which is on a mailbox API host', (url) => {
+    'https://api.nylas.com/v3/grants/g1/contacts',
+    'https://ireland.api.nylas.com/contacts',
+  ])('refuses %s, which is on a mailbox API host refused whole', (url) => {
     expect(isMailProviderTarget(url)).toBe(true);
+  });
+
+  describe('Nylas v3: a grant\'s contacts are reachable, nothing else on its hosts', () => {
+    it.each([
+      'https://api.us.nylas.com/v3/grants/g1/contacts',
+      'https://api.eu.nylas.com/v3/grants/g1/contacts',
+      'https://api.us.nylas.com/v3/grants/g1/contacts/c-42',
+      'https://api.us.nylas.com/v3/grants/g1/contacts/groups',
+      'https://api.us.nylas.com/v3/grants/me@example.com/contacts',
+      'https://api.us.nylas.com/v3/grants/g1/contacts/',
+      'https://API.US.Nylas.com./v3/grants/g1/contacts',
+      'https://api.us.nylas.com/v3/grants/g1/contacts?limit=50&page_token=x',
+      'https://api.us.nylas.com/v3/grants/g1/contacts#messages',
+      // The URL parser resolves `.` and `..` before the path is sent; the result is contacts.
+      'https://api.us.nylas.com/v3/grants/g1/messages/../contacts',
+      'https://api.us.nylas.com/v3/grants/g1/./contacts',
+    ])('leaves %s alone, a contacts path as sent', (url) => {
+      expect(isMailProviderTarget(url)).toBe(false);
+    });
+
+    // What can send mail or an invitation under a grant, and a path the list does not know.
+    it.each([
+      'https://api.us.nylas.com/v3/grants/g1/messages',
+      'https://api.us.nylas.com/v3/grants/g1/messages/send',
+      'https://api.eu.nylas.com/v3/grants/g1/drafts',
+      'https://api.us.nylas.com/v3/grants/g1/drafts/d1',
+      'https://api.us.nylas.com/v3/grants/g1/events?calendar_id=primary',
+      'https://api.us.nylas.com/v3/grants/g1/calendars',
+      'https://api.us.nylas.com/v3/grants/g1/threads/t1',
+      'https://api.us.nylas.com/v3/grants/g1/folders',
+      'https://api.us.nylas.com/v3/grants/g1/unknown-resource',
+      'https://api.us.nylas.com/v3/grants/g1',
+      'https://api.us.nylas.com/v3/grants',
+      'https://api.us.nylas.com/v3/scheduling/bookings',
+      'https://api.us.nylas.com/v3/webhooks',
+      'https://api.us.nylas.com/',
+      'https://api.us.nylas.com/v3/grants/g1/contacts/../messages',
+    ])('refuses %s', (url) => {
+      expect(isMailProviderTarget(url)).toBe(true);
+    });
+
+    // Each spelling the provider might read as another path is refused, not let through.
+    it.each([
+      ['an encoded slash', 'https://api.us.nylas.com/v3/grants/g1%2Fmessages%2F..%2F/contacts'],
+      ['an encoded slash inside contacts', 'https://api.us.nylas.com/v3/grants/g1/contacts%2F..%2F..%2Fmessages'],
+      ['an encoded dot segment', 'https://api.us.nylas.com/v3/grants/g1/contacts/%2e%2e/messages'],
+      ['a segment of only dots', 'https://api.us.nylas.com/v3/grants/.../contacts'],
+      ['a double slash', 'https://api.us.nylas.com/v3/grants//contacts/messages'],
+      ['a double slash before the grant', 'https://api.us.nylas.com/v3//grants/g1/contacts'],
+      ['upper case', 'https://api.us.nylas.com/v3/grants/g1/CONTACTS'],
+      ['upper case in the version', 'https://api.us.nylas.com/V3/grants/g1/contacts'],
+      ['contacts as the prefix of another segment', 'https://api.us.nylas.com/v3/grants/g1/contactsX'],
+      ['contacts as the prefix of a hyphenated segment', 'https://api.us.nylas.com/v3/grants/g1/contacts-sync'],
+      ['contacts as the grant', 'https://api.us.nylas.com/v3/grants/contacts/messages'],
+      ['contacts after the resource', 'https://api.us.nylas.com/v3/grants/g1/messages/contacts'],
+      ['contacts in the query', 'https://api.us.nylas.com/v3/grants/g1/messages?next=/v3/grants/g1/contacts'],
+      ['contacts in the fragment', 'https://api.us.nylas.com/v3/grants/g1/messages#/contacts'],
+      ['a backslash', 'https://api.us.nylas.com/v3/grants/g1/messages\\contacts'],
+    ])('refuses %s', (_form, url) => {
+      expect(isMailProviderTarget(url)).toBe(true);
+    });
   });
 
   // A host with trailing dots names the same host; one dot or several.

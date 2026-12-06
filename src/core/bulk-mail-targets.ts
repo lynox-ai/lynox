@@ -16,10 +16,14 @@
  * the sending services SendGrid, Mailgun, Postmark, Resend and Brevo. Graph also serves
  * files, chats and directories: a name that only means a mailbox is refused wherever it
  * stands, a name that also means something else only right after its owner (`me`,
- * `users/{id}`, `groups/{id}`). Fastmail, Zoho Mail and Nylas are refused as a whole host,
- * so their contacts, calendars and organisation endpoints go with their mail. Other
- * services' calendars, shares and invitations are not in this list. Hosts and paths are
- * compared lower-cased and percent-decoded, so a spelling of a resource is that resource.
+ * `users/{id}`, `groups/{id}`). Fastmail and Zoho Mail are refused as a whole host, so their
+ * contacts, calendars and organisation endpoints go with their mail: Zoho Mail has no contacts
+ * endpoint, and its organisation endpoints change where mail goes (aliases, catch-all,
+ * forwarding, blocked incoming mail) through the body sent to the same path. Nylas v3 is the
+ * other way round: only its contacts are reachable, every other path on its hosts is refused.
+ * Other services' calendars, shares and invitations are not in this list. Hosts and paths are
+ * compared lower-cased and percent-decoded, so a spelling of a resource is that resource; the
+ * Nylas contacts paths alone are matched on the path exactly as it is sent.
  */
 
 /** Hosts refused as a whole: a mail API whose other endpoints go with it, or a service
@@ -29,8 +33,8 @@ const MAIL_HOSTS: ReadonlySet<string> = new Set([
   'outlook.office.com',
   'outlook.office365.com',
   // Mailbox APIs: each sends from a person's own mailbox. Zoho Mail answers on one host per
-  // data centre, and Nylas v3 has a US and an EU host and its retired v2 two more, each as
-  // the provider documents it. Fastmail's JMAP session hands out the URL every method is
+  // data centre, and Nylas's retired v2 API on two hosts, each as the provider documents it
+  // (Nylas v3 is below). Fastmail's JMAP session hands out the URL every method is
   // sent to, and no Fastmail page names its host, so its API host and its JMAP host are
   // both refused; with one URL for every method, no path there is anything but mail.
   'api.fastmail.com',
@@ -44,8 +48,6 @@ const MAIL_HOSTS: ReadonlySet<string> = new Set([
   'mail.zoho.ae',
   'mail.zoho.sa',
   'mail.zohocloud.ca',
-  'api.us.nylas.com',
-  'api.eu.nylas.com',
   'api.nylas.com',
   'ireland.api.nylas.com',
   // Sending services, each host as its provider documents it. Every write on these can make
@@ -61,6 +63,29 @@ const MAIL_HOSTS: ReadonlySet<string> = new Set([
   // Brevo's former name; the host still answers, and older examples still use it.
   'api.sendinblue.com',
 ]);
+
+/** Nylas v3, its US and its EU host. Under a grant it serves mail, drafts, calendars,
+ *  scheduling and templates, which send mail or invite, and contacts, which do not. */
+const NYLAS_V3_HOSTS: ReadonlySet<string> = new Set(['api.us.nylas.com', 'api.eu.nylas.com']);
+
+/** A segment of a Nylas path as it is sent: letters, digits and `-._~@+`, no escape. A grant
+ *  is named by its id or by an email address. */
+const NYLAS_SEGMENT = /^[A-Za-z0-9\-._~@+]+$/;
+
+/**
+ * Whether a Nylas v3 path is a grant's contacts: `/v3/grants/{grant}/contacts` or a path
+ * under it (`/contacts/{id}`, `/contacts/groups`). It is read as the request sends it, after
+ * the URL parser has resolved `.` and `..`: an escape (`%2F`, `%2e`), an empty segment, a
+ * segment of only dots or a name in other case is not a contacts path, so a spelling the
+ * provider might read as something else is refused, never let through. One trailing slash
+ * is allowed.
+ */
+function isNylasContactsPath(pathname: string): boolean {
+  const trimmed = pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+  const segments = trimmed.split('/').slice(1);
+  if (!trimmed.startsWith('/') || segments.some((seg) => !NYLAS_SEGMENT.test(seg) || /^\.+$/.test(seg))) return false;
+  return segments.length >= 4 && segments[0] === 'v3' && segments[1] === 'grants' && segments[3] === 'contacts';
+}
 
 /** Google hosts are `<label>.googleapis.com`; Gmail answers under these first labels
  *  (`gmail.mtls.googleapis.com` included) and under a `/gmail` path on any of them. */
@@ -164,6 +189,7 @@ export function isMailProviderTarget(url: string): boolean {
   }
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
   if (MAIL_HOSTS.has(host)) return true;
+  if (NYLAS_V3_HOSTS.has(host)) return !isNylasContactsPath(parsed.pathname);
   const segments = segmentsOf(parsed.pathname);
   if (host === 'googleapis.com' || host.endsWith('.googleapis.com')) {
     if (GOOGLE_GMAIL_LABELS.has(host.split('.')[0]!)) return true;
