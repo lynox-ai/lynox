@@ -7,6 +7,7 @@
  *
  * The address is compared trimmed and in lower case: the tag stores it as the login gave it.
  */
+import { randomBytes } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { MANDATE_TAG_PREFIX, erasedMandateEmail, isMandateTag } from './request-principal.js';
 
@@ -26,6 +27,16 @@ function sameAddress(a: string, b: string): boolean {
   return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
+/**
+ * Whether a text that is not readable as a record holds the address as a whole: not as the end
+ * of a longer one (`ba@x.ch`, `x.a@x.ch`) nor as its start. Bounded by the characters an address
+ * may hold, not by a word boundary, which a `.` would satisfy.
+ */
+export function holdsWholeAddress(text: string, address: string): boolean {
+  const a = address.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return a !== '' && new RegExp(`(?<![A-Za-z0-9._+-])${a}(?![A-Za-z0-9._+-])`).test(text.toLowerCase());
+}
+
 function namesAddress(tag: string | null | undefined, address: string): boolean {
   return isMandateTag(tag) && sameAddress(tag!.slice(MANDATE_TAG_PREFIX.length), address);
 }
@@ -38,7 +49,7 @@ function editorGrant(row: Row, address: string): string | null {
 }
 
 /** The pause record with every entry of this address under its pseudonym; `undefined` when it names nobody of it. */
-function pausedForWithout(raw: string | null, address: string): string | undefined {
+function pausedForWithout(raw: string | null, address: string, grants: Set<string>, unnamed: string): string | undefined {
   if (raw === null || raw === '') return undefined;
   let entries: unknown;
   try {
@@ -46,29 +57,34 @@ function pausedForWithout(raw: string | null, address: string): string | undefin
   } catch {
     // A record that cannot be read is written again by the next pause (`writePause`); one that
     // holds the address loses it now.
-    return raw.toLowerCase().includes(address.trim().toLowerCase()) ? '[]' : undefined;
+    return holdsWholeAddress(raw, address) ? '[]' : undefined;
   }
-  if (!Array.isArray(entries)) return raw.toLowerCase().includes(address.trim().toLowerCase()) ? '[]' : undefined;
+  if (!Array.isArray(entries)) return holdsWholeAddress(raw, address) ? '[]' : undefined;
   let changed = false;
   const out = entries.map((e: unknown) => {
     if (e === null || typeof e !== 'object') return e;
     const entry = e as Record<string, unknown>;
     if (typeof entry['email'] !== 'string' || !sameAddress(entry['email'], address)) return e;
     changed = true;
-    return { ...entry, email: erasedMandateEmail(typeof entry['mandateId'] === 'string' ? entry['mandateId'] : null) };
+    const grant = typeof entry['mandateId'] === 'string' && entry['mandateId'] !== '' ? entry['mandateId'] : null;
+    if (grant !== null) grants.add(grant);
+    return { ...entry, email: grant !== null ? erasedMandateEmail(grant) : unnamed };
   });
   return changed ? JSON.stringify(out) : undefined;
 }
 
-function rewritten(row: Row, marks: ReadonlyArray<readonly [string, string | null]>, address: string): Row | undefined {
+function rewritten(row: Row, marks: ReadonlyArray<readonly [string, string | null]>, address: string, grants: Set<string>, unnamed: string): Row | undefined {
   const set: Row = {};
   for (const [mark, idCol] of marks) {
     if (!namesAddress(row[mark], address)) continue;
     const grant = idCol === null ? editorGrant(row, address) : row[idCol] ?? null;
-    set[mark] = MANDATE_TAG_PREFIX + erasedMandateEmail(grant);
+    if (grant !== null && grant !== '') grants.add(grant);
+    // A mark without a grant gets the one value of this person in this run, not a bare mark two
+    // erased people would share.
+    set[mark] = MANDATE_TAG_PREFIX + (grant !== null && grant !== '' ? erasedMandateEmail(grant) : unnamed);
   }
   if ('paused_for' in row) {
-    const paused = pausedForWithout(row['paused_for'] ?? null, address);
+    const paused = pausedForWithout(row['paused_for'] ?? null, address, grants, unnamed);
     if (paused !== undefined) set['paused_for'] = paused;
   }
   return Object.keys(set).length > 0 ? set : undefined;
@@ -76,16 +92,25 @@ function rewritten(row: Row, marks: ReadonlyArray<readonly [string, string | nul
 
 interface Found { table: 'triggers' | 'workflows'; id: string; set: Row }
 
-function find(db: Database.Database, address: string): Found[] {
+/**
+ * The value for this person's marks that name no grant: random, made once per run, so it stands
+ * for no address (no hash of it either: an address list would turn a hash back) and keeps the
+ * person's marks of this run together.
+ */
+function unnamedPseudonym(): string {
+  return erasedMandateEmail(`n-${randomBytes(6).toString('hex')}`);
+}
+
+function find(db: Database.Database, address: string, grants: Set<string> = new Set(), unnamed: string = unnamedPseudonym()): Found[] {
   const found: Found[] = [];
   const triggerCols = [...TRIGGER_MARKS.flatMap(([m, i]) => (i === null ? [m] : [m, i])), 'paused_for'];
   for (const row of db.prepare(`SELECT id, ${triggerCols.join(', ')} FROM triggers`).all() as Array<Row & { id: string }>) {
-    const set = rewritten(row, TRIGGER_MARKS, address);
+    const set = rewritten(row, TRIGGER_MARKS, address, grants, unnamed);
     if (set) found.push({ table: 'triggers', id: row.id, set });
   }
   const workflowCols = WORKFLOW_MARKS.flatMap(([m, i]) => (i === null ? [m] : [m, i]));
   for (const row of db.prepare(`SELECT id, ${workflowCols.join(', ')} FROM workflows`).all() as Array<Row & { id: string }>) {
-    const set = rewritten(row, WORKFLOW_MARKS, address);
+    const set = rewritten(row, WORKFLOW_MARKS, address, grants, unnamed);
     if (set) found.push({ table: 'workflows', id: row.id, set });
   }
   return found;
@@ -95,6 +120,18 @@ function find(db: Database.Database, address: string): Found[] {
 export function planMarksNaming(db: Database.Database, address: string | null): string[] {
   if (address === null || address.trim() === '') return [];
   return find(db, address).map((f) => `${f.table}:${f.id}`).sort();
+}
+
+/**
+ * The grants beside the marks and pause records of this address, sorted: the erasure refuses
+ * while one of them is live (`MandateEnds.isLive`, the check a run makes), since a person whose
+ * access still runs would go on writing their address next to the pseudonym.
+ */
+export function grantsNaming(db: Database.Database, address: string | null): string[] {
+  if (address === null || address.trim() === '') return [];
+  const grants = new Set<string>();
+  find(db, address, grants);
+  return [...grants].sort();
 }
 
 /**

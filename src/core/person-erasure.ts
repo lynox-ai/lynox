@@ -33,7 +33,7 @@ import type { KnowledgeLayer } from './knowledge-layer.js';
 import type { KnowledgeStatus, MemoryBlockId } from '../types/memory.js';
 import { readdirSync } from 'node:fs';
 import { setAsideDatabaseOf } from './set-aside-stores.js';
-import { erasePlanMarks, planMarksNaming } from './plan-mark-erasure.js';
+import { erasePlanMarks, grantsNaming, planMarksNaming } from './plan-mark-erasure.js';
 
 /** The confirmation word the erase call must carry. */
 export const PERSON_ERASURE_CONFIRM = 'ERASE_PERSON';
@@ -143,6 +143,8 @@ export interface PersonErasureDeps {
   layer: KnowledgeLayer;
   /** Masks secrets in a text shown to the owner. */
   mask: (text: string) => string;
+  /** Whether a grant is live: `MandateEnds.isLive`, the check a run makes. */
+  isLive: (mandateId: string) => boolean;
 }
 
 export interface PersonErasureEntry { id: string; status: KnowledgeStatus; text: string; matchedBy: 'subject' | 'hint' | 'mention' }
@@ -174,7 +176,9 @@ export type PersonErasureRefusal =
   | { refused: 'is_self' }
   | { refused: 'plan_changed' }
   | { refused: 'unknown_ids'; ids: string[] }
-  | { refused: 'audit_unavailable' };
+  | { refused: 'audit_unavailable' }
+  /** A person with access whose access still runs: end or revoke it first. */
+  | { refused: 'access_live' };
 
 export interface PersonErasureResult {
   erased: boolean;
@@ -259,6 +263,9 @@ function planOf(deps: PersonErasureDeps, r: Resolved, p: Omit<PersonErasurePrevi
 function collect(deps: PersonErasureDeps, subjectId: string): Collected | PersonErasureRefusal {
   const r = resolve(deps, subjectId);
   if ('refused' in r) return r;
+  // A person whose access still runs keeps writing their address into plans: the owner ends or
+  // revokes it first. Checked again by the erase, which collects anew.
+  if (grantsNaming(deps.engineDb.getDb(), r.email).some((g) => deps.isLive(g))) return { refused: 'access_live' };
   const ids = new Set([r.canonical, ...r.shells]);
   const matches = personMatcher(r.forms);
   const entries = deps.knowledge.erasureCandidates(ids, matches);

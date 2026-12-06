@@ -82,6 +82,7 @@ export type PersonErasureOutcome =
 	| { kind: 'changed' }
 	| { kind: 'busy' }
 	| { kind: 'unreadable' }
+	| { kind: 'access_live' }
 	| { kind: 'forbidden' }
 	| { kind: 'failed' };
 
@@ -109,6 +110,7 @@ function refusal(a: Answer): PersonErasureOutcome {
 	if (code === 'plan_changed') return { kind: 'changed' };
 	if (code === 'runs_active' || code === 'erasure_in_progress') return { kind: 'busy' };
 	if (code === 'key_unavailable') return { kind: 'unreadable' };
+	if (code === 'access_live') return { kind: 'access_live' };
 	return { kind: 'failed' };
 }
 

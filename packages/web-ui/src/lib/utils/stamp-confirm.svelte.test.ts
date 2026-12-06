@@ -365,5 +365,6 @@ describe('a connection of a person a person erasure took the address of', () => 
 		const parts = connectionsParts(preview({ by: '', connections: [{ id: 'a', profile: 'CRM', provider: 'api.crm.example', account: null }] }))!;
 		expect(parts.lead).toContain(v('gelöschte Person'));
 		expect(parts.lead).not.toContain('Jemand mit Zugang');
+		expect(parts.lead + parts.items.join(' ')).not.toMatch(/@|~/);
 	});
 });

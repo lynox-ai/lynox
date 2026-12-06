@@ -12308,6 +12308,8 @@ export class LynoxHTTPApi {
       return {
         engineDb, subjects, knowledge, layer,
         mask: (t: string) => maskSecretPatterns(secretStore ? secretStore.maskSecrets(t) : t),
+        // The check a run makes; without the store no grant counts as live, as for a run.
+        isLive: liveIn(engine.getMandateEnds()),
       };
     };
     const personErasureRefusal = (res: ServerResponse, r: PersonErasureRefusal): void => {
@@ -12317,6 +12319,7 @@ export class LynoxHTTPApi {
         case 'is_self': noStoreJson(res, 400, { error: 'This is the owner\'s own subject; it cannot be erased this way', code: 'is_self' }); return;
         case 'plan_changed': noStoreJson(res, 409, { error: 'What would be erased has changed since the preview, so nothing was erased; preview again', code: 'plan_changed' }); return;
         case 'unknown_ids': noStoreJson(res, 400, { error: 'Some selected ids are not among what the preview found, so nothing was erased', code: 'unknown_ids', ids: r.ids }); return;
+        case 'access_live': noStoreJson(res, 409, { error: 'This person still has access. End or revoke the access first, then erase the person.', code: 'access_live' }); return;
         case 'audit_unavailable': noStoreJson(res, 503, { error: 'This erasure cannot be recorded in the instance log right now, so nothing was erased.', code: 'audit_unavailable' }); return;
       }
     };

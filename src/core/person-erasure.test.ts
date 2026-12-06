@@ -44,7 +44,7 @@ describe('person erasure', () => {
     await layer.init();
     const subjects = new SubjectStore(engine);
     const knowledge = new KnowledgeStore(engine, subjects, null);
-    const deps: PersonErasureDeps = { engineDb: engine, subjects, knowledge, layer, mask: t => t };
+    const deps: PersonErasureDeps = { engineDb: engine, subjects, knowledge, layer, mask: t => t, isLive: () => false };
     return { deps, engine, layer, subjects, knowledge, stubs: new MemoryGraphStore(engine), raw: engine.getDb() };
   }
 
@@ -134,8 +134,22 @@ describe('person erasure', () => {
     expect(p.plan).not.toBe(without);
     const r = erased(erasePerson(f.deps, { subjectId: f.anna, plan: p.plan, entryIds: [], memoryIds: [] }));
     expect(r.counts.plans).toBe(2);
+    expect((db.prepare("SELECT created_by FROM triggers WHERE id = 't1'").get() as { created_by: string }).created_by).toBe('mandate:~g1');
+    expect((db.prepare("SELECT mandate_editor FROM workflows WHERE id = 'w1'").get() as { mandate_editor: string }).mandate_editor).toBe('mandate:~g1');
     expect(JSON.stringify(db.prepare('SELECT * FROM triggers').all()) + JSON.stringify(db.prepare('SELECT * FROM workflows').all())).not.toMatch(/anna@/i);
     expect((db.prepare("SELECT created_by FROM triggers WHERE id = 't2'").get() as { created_by: string }).created_by).toBe('mandate:other@wiesental.invalid');
+  });
+
+  it('refuses, preview and erase, while the person\'s access is live, and rewrites nothing', async () => {
+    const f = await seed();
+    const db = f.engine.getDb();
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t1', 'T', 'mandate:anna@wiesental.invalid', 'g1')").run();
+    const live = { ...f.deps, isLive: (id: string) => id === 'g1' };
+    expect(previewPersonErasure(live, f.anna)).toEqual({ refused: 'access_live' });
+    const plan = preview(f, f.anna).plan;
+    expect(erasePerson(live, { subjectId: f.anna, plan, entryIds: [], memoryIds: [] })).toEqual({ refused: 'access_live' });
+    expect((db.prepare("SELECT created_by FROM triggers WHERE id = 't1'").get() as { created_by: string }).created_by).toBe('mandate:anna@wiesental.invalid');
+    expect(subjectExists(f, f.anna)).toBe(true);
   });
 
   it('leaves a name match the owner did not select', async () => {
@@ -405,7 +419,7 @@ describe('person erasure, legacy store and scrub', () => {
     await layer.init();
     const subjects = new SubjectStore(engine);
     const knowledge = new KnowledgeStore(engine, subjects, null);
-    const deps: PersonErasureDeps = { engineDb: engine, subjects, knowledge, layer, mask: t => t };
+    const deps: PersonErasureDeps = { engineDb: engine, subjects, knowledge, layer, mask: t => t, isLive: () => false };
     const legacy = layer.getDb();
     const anna = subjects.createSubject({ kind: 'person', name: 'Anna Wiesental', aliases: ['Anna Wiesental', 'Anni'] });
     // The legacy store's own link: a person entity under her alias, and the memories mentioning

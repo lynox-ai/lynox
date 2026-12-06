@@ -16,7 +16,7 @@ import { stampExpect } from './plan-stamp.js';
 import { COVER_FROM_MARKS } from './takeover-core.js';
 import { takeOverWorkflow, workflowTakeoverPreview, type WorkflowTakeoverDeps } from './workflow-takeover.js';
 import { creatorCovered, editorCovered, erasedMandateEmail, isErasedMandateEmail, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate } from './request-principal.js';
-import { erasePlanMarks, planMarksNaming } from './plan-mark-erasure.js';
+import { erasePlanMarks, grantsNaming, holdsWholeAddress, planMarksNaming } from './plan-mark-erasure.js';
 import { advanceWarning, pauseNotice } from './plan-pause.js';
 import { savedWorkflowSource } from '../orchestrator/run-source.js';
 import { planOfTrigger } from './plan-stamp.js';
@@ -1264,7 +1264,7 @@ describe('after a person erasure took the address of a person with access', () =
     b.workflows.upsertCopy({ id: 'w2', name: 'W2', definitionJson: '{"steps":[]}', isTemplate: false }, { kind: 'owner' }, 'w');
     plan(b, 'p', { by: ADDR, grant: 'g1', effect: 'run_workflow', workflow: 'w' });
     editor(b, 'triggers', 'p', ADDR, 'g1');
-    b.db.prepare("UPDATE triggers SET edited_by = ?, covered_created_by = ?, covered_created_id = 'g1' WHERE id = 'p'").run(tag(ADDR), tag(ADDR));
+    b.db.prepare("UPDATE triggers SET edited_by = ?, covered_created_by = ?, covered_created_id = 'g1', covered_edited_by = ?, covered_edited_id = 'g1' WHERE id = 'p'").run(tag(ADDR), tag(ADDR), tag(ADDR));
     plan(b, 'other', { by: 'o@x.ch', grant: 'g9' });
     ended(b, ADDR, 'g1');
     pauseFor(b, 'p', ['g1']);
@@ -1272,7 +1272,10 @@ describe('after a person erasure took the address of a person with access', () =
     expect(erasePlanMarks(b.db, ' H@x.CH ')).toBe(3);
     expect(holdsAddress(b)).toBe(false);
     const r = row(b, 'p');
-    expect([r['created_by'], r['edited_by'], r['mandate_editor'], r['covered_created_by']]).toEqual(Array(4).fill('mandate:~g1'));
+    expect([r['created_by'], r['edited_by'], r['mandate_editor'], r['covered_created_by'], r['covered_edited_by']]).toEqual(Array(5).fill('mandate:~g1'));
+    const wf = (id: string): unknown[] => Object.values(b.db.prepare('SELECT created_by, mandate_editor FROM workflows WHERE id = ?').get(id) as object);
+    expect(wf('w')).toEqual(['mandate:~g1', null]);
+    expect(wf('w2')[1]).toBe('mandate:~g1');
     expect((JSON.parse(r['paused_for'] as string) as PausedFor[]).map((e) => [e.mandateId, e.email])).toEqual([['g1', '~g1']]);
     expect(r['paused_at']).not.toBeNull();
     // Someone else's plan is left as it was, and a second run finds nothing.
@@ -1298,6 +1301,51 @@ describe('after a person erasure took the address of a person with access', () =
     const done = take(b, 'p');
     expect(done.kind).toBe('taken_over');
     expect(JSON.stringify(done.kind === 'taken_over' ? done.runsAs : null)).not.toContain('~');
+  });
+
+  it('the editor\'s own grant names the editor\'s marks', () => {
+    const b = box();
+    plan(b, 'p', { by: ADDR, grant: 'g1' });
+    editor(b, 'triggers', 'p', ADDR, 'g2');
+    b.db.prepare("UPDATE triggers SET edited_by = ? WHERE id = 'p'").run(tag(ADDR));
+    erasePlanMarks(b.db, ADDR);
+    const r = row(b, 'p');
+    expect([r['created_by'], r['mandate_editor'], r['edited_by']]).toEqual(['mandate:~g1', 'mandate:~g2', 'mandate:~g2']);
+  });
+
+  it('marks without a grant get one value per person and run, not a bare mark two people would share', () => {
+    const b = box();
+    plan(b, 'p1', { by: ADDR, grant: null });
+    plan(b, 'p2', { by: ADDR, grant: null });
+    plan(b, 'q', { by: 'o@x.ch', grant: null });
+    erasePlanMarks(b.db, ADDR);
+    erasePlanMarks(b.db, 'o@x.ch');
+    const [p1, p2, q] = ['p1', 'p2', 'q'].map((id) => row(b, id)['created_by'] as string);
+    expect(p1).toBe(p2);
+    expect(p1).not.toBe(q);
+    expect(p1).not.toBe('mandate:~');
+    expect(isErasedMandateEmail(p1.slice('mandate:'.length))).toBe(true);
+    expect(isErasedMandateEmail(q.slice('mandate:'.length))).toBe(true);
+  });
+
+  it('names the grants beside the address, for the erasure to check whether one is live', () => {
+    const b = box();
+    plan(b, 'p', { by: ADDR, grant: 'g1' });
+    plan(b, 'q', { by: 'o@x.ch', grant: 'g9' });
+    pauseFor(b, 'q', ['g3']);
+    expect(grantsNaming(b.db, ADDR)).toEqual(['g1', 'g3']);
+  });
+
+  it('reads an address in an unreadable record only as a whole address', () => {
+    expect(holdsWholeAddress('{"email":"a@x.ch"', 'a@x.ch')).toBe(true);
+    expect(holdsWholeAddress('{"email":"ba@x.ch"', 'a@x.ch')).toBe(false);
+    expect(holdsWholeAddress('{"email":"x.a@x.ch"', 'a@x.ch')).toBe(false);
+    expect(holdsWholeAddress('{"email":"a@x.chx"', 'a@x.ch')).toBe(false);
+    const b = box();
+    plan(b, 'p', {});
+    b.db.prepare("UPDATE triggers SET paused_for = ? WHERE id = 'p'").run('[{"email":"ba@x.ch"');
+    erasePlanMarks(b.db, 'a@x.ch');
+    expect(row(b, 'p')['paused_for']).toBe('[{"email":"ba@x.ch"');
   });
 
   it('the push names a description, never the pseudonym', () => {
