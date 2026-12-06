@@ -128,9 +128,9 @@ describe('the undo page right after its planning', () => {
 		}
 	}
 
-	/** The run page as the bulk view holds it: one page whose run changes when a run is opened. */
-	/** The move to another run is a navigation in the bulk view (`goto`): it lands after the click's
-	 *  own work, which `later` stands for. */
+	/** The run page as the bulk view holds it: one page whose run changes when a run is opened. The
+	 *  move to another run is a navigation (`goto`): it lands after the click's own work, which
+	 *  `later` stands for. */
 	async function render(later = false): Promise<{ opened: string[]; show: (id: string) => Promise<void> }> {
 		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
 		const opened: string[] = [];
@@ -174,6 +174,19 @@ describe('the undo page right after its planning', () => {
 		await press(t('bulk.undo.prepare'));
 		expect(note()).toBeDefined();
 		await show('r1');
+		expect(note()).toBeUndefined();
+		await show('u1');
+		expect(note()).toBeUndefined();
+	});
+
+	it('is gone when the page moves to another run before the undo opens, and stays gone there', async () => {
+		setLocale('de');
+		const { show } = await render(true);
+		const button = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('bulk.undo.prepare'));
+		button!.click();
+		// The answer is in, the move to the undo has not landed: the owner opens another run first.
+		for (let i = 0; i < 3; i++) await tick();
+		await show('rX');
 		expect(note()).toBeUndefined();
 		await show('u1');
 		expect(note()).toBeUndefined();

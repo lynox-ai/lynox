@@ -16357,7 +16357,11 @@ describe('LynoxHTTPApi', () => {
       // How a planning comes to delete a plan is the ledger's (bulk-judge.test.ts); the route passes it on.
       const id = planRun();
       const status = bulkLedger.getStatus(id)!;
-      const dropped = [{ id: 'old', targetSystem: 'http:demo.myshopify.com', createdAt: '2026-12-03 13:05:00', targets: 40, listUnread: false, replaced: false }];
+      // A plan already replaced goes along too: which plans the page names is the page's to decide.
+      const dropped = [
+        { id: 'old', targetSystem: 'http:demo.myshopify.com', createdAt: '2026-12-03 13:05:00', targets: 40, listUnread: false, replaced: false },
+        { id: 'gone', targetSystem: 'http:demo.myshopify.com', createdAt: '2026-12-03 13:06:00', targets: 2, listUnread: false, replaced: true },
+      ];
       const spy = vi.spyOn(bulkLedger, 'planUndo').mockReturnValue({ ok: true, status, dropped });
       try {
         const res = await jsonFetch(`/api/bulk/runs/${id}/undo`, { method: 'POST' });
