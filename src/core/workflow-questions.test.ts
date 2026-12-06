@@ -367,8 +367,11 @@ describe('how the wait ends (§4.5)', () => {
     const h = makeHarness();
     const answer = h.q.ask('Across a fast shutdown?');
     await openQuestion(h);
+    const read = vi.spyOn(h.prompts, 'getById');
     h.history.close(); // nothing marked on the run; the next read throws
     await vi.advanceTimersByTimeAsync(30_000); // the wait's expiry check
+    expect(read, 'positive control: the timer read was made').toHaveBeenCalledTimes(1);
+    expect(read.mock.results[0]?.type, 'positive control: and it failed').toBe('throw');
     expect(await stillPending(answer.catch((err: unknown) => `REJECTED ${String(err)}`)), 'no answer, no failure').toBe(true);
     expect(h.q.unanswered, 'nothing marked').toBe(false);
     expect(h.scopeMember.abort).not.toHaveBeenCalled();

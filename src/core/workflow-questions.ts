@@ -204,7 +204,8 @@ export class WorkflowQuestions implements WorkflowQuestionWait {
     } catch (err: unknown) {
       // A read of the row failed and the wait was refused (`waitForSettled`). A teardown keeps
       // the question for the next process, as after the wait: marked on the run, or a database
-      // the engine already closed.
+      // the engine already closed. A stop or a withdrawal is not read here: their signals end
+      // the wait before any read, and a refused wait cannot be aborted afterwards.
       if (this.#causeOfEnd(meta?.signal) === 'teardown' || !store.isOpen()) return neverSettles();
       // Otherwise the question goes: left pending it stays answerable with nobody reading the
       // answer, and holds the slot for its TTL. And the run ends as one whose question could not
