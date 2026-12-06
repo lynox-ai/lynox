@@ -1140,7 +1140,7 @@ describe('going on from a run that halted', () => {
 	it('words why a write run halted, and what to do first', () => {
 		expect(bulkResumeText(w('failureRate'), true, DE, true)).toMatchObject({
 			cause: 'In diesem Durchgang liessen sich mehr als 50 Ziele nicht schreiben.',
-			before: 'Prüfe unten die Ziele mit Fehler, bevor du weiterschreibst.',
+			before: 'Prüfe in der Vorschau die Ziele mit Fehler, bevor du weiterschreibst.',
 		});
 		// Under twenty targets the halt comes at the first failure.
 		expect(bulkResumeText(w('failureRate', { failureLimit: 0 }), true, EN, true)?.cause).toBe('In this pass, a target could not be written.');
@@ -1265,12 +1265,12 @@ describe('going on from a run that halted', () => {
 
 	it('tells the owner to check the one target with an error in the singular, and more of them in the plural (U-573)', () => {
 		const before = (marked: boolean | number, i: BulkI18n = DE, o: Partial<BulkRunDetailData> = {}) => bulkResumeText(w('failureRate', o), true, i, marked)?.before;
-		expect(before(1)).toBe('Prüfe unten das Ziel mit Fehler, bevor du weiterschreibst.');
-		expect(before(1, EN)).toBe('Check the target with an error below before you continue writing.');
-		expect(before(2)).toBe('Prüfe unten die Ziele mit Fehler, bevor du weiterschreibst.');
-		expect(before(true, EN)).toBe('Check the targets with an error below before you continue writing.');
-		expect(before(1, DE, { kind: 'undo' })).toBe('Prüfe unten das Ziel mit Fehler, bevor du die Rücknahme fortsetzt.');
-		expect(before(1, EN, { kind: 'undo' })).toBe('Check the target with an error below before you continue the undo.');
+		expect(before(1)).toBe('Prüfe in der Vorschau das Ziel mit Fehler, bevor du weiterschreibst.');
+		expect(before(1, EN)).toBe('Check the target with an error in the preview before you continue writing.');
+		expect(before(2)).toBe('Prüfe in der Vorschau die Ziele mit Fehler, bevor du weiterschreibst.');
+		expect(before(true, EN)).toBe('Check the targets with an error in the preview before you continue writing.');
+		expect(before(1, DE, { kind: 'undo' })).toBe('Prüfe in der Vorschau das Ziel mit Fehler, bevor du die Rücknahme fortsetzt.');
+		expect(before(1, EN, { kind: 'undo' })).toBe('Check the target with an error in the preview before you continue the undo.');
 		expect(before(0)).toBeNull();
 		expect(before(false)).toBeNull();
 	});
