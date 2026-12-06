@@ -74,22 +74,22 @@ function memory(initial: Record<string, string>): TargetWriter {
 }
 
 /** The window rows a run's calls write, in the form `bulkRunTrail` (worker-loop.ts) gives them. */
-function trailInto(rows: TrailRow[]): (run: { id: string }) => BulkRunTrail {
+function trailInto(rows: TrailRow[]): (run: { id: string; kind: string }) => BulkRunTrail {
   let id = 1;
-  const row = (runId: string, c: string, phase: TrailRow['phase'], target: string): TrailRow => {
+  const row = (run: { id: string; kind: string }, c: string, phase: TrailRow['phase'], target: string): TrailRow => {
     const n = id++;
     return {
       id: n, ts: `2026-12-06T10:${String(n).padStart(2, '0')}:00.000Z`, actor_kind: 'mandate',
       actor_email: 'eva@kanzlei.example', actor_display: 'Eva Muster', mandate_id: 'TEST-GRANT-EVA',
-      action: 'bulk:apply', phase, correlation_id: c, target, run_id: runId, plan_run: null,
+      action: run.kind === 'undo' ? 'bulk:undo' : 'bulk:apply', phase, correlation_id: c, target, run_id: run.id, plan_run: null,
     };
   };
   return (run) => {
     const c = newCorrelationId();
     return {
-      begin: () => { rows.push(row(run.id, c, 'attempt', 'store=files approved_by=owner')); },
+      begin: () => { rows.push(row(run, c, 'attempt', 'store=files approved_by=owner')); },
       end: (outcome, written, failed) => {
-        rows.push(row(run.id, c, outcome === 'done' ? 'done' : outcome === 'pending' ? 'returned' : 'failed',
+        rows.push(row(run, c, outcome === 'done' ? 'done' : outcome === 'pending' ? 'returned' : 'failed',
           `store=files approved_by=owner outcome=${outcome} written=${String(written ?? 'unread')} failed=${String(failed ?? 'unread')}`));
       },
     };
@@ -126,18 +126,19 @@ function takenOverInWindow(tid: string, atTakeover: (leaseA: BulkLease) => void)
  * B writes a window of the run and loses its lease inside it; `atTakeover` is what A does then.
  * Returns the run's window rows, whose last one ended `displaced`.
  */
-async function displacedWindow(atTakeover: (runId: string, leaseA: BulkLease) => void): Promise<{ runId: string; tid: string; rows: TrailRow[]; writer: TargetWriter }> {
+async function displacedWindow(atTakeover: (runId: string, leaseA: BulkLease) => void): Promise<{ runId: string; tid: string; rows: TrailRow[]; trail: (run: { id: string; kind: string }) => BulkRunTrail; writer: TargetWriter }> {
   const { runId, initial, tid } = approvedRun(3);
   const rows: TrailRow[] = [];
+  const trail = trailInto(rows);
   const writer = memory(initial);
   const lease = bTakesLease(tid);
   const out = await runBulkEffect(runId, 'bulk_apply', {
-    ledger: takenOverInWindow(tid, (leaseA) => atTakeover(runId, leaseA)), writerFor: () => writer, trailFor: trailInto(rows), lease,
+    ledger: takenOverInWindow(tid, (leaseA) => atTakeover(runId, leaseA)), writerFor: () => writer, trailFor: trail, lease,
   });
   expect(out.status).toBe('displaced');
   expect(rows.map((r) => r.phase)).toEqual(['attempt', 'failed']);
   expect(rows[1]!.target).toContain('outcome=displaced');
-  return { runId, tid, rows, writer };
+  return { runId, tid, rows, trail, writer };
 }
 
 /** The trail's status of the run over `ledger`, as the owner's route builds its sources. */
@@ -188,12 +189,16 @@ describe('a bulk run whose last window ended displaced reads where the ledger ha
     expect(statusOver(rows, ledA)).toBe('running');
   });
 
-  it('reads as after a pending window when the loop that took over dies before writing anything', async () => {
-    const { tid, rows } = await displacedWindow(() => { /* A takes the lease, then its process ends */ });
-    engA.getDb().prepare('UPDATE triggers SET lease_until = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), tid);
-    // A lapsed lease is taken up by the next tick, which writes on: the same reading as a call that returned.
+  it('reads as after a pending window when the loop that took over dies before writing anything, and the next loop writes on', async () => {
+    const { runId, tid, rows, trail, writer } = await displacedWindow(() => { /* A takes the lease, then its process ends */ });
     expect(statusOver(rows, ledA)).toBe(statusOver(asPending(rows), ledA));
     expect(statusOver(rows, ledA)).toBe('running');
+    // A's lease lapses; the next tick takes it up and writes the run's next window to its end.
+    engA.getDb().prepare('UPDATE triggers SET lease_until = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), tid);
+    expect(trigA.claimLease(tid, 'C', FUTURE(), NOW())).not.toBe('held');
+    const out = await runBulkEffect(runId, 'bulk_apply', { ledger: ledA, writerFor: () => writer, trailFor: trail, lease: { triggerId: tid, holder: 'C' } });
+    expect(out.status).toBe('done');
+    expect(statusOver(rows, ledA)).toBe('done');
   });
 
   it('reads interrupted when the run closed without a window saying how, or the ledger does not have it', async () => {
