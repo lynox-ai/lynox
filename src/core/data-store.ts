@@ -1470,7 +1470,8 @@ export class DataStore {
     if (!info) return false;
     const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
     if (!columns.some((c) => c.name === column)) return false;
-    return this.db.prepare(`SELECT 1 FROM "ds_${collection}" WHERE "${column}" = ? LIMIT 1`).get(value) !== undefined;
+    const sql = `SELECT 1 FROM "ds_${collection}" WHERE "${column}" = ? LIMIT 1`;
+    return this.db.prepare(sql).get(value) !== undefined;
   }
 
   // === Private Helpers ===
