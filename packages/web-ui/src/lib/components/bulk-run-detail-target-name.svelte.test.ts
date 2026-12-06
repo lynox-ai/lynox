@@ -206,18 +206,19 @@ describe('a Shopify run\'s page', () => {
 		await render();
 		const box = target.querySelector('[data-testid="bulk-field-name"] [data-testid="bulk-field-own-name"]');
 		expect(box?.textContent).toBe('meta.regular-price_net');
-		// The cell breaks anywhere; the box does not inherit that and moves on as a whole.
-		expect(box?.classList.contains('inline-block')).toBe(true);
+		// The cell breaks anywhere; the box does not inherit that.
 		// Only a part wider than the line alone breaks inside, so the name never runs past its box.
 		expect(box?.classList.contains('break-words')).toBe(true);
 		expect(box?.classList.contains('break-normal')).toBe(true);
-		expect(box?.classList.contains('whitespace-normal')).toBe(true);
 		// A break opportunity stands after the dot and the underscore, not after the hyphen.
 		const before = [...(box?.querySelectorAll('wbr') ?? [])].map((w) => w.previousSibling?.textContent);
 		expect(before).toEqual(['meta.', 'regular-price_']);
-		// The colon stands in the same unbreakable span as the box, right behind it.
+		// The colon stands in one flex row with the box, right behind it: the row moves on as a whole
+		// and never breaks between them; the box shrinks to leave the colon room.
 		const glue = box?.parentElement;
-		expect(glue?.classList.contains('whitespace-nowrap')).toBe(true);
+		expect(glue?.classList.contains('inline-flex')).toBe(true);
+		expect(glue?.classList.contains('max-w-full')).toBe(true);
+		expect(box?.classList.contains('min-w-0')).toBe(true);
 		expect(glue?.textContent).toBe('meta.regular-price_net:');
 		expect(target.querySelector('[data-testid="bulk-field-name"]')?.textContent?.trim()).toBe('meta.regular-price_net:');
 	});
