@@ -235,9 +235,10 @@ export interface TrailSources {
   /** Whether the plan run with this trail key is the run of its trigger in flight in this process now. */
   planRunRunning(triggerId: string, key: string): boolean;
   /**
-   * What a bulk run whose last window ended `pending`, or has no end row, stands at in the ledger:
-   * `running` while it is open, so another window follows; `ended` or `halted` when a check before
-   * its next window halted it, which writes no window of its own (`ended` for the owner's stop);
+   * What a bulk run whose last window ended `pending` or `displaced`, or has no end row, stands at
+   * in the ledger: `running` while it is open, so another window follows; `ended` or `halted` when
+   * a check before its next window halted it, which writes no window of its own (`ended` for the
+   * owner's stop);
    * `ended` too when the owner took the run back, which writes no window of the run's own;
    * `interrupted` when the ledger has no such run, or the run ended with no window saying how.
    */
@@ -320,7 +321,7 @@ function storeOf(value: string | undefined): 'files' | 'data_store' | null {
   return value === 'files' || value === 'data_store' ? value : null;
 }
 
-/** A bulk window's end, from its `outcome=`. `pending` is decided by the caller. */
+/** A bulk window's end, from its `outcome=`. `pending` and `displaced` are decided by the caller. */
 function bulkEndStatus(outcome: string | undefined): TrailStatus {
   switch (outcome) {
     case 'done': return 'done';
@@ -515,7 +516,10 @@ export function buildTrail(rows: readonly TrailRow[], src: TrailSources, opts: {
     if (last !== undefined) {
       const pairs = last.end === undefined ? undefined : targetPairs(last.end.target);
       const outcome = pairs?.get('outcome');
-      if (last.end === undefined || outcome === 'pending') status = src.bulkRunAfterWindow(runId);
+      // A window that says nothing of how the run ends: it returned (`pending`), or its loop lost the
+      // run's lease (`displaced`) to a loop that writes the run's next window, ends or halts the run
+      // without one, or halts it before its writer. Either way the ledger says where the run stands.
+      if (last.end === undefined || outcome === 'pending' || outcome === 'displaced') status = src.bulkRunAfterWindow(runId);
       // A run halted at its last window waits for the owner; once taken back, it waits no more.
       else if (outcome === 'halted' && src.bulkRunTakenBack(runId)) status = 'ended';
       else status = bulkEndStatus(outcome);
