@@ -510,7 +510,7 @@ export type BulkHaltReason = (typeof BULK_HALT_REASONS)[keyof typeof BULK_HALT_R
 /** Per-target failure codes. Fixed for the same reason as {@link BULK_HALT_REASONS}.
  *  `redirect`: an external target answered a write with a redirect, which is never followed.
  *  `forbidden`: an external target refused a write with a 403, after a write of the same pass
- *  was accepted, or as the first write of a pass, which halts the run; the host does not say why.
+ *  was accepted, or before any was, which halts the run; the host does not say why.
  *  `sent_unknown`: an external target an earlier send reached without a clear answer, and
  *  that still holds what the run expected; it is not sent to again. */
 export type BulkTargetError = 'conflict' | 'write_failed' | 'forbidden' | 'path_changed' | 'redirect' | 'secret' | 'sent_unknown';
