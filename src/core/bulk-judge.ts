@@ -951,6 +951,9 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   }
 
   if (bookingFailed) return halt(BULK_HALT_REASONS.unavailable);
+  // A stopped tick closes nothing, also when it found no target left to judge (another loop judged
+  // the last ones): it pauses as between two targets, and the worker reads why it stopped.
+  if (deps.signal?.aborted) return pending(now() + JUDGE_RETRY_MS, 'Bulk judge paused.');
   if (ledger.listUnjudged(runId).length > 0) return pending(now() + JUDGE_RETRY_MS, 'Bulk judge has targets left to judge.');
   // Closed under the trigger's run lease, as a halt is: the loop that judges the run on closes it.
   let finished = false;

@@ -225,6 +225,23 @@ describe('bulk_judge through the worker: bulk runs switched off while a judge wa
     const s = ledger.getStatus(id)!;
     expect([s.haltReason, s.judge!.unjudged]).toEqual([BULK_HALT_REASONS.stoppedByOwner, 2]);
   });
+
+  it('a judge whose every target another loop judged already: halted as stopped by the owner, not closed as judged', async () => {
+    const id = startedRun(2);
+    for (const seq of ledger.listUnjudged(id)) {
+      expect(ledger.claimJudge(id, seq, 'other-loop', Date.now(), 60_000)).toBe(true);
+      expect(ledger.recordJudgement(id, seq, 'other-loop', { after: { title: 'Short' } })).toBe(true);
+    }
+    expect(ledger.listUnjudged(id)).toEqual([]);
+    let calls = 0;
+    model.create = async () => { calls++; throw new Error('the model must not be called'); };
+    const { records, notes, reArms } = await tick(id, [], undefined, 5_000, { switchedOff: true });
+    expect(calls, 'no target judged').toBe(0);
+    expect(records).toEqual(['Bulk judge stopped on your instruction.']);
+    expect(notes, 'no success told to the owner').toEqual([]);
+    expect(reArms, 'nothing re-armed').toBe(0);
+    expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.stoppedByOwner });
+  });
 });
 
 describe('bulk_judge through the worker: a halt that did not take', () => {
