@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { assertNoLockedSlot } from './config.js';
 import { consentMeta, consentOptions, decideConsent } from './consent-ask.js';
 import { runTaskTitle } from './run-task-turn.js';
-import { CONTENT_FLAG_DIALOG, contentFlagFound, contentFlagRefusal } from '../tools/dialog-text.js';
+import { CONTENT_FLAG_DIALOG, contentBlockRefusal, contentFlagFound, contentFlagRefusal } from '../tools/dialog-text.js';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 import { getErrorMessage } from './utils.js';
 import { extractErrorDetail } from './error-detail.js';
@@ -53,7 +53,7 @@ import {
   evictImagesFrom,
 } from './tool-result-blob-store.js';
 import { isWorkspaceActive } from './workspace.js';
-import { budgetNoteRef, checkPersistentBudget } from './session-budget.js';
+import { budgetNoteRef, budgetRefusal, checkPersistentBudget } from './session-budget.js';
 import {
   SYSTEM_PROMPT,
   GOOGLE_PROMPT_SUFFIX,
@@ -76,7 +76,7 @@ import type { TierModelInfo } from './prompts.js';
 import { isFeatureEnabled } from './features.js';
 import { opensLoadedApprovalDraft, stripLoadedContext } from './chat-context.js';
 import { approvalChatTitle } from './approval-chat-title.js';
-import { noticeLanguage, type NoticeLanguage } from './notice-language.js';
+import { noticeLanguage, RUN_BLOCKED_PREFIX, type NoticeLanguage } from './notice-language.js';
 import type { Engine, RunContext, AccumulatedUsage, LynoxHooks } from './engine.js';
 import { capSecretsListing, setupHistorySubscriptions } from './engine-init.js';
 import { ReadOutsideUnrecordedError, allowedTargetsKey } from './thread-store.js';
@@ -163,7 +163,10 @@ const RUN_CEILING_NOTHING_FREE = 'Nothing is left of the AI budget for this run 
 /** The `reason` a `run_blocked` warning carries when the run was refused within the balance. */
 export const RUN_BLOCKED_HOLD_EXHAUSTED = 'hold_exhausted';
 /** A run refused because its spending bound cannot be enforced: the agent has no cost guard. */
-const RUN_CEILING_WITHOUT_GUARD = 'This run has a spending bound, but nothing in this session can hold it to it.';
+const RUN_CEILING_WITHOUT_GUARD: Readonly<Record<NoticeLanguage, string>> = {
+  en: 'This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up.',
+  de: 'Für diesen Lauf ist eine Ausgabengrenze gesetzt, aber lynox kann sie hier nicht durchsetzen. Darum ist er nicht gestartet. Das liegt an der Einrichtung dieser Instanz.',
+};
 
 /** Thrown by `run()` when an `internal: true` run (only compaction, today) is
  *  stopped by a pre-run GUARD (persistent budget, a tenant/budget `onBeforeRun`
@@ -1203,7 +1206,8 @@ export class Session {
     // Check persistent daily/monthly budget before running
     const budgetCheck = checkPersistentBudget();
     if (!budgetCheck.allowed) {
-      const reason = budgetCheck.reason ?? 'Budget exceeded.';
+      // Read by the person in the chat, so in the instance's language.
+      const reason = budgetRefusal(budgetCheck, noticeLanguage(this.engine.config.language));
       // An internal (compaction) run must NOT return the block string — it would
       // be injected as the thread's authoritative summary. Throw instead.
       if (runOptions?.internal === true) throw new InternalRunBlockedError(reason);
@@ -1240,7 +1244,7 @@ export class Session {
       const ceilingCents = admission.current.maxCostCents;
       if (ceilingCents !== undefined) {
         if (!(ceilingCents > 0)) throw new RunAdmissionRefusedError(RUN_CEILING_NOTHING_FREE);
-        if (this.agent.hasCostGuard?.() !== true) throw new Error(RUN_CEILING_WITHOUT_GUARD);
+        if (this.agent.hasCostGuard?.() !== true) throw new Error(RUN_CEILING_WITHOUT_GUARD[noticeLanguage(this.engine.config.language)]);
         runCostCeilingUSD = ceilingCents / 100;
         if (runOptions?.internal !== true) this._lastRunHookCeilingUSD = runCostCeilingUSD;
       }
@@ -1274,7 +1278,9 @@ export class Session {
       }
       this._lastRunNotice = 'run_blocked';
       this._lastRunHoldExhausted = holdExhausted;
-      return `Run blocked: ${reason}`;
+      // Nothing free within the balance: the sentence is English (the chat shows its own note for
+      // the code), so the prefix stays English with it rather than mixing two languages.
+      return `${RUN_BLOCKED_PREFIX[holdExhausted ? 'en' : noticeLanguage(this.engine.config.language)]}${reason}`;
     }
 
     // Content policy: check user input for malware/exploit/phishing intent BEFORE sending to LLM
@@ -1283,7 +1289,8 @@ export class Session {
       const { checkInput } = await import('./input-guard.js');
       const inputCheck = checkInput(task, this.agentOverrides.autonomy);
       if (inputCheck.action === 'block') {
-        const msg = `⚠ Request blocked by content policy: ${inputCheck.reason ?? 'prohibited content'}. This request was not sent to the AI model.`;
+        // Read by the person, in the instance's language, as the flagged refusals are.
+        const msg = contentBlockRefusal(noticeLanguage(this.engine.config.language), inputCheck.reason);
         if (runOptions?.internal === true) throw new InternalRunBlockedError(msg);
         persistRefusedTurn(threadStore, this.sessionId, task, msg, CONTENT_REFUSED_NOTE, undefined, runClientKey);
         this._lastRunNotice = CONTENT_REFUSED_NOTE;
@@ -1304,7 +1311,7 @@ export class Session {
           // before the run starts, which is why it is answered here and not left to the run's
           // failure handling.
           if (!isInputRequired(err)) throw err;
-          const msg = `⚠ Request flagged by content policy: ${inputCheck.reason ?? 'suspicious content'}. There is no one to allow it, so it was not sent to the AI model.`;
+          const msg = contentFlagRefusal(language, 'nobody', inputCheck.reason);
           if (runOptions?.internal === true) throw new InternalRunBlockedError(msg);
           persistRefusedTurn(threadStore, this.sessionId, task, msg, CONTENT_REFUSED_NOTE, undefined, runClientKey);
           this._lastRunNotice = CONTENT_REFUSED_NOTE;
