@@ -86,10 +86,11 @@ describe('the shell banner of a store whose access runs out', () => {
 		// Break points only after a dot: `<wbr>` there and nowhere else, so not at the hyphen while a
 		// piece fits on a line. Each piece its own box, broken inside only when longer than a line.
 		// That a fitting piece stays whole is a rendering fact jsdom cannot check; this pins the markup.
-		const W = (x: string): string => `<span class="inline-block max-w-full break-all">${x}</span>`;
+		// Inside a piece the hyphen stands with its neighbours in an element that does not wrap.
+		const W = (x: string): string => `<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]">${x}</span>`;
 		expect(all('store-access-host').map((h) => h.innerHTML.replace(/<!---->/g, ''))).toEqual([
 			`${W('acme.')}<wbr>${W('myshopify.')}<wbr>${W('com')}`,
-			`${W('beta-shop.')}<wbr>${W('myshopify.')}<wbr>${W('com')}`,
+			`${W('beta<span data-hyphen-glued="" class="whitespace-nowrap">-s</span>hop.')}<wbr>${W('myshopify.')}<wbr>${W('com')}`,
 		]);
 		// The box is an inline-block up to the line's width, so the host can move to the next line whole (U-391).
 		expect(all('store-access-host').every((h) => h.classList.contains('inline-block') && h.classList.contains('max-w-full'))).toBe(true);
