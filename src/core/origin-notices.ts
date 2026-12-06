@@ -1062,7 +1062,7 @@ function writeRunNotice(name: string | null, refusal: OriginRefusal, noun: 'docu
   if (lang === 'de') {
     const into = many ? (doc ? `in die Dokumente ${list}` : `in die Tabellen ${list}`) : (doc ? `in das Dokument ${list}` : `in die Tabelle ${list}`);
     if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
-      return `${trigger} hat nicht ${into} geschrieben: Er stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“; das bestätigt auch die ${doc ? 'Dokumente' : 'Tabellen'}, in die er schreibt. Danach schreibt er wieder.`;
+      return `${trigger} hat nicht ${into} geschrieben: Der Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“; das bestätigt auch die ${doc ? 'Dokumente' : 'Tabellen'}, in die er schreibt. Danach schreibt er wieder.`;
     }
     const from = fromText(origin, lang);
     if (from === null) {
@@ -1078,7 +1078,7 @@ function writeRunNotice(name: string | null, refusal: OriginRefusal, noun: 'docu
   }
   const nounEn = many ? `${noun}s` : noun;
   if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
-    return `${trigger} did not write to the ${nounEn} ${list}: it dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients", which also confirms the ${noun}s it writes to; after that it writes again.`;
+    return `${trigger} did not write to the ${nounEn} ${list}: the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients", which also confirms the ${noun}s it writes to; after that it writes again.`;
   }
   const from = fromText(origin, lang);
   if (from === null) {
@@ -1109,8 +1109,8 @@ function itemRunNotice(name: string | null, refusal: OriginRefusal, noun: ItemNo
   const many = countOf(targets) > 1;
   if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
     return lang === 'de'
-      ? `${head} Er stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“; das bestätigt auch die Dateien, Ordner und Kalender, die er nennt. Danach läuft er wieder.`
-      : `${head} it dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients", which also confirms the files, folders and calendars it names; after that it runs again.`;
+      ? `${head} Der Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“; das bestätigt auch die Dateien, Ordner und Kalender, die er nennt. Danach läuft er wieder.`
+      : `${head} the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients", which also confirms the files, folders and calendars it names; after that it runs again.`;
   }
   const from = fromText(origin, lang);
   if (lang === 'de') {
@@ -1146,8 +1146,8 @@ function runNoticeText(name: string | null, refusal: OriginRefusal, lang: Notice
   const list = targetList(targets, lang);
   if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
     return lang === 'de'
-      ? `${trigger} hat nicht an ${list} gesendet: Er stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“, danach sendet er wieder.`
-      : `${trigger} did not send to ${list}: it dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it sends again.`;
+      ? `${trigger} hat nicht an ${list} gesendet: Der Trigger stammt aus der Zeit vor einem Update, darum weiss lynox nicht, dass du ihn angelegt hast. Öffne ihn unter Trigger und wähle „Empfänger bestätigen“, danach sendet er wieder.`
+      : `${trigger} did not send to ${list}: the trigger dates from before an update, so lynox cannot tell that you set it up. Open it under Triggers and choose "Confirm recipients"; after that it sends again.`;
   }
   const many = countOf(targets) > 1;
   const from = fromText(origin, lang);
