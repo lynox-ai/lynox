@@ -164,8 +164,8 @@ const RUN_CEILING_NOTHING_FREE = 'Nothing is left of the AI budget for this run 
 export const RUN_BLOCKED_HOLD_EXHAUSTED = 'hold_exhausted';
 /** A run refused because its spending bound cannot be enforced: the agent has no cost guard. */
 const RUN_CEILING_WITHOUT_GUARD: Readonly<Record<NoticeLanguage, string>> = {
-  en: 'This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up; trying again will not change that.',
-  de: 'Für diesen Lauf ist eine Ausgabengrenze gesetzt, aber lynox kann sie hier nicht durchsetzen. Darum ist er nicht gestartet. Das liegt an der Einrichtung dieser Instanz, ein neuer Versuch ändert daran nichts.',
+  en: 'This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up.',
+  de: 'Für diesen Lauf ist eine Ausgabengrenze gesetzt, aber lynox kann sie hier nicht durchsetzen. Darum ist er nicht gestartet. Das liegt an der Einrichtung dieser Instanz.',
 };
 
 /** Thrown by `run()` when an `internal: true` run (only compaction, today) is
@@ -1278,7 +1278,9 @@ export class Session {
       }
       this._lastRunNotice = 'run_blocked';
       this._lastRunHoldExhausted = holdExhausted;
-      return `${RUN_BLOCKED_PREFIX[noticeLanguage(this.engine.config.language)]}${reason}`;
+      // Nothing free within the balance: the sentence is English (the chat shows its own note for
+      // the code), so the prefix stays English with it rather than mixing two languages.
+      return `${RUN_BLOCKED_PREFIX[holdExhausted ? 'en' : noticeLanguage(this.engine.config.language)]}${reason}`;
     }
 
     // Content policy: check user input for malware/exploit/phishing intent BEFORE sending to LLM

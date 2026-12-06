@@ -339,6 +339,16 @@ describe('a message the budget or a run hook blocked is kept for the person, not
     expect(mockProcess).not.toHaveBeenCalled();
   });
 
+  it('nothing of the AI budget free on a German instance: the sentence stays English with its English prefix, never mixed', async () => {
+    // Kills: the prefix taken from the instance's language for this refusal, whose sentence is English.
+    const engine = await boot({ language: 'de' } as Partial<LynoxConfig>);
+    const session = engine.createSession();
+    session.registerHooks({ onBeforeRun: async () => ({ maxCostCents: 0 }) });
+    const result = await session.run('entwirf das Angebot');
+    expect(result).toBe('Run blocked: Nothing is left of the AI budget for this run right now. If another task is running, you can continue once it has finished; otherwise buy a credit pack or wait for your next billing period.');
+    expect(result).not.toContain('Lauf blockiert');
+  });
+
   it('nothing of the AI budget free in a scheduled run: nothing is kept', async () => {
     const engine = await boot();
     const session = engine.createSession();

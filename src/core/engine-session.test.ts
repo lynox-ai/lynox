@@ -4283,7 +4283,7 @@ describe('Engine + Session (Orchestrator)', () => {
       const a = balanceHook(120);
       engine.registerHooks(a.hook);
       const result = await session.run('go');
-      expect(result).toBe('Run blocked: This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up; trying again will not change that.');
+      expect(result).toBe('Run blocked: This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up.');
       expect(mockSend).not.toHaveBeenCalled();
       expect(a.held()).toBe(0);
     });
@@ -4294,7 +4294,7 @@ describe('Engine + Session (Orchestrator)', () => {
       const { engine, session } = await createEngineAndSession({ language: 'de' });
       engine.registerHooks(balanceHook(120).hook);
       const result = await session.run('los');
-      expect(result).toBe('Lauf blockiert: Für diesen Lauf ist eine Ausgabengrenze gesetzt, aber lynox kann sie hier nicht durchsetzen. Darum ist er nicht gestartet. Das liegt an der Einrichtung dieser Instanz, ein neuer Versuch ändert daran nichts.');
+      expect(result).toBe('Lauf blockiert: Für diesen Lauf ist eine Ausgabengrenze gesetzt, aber lynox kann sie hier nicht durchsetzen. Darum ist er nicht gestartet. Das liegt an der Einrichtung dieser Instanz.');
       expect(mockSend).not.toHaveBeenCalled();
     });
 
