@@ -208,7 +208,11 @@ export async function startMigration(): Promise<void> {
 	doneWorkspace = undefined;
 	doneSkipped = [];
 
-	abortController = new AbortController();
+	const attempt = new AbortController();
+	abortController = attempt;
+	// Still the attempt the wizard shows: not cancelled, reset or replaced by a newer start. A read that
+	// outlives its attempt must not write its result onto the attempt that came after it.
+	const current = (): boolean => abortController === attempt && step === 'transferring';
 	// Set once the engine has taken the request: from then on a step already on its way runs to its end.
 	let taken = false;
 
@@ -217,7 +221,7 @@ export async function startMigration(): Promise<void> {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ targetUrl, migrationToken }),
-			signal: abortController.signal,
+			signal: attempt.signal,
 		});
 
 		if (!res.ok) {
@@ -225,8 +229,8 @@ export async function startMigration(): Promise<void> {
 			// answer without one (a proxy, the auth layer), the wizard's sentence with the answer's reason.
 			// The answer is read first, so it cannot land on a state the user has moved on from.
 			const refused = await refusal(res);
-			// Cancelled while the answer was read: `cancelMigration` has already said so.
-			if (step !== 'transferring') return;
+			// Cancelled or reset while the answer was read (`cancelMigration` has already said so), or a newer attempt runs.
+			if (!current()) return;
 			if (refused.code !== null && migrationNotStarted(refused.code) && knownMigrationCode(refused.code)) fail(refused.code, { retry: 'none' });
 			else fail('start_refused', { retry: browserRetry('start_refused'), reason: refused.reason });
 			return;
@@ -246,6 +250,9 @@ export async function startMigration(): Promise<void> {
 		while (true) {
 			const { done, value } = await reader.read();
 			if (done) break;
+			// A stream still sending after its attempt ended (an error event, a cancel, a newer start) is not
+			// read on: its events would land on whatever the wizard shows now.
+			if (!current()) { void reader.cancel().catch(() => {}); return; }
 
 			buffer += decoder.decode(value, { stream: true });
 			const lines = buffer.split('\n');
@@ -266,12 +273,12 @@ export async function startMigration(): Promise<void> {
 		}
 
 		// The stream ended without a result: what happened on the target is not known.
-		if (step === 'transferring') fail('connection_lost', { retry: browserRetry('connection_lost') });
+		if (current()) fail('connection_lost', { retry: browserRetry('connection_lost') });
 	} catch (err: unknown) {
 		if ((err as Error).name === 'AbortError') {
 			// `cancelMigration` has already said so.
-			if (step === 'transferring') fail('cancelled', { retry: browserRetry('cancelled') });
-		} else if (step === 'transferring') {
+			if (current()) fail('cancelled', { retry: browserRetry('cancelled') });
+		} else if (current()) {
 			// The browser's own text goes to the console only. A request that never reached the engine can
 			// be sent again; a stream that broke after the engine took it is a lost connection, and the
 			// engine may still restore the data.
@@ -285,7 +292,7 @@ export async function startMigration(): Promise<void> {
 			}
 		}
 	} finally {
-		abortController = null;
+		if (abortController === attempt) abortController = null;
 	}
 }
 
@@ -294,15 +301,26 @@ const REASON_MAX = 200;
 /** Most of a refused start's answer read for its reason (bytes); a longer answer gives none. */
 const REASON_READ_MAX = 8 * 1024;
 
-/** The answer's body up to `REASON_READ_MAX` bytes; null when it is longer or cannot be read. */
+/** Longest wait for a refused start's answer (ms); an answer still open after it gives no reason. */
+export const REASON_READ_MS = 5_000;
+
+/**
+ * The answer's body up to `REASON_READ_MAX` bytes; null when it is longer, cannot be read or has not
+ * ended within `REASON_READ_MS`.
+ */
 async function readCapped(res: Response): Promise<string | null> {
 	const reader = res.body?.getReader();
 	if (!reader) return null;
 	const parts: Uint8Array[] = [];
 	let size = 0;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	// One timer per refused start, cleared when the read ends.
+	const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), REASON_READ_MS); });
 	try {
 		while (true) {
-			const { done, value } = await reader.read();
+			const next = await Promise.race([reader.read(), late]);
+			if (next === 'late') { void reader.cancel().catch(() => {}); return null; }
+			const { done, value } = next;
 			if (done) break;
 			size += value.byteLength;
 			if (size > REASON_READ_MAX) { await reader.cancel().catch(() => {}); return null; }
@@ -310,6 +328,8 @@ async function readCapped(res: Response): Promise<string | null> {
 		}
 	} catch {
 		return null;
+	} finally {
+		clearTimeout(timer);
 	}
 	const all = new Uint8Array(size);
 	let at = 0;

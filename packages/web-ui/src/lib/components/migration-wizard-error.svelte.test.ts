@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
-import { reset, setTarget, startMigration, cancelMigration, getStep, getRetry, getError, getErrorReason, getErrorNotStarted, MIGRATION_HOLD_MS } from '../stores/migration.svelte.js';
+import { reset, setTarget, startMigration, cancelMigration, getStep, getRetry, getError, getErrorReason, getErrorNotStarted, MIGRATION_HOLD_MS, REASON_READ_MS } from '../stores/migration.svelte.js';
 import { getToasts, dismissToast } from '../stores/toast.svelte.js';
 import { _resetManagedStatus } from '../stores/integrations/managed.svelte.js';
 
@@ -512,6 +512,118 @@ describe('the migration wizard when this instance does not start the migration',
 		expect(q('migration-error-reason')).toBeNull();
 		expect(getErrorNotStarted()).toBe(false);
 		expect(text('migration-error-title')).toBe(t('migration.error_title'));
+	});
+
+	it('leaves a newer attempt alone when an older attempt\'s refusal is read only after it started', async () => {
+		// The first answer's body ignores the cancel, as a read that outlives it would.
+		let finish: (() => void) | undefined;
+		const first = (): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) {
+				c.enqueue(new TextEncoder().encode('{"error":"targetUrl must'));
+				finish = () => { c.enqueue(new TextEncoder().encode(' resolve to a public host"}')); c.close(); };
+			},
+		}), { status: 400 });
+		// The second attempt is taken and keeps its stream open until the test ends it.
+		let end: (() => void) | undefined;
+		const second = (): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) {
+				c.enqueue(new TextEncoder().encode(sse('progress', { phase: 'exporting', message: 'Exporting...' })));
+				end = () => c.close();
+			},
+		}), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		const signals: AbortSignal[] = [];
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			if (u.endsWith('/migration/export')) {
+				if (init?.signal) signals.push(init.signal);
+				return signals.length === 1 ? first() : second();
+			}
+			const body = u.endsWith('/config') ? { billing_tier_set: false } : { secrets: 1, databases: ['engine.db'], artifacts: 0, hasConfig: true };
+			return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+		}));
+		const { default: MigrationWizard } = await import('./MigrationWizard.svelte');
+		component = mount(MigrationWizard, { target });
+		await settle();
+		setTarget('https://target.example.com', 'a'.repeat(64));
+		const older = startMigration();
+		await settle();
+		cancelMigration();
+		const newer = startMigration();
+		await settle();
+		expect(getStep()).toBe('transferring');
+		// Now the older attempt's refusal arrives.
+		finish?.();
+		await older;
+		await settle();
+		expect(getStep()).toBe('transferring');
+		expect(getErrorReason()).toBe('');
+		// The newer attempt still owns its cancel.
+		cancelMigration();
+		expect(signals).toHaveLength(2);
+		expect(signals[1]?.aborted).toBe(true);
+		end?.();
+		await newer;
+		await settle();
+		expect(getError()).toBe(t('migration.stop.cancelled'));
+	});
+
+	it('does not let a stream that keeps sending after its error reach the next attempt', async () => {
+		// The first stream says its error and stays open; the second attempt's stream stays open too.
+		let late: (() => void) | undefined;
+		const first = (): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) {
+				c.enqueue(new TextEncoder().encode(sse('error', { code: 'chunk_unreachable', params: { part: 2, parts: 5, kind: 'config' }, message: SENTENCE, retry: 'now' })));
+				late = () => { c.enqueue(new TextEncoder().encode(sse('done', { success: true, verification: { secrets: 1, databases: 1, artifacts: 0 } }))); c.close(); };
+			},
+		}), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		let end: (() => void) | undefined;
+		const second = (): Response => new Response(new ReadableStream<Uint8Array>({
+			start(c) { end = () => c.close(); },
+		}), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		let calls = 0;
+		exportAnswer = () => (++calls === 1 ? first() : second());
+		const { default: MigrationWizard } = await import('./MigrationWizard.svelte');
+		component = mount(MigrationWizard, { target });
+		await settle();
+		setTarget('https://target.example.com', 'a'.repeat(64));
+		const older = startMigration();
+		await settle();
+		expect(getStep()).toBe('error');
+		const newer = startMigration();
+		await settle();
+		expect(getStep()).toBe('transferring');
+		// The first stream now says it is done.
+		late?.();
+		await older;
+		await settle();
+		expect(getStep()).toBe('transferring');
+		cancelMigration();
+		end?.();
+		await newer;
+		await settle();
+		expect(getError()).toBe(t('migration.stop.cancelled'));
+	});
+
+	it('shows the refusal without a reason when its answer does not end in time', async () => {
+		exportAnswer = () => new Response(new ReadableStream<Uint8Array>({
+			start(c) { c.enqueue(new TextEncoder().encode('{"error":"targetUrl must')); },
+		}), { status: 400 });
+		const { default: MigrationWizard } = await import('./MigrationWizard.svelte');
+		component = mount(MigrationWizard, { target });
+		await settle();
+		setTarget('https://target.example.com', 'a'.repeat(64));
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const started = startMigration();
+		await vi.advanceTimersByTimeAsync(REASON_READ_MS - 1);
+		expect(getStep()).toBe('transferring');
+		await vi.advanceTimersByTimeAsync(1);
+		expect(getStep()).toBe('error');
+		await started;
+		vi.useRealTimers();
+		await settle();
+		expect(getErrorNotStarted()).toBe(true);
+		expect(text('migration-error-detail')).toBe(t('migration.error_not_started'));
+		expect(q('migration-error-reason')).toBeNull();
 	});
 });
 
