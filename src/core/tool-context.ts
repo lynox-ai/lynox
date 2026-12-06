@@ -212,9 +212,17 @@ export function isPolicyUnread(ctx: ToolContext): boolean {
   return (ctx as Marked)[POLICY_UNREAD] === true;
 }
 
-/** A shallow copy of `ctx` (distinct object, shared refs); the spread keeps its policy mark. */
+/**
+ * A shallow copy of `ctx` (distinct object, shared refs); the spread keeps its policy mark.
+ *
+ * The bulk ledger is the one field the copy reads from `ctx` at each use rather than at the copy:
+ * turning bulk runs off clears it on the engine's context, and a sub-agent spawned while they
+ * were on must not plan runs on it to its end. Read only: the copy cannot turn bulk runs on.
+ */
 export function copyToolContext(ctx: ToolContext): ToolContext {
-  return { ...ctx };
+  const copy = { ...ctx };
+  Object.defineProperty(copy, 'bulkLedger', { get: () => ctx.bulkLedger, enumerable: true, configurable: true });
+  return copy;
 }
 
 /**
