@@ -1160,10 +1160,16 @@ export const CONTENT_FLAG_TEXT: Readonly<Record<DialogLanguage, ContentFlagText>
   },
 };
 
+/** A phrase of the content check's table for `label`, only from the table's own entries: a label
+ *  such as `constructor` must not reach a value every object inherits. */
+function foundPhrase(table: Readonly<Record<string, string>>, label: string | undefined): string | undefined {
+  return label !== undefined && Object.hasOwn(table, label) ? table[label] : undefined;
+}
+
 /** The refused flagged request's result in `language`; `label` is the content check's reason. */
 export function contentFlagRefusal(language: DialogLanguage, why: ContentFlagRefusal, label: string | undefined): string {
   const text = CONTENT_FLAG_TEXT[language];
-  return text.refused(why, (label !== undefined ? text.found[label] : undefined) ?? text.foundFallback);
+  return text.refused(why, foundPhrase(text.found, label) ?? text.foundFallback);
 }
 
 /**
@@ -1173,7 +1179,7 @@ export function contentFlagRefusal(language: DialogLanguage, why: ContentFlagRef
  */
 export function contentBlockRefusal(language: DialogLanguage, label: string | undefined): string {
   const text = CONTENT_FLAG_TEXT[language];
-  const found = (label !== undefined ? text.blockedFound[label] ?? text.found[label] : undefined) ?? text.foundFallback;
+  const found = foundPhrase(text.blockedFound, label) ?? foundPhrase(text.found, label) ?? text.foundFallback;
   return text.blocked(found);
 }
 
@@ -1181,7 +1187,7 @@ export function contentBlockRefusal(language: DialogLanguage, label: string | un
  *  frame, like a tool word — never the label itself. */
 export function contentFlagFound(language: DialogLanguage, label: string | undefined): PromptText {
   const text = CONTENT_FLAG_TEXT[language];
-  const found = (label !== undefined ? text.found[label] : undefined) ?? text.foundFallback;
+  const found = foundPhrase(text.found, label) ?? text.foundFallback;
   return { [PROMPT_TEXT_BRAND]: true, segments: [{ kind: 'frame', text: found }] };
 }
 

@@ -380,4 +380,14 @@ describe('the request the content check always refuses', () => {
     expect(contentBlockRefusal('de', 'some new reason')).toBe('Nicht an das KI-Modell geschickt: lynox hat in deiner Nachricht verdächtigen Inhalt gefunden und gibt solche Anfragen nicht weiter.');
     expect(contentBlockRefusal('en', undefined)).toBe('Not sent to the AI model: lynox found suspicious content in your message and does not pass such requests on.');
   });
+
+  it('a reason named like a property every object has gets the plain phrase, never that property', async () => {
+    const { contentBlockRefusal, contentFlagRefusal, contentFlagFound } = await import('./dialog-text.js');
+    for (const label of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(contentBlockRefusal('en', label)).toBe('Not sent to the AI model: lynox found suspicious content in your message and does not pass such requests on.');
+      expect(contentFlagRefusal('de', 'declined', label)).toBe('Nicht an das KI-Modell geschickt: Du hast abgelehnt. lynox hatte in deiner Nachricht verdächtigen Inhalt gefunden.');
+      const found = contentFlagFound('en', label) as unknown as { segments: { text: unknown }[] };
+      expect(found.segments).toEqual([{ kind: 'frame', text: 'suspicious content' }]);
+    }
+  });
 });
