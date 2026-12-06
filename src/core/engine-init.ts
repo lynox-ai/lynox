@@ -127,8 +127,15 @@ function ownValue(v: unknown): number | undefined {
   return typeof v === 'number' && !Number.isNaN(v) ? v : undefined;
 }
 
+/** Each ceiling read where it is named, so the env contract finds its read site. */
+const COST_CAP_CEILING: Readonly<Record<CostCapName, () => number | undefined>> = {
+  session: () => envFloat('LYNOX_MAX_SESSION_COST_USD'),
+  daily: () => envFloat('LYNOX_MAX_DAILY_COST_USD'),
+  monthly: () => envFloat('LYNOX_MAX_MONTHLY_COST_USD'),
+};
+
 export function costCapState(userConfig: LynoxUserConfig, cap: CostCapName): CostCapState {
-  const ceilingUSD = envFloat(COST_CAP_ENV[cap]);
+  const ceilingUSD = COST_CAP_CEILING[cap]();
   // On a managed plan the plan's caps hold alone: its settings do not offer the caps, so an own
   // value carried in (a migration import, a project config) could not be changed there. Unlike
   // before, a config value no longer stands in where the plan sets no ceiling; the control plane
