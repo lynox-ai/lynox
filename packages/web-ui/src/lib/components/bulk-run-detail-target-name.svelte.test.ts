@@ -156,6 +156,18 @@ describe('a Shopify run\'s page', () => {
 		expect(link?.textContent).toContain('77');
 	});
 
+	it('sets each shop link\'s underline below the letters, so a descender stays whole', async () => {
+		run = makeRun({ phase: 'writing', undone: 0, undoneBy: null, targetSystem: SHOP, total: 17, applied: 1,
+			haltKey: 'probeRequired', haltReason: 'probeRequired', probe: { key: 'gid://shopify/Product/77', fields: ['seo_title'] } });
+		targets = [seoTarget(1), { ...seoTarget(2), title: 'Teekanne' } as BulkTarget];
+		await render();
+		const links = [...adminLinks(), target.querySelector<HTMLAnchorElement>('[data-testid="bulk-probe-admin"]')!];
+		// The product link, the link under a target's title, and the probe's link.
+		expect(target.querySelector('[data-testid="bulk-target-title"]')?.textContent).toBe('Teekanne');
+		expect(links).toHaveLength(3);
+		for (const link of links) expect(link.classList).toContain('underline-offset-4');
+	});
+
 	it('gives the probe box no link for a key that is not a product gid', async () => {
 		run = makeRun({ phase: 'writing', undone: 0, undoneBy: null, targetSystem: SHOP, total: 17, applied: 1,
 			haltKey: 'probeRequired', haltReason: 'probeRequired', probe: { key: 'gid://shopify/ProductVariant/77', fields: ['seo_title'] } });
