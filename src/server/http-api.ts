@@ -6378,8 +6378,8 @@ export class LynoxHTTPApi {
         try {
           outcome = await promptStore.waitForSettled(promptId, sessionAbortController.signal);
         } catch (err) {
-          // The wait failed before the question settled (its first read of the row threw), so the
-          // row is still pending: close it here. When that write fails too, the withdraw on abort
+          // The wait failed on a read of the row (the first or a later one), so the row may still be
+          // pending: close it here (a no-op on a row that already settled). When that write fails too, the withdraw on abort
           // stays: an abort of the tool's signal (when it has one) can still close it.
           withdrawStays = !expireFailedWait(promptStore, promptId);
           throw err;
@@ -6422,8 +6422,8 @@ export class LynoxHTTPApi {
           try {
             outcome = await promptStore.waitForSettled(promptId, sessionAbortController.signal);
           } catch (err) {
-            // The wait failed before the question settled (its first read of the row threw), so the
-            // row is still pending: close it here. When that write fails too, the withdraw on abort
+            // The wait failed on a read of the row (the first or a later one), so the row may still be
+            // pending: close it here (a no-op on a row that already settled). When that write fails too, the withdraw on abort
             // stays: an abort of the tool's signal (when it has one) can still close it.
             withdrawStays = !expireFailedWait(promptStore, promptId);
             throw err;
@@ -6504,8 +6504,8 @@ export class LynoxHTTPApi {
         try {
           row = await promptStore.waitForAnswer(promptId, sessionAbortController.signal);
         } catch (err) {
-          // The wait failed before the question settled (its first read of the row threw), so the
-          // row is still pending: close it here. When that write fails too, the withdraw on abort
+          // The wait failed on a read of the row (the first or a later one), so the row may still be
+          // pending: close it here (a no-op on a row that already settled). When that write fails too, the withdraw on abort
           // stays: an abort of the tool's signal (when it has one) can still close it.
           withdrawStays = !expireFailedWait(promptStore, promptId);
           throw err;
@@ -6559,8 +6559,8 @@ export class LynoxHTTPApi {
         try {
           row = await promptStore.waitForAnswer(promptId, sessionAbortController.signal);
         } catch (err) {
-          // The wait failed before the question settled (its first read of the row threw), so the
-          // row is still pending: close it here. When that write fails too, the withdraw on abort
+          // The wait failed on a read of the row (the first or a later one), so the row may still be
+          // pending: close it here (a no-op on a row that already settled). When that write fails too, the withdraw on abort
           // stays: an abort of the tool's signal (when it has one) can still close it.
           withdrawStays = !expireFailedWait(promptStore, promptId);
           throw err;
