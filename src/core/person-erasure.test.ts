@@ -122,6 +122,22 @@ describe('person erasure', () => {
     expect(f.subjects.getPersonDetail(f.anna)).toBeNull();
   });
 
+  it('gives the plans that name the person, as someone with access, a pseudonym, counts them, and binds the plan to them', async () => {
+    const f = await seed();
+    const db = f.engine.getDb();
+    const without = preview(f, f.anna).plan;
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t1', 'T', ?, 'g1')").run('mandate:Anna@Wiesental.invalid');
+    db.prepare("INSERT INTO workflows (id, name, definition_json, mandate_editor, mandate_editor_id) VALUES ('w1', 'W', '{}', ?, 'g1')").run('mandate:anna@wiesental.invalid');
+    db.prepare("INSERT INTO triggers (id, title, created_by, created_mandate_id) VALUES ('t2', 'T', 'mandate:other@wiesental.invalid', 'g2')").run();
+    const p = preview(f, f.anna);
+    expect(p.plans).toBe(2);
+    expect(p.plan).not.toBe(without);
+    const r = erased(erasePerson(f.deps, { subjectId: f.anna, plan: p.plan, entryIds: [], memoryIds: [] }));
+    expect(r.counts.plans).toBe(2);
+    expect(JSON.stringify(db.prepare('SELECT * FROM triggers').all()) + JSON.stringify(db.prepare('SELECT * FROM workflows').all())).not.toMatch(/anna@/i);
+    expect((db.prepare("SELECT created_by FROM triggers WHERE id = 't2'").get() as { created_by: string }).created_by).toBe('mandate:other@wiesental.invalid');
+  });
+
   it('leaves a name match the owner did not select', async () => {
     const f = await seed();
     const p = preview(f, f.anna);

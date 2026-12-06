@@ -487,6 +487,21 @@ describe('the pause is held to its takeover (real engine)', () => {
     expect(ids.every((x) => x.startsWith('paused-'))).toBe(true);
   });
 
+  it('the list names a person a person erasure took the address of by no address and no pseudonym', async () => {
+    const id = pausedPlan();
+    db().prepare('UPDATE triggers SET paused_for = ? WHERE id = ?').run(JSON.stringify([
+      { mandateId: 'TEST-MANDATE-PAUSE', email: '~TEST-MANDATE-PAUSE', reason: 'revoked', endsAt: 1, roles: ['created'], closedPrompt: false },
+    ]), id);
+    db().prepare("UPDATE triggers SET created_by = 'mandate:~TEST-MANDATE-PAUSE', mandate_editor = 'mandate:~TEST-MANDATE-PAUSE' WHERE id = ?").run(id);
+    const list = await ask('GET', '/api/triggers', ownerCookie);
+    const owner = (list.json['triggers'] as Array<Record<string, unknown>>).find((t) => t['id'] === id);
+    expect(owner?.['paused_who']).toEqual(['']);
+    expect(owner?.['paused_ended']).toEqual([{ email: '', reason: 'revoked', ends_at: '1970-01-01T00:00:01.000Z', warned: false }]);
+    expect(JSON.stringify(owner)).not.toContain('~');
+    // The marks keep their prefix: the view still knows a person with access set the plan up.
+    expect([owner?.['created_by'], owner?.['mandate_editor']]).toEqual(['mandate:', 'mandate:']);
+  });
+
   it('the list tells the owner whose access ended, a helper only that it is paused, and neither the stored columns', async () => {
     const id = pausedPlan();
     db().prepare('UPDATE triggers SET paused_for = ? WHERE id = ?').run(JSON.stringify([

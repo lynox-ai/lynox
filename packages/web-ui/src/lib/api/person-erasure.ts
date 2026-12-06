@@ -54,6 +54,8 @@ export interface PersonErasurePreview {
 	memories: PersonErasureMemory[];
 	legacyEntities: PersonErasureLegacyEntity[];
 	blocksMentioning: Array<'profile' | 'playbook'>;
+	/** Schedules and workflows that name the person, as someone with access, by their address. */
+	plans?: number | undefined;
 	plan: string;
 	notCovered: PersonErasureNotCovered[];
 	/** Set-aside copies of the databases it deletes in (names only); `null` when they could not be listed. */

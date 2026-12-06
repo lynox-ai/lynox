@@ -15,7 +15,9 @@ import { TAKEOVER_DIGEST_PREFIX, takeOver, takeoverPreview, workflowsCoveredByTa
 import { stampExpect } from './plan-stamp.js';
 import { COVER_FROM_MARKS } from './takeover-core.js';
 import { takeOverWorkflow, workflowTakeoverPreview, type WorkflowTakeoverDeps } from './workflow-takeover.js';
-import { creatorCovered, editorCovered, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate } from './request-principal.js';
+import { creatorCovered, editorCovered, erasedMandateEmail, isErasedMandateEmail, planAuthorshipOf, planAuthorshipOfWorkflow, planMandate } from './request-principal.js';
+import { erasePlanMarks, planMarksNaming } from './plan-mark-erasure.js';
+import { advanceWarning, pauseNotice } from './plan-pause.js';
 import { savedWorkflowSource } from '../orchestrator/run-source.js';
 import { planOfTrigger } from './plan-stamp.js';
 import { _resetPipelineStore } from '../tools/builtin/pipeline.js';
@@ -1229,5 +1231,83 @@ describe('no other write touches the cover', () => {
     b.triggers.setConfirmedAt('p', '2026-03-01T00:00:00.000Z', 'owner');
     b.triggers.markEditedBy('p', { kind: 'owner' }, false);
     expect(pauseOf()).toEqual(before);
+  });
+});
+
+describe('after a person erasure took the address of a person with access', () => {
+  const ADDR = 'h@x.ch';
+  /** Every column of every schedule and workflow, as text: the address is in none of them. */
+  const holdsAddress = (b: Box): boolean => ['triggers', 'workflows']
+    .some((t) => JSON.stringify(b.db.prepare(`SELECT * FROM ${t}`).all()).toLowerCase().includes(ADDR));
+  const pauseFor = (b: Box, id: string, grants: string[]): void => {
+    writePause(b.db, id, grants.map((g) => ({ mandateId: g, email: ADDR, reason: 'expired', endsAt: nowS() - H, roles: ['created'], closedPrompt: false })));
+  };
+  const members = (b: Box, id: string): Array<{ name: string; roles: string[] }> => {
+    const p = takeoverPreview(deps(b), id);
+    if (p.kind !== 'preview') throw new Error(p.kind);
+    return p.preview.members.map((m) => ({ name: m.name, roles: [...m.roles] }));
+  };
+
+  it('a pseudonym is never an address, and an address never a pseudonym', () => {
+    expect(isErasedMandateEmail(erasedMandateEmail('g1'))).toBe(true);
+    expect(isErasedMandateEmail('~x@y.ch')).toBe(false);
+    expect(isErasedMandateEmail(ADDR)).toBe(false);
+    expect(isErasedMandateEmail('')).toBe(false);
+    // A grant id that could read as an address gives the bare mark.
+    expect(erasedMandateEmail('a@b.ch')).toBe('~');
+  });
+
+  it('writes every mark and the pause of that address, compared trimmed and in any case, in schedules, workflows and a copy', () => {
+    const b = box();
+    workflow(b, 'w', { email: 'H@X.ch', grant: 'g1' });
+    // A copy carries the source's mark as its editor's (`upsertCopy`).
+    b.workflows.upsertCopy({ id: 'w2', name: 'W2', definitionJson: '{"steps":[]}', isTemplate: false }, { kind: 'owner' }, 'w');
+    plan(b, 'p', { by: ADDR, grant: 'g1', effect: 'run_workflow', workflow: 'w' });
+    editor(b, 'triggers', 'p', ADDR, 'g1');
+    b.db.prepare("UPDATE triggers SET edited_by = ?, covered_created_by = ?, covered_created_id = 'g1' WHERE id = 'p'").run(tag(ADDR), tag(ADDR));
+    plan(b, 'other', { by: 'o@x.ch', grant: 'g9' });
+    ended(b, ADDR, 'g1');
+    pauseFor(b, 'p', ['g1']);
+    expect(planMarksNaming(b.db, ' H@x.CH ')).toEqual(['triggers:p', 'workflows:w', 'workflows:w2']);
+    expect(erasePlanMarks(b.db, ' H@x.CH ')).toBe(3);
+    expect(holdsAddress(b)).toBe(false);
+    const r = row(b, 'p');
+    expect([r['created_by'], r['edited_by'], r['mandate_editor'], r['covered_created_by']]).toEqual(Array(4).fill('mandate:~g1'));
+    expect((JSON.parse(r['paused_for'] as string) as PausedFor[]).map((e) => [e.mandateId, e.email])).toEqual([['g1', '~g1']]);
+    expect(r['paused_at']).not.toBeNull();
+    // Someone else's plan is left as it was, and a second run finds nothing.
+    expect(row(b, 'other')['created_by']).toBe(tag('o@x.ch'));
+    expect(erasePlanMarks(b.db, ADDR)).toBe(0);
+  });
+
+  it('the takeover lists the person once per access, before and after, and names no address and no pseudonym', () => {
+    const b = box();
+    plan(b, 'p', { by: ADDR, grant: 'g1' });
+    editor(b, 'triggers', 'p', ADDR, 'g2');
+    ended(b, ADDR, 'g1');
+    ended(b, ADDR, 'g2');
+    pauseFor(b, 'p', ['g1', 'g2']);
+    const before = members(b, 'p');
+    erasePlanMarks(b.db, ADDR);
+    const after = members(b, 'p');
+    expect(after.length).toBe(before.length);
+    expect(after.map((m) => m.roles)).toEqual(before.map((m) => m.roles));
+    expect(after.every((m) => m.name === '')).toBe(true);
+    const p = takeoverPreview(deps(b), 'p');
+    expect(JSON.stringify(p)).not.toMatch(/~|h@x\.ch/i);
+    const done = take(b, 'p');
+    expect(done.kind).toBe('taken_over');
+    expect(JSON.stringify(done.kind === 'taken_over' ? done.runsAs : null)).not.toContain('~');
+  });
+
+  it('the push names a description, never the pseudonym', () => {
+    const entry: PausedFor = { mandateId: 'g1', email: '~g1', reason: 'revoked', endsAt: nowS() - H, roles: ['created'], closedPrompt: false };
+    const texts = [
+      pauseNotice(entry, 1, 'none', 'en'), pauseNotice(entry, 2, 'none', 'de'),
+      advanceWarning('~g1', nowS() + H, 1, false, 'en'), advanceWarning('~g1', nowS() + H, 1, false, 'de'),
+    ].map((m) => `${m.title}\n${m.body}`);
+    for (const t of texts) expect(t).not.toContain('~');
+    expect(texts[0]).toContain('A deleted person');
+    expect(texts[1]).toContain('einer gelöschten Person');
   });
 });

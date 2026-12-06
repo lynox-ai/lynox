@@ -1443,7 +1443,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'erasure.nc.crm_records': { de: 'Kontakte und Tabellen', en: 'Contacts and tables' },
 	'erasure.nc.flat_file_memory': { de: 'Notizen im Datei-Gedächtnis', en: 'Notes in file memory' },
 	'erasure.nc.tasks_and_automations': { de: 'Aufgaben und Automationen', en: 'Tasks and automations' },
-	'erasure.nc.access_holder_marks': { de: 'Andere Einträge, in denen die Adresse der Person weiter steht, zum Beispiel beantwortete Fragen, Freigaben, Massenläufe, API-Verbindungen, Datensätze und Aufgaben', en: "Other entries that still show the person's address, for example answered questions, approvals, bulk runs, API connections, records and tasks" },
+	'erasure.nc.access_holder_marks': { de: 'Andere Einträge, in denen die Adresse der Person weiter steht, zum Beispiel beantwortete Fragen, Freigaben, Massenläufe, API-Verbindungen, Datensätze und Aufgaben', en: 'Other entries that still show the person’s address, for example answered questions, approvals, bulk runs, API connections, records and tasks' },
 	'erasure.nc.change_ledger': { de: 'Protokoll von Massenänderungen', en: 'The log of bulk changes' },
 	'erasure.nc.other_relationships': { de: 'Beschreibungen von Beziehungen zwischen anderen Personen, die nicht aus einer gelöschten Erinnerung stammen', en: 'Descriptions of relationships between other people that did not come from an erased memory' },
 	'erasure.nc.files': { de: 'Dateien und Artefakte', en: 'Files and artifacts' },
@@ -1473,6 +1473,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'erasure.step.durable_knowledge': { de: 'Wissensspeicher', en: 'durable knowledge' },
 	'erasure.step.memories_legacy': { de: 'Gedächtnis', en: 'memory' },
 	'erasure.step.memories_engine': { de: 'Gedächtnis-Index', en: 'memory index' },
+	'erasure.plans_one': { de: 'Ein Plan nennt die Person als jemanden mit Zugang. Dort steht danach „gelöschte Person“ statt ihrer Adresse.', en: 'One plan names the person as someone with access. It will then show “deleted person” instead of their address.' },
+	'erasure.plans_many': { de: '{n} Pläne nennen die Person als jemanden mit Zugang. Dort steht danach „gelöschte Person“ statt ihrer Adresse.', en: '{n} plans name the person as someone with access. They will then show “deleted person” instead of their address.' },
 	'erasure.step.plan_marks': { de: 'Pläne', en: 'plans' },
 	'erasure.step.subject': { de: 'Person', en: 'person' },
 
