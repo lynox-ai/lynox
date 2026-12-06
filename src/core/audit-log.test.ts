@@ -310,6 +310,27 @@ describe('requestPathTarget: no secret shape survives into a read row', () => {
     expect(requestPathTarget(new URL('http://h/api/files/M%C3%A4rz%20Bericht.pdf').pathname)).toBe('/api/files/März Bericht.pdf');
     expect(requestPathTarget('/api/files/read', [['path', 'notes/März Bericht.pdf']])).toBe('/api/files/read?path=notes/März Bericht.pdf');
   });
+
+  it('writes a segment its handler reads as sent as it was sent, so an escaped id names what was looked up', () => {
+    const t = (p: string, asSent?: number): string => requestPathTarget(asParsed(p), [], asSent);
+    // An escaped letter: undone without `asSent`, kept as sent with it (its escape sign escaped).
+    expect(t('/api/artifacts/%61bc')).toBe('/api/artifacts/abc');
+    expect(t('/api/artifacts/%61bc', 3)).toBe('/api/artifacts/%2561bc');
+    expect(t('/api/subjects/%73ub-1/footprint', 3)).toBe('/api/subjects/%2573ub-1/footprint');
+    expect(t('/api/inbox/items/%69-1/full', 4)).toBe('/api/inbox/items/%2569-1/full');
+    // Only that segment: another one is written as before.
+    expect(t('/api/%61rtifacts/%61bc', 3)).toBe('/api/artifacts/%2561bc');
+    // A plain id is the same row either way, an encoded slash and a double escape stay apart.
+    expect(t('/api/artifacts/abc', 3)).toBe('/api/artifacts/abc');
+    expect(t('/api/artifacts/a%2Fb', 3)).toBe('/api/artifacts/a%252Fb');
+    expect(t('/api/artifacts/a%252Fb', 3)).toBe('/api/artifacts/a%25252Fb');
+    // Still read undone for an address and a secret: neither survives as sent.
+    expect(t('/api/artifacts/max%40firma.example', 3)).toBe('/api/artifacts/<address>');
+    const key = `sk-ant-${'Q7x9Kp2L'.repeat(3)}`;
+    const escapedKey = [...key].map((c) => `%${c.charCodeAt(0).toString(16)}`).join('');
+    expect(t(`/api/artifacts/${escapedKey}`, 3)).toBe('/api/artifacts/***Kp2L');
+    expect(t(`/api/artifacts/${escapedKey}`, 3)).not.toContain('Q7x9');
+  });
 });
 
 

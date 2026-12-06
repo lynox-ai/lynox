@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
-import { AuditLog, newCorrelationId } from './audit-log.js';
+import { AuditLog, newCorrelationId, requestPathTarget } from './audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 import { BULK_HALT_REASONS } from './bulk-ledger.js';
-import { buildTrail, nameReads, readTrailPage, TRAIL_NAME_MAX, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep, type TrailEvent, type TrailNames } from './audit-trail-view.js';
+import { buildTrail, nameReads, readSegmentAsSent, readTrailPage, TRAIL_NAME_MAX, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep, type TrailEvent, type TrailNames } from './audit-trail-view.js';
 
 const EVA = { email: 'eva@kanzlei.example', display: 'Eva Muster', mandateId: 'TEST-GRANT-EVA' };
 
@@ -449,6 +449,62 @@ describe('a write filed for the owner\'s approval', () => {
     expect(note({ ...quiet, runStatus: () => 'failed', questionOfRun: () => true })).toBe('awaits-answer');
     expect(note(quiet)).toBe('no-result');
     expect(note({ ...quiet, runStatus: () => 'running' })).toBeNull();
+  });
+});
+
+describe('a named read whose id came escaped: the row names the id as sent, and the view no object for it', () => {
+  const ACTIONS: ReadonlyArray<readonly [string, string, string | undefined]> = [
+    ['GET /api/threads/:id', '/api/threads/{id}', 'thread'],
+    ['GET /api/threads/:id/messages', '/api/threads/{id}/messages', 'thread'],
+    ['GET /api/threads/:id/debug-export', '/api/threads/{id}/debug-export', 'thread'],
+    ['GET /api/inbox/items/:id', '/api/inbox/items/{id}', 'mail'],
+    ['GET /api/inbox/items/:id/full', '/api/inbox/items/{id}/full', 'mail'],
+    ['GET /api/inbox/items/:id/thread', '/api/inbox/items/{id}/thread', 'mail'],
+    ['GET /api/inbox/items/:id/audit', '/api/inbox/items/{id}/audit', 'mail'],
+    ['GET /api/inbox/items/:id/context', '/api/inbox/items/{id}/context', 'mail'],
+    ['GET /api/workflows/:id', '/api/workflows/{id}', 'workflow'],
+    ['GET /api/workflows/:id/steps', '/api/workflows/{id}/steps', 'workflow'],
+    ['GET /api/artifacts/:id', '/api/artifacts/{id}', 'artifact'],
+    ['GET /api/subjects/:id/footprint', '/api/subjects/{id}/footprint', 'subject'],
+  ];
+  // Every lookup knows exactly one id, `abc`, by the kind's own name.
+  const asked: string[] = [];
+  const names: TrailNames = {
+    thread: (id) => { asked.push(id); return id === 'abc' ? 'Chat abc' : undefined; },
+    mail: (id) => { asked.push(id); return id === 'abc' ? 'Mail abc' : undefined; },
+    workflow: (id) => { asked.push(id); return id === 'abc' ? { id: 'abc', name: 'Workflow abc' } : undefined; },
+    artifact: (id) => { asked.push(id); return id === 'abc' ? 'Artefakt abc' : undefined; },
+    subject: (id) => { asked.push(id); return id === 'abc' ? 'Eintrag abc' : undefined; },
+  };
+  const rowOf = (action: string, path: string, phase = 'read'): TrailEvent => {
+    const target = requestPathTarget(new URL(`http://h${path}`).pathname, [], readSegmentAsSent(action));
+    return { kind: 'event', id: `event:${path}:${phase}`, action, target, phase, at: '2026-12-06T10:00:00.000Z', person: { email: null, display: null, mandateId: null } };
+  };
+  const nameOf = (e: TrailEvent): string | undefined => (nameReads([e], names)[0] as TrailEvent).name;
+
+  for (const [action, form, kind] of ACTIONS) {
+    it(`${action}: the plain id is named, the id with an escaped letter is not (${String(kind)})`, () => {
+      expect(nameOf(rowOf(action, form.replace('{id}', 'abc')))).toBeDefined();
+      for (const phase of ['read', 'refused']) {
+        asked.length = 0;
+        const row = rowOf(action, form.replace('{id}', '%61bc'), phase);
+        expect(row.target).toBe(form.replace('{id}', '%2561bc'));
+        expect(nameOf(row)).toBeUndefined();
+        // Looked up as the handler did: the id as sent.
+        expect(asked).toEqual(['%61bc']);
+      }
+    });
+  }
+
+  it('leaves a contact\'s name undone, as its handler undoes it, and has no segment for a file or another route', () => {
+    for (const leaf of ['interactions', 'deals']) {
+      const action = `GET /api/crm/contacts/:name/${leaf}`;
+      expect(readSegmentAsSent(action)).toBeUndefined();
+      expect(nameOf(rowOf(action, `/api/crm/contacts/%41nna/${leaf}`))).toBe('Anna');
+    }
+    expect(readSegmentAsSent('GET /api/files/read')).toBeUndefined();
+    expect(readSegmentAsSent('GET /api/threads')).toBeUndefined();
+    expect(readSegmentAsSent('HEAD /api/threads/:id')).toBeUndefined();
   });
 });
 

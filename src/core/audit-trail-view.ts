@@ -751,6 +751,18 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/files/download', { kind: 'file', query: 'path' }],
 ]);
 
+/**
+ * The path segment of a named read whose handler reads it as sent (`requestPathTarget`'s `asSent`):
+ * the dispatcher hands a route its segment with the escapes left in, and every handler named here
+ * looks the id up as it is, except a contact's, which undoes them (`GET /api/crm/contacts/:name/…`).
+ * The row then names the id that was looked up, so an escaped id the handler did not find is not
+ * named after the object its undone form would be. Undefined for any other action.
+ */
+export function readSegmentAsSent(action: string): number | undefined {
+  const named = NAMED_READS.get(action);
+  return named === undefined || named.kind === 'file' || named.kind === 'contact' ? undefined : named.segment;
+}
+
 /** The longest name shown; a longer one is cut, so one subject cannot fill the line. */
 export const TRAIL_NAME_MAX = 80;
 

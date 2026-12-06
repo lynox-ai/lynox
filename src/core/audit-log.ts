@@ -303,18 +303,25 @@ export const withoutAddresses = (value: string): string =>
  *   row, so a path cannot pose as a query, a value cannot add a pair, `%2F` and `%252F` stay
  *   apart, and an escaped byte that is not UTF-8 is written as sent.
  * A double-encoded key (`%2573…`) is undone once only, as the handler undoes it.
+ *
+ * `asSent` is the index of a path segment its handler reads as sent, without undoing its escapes
+ * (a route's id, `readSegmentAsSent`). That segment is written as sent, its escape signs escaped,
+ * so the row names the id the handler looked up: `%61bc` asks for `%61bc`, not for `abc`, and the
+ * view does not name `abc` for a read that was answered 404. It is still read undone to find a
+ * secret or an address; a row that holds a secret is masked as above.
  */
-export function requestPathTarget(pathname: string, identifiers: ReadonlyArray<readonly [string, string]> = []): string {
+export function requestPathTarget(pathname: string, identifiers: ReadonlyArray<readonly [string, string]> = [], asSent?: number): string {
   const mask = (s: string): string => maskSecretPatterns(s, { includeGeneric: true });
-  const parts = pathname.split('/').map((segment) => {
-    const sub = segment.split(/%2F/i).map(decodePieces);
-    return sub.some((pieces) => holdsAddress(textOf(pieces))) ? [[{ text: ADDRESS_PLACEHOLDER }]] : sub;
-  });
+  const segments = pathname.split('/');
+  const addressed = segments.map((segment) => segment.split(/%2F/i).some((piece) => holdsAddress(textOf(decodePieces(piece)))));
+  const parts = segments.map((segment, i) => (addressed[i] === true ? [[{ text: ADDRESS_PLACEHOLDER }]] : segment.split(/%2F/i).map(decodePieces)));
   const found = parts.map((sub) => sub.map((pieces) => pieces.map((p) => ('text' in p ? p.text : '\uFFFD')).join('')).join('/')).join('/');
   const masked = mask(found);
   const path = masked !== found
     ? masked.split('/').map(escapeForRow).join('/')
-    : parts.map((sub) => sub.map((pieces) => pieces.map((p) => ('text' in p ? escapeForRow(p.text) : p.raw)).join('')).join('%2F')).join('/');
+    : parts.map((sub, i) => (i === asSent && addressed[i] !== true
+      ? escapeForRow(segments[i] ?? '')
+      : sub.map((pieces) => pieces.map((p) => ('text' in p ? escapeForRow(p.text) : p.raw)).join('')).join('%2F'))).join('/');
   const query = identifiers.map(([name, value]) => `${name}=${escapeForRow(mask(withoutAddresses(value)))}`).join('&');
   return query === '' ? path : `${path}?${query}`;
 }
