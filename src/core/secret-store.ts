@@ -705,7 +705,7 @@ export function exportMaskValues(values: readonly string[]): string[] {
 export function maskSecretsAndPatterns(
   text: string,
   values: readonly string[],
-  opts?: { includeGeneric?: boolean },
+  opts?: { includeGeneric?: boolean; wholeTokenBelow?: number },
 ): string {
   // `suffix`: whether this span alone could show its last four. A merged span shows them only
   // if every span in it could, since the union's last four may belong to a short one.
@@ -719,24 +719,48 @@ export function maskSecretsAndPatterns(
   }
 
   // A loop, not a spread: a long text can hold more matches than a call takes arguments.
-  for (const span of valueSpans(text, values)) spans.push(span);
+  for (const span of valueSpans(text, values, opts)) spans.push(span);
   return maskSpans(text, spans);
 }
 
 /** A stretch of a text to mask, and whether its mask may show its last four characters. */
 interface MaskSpan { start: number; end: number; suffix: boolean }
 
+/** Options of the value masks. */
+export interface ValueMaskOptions {
+  /**
+   * A value shorter than this many characters is masked only as a whole token: no letter or digit
+   * (`\p{L}`, `\p{N}`) right before or after it; the start and end of the text count as an edge.
+   * A longer value is masked wherever it occurs. Absent: every value wherever it occurs. Named
+   * remainder: a short value inside a word stays in clear.
+   */
+  wholeTokenBelow?: number | undefined;
+}
+
+const TOKEN_CHAR = /[\p{L}\p{N}]/u;
+
+/** Whether the occurrence `text[at, at + length)` has no letter or digit on either side. */
+function standsAlone(text: string, at: number, length: number): boolean {
+  // The character before: two code units back when it is the low half of a surrogate pair.
+  const back = at >= 2 && /[\uDC00-\uDFFF]/.test(text[at - 1] ?? '') ? at - 2 : at - 1;
+  const before = at > 0 ? String.fromCodePoint(text.codePointAt(back) ?? 0) : '';
+  const after = at + length < text.length ? String.fromCodePoint(text.codePointAt(at + length) ?? 0) : '';
+  return !TOKEN_CHAR.test(before) && !TOKEN_CHAR.test(after);
+}
+
 /** Every occurrence of every value in `text`, as spans over the text as given. */
-function valueSpans(text: string, values: readonly string[]): MaskSpan[] {
+function valueSpans(text: string, values: readonly string[], opts?: ValueMaskOptions): MaskSpan[] {
   const spans: MaskSpan[] = [];
+  const below = opts?.wholeTokenBelow ?? 0;
   for (const value of values) {
     // Single characters would match everywhere; the store applies the same floor.
     if (value.length < 2) continue;
+    const whole = value.length < below;
     let from = 0;
     for (;;) {
       const at = text.indexOf(value, from);
       if (at === -1) break;
-      spans.push({ start: at, end: at + value.length, suffix: value.length >= MASK_SUFFIX_MIN_LENGTH });
+      if (!whole || standsAlone(text, at, value.length)) spans.push({ start: at, end: at + value.length, suffix: value.length >= MASK_SUFFIX_MIN_LENGTH });
       // One step on, not past the match: a value that overlaps itself (`XYZXYZ` in `XYZXYZXYZ`)
       // is found again, and the merge joins the spans.
       from = at + 1;
@@ -965,8 +989,8 @@ function maskMatch(match: string): string {
  * over the text as given and the spans merge ({@link maskSpans}): a value inside or overlapping
  * another is masked together with it, and no rest of either stays in clear.
  */
-function maskValuesIn(text: string, values: readonly string[]): string {
-  return maskSpans(text, valueSpans(text, values));
+function maskValuesIn(text: string, values: readonly string[], opts?: ValueMaskOptions): string {
+  return maskSpans(text, valueSpans(text, values, opts));
 }
 
 export class SecretStore implements SecretStoreLike {
