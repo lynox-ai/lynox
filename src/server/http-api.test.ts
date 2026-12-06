@@ -9046,9 +9046,9 @@ describe('LynoxHTTPApi', () => {
         vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
         const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
         expect(body['cost_caps']).toEqual({
-          session: { ceiling_usd: null, source: null, variable: null },
-          daily: { ceiling_usd: 25, source: 'plan', variable: null },
-          monthly: { ceiling_usd: null, source: null, variable: null },
+          session: { ceiling_usd: null, source: null, variable: null, default_usd: 50 },
+          daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
+          monthly: { ceiling_usd: null, source: null, variable: null, default_usd: 500 },
         });
       });
 
@@ -9056,7 +9056,7 @@ describe('LynoxHTTPApi', () => {
         repayRateWindow();
         vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '100');
         const body = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
-        expect((body['cost_caps'] as Record<string, unknown>)['monthly']).toEqual({ ceiling_usd: 100, source: 'env', variable: 'LYNOX_MAX_MONTHLY_COST_USD' });
+        expect((body['cost_caps'] as Record<string, unknown>)['monthly']).toEqual({ ceiling_usd: 100, source: 'env', variable: 'LYNOX_MAX_MONTHLY_COST_USD', default_usd: null });
       });
 
       it('GET sends no ceilings on a managed plan, whose page does not offer the caps', async () => {

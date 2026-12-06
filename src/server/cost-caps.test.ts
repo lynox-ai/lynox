@@ -52,20 +52,20 @@ describe('why an own spending cap cannot be stored', () => {
 });
 
 describe('the ceilings the limits page reads', () => {
-  it('names no ceiling and no source for a cap without one', () => {
+  it('names no ceiling and no source for a cap without one, and the fixed value that holds there', () => {
     expect(costCapViews({}, undefined)).toEqual({
-      session: { ceiling_usd: null, source: null, variable: null },
-      daily: { ceiling_usd: null, source: null, variable: null },
-      monthly: { ceiling_usd: null, source: null, variable: null },
+      session: { ceiling_usd: null, source: null, variable: null, default_usd: 50 },
+      daily: { ceiling_usd: null, source: null, variable: null, default_usd: 100 },
+      monthly: { ceiling_usd: null, source: null, variable: null, default_usd: 500 },
     });
   });
 
   it('names the plan as the source on an instance the control plane runs', () => {
     vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
     expect(costCapViews({ max_daily_cost_usd: 10 }, 'hosted')).toEqual({
-      session: { ceiling_usd: null, source: null, variable: null },
-      daily: { ceiling_usd: 25, source: 'plan', variable: null },
-      monthly: { ceiling_usd: null, source: null, variable: null },
+      session: { ceiling_usd: null, source: null, variable: null, default_usd: 50 },
+      daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
+      monthly: { ceiling_usd: null, source: null, variable: null, default_usd: 500 },
     });
   });
 
@@ -73,9 +73,9 @@ describe('the ceilings the limits page reads', () => {
     vi.stubEnv('LYNOX_MAX_SESSION_COST_USD', '5');
     vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '100');
     expect(costCapViews({}, undefined)).toEqual({
-      session: { ceiling_usd: 5, source: 'env', variable: 'LYNOX_MAX_SESSION_COST_USD' },
-      daily: { ceiling_usd: null, source: null, variable: null },
-      monthly: { ceiling_usd: 100, source: 'env', variable: 'LYNOX_MAX_MONTHLY_COST_USD' },
+      session: { ceiling_usd: 5, source: 'env', variable: 'LYNOX_MAX_SESSION_COST_USD', default_usd: null },
+      daily: { ceiling_usd: null, source: null, variable: null, default_usd: 100 },
+      monthly: { ceiling_usd: 100, source: 'env', variable: 'LYNOX_MAX_MONTHLY_COST_USD', default_usd: null },
     });
   });
 });

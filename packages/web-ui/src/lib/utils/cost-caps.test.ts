@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseCostCaps, ceilingLine, capFieldError, staleOwnValue, staleLine, fillCapText, capUSD, type CostCapView } from './cost-caps.js';
+import { parseCostCaps, parseCostCapDefaults, defaultLine, ceilingLine, capFieldError, staleOwnValue, staleLine, fillCapText, capUSD, type CostCapView } from './cost-caps.js';
 
 const PLAN: CostCapView = { ceilingUSD: 25, source: 'plan', variable: null };
 const ENV: CostCapView = { ceilingUSD: 25, source: 'env', variable: 'LYNOX_MAX_DAILY_COST_USD' };
@@ -119,5 +119,21 @@ describe('a stored value not above 0 under a ceiling', () => {
 		expect(staleLine(0, plan)).toEqual({ key: 'settings.workspace.limits.stale_nonpositive_plan', vars: { own: '$0.00', ceiling: '$25.00' } });
 		const env = { ceilingUSD: 25, source: 'env' as const, variable: 'LYNOX_MAX_DAILY_COST_USD' };
 		expect(staleLine(0, env)).toEqual({ key: 'settings.workspace.limits.stale_nonpositive_env', vars: { own: '$0.00', ceiling: '$25.00' }, variable: 'LYNOX_MAX_DAILY_COST_USD' });
+	});
+});
+
+describe('a cap without a ceiling', () => {
+	it('reads the fixed value that holds there, only where no ceiling is set', () => {
+		expect(parseCostCapDefaults({
+			session: { ceiling_usd: null, source: null, variable: null, default_usd: 50 },
+			daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
+			monthly: { ceiling_usd: null, source: null, variable: null, default_usd: 500 },
+		})).toEqual({ session: 50, monthly: 500 });
+		expect(parseCostCapDefaults({ daily: { ceiling_usd: null, default_usd: 'x' } })).toEqual({});
+		expect(parseCostCapDefaults(null)).toEqual({});
+	});
+
+	it('names that value in its line', () => {
+		expect(defaultLine(100)).toEqual({ key: 'settings.workspace.limits.default_holds', vars: { default: '$100.00' } });
 	});
 });

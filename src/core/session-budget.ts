@@ -534,6 +534,11 @@ export function getSessionCostCeiling(): number {
   return _maxSessionCostUSD;
 }
 
+/** The cap that holds where neither a ceiling nor an own value sets one. */
+export function defaultCapUSD(cap: 'session' | BudgetCapName): number {
+  return cap === 'session' ? DEFAULT_SESSION_COST_USD : cap === 'daily' ? DEFAULT_DAILY_CAP_USD : DEFAULT_MONTHLY_CAP_USD;
+}
+
 /** Reset persistent budget config (for testing). */
 export function resetPersistentBudget(): void {
   _costProvider = null;

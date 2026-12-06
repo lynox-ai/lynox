@@ -15,6 +15,8 @@ export interface CostCapView {
 }
 
 export type CostCaps = Partial<Record<CostCapName, CostCapView>>;
+/** Per cap without a ceiling: the fixed value that holds when the owner sets none. */
+export type CostCapDefaults = Partial<Record<CostCapName, number>>;
 
 /** A text key with the values for its slots. `{var}` is left in the text for the page to set as code. */
 export interface CapText {
@@ -41,6 +43,25 @@ export function parseCostCaps(v: unknown): CostCaps {
 		}
 	}
 	return caps;
+}
+
+/** `cost_caps` default values read from the wire: only for a cap without a ceiling. */
+export function parseCostCapDefaults(v: unknown): CostCapDefaults {
+	const defaults: CostCapDefaults = {};
+	if (typeof v !== 'object' || v === null) return defaults;
+	for (const name of NAMES) {
+		const r = (v as Record<string, unknown>)[name];
+		if (typeof r !== 'object' || r === null) continue;
+		const c = r as Record<string, unknown>;
+		const d = c['default_usd'];
+		if (c['ceiling_usd'] === null && typeof d === 'number' && Number.isFinite(d) && d > 0) defaults[name] = d;
+	}
+	return defaults;
+}
+
+/** The line under a field without a ceiling: the value that holds when none is set. */
+export function defaultLine(defaultUSD: number): CapText {
+	return { key: 'settings.workspace.limits.default_holds', vars: { default: capUSD(defaultUSD) } };
 }
 
 /** An amount as the page names it: always two decimals. */

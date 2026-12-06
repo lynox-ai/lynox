@@ -7,6 +7,7 @@
 import { COST_CAP_ENV, costCapState, type CostCapName } from '../core/engine-init.js';
 import { isHostedInstance } from '../contract/vocab.js';
 import type { LynoxUserConfig } from '../types/index.js';
+import { defaultCapUSD } from '../core/session-budget.js';
 
 export const COST_CAP_NAMES: readonly CostCapName[] = ['session', 'daily', 'monthly'];
 
@@ -19,11 +20,15 @@ export const COST_CAP_FIELDS: Readonly<Record<CostCapName, 'max_session_cost_usd
 /** Who sets a ceiling: the plan on an instance the control plane runs, else the named variable. */
 export type CeilingSource = { kind: 'plan' } | { kind: 'env'; variable: string };
 
-/** One cap as the settings page reads it: its ceiling (none without one) and who sets it. */
+/**
+ * One cap as the settings page reads it: its ceiling (none without one) and who sets it, and,
+ * without a ceiling, the fixed value that holds when the owner sets none.
+ */
 export interface CostCapView {
   ceiling_usd: number | null;
   source: 'plan' | 'env' | null;
   variable: string | null;
+  default_usd: number | null;
 }
 
 export function ceilingSource(cap: CostCapName, tier: string | undefined): CeilingSource {
@@ -33,9 +38,9 @@ export function ceilingSource(cap: CostCapName, tier: string | undefined): Ceili
 export function costCapViews(config: LynoxUserConfig, tier: string | undefined): Record<CostCapName, CostCapView> {
   const view = (cap: CostCapName): CostCapView => {
     const { ceilingUSD } = costCapState(config, cap);
-    if (ceilingUSD === undefined) return { ceiling_usd: null, source: null, variable: null };
+    if (ceilingUSD === undefined) return { ceiling_usd: null, source: null, variable: null, default_usd: defaultCapUSD(cap) };
     const source = ceilingSource(cap, tier);
-    return { ceiling_usd: ceilingUSD, source: source.kind, variable: source.kind === 'env' ? source.variable : null };
+    return { ceiling_usd: ceilingUSD, source: source.kind, variable: source.kind === 'env' ? source.variable : null, default_usd: null };
   };
   return { session: view('session'), daily: view('daily'), monthly: view('monthly') };
 }

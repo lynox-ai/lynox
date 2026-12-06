@@ -191,3 +191,30 @@ describe('an empty spending field', () => {
 		expect(puts[0]!['max_monthly_cost_usd']).toBeNull();
 	});
 });
+
+describe('a spending field without a ceiling', () => {
+	const DEFAULTS = {
+		session: { ceiling_usd: null, source: null, variable: null, default_usd: 50 },
+		daily: { ceiling_usd: null, source: null, variable: null, default_usd: 100 },
+		monthly: { ceiling_usd: null, source: null, variable: null, default_usd: 500 },
+	};
+
+	it('says under each field the fixed value that holds without an own one, and shows it as the placeholder', async () => {
+		await render({ cost_caps: DEFAULTS });
+		expect(dailyNote().textContent?.trim()).toBe('Without a value of your own, $100.00 applies here.');
+		expect(dailyInput().getAttribute('placeholder')).toBe('$100.00');
+		expect(target.querySelector('#wl-cap-session-note')?.textContent?.trim()).toBe('Without a value of your own, $50.00 applies here.');
+		expect(target.querySelector('#wl-cap-monthly-note')?.textContent?.trim()).toBe('Without a value of your own, $500.00 applies here.');
+	});
+
+	it('says in the subtitle that an empty field takes the value below it, in both languages', async () => {
+		await render({ cost_caps: DEFAULTS });
+		expect(target.textContent).toContain('The most this instance may spend on AI. An empty field means the value below it applies.');
+		if (component) unmount(component);
+		component = undefined;
+		setLocale('de');
+		await render({ cost_caps: DEFAULTS });
+		expect(target.textContent).toContain('Höchstbeträge für die KI-Ausgaben dieser Instanz. Ein leeres Feld heisst: Es gilt der Wert, der darunter steht.');
+		expect(dailyNote().textContent?.trim()).toBe('Ohne eigenen Wert gilt hier $100.00.');
+	});
+});
