@@ -61,7 +61,13 @@ describe('a hyphen stays with its neighbours', () => {
 		expect(hyphenGlued('trail-')).toEqual([{ text: 'trail-', glued: false }]);
 		expect(hyphenGlued('a----b')).toEqual([{ text: 'a----b', glued: false }]);
 		expect(hyphenGlued('a---b')).toEqual([{ text: 'a', glued: false }, { text: '---b', glued: true }]);
+		// A zero-width space, a word joiner or a soft hyphen after it is a break of its own, like a space.
+		for (const cp of [0x200b, 0x2060, 0xad]) {
+			const t = `a-${String.fromCodePoint(cp)}b`;
+			expect(hyphenGlued(t), cp.toString(16)).toEqual([{ text: t, glued: false }]);
+		}
 	});
+
 
 	it('glues a hyphen to a whole character after it: an emoji, a letter with its accent, a joined emoji', () => {
 		const cart = String.fromCodePoint(0x1f6d2);
@@ -94,7 +100,9 @@ describe('a hyphen stays with its neighbours', () => {
 		expect(el.textContent).toBe('acme-store-zentrale.myshopify.com');
 		expect(glued(el)).toEqual(['-s', '-z']);
 		expect(everyHyphenHeld(el)).toBe(true);
-		for (const piece of el.querySelectorAll('span.inline-block > span.inline-block')) expect(piece.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+		const pieces = el.querySelectorAll('span.inline-block > span.inline-block');
+		expect(pieces).toHaveLength(3);
+		for (const piece of pieces) expect(piece.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
 	});
 
 	it('leaves a value in a sentence as it was unless asked to hold its hyphens', async () => {

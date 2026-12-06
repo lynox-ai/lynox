@@ -24,8 +24,15 @@ export function placeholderParts(sentence: string, placeholder: string): { befor
 	return i < 0 ? { before: sentence, after: '' } : { before: sentence.slice(0, i), after: sentence.slice(i + placeholder.length) };
 }
 
-/** One user-perceived character each, so a hyphen is never glued to half of an emoji or an accent. */
-const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+/** `text` as the characters a reader sees, so a hyphen is never glued to half of an emoji or an
+ *  accent; code points where the browser has no `Intl.Segmenter`, which still keeps an emoji whole. */
+function graphemes(text: string): string[] {
+	if (typeof Intl.Segmenter !== 'function') return Array.from(text);
+	return Array.from(new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text), (s) => s.segment);
+}
+/** What after a hyphen is a break of its own, so the hyphen is left alone: a space, and the
+ *  invisible break and joiner characters (zero-width space, word joiner, soft hyphen). */
+const BREAK_AFTER = /^[\s\u200b\u2060\u00ad]/u;
 /** A run of more hyphens than this is a separator line, not a word's hyphen: it is left free to break. */
 const HYPHEN_RUN_MAX = 3;
 
@@ -36,10 +43,12 @@ const HYPHEN_RUN_MAX = 3;
  * parts without it. A text longer than its line still breaks, inside a word instead. Only the
  * drawing changes: the parts join to the text, so it reads and copies as it is.
  * The character after the hyphen is a whole grapheme (an emoji, a letter with its accent). A hyphen
- * before a space or at the end is left alone, and so is a run of more than `HYPHEN_RUN_MAX`.
+ * before a break of its own (`BREAK_AFTER`) or at the end is left alone, and so is a run of more
+ * than `HYPHEN_RUN_MAX`.
  */
 export function hyphenGlued(text: string): { text: string; glued: boolean }[] {
-	const g = Array.from(graphemes.segment(text), (s) => s.segment);
+	if (!text.includes('-')) return [{ text, glued: false }];
+	const g = graphemes(text);
 	const out: { text: string; glued: boolean }[] = [];
 	let plain = '';
 	let i = 0;
@@ -48,7 +57,7 @@ export function hyphenGlued(text: string): { text: string; glued: boolean }[] {
 		let j = i;
 		while (j < g.length && g[j] === '-') j++;
 		const next = g[j];
-		if (j - i <= HYPHEN_RUN_MAX && next !== undefined && !/\s/u.test(next)) {
+		if (j - i <= HYPHEN_RUN_MAX && next !== undefined && !BREAK_AFTER.test(next)) {
 			if (plain !== '') out.push({ text: plain, glued: false });
 			out.push({ text: g.slice(i, j + 1).join(''), glued: true });
 			plain = '';
