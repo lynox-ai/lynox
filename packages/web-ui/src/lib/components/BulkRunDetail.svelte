@@ -23,6 +23,7 @@
 		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkOutlierSpreadParts, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
+	import { bulkHopelessKey, bulkWroteCount } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey } from './bulk-runs.js';
 
@@ -326,7 +327,7 @@
 				: run.phase === 'previewed' ? 'bulk.halt.shopifyWriteOff_before_approve_managed' : 'bulk.halt.shopifyWriteOff_before_managed') : null;
 	const hopelessReason = $derived.by(() => {
 		if (hopeless === null || run === null || hopeless.id !== run.id) return null;
-		const key = bulkReachRefusalKey(hopeless.code);
+		const key = bulkHopelessKey(hopeless.code);
 		return key !== null ? t(key) : null;
 	});
 	const refusalOf = (r: { ok: boolean; status: number; body: { error?: string; code?: string; title?: string } }): string | null => {
@@ -438,7 +439,7 @@
 	 *  empty error, so the run is not reloaded). The button that was pressed goes off under the focus,
 	 *  so the focus moves to the cause. */
 	async function reachHopeless(id: string, r: { ok: boolean; body: PostBody }): Promise<boolean> {
-		if (r.ok || !bulkReachHopeless(r.body.code)) return false;
+		if (r.ok || !(bulkReachHopeless(r.body.code) || r.body.code === 'undo_stale')) return false;
 		// The page moved to another run while the approval was out: neither its state nor its focus.
 		if (runId !== id) return true;
 		hopeless = { id, code: r.body.code! };
@@ -678,6 +679,8 @@
 	const resumeKind = $derived(run ? bulkResumeKind(run) : null);
 	// Writing on was refused for good: only where the page offers writing on at all. A refusal that
 	// answers after a load the owner set off can meet a run that halted otherwise meanwhile.
+	/** An undo refused because the run it takes back changed since it was planned (`undo_stale`). */
+	const staleUndo = $derived(hopelessReason !== null && hopeless?.code === 'undo_stale' && run?.kind === 'undo');
 	const resumeHopeless = $derived(hopelessReason !== null && resumeKind !== null && resumeKind !== 'none' && resumeKind !== 'nothing');
 	const resumeText = $derived(run ? bulkResumeText(run, managed, i18n, failureMarked) : null);
 	const resumeWords = $derived(run ? bulkResumeWords(run, i18n) : null);
@@ -803,6 +806,8 @@
 {#snippet hostText(text: string)}{#each bulkHostSplit(text, host) as part, i (i)}{#if 'slot' in part}{@render hostBox()}{:else}{part.text}{/if}{/each}{/snippet}
 {#snippet ruleOrigin(step: 'start' | 'restart' | 'approve')}{#if run?.ruleFromArtifact}{@const title = bulkArtifactTitle(run.ruleFromArtifact.title)}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-from-artifact"><MarkedLine text={title !== null ? tf(bulkRuleFromArtifactKey(step, true), { title: shownValue(title) }) : t(bulkRuleFromArtifactKey(step, false))} mono={false} /></p>{:else}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-drafted">{t(`bulk.${step}.rule_drafted`)}</p>{/if}{/snippet}
 {#snippet sentence(parts: BulkSentencePart[], fields: readonly string[])}{#each parts as part, i (i)}{#if 'slot' in part}{@render fieldNames(fields)}{:else}{part.text}{/if}{/each}{/snippet}
+<!-- The way on after an undo refused as stale: the page of the run it takes back. -->
+{#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
      spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“
      for a Shopify product, else the address in the value box. -->
@@ -946,8 +951,9 @@
 				<div>
 					<!-- An undo's count leaves out the entries it deletes, which are not in its table. -->
 					<h2 class="text-sm font-medium mb-2">{tf('bulk.preview.title', { k: String(listed.length), n: String(run.total - (targets.length - listed.length)) })}</h2>
-					{#if undoApproving && run.atomic && ownerActs}
-						<!-- Once over the table, instead of a button on each row that the ledger would refuse. -->
+					{#if undoApproving && run.atomic && ownerActs && !staleUndo}
+						<!-- Once over the table, instead of a button on each row that the ledger would refuse.
+						     Refused as stale, the undo restores nothing, so the sentence that says how is gone. -->
 						<p class="text-sm mb-2" data-testid="bulk-undo-atomic">{t('bulk.deselect.refused.atomic_undo')}</p>
 					{/if}
 					{#if skipped.text && !skipped.nothing}
@@ -1271,7 +1277,13 @@
 					{:else if resumeKind === 'nothing'}
 						<p class="text-sm">{@render hostText(resumeText.check ?? '')}</p>
 					{:else if resumeHopeless}
+						<!-- An undo refused because its run changed: what it took back stays, and the way on is on
+						     the page of that run, which says whether a new undo is offered. -->
+						{#if staleUndo && bulkWroteCount(run) > 0}
+							<p class="text-sm" data-testid="bulk-resume-kept">{t('bulk.resume.kept_undo_stays')}</p>
+						{/if}
 						<p id="bulk-resume-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-resume-hopeless">{hopelessReason}</p>
+						{@render staleSource()}
 						<div class="flex flex-wrap gap-2">
 							<button type="button" class={btnPrimary} disabled aria-describedby="bulk-resume-hopeless">{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
 							<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
@@ -1415,9 +1427,13 @@
 					<h2 class="text-sm font-medium">{t('bulk.undo.approve_title')}</h2>
 					<!-- The targets that get a value back are in the table above, each with the markup it writes
 					     back; the entries the source created are listed here. With nothing left to write, the
-					     sentence says why the approval is locked. -->
-					<p id="bulk-undo-approve-explain" class="text-sm" data-testid="bulk-undo-approve-explain">{bulkUndoApproveText(run, i18n, { tookOut: undoTookOut, listed: listed.length > 0 })}</p>
-					{#if run.changes.delete > 0}
+					     sentence says why the approval is locked. Refused as stale, the undo gets no value back
+					     anywhere and deletes nothing, so the sentences that say it would are gone; the entries
+					     stand on the run it takes back, which its way on opens. -->
+					{#if !staleUndo}
+						<p id="bulk-undo-approve-explain" class="text-sm" data-testid="bulk-undo-approve-explain">{bulkUndoApproveText(run, i18n, { tookOut: undoTookOut, listed: listed.length > 0 })}</p>
+					{/if}
+					{#if run.changes.delete > 0 && !staleUndo}
 						<div class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2">
 							<p data-testid="bulk-undo-creates">{run.changes.delete === 1 ? t('bulk.undo.creates_one') : tf('bulk.undo.creates', { k: String(run.changes.delete) })}</p>
 							<ul class="list-disc pl-5 mt-1">
@@ -1433,6 +1449,7 @@
 					</div>
 					{#if hopelessReason !== null}
 						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}</p>
+						{@render staleSource()}
 					{/if}
 				</div>
 			{:else if canUndo}

@@ -1056,6 +1056,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.undone.sr_in_place': { de: 'gilt wieder:', en: 'back in place:' },
 	'bulk.undone.sr_taken_back': { de: 'zurückgenommen:', en: 'taken back:' },
 	'bulk.superseded.open': { de: 'Zum neueren Lauf', en: 'Go to the newer run' },
+	'bulk.undo.open_source': { de: 'Zum Massenlauf', en: 'Go to the bulk run' },
+	'bulk.resume.kept_undo_stays': { de: 'Was schon zurückgenommen ist, bleibt so.', en: 'What is already taken back stays as it is.' },
 	'bulk.undo.prepare': { de: 'Rücknahme vorbereiten', en: 'Prepare the undo' },
 	'bulk.undo.approve_title': { de: 'Rücknahme freigeben', en: 'Approve the undo' },
 	'bulk.undo.now_back': { de: 'Jetzt → zurück auf', en: 'Now → back to' },

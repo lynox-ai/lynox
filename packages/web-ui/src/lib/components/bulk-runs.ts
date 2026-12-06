@@ -1829,6 +1829,13 @@ export function bulkReachHopeless(code: string | undefined): boolean {
 	return m !== null && BULK_STORE_CAUSES_NO_WAY_ON.has(m[1]!);
 }
 
+/** The sentence a refusal that turns approving and writing on off stands as, at the button it
+ *  turned off: a store's cause no retry clears, or an undo whose run changed since it was planned
+ *  (`undo_stale`), which every further press meets again. */
+export function bulkHopelessKey(code: string): string | null {
+	return code === 'undo_stale' ? 'bulk.resume.refused.undo_stale' : bulkReachRefusalKey(code);
+}
+
 /** Whether the page offers the owner to continue the run from this halt: a restart for a planned
  *  run, writing on for one that wrote. Not checking: that is not continuing the run, and the
  *  mandate's sentence says the owner can continue it. */
