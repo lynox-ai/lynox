@@ -57,8 +57,9 @@ export type ExternalRead =
   | { kind: 'refused' }
   /** A 5xx, a timeout or a network error. */
   | { kind: 'failed' }
-  /** 401/403: the host did not accept the credential the engine attached. */
-  | { kind: 'unauthorized' }
+  /** 401/403: the host did not accept the credential the engine attached — or, for a 403, did
+   *  not let it at this target; the answer does not say which. `status` marks the 403. */
+  | { kind: 'unauthorized'; status?: 403 }
   /** A store connection whose token expires has to be connected again (`store-token-refresh.ts`). */
   | { kind: 'reconnect'; why: 'ended' | 'client-misnamed' }
   /**
@@ -664,7 +665,8 @@ async function readResponse(res: Response, now: number, parse: boolean, maxBytes
   const status = res.status;
   const answer = ((): ExternalRead | null => {
     if (status >= 300 && status < 400) return { kind: 'redirect' };
-    if (status === 401 || status === 403) return { kind: 'unauthorized' };
+    if (status === 401) return { kind: 'unauthorized' };
+    if (status === 403) return { kind: 'unauthorized', status: 403 };
     if (status === 404 || status === 410) return { kind: 'not_found' };
     if (status === 429) return { kind: 'retry_after', ms: retryAfterMs(res.headers.get('retry-after'), now) };
     // A write that timed out at a proxy (408) or whose client went away there (499) may have
@@ -717,7 +719,8 @@ async function readCapped(res: Response, max: number): Promise<string | null> {
  * kept is what an undo must expect. Never a DELETE: an external target this run did not create is not removed.
  *
  * A missing credential, a refused one, a blocked host or a call outside the contract halts
- * the run (`BulkWriterHalt`); a redirect fails the target (`BulkRedirectError`), and so does a
+ * the run (`BulkWriterHalt`) — except a 403 to a write after a write of the same pass was
+ * accepted, which fails only its target; a redirect fails the target (`BulkRedirectError`), and so does a
  * request that looks like it carries a secret (`BulkSecretError`). One wait
  * per request: a 429 for its `Retry-After` (capped), a spent profile rate limit until it
  * refills when that is within the same cap, else for a second. Anything else that is not a
@@ -786,7 +789,13 @@ export function externalWriter(client: ExternalClient, opts: {
       left -= slice;
     }
   };
-  const call = async (once: () => Promise<ExternalRead>): Promise<ExternalRead> => {
+  // Whether a write of this pass was accepted. Then the access may write, and a 403 to a later
+  // write is about that target: the target fails and the run's failure rules decide, so an
+  // access withdrawn mid-run still halts the run after a few targets. Without one, a 403 may be
+  // an access that may not write at all, and the run halts as on a 401. Counted in this pass
+  // only: between passes the access may have been connected again, with other permissions.
+  let accepted = false;
+  const call = async (once: () => Promise<ExternalRead>, targetOnly403 = false): Promise<ExternalRead> => {
     let got = await once();
     if (got.kind === 'retry_after' || got.kind === 'rate_limited') {
       // A profile limit refills whole at a known time (`PerApiRateLimiter`). One that refills
@@ -806,7 +815,9 @@ export function externalWriter(client: ExternalClient, opts: {
     switch (got.kind) {
       case 'no_credential': throw new BulkWriterHalt(BULK_HALT_REASONS.credential);
       case 'store_refused': throw new BulkWriterHalt(BULK_HALT_REASONS[got.reason]);
-      case 'unauthorized': throw new BulkWriterHalt(BULK_HALT_REASONS.unauthorized);
+      case 'unauthorized':
+        if (targetOnly403 && got.status === 403) return got;
+        throw new BulkWriterHalt(BULK_HALT_REASONS.unauthorized);
       case 'reconnect': throw new BulkWriterHalt(got.why === 'ended' ? BULK_HALT_REASONS.storeAccessEnded : BULK_HALT_REASONS.storeClientMisnamed);
       case 'blocked': throw new BulkWriterHalt(BULK_HALT_REASONS.blocked);
       case 'store_request_refused': throw new BulkWriterHalt(BULK_HALT_REASONS.storeRequestRefused);
@@ -847,8 +858,9 @@ export function externalWriter(client: ExternalClient, opts: {
       // Each attempt reports its own send and its own refusal, so a 429 that is retried and
       // then times out leaves one send without a clear answer.
       const value = after.value as ExternalImage;
-      const got = await call(() => io.write(key, value, onSend, onRefused));
+      const got = await call(() => io.write(key, value, onSend, onRefused), accepted);
       if (got.kind !== 'ok') throw new Error('write failed');
+      accepted = true;
       // Read back once. When that fails the write stands; the undo then expects what was
       // sent, and a host that changed it answers as a conflict.
       // Even a halt here does not unwrite the target: it is recorded, and the next one halts.
