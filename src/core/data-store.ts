@@ -1460,6 +1460,19 @@ export class DataStore {
 
   // === Private Helpers ===
 
+  /**
+   * Whether `collection` holds a record whose `column` is exactly `value`: existence only, no field
+   * of it read (`SELECT 1`). False for a collection or a column that does not exist. For a reader
+   * that may learn that such a record is there, never what it says (the owner's access log).
+   */
+  holdsValue(collection: string, column: string, value: string): boolean {
+    const info = this._getCollectionMeta(collection);
+    if (!info) return false;
+    const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
+    if (!columns.some((c) => c.name === column)) return false;
+    return this.db.prepare(`SELECT 1 FROM "ds_${collection}" WHERE "${column}" = ? LIMIT 1`).get(value) !== undefined;
+  }
+
   private _getCollectionMeta(name: string): {
     name: string;
     scope_type: string;

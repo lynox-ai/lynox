@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -45,6 +45,12 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     return fetch(`${base}${path}`, { headers: { cookie: `lynox_session=${cookie}` } });
   };
   const targetsOf = (page: Page): (string | null | undefined)[] => page.entries.map((e) => e.target);
+  const crmOf = (): import('../core/crm.js').CRM => {
+    const crm = (inner().engine as unknown as { getCRM(): import('../core/crm.js').CRM | null }).getCRM();
+    if (crm === null) throw new Error('fixture: no CRM');
+    return crm;
+  };
+  const STAMP = { grants: null, runId: null, writtenBy: null, untrusted: false } as const;
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-access-trail-'));
@@ -300,6 +306,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
   });
 
   it('names a contact read whose name came with an escaped letter like the plain one, its row holding the name undone', async () => {
+    crmOf().upsertContact({ name: 'Anna Esc' }, STAMP);
     const plain = '/api/crm/contacts/Anna%20Esc/deals';
     const escaped = '/api/crm/contacts/%41nna%20Esc/deals';
     for (const path of [plain, escaped]) await (await ask(path, mandateCookie)).arrayBuffer();
@@ -312,13 +319,15 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     expect(named.map((e) => e.name)).toEqual(['Anna Esc', 'Anna Esc']);
   });
 
-  it('names a contact read whose name holds a key behind an encoded slash by the whole masked name, never by its first part', async () => {
+  it('names no contact for a read whose name holds a key behind an encoded slash, not even by its first part', async () => {
+    crmOf().upsertContact({ name: 'Bea' }, STAMP);
     const key = `AKIA${'IOSFODNN7EXAMPLE'}`;
     await (await ask(`/api/crm/contacts/Bea%2F${key}/deals`, mandateCookie)).arrayBuffer();
     const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
     const row = page.find((e) => e.action === 'GET /api/crm/contacts/:name/deals' && (e.target ?? '').includes('Bea'));
     expect(row?.target).toBe('/api/crm/contacts/Bea%2F***MPLE/deals');
-    expect(row?.name).toBe('Bea/***MPLE');
+    // `Bea` is a contact, but the read was of `Bea/<key>`, which none is.
+    expect(row?.name).toBeUndefined();
   });
 
   it('writes a named read refused for a mandate with its id as sent, so the view names no object for an escaped one', async () => {
@@ -340,8 +349,9 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     expect(at('/api/threads/%2561bc-ref')?.name).toBeUndefined();
   });
 
-  it('names no contact for a read whose name would show other than asked, while the plain name is named', async () => {
-    for (const path of ['/api/crm/contacts/Zoe/deals', '/api/crm/contacts/Zoe%E2%80%8B/deals', '/api/crm/contacts/Zoe%20/interactions']) {
+  it('names no contact for a read whose name the CRM does not know exactly, while the known name is named', async () => {
+    crmOf().upsertDeal({ title: 'Angebot Zoe', contact_name: 'Zoe' }, STAMP);
+    for (const path of ['/api/crm/contacts/Zoe/deals', '/api/crm/contacts/Zoe%E2%80%8B/deals', '/api/crm/contacts/Zoe%20/interactions', '/api/crm/contacts/Zoe%CD%8F/deals']) {
       await (await ask(path, mandateCookie)).arrayBuffer();
     }
     const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
@@ -351,7 +361,28 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       ['/api/crm/contacts/Zoe/deals', 'Zoe'],
       // The row writes the hidden character escaped, as sent.
       ['/api/crm/contacts/Zoe%E2%80%8B/deals', undefined],
+      // A combining grapheme joiner, which shows as nothing and is written as is.
+      [`/api/crm/contacts/Zoe${'\u034f'}/deals`, undefined],
     ].sort());
+  });
+
+  it('asks the CRM once per contact name for one answer, and again for the next', async () => {
+    crmOf().upsertContact({ name: 'Ida Once' }, STAMP);
+    for (const path of ['/api/crm/contacts/Ida%20Once/deals', '/api/crm/contacts/Ida%20Once/interactions', '/api/crm/contacts/Ida%20Once/deals', '/api/crm/contacts/Ida%20Twice/deals']) {
+      await (await ask(path, mandateCookie)).arrayBuffer();
+    }
+    const crm = crmOf();
+    const spy = vi.spyOn(crm, 'hasName');
+    try {
+      const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
+      expect(page.filter((e) => e.name === 'Ida Once')).toHaveLength(3);
+      const asked = (): string[] => spy.mock.calls.map((c) => c[0]).filter((n) => n.startsWith('Ida'));
+      expect(asked().sort()).toEqual(['Ida Once', 'Ida Twice']);
+      await (await ask('/api/access-trail', ownerCookie)).arrayBuffer();
+      expect(asked().sort()).toEqual(['Ida Once', 'Ida Once', 'Ida Twice', 'Ida Twice']);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('has a route for every read the view names, none refusing a mandate by its stance or scope', () => {
