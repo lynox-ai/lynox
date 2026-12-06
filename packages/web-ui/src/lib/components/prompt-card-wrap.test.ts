@@ -62,7 +62,11 @@ function valueBoxProblems(html: string): string[] {
 		// And in a quoted value an escape the engine set, `\` right before the character it escapes:
 		// the value is shown as written, and what a screen reader reads and a copy takes keeps it.
 		const inner = m[2]!.replace(/^<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>/u, '').replace(/<span class="sr-only">(?:&quot;|["“”„‟«»])<\/span>$/u, '')
-			.replace(HIDDEN_ESCAPE, '');
+			.replace(HIDDEN_ESCAPE, '')
+			// Inside a piece a hyphen stays with the character after it: at most three hyphens and one
+			// character in an element that does not wrap. That holds no line sideways; anything longer
+			// stays a finding (`whitespace-nowrap` below).
+			.replace(/<span data-hyphen-glued class="whitespace-nowrap">([-\u2010\u2212]{1,3}[^\s<-]{1,16})<\/span>/gu, '$1');
 		for (const p of inner.matchAll(/<span\b([^>]*)>/g)) {
 			// A piece without a class attribute is a finding too, not a piece the removal below swallows.
 			const pc = (/\bclass="([^"]*)"/.exec(p[1]!)?.[1] ?? '').split(/\s+/).filter(Boolean);

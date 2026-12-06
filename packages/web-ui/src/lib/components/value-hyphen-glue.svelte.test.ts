@@ -25,6 +25,7 @@ const VIEWS = {
 	whole: () => import('./WholeValue.svelte'),
 	line: () => import('./MarkedLine.svelte'),
 	store: () => import('./ApiStoreView.svelte'),
+	watch: () => import('./WatchAddress.svelte'),
 } as const;
 async function draw(which: keyof typeof VIEWS, props: Record<string, unknown>): Promise<HTMLElement> {
 	const { default: View } = await VIEWS[which]();
@@ -103,6 +104,39 @@ describe('a hyphen stays with its neighbours', () => {
 		const pieces = el.querySelectorAll('span.inline-block > span.inline-block');
 		expect(pieces).toHaveLength(3);
 		for (const piece of pieces) expect(piece.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+	});
+
+	it('holds the Unicode hyphen and the minus sign like a hyphen, and leaves the dash between words free', () => {
+		const hy = String.fromCodePoint(0x2010);
+		const minus = String.fromCodePoint(0x2212);
+		const dash = String.fromCodePoint(0x2013);
+		expect(hyphenGlued(`Lager${hy}Nord`)).toEqual([{ text: 'Lager', glued: false }, { text: `${hy}N`, glued: true }, { text: 'ord', glued: false }]);
+		// At a line's end the minus sign would part the number from its sign.
+		expect(hyphenGlued(`Saldo ${minus}120`)).toEqual([{ text: 'Saldo ', glued: false }, { text: `${minus}1`, glued: true }, { text: '20', glued: false }]);
+		expect(hyphenGlued(`a-${hy}b`)).toEqual([{ text: 'a', glued: false }, { text: `-${hy}b`, glued: true }]);
+		expect(hyphenGlued(`Mo${dash}Fr`)).toEqual([{ text: `Mo${dash}Fr`, glued: false }]);
+	});
+
+	it('holds a hyphen in a value of a confirmation together with the letter after it, as text', async () => {
+		const { renderPromptSegments } = await import('../utils/prompt-markdown.js');
+		const html = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'kunden-crm.example' }, { kind: 'frame', text: '?' }]);
+		const box = new DOMParser().parseFromString(html, 'text/html').querySelector('bdi[data-foreign-value]')!;
+		expect(box.textContent).toBe('kunden-crm.example');
+		expect(glued(box)).toEqual(['-c']);
+		expect(everyHyphenHeld(box)).toBe(true);
+		// What a value carries stays text: markup in it is escaped inside the glued element too.
+		const forged = renderPromptSegments([{ kind: 'frame', text: 'Send to ' }, { kind: 'value', text: 'a-<b>x</b>' }, { kind: 'frame', text: '?' }]);
+		const fb = new DOMParser().parseFromString(forged, 'text/html').querySelector('bdi[data-foreign-value]')!;
+		expect(fb.textContent).toBe('a-<b>x</b>');
+		expect(fb.querySelector('b')).toBeNull();
+		expect(glued(fb)).toEqual(['-<']);
+	});
+
+	it('holds a hyphen in a watched page\'s address, in its host and its path', async () => {
+		const el = await draw('watch', { host: 'https://preise.lieferant-beispiel.ch', rest: '/heiz-oel' });
+		expect(el.textContent).toBe('https://preise.lieferant-beispiel.ch/heiz-oel');
+		expect(glued(el)).toEqual(['-b', '-o']);
+		expect(everyHyphenHeld(el)).toBe(true);
 	});
 
 	it('leaves a value in a sentence as it was unless asked to hold its hyphens', async () => {

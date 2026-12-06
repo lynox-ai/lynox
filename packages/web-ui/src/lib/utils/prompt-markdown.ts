@@ -1,6 +1,7 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, marksPair, pieceParts, quotedValue, valueBoxRuns } from './value-box.js';
+import { hyphenGlued } from './value-breaks.js';
 
 /**
  * Markdown rendering for CONFIRMATION-PROMPT text — the prompts a human answers
@@ -356,14 +357,21 @@ const unseenMark = (mark: string): string => `<span class="${VALUE_MARK_CLASS}">
  * A value's text for its box: escaped, in pieces. White space stays between the pieces as it is
  * (it collapses, as in any text, so a value's line break cannot start a line of its own); each run
  * without white space is cut where `valueSegments` lets a URL break, with a `<wbr>` between. A
- * quoted value shows as written, its escapes kept as hidden text (`pieceParts`).
+ * quoted value shows as written, its escapes kept as hidden text (`pieceParts`). Inside a piece a
+ * hyphen stays with the character after it (`gluedHtml`).
  */
 function boxedPieces(value: string, quoted: boolean): string {
 	return valueBoxRuns(value)
 		.map((run) => (run.kind === 'space' ? escapeHtml(run.text) : run.pieces
-			.map((piece) => VALUE_PIECE_OPEN + pieceParts(piece, quoted).map((p) => (p.hidden ? unseenMark(p.text) : escapeHtml(p.text))).join('') + VALUE_PIECE_CLOSE)
+			.map((piece) => VALUE_PIECE_OPEN + pieceParts(piece, quoted).map((p) => (p.hidden ? unseenMark(p.text) : gluedHtml(p.text))).join('') + VALUE_PIECE_CLOSE)
 			.join('<wbr>')))
 		.join('');
+}
+
+/** `text` escaped, each hyphen with the character after it in one element that does not wrap, as
+ *  `HyphenGlue` draws it: no line of a value ends right after a hyphen. */
+function gluedHtml(text: string): string {
+	return hyphenGlued(text).map((part) => (part.glued ? `<span data-hyphen-glued class="whitespace-nowrap">${escapeHtml(part.text)}</span>` : escapeHtml(part.text))).join('');
 }
 
 /** Whether `html` ends inside a quote: more blockquotes opened than closed. */

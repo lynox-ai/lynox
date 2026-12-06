@@ -33,6 +33,11 @@ function graphemes(text: string): string[] {
 /** What after a hyphen is a break of its own, so the hyphen is left alone: a space, and the
  *  invisible break and joiner characters (zero-width space, word joiner, soft hyphen). */
 const BREAK_AFTER = /^[\s\u200b\u2060\u00ad]/u;
+/** What counts as a hyphen here: the hyphen-minus, the Unicode hyphen (U+2010) and the minus sign
+ *  (U+2212), which at a line's end would part a number from its sign. Not the en dash (U+2013): a dash
+ *  between words may end a line. The non-breaking hyphen (U+2011) never breaks anyway. */
+const HYPHENS = new Set(['-', '\u2010', '\u2212']);
+const ANY_HYPHEN = /[-\u2010\u2212]/u;
 /** A run of more hyphens than this is a separator line, not a word's hyphen: it is left free to break. */
 const HYPHEN_RUN_MAX = 3;
 
@@ -47,15 +52,15 @@ const HYPHEN_RUN_MAX = 3;
  * than `HYPHEN_RUN_MAX`.
  */
 export function hyphenGlued(text: string): { text: string; glued: boolean }[] {
-	if (!text.includes('-')) return [{ text, glued: false }];
+	if (!ANY_HYPHEN.test(text)) return [{ text, glued: false }];
 	const g = graphemes(text);
 	const out: { text: string; glued: boolean }[] = [];
 	let plain = '';
 	let i = 0;
 	while (i < g.length) {
-		if (g[i] !== '-') { plain += g[i]; i++; continue; }
+		if (!HYPHENS.has(g[i]!)) { plain += g[i]; i++; continue; }
 		let j = i;
-		while (j < g.length && g[j] === '-') j++;
+		while (j < g.length && HYPHENS.has(g[j]!)) j++;
 		const next = g[j];
 		if (j - i <= HYPHEN_RUN_MAX && next !== undefined && !BREAK_AFTER.test(next)) {
 			if (plain !== '') out.push({ text: plain, glued: false });
