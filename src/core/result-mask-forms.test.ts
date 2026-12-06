@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { SecretStore, maskEngineEnvSecrets, storedValueForms } from './secret-store.js';
 import { extractHtmlText } from './html-extract.js';
+import { pathHoldsSecret } from './outbound-write.js';
 import type { SecretVault } from './secret-vault.js';
 
 /**
@@ -122,20 +123,96 @@ describe('the mask does not take for a stored value what only resembles one', ()
     expect(store.maskSecrets('server 0.188.97.78 and 10.0.1.0 answered')).toBe('server 0.188.97.78 and 10.0.1.0 answered');
   });
 
-  it('a field that only describes a credential is not one: its type, its endpoint, its id', () => {
-    const store = storeWith(JSON.stringify({ token_type: 'Bearer', token_uri: 'https://oauth2.example.com/token', key_id: 'placeholder-key-id-0', private_key: 'zzzz-zzzz-zzzz-zzzz-zzzz' }));
-    const text = 'POST https://oauth2.example.com/token with Authorization: Bearer x, key placeholder-key-id-0';
-    expect(store.maskSecrets(text)).toBe(text);
-    expect(store.maskSecrets('signed with zzzz-zzzz-zzzz-zzzz-zzzz')).not.toContain('zzzz-zzzz-zzzz');
-  });
-
-  it('a credential nested deeper inside a stored JSON value is taken too', () => {
-    const store = storeWith(JSON.stringify({ account: { auth: { refresh_token: 'placeholder-refresh-0000' } } }));
-    expect(store.maskSecrets('refresh with placeholder-refresh-0000')).not.toContain('placeholder-refresh');
+  it('a Bearer header and a token endpoint are not taken under a mandate for holding a stored value', () => {
+    const store = storeWith(JSON.stringify({ token_type: 'Bearer', token_uri: 'https://oauth2.example.com/token', private_key: 'zzzz-zzzz-zzzz-zzzz-zzzz' }));
+    const mask = (t: string): string => store.maskSecrets(t);
+    // What the mandate checks: a header value the mask changes, a path the mask changes.
+    expect(mask('Bearer x')).toBe('Bearer x');
+    expect(pathHoldsSecret('https://oauth2.example.com/token', mask)).toBe(false);
+    expect(mask('signed with zzzz-zzzz-zzzz-zzzz-zzzz')).not.toContain('zzzz-zzzz-zzzz');
   });
 
   it('a value that cannot be a host name has no lower-case form', () => {
     expect(storedValueForms(['Pl ace-Holder'])).not.toContain('pl ace-holder');
+  });
+});
+
+describe('a stored JSON value is secret as a whole, but for the fields that only describe it', () => {
+  const hidden = (store: SecretStore, v: string): boolean => !store.maskSecrets(`x ${v} y`).includes(v);
+
+  it('a mail account: the address and the date stay, the password is masked', () => {
+    const store = storeWith(JSON.stringify({ user: 'someone@example.com', pass: 'app-pw-placeholder', storedAt: '2026-01-02T03:04:05.000Z' }));
+    expect(hidden(store, 'someone@example.com')).toBe(false);
+    expect(hidden(store, '2026-01-02T03:04:05.000Z')).toBe(false);
+    expect(hidden(store, 'app-pw-placeholder')).toBe(true);
+  });
+
+  it('a Google sign-in: the account, the scopes and the expiry stay, the tokens are masked', () => {
+    const store = storeWith(JSON.stringify({ access_token: 'ya-access-placeholder', refresh_token: 'ya-refresh-placeholder', expires_at: 1, scopes: ['https://www.googleapis.com/auth/gmail.readonly'], email: 'someone@example.com' }));
+    expect(hidden(store, 'https://www.googleapis.com/auth/gmail.readonly')).toBe(false);
+    expect(hidden(store, 'someone@example.com')).toBe(false);
+    expect(hidden(store, 'ya-access-placeholder')).toBe(true);
+    expect(hidden(store, 'ya-refresh-placeholder')).toBe(true);
+  });
+
+  it('a Microsoft sign-in: the tenant, the scopes and the account stay, the tokens are masked', () => {
+    const store = storeWith(JSON.stringify({ access_token: 'ms-access-placeholder', refresh_handle: 'ms-handle-placeholder', expires_at: 1, scopes: ['Mail.Read', 'offline_access'], tid: '00000000-0000-0000-0000-000000000000', email: 'someone@example.com' }));
+    expect(store.maskSecrets('may Mail.Read and offline_access')).toBe('may Mail.Read and offline_access');
+    expect(hidden(store, '00000000-0000-0000-0000-000000000000')).toBe(false);
+    expect(hidden(store, 'ms-access-placeholder')).toBe(true);
+    expect(hidden(store, 'ms-handle-placeholder')).toBe(true);
+  });
+
+  it('a service-account key: every descriptive field stays, the private key is masked', () => {
+    const descriptive = {
+      type: 'service_account', project_id: 'placeholder-project', private_key_id: 'placeholder-key-id-0000',
+      client_email: 'robot@placeholder-project.iam.example.com', client_id: '000000000000000000000',
+      auth_uri: 'https://accounts.example.com/o/oauth2/auth', token_uri: 'https://oauth2.example.com/token',
+      auth_provider_x509_cert_url: 'https://www.example.com/oauth2/v1/certs',
+      client_x509_cert_url: 'https://www.example.com/robot/v1/metadata/x509/robot', universe_domain: 'example.com',
+    };
+    const store = storeWith(JSON.stringify({ ...descriptive, private_key: 'pk-placeholder-zzzz' }));
+    for (const v of Object.values(descriptive)) expect(hidden(store, v), v).toBe(false);
+    expect(hidden(store, 'pk-placeholder-zzzz')).toBe(true);
+  });
+
+  it('the other descriptive names stay too: account_id, key_id, token_type, scope, expires_in', () => {
+    const store = storeWith(JSON.stringify({ account_id: 'acct-placeholder', key_id: 'kid-placeholder', token_type: 'urn-type-placeholder', scope: 'scope-placeholder', expires_in: 'exp-placeholder', secret: 'sec-placeholder' }));
+    for (const v of ['acct-placeholder', 'kid-placeholder', 'urn-type-placeholder', 'scope-placeholder', 'exp-placeholder']) expect(hidden(store, v), v).toBe(false);
+    expect(hidden(store, 'sec-placeholder')).toBe(true);
+  });
+
+  it('a name is compared in lower case', () => {
+    const store = storeWith(JSON.stringify({ Client_Email: 'robot@example.com', Secret: 'sec-placeholder' }));
+    expect(hidden(store, 'robot@example.com')).toBe(false);
+    expect(hidden(store, 'sec-placeholder')).toBe(true);
+  });
+
+  it('an unknown name is masked, and so is a secret_id, a nested token and a short pass', () => {
+    const store = storeWith(JSON.stringify({ whatever: 'unknown-placeholder', secret_id: 'sid-placeholder', outer: { inner: { token: 'nested-placeholder' } }, pass: 'pw12' }));
+    expect(hidden(store, 'unknown-placeholder')).toBe(true);
+    expect(hidden(store, 'sid-placeholder')).toBe(true);
+    expect(hidden(store, 'nested-placeholder')).toBe(true);
+    expect(store.maskSecrets('pin pw12 here')).toBe('pin *** here');
+    expect(store.maskSecrets('pw123')).toBe('pw123');
+  });
+
+  it('a descriptive name under any parent stays', () => {
+    const store = storeWith(JSON.stringify({ credentials: { token_uri: 'https://oauth2.example.com/token', token: 'tok-placeholder' } }));
+    expect(hidden(store, 'https://oauth2.example.com/token')).toBe(false);
+    expect(hidden(store, 'tok-placeholder')).toBe(true);
+  });
+});
+
+describe('the parser forms that depend on the runtime', () => {
+  it('a path form with and without the caret escaped', () => {
+    const forms = storedValueForms(['a^b c-placeholder']);
+    expect(forms).toContain('a%5Eb%20c-placeholder');
+    expect(forms).toContain('a^b%20c-placeholder');
+  });
+
+  it('a host with a port in lower case', () => {
+    expect(storedValueForms(['Api.Example.com:8443'])).toContain('api.example.com:8443');
   });
 });
 

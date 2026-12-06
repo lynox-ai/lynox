@@ -704,6 +704,8 @@ export function exportMaskValues(values: readonly string[]): string[] {
 
 /** Characters the URL parser percent-encodes in a path, beyond controls and non-ASCII. */
 const PATH_ENCODED = new Set([' ', '"', '#', '<', '>', '?', '^', '`', '{', '}']);
+/** The same as a parser writes it that leaves `^` in a path as it is (older URL parsers do). */
+const PATH_ENCODED_KEEPING_CARET = new Set([...PATH_ENCODED].filter((c) => c !== '^'));
 /** Characters the URL parser percent-encodes in the query of an http(s) URL, beyond controls and non-ASCII. */
 const QUERY_ENCODED = new Set([' ', '"', '#', '<', '>', '\'']);
 /** What the URL parser drops from its input before it reads it. */
@@ -727,38 +729,65 @@ function parserEncoded(value: string, set: ReadonlySet<string>, inPath: boolean)
   return out;
 }
 
-/** A property of a stored JSON value whose string values are credentials (`pass` of a mail
- *  account, `access_token`/`refresh_token` of a sign-in), at any depth; a property that only
- *  describes one (its type, its endpoint, when it expires) is none. */
-const BLOB_CREDENTIAL_PROPERTY = /token|secret|password|^pass$|assertion|api_?key|access_?key|private_?key|jwt|^key$|credential/i;
-const BLOB_DESCRIPTIVE_PROPERTY = /(?:_?type|_?expires_?(?:at|in)|_?auth_?method|_?endpoint|_?ur[il]|_?hint|_?format|_?id)$/i;
-/** Shorter strings under a credential name are not taken: a flag or a code, not a credential. */
-const BLOB_LEAF_MIN = 8;
+/**
+ * Properties of a stored JSON value that are descriptive, never secret: what kind of credential
+ * it is, where it is used, whom it belongs to, when it expires. A closed list, matched exactly
+ * on the property name in lower case, wherever the property stands: every other property of a
+ * stored JSON value is part of the secret, a name not on this list included.
+ */
+const BLOB_DESCRIPTIVE_KEYS: ReadonlySet<string> = new Set([
+  // A Google service-account key file: its kind, endpoints and identity.
+  'type',
+  'token_uri',
+  'auth_uri',
+  'auth_provider_x509_cert_url',
+  'client_x509_cert_url',
+  'universe_domain',
+  'project_id',
+  'client_id',
+  'client_email',
+  'private_key_id',
+  // A mail account (`StoredCredentials`): the account address and when it was stored.
+  'user',
+  'storedat',
+  // A Google or Microsoft sign-in (`TokenData`): the account, its tenant, what it may do, when it expires.
+  'email',
+  'tid',
+  'scopes',
+  'scope',
+  'expires_at',
+  'expires_in',
+  // An OAuth token answer: the kind of token.
+  'token_type',
+  // Identifiers of an account or a key, not the key.
+  'account_id',
+  'key_id',
+]);
 
-/** The strings of a stored JSON value held under a credential-named property, at any depth;
- *  none for a value that is not a JSON object or array. The other leaves (an address, a date,
- *  a scope) are not credentials and stay in clear. */
-function blobCredentialLeaves(value: string): string[] {
+/** The strings of a stored JSON value, at any depth, but none under a descriptive property
+ *  ({@link BLOB_DESCRIPTIVE_KEYS}); none for a value that is not JSON. A stored JSON value is
+ *  secret as a whole, so a part of it is masked on its own. */
+function blobLeaves(value: string): string[] {
   let parsed: unknown;
   try { parsed = JSON.parse(value); } catch { return []; }
+  if (parsed === null || typeof parsed !== 'object') return [];
   const out: string[] = [];
-  const walk = (v: unknown, under: boolean): void => {
-    if (typeof v === 'string') { if (under && v.length >= BLOB_LEAF_MIN) out.push(v); return; }
-    if (Array.isArray(v)) { for (const x of v) walk(x, under); return; }
+  const walk = (v: unknown): void => {
+    if (typeof v === 'string') { if (v.length >= 2) out.push(v); return; }
+    if (Array.isArray(v)) { for (const x of v) walk(x); return; }
     if (v !== null && typeof v === 'object') {
       for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-        walk(x, under || (BLOB_CREDENTIAL_PROPERTY.test(k) && !BLOB_DESCRIPTIVE_PROPERTY.test(k)));
+        if (!BLOB_DESCRIPTIVE_KEYS.has(k.toLowerCase())) walk(x);
       }
     }
   };
-  walk(parsed, false);
+  walk(parsed);
   return out;
 }
 
 /**
  * The forms a stored value takes in a text the engine itself builds from it, the value itself
- * included: each value and each credential inside a stored JSON value
- * ({@link blobCredentialLeaves}), and of each of these JSON-escaped once and twice, base64 and
+ * included: each value and each part of a stored JSON value ({@link blobLeaves}), and of each of these JSON-escaped once and twice, base64 and
  * base64url (also the runs a value decides inside a longer encoded text, {@link shiftedBase64}),
  * URL-component-encoded, and as the URL parser writes it into a path or a query. A value that
  * can be a host name also as the parser writes a host: in lower case and in its ASCII form, but
@@ -772,7 +801,7 @@ export function storedValueForms(values: readonly string[], opts?: { credentials
   const out = new Set<string>();
   for (const value of values) {
     if (value.length < 2) continue;
-    for (const c of inside ? [value, ...blobCredentialLeaves(value)] : [value]) {
+    for (const c of inside ? [value, ...blobLeaves(value)] : [value]) {
       out.add(c);
       const once = JSON.stringify(c).slice(1, -1);
       out.add(once);
@@ -785,7 +814,7 @@ export function storedValueForms(values: readonly string[], opts?: { credentials
         out.add(shifted);
         out.add(shifted.replace(/\+/g, '-').replace(/\//g, '_'));
       }
-      for (const [set, inPath] of [[PATH_ENCODED, true], [QUERY_ENCODED, false]] as const) {
+      for (const [set, inPath] of [[PATH_ENCODED, true], [PATH_ENCODED_KEEPING_CARET, true], [QUERY_ENCODED, false]] as const) {
         const encoded = parserEncoded(c, set, inPath);
         if (encoded !== undefined && encoded.length >= 2) out.add(encoded);
       }
@@ -793,7 +822,7 @@ export function storedValueForms(values: readonly string[], opts?: { credentials
         out.add(c.toLowerCase());
         const ascii = domainToASCII(c);
         if (ascii.length >= 2 && !IPV4.test(ascii)) out.add(ascii);
-      }
+      } else if (HOST_WITH_PORT.test(c)) out.add(c.toLowerCase());
     }
   }
   return [...out];
@@ -1071,6 +1100,8 @@ export function holdsValueAsHost(host: string, values: readonly string[]): boole
 }
 /** Characters a value may hold to be read as a host name: no delimiter, space or escape. */
 const HOST_NAME_CHARS = /^[^\s/\\?#@:%[\]]+$/u;
+/** A host name with a port: the parser writes its host part in lower case too. */
+const HOST_WITH_PORT = /^[^\s/\\?#@:%[\]]+:\d{1,5}$/u;
 const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
 
 /**
