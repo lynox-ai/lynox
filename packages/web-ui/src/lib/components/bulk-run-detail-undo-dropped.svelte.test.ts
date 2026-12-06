@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale } from '../i18n.svelte.js';
-import { bulkSystemName, bulkUndoDroppedNote, type BulkI18n, type BulkRunDetailData, type BulkTarget, type BulkUndoDropped, type BulkUndoDroppedNote, type BulkUndoDroppedPart } from './bulk-runs.js';
+import { bulkUndoDroppedNote, type BulkI18n, type BulkRunDetailData, type BulkTarget, type BulkUndoDropped, type BulkUndoDroppedNote, type BulkUndoDroppedPart } from './bulk-runs.js';
 
 // Planning an undo can delete the oldest unapproved plans to keep at most the engine's cap of them
 // waiting; the engine keeps nothing of a deleted plan, so the undo's page is the one place that
@@ -81,7 +81,7 @@ describe('the note naming the plans an undo deleted', () => {
 	it('names a plan on a system lynox names as text, without a box', () => {
 		setLocale('de');
 		const text = read(bulkUndoDroppedNote([plan({ targetSystem: 'workspace', targets: 2 })], 10, 'de', i18n));
-		expect(text).toContain(`gelöscht: 2 Ziele · ${bulkSystemName('workspace', i18n)}, geplant am 03.12.2026,\u00a014:05.`);
+		expect(text).toContain('gelöscht: 2 Ziele · Dateien, geplant am 03.12.2026,\u00a014:05.');
 		expect(text).not.toContain('[');
 	});
 
@@ -183,7 +183,11 @@ describe('the undo page right after its planning', () => {
 		expect(noteText('bulk-undo-dropped-host')).toEqual(['demo.myshopify.com']);
 		// The comma after the box is one group with it, so it cannot start a line of its own.
 		expect(noteText('bulk-undo-dropped-host-group')).toEqual(['demo.myshopify.com,']);
-		expect(target.querySelector('[data-testid="bulk-undo-dropped-host-group"] > [data-testid="bulk-undo-dropped-host"]')).not.toBeNull();
+		expect(target.querySelector('[data-testid="bulk-undo-dropped-host-group"] > code[data-testid="bulk-undo-dropped-host"]')).not.toBeNull();
+		// Its layout (checked in the 390 px shots with a long host): the box shrinks to leave the mark
+		// its room, and the mark stands after the box's last line.
+		const group = target.querySelector('[data-testid="bulk-undo-dropped-host-group"]')!;
+		expect(['inline-flex', 'items-end', '[&>code]:min-w-0'].filter((c) => !group.classList.contains(c))).toEqual([]);
 		expect(target.querySelector('[data-testid="bulk-undo-dropped"] ul')).toBeNull();
 	});
 

@@ -820,8 +820,8 @@
 {#snippet hostBox()}<BulkHost value={host ?? ''} />{/snippet}
 <!-- A deleted plan's words with its host boxed; the punctuation after the box is one group with it,
      so it never starts a line of its own. The box may shrink to leave the mark its room, so a host
-     longer than the line wraps inside its box and the mark still stands beside it. -->
-{#snippet droppedParts(parts: BulkUndoDroppedPart[])}{#each parts as part, i (i)}{#if 'host' in part}<span class="inline-flex items-baseline max-w-full [&>code]:min-w-0" data-testid="bulk-undo-dropped-host-group"><BulkHost value={part.host} testid="bulk-undo-dropped-host" />{part.after}</span>{:else}{part.text}{/if}{/each}{/snippet}
+     longer than the line wraps inside its box and the mark stands after its last line. -->
+{#snippet droppedParts(parts: BulkUndoDroppedPart[])}{#each parts as part, i (i)}{#if 'host' in part}<span class="inline-flex items-end max-w-full [&>code]:min-w-0" data-testid="bulk-undo-dropped-host-group"><BulkHost value={part.host} testid="bulk-undo-dropped-host" />{part.after}</span>{:else}{part.text}{/if}{/each}{/snippet}
 <!-- A text of the page that names the host among its words: the host boxed wherever it stands. -->
 {#snippet hostText(text: string)}{#each bulkHostSplit(text, host) as part, i (i)}{#if 'slot' in part}{@render hostBox()}{:else}{part.text}{/if}{/each}{/snippet}
 {#snippet ruleOrigin(step: 'start' | 'restart' | 'approve')}{#if run?.ruleFromArtifact}{@const title = bulkArtifactTitle(run.ruleFromArtifact.title)}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-from-artifact"><MarkedLine text={title !== null ? tf(bulkRuleFromArtifactKey(step, true), { title: shownValue(title) }) : t(bulkRuleFromArtifactKey(step, false))} mono={false} /></p>{:else}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-drafted">{t(`bulk.${step}.rule_drafted`)}</p>{/if}{/snippet}
