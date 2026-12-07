@@ -64,6 +64,8 @@ let seenCount: number;
 let seenFails: number;
 // What the engine answers about the cap after a seen report; null: held while any verdict is unseen.
 let seenCappedReply: boolean | null;
+// The status the engine answers the next seen reports with, before it counts them.
+let seenRefuse: number[];
 
 beforeEach(() => {
 	target = document.createElement('div');
@@ -83,6 +85,7 @@ beforeEach(() => {
 	seenCount = 0;
 	seenFails = 0;
 	seenCappedReply = null;
+	seenRefuse = [];
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -96,6 +99,7 @@ beforeEach(() => {
 			if (m && refuseDeselect !== null) return reply({ error: 'engine English', code: refuseDeselect }, 409);
 			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove }, 409);
 			if (u.endsWith('/seen') && seenFails > 0) { seenFails--; return reply({ error: 'engine English' }, 500); }
+			if (u.endsWith('/seen') && seenRefuse.length > 0) return reply({ error: 'engine English', code: 'wrong_phase' }, seenRefuse.shift()!);
 			if (u.endsWith('/seen')) {
 				const seqs = (body as { seqs: number[] }).seqs;
 				seenCount += seqs.length;
@@ -3014,7 +3018,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(target.textContent).toContain(t('bulk.approve.refused.first_judged_run'));
 	});
 
-	it('sends a refused report again with the next row that comes on screen', async () => {
+	it('sends a failed report again only with the next row that comes on screen', async () => {
 		run = judged();
 		seenFails = 1;
 		await render();
@@ -3022,6 +3026,10 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		report!([{ target: rows[0]!, isIntersecting: true }]);
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
+		// No report of its own: without a new row nothing goes out.
+		await new Promise((r) => setTimeout(r, 900));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).length).toBe(1);
 		report!([{ target: rows[1]!, isIntersecting: true }]);
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
@@ -3043,7 +3051,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).length).toBe(1);
 	});
 
-	it('lifts the first run\'s most once the engine says the last verdict is in', async () => {
+	it('lifts the first run\'s most, and a most at the old cap with it, once the engine says the last verdict is in', async () => {
 		run = judged();
 		seenCappedReply = false;
 		await render();
@@ -3055,6 +3063,47 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await settle();
 		expect(seenLine()).toBe(tf('bulk.approve.seen', { n: String(rows.length), m: '3' }));
 		expect(most()).toBe('60');
+		// The most stood at the old cap, so it moves to every target.
+		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe('60');
+	});
+
+	it('sends nothing of a refused report again, and the next row on its own', async () => {
+		run = judged();
+		seenRefuse = [409];
+		await render();
+		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		report!([{ target: rows[0]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		await new Promise((r) => setTimeout(r, 900));
+		await settle();
+		report!([{ target: rows[0]!, isIntersecting: true }, { target: rows[1]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }, { seqs: [3] }]);
+	});
+
+	it('reports nothing for a reader who is not the owner', async () => {
+		run = judged();
+		viewerOf = 'mandate';
+		await render();
+		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		expect(rows.length).toBeGreaterThan(0);
+		report!(rows.map((r) => ({ target: r, isIntersecting: true })));
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
+	});
+
+	it('sends nothing once the page is gone', async () => {
+		run = judged();
+		await render();
+		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		report!([{ target: rows[0]!, isIntersecting: true }]);
+		unmount(component!);
+		component = undefined;
+		await new Promise((r) => setTimeout(r, 450));
+		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
 	});
 
 	it('reports nothing for a run without a judge', async () => {

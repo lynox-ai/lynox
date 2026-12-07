@@ -98,6 +98,8 @@
 	let seenTimer: ReturnType<typeof setTimeout> | null = null;
 	let seenObserver: IntersectionObserver | null = null;
 	let seenGone = false;
+	// Each report's number: only the newest answer may set the count and the cap.
+	let seenAsked = 0;
 	function seenLater(): void {
 		if (!seenGone && seenTimer === null && seenQueued.size > 0) seenTimer = setTimeout(() => void sendSeen(), 400);
 	}
@@ -107,17 +109,30 @@
 		const seqs = [...seenQueued].slice(0, 500);
 		if (id === null || seqs.length === 0) return;
 		for (const seq of seqs) { seenQueued.delete(seq); seenSent.add(seq); }
-		const r = await json<{ seen?: number; judged?: number; capped?: boolean }>(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
-			method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
-		});
-		// A refused or lost report is sent again. Only while the page still shows that run: another
-		// run's queue must not take its numbers.
-		if (!r.ok) { if (seenRun === id) for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); } seenLater(); return; }
-		// The engine says whether the run is still held: with the last verdict in, the cap goes.
-		if (run?.id === id && run.judgeSeen && typeof r.body.seen === 'number' && typeof r.body.judged === 'number') {
-			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
-			run = { ...run, judgeSeen: { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped } };
+		const asked = ++seenAsked;
+		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean } } | null = null;
+		try {
+			r = await json(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
+				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
+			});
+		} catch { r = null; }
+		if (r === null || !r.ok) {
+			// Lost, or the engine failed: the rows go with the page's next report, never on a timer of
+			// their own. Refused (a run no longer in a reporting phase): nothing of it is sent again.
+			// Only while the page still shows that run: another run's queue must not take its numbers.
+			if (seenRun === id && (r === null || r.status >= 500)) for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); }
+			else if (seenRun === id) seenQueued.clear();
+			return;
 		}
+		// The engine says whether the run is still held: with the last verdict in, the cap goes, and a
+		// most still at the old cap goes with it.
+		if (asked === seenAsked && run?.id === id && run.judgeSeen && typeof r.body.seen === 'number' && typeof r.body.judged === 'number') {
+			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
+			const lifted = run.judgeSeen.capped && !capped;
+			run = { ...run, judgeSeen: { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped } };
+			if (lifted && maxTargets === run.judgeSeen.firstRunMax) maxTargets = bulkApproveMost(run);
+		}
+		// Rows that came on screen while this report was out.
 		seenLater();
 	}
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
@@ -749,7 +764,7 @@
 	const approving = $derived(run !== null && run.phase === 'previewed' && run.kind === 'apply');
 	/** Where the page reports the verdicts it shows: a judged run's preview, and the run once approved,
 	 *  whose verdicts no longer change — the probe and the resume past the first run's size read them. */
-	const seenReports = $derived(run !== null && run.kind === 'apply' && (run.phase === 'previewed' || run.phase === 'approved' || run.phase === 'writing'));
+	const seenReports = $derived(run !== null && ownerActs && run.kind === 'apply' && (run.phase === 'previewed' || run.phase === 'approved' || run.phase === 'writing'));
 	// An undo the owner approves lists its targets as a write does (U-466): each product and the value
 	// it gets back. The entries it deletes are listed apart, in the box under the approval, so its table
 	// leaves them out.
