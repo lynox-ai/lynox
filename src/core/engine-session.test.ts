@@ -499,7 +499,7 @@ import { Agent, RunAbortedError } from './agent.js';
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.js';
 import { Memory } from './memory.js';
 import { channels } from './observability.js';
-import { configurePersistentBudget, resetPersistentBudget } from './session-budget.js';
+import { budgetCapIsOwn, checkPersistentBudget, configurePersistentBudget, resetPersistentBudget } from './session-budget.js';
 import { initLLMProvider } from './llm-client.js';
 import { setTierSetResolver, resolveTierModel, snapshotForSlot } from './tier-resolver.js';
 import { MISTRAL_MODEL_MAP, setOpenAIModelResolver, getBetasForProvider } from '../types/index.js';
@@ -3017,6 +3017,29 @@ describe('Engine + Session (Orchestrator)', () => {
         expect(result.summary).toBe('');
         expect(mockReset).not.toHaveBeenCalled();        // thread NOT wiped
         expect(mockLoadMessages).not.toHaveBeenCalled();  // guard string NOT injected as summary
+      } finally {
+        resetPersistentBudget();
+      }
+    });
+
+    it('an admission that grants more (a bought credit pack) does not lift the owner\'s own daily cap', async () => {
+      const { engine, session } = await createEngineAndSession();
+      const today = new Date().toISOString().slice(0, 10);
+      configurePersistentBudget({
+        costProvider: { getCostByDay: () => [{ day: today, cost_usd: 10, run_count: 3 }] },
+        dailyCapUSD: 10, monthlyCapUSD: 500, ownCaps: ['daily'],
+      });
+      // The control plane admits the run with room to spare, as after a pack purchase.
+      const onBeforeRun = vi.fn(() => ({ maxCostCents: 100_000 }));
+      engine.registerHooks({ onBeforeRun });
+      try {
+        const result = await session.run('hello');
+        expect(result).toContain('The daily budget set on this instance, $10.00, is reached');
+        // The own cap is still the one that holds, unchanged by the admission.
+        expect(budgetCapIsOwn('daily')).toBe(true);
+        const check = checkPersistentBudget();
+        expect(check.allowed).toBe(false);
+        expect(onBeforeRun).not.toHaveBeenCalled();
       } finally {
         resetPersistentBudget();
       }
