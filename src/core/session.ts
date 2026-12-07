@@ -2970,15 +2970,6 @@ export class Session {
   // ── Agent creation (internal) ──
 
   /**
-   * Best-effort upgrade of the auto-generated thread title to an LLM-written one
-   * on the `fast` tier — a cheap inline-background consumer like memory
-   * extraction. Fire-and-forget: never throws, never blocks the run, and only
-   * writes if the title is still the placeholder we set, so a manual rename or a
-   * later run that raced in is never clobbered. Private mode is gated by the
-   * caller. `fast` resolves against the active provider, so under hybrid it
-   * follows the configured fast-tier model.
-   */
-  /**
    * The language the marker names for this turn ({@link withCurrentTimePrefix}), or `null` for none.
    * Read from the user's own words: without a loaded-context preamble, and for a scheduled run the
    * task's title and description alone ({@link runTaskWords}). None for an internal run (a compaction
@@ -2997,6 +2988,15 @@ export class Session {
     return messageLanguage(own);
   }
 
+  /**
+   * Best-effort upgrade of the auto-generated thread title to an LLM-written one
+   * on the `fast` tier — a cheap inline-background consumer like memory
+   * extraction. Fire-and-forget: never throws, never blocks the run, and only
+   * writes if the title is still the placeholder we set, so a manual rename or a
+   * later run that raced in is never clobbered. Private mode is gated by the
+   * caller. `fast` resolves against the active provider, so under hybrid it
+   * follows the configured fast-tier model.
+   */
   private async _generateLLMTitle(firstMessage: string, placeholder: string, isRetry = false): Promise<void> {
     try {
       const provider = getActiveProvider();
