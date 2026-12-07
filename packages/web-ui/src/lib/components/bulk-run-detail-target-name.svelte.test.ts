@@ -386,7 +386,7 @@ describe('a target key in the preview', () => {
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
 	});
 
-	it('marks a joiner between the letters of a key, as the box of a field name does', async () => {
+	it('marks a joiner between the letters of a key in the preview table', async () => {
 		run = makeRun({ phase: 'previewed', undone: 0, undoneBy: null, targetSystem: 'workspace', total: 1, applied: 0,
 			changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		targets = [{ seq: 1, key: 'tee\u200cabend-ruhe', change: 'update', diff: fieldsDiff('', 'Neu'), error: null, deselected: false } as BulkTarget];

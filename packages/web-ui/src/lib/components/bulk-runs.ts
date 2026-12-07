@@ -814,9 +814,9 @@ export function bulkMergeAnswer(
 /** Text the owner reads before a run acts on it, every hidden character shown as its code point
  *  (see `visible-text.ts`, which the approval queue shares). */
 export const bulkVisibleText: (text: string) => string = visibleText;
-/** A name (a field's key) with every hidden character shown, also the ones running text keeps in
- *  place between letters (a joiner, a soft hyphen, a direction mark): a key is a name, not running
- *  text, so `pri` + ZWNJ + `ce` must not read as `price` (as the engine checks keys). */
+/** A name (a field's key or a target's key) with every hidden character shown, also the ones running
+ *  text keeps in place between letters (a joiner, a soft hyphen, a direction mark): a key is a name,
+ *  not running text, so `pri` + ZWNJ + `ce` must not read as `price` (as the engine checks keys). */
 export function bulkVisibleName(name: string): string {
 	return visibleText(name, { inPlace: false });
 }
