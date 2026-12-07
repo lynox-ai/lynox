@@ -27,7 +27,8 @@
 	}
 
 	let client = $state<ClientState | null>(null);
-	let loadFailed = $state(false);
+	/** Why the client could not be read, or null while it could; its sentence names a 429. */
+	let loadFailure = $state<{ cause: unknown } | null>(null);
 	let notOwner = $state(false);
 	// Set when the engine answered that this save would replace the app the provider's other
 	// profiles use. The values stay in the fields until the owner confirms or edits them.
@@ -55,7 +56,7 @@
 	}
 
 	async function load(): Promise<void> {
-		loadFailed = false;
+		loadFailure = null;
 		notOwner = false;
 		try {
 			const res = await fetch(url());
@@ -64,8 +65,8 @@
 			const data = (await res.json()) as ClientState;
 			client = data;
 			clientId = data.client_id ?? '';
-		} catch {
-			loadFailed = true;
+		} catch (e) {
+			loadFailure = { cause: e };
 		}
 	}
 
@@ -116,8 +117,8 @@
 
 {#if notOwner}
 	<p class="text-xs text-text-muted">{t('integrations.preset_client_owner_only')}</p>
-{:else if loadFailed}
-	<p class="text-xs text-danger">{loadFailedText()}</p>
+{:else if loadFailure}
+	<p class="text-xs text-danger">{loadFailedText(loadFailure.cause)}</p>
 {:else if client?.reads_other_names}
 	<p class="text-xs text-warning" data-testid="preset-client-other-names">{t('integrations.preset_client_other_names')}</p>
 {:else if client}
