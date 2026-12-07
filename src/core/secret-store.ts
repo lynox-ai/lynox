@@ -780,17 +780,45 @@ function isDescriptive(key: string, object: Record<string, unknown>): boolean {
   return Object.entries(object).some(([k, x]) => ['pass', 'password'].includes(k.toLowerCase()) && typeof x === 'string' && x !== '');
 }
 
+/** A number of a stored JSON value: the value `JSON.parse` makes of it, and the digits as they stand
+ *  in the stored text. The two differ for an integer beyond the exactly representable range (its
+ *  last digits are lost) and for one written with an exponent. */
+class StoredNumber {
+  constructor(readonly parsed: number, readonly source: string) {}
+}
+
+/** A stored JSON value parsed with each number kept as a {@link StoredNumber}. A reviver runs out of
+ *  stack on a value nested a few thousand levels deep, where a plain parse does not; such a value
+ *  is parsed plainly, its numbers as `JSON.parse` writes them. */
+function parseKeepingNumbers(value: string): unknown {
+  try {
+    return JSON.parse(value, (_key: string, v: unknown, ...context: unknown[]) => {
+      if (typeof v !== 'number') return v;
+      const source = (context[0] as { source?: unknown } | undefined)?.source;
+      return new StoredNumber(v, typeof source === 'string' ? source : String(v));
+    });
+  } catch (err) {
+    if (err instanceof RangeError) return JSON.parse(value);
+    throw err;
+  }
+}
+
 /** The parts of a stored JSON value, at any depth: its strings, and its integers from
- *  {@link BLOB_NUMBER_MIN} up. A string or an array of strings directly under a descriptive
- *  property ({@link isDescriptive}) is descriptive; an object under one is read like any other.
- *  A stored JSON value is secret as a whole, so a part of it is masked on its own. */
+ *  {@link BLOB_NUMBER_MIN} up, as they stand in the stored text and as `JSON.parse` writes them.
+ *  A string or an array of strings directly under a descriptive property ({@link isDescriptive}) is
+ *  descriptive; an object under one is read like any other. A stored JSON value is secret as a
+ *  whole, so a part of it is masked on its own. */
 function blobLeaves(value: string): string[] {
   let parsed: unknown;
-  try { parsed = JSON.parse(value); } catch { return []; }
-  if (parsed === null || typeof parsed !== 'object') return [];
+  try { parsed = parseKeepingNumbers(value); } catch { return []; }
+  if (parsed === null || typeof parsed !== 'object' || parsed instanceof StoredNumber) return [];
   const out: string[] = [];
   const walk = (v: unknown, descriptive: boolean): void => {
     if (typeof v === 'string') { if (!descriptive && v.length >= 2) out.push(v); return; }
+    if (v instanceof StoredNumber) {
+      if (!descriptive && Number.isInteger(v.parsed) && Math.abs(v.parsed) >= BLOB_NUMBER_MIN) out.push(v.source, String(v.parsed));
+      return;
+    }
     if (typeof v === 'number') { if (!descriptive && Number.isInteger(v) && Math.abs(v) >= BLOB_NUMBER_MIN) out.push(String(v)); return; }
     if (Array.isArray(v)) { for (const x of v) walk(x, descriptive); return; }
     if (v !== null && typeof v === 'object') {
