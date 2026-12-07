@@ -25614,11 +25614,27 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       expect(mockTaskUpdate).toHaveBeenCalledWith('task-1', expect.objectContaining({ modelTier: 'deep' }), undefined, MANDATE, expect.any(Function));
     });
 
-    it('marks a trigger before switching it on or off, and before completing it', async () => {
-      await jsonFetch('/api/tasks/task-1', { method: 'PATCH', body: JSON.stringify({ enabled: true }) });
+    it('marks its own trigger before switching it on, and a trigger before completing it', async () => {
+      // The route reads the trigger more than once (pause, then ownership), so the whole call sees hers.
+      mockTaskGetTrigger.mockReturnValue({ id: 'task-1', effect: 'run_agent', created_by: principalTag(MANDATE) });
+      let own: Response;
+      try {
+        own = await jsonFetch('/api/tasks/task-1', { method: 'PATCH', body: JSON.stringify({ enabled: true }) });
+      } finally {
+        mockTaskGetTrigger.mockReturnValue({ id: 'task-1', effect: 'run_agent' });
+      }
+      expect(own.status).toBe(200);
       expect(mockTaskMarkEditedBy).toHaveBeenCalledTimes(1);
       await jsonFetch('/api/tasks/task-1/complete', { method: 'POST' });
       expect(mockTaskMarkEditedBy).toHaveBeenCalledTimes(2);
+    });
+
+    it('neither marks nor switches on a trigger someone else set up', async () => {
+      const res = await jsonFetch('/api/tasks/task-1', { method: 'PATCH', body: JSON.stringify({ enabled: true }) });
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code?: string }).code).toBe('owner_switches_on');
+      expect(mockTaskMarkEditedBy).not.toHaveBeenCalled();
+      expect(mockTaskSetEnabled).not.toHaveBeenCalled();
     });
 
     /** A worker loop that records what the route hands it, and a task manager that knows
