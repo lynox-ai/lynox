@@ -1,5 +1,6 @@
 import { t, tf } from '../i18n.svelte.js';
 import { visible } from './workflow-stamp.js';
+import { CLOSING_MARKS as CLOSING } from './value-breaks.js';
 
 /** How many characters of a value someone else wrote a sentence shows, the cut one included. */
 export const SHOWN_VALUE_MAX = 80;
@@ -107,11 +108,6 @@ export function segments(line: string): Segment[] {
 	return out;
 }
 
-/**
- * Punctuation that closes on what stands before it: it never starts a line of its own. With the
- * German closing quotes (“ ‘ › « ‹, which open elsewhere): right behind a box, with no space, they close.
- */
-const CLOSING = /^[.,:;!?…)\]’”»“‘›«‹]+/u;
 
 /**
  * A {@link Segment} with the punctuation right behind it (`tail`), which the view keeps on its line;
