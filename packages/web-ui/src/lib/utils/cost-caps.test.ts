@@ -131,6 +131,8 @@ describe('a cap without a ceiling', () => {
 		})).toEqual({ session: 50, monthly: 500 });
 		expect(parseCostCapDefaults({ daily: { ceiling_usd: null, default_usd: 'x' } })).toEqual({});
 		expect(parseCostCapDefaults(null)).toEqual({});
+		// A ceiling holds first: a fixed value sent beside one is not read.
+		expect(parseCostCapDefaults({ daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: 100 } })).toEqual({});
 	});
 
 	it('names that value in its line', () => {
