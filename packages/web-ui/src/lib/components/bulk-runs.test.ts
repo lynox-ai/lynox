@@ -9,7 +9,7 @@ import {
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
-	bulkKeyParts, BULK_KEY_PARTS_MAX,
+	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
 } from './bulk-runs.js';
 import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
@@ -2830,5 +2830,95 @@ describe('every bulk sentence names the judging step with one word', () => {
 		expect(sentences['bulk.working.judge_open']!.de).toBe('lynox beurteilt die Ziele …');
 		expect(sentences['bulk.rule_source.unreadable']!.de).toContain(' Beurteilt wurde nichts. ');
 		expect(sentences['bulk.start.no_judge_model']!.en).toMatch(/^No AI model is available right now to judge the targets of this run, so it cannot be started\. /);
+	});
+});
+
+// U-580: behind a line that counts some hosts, the list of all of them, each group the rarest first.
+describe('the list of every host behind a spread line', () => {
+	const source = readFileSync(fileURLToPath(new URL('../i18n.svelte.ts', import.meta.url)), 'utf8');
+	const ENTRY = /^\s*'([^']+)': \{ de: '((?:[^'\\]|\\.)*)', en: (?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)") \},$/;
+	const de: Record<string, string> = {};
+	const en: Record<string, string> = {};
+	for (const l of source.split('\n')) {
+		const m = ENTRY.exec(l);
+		if (m) { de[m[1]!] = m[2]!.replace(/\\'/g, "'"); en[m[1]!] = (m[3] ?? m[4]!).replace(/\\(['"])/g, '$1'); }
+	}
+	const from = (table: Record<string, string>): BulkI18n => ({
+		t: (k) => table[k] ?? k,
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
+	});
+	const DE = from(de);
+	const EN = from(en);
+	const outliers = (spread: NonNullable<Parameters<typeof bulkOutlierSpreadAll>[0]>['spread']) => ({ decided: 100, measured: true, flagged: [], spread });
+
+	it('groups the hosts that mark a row before the others, each the rarest first, with how many verdicts add each', () => {
+		const hosts = [...Array.from({ length: 21 }, (_, i) => `m${String(i).padStart(2, '0')}.example`), 'oft.example', 'mittel.example', 'selten.example'];
+		const hostCounts = [...Array.from({ length: 20 }, () => 2), 1, 30, 9, 4];
+		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 100, hosts, marked: 21, hostCounts }]), DE, ['link']);
+		expect(all!.show).toBe('Alle 24 Hosts zeigen');
+		expect(all!.hide).toBe('Hosts ausblenden');
+		expect(all!.groups.map((g) => g.title)).toEqual(['Aus markierten Beurteilungen (21)', 'Weitere (3)']);
+		// The one host a single verdict adds stands first in its group, ahead of the twenty added twice.
+		expect(all!.groups[0]!.hosts[0]).toEqual({ host: 'm20.example', count: '· in 1 Beurteilung' });
+		expect(all!.groups[0]!.hosts[1]).toEqual({ host: 'm00.example', count: '· in 2 Beurteilungen' });
+		expect(all!.groups[1]!.hosts).toEqual([
+			{ host: 'selten.example', count: '· in 4 Beurteilungen' }, { host: 'mittel.example', count: '· in 9 Beurteilungen' }, { host: 'oft.example', count: '· in 30 Beurteilungen' },
+		]);
+	});
+
+	it('words an address line with domains, in English as well, and leaves out an empty group', () => {
+		const hosts = Array.from({ length: 7 }, (_, i) => `d${String(i)}.example`);
+		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'email', count: 30, hosts, marked: 0, hostCounts: [7, 6, 5, 4, 3, 2, 1] }]), EN, ['email']);
+		expect(all!.show).toBe('Show all 7 domains');
+		expect(all!.hide).toBe('Hide domains');
+		expect(all!.groups.map((g) => g.title)).toEqual(['Others (7)']);
+		expect(all!.groups[0]!.hosts[0]).toEqual({ host: 'd6.example', count: '· in 1 verdict' });
+		expect(all!.groups[0]!.hosts[6]).toEqual({ host: 'd0.example', count: '· in 7 verdicts' });
+		expect(bulkOutlierSpreadAll(outliers([{ kind: 'email', count: 30, hosts, marked: 0, hostCounts: [7, 6, 5, 4, 3, 2, 1] }]), DE)[0]!.show).toBe('Alle 7 Domains zeigen');
+	});
+
+	it('offers the rest of a group past its first 200 under a button that names how many, for links and for domains', () => {
+		expect(BULK_SPREAD_ALL_FIRST).toBe(200);
+		const hostsOf = (n: number): string[] => Array.from({ length: n }, (_, i) => `h${String(i).padStart(4, '0')}.example`);
+		const line = (kind: 'link' | 'email', marked: number, others: number) => ({ kind, count: 999, hosts: hostsOf(marked + others), marked, hostCounts: hostsOf(marked + others).map(() => 1) });
+		const [a] = bulkOutlierSpreadAll(outliers([line('link', 203, 201)]), DE, ['link']);
+		expect(a!.groups.map((g) => g.more)).toEqual(['Weitere 3 Hosts zeigen', '1 weiteren Host zeigen']);
+		// The group carries all its hosts; the page shows the first ones until the button is clicked.
+		expect(a!.groups.map((g) => g.hosts.length)).toEqual([203, 201]);
+		expect(bulkOutlierSpreadAll(outliers([line('link', 203, 201)]), EN, ['link'])[0]!.groups.map((g) => g.more)).toEqual(['Show 3 more hosts', 'Show 1 more host']);
+		expect(bulkOutlierSpreadAll(outliers([line('email', 202, 201)]), DE, ['email'])[0]!.groups.map((g) => g.more)).toEqual(['Weitere 2 Domains zeigen', '1 weitere Domain zeigen']);
+		expect(bulkOutlierSpreadAll(outliers([line('email', 202, 201)]), EN, ['email'])[0]!.groups.map((g) => g.more)).toEqual(['Show 2 more domains', 'Show 1 more domain']);
+		// Exactly 200 needs no button.
+		expect(bulkOutlierSpreadAll(outliers([line('link', 200, 6)]), DE, ['link'])[0]!.groups.map((g) => g.more)).toEqual([null, null]);
+	});
+
+	it('builds the groups only for a line that is open, and offers the button for a closed one', () => {
+		const hosts = Array.from({ length: 7 }, (_, i) => `d${String(i)}.example`);
+		const line = { kind: 'link' as const, count: 30, hosts, marked: 0, hostCounts: [7, 6, 5, 4, 3, 2, 1] };
+		expect(bulkOutlierSpreadAll(outliers([line]), DE)).toEqual([{ show: 'Alle 7 Hosts zeigen', hide: 'Hosts ausblenden', groups: [] }]);
+		expect(bulkOutlierSpreadAll(outliers([line]), DE, ['email'])[0]!.groups).toEqual([]);
+		expect(bulkOutlierSpreadAll(outliers([line]), DE, ['link'])[0]!.groups).toHaveLength(1);
+	});
+
+	it('offers no list for a line that names every host, has none, or comes without the counts', () => {
+		const five = Array.from({ length: 5 }, (_, i) => `h${String(i)}.example`);
+		const twenty = Array.from({ length: 20 }, (_, i) => `x${String(i)}.example`);
+		expect(bulkOutlierSpreadAll(outliers([
+			{ kind: 'link', count: 9, hosts: five, marked: 0, hostCounts: [1, 1, 1, 1, 1] },
+			{ kind: 'link', count: 40, hosts: [...twenty, ...five], marked: 20, hostCounts: [...twenty, ...five].map(() => 1) },
+			{ kind: 'phone', count: 40, hosts: [] },
+			{ kind: 'link', count: 40, hosts: [], marked: 0, hostCounts: [] },
+			{ kind: 'link', count: 40, hosts: [...twenty, 'y.example'], marked: 21 },
+			{ kind: 'link', count: 40, hosts: [...twenty, 'y.example'], marked: 21, hostCounts: [1] },
+		]), DE)).toEqual([null, null, null, null, null, null]);
+		// One more of either kind than the line names, and the list is offered.
+		expect(bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 9, hosts: [...five, 'z.example'], marked: 0, hostCounts: [1, 1, 1, 1, 1, 1] }]), DE)[0]).not.toBeNull();
+		expect(bulkOutlierSpreadAll(null, DE)).toEqual([]);
+	});
+
+	it('shows a hidden character in a host', () => {
+		const hosts = [...Array.from({ length: 6 }, (_, i) => `h${String(i)}.example`), 'x\u200bshop.example'];
+		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 9, hosts, marked: 0, hostCounts: [1, 1, 1, 1, 1, 1, 1] }]), DE, ['link']);
+		expect(all!.groups[0]!.hosts.map((h) => h.host)).toContain('x\u27e8U+200B\u27e9shop.example');
 	});
 });

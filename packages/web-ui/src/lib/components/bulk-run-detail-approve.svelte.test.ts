@@ -2269,6 +2269,76 @@ describe('verdicts that differ from the rest of the run', () => {
 		expect(target.querySelector('[data-testid="bulk-outlier-spread"] a')).toBeNull();
 	});
 
+	// U-580: sixty throwaway hosts, each added once and marking its row, push a new one out of the
+	// twenty the line names. A click lists every host, each group the rarest first, with its count.
+	it('lists every host behind a line that counts some, on a click, so a new one past the line\'s twenty is found without the table', async () => {
+		const decoys = Array.from({ length: 60 }, (_, i) => `a${String(i).padStart(2, '0')}.example`);
+		const held = ['oft.example', 'selten.example'];
+		const hosts = [...decoys, 'neu-lieferant.example', ...held];
+		const hostCounts = [...decoys.map(() => 1), 1, 40, 3];
+		run = makeRun({ total: 100, changes: changes(100), judgeOutliers: { decided: 100, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 100, hosts, marked: 61, hostCounts }] } });
+		targets = many(100);
+		await render();
+		// The line names twenty of the marking hosts, the new one not among them.
+		expect(spread()[0]).not.toContain('neu-lieferant.example');
+		expect(target.querySelector('[data-testid="bulk-outlier-spread-all"]')).toBeNull();
+		const toggle = target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-toggle"]')!;
+		expect(toggle.textContent).toBe(tf('bulk.outliers.spread.all_show_link', { total: '63' }));
+		expect(toggle.getAttribute('aria-expanded')).toBe('false');
+		toggle.click();
+		await tick();
+		expect(toggle.textContent).toBe(t('bulk.outliers.spread.all_hide_link'));
+		expect(toggle.getAttribute('aria-expanded')).toBe('true');
+		const groups = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-group"]')].map((g) => g.textContent);
+		expect(groups).toEqual([tf('bulk.outliers.spread.all_marked', { m: '61' }), tf('bulk.outliers.spread.all_others', { k: '2' })]);
+		const listed = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-host"]')].map((h) => h.textContent);
+		expect(listed).toHaveLength(63);
+		expect(listed).toContain(`neu-lieferant.example ${t('bulk.outliers.spread.all_in_one')}`);
+		// The others, too, the rarest first.
+		expect(listed.slice(-2)).toEqual([`selten.example ${tf('bulk.outliers.spread.all_in', { n: '3' })}`, `oft.example ${tf('bulk.outliers.spread.all_in', { n: '40' })}`]);
+		// Each host as a value someone else wrote, never a link.
+		const boxes = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-host"] bdi')];
+		expect(boxes).toHaveLength(63);
+		expect(boxes.every((b) => b.hasAttribute('data-foreign-value') && b.querySelector('a') === null)).toBe(true);
+		// The count after a host never breaks inside itself: it moves to the next line as a whole (U-580).
+		const counts = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-count"]')];
+		expect(counts).toHaveLength(63);
+		expect(counts.every((c) => c.classList.contains('whitespace-nowrap'))).toBe(true);
+		toggle.click();
+		await tick();
+		expect(target.querySelector('[data-testid="bulk-outlier-spread-all"]')).toBeNull();
+	});
+
+	it('shows the first 200 hosts of a longer group, and its whole rest on the button that names how many (U-580)', async () => {
+		const decoys = Array.from({ length: 250 }, (_, i) => `a${String(i).padStart(3, '0')}.example`);
+		run = makeRun({ total: 300, changes: changes(300), judgeOutliers: { decided: 300, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 300, hosts: [...decoys, 'neu.example'], marked: 251, hostCounts: [...decoys.map(() => 2), 1] }] } });
+		targets = many(300);
+		await render();
+		target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-toggle"]')!.click();
+		await tick();
+		const listed = (): string[] => [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-host"] bdi')].map((h) => h.textContent ?? '');
+		expect(listed()).toHaveLength(200);
+		// The host one verdict adds stands first, ahead of the button.
+		expect(listed()[0]).toBe('neu.example');
+		const more = target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-more"]')!;
+		expect(more.textContent).toBe(tf('bulk.outliers.spread.all_more_link', { n: '51' }));
+		more.click();
+		await tick();
+		expect(listed()).toHaveLength(251);
+		expect(target.querySelector('[data-testid="bulk-outlier-spread-all-more"]')).toBeNull();
+	});
+
+	it('offers no list where the line names every host already, or the counts of each are missing', async () => {
+		const hosts = ['a.example', 'b.example', 'c.example', 'd.example', 'e.example', 'f.example', 'g.example'];
+		run = makeRun({ total: 25, changes: changes(25), judgeOutliers: { decided: 25, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 25, hosts: hosts.slice(0, 5), hostCounts: [5, 5, 5, 5, 5] }, { kind: 'email', count: 25, hosts }] } });
+		targets = many(25);
+		await render();
+		expect(target.querySelector('[data-testid="bulk-outlier-spread-all-toggle"]')).toBeNull();
+	});
+
 	// U-387, U-401: each host stands apart as a value someone else wrote, in the box of the question
 	// card, as text, and breaks only after a dot, never at a hyphen.
 	it('sets each host apart in its own box for a value someone else wrote, as text, breaking only after a dot', async () => {
