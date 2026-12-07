@@ -35,6 +35,7 @@ import { readdirSync } from 'node:fs';
 import { setAsideDatabaseOf } from './set-aside-stores.js';
 import { erasePlanMarks, grantsNaming, planMarksNaming } from './plan-mark-erasure.js';
 import type { MandateEnds } from './mandate-ends.js';
+import { grantHasEnded } from './request-principal.js';
 
 /** The confirmation word the erase call must carry. */
 export const PERSON_ERASURE_CONFIRM = 'ERASE_PERSON';
@@ -281,7 +282,7 @@ function collect(deps: PersonErasureDeps, subjectId: string): Collected | Person
   // revokes it first. Checked again by the erase, which collects anew. Without a store of ends
   // no grant can be ended with the marks, so one beside them refuses as well.
   const grants = grantsNaming(deps.engineDb.getDb(), r.email);
-  if (grants.some((g) => deps.isLive(g)) || (grants.length > 0 && deps.grants === null)) return { refused: 'access_live' };
+  if (grants.some((g) => !grantHasEnded(g, (id) => deps.isLive(id))) || (grants.length > 0 && deps.grants === null)) return { refused: 'access_live' };
   const ids = new Set([r.canonical, ...r.shells]);
   const matches = personMatcher(r.forms);
   const entries = deps.knowledge.erasureCandidates(ids, matches);
