@@ -299,7 +299,7 @@ function collect(deps: PersonErasureDeps, subjectId: string): Collected | Person
       legacyEntities,
       blocksMentioning: deps.knowledge.blocksMentioning(matches),
       plans: plans.length,
-      accessEnds: grants.filter((g) => deps.grants?.endRow(g)?.revoked_at == null).length,
+      accessEnds: grants.filter((g) => (deps.grants?.endRow(g)?.revoked_at ?? null) === null).length,
       plan: planOf(deps, r, { entries, memories, legacyEntities }, plans, grants),
       notCovered: PERSON_ERASURE_NOT_COVERED,
     },
