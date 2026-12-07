@@ -4466,6 +4466,33 @@ describe('Engine + Session (Orchestrator)', () => {
       expect(a.held(), 'the title gives its own check back at once').toBe(0);
     });
 
+    it('a title retried after the release names the same language as the first try would', async () => {
+      // Kills: a retry that falls back to the general prompt (or loses the first message), so a
+      // German thread gets an English-ruled title prompt on the second try.
+      const { engine, session } = await createEngineAndSession();
+      const a = balanceHook(120);
+      const fastGates: string[] = [];
+      engine.registerHooks({
+        onBeforeRun: (id, ctx) => {
+          if (ctx.modelTier === 'fast') fastGates.push(a.held() > 0 ? 'while-held' : 'after-release');
+          return a.hook.onBeforeRun!(id, ctx);
+        },
+      });
+      threadKeepsTitle(engine);
+      const stream = vi.fn().mockReturnValue({ finalMessage: () => Promise.resolve(cannedTitle) });
+      (engine.client.beta.messages as unknown as { stream: unknown }).stream = stream;
+      mockSend.mockResolvedValueOnce('response');
+      const message = 'Plane bitte das Budget für das dritte Quartal und prüfe, ob die Kosten noch stimmen.';
+      await expect(session.run(message)).resolves.toBe('response');
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce());
+      await settle();
+      expect(fastGates, 'the provider call is the retry, not the first try').toEqual(['while-held', 'after-release']);
+      const content = (stream.mock.calls[0]![0] as { messages: Array<{ content: string }> }).messages[0]!.content;
+      expect(content).toContain('Write it in German, as a German speaker would; do not use Title Case. ');
+      expect(content).not.toContain('Write it in the language of that message');
+      expect(content.endsWith(message)).toBe(true);
+    });
+
     it('a title refused again after the release stays silent and is tried only once more', async () => {
       // Kills: a retry loop (a third gate call) and a retry that surfaces as a warning or a failed run.
       const { engine, session } = await createEngineAndSession();
