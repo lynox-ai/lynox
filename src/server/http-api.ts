@@ -99,7 +99,8 @@ import { promoteOnboardingBasics, type OnboardingBasicAnswer } from '../core/onb
 import { deriveBusinessDomain, buildDomainSearchQuery } from '../core/onboarding-domain.js';
 import { appendCaptureTelemetry } from '../core/capture-telemetry.js';
 import { buildCaptureReport } from '../core/capture-telemetry-report.js';
-import { MANDATE_KEY_INPUT_REFUSAL, MandateKeyInputError, mandateCredentialInput, mandateDocumentCredential, maskSecretPatterns, GENERIC_SHAPE_MIN_TEXT, isInfraSecret, withoutTypedCredentials } from '../core/secret-store.js';
+import { MANDATE_KEY_INPUT_REFUSAL, MandateKeyInputError, mandateCredentialInput, mandateDocumentCredential, maskSecretPatterns, GENERIC_SHAPE_MIN_TEXT, MIN_ENV_SECRET_LENGTH, isInfraSecret, withoutTypedCredentials } from '../core/secret-store.js';
+import { maskStructure } from '../core/mask-structure.js';
 import { promptOriginOf, parseOriginJson, originWireFields, principalOfPrompt, isHandTestQuestion, handTestOf, consentOfPayload, consentActionOfPayload, type PendingPromptRow, type PromptClosedReason, type PromptStore } from '../core/prompt-store.js';
 import { CONSENT_UNRECOGNISED } from '../contract/prompt.js';
 import { decideConsent } from '../core/consent-ask.js';
@@ -250,6 +251,12 @@ const readsThread = (thread: ThreadNamer): MandateStance => ({ kind: 'reads', th
 const ownerOnly = (what: string): MandateStance => ({ kind: 'owner-only', what });
 /** Rows one page of the access trail reads at most. */
 const ACCESS_TRAIL_MAX_ROWS = 500;
+/**
+ * A stored value below this many characters is masked in the thread debug export where it stands
+ * as a word of its own. The shortest env secret the maskers see, so every env secret is masked
+ * wherever it occurs.
+ */
+const DEBUG_EXPORT_WHOLE_TOKEN_BELOW = MIN_ENV_SECRET_LENGTH;
 
 /** A store's connect callback that holds its profile against a refresh, by request, until the route returns. */
 const storeConnectOf = new WeakMap<IncomingMessage, string>();
@@ -8068,7 +8075,7 @@ export class LynoxHTTPApi {
         engine: { version: PKG_VERSION, build_sha: buildSha.length > 0 ? buildSha : null },
         // The export is the user's own data, exported by their own action; it contains PII
         // (kept — scrubbing it would destroy the diagnostic value) with SECRETS masked below.
-        sharing_notice: 'This export contains your own conversation data — including personal information, stored memories, and knowledge entries still awaiting your review — with secrets masked. Share it only with recipients you trust.',
+        sharing_notice: 'This export contains your own conversation data — including personal information, stored memories, and knowledge entries still awaiting your review. Values stored in your vault and common key formats are masked. A password or token you wrote into the chat yourself may still be readable. Share it only with recipients you trust.',
         thread,
         debug_summary: debugSummary,
         wire_capture_summary: wireCaptureSummary,
@@ -8098,15 +8105,19 @@ export class LynoxHTTPApi {
         compaction_events: compactionEvents,
         memory,
       };
-      // Secret-scrub the WHOLE bundle in one pass — messages AND runs AND tool
-      // I/O AND prompt snapshots — so a credential pasted in chat or passed as a
-      // tool argument can't surface unmasked. (Per-field masking of only `runs`
-      // left the `messages` array — the largest free-text surface — exposed.)
-      // NOTE: maskSecretPatterns matches KNOWN key shapes (sk-…, AKIA…, xox…);
-      // prefix-less opaque tokens are NOT masked (the generic high-entropy
-      // pattern is skipped to avoid over-masking legit debug data). This is
-      // user-scoped own-thread data; the scrub is defense-in-depth for sharing.
-      const scrubbed: unknown = JSON.parse(maskSecretPatterns(JSON.stringify(bundle)));
+      // Secret-scrub the WHOLE bundle — messages AND runs AND tool I/O AND prompt
+      // snapshots — so a credential pasted in chat or passed as a tool argument is
+      // masked wherever it lands. Every string, object key and number of the parsed
+      // bundle goes through one mask (maskStructure): the vault's stored values in
+      // the forms the export derives from them, and the known credential shapes. A
+      // value below DEBUG_EXPORT_WHOLE_TOKEN_BELOW characters is masked where it
+      // stands as a word of its own, so a short password or PIN is masked and the
+      // prose around it stays readable.
+      const debugExportSecrets = engine.getSecretStore();
+      const debugExportMask: (text: string) => string = debugExportSecrets
+        ? debugExportSecrets.exportGuard({ wholeTokenBelow: DEBUG_EXPORT_WHOLE_TOKEN_BELOW }).mask
+        : (t: string) => maskSecretPatterns(t);
+      const scrubbed: unknown = maskStructure(JSON.parse(JSON.stringify(bundle)), debugExportMask);
       jsonResponse(res, 200, scrubbed);
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 

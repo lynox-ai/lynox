@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll, o
 import { recipientConfirmDigest } from '../core/recipient-confirm.js';
 import { CP_ADMIN_PRINCIPAL, principalFromTag, principalTag, OWNER_PRINCIPAL, ownerInstructionCounts, type RequestPrincipal } from '../core/request-principal.js';
 import { parseBrokerStartTokenV2 } from '../contract/broker-start.js';
-import { GENERIC_SHAPE_MIN_TEXT, exportMaskValues, maskSecretPatterns, maskSecretsAndPatterns } from '../core/secret-store.js';
+import { SecretStore, maskSecretPatterns, maskSecretsAndPatterns } from '../core/secret-store.js';
+import type { SecretVault } from '../core/secret-vault.js';
 import { request as httpRequest, Agent as HttpAgent, ServerResponse, type Server } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -99,6 +100,11 @@ const mockSecretContains = vi.fn().mockReturnValue(false);
 // than the thing it stands for silently removes the pattern half, and five
 // unrelated tests measured exactly that. Tests that care add a value.
 const mockStoreValues: string[] = [];
+/** A real SecretStore whose vault holds `values` (and whatever the process env gives it). */
+function storeOf(values: readonly string[]): SecretStore {
+  const vault = { getAll: () => new Map(values.map((value, i) => [`V${String(i)}`, { value, scope: 'any', ttlMs: 0 }])) };
+  return new SecretStore(undefined, vault as unknown as SecretVault);
+}
 const mockSecretMask = vi.fn(
   (t: string, opts?: { includeGeneric?: boolean }) => maskSecretsAndPatterns(t, mockStoreValues, opts),
 );
@@ -378,13 +384,9 @@ vi.mock('../core/engine.js', () => ({
       containsSecret: mockSecretContains,
       maskSecrets: mockSecretMask,
       maskAll: mockSecretMask,
-      // The export's masker (`SecretStore.exportGuard`), over the same value list and its written forms.
-      exportGuard: () => ({
-        mask: (t: string) => maskSecretsAndPatterns(t, exportMaskValues(mockStoreValues)),
-        maskListed: (t: string) => maskSecretsAndPatterns(t, exportMaskValues(mockStoreValues), { includeGeneric: t.length >= GENERIC_SHAPE_MIN_TEXT }),
-        holds: () => false,
-        maxNeedle: 0,
-      }),
+      // The export's masker: the real `SecretStore.exportGuard` over the same value list, so its
+      // options, written forms and the engine's env secrets are the ones a real export gets.
+      exportGuard: (opts?: { wholeTokenBelow?: number }) => storeOf(mockStoreValues).exportGuard(opts),
     });
     this.getRunHistory = vi.fn().mockReturnValue({
       // No workflow run in this history: every id is a chat's own (register 1112).
@@ -12163,6 +12165,88 @@ describe('LynoxHTTPApi', () => {
       for (const k of Object.keys(overrides)) { origs[k] = engineRef[k]; engineRef[k] = overrides[k]; }
       return (async () => { try { await test(); } finally { for (const k of Object.keys(origs)) engineRef[k] = origs[k]; } })();
     }
+
+    describe('masks the vault\'s stored values in every string, key and number of the bundle', () => {
+      const OPAQUE = 'Qp4zRt8wLm2Xv7Nk'; // no credential shape: only the vault value set can mask it
+      const PIN = '4711';
+      const SHORT = 'ab';
+      const KEY_VALUE = 'Kv9xWq3mTz';
+      const QUOTED = 'pw"with\nnewline';
+      const SYNTAX = ',"runs":';
+      // An env secret of the shortest length the maskers see, inside a word.
+      const ENV = 'Mv8nPq2r';
+      const records = [
+        { seq: 0, role: 'user', content_json: JSON.stringify([{ type: 'text', text: `my pin is ${PIN}, the password ${QUOTED}, about the cabbage table ${SHORT}, ref x${ENV}x` }]), created_at: '2026-12-07T10:00:00Z' },
+        // Written by hand: an object literal would not carry `__proto__` as a key into the JSON.
+        { seq: 1, role: 'assistant', content_json: `[{"type":"tool_use","id":"tu_1","name":"http_request","input":{"${KEY_VALUE}":"v","note":"token ${OPAQUE}","count":4711,"__proto__":{"payload":"kept"}}}]`, created_at: '2026-12-07T10:00:01Z' },
+      ];
+      const history = {
+        getRunsBySession: () => [{ id: 'run-1', session_id: 't1', task_text: `task ${SYNTAX} ${OPAQUE}`, response_text: 'done', prompt_hash: 'ph1', provider: 'anthropic', status: 'completed', cost_usd: 0.02, tokens_in: 100, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, composition_json: null, error_text: null }],
+        getRunToolCalls: () => [], getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
+      };
+      const exportOf = async (values: readonly string[]): Promise<Response> => {
+        let res: Response | undefined;
+        await swapEngine({
+          getThreadStore: () => ({ getThread: () => ({ id: 't1', title: `T ${OPAQUE}` }), getMessages: () => records, getMessageCount: () => records.length }),
+          getRunHistory: () => history,
+          getSecretStore: () => storeOf(values),
+        }, async () => { res = await jsonFetch('/api/threads/t1/debug-export'); });
+        return res!;
+      };
+      const ALL = [OPAQUE, PIN, SHORT, KEY_VALUE, QUOTED, SYNTAX];
+
+      it('control: without the values in the vault every one of them is in the bundle', async () => {
+        repayRateWindow();
+        const text = await (await exportOf([])).text();
+        for (const shown of [OPAQUE, PIN, KEY_VALUE, JSON.stringify(QUOTED).slice(1, -1), '"count":4711']) expect(text).toContain(shown);
+      });
+
+      it('masks an opaque value, a short one standing alone, a key, a number and one with a quote and a newline', async () => {
+        repayRateWindow();
+        const res = await exportOf(ALL);
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        for (const hidden of [OPAQUE, KEY_VALUE, JSON.stringify(QUOTED).slice(1, -1), '"count":4711', `is ${PIN}`]) expect(text).not.toContain(hidden);
+        expect(text).toContain('my pin is ***');
+        expect(text).toContain('"count":"***"');
+      });
+
+      it('leaves a short value inside a word, so the prose around it stays readable', async () => {
+        repayRateWindow();
+        const text = await (await exportOf(ALL)).text();
+        expect(text).toContain('about the cabbage table ***');
+      });
+
+      it('stays a whole document when a stored value is JSON syntax', async () => {
+        repayRateWindow();
+        const body = await (await exportOf(ALL)).json() as { schema: string; runs: Array<{ task_text: string }> };
+        expect(body.schema).toBe('thread-debug-export/v3');
+        expect(body.runs).toHaveLength(1);
+        // A value of 16 characters or more shows its last four.
+        expect(body.runs[0]!.task_text).toBe('task *** ***v7Nk');
+      });
+
+      it('masks an env secret of the shortest length the maskers see inside a word too', async () => {
+        repayRateWindow();
+        const saved = process.env['MISTRAL_API_KEY'];
+        try {
+          delete process.env['MISTRAL_API_KEY'];
+          expect(await (await exportOf(ALL)).text(), 'control: without the env value it shows').toContain(`ref x${ENV}x`);
+          process.env['MISTRAL_API_KEY'] = ENV;
+          const text = await (await exportOf(ALL)).text();
+          expect(text).not.toContain(ENV);
+          expect(text).toContain('ref x***x');
+        } finally {
+          if (saved === undefined) delete process.env['MISTRAL_API_KEY']; else process.env['MISTRAL_API_KEY'] = saved;
+        }
+      });
+
+      it('carries a __proto__ key of a tool input with its value', async () => {
+        repayRateWindow();
+        const text = await (await exportOf(ALL)).text();
+        expect(text).toContain('"__proto__":{"payload":"kept"}');
+      });
+    });
 
     it('masks the engine\'s env secrets in the bundle, which have no credential shape', async () => {
       repayRateWindow();

@@ -6,7 +6,7 @@ vi.mock('./observability.js', () => ({
   },
 }));
 
-import { SecretStore, maskEngineEnvSecrets, SECRET_REF_PATTERN, SECRET_SHAPES, isInfraSecret, isProtectedSecretWrite, maskSecretPatterns, maskSecretsAndPatterns, matchesSecretPattern, maskCredentialInput, withoutTypedCredentials } from './secret-store.js';
+import { SecretStore, MIN_ENV_SECRET_LENGTH, maskEngineEnvSecrets, SECRET_REF_PATTERN, SECRET_SHAPES, isInfraSecret, isProtectedSecretWrite, maskSecretPatterns, maskSecretsAndPatterns, matchesSecretPattern, maskCredentialInput, withoutTypedCredentials } from './secret-store.js';
 import { MICROSOFT_OAUTH_TOKENS_KEY } from '../integrations/microsoft/vault-keys.js';
 import { JWT_SHAPE, LinearJwtRegExp, withFlags } from './jwt-scan.js';
 import { LLM_CATALOG } from './llm/catalog.js';
@@ -407,6 +407,29 @@ describe('SecretStore', () => {
       expect(store.containsSecretAsHost('x.h.example')).toBe(false);
       delete process.env['LYNOX_SECRET_TINY'];
     });
+
+    describe('exportGuard with wholeTokenBelow', () => {
+      const store = (): SecretStore => new SecretStore(undefined, mockVault([
+        ['PIN', { value: '4711', scope: 'any', ttlMs: 0 }],
+        ['LONG', { value: 'Qp4zRt8wLm2Xv7Nk', scope: 'any', ttlMs: 0 }],
+      ]));
+
+      it('masks a short value where it stands as a word and leaves it inside a word', () => {
+        const { mask, maskListed } = store().exportGuard({ wholeTokenBelow: 8 });
+        expect(mask('pin 4711, order 147112')).toBe('pin ***, order 147112');
+        expect(maskListed('pin 4711, order 147112')).toBe('pin ***, order 147112');
+      });
+
+      it('masks a value of at least that length inside a word', () => {
+        const { mask } = store().exportGuard({ wholeTokenBelow: 8 });
+        expect(mask('tokenQp4zRt8wLm2Xv7Nkend')).not.toContain('Qp4zRt8wLm2Xv7Nk');
+      });
+
+      it('without the option masks a short value inside a word too', () => {
+        const { mask } = store().exportGuard();
+        expect(mask('order 147112')).not.toContain('4711');
+      });
+    });
   });
 
   // The engine's own env secrets (env-registry rows marked `secret`) are masked in every
@@ -441,6 +464,16 @@ describe('SecretStore', () => {
       process.env['MISTRAL_API_KEY'] = mistral;
       const store = new SecretStore();
       expect(store.maskSecrets(`k=${mistral}`)).toBe('k=***efgh');
+    });
+
+    it('the export guard with wholeTokenBelow at the shortest env secret masks every env secret inside a word too', () => {
+      const env = 'zq7kp2m9'.slice(0, MIN_ENV_SECRET_LENGTH);
+      expect(env).toHaveLength(MIN_ENV_SECRET_LENGTH);
+      process.env['MISTRAL_API_KEY'] = env;
+      const store = new SecretStore(undefined, mockVault([['PIN', { value: 'wv3x', scope: 'any', ttlMs: 0 }]]));
+      const { mask, maskListed } = store.exportGuard({ wholeTokenBelow: MIN_ENV_SECRET_LENGTH });
+      expect(mask(`id a${env}b and awv3xb`)).toBe('id a***b and awv3xb');
+      expect(maskListed(`id a${env}b and awv3xb`)).toBe('id a***b and awv3xb');
     });
 
     it('keeps them mask-only: nothing lists or resolves them', () => {
