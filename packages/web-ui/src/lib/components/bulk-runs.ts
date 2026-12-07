@@ -2373,8 +2373,10 @@ export interface BulkJudgeOutliers {
 	measured: boolean;
 	flagged: { seq: number; reasons: BulkOutlierReason[] }[];
 	/** `marked`: how many of `hosts`, at its start, mark a row; absent counts as none. `seqs`: the
-	 *  verdicts that add the kind, in plan order; absent, the line offers no way to show them. */
-	spread: { kind: BulkMarkerKind; count: number; hosts: string[]; marked?: number; seqs?: number[] }[];
+	 *  verdicts that add the kind, in plan order; absent, the line offers no way to show them.
+	 *  `hostCounts`: how many verdicts add each of `hosts`, in its order; absent, the view offers no list
+	 *  of all hosts, since without the counts the one a single verdict adds does not stand out. */
+	spread: { kind: BulkMarkerKind; count: number; hosts: string[]; marked?: number; hostCounts?: number[]; seqs?: number[] }[];
 }
 
 /** How many flagged verdicts the view lists first; the count line names the rest (U-387). */
@@ -2455,6 +2457,44 @@ export function bulkOutlierSpreadParts(outliers: BulkJudgeOutliers | null | unde
 			} else if (piece !== '') parts.push({ text: piece });
 		});
 		return parts;
+	});
+}
+
+/** A host of the list behind a line of {@link bulkOutlierSpreadParts}, with how many verdicts add it. */
+export interface BulkSpreadHost { host: string; count: string }
+/** The list of every host behind a line that counts some (U-580): the button's words, and the hosts
+ *  in two groups — those that mark a row, then the others — each the rarest first, so the one a
+ *  single verdict adds stands at the top of its group. An empty group is left out. */
+export interface BulkSpreadAll {
+	show: string;
+	hide: string;
+	groups: { title: string; hosts: BulkSpreadHost[] }[];
+}
+
+/** The list of all hosts for each line of {@link bulkOutlierSpreadParts}, in the same order, or null for a
+ *  line that names every host it has already, has no hosts, or comes without the count of each. */
+export function bulkOutlierSpreadAll(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n): (BulkSpreadAll | null)[] {
+	if (!outliers) return [];
+	return outliers.spread.map((s) => {
+		if (s.kind !== 'link' && s.kind !== 'email') return null;
+		const counts = s.hostCounts;
+		if (counts === undefined || counts.length !== s.hosts.length) return null;
+		const marked = Math.min(Math.max(s.marked ?? 0, 0), s.hosts.length);
+		const others = s.hosts.length - marked;
+		// The same test as the line: it names up to so many of each, and counts the rest.
+		if (marked <= BULK_SPREAD_MARKED_SHOWN && others <= BULK_SPREAD_UNMARKED_SHOWN) return null;
+		const entries = s.hosts.map((host, i) => ({ host: visibleText(host, { inPlace: false }), n: counts[i] ?? 0, i }));
+		// The rarest first in each group; hosts added as often keep the engine's order.
+		const rarest = (list: typeof entries): BulkSpreadHost[] => [...list].sort((a, b) => a.n - b.n || a.i - b.i)
+			.map((e) => ({ host: e.host, count: i18n.tf(bulkOne('bulk.outliers.spread.all_in', e.n), { n: String(e.n) }) }));
+		const groups: BulkSpreadAll['groups'] = [];
+		if (marked > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_marked', { m: String(marked) }), hosts: rarest(entries.slice(0, marked)) });
+		if (others > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_others', { k: String(others) }), hosts: rarest(entries.slice(marked)) });
+		return {
+			show: i18n.tf(`bulk.outliers.spread.all_show_${s.kind}`, { total: String(s.hosts.length) }),
+			hide: i18n.t(`bulk.outliers.spread.all_hide_${s.kind}`),
+			groups,
+		};
 	});
 }
 
