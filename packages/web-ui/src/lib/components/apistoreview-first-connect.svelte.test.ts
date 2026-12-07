@@ -330,6 +330,18 @@ describe('a store connect the engine would refuse, whatever it carries', () => {
 		expect(q('api-connect-first-link')).toBeNull();
 	});
 
+	it('the owner, secret saved, switched off: the sentence goes while another secret is being entered, as the link would', async () => {
+		serve('owner', [{ ...shop, connect_off: 'switched_off' }]);
+		await render();
+		expect(q('api-connect-off')?.textContent).toBe(FIRST);
+		const replace = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Client-Secret ersetzen');
+		expect(replace).toBeDefined();
+		replace!.click();
+		flushSync();
+		expect(q('preset-client-secret')).not.toBeNull();
+		expect(q('api-connect-off')).toBeNull();
+	});
+
 	it('the owner, the same in English', async () => {
 		(await import('../i18n.svelte.js')).setLocale('en');
 		serve('owner', [{ ...shop, connect_off: 'switched_off' }]);

@@ -23998,17 +23998,22 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
     it.each([
       ['not_set_up', 'the lynox team has to fix this'],
       ['unconfirmed', 'could not confirm'],
+      ['not_cleared', 'only the lynox team can clear it'],
       ['not_this_store', 'start the connection again'],
     ])('%s on a self-hosted instance keeps its own text', async (why, part) => {
       repayRateWindow();
       const { cookie } = await arrange();
       mockExchangeToken.mockResolvedValue(refusedExchange);
+      mockSecretSet.mockClear();
       exchangePassFor.standIn = async () => why;
       connectOff.standIn = 'self_hosted';
       try {
-        const page = await (await call(signed(good()), cookie)).text();
+        const res = await call(signed(good()), cookie);
+        expect(res.status).toBe(502);
+        const page = await res.text();
         expect(page.toLowerCase()).toContain(part);
         expect(page).not.toContain('run by lynox');
+        expect(mockSecretSet).not.toHaveBeenCalled();
       } finally {
         exchangePassFor.standIn = null;
         connectOff.standIn = null;
