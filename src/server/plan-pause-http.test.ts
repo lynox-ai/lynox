@@ -476,12 +476,13 @@ describe('the pause is held to its takeover (real engine)', () => {
     expect(taint()).toBe('external-tool');
   });
 
-  it('a workflow\'s stamp names the one other person who answers by no pseudonym', () => {
-    expect(asksShown([{ kind: 'mandate', email: '~TEST-MANDATE-PAUSE', mandateId: 'TEST-MANDATE-PAUSE' }])).toEqual({ count: 1, name: '' });
+  it('a workflow\'s stamp counts no person a person erasure took the address of among those who answer', () => {
+    expect(asksShown([{ kind: 'mandate', email: '~TEST-MANDATE-PAUSE', mandateId: 'TEST-MANDATE-PAUSE' }])).toBeNull();
+    expect(asksShown([{ kind: 'mandate', email: '~TEST-MANDATE-PAUSE', mandateId: 'TEST-MANDATE-PAUSE' }, { kind: 'mandate', email: 'ida@example.invalid', mandateId: 'G2' }])).toEqual({ count: 1, name: 'ida@example.invalid' });
     expect(asksShown([{ kind: 'mandate', email: 'ida@example.invalid', mandateId: 'TEST-MANDATE-PAUSE' }])).toEqual({ count: 1, name: 'ida@example.invalid' });
   });
 
-  it('the stamp preview names who else answers by no pseudonym, and the confirm takes the same value', async () => {
+  it('the stamp preview counts no person a person erasure took the address of as answering, and the confirm takes the same value', async () => {
     // The grant is live once its session has been seen.
     await ask('GET', '/api/triggers', mandateCookie);
     const id = `erased-asks-${String(++n)}`;
@@ -491,7 +492,7 @@ describe('the pause is held to its takeover (real engine)', () => {
     });
     const shown = await ask('GET', `/api/tasks/${id}/stamp-preview`, ownerCookie);
     expect(shown.status).toBe(200);
-    expect(shown.json['asks']).toBe('');
+    expect(shown.json['asks'] ?? null).toBeNull();
     expect(JSON.stringify(shown.json)).not.toContain('~');
     const stamp = await ask('POST', `/api/tasks/${id}/confirm`, ownerCookie, { expect: shown.json['expect'] });
     expect([stamp.status, typeof stamp.json['confirmed_at']]).toEqual([200, 'string']);

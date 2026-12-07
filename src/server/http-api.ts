@@ -118,7 +118,7 @@ import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, shownMandateEmail, shownMandateTag, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -360,9 +360,11 @@ export const TAKEOVER_REFUSALS: Record<TakeoverRefusal | 'changed' | 'prompts' |
  * that is no one.
  */
 export function asksShown(asked: readonly RequestPrincipal[]): { count: number; name: string | null } | null {
-  const people = asked.filter((p) => p.kind === 'mandate');
+  // A person a person erasure took the address of answers nothing (their plans stay paused until
+  // taken over), so they are not counted.
+  const people = asked.filter((p) => p.kind === 'mandate' && !isErasedMandateEmail(p.email));
   if (people.length === 0) return null;
-  return { count: people.length, name: people.length === 1 && people[0]!.kind === 'mandate' ? shownMandateEmail(people[0]!.email) : null };
+  return { count: people.length, name: people.length === 1 && people[0]!.kind === 'mandate' ? people[0]!.email : null };
 }
 
 /**
@@ -3197,8 +3199,9 @@ export class LynoxHTTPApi {
     const history = this.engine?.getRunHistory();
     if (!history) return null;
     const p = await planAsks(trigger, history, liveIn(this.engine?.getMandateEnds()));
-    // The preview shows it and the confirm hashes it: both the same shown value.
-    return p !== undefined && p.kind === 'mandate' ? shownMandateEmail(p.email) : null;
+    // The preview shows it and the confirm hashes it: both the same value. A person a person
+    // erasure took the address of answers nothing: their plans stay paused until taken over.
+    return p !== undefined && p.kind === 'mandate' && !isErasedMandateEmail(p.email) ? p.email : null;
   }
 
   /** {@link #planAsksShown} with the reader in hand, without an await: for the confirm. */
@@ -3206,7 +3209,7 @@ export class LynoxHTTPApi {
     const history = this.engine?.getRunHistory();
     if (!history) return null;
     const p = planAsksWith(read, trigger, history, liveIn(this.engine?.getMandateEnds()));
-    return p !== undefined && p.kind === 'mandate' ? shownMandateEmail(p.email) : null;
+    return p !== undefined && p.kind === 'mandate' && !isErasedMandateEmail(p.email) ? p.email : null;
   }
 
   /**

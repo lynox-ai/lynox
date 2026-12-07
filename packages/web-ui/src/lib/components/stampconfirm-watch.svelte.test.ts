@@ -184,6 +184,8 @@ describe('the stamp of a plan says whom its questions reach besides the owner', 
 		const line = target.querySelector('[data-stamp-asks]');
 		expect([...line!.querySelectorAll('[data-foreign-value]')].map((b) => b.textContent)).toEqual(['gelöschte Person']);
 		expect(line?.textContent).not.toMatch(/@|~/);
+		// A fixed term, not someone's value: its box stays on one line.
+		expect(line!.querySelector('[data-foreign-value]')!.className).toContain('whitespace-nowrap');
 	});
 
 	it('shows an address past the display length whole: its end, the domain, is what says whose it is', async () => {

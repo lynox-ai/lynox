@@ -1474,8 +1474,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'erasure.step.durable_knowledge': { de: 'Wissensspeicher', en: 'durable knowledge' },
 	'erasure.step.memories_legacy': { de: 'Gedächtnis', en: 'memory' },
 	'erasure.step.memories_engine': { de: 'Gedächtnis-Index', en: 'memory index' },
-	'erasure.plans_one': { de: 'Ein Plan nennt die Person als jemanden mit Zugang. Dort steht danach „gelöschte Person“ statt ihrer Adresse.', en: 'One plan names the person as someone with access. It will then show “deleted person” instead of their address.' },
-	'erasure.plans_many': { de: '{n} Pläne nennen die Person als jemanden mit Zugang. Dort steht danach „gelöschte Person“ statt ihrer Adresse.', en: '{n} plans name the person as someone with access. They will then show “deleted person” instead of their address.' },
+	'erasure.plans_one': { de: 'Ein Plan nennt die Person, weil sie daran etwas angelegt oder geändert hat. Dort steht danach „gelöschte Person“ statt ihrer Adresse.', en: 'One plan names the person because they created or changed something in it. It will then show “deleted person” instead of their address.' },
+	'erasure.plans_many': { de: '{n} Pläne nennen die Person, weil sie daran etwas angelegt oder geändert hat. Dort steht danach „gelöschte Person“ statt ihrer Adresse.', en: '{n} plans name the person because they created or changed something in them. They will then show “deleted person” instead of their address.' },
 	'erasure.step.plan_marks': { de: 'Pläne', en: 'plans' },
 	'erasure.step.subject': { de: 'Person', en: 'person' },
 
@@ -3078,6 +3078,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'takeover.change.member_one': { de: 'Der Plan „{plan}“ läuft danach unter dem Namen von {after} statt unter dem von {before}.', en: 'The plan “{plan}” then runs under the name of {after} instead of {before}.' },
 	'takeover.connection': { de: '{name} hat {provider} mit einem eigenen Konto verbunden{account}. Nach dem Übernehmen nutzt der Plan diese Verbindung nicht mehr. Braucht er sie, verbinde das Programm selbst mit deinem Konto: in den Einstellungen unter „API-Verbindungen“ über „Neue Verbindung“. Sonst kann der Plan diesen Schritt nicht ausführen.', en: '{name} connected {provider} with an account of their own{account}. After you take over, the plan no longer uses this connection. If it needs it, connect the service yourself with your own account: in Settings under “API connections”, via “New connection”. Otherwise the plan cannot run this step.' },
 	'takeover.connection_someone': { de: 'Jemand mit Zugang', en: 'Someone with access' },
+	// A fixed term: its value box does not wrap (MarkedLine, U-574).
 	'mandate.deleted': { de: 'gelöschte Person', en: 'deleted person' },
 	'takeover.runs_as_owner': { de: 'Der Plan läuft danach unter deinem Namen.', en: 'The plan then runs under your name.' },
 	'takeover.runs_as_member.created': { de: 'Den Workflow {workflow} hat {name} angelegt, und {name} hat weiter Zugang. Darum läuft der Plan danach unter dem Namen von {name}, nicht unter deinem. Endet dieser Zugang, pausiert der Plan wieder, und du kannst ihn dann noch einmal übernehmen.', en: '{name} created the workflow {workflow} and still has access. So after you take over, the plan runs under the name of {name}, not under yours. If that access ends, the plan pauses again, and you can take it over once more.' },

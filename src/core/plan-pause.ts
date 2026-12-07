@@ -787,7 +787,9 @@ function pauseNoticeDe(entry: PausedFor, count: number, warned: 'all' | 'some' |
       ? `Eingetragenes Ende: ${dateIn(entry.endsAt, 'de')}. Ein Plan, in dem die Person etwas angelegt oder geändert hat, ist pausiert. Er läuft erst nach deiner Übernahme wieder, auch wenn der Zugang verlängert wurde.${noAdvance}`
       : `Eingetragenes Ende: ${dateIn(entry.endsAt, 'de')}. ${n} Pläne, in denen die Person etwas angelegt oder geändert hat, sind pausiert. Sie laufen erst nach deiner Übernahme wieder, auch wenn der Zugang verlängert wurde.${noAdvance}`);
   return {
-    title: fitName(noticeName(entry.email, 'de'), (name) => (count === 1 ? `⏸ Plan pausiert: Zugang von ${name}` : `⏸ ${n} Pläne pausiert: Zugang von ${name}`), PAUSE_NOTICE_TITLE_MAX),
+    title: fitName(noticeName(entry.email, 'de'), (name) => (isErasedMandateEmail(entry.email)
+      ? (count === 1 ? '⏸ Plan pausiert: Zugang einer gelöschten Person beendet' : `⏸ ${n} Pläne pausiert: Zugang einer gelöschten Person beendet`)
+      : (count === 1 ? `⏸ Plan pausiert: Zugang von ${name}` : `⏸ ${n} Pläne pausiert: Zugang von ${name}`)), PAUSE_NOTICE_TITLE_MAX),
     body,
     ...ownerOnly,
     data: Object.freeze({ pausedPlans: '1' }),
@@ -882,7 +884,9 @@ export function claimAdvanceWarnings(db: Database.Database, nowS: number = nowSe
       continue;
     }
     for (const m of members) {
-      if (m.kind !== 'mandate' || m.mandateId === undefined) continue;
+      // A person a person erasure took the address of is warned of to no one: the erasure ran
+      // only once their access had ended, and a grant revived after it pauses their plans.
+      if (m.kind !== 'mandate' || m.mandateId === undefined || isErasedMandateEmail(m.email)) continue;
       const endsAt = endOf.get(m.mandateId);
       if (endsAt === undefined || !wouldRunAt(row, endsAt)) continue;
       const key = { triggerId: row.id, mandateId: m.mandateId, endsAt };
