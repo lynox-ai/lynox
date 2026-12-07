@@ -475,6 +475,7 @@ describe('a named read whose id came escaped: the row names the id as sent, and 
     workflow: (id) => { asked.push(id); return id === 'abc' ? { id: 'abc', name: 'Workflow abc' } : undefined; },
     artifact: (id) => { asked.push(id); return id === 'abc' ? 'Artefakt abc' : undefined; },
     subject: (id) => { asked.push(id); return id === 'abc' ? 'Eintrag abc' : undefined; },
+    contact: (name) => name === 'Anna',
   };
   const rowOf = (action: string, path: string, phase = 'read'): TrailEvent => {
     const target = requestPathTarget(new URL(`http://h${path}`).pathname, [], readSegmentAsSent(action));
@@ -927,16 +928,45 @@ describe('nameReads: what a read was about, by name, resolved when the view is r
     expect(nameOf(event('GET /api/workflows/:id/steps', '/api/workflows/w/steps'))).toBeUndefined();
   });
 
-  it('names a contact by the name in its route, and a file by its path, without a lookup', () => {
+  it('names a contact by the name in its route only where the CRM knows that exact name, asking no other store', () => {
+    const asked: string[] = [];
+    const other: string[] = [];
+    const known = (names: string[]): TrailNames => ({
+      thread: (id) => { other.push(id); return undefined; }, mail: (id) => { other.push(id); return undefined; },
+      workflow: (id) => { other.push(id); return undefined; },
+      artifact: (id) => { other.push(id); return undefined; }, subject: (id) => { other.push(id); return undefined; },
+      contact: (name) => { asked.push(name); return names.includes(name); },
+    });
+    const deals = (seg: string): TrailEvent => event('GET /api/crm/contacts/:name/deals', `/api/crm/contacts/${seg}/deals`);
+    const crm = known(['Anna Muster', 'Anna  Keller']);
+    expect(nameOf(deals('Anna%20Muster'), crm)).toBe('Anna Muster');
+    expect(nameOf(event('GET /api/crm/contacts/:name/interactions', '/api/crm/contacts/Anna%20Muster/interactions'), crm)).toBe('Anna Muster');
+    // A known name that does not show as written (two spaces) is still the contact read.
+    expect(nameOf(deals('Anna%20%20Keller'), crm)).toBe('Anna Keller');
+    // Names that only show like a known one: a zero-width space, a combining grapheme joiner, a
+    // variation selector, another normal form, a Cyrillic letter, a space at the end. Not known: no name.
+    asked.length = 0;
+    for (const odd of ['Anna%E2%80%8B%20Muster', 'Anna%CD%8F%20Muster', 'Anna%EF%B8%8F%20Muster', '%D0%90nna%20Muster', 'Anna%20Muster%20']) {
+      expect(nameOf(deals(odd), crm), odd).toBeUndefined();
+    }
+    expect(nameOf(deals('M%C3%BCller'), known(['Mu\u0308ller']))).toBeUndefined();
+    // The lookup is asked for the name exactly as the handler reads it.
+    expect(asked).toContain('Anna\u200b Muster');
+    // No lookup, or one that throws: no name.
+    expect(nameOf(deals('Anna%20Muster'), { thread: () => undefined, mail: () => undefined, workflow: () => undefined })).toBeUndefined();
+    expect(nameOf(deals('Anna%20Muster'), { ...crm, contact: () => { throw new Error('crm down'); } })).toBeUndefined();
+    // A masked address is not a name, even where the CRM would answer for the placeholder.
+    expect(nameOf(deals('<address>'), known(['<address>']))).toBeUndefined();
+    // No other store was asked for any of these.
+    expect(other).toEqual([]);
+  });
+
+  it('names a file by its path, without a lookup', () => {
     const none: TrailNames = { thread: () => { throw new Error('asked'); }, mail: () => { throw new Error('asked'); }, workflow: () => { throw new Error('asked'); } };
-    expect(nameOf(event('GET /api/crm/contacts/:name/deals', '/api/crm/contacts/Anna%20Muster/deals'), none)).toBe('Anna Muster');
-    expect(nameOf(event('GET /api/crm/contacts/:name/interactions', '/api/crm/contacts/Anna%20Muster/interactions'), none)).toBe('Anna Muster');
     expect(nameOf(event('GET /api/files/read', '/api/files/read?path=docs%2Fangebot.md'), none)).toBe('docs/angebot.md');
     expect(nameOf(event('GET /api/files/download', '/api/files/download?path=a.pdf'), none)).toBe('a.pdf');
     // Only the `path` value names the file, wherever it stands in the query.
     expect(nameOf(event('GET /api/files/read', '/api/files/read?other=x&path=a.md'), none)).toBe('a.md');
-    // A masked address is not a name.
-    expect(nameOf(event('GET /api/crm/contacts/:name/deals', '/api/crm/contacts/<address>/deals'), none)).toBeUndefined();
     expect(nameOf(event('GET /api/files/read', '/api/files/read'), none)).toBeUndefined();
   });
 

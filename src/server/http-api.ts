@@ -11746,6 +11746,8 @@ export class LynoxHTTPApi {
       })), { complete });
       // An artifact's title, read once per artifact for this answer.
       const artifactTitles = new Map<string, string | undefined>();
+      // Whether the CRM knows a contact of a name, asked once per name for this answer.
+      const contactKnown = new Map<string, boolean>();
       // What each read was about, by name, looked up for this answer only (never stored in a row).
       const history = engine.getRunHistory();
       const named = nameReads(entries, {
@@ -11754,6 +11756,15 @@ export class LynoxHTTPApi {
           return artifactTitles.get(id);
         },
         subject: (id) => engine.getSubjectStore()?.getSubject(id)?.name,
+        contact: (name) => {
+          if (!contactKnown.has(name)) {
+            // A CRM that cannot answer now names nothing, and is not asked again for this answer.
+            let known = false;
+            try { known = engine.getCRM()?.hasName(name) === true; } catch { known = false; }
+            contactKnown.set(name, known);
+          }
+          return contactKnown.get(name) === true;
+        },
         thread: (id) => engine.getThreadStore()?.getThread(id)?.title,
         mail: (id) => engine.getInboxRuntime()?.state.getItem(id)?.subject,
         workflow: (id) => {

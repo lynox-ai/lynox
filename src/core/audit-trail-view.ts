@@ -718,6 +718,11 @@ export interface TrailNames {
   artifact?(id: string): string | undefined;
   /** A knowledge entry's name (a person, an organisation, a project …), read at its footprint. */
   subject?(id: string): string | undefined;
+  /**
+   * Whether a contact of exactly this name is known to the CRM (a contact, a deal or an
+   * interaction under it): existence only, nothing of it read. A contact read is named only then.
+   */
+  contact?(name: string): boolean;
   /** A chat's title. */
   thread(id: string): string | undefined;
   /** A mail's subject in the inbox. */
@@ -815,7 +820,10 @@ function nameOf(action: string, target: string | null, names: TrailNames): strin
   const key = piece === undefined || piece === '' ? undefined : decoded(piece);
   if (key === undefined) return undefined;
   switch (named.kind) {
-    case 'contact': return shownName(key);
+    // Named by the name asked for only where the CRM knows a contact of exactly that name: its
+    // lookup compares exactly, so a name that only shows like one (a hidden or combining character,
+    // another normal form, a look-alike letter) names nothing.
+    case 'contact': return names.contact?.(key) === true ? shownName(key) : undefined;
     case 'artifact': return shownName(names.artifact?.(key));
     case 'subject': return shownName(names.subject?.(key));
     case 'thread': return shownName(names.thread(key));
@@ -840,6 +848,7 @@ export function nameReads(entries: readonly TrailEntry[], names: TrailNames): Tr
     thread: (id) => { try { return names.thread(id); } catch { return undefined; } },
     mail: (id) => { try { return names.mail(id); } catch { return undefined; } },
     workflow: (id) => { try { return names.workflow(id); } catch { return undefined; } },
+    contact: (name) => { try { return names.contact?.(name) === true; } catch { return false; } },
   };
   const named = <E extends TrailStep | TrailEvent>(e: E): E => {
     if (e.kind !== 'event' || (e.phase !== 'read' && e.phase !== 'refused')) return e;
