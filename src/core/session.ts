@@ -2410,8 +2410,11 @@ export class Session {
     //
     // Strictly one-way: a compaction may keep the gate armed, never disarm it.
     const taintedBeforeCompaction = this.agent?.conversationSawUntrusted ?? false;
+    // Whether the taint is outside content or only the shell's own output: the shell's question
+    // after outside content reads the first, and a compaction must not turn the second into it.
+    const foreignBeforeCompaction = this.agent?.conversationSawForeign ?? true;
     const rearmTaint = (): void => {
-      if (taintedBeforeCompaction) this.agent?.restoreConversationTaint();
+      if (taintedBeforeCompaction) this.agent?.restoreConversationTaint(foreignBeforeCompaction);
     };
     // Debug-export Tier 2: capture the triggering occupancy AND the active run id
     // BEFORE the summary run below mutates the agent's last-usage anchor and (via
@@ -3147,10 +3150,11 @@ export class Session {
   private _rebuildAgentKeepingConversation(): void {
     const messages = this.saveMessages();
     const tainted = this.agent?.conversationSawUntrusted ?? false;
+    const foreign = this.agent?.conversationSawForeign ?? true;
     const searched = this.agent?.heldProviderSearch() ?? false;
     this._createAgent();
     this.loadMessages(messages);
-    if (tainted) this.agent?.restoreConversationTaint();
+    if (tainted) this.agent?.restoreConversationTaint(foreign);
     // Likewise a server tool the provider ran (its web search), whose blocks the context window
     // may have dropped.
     if (searched) this.agent?.restoreProviderSearch();

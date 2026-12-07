@@ -522,12 +522,13 @@ describe('bash after outside content: a command no rule names is asked about, an
     expect(tool.calls).toEqual([]);
   });
 
-  it('a command a rule of its own names keeps that rule, and only a sending one gets the sentence', async () => {
+  it('a command a rule of its own names keeps that rule\'s question, without the outside-content label or the sentence', async () => {
     const ask = asker('deny');
     const agent = agentOf({ tools: [bash()], promptUser: ask.fn });
     agent.noteUntrustedData();
     await call(agent, 'bash', { command: 'rm -rf build' });
     expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]!.question).toContain('rm -rf build');
     expect(ask.asked[0]!.question).not.toContain(LABEL);
     expect(ask.asked[0]!.question).not.toContain(SENTENCE);
   });

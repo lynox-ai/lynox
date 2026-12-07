@@ -25,6 +25,18 @@ export interface UntrustedSignals {
   readonly sawExternalContentTool?: boolean | undefined;
   /** DK.1 F5: this CONVERSATION has ingested untrusted content (sticky across turns). */
   readonly conversationSawUntrusted?: boolean | undefined;
+  /** This conversation read outside content other than a shell command's own output (sticky). */
+  readonly conversationSawForeign?: boolean | undefined;
+}
+
+/**
+ * Whether what these signals hand over is outside content other than a shell command's own
+ * output, the taint the shell's question reads. Without the field every signal counts, which asks
+ * more, never less.
+ */
+export function sawForeignContent(signals: UntrustedSignals): boolean {
+  if (signals.conversationSawForeign !== undefined) return signals.conversationSawForeign;
+  return deriveTurnUntrusted(signals);
 }
 
 /**

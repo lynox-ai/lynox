@@ -21,7 +21,7 @@ import { isHumanInTheLoopTool } from './human-in-the-loop.js';
 import type { PromptBudget } from './prompt-budget.js';
 import { withCurrentTimePrefix, GROUNDING_PROMPT_BLOCK } from '../core/prompts.js';
 import { withNoWebSentence } from '../core/sub-agent-web.js';
-import { describeTurnUntrusted } from '../core/untrusted-signals.js';
+import { describeTurnUntrusted, sawForeignContent } from '../core/untrusted-signals.js';
 import type { UntrustedCause, UntrustedSignals } from '../core/untrusted-signals.js';
 import { ConversationGrants } from '../core/conversation-grants.js';
 import { escapeHiddenInJson, stripHidden } from '../core/hidden-text.js';
@@ -92,6 +92,14 @@ export interface RunTaint {
   seeded: UntrustedCause;
   earned: UntrustedCause;
   /**
+   * Set while what armed the run is only a shell command's own output: the caller's taint, or a
+   * step's, came from `bash` and from nothing that read outside content. The steps then start with
+   * their latch armed but their shell's question after outside content off ({@link runForeign}).
+   * Cleared for good by the first seed or step that read outside content. Absent means outside
+   * content (or nothing): a run built without knowing asks more, never less.
+   */
+  shellOnly?: true;
+  /**
    * The run's LIVE step agents — registered at spawn, removed in the spawn's
    * finally. Same-phase PARALLEL siblings are all spawned before any of them
    * folds (runner.ts `Promise.allSettled`), so the spawn-time seed alone leaves
@@ -134,7 +142,7 @@ export interface RunTaint {
 /** A live step agent the run can arm mid-flight — the one capability the
  *  cross-sibling push needs. */
 export interface TaintPeer {
-  restoreConversationTaint(): void;
+  restoreConversationTaint(foreign?: boolean): void;
 }
 
 /** Build a run's taint accumulator, seeded from the calling agent (or clean when headless). */
@@ -149,6 +157,7 @@ export function newRunTaint(caller?: (UntrustedSignals & {
   readonly onOriginRefused?: ((refusal: import('../core/origin-notices.js').OriginRefusal) => void) | undefined;
 }) | undefined): RunTaint {
   const taint: RunTaint = { seeded: caller ? describeTurnUntrusted(caller) : 'none', earned: 'none' };
+  if (caller !== undefined && taint.seeded !== 'none' && !sawForeignContent(caller)) taint.shellOnly = true;
   if (caller?.conversationGrants !== undefined) taint.grants = caller.conversationGrants;
   if (caller?.ownerKnown !== undefined) taint.ownerKnown = caller.ownerKnown;
   if (caller?.searchResultAddresses !== undefined) taint.searchResults = caller.searchResultAddresses;
@@ -196,15 +205,25 @@ export function runTaintArmed(taint: RunTaint): boolean {
   return taint.seeded !== 'none' || taint.earned !== 'none';
 }
 
+/** Whether the run is armed by outside content, not only by a shell command's own output. */
+export function runForeign(taint: RunTaint): boolean {
+  return runTaintArmed(taint) && taint.shellOnly !== true;
+}
+
 /**
  * Fold a finished step's signals into the run accumulator. Only causes the step
  * EARNED itself (marker / external-tool) escalate; 'conversation' is what our own
  * seed reflects back off a fresh step agent and carries no new information.
  */
 export function noteStepTaint(taint: RunTaint, stepAgent: UntrustedSignals): void {
+  const wasArmed = runTaintArmed(taint);
   const cause = describeTurnUntrusted(stepAgent);
   if (cause === 'marker') taint.earned = 'marker';
   else if (cause === 'external-tool' && taint.earned !== 'marker') taint.earned = 'external-tool';
+  // Outside content clears the shell-only mark for good; a step that armed a clean run with its
+  // shell alone sets it.
+  if (runTaintArmed(taint) && sawForeignContent(stepAgent)) delete taint.shellOnly;
+  else if (!wasArmed && runTaintArmed(taint)) taint.shellOnly = true;
 }
 
 /**
@@ -226,8 +245,10 @@ export function noteStepTaint(taint: RunTaint, stepAgent: UntrustedSignals): voi
  */
 export function noteStepTaintLive(taint: RunTaint, stepAgent: UntrustedSignals): void {
   const wasArmed = runTaintArmed(taint);
+  const wasForeign = runForeign(taint);
   noteStepTaint(taint, stepAgent);
-  if (!wasArmed && runTaintArmed(taint) && taint.live) {
+  // Again when a run armed by a shell alone reads outside content: its siblings' shells ask from then on.
+  if (((!wasArmed && runTaintArmed(taint)) || (!wasForeign && runForeign(taint))) && taint.live) {
     for (const peer of taint.live) {
       // Per-peer isolation: a throwing peer must not leave the REMAINING
       // siblings unarmed — the transition fires exactly once (`earned` is set
@@ -236,7 +257,7 @@ export function noteStepTaintLive(taint: RunTaint, stepAgent: UntrustedSignals):
       // EMITTING step's stream handler. Unreachable for real Agents (the
       // restore is a boolean set), guarded because the failure direction is
       // silent under-tainting.
-      try { peer.restoreConversationTaint(); } catch { /* arm the rest */ }
+      try { peer.restoreConversationTaint(runForeign(taint)); } catch { /* arm the rest */ }
     }
   }
 }
@@ -1142,7 +1163,7 @@ export async function spawnViaAgent(
   // step inherited the taint, it did not read external content itself, and the
   // run-scoped marker is what the review chip REPORTS as the cause.
   if (runTaint && runTaintArmed(runTaint)) {
-    agent.restoreConversationTaint();
+    agent.restoreConversationTaint(runForeign(runTaint));
   }
   const timeoutMs = stepTimeout.ms;
   stepTimeout.start(() => { agent.abort(); });
@@ -1653,7 +1674,7 @@ export async function spawnInline(
   // step inherited the taint, it did not read external content itself, and the
   // run-scoped marker is what the review chip REPORTS as the cause.
   if (runTaint && runTaintArmed(runTaint)) {
-    agent.restoreConversationTaint();
+    agent.restoreConversationTaint(runForeign(runTaint));
   }
   const timeoutMs = stepTimeout.ms;
   stepTimeout.start(() => { agent.abort(); });

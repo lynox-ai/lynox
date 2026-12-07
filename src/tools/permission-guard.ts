@@ -669,7 +669,7 @@ export function isDangerousDetailed(toolName: string, input: unknown, autonomy?:
   const signal = _decideDanger(toolName, input, autonomy, entry, runId, contract, parentProvider, language, writeTarget, afterForeign);
   // Observed against the FINAL decision: a call a contract lets
   // through runs without a question, and is recorded as one that does.
-  observeBashProof(toolName, input, autonomy, signal?.warning ?? null, runId);
+  observeBashProof(toolName, input, autonomy, signal?.warning ?? null, runId, signal?.afterForeign === true);
   return signal;
 }
 
@@ -731,7 +731,7 @@ function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel
  * security log, and it is left out of the content-free aggregate the control plane can
  * read, so it stays on the instance.
  */
-function observeBashProof(toolName: string, input: unknown, autonomy: AutonomyLevel | undefined, warning: string | null, runId: string | undefined): void {
+function observeBashProof(toolName: string, input: unknown, autonomy: AutonomyLevel | undefined, warning: string | null, runId: string | undefined, afterForeign = false): void {
   if (toolName !== 'bash' || autonomy !== 'autonomous') return;
   if (!channels.securityFlagged.hasSubscribers) return;
   if (!input || typeof input !== 'object' || !('command' in input)) return;
@@ -746,7 +746,9 @@ function observeBashProof(toolName: string, input: unknown, autonomy: AutonomyLe
       readRoots: READ_ONLY_ROOTS,
       isSensitive: (realPath) => isSensitivePath(realPath),
     });
-  const current = !warning ? 'free' : warning.includes('[BLOCKED') ? 'blocked' : 'asks';
+  // A question asked only because the conversation read outside content is its own word: the
+  // record compares the proof with what the command's own rules decide.
+  const current = !warning ? 'free' : warning.includes('[BLOCKED') ? 'blocked' : afterForeign ? 'asks-foreign' : 'asks';
   channels.securityFlagged.publish({
     event_type: BASH_OBSERVE_EVENT,
     tool_name: 'bash',

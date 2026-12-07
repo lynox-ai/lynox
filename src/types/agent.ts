@@ -477,12 +477,16 @@ export interface IAgent {
    *  propagate a shared-Memory child's taint onto the parent. Arms the run-scoped
    *  marker AND the sticky conversation latch; use {@link restoreConversationTaint}
    *  when only the latter is true. */
-  noteUntrustedData?(): void;
+  noteUntrustedData?(foreign?: boolean): void;
   /** Arm ONLY the sticky conversation latch. The gate is the same either way (both OR into
    *  `deriveTurnUntrusted`) — the difference is what gets REPORTED: the review chip names the
    *  cause, so arming the marker for a taint that was merely inherited tells the operator this
    *  turn read something external when nothing did. */
-  restoreConversationTaint?(): void;
+  restoreConversationTaint?(foreign?: boolean): void;
+  /** Whether this conversation read outside content other than a shell command's own output; the
+   *  shell's question after outside content reads it. `foreign` on the two setters above says
+   *  whether what they hand over is such content (default: it is). */
+  readonly conversationSawForeign?: boolean | undefined;
   /** The current tool batch as an identity, undefined outside one. A write approval sends in
    *  this batch only (`http_request`). */
   approvalBatch?(): object | undefined;

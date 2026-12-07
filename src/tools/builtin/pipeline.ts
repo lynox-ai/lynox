@@ -17,7 +17,7 @@ import { asksOnlyViaAskUser, isSchedulableWorkflow } from '../../orchestrator/hu
 import { withWorkflowDefaults, workflowAwaitsStampResult, workflowStampState } from '../../core/workflow-stamp.js';
 import { bindWorkflowParameters } from '../../orchestrator/workflow-params.js';
 import { applyModifications, type StepModification } from '../../orchestrator/workflow-edit.js';
-import { DEFAULT_STEP_TIMEOUT_MS, undeclaredInlineStepTier, newRunTaint, runGrantSet, chatOriginOf, type RunTaint, type SubAgentPromptHandles } from '../../orchestrator/runtime-adapter.js';
+import { DEFAULT_STEP_TIMEOUT_MS, undeclaredInlineStepTier, newRunTaint, runGrantSet, runTaintArmed, chatOriginOf, type RunTaint, type SubAgentPromptHandles } from '../../orchestrator/runtime-adapter.js';
 import { CreatedDocuments } from '../../core/created-documents.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import type { UntrustedCause } from '../../core/untrusted-signals.js';
@@ -1416,6 +1416,8 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
       // wrapped marker) land a re-run step's durable write as active. Found
       // independently by two review lenses on this PR.
       const retryTaint = newRunTaint(deps.parentAgent);
+      // Armed by a shell alone only if both the caller and the original run were (or were clean).
+      const callerShellOnly = !runTaintArmed(retryTaint) || retryTaint.shellOnly === true;
       if (prev.runTaint) {
         const prevEarned = prev.runTaint.earned;
         if (prevEarned === 'marker' || prevEarned === 'external-tool') {
@@ -1430,6 +1432,9 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
         if (retryTaint.seeded === 'none') {
           retryTaint.seeded = prev.runTaint.seeded;
         }
+        const prevShellOnly = !runTaintArmed(prev.runTaint) || prev.runTaint.shellOnly === true;
+        if (runTaintArmed(retryTaint) && callerShellOnly && prevShellOnly) retryTaint.shellOnly = true;
+        else delete retryTaint.shellOnly;
       }
       // The grants follow the same reasoning: the re-run steps read the cached steps' outputs, so
       // what those steps fetched enters the set of the conversation retrying the run (PRD

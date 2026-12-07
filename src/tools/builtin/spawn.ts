@@ -12,7 +12,7 @@ import { Agent, ContinuationLoopError, RunAbortedError, ToolCallImitationError, 
 import { copyToolContext } from '../../core/tool-context.js';
 import { loopGuardStopReason } from '../../core/loop-guard-stop.js';
 import { isInputRequired } from '../../core/input-required.js';
-import { describeTurnUntrusted } from '../../core/untrusted-signals.js';
+import { describeTurnUntrusted, sawForeignContent } from '../../core/untrusted-signals.js';
 import type { AgentConfig } from '../../types/index.js';
 import { loadConfig } from '../../core/config.js';
 import { getPricing } from '../../core/pricing.js';
@@ -1956,10 +1956,13 @@ async function executeThinker(
     // this turn read something external when nothing did. `agent.ts` says as much where it
     // introduces `restoreConversationTaint` for exactly this distinction.
     const parentCause = describeTurnUntrusted(parentAgent);
+    // Whether it is outside content or only the shell's own output travels with it: the child's
+    // shell asks after the first, not after the second.
+    const parentForeign = sawForeignContent(parentAgent);
     if (parentCause === 'conversation') {
-      childAgent.restoreConversationTaint?.();
+      childAgent.restoreConversationTaint?.(parentForeign);
     } else if (parentCause !== 'none') {
-      childAgent.noteUntrustedData();
+      childAgent.noteUntrustedData(parentForeign);
     }
 
     // Private mode reaches the child too. It is spawned from the chat but does not run as it, so
@@ -2014,10 +2017,10 @@ async function executeThinker(
         // `noteUntrustedData` optionally, so partial IAgent implementations have
         // precedent). Fall back to the coarser signal: over-tainting the parent's
         // run marker is the safe direction; losing the taint is not.
-        if (parentAgent.restoreConversationTaint) parentAgent.restoreConversationTaint();
-        else parentAgent.noteUntrustedData?.();
+        if (parentAgent.restoreConversationTaint) parentAgent.restoreConversationTaint(sawForeignContent(childAgent));
+        else parentAgent.noteUntrustedData?.(sawForeignContent(childAgent));
       } else if (childCause !== 'none') {
-        parentAgent.noteUntrustedData?.();
+        parentAgent.noteUntrustedData?.(sawForeignContent(childAgent));
       }
     }
 
