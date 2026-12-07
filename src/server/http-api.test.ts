@@ -1819,6 +1819,17 @@ describe('LynoxHTTPApi', () => {
       expect(hits).toEqual(['src/server/http-api.ts']);
     });
 
+    it('takes the verdicts a page showed from the owner only', async () => {
+      repayRateWindow();
+      const send = (token: string): Promise<Response> => fetch(`${baseUrl}/api/bulk/runs/TEST-RUN/seen`, {
+        method: 'POST', headers: { cookie: `lynox_session=${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs: [0] }),
+      });
+      const asMandate = await send(webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token);
+      expect(asMandate.status).toBe(403);
+      expect(((await asMandate.json()) as { error: string }).error).toContain('Only the owner');
+      expect((await send(webUiLoginSession(TEST_SECRET, null)!.token)).status).not.toBe(403);
+    });
+
     it('takes a target out of a bulk run, or puts it back, for the owner only', async () => {
       repayRateWindow();
       const mandate = webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token;
@@ -16274,6 +16285,16 @@ describe('LynoxHTTPApi', () => {
       expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51 });
       expect(await seenOf()).toEqual({ seen: 2, judged: 51, firstRunMax: 50, capped: true });
       for (const bad of [[], [-1], ['0'], [0.5], 'x', Array.from({ length: 501 }, (_, i) => i)]) expect((await mark(bad)).status).toBe(400);
+      // Approved for its probe, the run still takes the verdicts its page shows, and stays held.
+      expect(bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)!, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
+      expect((await mark([1])).status).toBe(200);
+      expect(await seenOf()).toEqual({ seen: 3, judged: 51, firstRunMax: 50, capped: true });
+      // Once the run is over, nothing is stamped.
+      bulkLedger.setPhase(id, ['approved'], 'writing');
+      bulkLedger.setPhase(id, ['writing'], 'done');
+      const over = await mark([4]);
+      expect(over.status).toBe(409);
+      expect(await over.json()).toMatchObject({ code: 'wrong_phase' });
       expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ seqs: [0] }) })).status).toBe(404);
       // The refusal carries the engine's block, so the page can say how far the run may go.
       const firstRun = { max: 50, missing: ['/products/'] };

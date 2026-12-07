@@ -1702,14 +1702,15 @@ function requestIsTls(req: IncomingMessage, trustProxy: boolean): boolean {
   return proto === 'https';
 }
 
+/** Why a judged run is not approved or resumed past the first judged run's size on its host and form. */
+export const BULK_FIRST_JUDGED_RUN =
+  `A judged run writes to at most ${String(FIRST_JUDGED_RUN_MAX)} targets of a kind on a host until an earlier judged run there was approved for at most ${String(FIRST_JUDGED_RUN_MAX)}, and every one of its verdicts was shown on the run's page. Approve this one for at most ${String(FIRST_JUDGED_RUN_MAX)}, or look through such a run first.`;
 /**
  * Why an external run is not approved or resumed for more than one target, and what to do
  * next. The model reads refusals and takes a rule from them, so the sentence says exactly
  * when a run stays at one target (`probeHolds`): a probe is per host, verb and kind of entry,
  * and an unchecked change needs a probe of its own run, written to an unchecked target.
  */
-export const BULK_FIRST_JUDGED_RUN =
-  'A judged run writes to at most 50 targets of a kind on a host until an earlier judged run there was approved for at most 50, and every one of its verdicts was shown in the preview. Approve this one for at most 50, or look through such a run first.';
 export const BULK_PROBE_REQUIRED =
   'This run writes one target first. Approve it with maxTargets 1, check that target at the provider, confirm the ' +
   'probe, then resume with more. One probe covers one kind of entry changed in one way, so a run that changes ' +
@@ -11728,7 +11729,7 @@ export class LynoxHTTPApi {
         // How many of a judged run's verdicts the owner's preview showed: a run above the first-run
         // size on a host and form needs an earlier one there whose verdicts were all seen.
         judgeSeen: status.judge !== null
-          ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: status.phase === 'previewed' && ledger.firstRunCapped(params['id']!) }
+          ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ['previewed', 'approved', 'writing'].includes(status.phase) && ledger.firstRunCapped(params['id']!) }
           : null,
         // A Shopify list has no page address: what is read is the store's GraphQL endpoint, with
         // the engine's own documents. It stands here so the owner sees where the read goes. A stored
@@ -12011,7 +12012,7 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, withBinding(out.status));
     }, ownerOnly('approve a bulk run')));
 
-    // The owner's preview reports the verdicts it showed. Owner only: what counts as seen is what
+    // The owner's page reports the verdicts it showed. Owner only: what counts as seen is what
     // the owner saw, and it opens the way past the first judged run on a host and form.
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/seen', async (_req, res, params, body) => {
       const ledger = bulkLedger(res);

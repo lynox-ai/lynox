@@ -60,6 +60,8 @@ let failIds: Record<string, 'status' | 'throw'>;
 let viewerOf: 'owner' | 'mandate';
 // The verdicts the engine counts as seen, as the page's reports add them.
 let seenCount: number;
+// The next seen reports the engine refuses.
+let seenFails: number;
 
 beforeEach(() => {
 	target = document.createElement('div');
@@ -77,6 +79,7 @@ beforeEach(() => {
 	failIds = {};
 	viewerOf = 'owner';
 	seenCount = 0;
+	seenFails = 0;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -89,6 +92,7 @@ beforeEach(() => {
 			const m = /\/targets\/(\d+)\/deselect$/.exec(u);
 			if (m && refuseDeselect !== null) return reply({ error: 'engine English', code: refuseDeselect }, 409);
 			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove }, 409);
+			if (u.endsWith('/seen') && seenFails > 0) { seenFails--; return reply({ error: 'engine English' }, 500); }
 			if (u.endsWith('/seen')) {
 				const seqs = (body as { seqs: number[] }).seqs;
 				seenCount += seqs.length;
@@ -3004,6 +3008,35 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		buttonByText(t('bulk.approve.approve'))!.click();
 		await settle();
 		expect(target.textContent).toContain(t('bulk.approve.refused.first_judged_run'));
+	});
+
+	it('sends a refused report again with the next row that comes on screen', async () => {
+		run = judged();
+		seenFails = 1;
+		await render();
+		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		report!([{ target: rows[0]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		report!([{ target: rows[1]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }, { seqs: [1, 3] }]);
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '2', m: '3' })} ${tf('bulk.approve.first_run', { max: '50' })}`);
+	});
+
+	it('shows the count and the first run\'s most at the probe, and reports what the probe page shows', async () => {
+		run = judged({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, maxTargets: 1,
+			probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false } });
+		await render();
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '0', m: '3' })} ${tf('bulk.approve.first_run', { max: '50' })}`);
+		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('50');
+		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		expect(rows.length).toBeGreaterThan(0);
+		report!([{ target: rows[0]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).length).toBe(1);
 	});
 
 	it('reports nothing for a run without a judge', async () => {

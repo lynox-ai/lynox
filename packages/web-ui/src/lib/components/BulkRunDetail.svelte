@@ -107,14 +107,15 @@
 			method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
 		});
 		// A refused or lost report is sent again with the next row that comes on screen.
-		if (!r.ok) { for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); } return; }
+		// Only while the page still shows that run: another run's queue must not take its numbers.
+		if (!r.ok) { if (seenRun === id) for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); } return; }
 		if (run?.id === id && run.judgeSeen && typeof r.body.seen === 'number' && typeof r.body.judged === 'number') {
 			run = { ...run, judgeSeen: { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged } };
 		}
 		if (seenQueued.size > 0) seenTimer = setTimeout(() => void sendSeen(), 400);
 	}
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
-		if (run === null || !approving || !run.judgeSeen) return;
+		if (run === null || !seenReports || !run.judgeSeen) return;
 		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); }
 		for (const e of entries) {
 			const seq = Number((e.target as HTMLElement).dataset['seq']);
@@ -122,6 +123,11 @@
 		}
 		if (seenQueued.size > 0 && seenTimer === null) seenTimer = setTimeout(() => void sendSeen(), 400);
 	}
+	// Nothing is reported once the page is gone: the pending send and the watch end with it.
+	$effect(() => () => {
+		if (seenTimer !== null) clearTimeout(seenTimer);
+		seenObserver?.disconnect();
+	});
 	/** Watch a target row for coming on screen; a no-op where the browser has no observer. */
 	function seenRow(node: HTMLElement): { destroy(): void } {
 		if (typeof IntersectionObserver === 'undefined') return { destroy() {} };
@@ -614,8 +620,8 @@
 			const kind = bulkResumeKind(run);
 			const body: Record<string, unknown> = { checksum: run.checksum };
 			if (kind === 'max') {
-				const max = bulkResumeMax(maxTargets, run.maxTargets, bulkWriting(run));
-				if (max === null) return tf('bulk.resume.max_more', { max: String(run.maxTargets ?? 0), all: String(bulkWriting(run)) });
+				const max = bulkResumeMax(maxTargets, run.maxTargets, bulkApproveMost(run));
+				if (max === null) return tf('bulk.resume.max_more', { max: String(run.maxTargets ?? 0), all: String(bulkApproveMost(run)) });
 				body['maxTargets'] = max;
 			} else if (kind !== 'write' && kind !== 'check') {
 				return loadFailedText();
@@ -734,6 +740,9 @@
 	const conflictsText = $derived(run ? bulkConflictsText(run, i18n) : null);
 	const shopify = $derived(bulkIsShopifyHost(host));
 	const approving = $derived(run !== null && run.phase === 'previewed' && run.kind === 'apply');
+	/** Where the page reports the verdicts it shows: a judged run's preview, and the run once approved,
+	 *  whose verdicts no longer change — the probe and the resume past the first run's size read them. */
+	const seenReports = $derived(run !== null && run.kind === 'apply' && (run.phase === 'previewed' || run.phase === 'approved' || run.phase === 'writing'));
 	// An undo the owner approves lists its targets as a write does (U-466): each product and the value
 	// it gets back. The entries it deletes are listed apart, in the box under the approval, so its table
 	// leaves them out.
@@ -879,6 +888,9 @@
 {#snippet ruleOrigin(step: 'start' | 'restart' | 'approve')}{#if run?.ruleFromArtifact}{@const title = bulkArtifactTitle(run.ruleFromArtifact.title)}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-from-artifact"><MarkedLine text={title !== null ? tf(bulkRuleFromArtifactKey(step, true), { title: shownValue(title) }) : t(bulkRuleFromArtifactKey(step, false))} mono={false} /></p>{:else}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-drafted">{t(`bulk.${step}.rule_drafted`)}</p>{/if}{/snippet}
 {#snippet sentence(parts: BulkSentencePart[], fields: readonly string[])}{#each parts as part, i (i)}{#if 'slot' in part}{@render fieldNames(fields)}{:else}{part.text}{/if}{/each}{/snippet}
 <!-- The way on after an undo refused as stale: the page of the run it takes back. -->
+<!-- Of a judged run's verdicts, how many the page has shown; until an earlier judged run on this host
+     and form had every one seen, the run goes to at most the first run's size. -->
+{#snippet judgeSeenLine()}{#if run?.judgeSeen}<p class="text-sm" data-testid="bulk-judge-seen">{tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>{/if}{/snippet}
 {#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
      spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“
@@ -1390,13 +1402,14 @@
 						{/if}
 						{#if resumeKind === 'max'}
 							<div class="text-sm space-y-1">
+								{@render judgeSeenLine()}
 								<label class="flex flex-wrap items-center gap-2">
 									{t('bulk.probe.in_total')}
-									<input type="number" class={inputClass} min={(run.maxTargets ?? 0) + 1} max={bulkWriting(run)} bind:value={maxTargets} aria-invalid={bulkResumeMax(maxTargets, run.maxTargets, bulkWriting(run)) === null} />
+									<input type="number" class={inputClass} min={(run.maxTargets ?? 0) + 1} max={bulkApproveMost(run)} bind:value={maxTargets} aria-invalid={bulkResumeMax(maxTargets, run.maxTargets, bulkApproveMost(run)) === null} />
 									{t('bulk.probe.targets')}
 								</label>
-								{#if bulkResumeMax(maxTargets, run.maxTargets, bulkWriting(run)) === null}
-									<p class="text-danger">{tf('bulk.resume.max_more', { max: String(run.maxTargets ?? 0), all: String(bulkWriting(run)) })}</p>
+								{#if bulkResumeMax(maxTargets, run.maxTargets, bulkApproveMost(run)) === null}
+									<p class="text-danger">{tf('bulk.resume.max_more', { max: String(run.maxTargets ?? 0), all: String(bulkApproveMost(run)) })}</p>
 								{/if}
 							</div>
 						{/if}
@@ -1414,7 +1427,7 @@
 							<p class="text-sm" data-testid="bulk-resume-window">{resumeText.allows ? `${resumeWords!.window} ` : resumeWords!.window}{#if resumeText.allows}{@render hostText(resumeText.allows)}{/if}</p>
 						{/if}
 						<div class="flex flex-wrap gap-2">
-							<button type="button" class={btnPrimary} disabled={busy || (resumeKind === 'max' && bulkResumeMax(maxTargets, run.maxTargets, bulkWriting(run)) === null)} onclick={resume}>{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
+							<button type="button" class={btnPrimary} disabled={busy || (resumeKind === 'max' && bulkResumeMax(maxTargets, run.maxTargets, bulkApproveMost(run)) === null)} onclick={resume}>{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
 							<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 						</div>
 					{/if}
@@ -1455,7 +1468,7 @@
 					{#if run.judgeSeen}
 						<!-- Of the verdicts, how many the page has shown; until an earlier judged run on this host
 						     and form had every one seen, the approval goes to at most the first run's size. -->
-						<p class="text-sm" data-testid="bulk-judge-seen">{tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>
+						{@render judgeSeenLine()}
 					{/if}
 					{#if host !== null && !run.probeConfirmed}
 						<!-- With one target to write, the first is the whole run: nothing is left to approve after it. -->
@@ -1509,9 +1522,10 @@
 						<input type="checkbox" bind:checked={probeOk} class="mt-1" />
 						<span data-testid="bulk-probe-confirm">{@render placed(run.probe.fields.length > 0 ? 'bulk.probe.confirm' : 'bulk.probe.confirm_whole')}{#if run.probe.widens === true}{SENTENCE_GAP}{@render placed('bulk.probe.confirm_measured')}{/if}</span>
 					</label>
+					{@render judgeSeenLine()}
 					<label class="flex items-center gap-2 text-sm">
 						{t('bulk.probe.in_total')}
-						<input type="number" class={inputClass} min="1" max={bulkWriting(run)} bind:value={maxTargets} />
+						<input type="number" class={inputClass} min="1" max={bulkApproveMost(run)} bind:value={maxTargets} />
 						{t('bulk.probe.targets')}
 					</label>
 					<div class="flex flex-wrap gap-2">

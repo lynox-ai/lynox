@@ -2664,6 +2664,13 @@ describe('approving a Shopify run', () => {
     ledger.halt(id, BULK_HALT_REASONS.maxTargets);
     expect(ledger.probeKey(id)).not.toBeNull();
     expect(ledger.probeWidens(id)).toBe(false);
+    // The first judged run on a store counts by the same keys as this probe: the form is the kind.
+    // A Shopify probe is the run's own, filed under its run and the form.
+    expect(ledger.confirmProbe(id)).toEqual({ ok: true });
+    const keys = ledger.writeKeysOfRun(id)!;
+    expect(keys).toEqual({ host: HOST, form: 'shopify_product', method: 'POST', kinds: ['shopify_product'] });
+    expect(engineDb.getDb().prepare('SELECT host, method, kind FROM bulk_host_probes WHERE run_id = ?').all(id))
+      .toEqual([{ host: keys.host, method: keys.method, kind: `unmeasured:${id}:${keys.kinds[0]!}` }]);
   });
 
   it('writes an unmeasured form, a target that clears the title, only when confirmed by name', async () => {

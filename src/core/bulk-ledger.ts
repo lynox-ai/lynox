@@ -406,12 +406,13 @@ export interface BulkProbeMissing { kind: string; cause: BulkProbeCause }
  * one place). A fact about the run, not advice: whether a step helps also depends on `missing`.
  */
 export type BulkProbeStep = 'write_one' | 'confirm' | 'too_many' | 'already_first';
-/** Why a run may not go past one target, and where it stands. */
 /**
  * The most targets a judged run may write on a host and form before an earlier judged run there
  * was approved for at most this many and the owner saw every one of its verdicts.
  */
 export const FIRST_JUDGED_RUN_MAX = 50;
+/** The phases in which the owner's page reports the verdicts it showed. */
+const SEEN_PHASES: readonly BulkPhase[] = ['previewed', 'approved', 'writing'];
 /** Why a judged run may not go past {@link FIRST_JUDGED_RUN_MAX} targets: the kinds (resource
  *  paths, or a Shopify write form) on its host without such an earlier run. */
 export interface BulkFirstRunBlock {
@@ -422,6 +423,7 @@ export interface BulkFirstRunBlock {
 /** Where a run writes: its host, its Shopify form if any, and the method and kinds of resource. */
 export interface BulkWriteKeys { host: string | null; form: ShopifyWriteForm | null; method: string | null; kinds: string[] }
 
+/** Why a run may not go past one target, and where it stands. */
 export interface BulkProbeBlock {
   missing: BulkProbeMissing[];
   step: BulkProbeStep | null;
@@ -2390,11 +2392,6 @@ export class BulkLedger {
   }
 
   /**
-   * {@link probeHolds} with the reason: for each kind of resource whose probe does not hold, why
-   * not. One walk decides both, so a refusal and the reason given for it cannot disagree. `missing`
-   * is empty where the run holds, and where it cannot hold for want of a write verb or a path.
-   */
-  /**
    * Where a run writes, as the probe and the first judged run count it: its host, and per kind of
    * resource the method and the kind. A Shopify run's kind is its form. One function for both, so
    * "the same host and form" cannot mean two things.
@@ -2413,6 +2410,11 @@ export class BulkLedger {
     return run === undefined ? null : this.writeKeysOf(run);
   }
 
+  /**
+   * {@link probeHolds} with the reason: for each kind of resource whose probe does not hold, why
+   * not. One walk decides both, so a refusal and the reason given for it cannot disagree. `missing`
+   * is empty where the run holds, and where it cannot hold for want of a write verb or a path.
+   */
   private probeCoverage(run: RunRow): { holds: boolean; missing: BulkProbeMissing[] } {
     const keys = this.writeKeysOf(run);
     const host = keys.host;
@@ -2475,9 +2477,9 @@ export class BulkLedger {
     if (keys.method === null || keys.kinds.length === 0) return ['*'];
     const db = this.engineDb.getDb();
     const earlier = db.prepare(
-      `SELECT * FROM bulk_runs WHERE kind = 'apply' AND judge_rule IS NOT NULL AND approved_at IS NOT NULL
+      `SELECT * FROM bulk_runs WHERE target_system = ? AND kind = 'apply' AND judge_rule IS NOT NULL AND approved_at IS NOT NULL
          AND first_approved_max IS NOT NULL AND first_approved_max <= ?`,
-    ).all(FIRST_JUDGED_RUN_MAX) as RunRow[];
+    ).all(run.target_system, FIRST_JUDGED_RUN_MAX) as RunRow[];
     const allSeen = db.prepare(
       `SELECT COUNT(*) AS judged, SUM(CASE WHEN seen_at IS NULL THEN 1 ELSE 0 END) AS unseen
          FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL`,
@@ -2485,7 +2487,8 @@ export class BulkLedger {
     const covered = new Set<string>();
     for (const other of earlier) {
       const theirs = this.writeKeysOf(other);
-      if (theirs.host !== keys.host || theirs.method !== keys.method) continue;
+      // The same host by the query (`externalHostOf` reads it from `target_system` alone).
+      if (theirs.method !== keys.method) continue;
       const seen = allSeen.get(other.id) as { judged: number; unseen: number | null };
       if (seen.judged === 0 || (seen.unseen ?? 0) !== 0) continue;
       for (const kind of theirs.kinds) covered.add(kind);
@@ -2494,13 +2497,15 @@ export class BulkLedger {
   }
 
   /**
-   * Record that the owner's preview showed these targets' verdicts. Only a previewed run's judged
-   * targets are stamped, each once; returns how many were new.
+   * Record that the owner's page showed these targets' verdicts. Only judged targets of a run that
+   * is previewed, approved or writing are stamped, each once; returns how many were new. A verdict
+   * is written only while its run is planned ({@link recordJudgement}), so what is stamped after
+   * the approval is the verdict that was approved.
    */
   markSeen(runId: string, seqs: readonly number[], now: number = Date.now()): { ok: true; marked: number } | { ok: false; reason: 'not_found' | 'wrong_phase' } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
-    if (run.phase !== 'previewed') return { ok: false, reason: 'wrong_phase' };
+    if (!SEEN_PHASES.includes(run.phase)) return { ok: false, reason: 'wrong_phase' };
     const db = this.engineDb.getDb();
     const stamp = db.prepare(`UPDATE bulk_targets SET seen_at = ? WHERE run_id = ? AND seq = ? AND judged_at IS NOT NULL AND seen_at IS NULL`);
     let marked = 0;
@@ -3083,10 +3088,12 @@ export class BulkLedger {
       const coverage = this.probeCoverage(run);
       if (!coverage.holds) return { ok: false, reason: 'probe_required', probe: { missing: coverage.missing, step: null } };
     }
-    // An atomic run capped below its size could only ever stop half written.
-    if (run.atomic === 1 && maxTargets !== writing) return { ok: false, reason: 'bad_max_targets' };
+    // Before the atomic check: an atomic judged run past the first run's size is held for want of
+    // that run, which is the reason the owner can act on.
     const firstRun = this.firstJudgedRunMissing(run, maxTargets);
     if (firstRun.length > 0) return { ok: false, reason: 'first_judged_run', firstRun: { max: FIRST_JUDGED_RUN_MAX, missing: firstRun } };
+    // An atomic run capped below its size could only ever stop half written.
+    if (run.atomic === 1 && maxTargets !== writing) return { ok: false, reason: 'bad_max_targets' };
     const now = params.now ?? Date.now();
     const db = this.engineDb.getDb();
     let triggerId = '';
