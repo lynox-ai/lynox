@@ -180,6 +180,13 @@ describe('a stored value above its ceiling', () => {
 		type(dailyInput(), '10');
 		expect(dailyNote().textContent?.trim()).toBe('Your plan allows at most $25.00 here. You can set a lower value.');
 	});
+
+	it('says again that it does not apply once the typed value is cleared', async () => {
+		await render({ managed: 'hosted', cost_caps: PLAN_DAILY, max_daily_cost_usd: 40 });
+		type(dailyInput(), '10');
+		type(dailyInput(), '');
+		expect(dailyNote().textContent?.trim()).toBe('Your saved value of $40.00 is above the $25.00 your plan allows here, so it does not apply. $25.00 applies; you can set a lower value. Saving this page removes the old value.');
+	});
 });
 
 describe('an empty spending field', () => {
