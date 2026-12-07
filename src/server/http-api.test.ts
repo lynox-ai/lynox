@@ -16279,21 +16279,21 @@ describe('LynoxHTTPApi', () => {
       }
       expect(bulkLedger.finishJudge(id)).toBe(true);
       const seenOf = async (): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSeen: unknown }).judgeSeen;
-      expect(await seenOf()).toEqual({ seen: 0, judged: 51, firstRunMax: 50, capped: true });
+      expect(await seenOf()).toEqual({ seen: 0, judged: 51, firstRunMax: 50, capped: true, counts: false });
       const mark = (seqs: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs }) });
       const marked = await mark([0, 2]);
       expect(marked.status).toBe(200);
       expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, capped: true });
-      expect(await seenOf()).toEqual({ seen: 2, judged: 51, firstRunMax: 50, capped: true });
+      expect(await seenOf()).toEqual({ seen: 2, judged: 51, firstRunMax: 50, capped: true, counts: false });
       for (const bad of [[], [-1], ['0'], [0.5], 'x', Array.from({ length: 501 }, (_, i) => i)]) expect((await mark(bad)).status).toBe(400);
       // Approved for its probe, the run still takes the verdicts its page shows, and stays held.
       expect(bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)!, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
       expect((await mark([1])).status).toBe(200);
-      expect(await seenOf()).toEqual({ seen: 3, judged: 51, firstRunMax: 50, capped: true });
+      expect(await seenOf()).toEqual({ seen: 3, judged: 51, firstRunMax: 50, capped: true, counts: true });
       // The last verdict on screen: the answer says the run is no longer held, and so does the run.
       const last = await mark(Array.from({ length: 51 }, (_, i) => i));
       expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, capped: false });
-      expect(await seenOf()).toEqual({ seen: 51, judged: 51, firstRunMax: 50, capped: false });
+      expect(await seenOf()).toEqual({ seen: 51, judged: 51, firstRunMax: 50, capped: false, counts: true });
       // Once the run is over, nothing is stamped.
       bulkLedger.setPhase(id, ['approved'], 'writing');
       bulkLedger.setPhase(id, ['writing'], 'done');

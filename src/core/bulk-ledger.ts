@@ -2520,6 +2520,13 @@ export class BulkLedger {
     return run !== undefined && this.firstJudgedRunMissing(run, this.countWriting(runId)).length > 0;
   }
 
+  /** Whether this run was first approved within {@link FIRST_JUDGED_RUN_MAX}, so that it counts as the
+   *  first judged run on its host and form once every verdict is seen ({@link firstJudgedRunMissing}). */
+  firstRunCounts(runId: string): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && run.first_approved_max !== null && run.first_approved_max <= FIRST_JUDGED_RUN_MAX;
+  }
+
   /** Whether the owner's page holds this run to {@link FIRST_JUDGED_RUN_MAX}: in a phase that reports
    *  seen verdicts ({@link SEEN_PHASES}), and {@link firstRunCapped}. */
   seenCapped(runId: string): boolean {

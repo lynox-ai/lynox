@@ -100,7 +100,7 @@ beforeEach(() => {
 			if (act && holds[`${act[1]}/${act[2]}`] !== undefined) await holds[`${act[1]}/${act[2]}`];
 			const m = /\/targets\/(\d+)\/deselect$/.exec(u);
 			if (m && refuseDeselect !== null) return reply({ error: 'engine English', code: refuseDeselect }, 409);
-			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove }, 409);
+			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove, ...(refuseApprove === 'first_judged_run' ? { firstRun: { max: 40, missing: ['/products/'] } } : {}) }, 409);
 			if (u.endsWith('/seen') && seenFails > 0) { seenFails--; return reply({ error: 'engine English' }, 500); }
 			if (u.endsWith('/seen') && seenRefuse.length > 0) return reply({ error: 'engine English', code: 'wrong_phase' }, seenRefuse.shift()!);
 			if (u.endsWith('/seen')) {
@@ -2979,11 +2979,14 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		judgeSeen: { seen: 0, judged: 3, firstRunMax: 50, capped: true }, ...o,
 	});
 	const seenLine = (): string | null | undefined => target.querySelector('[data-testid="bulk-judge-seen"]')?.textContent;
+	/** The sentences of a held run: why, and what lifts it — before an approval within the most, or once the run counts. */
+	const heldText = (counts = false): string =>
+		`${tf('bulk.approve.first_run', { max: '50' })} ${tf(counts ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: '50' })}`;
 
 	it('reports each row that came on screen once, counts it, and holds the most at the first run\'s size', async () => {
 		run = judged();
 		await render();
-		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '0', m: '3' })} ${tf('bulk.approve.first_run', { max: '50' })}`);
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '0', m: '3' })} ${heldText()}`);
 		const most = target.querySelector<HTMLInputElement>('input[type="number"]')!;
 		expect(most.max).toBe('50');
 		expect(most.value).toBe('50');
@@ -2995,7 +2998,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
 		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }]);
-		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '1', m: '3' })} ${tf('bulk.approve.first_run', { max: '50' })}`);
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '1', m: '3' })} ${heldText()}`);
 		// A row already reported is not sent again.
 		report!([{ target: rows[0]!, isIntersecting: true }, { target: rows[1]!, isIntersecting: true }]);
 		await new Promise((r) => setTimeout(r, 450));
@@ -3018,7 +3021,16 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await render();
 		buttonByText(t('bulk.approve.approve'))!.click();
 		await settle();
-		expect(target.textContent).toContain(t('bulk.approve.refused.first_judged_run'));
+		// The most is the engine's (40 here), not the page's 50.
+		expect(target.textContent).toContain(tf('bulk.approve.refused.first_judged_run', { max: '40' }));
+	});
+
+	it('says that seeing every verdict lifts the cap of a run that already counts', async () => {
+		run = judged({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, maxTargets: 1,
+			probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false },
+			judgeSeen: { seen: 1, judged: 3, firstRunMax: 50, capped: true, counts: true } });
+		await render();
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '1', m: '3' })} ${heldText(true)}`);
 	});
 
 	it('sends a failed report again only with the next row that comes on screen', async () => {
@@ -3037,14 +3049,14 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
 		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }, { seqs: [1, 3] }]);
-		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '2', m: '3' })} ${tf('bulk.approve.first_run', { max: '50' })}`);
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '2', m: '3' })} ${heldText()}`);
 	});
 
 	it('shows the count and the first run\'s most at the probe, and reports what the probe page shows', async () => {
 		run = judged({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, maxTargets: 1,
 			probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false } });
 		await render();
-		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '0', m: '3' })} ${tf('bulk.approve.first_run', { max: '50' })}`);
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '0', m: '3' })} ${heldText()}`);
 		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('50');
 		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
 		expect(rows.length).toBeGreaterThan(0);

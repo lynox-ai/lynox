@@ -11729,7 +11729,7 @@ export class LynoxHTTPApi {
         // How many of a judged run's verdicts the owner's page showed: a run above the first-run
         // size on a host and form needs an earlier one there whose verdicts were all seen.
         judgeSeen: status.judge !== null
-          ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ledger.seenCapped(params['id']!) }
+          ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ledger.seenCapped(params['id']!), counts: ledger.firstRunCounts(params['id']!) }
           : null,
         // A Shopify list has no page address: what is read is the store's GraphQL endpoint, with
         // the engine's own documents. It stands here so the owner sees where the read goes. A stored

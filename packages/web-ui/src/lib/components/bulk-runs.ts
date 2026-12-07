@@ -159,7 +159,8 @@ export interface BulkRunDetailData extends BulkRun {
 	/** A judged run's verdicts the owner's preview showed, of how many; `capped` where the approval
 	 *  goes to at most `firstRunMax` targets until an earlier judged run on the host and form had
 	 *  every verdict seen. Null for a run without a judge. */
-	judgeSeen?: { seen: number; judged: number; firstRunMax: number; capped: boolean } | null | undefined;
+	/** `counts`: the run was first approved within `firstRunMax`, so seeing all its verdicts lifts its own cap. */
+	judgeSeen?: { seen: number; judged: number; firstRunMax: number; capped: boolean; counts?: boolean } | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
 	judgeModel: string | null;
