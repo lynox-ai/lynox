@@ -21,7 +21,7 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
+		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkHopelessKey, bulkWroteCount } from './bulk-runs.js';
@@ -774,13 +774,20 @@
 	const outlierSpread = $derived(bulkOutlierSpreadParts(outliers, view));
 	const outlierSpreadClosing = $derived(bulkOutlierSpreadClosing(outliers, view));
 	// Every host behind a line that only counts some, on a click (U-580): which run and kinds are open.
-	const outlierSpreadAll = $derived(bulkOutlierSpreadAll(outliers, view));
 	let spreadAllOpen = $state<{ run: string; kinds: BulkMarkerKind[] } | null>(null);
 	const spreadAllKinds = $derived(run !== null && spreadAllOpen?.run === run.id ? spreadAllOpen.kinds : []);
+	const outlierSpreadAll = $derived(bulkOutlierSpreadAll(outliers, view, spreadAllKinds));
 	function toggleSpreadAll(kind: BulkMarkerKind): void {
 		if (run === null) return;
 		const open = spreadAllKinds.includes(kind);
 		spreadAllOpen = { run: run.id, kinds: open ? spreadAllKinds.filter((k) => k !== kind) : [...spreadAllKinds, kind] };
+	}
+	// The groups whose rest past the first ones is shown, as `kind:group`, for this run.
+	let spreadAllRest = $state<{ run: string; keys: string[] } | null>(null);
+	const spreadAllRestKeys = $derived(run !== null && spreadAllRest?.run === run.id ? spreadAllRest.keys : []);
+	function showSpreadRest(key: string): void {
+		if (run === null) return;
+		spreadAllRest = { run: run.id, keys: [...spreadAllRestKeys, key] };
 	}
 	// The rows the table shows, not the server's count: the line over the table says what is in it.
 	const spreadCount = $derived(spreadSeqs === null ? 0 : shownTargets.length);
@@ -1009,13 +1016,18 @@
 									{#if open}
 										<div class="space-y-2 pl-3 border-l border-warning/30" data-testid="bulk-outlier-spread-all">
 											{#each all.groups as group, g (g)}
+												{@const restKey = `${entry.kind}:${String(g)}`}
+												{@const whole = group.more === null || spreadAllRestKeys.includes(restKey)}
 												<div>
 													<p class="font-medium" data-testid="bulk-outlier-spread-all-group">{group.title}</p>
 													<ul class="space-y-1">
-														{#each group.hosts as h, k (k)}
-															<li class="[overflow-wrap:anywhere]" data-testid="bulk-outlier-spread-all-host"><bdi data-foreign-value dir="ltr" class="{VALUE_BOX} font-mono inline-block whitespace-normal max-w-full"><WholeValue value={h.host} kind="host" /></bdi> {h.count}</li>
+														{#each whole ? group.hosts : group.hosts.slice(0, BULK_SPREAD_ALL_FIRST) as h, k (k)}
+															<li class="[overflow-wrap:anywhere]" data-testid="bulk-outlier-spread-all-host"><bdi data-foreign-value dir="ltr" class="{VALUE_BOX} font-mono inline-block whitespace-normal max-w-full"><WholeValue value={h.host} kind="host" /></bdi> <span class="whitespace-nowrap" data-testid="bulk-outlier-spread-all-count">{h.count}</span></li>
 														{/each}
 													</ul>
+													{#if !whole}
+														<p><button type="button" class="whitespace-nowrap underline text-accent hover:opacity-80" data-testid="bulk-outlier-spread-all-more" onclick={() => showSpreadRest(restKey)}>{group.more}</button></p>
+													{/if}
 												</div>
 											{/each}
 										</div>

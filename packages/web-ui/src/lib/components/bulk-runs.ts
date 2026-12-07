@@ -2468,12 +2468,20 @@ export interface BulkSpreadHost { host: string; count: string }
 export interface BulkSpreadAll {
 	show: string;
 	hide: string;
-	groups: { title: string; hosts: BulkSpreadHost[] }[];
+	/** `more`: the button under the first {@link BULK_SPREAD_ALL_FIRST} hosts of a longer group, which
+	 *  shows the whole rest of it; null for a group no longer than that. */
+	groups: { title: string; hosts: BulkSpreadHost[]; more: string | null }[];
 }
 
+/** How many hosts a group of {@link bulkOutlierSpreadAll} shows before its button for the rest: a run can
+ *  carry tens of thousands, and the page stays usable. The button names how many and shows them all. */
+export const BULK_SPREAD_ALL_FIRST = 200;
+
 /** The list of all hosts for each line of {@link bulkOutlierSpreadParts}, in the same order, or null for a
- *  line that names every host it has already, has no hosts, or comes without the count of each. */
-export function bulkOutlierSpreadAll(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n): (BulkSpreadAll | null)[] {
+ *  line that names every host it has already, has no hosts, or comes without the count of each. The
+ *  groups are built only for the kinds in `open`: a run may carry many hosts, and a line nobody opened
+ *  costs the page nothing but its button. */
+export function bulkOutlierSpreadAll(outliers: BulkJudgeOutliers | null | undefined, i18n: BulkI18n, open: readonly BulkMarkerKind[] = []): (BulkSpreadAll | null)[] {
 	if (!outliers) return [];
 	return outliers.spread.map((s) => {
 		if (s.kind !== 'link' && s.kind !== 'email') return null;
@@ -2483,18 +2491,19 @@ export function bulkOutlierSpreadAll(outliers: BulkJudgeOutliers | null | undefi
 		const others = s.hosts.length - marked;
 		// The same test as the line: it names up to so many of each, and counts the rest.
 		if (marked <= BULK_SPREAD_MARKED_SHOWN && others <= BULK_SPREAD_UNMARKED_SHOWN) return null;
+		const show = i18n.tf(`bulk.outliers.spread.all_show_${s.kind}`, { total: String(s.hosts.length) });
+		const hide = i18n.t(`bulk.outliers.spread.all_hide_${s.kind}`);
+		if (!open.includes(s.kind)) return { show, hide, groups: [] };
 		const entries = s.hosts.map((host, i) => ({ host: visibleText(host, { inPlace: false }), n: counts[i] ?? 0, i }));
 		// The rarest first in each group; hosts added as often keep the engine's order.
 		const rarest = (list: typeof entries): BulkSpreadHost[] => [...list].sort((a, b) => a.n - b.n || a.i - b.i)
 			.map((e) => ({ host: e.host, count: i18n.tf(bulkOne('bulk.outliers.spread.all_in', e.n), { n: String(e.n) }) }));
+		const more = (n: number): string | null => n <= BULK_SPREAD_ALL_FIRST ? null
+			: i18n.tf(bulkOne(`bulk.outliers.spread.all_more_${s.kind}`, n - BULK_SPREAD_ALL_FIRST), { n: String(n - BULK_SPREAD_ALL_FIRST) });
 		const groups: BulkSpreadAll['groups'] = [];
-		if (marked > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_marked', { m: String(marked) }), hosts: rarest(entries.slice(0, marked)) });
-		if (others > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_others', { k: String(others) }), hosts: rarest(entries.slice(marked)) });
-		return {
-			show: i18n.tf(`bulk.outliers.spread.all_show_${s.kind}`, { total: String(s.hosts.length) }),
-			hide: i18n.t(`bulk.outliers.spread.all_hide_${s.kind}`),
-			groups,
-		};
+		if (marked > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_marked', { m: String(marked) }), hosts: rarest(entries.slice(0, marked)), more: more(marked) });
+		if (others > 0) groups.push({ title: i18n.tf('bulk.outliers.spread.all_others', { k: String(others) }), hosts: rarest(entries.slice(marked)), more: more(others) });
+		return { show, hide, groups };
 	});
 }
 

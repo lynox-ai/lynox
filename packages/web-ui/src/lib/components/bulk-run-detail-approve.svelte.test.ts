@@ -2301,9 +2301,33 @@ describe('verdicts that differ from the rest of the run', () => {
 		const boxes = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-host"] bdi')];
 		expect(boxes).toHaveLength(63);
 		expect(boxes.every((b) => b.hasAttribute('data-foreign-value') && b.querySelector('a') === null)).toBe(true);
+		// The count after a host never breaks inside itself: it moves to the next line as a whole (U-580).
+		const counts = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-count"]')];
+		expect(counts).toHaveLength(63);
+		expect(counts.every((c) => c.classList.contains('whitespace-nowrap'))).toBe(true);
 		toggle.click();
 		await tick();
 		expect(target.querySelector('[data-testid="bulk-outlier-spread-all"]')).toBeNull();
+	});
+
+	it('shows the first 200 hosts of a longer group, and its whole rest on the button that names how many (U-580)', async () => {
+		const decoys = Array.from({ length: 250 }, (_, i) => `a${String(i).padStart(3, '0')}.example`);
+		run = makeRun({ total: 300, changes: changes(300), judgeOutliers: { decided: 300, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 300, hosts: [...decoys, 'neu.example'], marked: 251, hostCounts: [...decoys.map(() => 2), 1] }] } });
+		targets = many(300);
+		await render();
+		target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-toggle"]')!.click();
+		await tick();
+		const listed = (): string[] => [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-host"] bdi')].map((h) => h.textContent ?? '');
+		expect(listed()).toHaveLength(200);
+		// The host one verdict adds stands first, ahead of the button.
+		expect(listed()[0]).toBe('neu.example');
+		const more = target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-more"]')!;
+		expect(more.textContent).toBe(tf('bulk.outliers.spread.all_more_link', { n: '51' }));
+		more.click();
+		await tick();
+		expect(listed()).toHaveLength(251);
+		expect(target.querySelector('[data-testid="bulk-outlier-spread-all-more"]')).toBeNull();
 	});
 
 	it('offers no list where the line names every host already, or the counts of each are missing', async () => {
