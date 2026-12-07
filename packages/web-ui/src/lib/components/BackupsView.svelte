@@ -26,6 +26,10 @@
 	let unverified = $state<{ id: string; reason: string; mismatch: boolean } | null>(null);
 	/** After a restore that left entries out: what was not written and where it still is (U-132). Stays until closed. */
 	let skippedNotice = $state<string[] | null>(null);
+	/** A restore refused by a lock holder the engine cannot check: it names a file to remove on the host, so it stays until closed or the next restore starts. */
+	let lockNotice = $state(false);
+	/** The lock file the notice names, as the engine calls it. */
+	const LOCK_FILE_NAME = '.restore-lock';
 	let error = $state('');
 
 	// Backup settings (loaded from config)
@@ -125,6 +129,7 @@
 
 	async function restoreBackup(backupId: string, allowUnverified = false) {
 		restoring = backupId;
+		lockNotice = false;
 		try {
 			const outcome = await requestRestore(getApiBase(), backupId, allowUnverified);
 			unverified = null;
@@ -142,6 +147,9 @@
 				addToast(t('backups.restore_running'), 'error', 12000);
 			} else if (outcome.kind === 'import_running') {
 				addToast(t('backups.restore_import_running'), 'error', 12000);
+			} else if (outcome.kind === 'lock_unchecked') {
+				// It names a file to remove on the host: read in a shell, not in a toast's seconds.
+				lockNotice = true;
 			} else {
 				addToast(outcome.error ?? t('backups.restore_failed'), 'error', 6000);
 			}
@@ -199,6 +207,17 @@
 				<p class="break-words [overflow-wrap:anywhere] mb-1 last:mb-0">{line}</p>
 			{/each}
 			<button onclick={() => skippedNotice = null}
+				class="mt-2 rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs hover:bg-bg-subtle">
+				{t('common.dismiss')}
+			</button>
+		</div>
+	{/if}
+
+	{#if lockNotice}
+		<div class="rounded-[var(--radius-md)] bg-warning/10 border border-warning/20 px-4 py-3 text-sm mb-4" role="status" data-testid="restore-lock-unchecked">
+			<!-- The file name is kept on one line: broken at its hyphen it no longer reads as one name. -->
+			<p class="break-words">{#each t('backups.restore_lock_unchecked').split(LOCK_FILE_NAME) as part, i (i)}{#if i > 0}<span class="whitespace-nowrap" data-testid="restore-lock-file">{LOCK_FILE_NAME}</span>{/if}{part}{/each}</p>
+			<button onclick={() => lockNotice = false}
 				class="mt-2 rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs hover:bg-bg-subtle">
 				{t('common.dismiss')}
 			</button>

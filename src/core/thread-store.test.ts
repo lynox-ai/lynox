@@ -123,6 +123,23 @@ describe('ThreadStore.appendMessages with threadUpdates (P1 contract)', () => {
       { seq: 2, role: 'user' },
     ]);
   });
+
+  it('with keyOn puts the client key on that very message only, even next to an equal user row', () => {
+    db.exec('ALTER TABLE thread_messages ADD COLUMN client_key TEXT');
+    const earlier = makeMessage('user', 'same words');
+    const question = makeMessage('user', 'same words');
+    const keyed = () => db.prepare('SELECT seq, client_key FROM thread_messages WHERE thread_id = ? ORDER BY seq').all('t1');
+    store.appendMessages('t1', [earlier, makeMessage('assistant', 'a'), question, makeMessage('assistant', 'b')], 0, undefined, undefined, undefined, 'k1', question);
+    expect(keyed()).toEqual([
+      { seq: 0, client_key: null },
+      { seq: 1, client_key: null },
+      { seq: 2, client_key: 'k1' },
+      { seq: 3, client_key: null },
+    ]);
+    // Without keyOn the key goes on every row of the call, as for the one-row write ahead of a run.
+    store.appendMessages('t1', [makeMessage('user', 'c')], 4, undefined, undefined, undefined, 'k2');
+    expect(keyed().at(-1)).toEqual({ seq: 4, client_key: 'k2' });
+  });
 });
 
 describe('ThreadStore.getNextSeq (deletion-safe seq assignment)', () => {

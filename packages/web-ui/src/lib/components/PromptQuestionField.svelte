@@ -4,6 +4,7 @@
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { linesBelow, promptFieldTooLow } from '../utils/prompt-head.js';
 	import { VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, pieceParts, valueBoxRuns, type BoxedSegment } from '../utils/value-box.js';
+	import { hyphenGlued } from '../utils/value-breaks.js';
 
 	interface Props {
 		/** The opening, as segments; stays in view, never scrolls. A short value in it stays a value. */
@@ -92,7 +93,7 @@
      (`renderPromptSegments`): set apart from the system's words, one unit that breaks only between
      its pieces, and the frame's pair of marks around it moved inside, read only by a screen reader
      and in a copy. Rendered as elements, not markup, so nothing in a value is ever read as HTML. -->
-{#snippet part(seg: BoxedSegment)}{#if seg.kind === 'value'}<bdi data-prompt-value data-foreign-value dir="ltr" class={VALUE_BOX_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each valueBoxRuns(seg.text) as run, r (r)}{#if run.kind === 'space'}{run.text}{:else}{#each run.pieces as piece, p (p)}{#if p > 0}<wbr />{/if}<span class={VALUE_PIECE_CLASS}>{#each pieceParts(piece, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}</span>{/each}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{:else}{seg.text}{/if}{/snippet}
+{#snippet part(seg: BoxedSegment)}{#if seg.kind === 'value'}<bdi data-prompt-value data-foreign-value dir="ltr" class={VALUE_BOX_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each valueBoxRuns(seg.text) as run, r (r)}{#if run.kind === 'space'}{run.text}{:else}{#each run.pieces as piece, p (p)}{#if p > 0}<wbr />{/if}<span class={VALUE_PIECE_CLASS}>{#each pieceParts(piece, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#each hyphenGlued(pp.text) as g, h (h)}{#if g.glued}<span data-hyphen-glued class="whitespace-nowrap">{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{:else}{seg.text}{/if}{/snippet}
 
 <!-- The question opens with its head, which never scrolls; below it the value's lines scroll in
      their own field. While lines lie below the field's edge, a fade on the field and a button on its

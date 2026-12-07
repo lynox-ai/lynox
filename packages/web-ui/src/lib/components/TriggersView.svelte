@@ -10,8 +10,10 @@
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import { escalationNotice, escalationChatLink } from '../utils/trigger-escalation.js';
 	import WatchAddress from './WatchAddress.svelte';
+	import HyphenGlue from './HyphenGlue.svelte';
 	import { awaitsConfirmation, displaySafe, instructionOf, markHidden, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf } from '../utils/trigger-consent.js';
-	import { endedNotices, pausedTitleLine, pausedWhoText, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
+	import { endedNotices, pausedTitleLine, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
+	import { runNowRefusalText } from '../utils/run-now-refusal.js';
 	import { refreshPausedPlans } from '../stores/paused-plans.svelte.js';
 	import { blockedReasonParts, holdsNextRun, hostLabels, type BlockedReason } from '../utils/blocked-reason.js';
 	import { awaitsOwnerStamp, listedLine, listedNote, stampable, usesConnections, type StampListed } from '../utils/stamp-confirm.js';
@@ -103,6 +105,9 @@
 		// From before its creator was recorded, nobody else's hand in it: it sends to none of the
 		// recipients it names until the owner confirms them (`GET /api/triggers`, owner only).
 		recipients_unconfirmed?: boolean;
+		// Its workflow ran from a chat this person may not read: no title, no name, no instruction
+		// (`GET /api/triggers`); the list says so in place of the title.
+		chat_unreadable?: boolean;
 	}
 
 	// A bulk run's trigger is titled with its run id, which the model reads; the list names it by
@@ -287,17 +292,14 @@
 				// and offers its stop, which is when an owner most wants one.
 				await loadTriggers(true);
 			} else if (res.status === 409) {
-				// ⛔ TWO different 409s, and telling the owner the wrong one is what this
-				// branch is for. "Already running" is true for a run in flight; a trigger
-				// PARKED on a question is also refused, and there the owner's next move is
-				// to answer it — a sentence they never saw while this branch showed one
-				// fixed string and never read the body.
-				const code = await res.json().then((b: { code?: string }) => b.code).catch(() => undefined);
-				const who = pausedWhoText(trigger.paused_who);
-				addToast(code === 'awaiting_answer' ? t('triggers.run_awaiting_answer')
-					: code === 'paused' ? (who !== '' ? tf('triggers.run_paused', { who }) : t('triggers.run_paused_anon'))
-					: t('triggers.run_already'), 'info');
-				// "Already running" — so show it running, and offer its stop.
+				// ⛔ Several different 409s, and telling the owner the wrong one is what this
+				// branch is for. Each code the route sends has its own line; a code this view does
+				// not know, or none, gets a line that claims nothing — never "already running",
+				// which is true only for a run in flight (`runNowRefusalText`).
+				const body: unknown = await res.json().catch(() => undefined);
+				addToast(runNowRefusalText(body, { pausedWho: trigger.paused_who, stoppable: trigger.stoppable === true, ownerActs, bulk: (trigger.effect ?? '').startsWith('bulk_') }), 'info');
+				// The list may be stale, which is how most of these are reached: reload it, so a
+				// running row offers its stop and a plan waiting for its confirmation shows its way.
 				await loadTriggers(true);
 			} else if (res.status === 403) {
 				// A proposal the owner has not confirmed yet, whose start would be its real
@@ -417,8 +419,12 @@
 			case 'unreadable':
 				return named ? tf('triggers.paused_done_hint_unreadable_workflow_helper', workflow) : t('triggers.paused_done_hint_unreadable_its_workflow_helper');
 			case 'not_saved':
+				// From a chat this person cannot read, their lynox does not see the workflow to save it:
+				// the way left is the owner, or a workflow of their own (U-528).
+				if (trigger.chat_unreadable === true) return t('triggers.paused_done_hint_not_saved_hidden');
 				return named ? tf('triggers.paused_done_hint_not_saved_workflow', workflow) : t('triggers.paused_done_hint_not_saved_its_workflow');
 			case 'asks_more':
+				if (trigger.chat_unreadable === true) return t('triggers.paused_done_hint_asks_more_hidden');
 				if (ownerActs) return named ? tf('triggers.paused_done_hint_asks_more_workflow', workflow) : t('triggers.paused_done_hint_asks_more_its_workflow');
 				return named ? tf('triggers.paused_done_hint_asks_more_workflow_helper', workflow) : t('triggers.paused_done_hint_asks_more_its_workflow_helper');
 			case 'awaits_stamp': {
@@ -738,7 +744,7 @@
 								<!-- A plan to take over, or, in the owner's view, one a person with access set up or changed:
 								     its title is someone else's value, as in the notice above (`pausedTitleLine`). A bulk run's trigger is named by its
 								     stage instead (`shownTitle`), its host on a line of its own below; it offers no takeover. -->
-								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_')}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
+								<p class="text-sm font-medium line-clamp-2 break-words" data-trigger-title>{#if trigger.chat_unreadable === true}<span class="italic text-text-subtle pr-1" data-trigger-unreadable>{t('triggers.unreadable_chat_title')}</span>{:else if (pausedOpen(trigger) || (ownerActs && writtenByMember(trigger))) && !(trigger.effect ?? '').startsWith('bulk_')}<MarkedLine text={pausedTitleLine(trigger)} mono={false} />{:else}{shownTitle(trigger)}{/if}</p>
 								<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5 text-text-muted">{typeLabel(trigger)}</span>
 								<!-- Not at a completed plan: its own mark says it does not run, and it has no switch
 								     that "Paused" would offer to resume (U-275 N6). -->
@@ -827,7 +833,7 @@
 							{#if trigger.blocked_reason}
 								{@const parts = blockedReasonParts(trigger.blocked_reason, t)}
 								{#if parts.before !== '' || parts.host !== null}
-								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]">{label}</span><wbr />{/each}</bdi>{/if}{parts.after}</p>
+								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/if}{parts.after}</p>
 								{/if}
 							{/if}
 							<!-- A confirmed watch names its page too: its escalation leaves the address out when
@@ -936,7 +942,10 @@
 							{#if trigger.paused !== true && trigger.status !== 'completed'}
 								<button onclick={() => togglePause(trigger)} disabled={busy[trigger.id]} data-trigger-toggle class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity disabled:opacity-40">{trigger.enabled === 0 ? t('triggers.resume') : t('triggers.pause')}</button>
 							{/if}
-							<button onclick={() => manageInChat(trigger)} aria-label={t('triggers.manage_in_chat')} title={t('triggers.manage_in_chat')} class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity"><Icon name="chat" size="xs" /></button>
+							<!-- Not for a plan from a chat this person cannot read: the chat would be asked about words it was not shown. -->
+							{#if trigger.chat_unreadable !== true}
+								<button onclick={() => manageInChat(trigger)} aria-label={t('triggers.manage_in_chat')} title={t('triggers.manage_in_chat')} class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity"><Icon name="chat" size="xs" /></button>
+							{/if}
 							{#if !ownerOnlyHere(trigger)}
 								<button onclick={() => deleteTrigger(trigger)} disabled={busy[trigger.id]} data-trigger-delete class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-danger/30 bg-danger/10 px-2 py-0.5 text-[10px] text-danger hover:bg-danger/20 transition-opacity disabled:opacity-40">{t('triggers.delete')}</button>
 							{/if}

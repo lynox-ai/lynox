@@ -880,10 +880,10 @@ export function bulkTargetTitleCell(title: string | null | undefined): string | 
 export interface PreviewTarget {
   seq: number;
   key: string;
-  /** A Shopify product target's title as the store answered the preview's read: what people
-   *  know the product by (the targets route: the owner and read-only mandates). Absent for an
-   *  image target, a target read before titles were kept, and a product without one. Text, never
-   *  markup. */
+  /** A Shopify product target's title, or a WooCommerce product's name, as the store answered the
+   *  preview's read: what people know the product by (the targets route: the owner and read-only
+   *  mandates). Absent for an image target, any other target, a target read before titles were
+   *  kept, and a product without one. Text, never markup. */
   title?: string | undefined;
   /** External targets: fields the write sends although their value does not change —
    *  because the source named them, or the provider requires them on every edit. Shown so
@@ -2139,6 +2139,9 @@ export class BulkLedger {
           // The owner pastes this value into the shop by hand: a hidden character it adds is marked
           // there as in the list, and against an empty before where the before-image was not read.
           const codePoints = hiddenAddsToCopy(typeof was === 'string' ? was : null, value);
+          // A value past the reading bounds is not refused for its shortcode (`refusesShortcode`),
+          // so it does not reach here. Were it to, it is not offered to copy unmarked.
+          if (codePoints === null) return [];
           return [{ field: f, value, ...(codePoints.length > 0 ? { codePoints } : {}) }];
         })
         : [];

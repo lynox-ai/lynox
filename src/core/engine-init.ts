@@ -24,10 +24,11 @@ import type {
 } from '../types/index.js';
 import type { RunHistory } from './run-history.js';
 import { Memory } from './memory.js';
-import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys } from './llm/provider-keys.js';
+import { resolveProviderApiKey, migrateLegacyEndpointKey, poolSuppliesLLMKeys, configApiKeyIsAnthropicKey, storedAnthropicKeyMaySend } from './llm/provider-keys.js';
 import { SecretVault } from './secret-vault.js';
 import { SecretStore, maskEngineEnvSecrets } from './secret-store.js';
 import { setVaultApiKeyExists, anthropicKeyMayHoldApiKey } from './config.js';
+import { anthropicKeyFitsDestination } from './llm/anthropic-key-shape.js';
 import { channels, type MemoryStoreMessage } from './observability.js';
 import type { AuditLog } from './audit-log.js';
 import { runOutsideCallSlot } from './call-connection.js';
@@ -552,11 +553,30 @@ export function capSecretsListing(text: string, max: number): string {
   return `${kept}${SECRETS_CUT_NOTE}${SECRETS_CLOSER}`;
 }
 
+/**
+ * The `api_key` config.json holds on disk, read as plain JSON and without a word: also from a file
+ * the config schema rejects (the engine then runs without it, but the key is still on disk), and
+ * without repeating the warning `loadConfig` already wrote for such a file.
+ */
+function configFileApiKeyOnDisk(): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(getLynoxDir(), 'config.json'), 'utf-8'));
+    const value = typeof parsed === 'object' && parsed !== null ? (parsed as { api_key?: unknown }).api_key : undefined;
+    return typeof value === 'string' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   const parts: Part[] = [];
   let secretsBriefing: string | undefined;
   let vault: SecretVault | null = null;
   let store: SecretStore | null = null;
+  // The key config.json holds on disk, read before the move into the vault and before the
+  // environment's or the vault's key replaces `userConfig.api_key`. Where the move skips it (the
+  // Anthropic name is already filled), it stays in the file, so the store masks it as well.
+  const configFileApiKey = configFileApiKeyOnDisk();
 
   // Auto-generate vault key for new users (idempotent — Engine.init() already
   // hoists this ahead of _initPersistence so the stores are encrypted; this
@@ -594,6 +614,12 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       // the environment is the only one, and without it nothing is sent.
       const pool = poolSuppliesLLMKeys();
       const vaultApiKey = vault.get('ANTHROPIC_API_KEY');
+      // A value under the Anthropic name that is not an Anthropic key (one an older boot
+      // moved there from another provider's config) is not sent to api.anthropic.com: it
+      // is neither mirrored nor counted as a key below. It stays in the vault untouched.
+      // Checked only where the answer decides something, so the notice is not noise.
+      const vaultKeyUsable = (): boolean =>
+        !vaultApiKey || storedAnthropicKeyMaySend(vaultApiKey, userConfig.api_base_url);
       if (vaultApiKey && !process.env['ANTHROPIC_API_KEY']) {
         // Mirror the Anthropic-wire vault key into the legacy `api_key` field —
         // but NEVER onto a `provider:'openai'` box, whose api_base_url points at
@@ -603,7 +629,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         // change closes — and the vault is the SECOND door to it: loadConfig only
         // scoped the ENV path, and never sees this vault value. Same guard, shared
         // from config.ts, so the two paths cannot drift again.
-        if (anthropicKeyMayHoldApiKey(userConfig.provider) && !pool) {
+        if (anthropicKeyMayHoldApiKey(userConfig.provider) && !pool && vaultKeyUsable()) {
           userConfig.api_key = vaultApiKey;
         }
       } else if (vaultApiKey && process.env['ANTHROPIC_API_KEY']) {
@@ -632,8 +658,15 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         }
       }
 
-      // Inform config module about vault api_key presence
-      setVaultApiKeyExists(vault.has('ANTHROPIC_API_KEY'));
+      // Inform config module about vault api_key presence. On a pool tier the vault key is
+      // never used; otherwise only a value that may be sent to Anthropic counts as a key.
+      setVaultApiKeyExists(
+        vault.has('ANTHROPIC_API_KEY') && (pool || !vaultApiKey || anthropicKeyFitsDestination(
+          vaultApiKey,
+          // Off an Anthropic base the flag answers for a later switch to it: no proxy then.
+          configApiKeyIsAnthropicKey(userConfig.provider) ? userConfig.api_base_url : undefined,
+        )),
+      );
     } catch {
       vault = null;
       // Warn if vault.db exists but vault key is missing
@@ -645,6 +678,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       }
     }
     store = new SecretStore(userConfig, vault ?? undefined);
+    store.maskAlso(configFileApiKey);
 
     // One-shot: before endpoints had their own vault slots, every
     // OpenAI-compatible one shared MISTRAL_API_KEY. A user pointing the generic
@@ -689,8 +723,18 @@ function _migrateConfigSecretsToVault(vault: SecretVault, userConfig: LynoxUserC
     vaultName: string;
     configField: keyof LynoxUserConfig;
     envVar: string;
+    /** False when the field may not be stored under `vaultName`; then it stays in config.json. */
+    allowed: boolean;
   }> = [
-    { vaultName: 'ANTHROPIC_API_KEY', configField: 'api_key', envVar: 'ANTHROPIC_API_KEY' },
+    // `api_key` moves under the Anthropic name only where it is the Anthropic key: on an
+    // `anthropic` base or the legacy default, the same rule as the resolver's fallback
+    // (`configApiKeyIsAnthropicKey`). On `openai`, `custom` or `vertex` it belongs to that
+    // provider, and on a pool tier the pool key in the environment is the only LLM key; in
+    // those cases it stays in config.json.
+    {
+      vaultName: 'ANTHROPIC_API_KEY', configField: 'api_key', envVar: 'ANTHROPIC_API_KEY',
+      allowed: configApiKeyIsAnthropicKey(userConfig.provider) && !poolSuppliesLLMKeys(),
+    },
     // The Google pair is NOT in this list — see the paired migration below. The loop
     // is per-field and this value is a pair, and mixing those two shapes is exactly
     // the defect google-client-pair.ts exists to prevent.
@@ -701,6 +745,7 @@ function _migrateConfigSecretsToVault(vault: SecretVault, userConfig: LynoxUserC
   const fieldsToRemove: string[] = [];
 
   for (const m of migrations) {
+    if (!m.allowed) continue;
     if (vault.has(m.vaultName)) continue;
     const value = userConfig[m.configField];
     if (typeof value !== 'string' || !value) continue;

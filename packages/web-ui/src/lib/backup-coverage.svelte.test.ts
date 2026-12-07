@@ -68,6 +68,13 @@ describe('the texts, as ux wrote them', () => {
 		return { de, en };
 	};
 
+	it('a restore refused by a lock holder the engine cannot check (U-549)', () => {
+		expect(both('backups.restore_lock_unchecked')).toEqual({
+			de: 'Eine Wiederherstellung oder ein Migrations-Import sperrt das Datenverzeichnis, darum wurde diese Wiederherstellung nicht gestartet. lynox kann nicht pr\u00fcfen, ob dieser Vorgang noch l\u00e4uft, zum Beispiel weil er in einem anderen Container oder auf einer anderen Maschine l\u00e4uft. L\u00e4uft auf diesem Datenverzeichnis keine Wiederherstellung und kein Import, entferne die Datei .restore-lock im Datenverzeichnis und starte die Wiederherstellung noch einmal.',
+			en: 'A restore or a migration import locks the data directory, so this restore was not started. lynox cannot check whether it is still running, for example because it runs in another container or on another machine. If no restore or import is running on this data directory, remove the file .restore-lock in the data directory, then start the restore again.',
+		});
+	});
+
 	it('a restore refused because a migration import runs', () => {
 		const texts = both('backups.restore_import_running');
 		expect(texts.de).toBe('Es l\u00e4uft gerade ein Migrations-Import, darum wurde diese Wiederherstellung nicht gestartet. Ist der Import fertig, startet die Instanz neu, ob er gelungen ist oder nicht. Danach kannst du die Wiederherstellung noch einmal starten.');

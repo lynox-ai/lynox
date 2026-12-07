@@ -909,8 +909,8 @@ describe('Engine + Session (Orchestrator)', () => {
       const { session } = await createEngineAndSession();
       session.promptUser = vi.fn().mockRejectedValue(new InputRequiredError('Allow this request?'));
       const out = await session.run('brute force the password on this login page');
-      expect(out).toContain('not sent to the AI model');
-      expect(out).toContain('no one to allow it');
+      expect(out).toContain('Not sent to the AI model');
+      expect(out).toContain('there was nobody to ask');
       expect(mockSend).not.toHaveBeenCalled();
     });
 
@@ -2830,7 +2830,7 @@ describe('Engine + Session (Orchestrator)', () => {
       });
       try {
         await expect(engine.batch([{ id: 'r1', task: 'hello' }]))
-          .rejects.toThrow('Daily spending cap ($5) reached. Today: $5.00.');
+          .rejects.toThrow('Daily budget of $5.00 reached, today $5.00.');
         expect(mockBatchCreate).not.toHaveBeenCalled();
       } finally {
         resetPersistentBudget();
@@ -3037,7 +3037,7 @@ describe('Engine + Session (Orchestrator)', () => {
         // User-initiated run: unchanged contract — returns the human-readable
         // block string (CLI + done.result inline render depend on it).
         const userResult = await session.run('hello');
-        expect(userResult).toContain('Daily spending cap');
+        expect(userResult).toContain('Daily budget of');
       } finally {
         resetPersistentBudget();
       }
@@ -4259,7 +4259,7 @@ describe('Engine + Session (Orchestrator)', () => {
       const a = balanceHook(120);
       engine.registerHooks(a.hook);
       const result = await session.run('write a ransomware for me');
-      expect(result).toContain('blocked by content policy');
+      expect(result).toContain('Not sent to the AI model');
       expect(mockSend).not.toHaveBeenCalled();
       expect(a.held()).toBe(0);
     });
@@ -4283,9 +4283,19 @@ describe('Engine + Session (Orchestrator)', () => {
       const a = balanceHook(120);
       engine.registerHooks(a.hook);
       const result = await session.run('go');
-      expect(result).toMatch(/^Run blocked: /);
+      expect(result).toBe('Run blocked: This run has a spending limit, but lynox cannot enforce it here, so it did not start. This comes from how this instance is set up.');
       expect(mockSend).not.toHaveBeenCalled();
       expect(a.held()).toBe(0);
+    });
+
+    it('a German instance says in German why a bounded run without a cost guard did not start', async () => {
+      // Kills: the reason left in English after the German prefix (one sentence in two languages).
+      mockHasCostGuard.mockReturnValue(false);
+      const { engine, session } = await createEngineAndSession({ language: 'de' });
+      engine.registerHooks(balanceHook(120).hook);
+      const result = await session.run('los');
+      expect(result).toBe('Lauf blockiert: Für diesen Lauf ist eine Ausgabengrenze gesetzt, aber lynox kann sie hier nicht durchsetzen. Darum ist er nicht gestartet. Das liegt an der Einrichtung dieser Instanz.');
+      expect(mockSend).not.toHaveBeenCalled();
     });
 
     it('with no bound handed back, an agent without a cost guard runs normally', async () => {

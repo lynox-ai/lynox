@@ -18,6 +18,7 @@
 	import { longDay, storeAccessShown, type StoreAccessEnd, type StoreAccessShown } from '../utils/store-access-end.js';
 	import { placeholderParts } from '../utils/value-breaks.js';
 	import WholeValue from './WholeValue.svelte';
+	import HyphenGlue from './HyphenGlue.svelte';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 
@@ -250,37 +251,42 @@
 		<div class="space-y-2">
 			{#each profiles as profile}
 				<div class="rounded-[var(--radius-md)] border border-border bg-bg-subtle overflow-hidden">
-					<div class="flex items-stretch">
-						<button onclick={() => expanded = expanded === profile.id ? null : profile.id}
-							aria-expanded={expanded === profile.id}
-							class="flex-1 min-w-0 px-4 py-3 text-left hover:bg-bg-muted transition-colors">
-							<!-- The row wraps its items whole, at their one-line width: when the name leaves no room
-							     the chip moves under it on one line. Only a chip wider than the whole row wraps its
-							     text, still one box and never cut. Its own border and surface keep it apart from the
-							     head's hover and open surface. -->
-							<div class="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="api-card-title">
-								<span class="text-sm font-medium break-words" data-profile-name>{#if setUpByMember(profile)}<MarkedLine text={shownWhole(profile.name)} mono={false} />{:else}{profile.name}{/if}</span>
-								{#if authChipLabel(profile.auth, profile.built_in_provider)}{@const chip = authChipLabel(profile.auth, profile.built_in_provider)!}{@const chipText = chip.values ? tf(chip.key, chip.values) : t(chip.key)}<span class="text-xs max-w-full rounded-[var(--radius-sm)] border border-border bg-bg px-1.5 py-0.5 text-text-muted" title={chipText} data-testid="api-auth-chip">{chipText}</span>{/if}
-							</div>
-							<!-- The address is the profile's own value: its invisible characters printed as their code
-							     point (`shownWhole`), kept whole between its dots and slashes. -->
-							<p class="text-xs text-text-subtle mt-1 font-mono"><WholeValue value={plainText(shownWhole(profile.base_url))} kind="url" testid="api-base-url" /></p>
-							{#if connectionLine(profile.oauth_grant)}
-								{@const conn = connectionParts(connectionLine(profile.oauth_grant)!)}
-								<p class="text-xs text-text-muted mt-1" data-testid="api-connection"><MarkedLine text={conn.lead} />{#if conn.account !== null}<MarkedValue text={conn.account} testid="api-connection-account" />{/if}{conn.after}</p>
-							{/if}
-						</button>
-						<button onclick={() => manageInChat(profile)}
-							aria-label={t('apis.manage_in_chat')}
-							title={t('apis.manage_in_chat')}
-							class="shrink-0 px-3 text-sm text-text-subtle hover:text-text hover:bg-bg-muted transition-colors border-l border-border">
+					<button onclick={() => expanded = expanded === profile.id ? null : profile.id}
+						aria-expanded={expanded === profile.id}
+						class="block w-full min-w-0 px-4 py-3 text-left hover:bg-bg-muted transition-colors">
+						<!-- The row wraps its items whole, at their one-line width: when the name leaves no room
+						     the chip moves under it on one line. Only a chip wider than the whole row wraps its
+						     text, still one box and never cut. Its own border and surface keep it apart from the
+						     head's hover and open surface. The name breaks only where it does not fit, never right
+						     after a hyphen (`HyphenGlue`); a word longer than the row breaks inside rather than running
+						     out of the card (`overflow-wrap: anywhere`, which also lets the name shrink to the row). -->
+						<div class="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="api-card-title">
+							<span class="text-sm font-medium [overflow-wrap:anywhere]" data-profile-name>{#if setUpByMember(profile)}<MarkedLine text={shownWhole(profile.name)} mono={false} glueHyphens />{:else}<HyphenGlue text={profile.name} />{/if}</span>
+							{#if authChipLabel(profile.auth, profile.built_in_provider)}{@const chip = authChipLabel(profile.auth, profile.built_in_provider)!}{@const chipText = chip.values ? tf(chip.key, chip.values) : t(chip.key)}<span class="text-xs max-w-full rounded-[var(--radius-sm)] border border-border bg-bg px-1.5 py-0.5 text-text-muted" title={chipText} data-testid="api-auth-chip">{chipText}</span>{/if}
+						</div>
+						<!-- The address is the profile's own value: its invisible characters printed as their code
+						     point (`shownWhole`), kept whole between its dots and slashes. -->
+						<p class="text-xs text-text-subtle mt-1 font-mono"><WholeValue value={plainText(shownWhole(profile.base_url))} kind="url" testid="api-base-url" /></p>
+						{#if connectionLine(profile.oauth_grant)}
+							{@const conn = connectionParts(connectionLine(profile.oauth_grant)!)}
+							<p class="text-xs text-text-muted mt-1" data-testid="api-connection"><MarkedLine text={conn.lead} />{#if conn.account !== null}<MarkedValue text={conn.account} testid="api-connection-account" />{/if}{conn.after}</p>
+						{/if}
+					</button>
+					<!-- The actions in a row of their own, each with its name in view: a touch screen shows
+					     no tooltip, and texts that send the owner here name the button by its label. The head
+					     above keeps the whole width for the name, its chip and the address. -->
+					<div class="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2" data-testid="api-actions">
+						<button onclick={() => manageInChat(profile)} data-testid="api-manage-in-chat"
+							class="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-1 text-xs text-text-muted hover:text-text hover:bg-bg-muted transition-colors">
 							<Icon name="chat" size="xs" />
+							<span>{t('apis.manage_in_chat')}</span>
 						</button>
 						{#if isOwnerSession()}
 						<button onclick={() => deleteProfile(profile)}
 							disabled={deleting === profile.id}
 							aria-label={t('apis.delete')}
-							class="shrink-0 px-3 text-xs text-text-subtle hover:text-danger hover:bg-danger/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed border-l border-border">
+							data-testid="api-delete"
+							class="ml-auto rounded-[var(--radius-sm)] px-2 py-1 text-xs text-text-subtle hover:text-danger hover:bg-danger/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
 							{t('apis.delete')}
 						</button>
 						{/if}
@@ -303,6 +309,8 @@
 									<p data-testid="api-erasure-avert">{tf('apis.erasure_reconnected_avert', { who: view.who })}</p>
 								{:else if view.kind === 'connectedAgain'}
 									<p data-testid="api-erasure-avert">{t('apis.erasure_connected_again_avert')}</p>
+								{:else if view.kind === 'pending'}
+									<p data-testid="api-erasure-avert">{t('apis.erasure_pending_avert')}</p>
 								{/if}
 							{/if}
 							{#if viewLinks(view)}
@@ -318,7 +326,7 @@
 									<p data-testid="api-reconnect-not-yours">{t('apis.reconnect_not_yours')}</p>
 								{/if}
 							{/if}
-							{#if view.notice && view.kind !== 'pending'}
+							{#if view.notice}
 								{@const dates = { revoked: longDay(view.notice.revokedAt, getLocale()), earliest: longDay(view.notice.holdUntil, getLocale()), latest: longDay(view.notice.deadline, getLocale()) }}
 								<details data-testid="api-erasure-details">
 									<summary class="cursor-pointer text-text-subtle hover:text-text">{t('apis.erasure_details')}</summary>
@@ -328,6 +336,8 @@
 										<p class="mt-2" data-testid="api-erasure-reconnected">{tf('apis.erasure_reconnected_notice', { ...dates, who: view.who })}</p>
 									{:else if view.kind === 'connectedAgain'}
 										<p class="mt-2" data-testid="api-erasure-connected-again">{tf('apis.erasure_connected_again_notice', dates)}</p>
+									{:else if view.kind === 'pending'}
+										<p class="mt-2" data-testid="api-erasure-pending">{tf('apis.erasure_pending_notice', dates)}</p>
 									{/if}
 								</details>
 							{/if}

@@ -11,6 +11,7 @@ import {
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX,
 } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
@@ -326,8 +327,8 @@ describe('the approved unchecked-change texts', () => {
 
 	it('holds the five check-case sentences word for word', () => {
 		expect(line('bulk.halt.unauthorized_before_check')).toBe(entry('bulk.halt.unauthorized_before_check',
-			'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für {provider} auf das Chat-Symbol, um den Zugang neu zu verbinden. Danach kannst du nachprüfen.',
-			'Open Settings → API connections and tap the chat icon next to the connection for {provider} to reconnect the access. Then you can check again.'));
+			'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für {provider} auf „Im Chat verwalten“, um den Zugang neu zu verbinden. Danach kannst du nachprüfen.',
+			'Open Settings → API connections and tap “Manage in chat” on the connection for {provider} to reconnect the access. Then you can check again.'));
 		expect(line('bulk.halt.blocked_before_check_managed')).toBe(entry('bulk.halt.blocked_before_check_managed',
 			'Soll lynox {host} erreichen, schreib an support@lynox.ai. Danach kannst du nachprüfen.',
 			'If lynox should reach {host}, write to support@lynox.ai. Then you can check again.'));
@@ -794,7 +795,7 @@ describe('going on from a run that halted', () => {
 	});
 
 	it('gives a refused access the step to reconnect it, and a missing model the start\'s own sentence', () => {
-		const reconnect = 'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um den Zugang neu zu verbinden.';
+		const reconnect = 'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf „Im Chat verwalten“, um den Zugang neu zu verbinden.';
 		expect(bulkHaltText(at('credential'), true, DE, true)?.before).toBe(`${reconnect} Gibt es dort keine, bitte lynox im Chat, den Zugang einzurichten.`);
 		// A refused access has a stored one, so no "no profile" clause, and the run continues after (ux U-105).
 		expect(bulkHaltText(at('unauthorized'), true, DE, true)?.before).toBe(`${reconnect} Danach kannst du fortsetzen.`);
@@ -957,7 +958,7 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeText(w('maxTargets', unclear), true, DE, true)?.check).toBe(one);
 		expect(bulkResumeText(w('unavailable', { ...unclear, sentUnknown: 3 }), true, EN, true)?.check).toBe('Check again looks in shop.example.invalid whether the changes are there; nothing is sent.');
 		// A halt's own step still comes first.
-		const reconnect = 'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um den Zugang neu zu verbinden. Gibt es dort keine, bitte lynox im Chat, den Zugang einzurichten.';
+		const reconnect = 'Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf „Im Chat verwalten“, um den Zugang neu zu verbinden. Gibt es dort keine, bitte lynox im Chat, den Zugang einzurichten.';
 		expect(bulkResumeText(w('credential', unclear), true, DE, true)?.before).toBe(reconnect);
 		// Anything left to send: writing on, as before.
 		expect(bulkResumeKind(w('failureRate', { ...unclear, resumeSends: 1 }))).toBe('write');
@@ -981,7 +982,7 @@ describe('going on from a run that halted', () => {
 		expect([a?.before, a?.check, a?.after]).toEqual([null, check, 'Hält das Nachprüfen gleich wieder an, ist shop.example.invalid noch nicht erreichbar; versuch es später noch einmal.']);
 		// (b) No access: reconnecting comes first, as the check needs it too, and ends with checking.
 		const b = bulkResumeText(w('unauthorized', unclear), true, DE, true);
-		expect([b?.before, b?.check, b?.after]).toEqual(['Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf das Chat-Symbol, um den Zugang neu zu verbinden. Danach kannst du nachprüfen.', check, null]);
+		expect([b?.before, b?.check, b?.after]).toEqual(['Öffne Einstellungen → API-Verbindungen und tippe bei der Verbindung für shop.example.invalid auf „Im Chat verwalten“, um den Zugang neu zu verbinden. Danach kannst du nachprüfen.', check, null]);
 		// (c) A blocked host: allowing it comes first, managed and self-hosted.
 		expect(bulkResumeText(w('blocked', unclear), true, DE, true)?.before).toBe('Soll lynox shop.example.invalid erreichen, schreib an support@lynox.ai. Danach kannst du nachprüfen.');
 		expect(bulkResumeText(w('blocked', unclear), false, DE, true)?.before).toBe('Trag shop.example.invalid in der Konfiguration deiner Instanz ein. Danach kannst du nachprüfen.');
@@ -1148,8 +1149,8 @@ describe('going on from a run that halted', () => {
 		expect(bulkResumeText(w('unrecorded'), true, DE, true)?.cause).toBe('lynox konnte einen Zugriff auf shop.example.invalid nicht im Protokoll dieser Instanz festhalten. Deshalb hat lynox an dieser Stelle nicht weitergeschrieben.');
 		expect(bulkResumeText(w('maxTargets', { maxTargets: 40 }), true, EN, true)?.cause).toBe('The run reached the approved maximum: 40 targets.');
 		expect(bulkResumeText(w('maxTargets', { maxTargets: 1 }), true, DE, true)?.cause).toBe('Der Lauf hat die freigegebene Höchstzahl erreicht: ein Ziel.');
-		expect(bulkResumeText(w('unauthorized'), true, EN, true)?.before).toBe('Open Settings → API connections and tap the chat icon next to the connection for shop.example.invalid to reconnect the access. Then you can continue.');
-		expect(bulkResumeText(w('credential'), true, EN, true)?.before).toBe('Open Settings → API connections and tap the chat icon next to the connection for shop.example.invalid to reconnect the access. If there is no connection, ask lynox in the chat to set up the access.');
+		expect(bulkResumeText(w('unauthorized'), true, EN, true)?.before).toBe('Open Settings → API connections and tap “Manage in chat” on the connection for shop.example.invalid to reconnect the access. Then you can continue.');
+		expect(bulkResumeText(w('credential'), true, EN, true)?.before).toBe('Open Settings → API connections and tap “Manage in chat” on the connection for shop.example.invalid to reconnect the access. If there is no connection, ask lynox in the chat to set up the access.');
 		expect(bulkResumeText(w('unavailable'), true, EN, true)?.before).toBe('You can continue. If the run halts again right away, shop.example.invalid is not reachable yet; try again later.');
 		expect(bulkResumeText(w('blocked'), false, DE, true)?.before).toBe('Trag shop.example.invalid in der Konfiguration deiner Instanz ein. Danach kannst du fortsetzen.');
 		expect(bulkResumeText(w('blocked'), null, DE, true)?.before).toBe(bulkHaltText(at('blocked'), true, DE, true)?.before);
@@ -2377,6 +2378,36 @@ describe('bulkFieldShapeText with a negative zero or a negative bound', () => {
 	it('reads a negative value too small to show as 0, and keeps the sign of a negative bound', () => {
 		expect(bulkFieldShapeText({ type: 'number', minimum: -1e-30, maximum: 1 }, words, 'de-CH')).toBe('bulk.shape.number_range:0|1');
 		expect(bulkFieldShapeText({ type: 'number', minimum: -5, maximum: -0.5 }, words, 'en-GB')).toBe('bulk.shape.number_range:-5|-0.5');
+	});
+});
+
+describe('bulkVisibleName', () => {
+	it('shows a joiner, a soft hyphen and a direction mark between letters, which running text keeps', () => {
+		expect(bulkVisibleName('pri\u200cce')).toBe('pri⟨U+200C⟩ce');
+		expect(bulkVisibleName('pri\u00adce')).toBe('pri⟨U+00AD⟩ce');
+		expect(bulkVisibleName('a\u200f-1')).toBe('a⟨U+200F⟩-1');
+		expect(bulkVisibleName('price')).toBe('price');
+	});
+});
+
+describe('bulkFieldNameParts', () => {
+	it('cuts a field name after each dot and underscore, not after a hyphen, and keeps its text', () => {
+		const name = 'meta.regular-price_net';
+		expect(bulkFieldNameParts(name)).toEqual(['meta.', 'regular-price_', 'net']);
+		expect(bulkFieldNameParts(name).join('')).toBe(name);
+		expect(bulkFieldNameParts('a__b')).toEqual(['a_', '_', 'b']);
+		expect(bulkFieldNameParts('a.')).toEqual(['a.']);
+		expect(bulkFieldNameParts('price')).toEqual(['price']);
+		// An accent after a dot or an underscore stays with it as one character; it never opens a part alone.
+		expect(bulkFieldNameParts('a.\u0301b')).toEqual(['a.\u0301', 'b']);
+		expect(bulkFieldNameParts('a_\u0301_b')).toEqual(['a_\u0301', '_', 'b']);
+		expect(bulkFieldNameParts('')).toEqual(['']);
+	});
+
+	it('leaves a field name longer than the limit whole, and cuts one at the limit', () => {
+		const at = '_'.repeat(BULK_KEY_PARTS_MAX);
+		expect(bulkFieldNameParts(at)).toHaveLength(BULK_KEY_PARTS_MAX);
+		expect(bulkFieldNameParts(`${at}_`)).toEqual([`${at}_`]);
 	});
 });
 

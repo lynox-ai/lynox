@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  approvalCard, approvalChatThread, approvalOutcome, approvalScopeOf, listScopeOf, mandateNamer, OTHER_MANDATE, plainAddresses, SOME_MANDATE, replyRecipientDiffers, replyToElsewhere, setupLines, UNNAMED_MANDATE,
+  approvalCard, approvalChatThread, approvalOutcome, threadRunActive, approvalScopeOf, listScopeOf, mandateNamer, OTHER_MANDATE, plainAddresses, SOME_MANDATE, replyRecipientDiffers, replyToElsewhere, setupLines, UNNAMED_MANDATE,
   type ApprovalCardSources, type DisplayNameOf, type MandateNamer, type SetupMarks,
 } from './approval-view.js';
 import type { ApprovalEntry, MailReplyPayload, MailSendPayload, StoredAddress } from './approval-store.js';
@@ -500,11 +500,12 @@ describe('the scope a principal reads in', () => {
 
 describe('the thread "Im Chat ändern" continues', () => {
   const taskOrigin = { source: 'task' as const, triggerId: 'trg-1', runId: 'run-1', rootRunId: 'run-1', threadId: 'th-1' };
-  const threads = new Map<string, { createdBy: string | null; contained: boolean }>([
-    ['th-1', { createdBy: 'owner', contained: false }], ['th-old', { createdBy: null, contained: false }],
-    ['th-m', { createdBy: 'mandate:anna@example.com', contained: false }], ['th-c', { createdBy: 'owner', contained: true }],
+  const threads = new Map<string, { createdBy: string | null; contained: boolean; runActive: boolean }>([
+    ['th-1', { createdBy: 'owner', contained: false, runActive: false }], ['th-old', { createdBy: null, contained: false, runActive: false }],
+    ['th-m', { createdBy: 'mandate:anna@example.com', contained: false, runActive: false }], ['th-c', { createdBy: 'owner', contained: true, runActive: false }],
+    ['th-run', { createdBy: 'owner', contained: false, runActive: true }],
   ]);
-  const threadOf = (id: string): { createdBy: string | null; contained: boolean } | undefined => threads.get(id);
+  const threadOf = (id: string): { createdBy: string | null; contained: boolean; runActive: boolean } | undefined => threads.get(id);
   const withThreads: ApprovalCardSources = { ...owner, threadOf };
 
   it('is the run\'s own thread for a task the owner filed in a thread the owner opened', () => {
@@ -530,6 +531,22 @@ describe('the thread "Im Chat ändern" continues', () => {
     expect(approvalChatThread(entry({ origin: { ...taskOrigin, threadId: 'th-c' } }), threadOf)).toBeNull();
     // Control: the same thread, not contained, is continued.
     expect(approvalChatThread(entry({ origin: { ...taskOrigin, threadId: 'th-c' } }), (id) => ({ ...threads.get(id)!, contained: false }))).toBe('th-c');
+  });
+
+  it('is a new chat while a run is still at work in the thread, and the thread once it has ended', () => {
+    expect(approvalChatThread(entry({ origin: { ...taskOrigin, threadId: 'th-run' } }), threadOf)).toBeNull();
+    expect(approvalCard(entry({ origin: { ...taskOrigin, threadId: 'th-run' } }), withThreads).chatThreadId).toBeNull();
+    // The same thread after the run ended is continued.
+    expect(approvalChatThread(entry({ origin: { ...taskOrigin, threadId: 'th-run' } }), (id) => ({ ...threads.get(id)!, runActive: false }))).toBe('th-run');
+  });
+
+  it('reads a thread as at work when no run history can tell or its read fails, and as the history says otherwise', () => {
+    expect(threadRunActive(null, 'th-1')).toBe(true);
+    expect(threadRunActive({ hasActiveRunInSession: () => { throw new Error('database is locked'); } }, 'th-1')).toBe(true);
+    const asked: string[] = [];
+    expect(threadRunActive({ hasActiveRunInSession: (id) => { asked.push(id); return false; } }, 'th-1')).toBe(false);
+    expect(threadRunActive({ hasActiveRunInSession: () => true }, 'th-1')).toBe(true);
+    expect(asked).toEqual(['th-1']);
   });
 
   it('is named on a decided entry too, so a moved draft can be opened again', () => {

@@ -338,8 +338,10 @@ describe('a value in the head of a confirmation', () => {
 	it('breaks a host only after a dot, never at its hyphen', async () => {
 		await show(head('tracking-beispiel.example.ch'), fourteen);
 		const box = boxes()[0]!;
-		const pieces = [...box.querySelectorAll('span')];
+		const pieces = [...box.querySelectorAll(':scope > span')];
 		expect(pieces.map((p) => p.textContent)).toEqual(['tracking-beispiel.', 'example.', 'ch']);
+		// Inside the piece the hyphen stays with the letter after it: no line ends right after it.
+		expect([...box.querySelectorAll('[data-hyphen-glued]')].map((g) => [g.textContent, g.className])).toEqual([['-b', 'whitespace-nowrap']]);
 		expect(pieces.every((p) => p.className === VALUE_PIECE_CLASS)).toBe(true);
 		expect(box.querySelectorAll('wbr')).toHaveLength(2);
 		expect(outsidePieces(box)).toBe('');
@@ -395,7 +397,7 @@ describe('a value in the field of a confirmation', () => {
 		expect(more).toBeUndefined();
 		expect(seen(box!)).toBe(host_);
 		expect(box!.className).toBe(VALUE_BOX_CLASS);
-		expect([...box!.querySelectorAll(`span:not(.sr-only)`)].every((p) => p.className === VALUE_PIECE_CLASS)).toBe(true);
+		expect([...box!.querySelectorAll(`:scope > span:not(.sr-only)`)].every((p) => p.className === VALUE_PIECE_CLASS)).toBe(true);
 	});
 
 	it('keeps a direction mark in the host inside the isolated box, so it cannot turn the frame around', async () => {

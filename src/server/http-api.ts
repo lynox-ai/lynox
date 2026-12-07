@@ -49,7 +49,7 @@ import { scopesBeyondAsked, scopesOfAnswer } from '../core/oauth-presets.js';
 import { builtInPresetOf } from '../core/oauth-presets.js';
 import { buildAuthorizeUrl, decideConnect, isRefusal } from './oauth-connect-decision.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_RESULT_TEXTS, connectedText, connectedWithMoreText, engineLessPageText, exchangeRefusedText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, type OAuthBack, type OAuthLang, type OAuthText, clientIdOnFixedNameText } from './oauth-pages.js';
-import { Engine } from '../core/engine.js';
+import { Engine, RESTORE_SHUTDOWN_BOUND_MS, settlesWithinMs } from '../core/engine.js';
 import type { KnowledgeEntry, KnowledgeStatus } from '../types/memory.js';
 import { promptSegments, flattenPrompt } from '../core/prompt-value.js';
 import { MemoryFacade } from '../core/memory-facade.js';
@@ -75,13 +75,15 @@ import { isProvisionedInstance } from '../core/wire-capture.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, type ChatApprovalReader, type ChatContextRef, type ContainedWayOutState } from '../core/chat-context.js';
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
-import { containedThreadStates, containedThreads, threadIsContained, type Containment } from '../core/containment.js';
+import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
+import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
 import { getRerankerCapability } from '../integrations/search/search-reranker.js';
 import { searxngUrlProblem, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
-import { resolveProviderApiKey, mayFallBackToStoredKey, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
+import { resolveProviderApiKey, mayFallBackToStoredKey, poolSuppliesLLMKeys, PROVIDER_KEY_SLOTS } from '../core/llm/provider-keys.js';
+import { anthropicKeyFitsDestination } from '../core/llm/anthropic-key-shape.js';
 import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, providerIdentity, type ProviderIdentity, mainChatTierLabels, mainChatTierLabelsFromTierSet } from '../core/llm/catalog.js';
 import type { LLMProvider } from '../types/models.js';
 import { contractIsReadable } from '../tools/permission-guard.js';
@@ -103,11 +105,11 @@ import { CONSENT_UNRECOGNISED } from '../contract/prompt.js';
 import { decideConsent } from '../core/consent-ask.js';
 import { APPROVAL_PURGE_AFTER_MS, approvalQueueEnabled, type DecideAction, type DecideResult } from '../core/approval-store.js';
 import { withoutForeignMarks } from '../core/foreign-marks.js';
-import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, type DisplayNameOf, type SetupMarks } from '../core/approval-view.js';
+import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, threadRunActive, type DisplayNameOf, type SetupMarks } from '../core/approval-view.js';
 import type { ApprovalStore } from '../core/approval-store.js';
 import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
-import { allowedTargetsOf } from '../core/allowed-targets.js';
+import { allowedTargetsOf, headlessRunTargets, targetsNamedIn } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
@@ -123,7 +125,7 @@ import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-conne
 import { noticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
-import { buildTrail, nameReads, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
+import { buildTrail, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
 import { CpRefusalTally, CpTrail, cpExportOnAuditFailure, cpExportTarget, cpRequestTarget } from '../core/cp-trail.js';
 import { UndecryptableTextError } from '../core/engine-db.js';
 import {
@@ -181,7 +183,7 @@ import { InputRequiredError, isInputRequired } from '../core/input-required.js';
 import { parseAcknowledged, removeBackupsOutside, removeOwedEntries, sameUnknownSet, scanDataDir, type WorkspaceErasure, type WorkspaceWalk } from '../core/data-dir-erase.js';
 import type { WorkspaceAccess } from '../core/workspace-access.js';
 import type { StagedArchive, WorkspaceManifest } from '../core/workspace-export.js';
-import { releaseRestoreLock, restoreLockCode, restoreLockHolder, restoreLockRefusal, takeRestoreLock } from '../core/restore-lock.js';
+import { RESTORE_LOCK_FILE, RESTORE_LOCK_UNCHECKED_CODE, releaseRestoreLock, restoreLockCode, restoreLockRefusal, restoreLockState, takeRestoreLock } from '../core/restore-lock.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { quiesceBoundedJsonl } from '../core/bounded-jsonl-log.js';
 import { ArtifactFileRefusedError, ArtifactPlaceholderError } from '../core/artifact-store.js';
@@ -553,6 +555,24 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
+/**
+ * A trigger-list row for a plan whose workflow ran from a chat the reader may not read: what GET
+ * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
+ * instruction, its parameters, its last result and its workflow's name leave (`title_workflow`,
+ * and the completed plan's hint keeps its case without the name). `chat_unreadable` tells the view
+ * to say so in place of the title.
+ */
+export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result'> & { chat_unreadable: true } {
+  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown };
+  const done = row.paused_done_workflow;
+  return {
+    ...rest,
+    title: '',
+    ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { ...done, name: null } }),
+    chat_unreadable: true,
+  };
+}
+
 /** Why a new plan on a completed paused plan's workflow would be refused, as the trigger list says it. */
 export type PausedDoneRefused = 'foreign' | 'unreadable' | NewPlanRefusalKind;
 
@@ -828,6 +848,20 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_MAX = 120;
 const RATE_MAX_LOOPBACK = 600; // Higher limit for Web UI proxy on same host
 const PROMPT_TIMEOUT_MS = 24 * 60 * 60_000; // 24 hours — prompts persist in SQLite, survive reconnects
+/** How long a stored question has left before it lapses, read from its own `expires_at` on the
+ *  server's clock at the moment it is sent. The chat counts down from this, not from when it
+ *  received the question, so a reload does not restart a full day; and a number, not a time, so
+ *  the two clocks need not agree. Undefined when the row or its time cannot be read: the chat
+ *  then shows no countdown rather than a guessed one. The row is read here, so that a read that
+ *  throws (a busy or closed store) costs only the countdown and never the question's own handling. */
+export function promptExpiresInMs(readRow: () => { expires_at: string } | undefined): number | undefined {
+  let row: { expires_at: string } | undefined;
+  try { row = readRow(); } catch { return undefined; }
+  if (row === undefined) return undefined;
+  const at = new Date(row.expires_at).getTime();
+  if (!Number.isFinite(at)) return undefined;
+  return Math.max(0, at - Date.now());
+}
 /** Run wall-clock: max wall-time a run may spend ACTIVELY COMPUTING. Human
  *  think-time on a pending prompt is paused out of this budget (#77), so this
  *  is a compute-only ceiling, not elapsed-time. Overridable for tests/ops via
@@ -2510,11 +2544,22 @@ export class LynoxHTTPApi {
       };
     }
     // The restore lock too: after a successful restore or import it stays held until the exit,
-    // which would cut off an erasure started in between.
-    if (engine.getBackupManager()?.busy === true || restoreLockHolder() !== null) {
+    // which would cut off an erasure started in between. Read from the lock file as well, so a
+    // restore another process runs on this data dir holds it off too.
+    const restoreLock = engine.getBackupManager()?.busy === true ? 'held' : restoreLockState(getLynoxDir());
+    if (restoreLock === 'held') {
       return {
         code: 'backup_running',
         error: 'A backup or restore is running. Wait until it has finished, then erase.',
+      };
+    }
+    // Held by a process this one cannot check, or a lock file that cannot be read: waiting does not
+    // end it, so the answer names the file and the way out.
+    if (restoreLock === 'unchecked') {
+      return {
+        code: RESTORE_LOCK_UNCHECKED_CODE,
+        error: 'A restore or a migration import holds the data directory from a process this one cannot check, or its lock file cannot be read. ' +
+          `If no restore or import is running on this data directory, remove the file ${RESTORE_LOCK_FILE} in the data directory, then erase.`,
       };
     }
     // Its files are on their way out until the download ends; an erasure beside it would answer
@@ -3360,7 +3405,8 @@ export class LynoxHTTPApi {
         const identifiers = (READ_IDENTIFIERS.get(`GET ${routePath}`) ?? [])
           // As sent, an empty value too: a route may read it as "no filter" and so read more.
           .flatMap((name): Array<[string, string]> => { const v = query.get(name); return v === null ? [] : [[name, v]]; });
-        log.record({ principal, action: `${method} ${routePath}`, target: requestPathTarget(pathname, identifiers), phase: 'read', correlationId: newCorrelationId() });
+        const action = `${method} ${routePath}`;
+        log.record({ principal, action, target: requestPathTarget(pathname, identifiers, readSegmentAsSent(action), readSegmentNamed(action)), phase: 'read', correlationId: newCorrelationId() });
       } catch {
         errorResponse(res, 503, 'This read cannot be recorded in the instance log right now, so it was not answered.');
         return false;
@@ -3473,7 +3519,9 @@ export class LynoxHTTPApi {
     try {
       const log = this.engine?.getAuditLog() ?? null;
       if (log === null) throw new Error('no audit log');
-      log.record({ principal, action: `${route.method} ${route.routePath}`, target: target ?? requestPathTarget(route.pathname), phase: 'refused', correlationId: newCorrelationId() });
+      const action = `${route.method} ${route.routePath}`;
+      // A named read's id as sent, as its read row writes it (`_recordedMandateRead`): the view names a refused read too.
+      log.record({ principal, action, target: target ?? requestPathTarget(route.pathname, [], readSegmentAsSent(action), readSegmentNamed(action)), phase: 'refused', correlationId: newCorrelationId() });
     } catch (err: unknown) {
       process.stderr.write(`[lynox] a mandate's refused attempt could not be recorded: ${processErrorText(err)}\n`);
     }
@@ -3583,6 +3631,16 @@ export class LynoxHTTPApi {
   }
 
   /**
+   * The key of the message a live chat run was started for. Only from the slot of this very run:
+   * a slot of another run, or a run started without a key, names none, and so does a key out of
+   * the client-key form.
+   */
+  private _liveRunClientKey(threadId: string, runId: string): string | undefined {
+    const slot = this.runningSessions.get(threadId);
+    return slot?.runId === runId && isChatRunClientKey(slot.clientKey) ? slot.clientKey : undefined;
+  }
+
+  /**
    * Register 1112, for lists: which of `threadIds` name a chat `principal` may not read (contained
    * and not theirs, as {@link _containedReadRefusal} has it). A list keeps such an entry without
    * its text, or leaves it out. Empty for the owner.
@@ -3590,16 +3648,37 @@ export class LynoxHTTPApi {
   private _unreadableChats(principal: RequestPrincipal, threadIds: readonly string[]): Set<string> {
     if (isOwnerPrincipal(principal) || threadIds.length === 0) return new Set();
     const engine = this.engine;
-    const ids = [...new Set(threadIds)];
-    const chatOf = this._chatsOf(ids);
-    const chats = [...new Set(ids.map((id) => chatOf.get(id) ?? id))];
-    const contained = containedThreads(engine?.getToolContext().containment ?? null, chats);
-    const store = engine?.getThreadStore();
-    const unreadable = new Set([...contained].filter((id) => !ownedBy(store?.getThread(id) ?? undefined, principal)));
     // A run that names no chat (`session_id` empty: a batch or inbox run, or a sub-agent recorded
     // before its run named the chat it ran for) cannot be checked, so it is not read: fail-closed.
-    // Its detail route answers 404 likewise.
-    return new Set(ids.filter((id) => id === '' || unreadable.has(chatOf.get(id) ?? id)));
+    // Its detail route answers 404 likewise. The rule a push to one person with access follows too.
+    return chatsReaderCannotRead(principal, engine?.getRunHistory(), engine?.getToolContext().containment ?? null, engine?.getThreadStore(), threadIds);
+  }
+
+  /**
+   * Whether `principal` may not read the words of `trigger`: a plan on a workflow that is not saved
+   * carries the words of the chats its workflow ran from (its title, the workflow's name, its
+   * instruction), so where one of those chats is one `principal` may not read, by the rule
+   * GET /api/workflows leaves such runs out by (`_unreadableChats`), the trigger routes answer the
+   * row without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed:
+   * what cannot be read hides the words. `known.workflow` is the definition the caller already read.
+   * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
+   */
+  private _planChatUnreadable(principal: RequestPrincipal, trigger: TriggerRecord, known?: { workflow: PlannedPipeline | undefined }): boolean {
+    if (isOwnerPrincipal(principal)) return false;
+    let history: PlanOriginReads | null | undefined;
+    try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
+    return planChatUnreadable(trigger, history, (chats) => this._unreadableChats(principal, chats), known);
+  }
+
+  /** `shaped`, a trigger route's answer for `trigger`, without the words `principal` may not read. */
+  private _triggerForReader<T extends { title: string }>(principal: RequestPrincipal, trigger: TriggerRecord, shaped: T): object {
+    return this._planChatUnreadable(principal, trigger) ? withoutChatWords(shaped) : shaped;
+  }
+
+  /** `rowForRoute` for a row a task route wrote, a trigger's without the words `principal` may not read. */
+  private _rowForReader<T extends object>(principal: RequestPrincipal, row: T): object {
+    const shaped = rowForRoute(row, principal);
+    return 'effect' in row && 'title' in shaped ? this._triggerForReader(principal, row as unknown as TriggerRecord, shaped as { title: string }) : shaped;
   }
 
   /**
@@ -5785,6 +5864,7 @@ export class LynoxHTTPApi {
       // What the provider still lacks, in the order the settings page asks for it. `key` is the
       // API key; the others are the settings fields without which no call can be made.
       const preflightMissing: Array<'key' | 'gcp_project_id' | 'api_base_url' | 'model_id'> = [];
+      let keyNotAnthropic = false;
       const preflightKey = (): string | undefined => preflightStore
         ? resolveProviderApiKey({ provider: preflightProvider, apiBaseURL: preflightCfg.api_base_url, secretStore: preflightStore, userConfig: preflightCfg })
         : undefined;
@@ -5800,6 +5880,12 @@ export class LynoxHTTPApi {
         if (!preflightCfg.openai_model_id) preflightMissing.push('model_id');
       } else if (!preflightKey()) {
         preflightMissing.push('key');
+        // A key is stored but is not an Anthropic key, so it is not sent: say that, not that
+        // none is stored, or the owner looks for a key that is already there.
+        // On a pool tier the stored key is not used at all, so what is missing is the pool's key.
+        const stored = poolSuppliesLLMKeys() ? undefined : preflightStore?.resolve('ANTHROPIC_API_KEY') ?? preflightCfg.api_key;
+        keyNotAnthropic = typeof stored === 'string' && stored !== ''
+          && !anthropicKeyFitsDestination(stored, preflightCfg.api_base_url);
       }
       if (preflightMissing.length > 0) {
         // `code` is what the web UI translates. Who may set it up decides the
@@ -5814,10 +5900,12 @@ export class LynoxHTTPApi {
           const providerName = providerIdentity(preflightProvider, preflightCfg.api_base_url).label;
           const missing = preflightMissing.includes('key') ? ['key'] : preflightMissing;
           const fieldNames: Record<string, string> = { gcp_project_id: 'the GCP project ID', api_base_url: 'the base URL', model_id: 'the model ID' };
-          errorResponse(res, 400, missing[0] === 'key'
-            ? `No key is stored for ${providerName} yet. Open Settings → Configuration and add one.`
-            : `${providerName} is missing ${missing.map((m) => fieldNames[m]).join(' and ')}. Open Settings → Configuration and fill it in.`,
-            'llm_not_configured', { may_configure: true, provider: providerName, missing });
+          errorResponse(res, 400, keyNotAnthropic
+            ? `The key stored for ${providerName} is not an Anthropic key. Open Settings → Configuration and enter your Anthropic key.`
+            : missing[0] === 'key'
+              ? `No key is stored for ${providerName} yet. Open Settings → Configuration and add one.`
+              : `${providerName} is missing ${missing.map((m) => fieldNames[m]).join(' and ')}. Open Settings → Configuration and fill it in.`,
+            'llm_not_configured', { may_configure: true, provider: providerName, missing, ...(keyNotAnthropic ? { key_not_anthropic: true } : {}) });
         }
         return;
       }
@@ -6269,7 +6357,7 @@ export class LynoxHTTPApi {
         // withdrawn at birth (its run already stopped) is never announced.
         if (!aborted && !res.writableEnded && meta?.signal?.aborted !== true) {
           const data = JSON.stringify({
-            promptId, question, options, timeoutMs: PROMPT_TIMEOUT_MS,
+            promptId, question, options, timeoutMs: PROMPT_TIMEOUT_MS, expiresInMs: promptExpiresInMs(() => promptStore.getById(promptId)),
             // Omitted when there is nothing to distinguish (an all-frame
             // prompt), so the payload does not grow for un-migrated callers.
             segments: segments.some((s: PromptSegment) => s.kind === 'value') ? segments : undefined,
@@ -6292,8 +6380,8 @@ export class LynoxHTTPApi {
         try {
           outcome = await promptStore.waitForSettled(promptId, sessionAbortController.signal);
         } catch (err) {
-          // The wait failed before the question settled (its first read of the row threw), so the
-          // row is still pending: close it here. When that write fails too, the withdraw on abort
+          // The wait failed on a read of the row (the first or a later one), so the row may still be
+          // pending: close it here (a no-op on a row that already settled). When that write fails too, the withdraw on abort
           // stays: an abort of the tool's signal (when it has one) can still close it.
           withdrawStays = !expireFailedWait(promptStore, promptId);
           throw err;
@@ -6326,7 +6414,7 @@ export class LynoxHTTPApi {
           pauseWallClock(); // parked on a human — don't spend the compute budget
           if (!aborted && !res.writableEnded && meta?.signal?.aborted !== true) {
             const data = JSON.stringify({
-              promptId, questions, timeoutMs: PROMPT_TIMEOUT_MS,
+              promptId, questions, timeoutMs: PROMPT_TIMEOUT_MS, expiresInMs: promptExpiresInMs(() => promptStore.getById(promptId)),
               ...originWireFields(meta),
             });
             res.write(`event: prompt_tabs\ndata: ${data}\n\n`);
@@ -6336,8 +6424,8 @@ export class LynoxHTTPApi {
           try {
             outcome = await promptStore.waitForSettled(promptId, sessionAbortController.signal);
           } catch (err) {
-            // The wait failed before the question settled (its first read of the row threw), so the
-            // row is still pending: close it here. When that write fails too, the withdraw on abort
+            // The wait failed on a read of the row (the first or a later one), so the row may still be
+            // pending: close it here (a no-op on a row that already settled). When that write fails too, the withdraw on abort
             // stays: an abort of the tool's signal (when it has one) can still close it.
             withdrawStays = !expireFailedWait(promptStore, promptId);
             throw err;
@@ -6418,8 +6506,8 @@ export class LynoxHTTPApi {
         try {
           row = await promptStore.waitForAnswer(promptId, sessionAbortController.signal);
         } catch (err) {
-          // The wait failed before the question settled (its first read of the row threw), so the
-          // row is still pending: close it here. When that write fails too, the withdraw on abort
+          // The wait failed on a read of the row (the first or a later one), so the row may still be
+          // pending: close it here (a no-op on a row that already settled). When that write fails too, the withdraw on abort
           // stays: an abort of the tool's signal (when it has one) can still close it.
           withdrawStays = !expireFailedWait(promptStore, promptId);
           throw err;
@@ -6473,8 +6561,8 @@ export class LynoxHTTPApi {
         try {
           row = await promptStore.waitForAnswer(promptId, sessionAbortController.signal);
         } catch (err) {
-          // The wait failed before the question settled (its first read of the row threw), so the
-          // row is still pending: close it here. When that write fails too, the withdraw on abort
+          // The wait failed on a read of the row (the first or a later one), so the row may still be
+          // pending: close it here (a no-op on a row that already settled). When that write fails too, the withdraw on abort
           // stays: an abort of the tool's signal (when it has one) can still close it.
           withdrawStays = !expireFailedWait(promptStore, promptId);
           throw err;
@@ -6753,6 +6841,9 @@ export class LynoxHTTPApi {
       const runs = registry.getActive().map((r) => {
         // Only the run's own question: a scheduled run's, asked before it started, is not.
         const awaiting = awaitsOwnQuestion(r, promptStoreForRuns?.getPending(r.thread_id));
+        // The key of the message the run was started for, so a reconnect does not read another
+        // message's run as the one of its failed message.
+        const clientKey = this._liveRunClientKey(r.thread_id, r.run_id);
         return {
           runId: r.run_id,
           threadId: r.thread_id,
@@ -6764,6 +6855,7 @@ export class LynoxHTTPApi {
           lastPersistedSeq: r.last_persisted_seq,
           // A registry row is a chat run: while it is live, its stream can be re-attached.
           attachable: true,
+          ...(clientKey !== undefined ? { clientKey } : {}),
         };
       });
       // A scheduled run's question (a task's, a workflow's) waits in its run's thread, and the
@@ -6996,6 +7088,7 @@ export class LynoxHTTPApi {
         // blocked on.
         origin: parseOriginJson(row.origin_json),
         timeoutMs: PROMPT_TIMEOUT_MS,
+        expiresInMs: promptExpiresInMs(() => row),
         createdAt: row.created_at,
       });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
@@ -7697,24 +7790,38 @@ export class LynoxHTTPApi {
       // there with no gap and no double-render. `interrupted` tells the client to
       // show a Retry banner instead of re-attaching a dead run.
       const registry = this.engine?.getRunRegistry();
-      let activeRun: { runId: string; status: string; lastPersistedSeq: number } | null = null;
+      let activeRun: { runId: string; status: string; lastPersistedSeq: number; clientKey?: string } | null = null;
       if (registry) {
         const row = registry.getActive().find((r) => r.thread_id === params['id']);
         if (row) {
           const awaiting = awaitsOwnQuestion(row, this.engine?.getPromptStore()?.getPending(row.thread_id));
+          // The key of the message this run was started for, so the client counts only that
+          // message as arrived. A run that names none leaves the client its rule by position.
+          const clientKey = this._liveRunClientKey(row.thread_id, row.run_id);
           activeRun = {
             runId: row.run_id,
             status: awaiting ? 'awaiting_input' : row.status,
             lastPersistedSeq: row.last_persisted_seq,
+            ...(clientKey !== undefined ? { clientKey } : {}),
           };
         }
       }
       // What an answer here may show as links; every other address renders as text. A thread from
       // before the record has none, and shows every address as text.
       // A set that cannot be read is empty: every link renders as text, and the chat still opens.
+      // The thread a run with no chat asks its questions in has the run's id, and adds what that
+      // run recorded (`headlessRunTargets`); any other thread adds nothing.
+      // A run that cannot be read adds nothing, and the thread keeps its own set.
+      let ofRun: ReturnType<typeof headlessRunTargets> = [];
+      try {
+        const history = engine.getRunHistory();
+        if (history) ofRun = headlessRunTargets(params['id'], (id) => history.getPipelineRunOrigin(id), (key) => threadStore.allowedTargets(key));
+      } catch {
+        ofRun = [];
+      }
       let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
       try {
-        allowedTargets = allowedTargetsOf(threadStore.ownerTypedTexts(params['id']!), threadStore.allowedTargets(allowedTargetsKey({ thread: params['id']! })));
+        allowedTargets = allowedTargetsOf(threadStore.ownerTypedTexts(params['id']!), [...threadStore.allowedTargets(allowedTargetsKey({ thread: params['id']! })), ...ofRun]);
       } catch {
         allowedTargets = [];
       }
@@ -10563,7 +10670,7 @@ export class LynoxHTTPApi {
           if (isBulk && trigger.bulk_run_id !== undefined) {
             try { bulkSystem = bulkLedgerForList?.getRunForApply(trigger.bulk_run_id)?.targetSystem; } catch { bulkSystem = undefined; }
           }
-          return {
+          const row = {
             ...triggerForRoute(trigger, principal, chatExists),
             running: visible,
             stoppable: visible && loop?.runningStoppable(trigger.id) === true,
@@ -10588,6 +10695,7 @@ export class LynoxHTTPApi {
             // could not be read: the view then gives the condition, as before.
             ...pausedDoneWorkflowField(trigger, doneReader),
           };
+          return this._planChatUnreadable(principal, trigger, { workflow }) ? withoutChatWords(row) : row;
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.
@@ -10854,7 +10962,7 @@ export class LynoxHTTPApi {
         const updated = engine.getRunHistory()?.getTrigger(params['id']!);
         // Switching a paused plan on starts nothing until it is taken over, and the answer says so.
         const pausedNote = updated !== undefined && isPaused(updated) ? { paused: true, note: pausedRefusal(updated, pausedDoneReaderFor(engine.getRunHistory(), engine.getMandateEnds(), this._principalOf(_req))) } : {};
-        jsonResponse(res, 200, { ...(updated !== undefined ? triggerForRoute(updated, this._principalOf(_req)) : { id: params['id'], enabled: b['enabled'] ? 1 : 0 }), ...pausedNote });
+        jsonResponse(res, 200, { ...(updated !== undefined ? this._triggerForReader(this._principalOf(_req), updated, triggerForRoute(updated, this._principalOf(_req))) : { id: params['id'], enabled: b['enabled'] ? 1 : 0 }), ...pausedNote });
         return;
       }
       let task;
@@ -10877,7 +10985,7 @@ export class LynoxHTTPApi {
         throw err;
       }
       if (!task) { errorResponse(res, 404, 'Task not found'); return; }
-      jsonResponse(res, 200, rowForRoute(task, this._principalOf(_req)));
+      jsonResponse(res, 200, this._rowForReader(this._principalOf(_req), task));
     }, MARK));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/tasks/:id', async (_req, res, params) => {
@@ -10933,7 +11041,7 @@ export class LynoxHTTPApi {
         throw err;
       }
       if (!task) { errorResponse(res, 404, 'Task not found'); return; }
-      jsonResponse(res, 200, rowForRoute(task, this._principalOf(_req)));
+      jsonResponse(res, 200, this._rowForReader(this._principalOf(_req), task));
     }, MARK));
 
     // Stop a RUNNING task on its owner's explicit instruction. Pausing a SCHEDULE is
@@ -11265,10 +11373,12 @@ export class LynoxHTTPApi {
         if (outcome.reason === 'already_running') {
           // After a deploy the lease of the lost run holds until its TTL; say from when a start
           // can go through. "At the earliest": a live run renews its lease.
+          // Its own code like every other 409 here: the view says "already running" only for
+          // this code, and a 409 it cannot place gets a line that claims nothing.
           if (outcome.leaseUntil !== undefined) {
-            errorResponse(res, 409, `Trigger is already running. It can be started again at the earliest at ${outcome.leaseUntil}.`, undefined, { leaseUntil: outcome.leaseUntil });
+            errorResponse(res, 409, `Trigger is already running. It can be started again at the earliest at ${outcome.leaseUntil}.`, 'already_running', { leaseUntil: outcome.leaseUntil });
           } else {
-            errorResponse(res, 409, 'Trigger is already running');
+            errorResponse(res, 409, 'Trigger is already running', 'already_running');
           }
           return;
         }
@@ -11282,6 +11392,22 @@ export class LynoxHTTPApi {
         // UI still said "already running", which is the answer this exists to replace.
         // `code` is what the view switches on; the `error` text is for a caller that has
         // no view.
+        // The open question came from a mandate's test run by hand, and only that mandate
+        // answers it (`hand_test_question`). For that mandate it is its own question to
+        // answer; for anyone else "answer it" names a step they cannot take, so the refusal
+        // says whose answer the start waits for. "That mandate" is the address AND the grant
+        // the question was asked under: a later grant for the same address is another grant
+        // (§3.13 B4), and the answer routes refuse it. The address goes in its own field,
+        // never into the message: the text stays fixed, as the note below asks.
+        if (outcome.reason === 'awaiting_hand_test') {
+          const sameGrant = outcome.askerGrant === null || (principal.kind === 'mandate' && principal.mandateId === outcome.askerGrant);
+          if (outcome.asker === principalTag(principal) && sameGrant) {
+            errorResponse(res, 409, 'This task is waiting for your answer — answer its question instead of starting it again', 'awaiting_answer');
+          } else {
+            errorResponse(res, 409, 'This task is waiting for an answer from the person testing it — it can be started again once they have answered', 'awaiting_hand_test', outcome.tester !== undefined ? { tester: outcome.tester } : undefined);
+          }
+          return;
+        }
         if (outcome.reason === 'awaiting_answer') {
           // Through `errorResponse` like every other refusal: it is the one place a
           // client-facing message is masked and capped, and a second shape that writes
@@ -11634,9 +11760,27 @@ export class LynoxHTTPApi {
         ledger: engine.getBulkLedger(),
         approvals: engine.getApprovalStore(),
       })), { complete });
+      // An artifact's title, read once per artifact for this answer.
+      const artifactTitles = new Map<string, string | undefined>();
+      // Whether the CRM knows a contact of a name, asked once per name for this answer.
+      const contactKnown = new Map<string, boolean>();
       // What each read was about, by name, looked up for this answer only (never stored in a row).
       const history = engine.getRunHistory();
       const named = nameReads(entries, {
+        artifact: (id) => {
+          if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id));
+          return artifactTitles.get(id);
+        },
+        subject: (id) => engine.getSubjectStore()?.getSubject(id)?.name,
+        contact: (name) => {
+          if (!contactKnown.has(name)) {
+            // A CRM that cannot answer now names nothing, and is not asked again for this answer.
+            let known = false;
+            try { known = engine.getCRM()?.hasName(name) === true; } catch { known = false; }
+            contactKnown.set(name, known);
+          }
+          return contactKnown.get(name) === true;
+        },
         thread: (id) => engine.getThreadStore()?.getThread(id)?.title,
         mail: (id) => engine.getInboxRuntime()?.state.getItem(id)?.subject,
         workflow: (id) => {
@@ -11724,9 +11868,16 @@ export class LynoxHTTPApi {
       const displayNameOf = this.#displayNameReader();
       const threads = this.engine?.getThreadStore() ?? null;
       const containment = this.engine?.getToolContext().containment ?? null;
-      const threadOf = (threadId: string): { createdBy: string | null; contained: boolean } | undefined => {
+      // A run that is still at work in the thread keeps "change in chat" out of it
+      // (`threadRunActive`); asked once per thread, as several cards can share one.
+      const runs = this.engine?.getRunHistory() ?? null;
+      const runActiveIn = new Map<string, boolean>();
+      const threadOf = (threadId: string): { createdBy: string | null; contained: boolean; runActive: boolean } | undefined => {
         const thread = threads?.getThread(threadId);
-        return thread === undefined ? undefined : { createdBy: thread.created_by, contained: threadIsContained(containment, threadId) };
+        if (thread === undefined) return undefined;
+        let runActive = runActiveIn.get(threadId);
+        if (runActive === undefined) { runActive = threadRunActive(runs, threadId); runActiveIn.set(threadId, runActive); }
+        return { createdBy: thread.created_by, contained: threadIsContained(containment, threadId), runActive };
       };
       const now = Date.now();
       const cards = entries.map((entry) => {
@@ -12116,7 +12267,19 @@ export class LynoxHTTPApi {
       if (!requireService(res, store, 'Artifact store')) return;
       const artifact = store.get(params['id']!);
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
-      jsonResponse(res, 200, artifact);
+      // An artifact no chat made reads its links from the run with no chat that saved it
+      // (`ArtifactMeta.runId`), only those its text names; one a chat made reads them from that
+      // chat's thread, as before.
+      if (artifact.threadId !== '') { jsonResponse(res, 200, artifact); return; }
+      let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
+      try {
+        const history = engine.getRunHistory();
+        const threads = engine.getThreadStore();
+        if (history && threads) allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(artifact.runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+      } catch {
+        allowedTargets = [];
+      }
+      jsonResponse(res, 200, { ...artifact, allowedTargets });
     }, free('re-syncs the artifact index with the files on disk before reading')));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/artifacts/:id', async (_req, res, params) => {
@@ -12522,7 +12685,9 @@ export class LynoxHTTPApi {
       const apiKey = bodyKey || (poolPaired && mayFallBackToStoredKey(provider as LLMProvider, baseUrl)
         ? (resolveProviderApiKey({
             provider: provider as LLMProvider,
-            apiBaseURL: baseUrl || undefined,
+            // The anthropic probe below goes to api.anthropic.com whatever base is typed, so
+            // the stored key is resolved for that destination, not for the typed one.
+            apiBaseURL: provider === 'anthropic' ? 'https://api.anthropic.com' : (baseUrl || undefined),
             secretStore: engine.getSecretStore(),
             userConfig: engine.getUserConfig(),
           }) ?? '')
@@ -12557,6 +12722,9 @@ export class LynoxHTTPApi {
         if (provider === 'openai' || provider === 'custom') {
           if (!baseUrl) { errorResponse(res, 400, 'Base URL required'); return; }
           if (!apiKey) { errorResponse(res, 400, 'API key required'); return; }
+          // A stored key of another form does not go to api.anthropic.com from this probe either
+          // (Anthropic answers both shapes); a key typed into the request is the caller's own.
+          if (!bodyKey && !anthropicKeyFitsDestination(apiKey, baseUrl)) { errorResponse(res, 400, 'API key required'); return; }
           const { fetchWithPublicRedirects } = await import('../core/network-guard.js');
           // OpenAI-compatible /v1/models is the canonical health endpoint.
           // Custom (Anthropic-compatible) proxies don't have a stable health
@@ -17255,6 +17423,29 @@ export class LynoxHTTPApi {
       let restoreAsked = false;
       // One deadline for the whole transfer, set once the bundle's size is known.
       let transferTimer: ReturnType<typeof setTimeout> | undefined;
+      // The person cancelled: the browser closed the stream before the route ended it. The route then
+      // stops before its next step, so no further part and no restore request goes to the target; a
+      // stop before the manifest also ends the target's session (the catch below). A request already
+      // on its way is not called back.
+      // A dropped connection counts the same: the route cannot tell it from a cancel.
+      let cancelled = false;
+      const CANCELLED = new Error('The migration was cancelled.');
+      // Each check takes one turn of the event loop first, in which a closed connection is read: the
+      // socket is destroyed by the end of that turn, whether the browser ended it or reset it. The
+      // response's 'close' comes only in a later phase of the loop, so the check asks the socket: the
+      // export before the manifest gives no turn of its own, and the manifest would go out.
+      const socket = req.socket;
+      const goOn = async (): Promise<void> => {
+        // run-group-starter: fired once per step; it only yields to the event loop and reports no spend.
+        await new Promise<void>((resolve) => { setImmediate(resolve); });
+        if (!socket.destroyed) return;
+        throw CANCELLED;
+      };
+      // A proxy in front of this instance may close a stream that stays quiet for a while (a part may
+      // take two minutes), and a closed stream stops the migration: a comment line keeps it open.
+      // run-group-starter: cleared in the route's `finally`; it only writes a comment line to this stream and reports no spend.
+      const keepAlive = setInterval(() => { res.write(': keep-alive\n\n'); }, 15_000);
+      keepAlive.unref();
       try {
         const crypto = await import('../core/migration-crypto.js');
         const { MigrationExporter } = await import('../core/migration-export.js');
@@ -17301,6 +17492,7 @@ export class LynoxHTTPApi {
          * never reaches the user.
          */
         const ask = async (path: string, init: RequestInit, ms: number, words: (w: 'silent' | 'unreachable' | 'unsent' | 'failed') => MigrationStop): Promise<Response> => {
+          await goOn();
           try {
             return await askTarget(fetchPinned, `${targetUrl}${path}`, init, ms, transfer);
           } catch (err: unknown) {
@@ -17440,6 +17632,7 @@ export class LynoxHTTPApi {
             : null;
 
           // 3. Export + Encrypt
+          await goOn();
           sendEvent('progress', { phase: 'exporting', message: 'Exporting and encrypting data...' });
           exported = exporting(() => exporter.export(transferKey, (p) => {
             sendEvent('progress', { phase: p.phase, message: p.currentName, current: p.currentChunk, total: p.totalChunks });
@@ -17525,6 +17718,7 @@ export class LynoxHTTPApi {
         const restoreUnknown = (w: Why): MigrationStop =>
           new MigrationStop('restore_unreadable', `The target instance's report on restoring the data could not be read: ${why(w, TARGET_BODY_CAPS.restore, '', TARGET_REQUEST_TIMEOUTS_MS.restore)}. Check on the target instance whether your data arrived before you migrate again.`, {}, w);
         let rRes: Response;
+        await goOn();
         try {
           restoreAsked = true;
           rRes = await askTarget(fetchPinned, `${targetUrl}/api/migration/restore`, { method: 'POST', headers: migrationHeaders }, TARGET_REQUEST_TIMEOUTS_MS.restore, transfer);
@@ -17563,6 +17757,9 @@ export class LynoxHTTPApi {
           ...(exportPlain !== undefined ? { plain: exportPlain } : {}),
         });
       } catch (err: unknown) {
+        // A request that was on its way when the browser closed the stream, and failed after it, is a
+        // stop after a cancel too: the socket says so, as it does to the checks between the steps.
+        if (socket.destroyed) cancelled = true;
         // Every text to the user goes through the same cleaning, the guard's and the exporter's too.
         const { askTarget, discardBody, readTargetJson, TARGET_BODY_CAPS, TARGET_BODY_TIMEOUT_MS, TARGET_REQUEST_TIMEOUTS_MS, relayedText: clean, homeAsTilde: ownHomeAsTilde } = await import('../core/migration-target-reply.js');
         // Stopped before the target took the manifest: end its session, so the next attempt is not
@@ -17590,6 +17787,13 @@ export class LynoxHTTPApi {
             // The stop's own words stand. Only the error's kind: its text may carry the target's address.
             process.stderr.write(`[lynox:http] migration: ending the target's session failed (${abortErr instanceof Error ? abortErr.name : 'unknown error'}); a new attempt waits for it to expire\n`);
           }
+        }
+        // Nobody reads the stream any more: the browser has cancelled, or lost it. A request that was
+        // on its way and then failed is named after the cancel, by its code.
+        if (cancelled) {
+          const then = err === CANCELLED ? '' : `, then ${err instanceof MigrationStop ? err.code : 'unknown'}`;
+          process.stderr.write(`[lynox:http] migration: stopped (cancelled${manifestAccepted ? ', after the target took the manifest' : ''}${then})\n`);
+          return;
         }
         // This instance's home directory as ~, before the text is cut: a cut must not leave part of it.
         const message = clean(ownHomeAsTilde(err instanceof Error ? err.message : ''), 2000).trim()
@@ -17628,6 +17832,7 @@ export class LynoxHTTPApi {
         sendEvent('error', { code, params, retry, message: final });
       } finally {
         clearTimeout(transferTimer);
+        clearInterval(keepAlive);
         res.end();
       }
     });
@@ -17750,9 +17955,15 @@ export class LynoxHTTPApi {
       }
 
       // Whether this request took the restore lock, and whether it has scheduled the exit after a
-      // success: a failure before that releases the lock, one after it leaves it to the exit.
+      // success: a failure before that releases the lock (unless the shutdown is left unfinished, see
+      // below), one after it leaves it to the exit.
       let lockTaken = false;
       let exitScheduled = false;
+      // Whether the engine's shutdown began, and whether it ended. One that began and did not end (it
+      // threw, or ran out of `RESTORE_SHUTDOWN_BOUND_MS` and still runs) may leave stores open until
+      // the exit, so the lock stays held until then too.
+      let shutdownBegun = false;
+      let shutdownEnded = false;
       try {
         const importer = this._getMigrationImporter();
         if (!importer) {
@@ -17783,16 +17994,26 @@ export class LynoxHTTPApi {
         // The restore lock is taken here, synchronously, before the shutdown: while a backup restore
         // or another import holds it, this import is refused and nothing is shut down. The lock is
         // handed to `importer.restore` (`lockHeld`), which does not take it again.
-        const lockHeldBy = takeRestoreLock('import');
+        const lockHeldBy = takeRestoreLock('import', getLynoxDir());
         if (lockHeldBy !== null) {
-          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy, 'import'), code: restoreLockCode(lockHeldBy) });
+          jsonResponse(res, 409, { error: restoreLockRefusal(lockHeldBy.holder, 'import', lockHeldBy.unchecked), code: restoreLockCode(lockHeldBy.holder, lockHeldBy.unchecked) });
           return;
         }
         lockTaken = true;
         this._restoring = true;
+        // The session's expiry must not release the data while the engine shuts down for the restore;
+        // from here the restore's own cleanup or the process's end releases it.
+        importer.holdForRestore();
         // Mails waiting for the inbox classifier are surfaced unclassified rather than classified
         // first, so a backlog does not hold the restore.
-        await this.engine?.shutdown({ inboxBacklog: 'dead-letter' }); // a throw ends here, before the restore: it must not run under an open store
+        // A throw ends here, before the restore: it must not run under an open store. Nor may a
+        // shutdown that does not end hold the instance at 503 with the session in memory: past
+        // `RESTORE_SHUTDOWN_BOUND_MS` nothing is restored and the process restarts.
+        shutdownBegun = true;
+        if (this.engine && !(await settlesWithinMs(this.engine.shutdown({ inboxBacklog: 'dead-letter' }), RESTORE_SHUTDOWN_BOUND_MS))) {
+          throw new Error(`The engine did not finish shutting down within ${String(RESTORE_SHUTDOWN_BOUND_MS / 60_000)} minutes, so nothing was restored. The instance restarts on its own data.`);
+        }
+        shutdownEnded = true;
 
         const verification = importer.restore(undefined, { lockHeld: true });
 
@@ -17811,10 +18032,13 @@ export class LynoxHTTPApi {
       } catch (err: unknown) {
         this._migrationImporter?.cleanup();
         this._migrationImporter = null;
-        if (lockTaken && !exitScheduled) releaseRestoreLock('import');
-        errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
-        // The engine is closed: a restart opens what the restore left.
+        // A shutdown that began and did not end keeps the lock until the exit removes it: nothing else
+        // may replace the data dir while this process may still hold its stores open.
+        if (lockTaken && !exitScheduled && (!shutdownBegun || shutdownEnded)) releaseRestoreLock('import');
+        // A restart opens what the restore left; after a shutdown that did not end, the data dir as it
+        // was, since nothing was restored. Scheduled before the answer is written, as after a success.
         if (this._restoring && !exitScheduled) setTimeout(() => { process.exit(1); }, 1000);
+        errorResponse(res, 500, err instanceof Error ? err.message : 'Restore failed');
       }
     });
 

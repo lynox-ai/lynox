@@ -2286,7 +2286,7 @@ describe('verdicts that differ from the rest of the run', () => {
 			expect(box.querySelector('a')).toBeNull();
 		}
 		// Pieces end after a dot, so the hyphen stays inside one: `matcha-direktimport.` / `muster.` / `example`.
-		expect([...boxes[0]!.querySelectorAll('span.inline-block > span')].map((e) => e.textContent)).toEqual(['matcha-direktimport.', 'muster.', 'example']);
+		expect([...boxes[0]!.querySelectorAll('span.inline-block > span.inline-block')].map((e) => e.textContent)).toEqual(['matcha-direktimport.', 'muster.', 'example']);
 		// The box of a value someone else wrote, as MarkedLine draws it.
 		for (const cls of VALUE_BOX.split(' ')) expect(boxes[0]!.classList.contains(cls), cls).toBe(true);
 		expect(boxes[0]!.classList.contains('font-mono')).toBe(true);
