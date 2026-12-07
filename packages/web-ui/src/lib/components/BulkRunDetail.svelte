@@ -866,7 +866,7 @@
 		<!-- A key breaks after a hyphen, a dot or an underscore (U-341). In the table that is the only
 		     place: its column grows and scrolls. In the list of what an undo deletes, which does not scroll,
 		     a part longer than the box breaks inside. A key above BULK_KEY_PARTS_MAX is one part. -->
-		{@const parts = bulkKeyParts(bulkVisibleText(target.key))}
+		{@const parts = bulkKeyParts(bulkVisibleName(target.key))}
 		<code class="text-xs break-normal break-words" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
 	{:else if target.title}
 		<span class="block text-sm break-words" data-testid="bulk-target-title">{bulkVisibleText(target.title)}</span>
@@ -878,7 +878,7 @@
 
 {#snippet markupList(target: BulkTarget, undo: boolean)}
 	{#each target.markupChanges ?? [] as change (change.field)}
-		{@const list = bulkMarkupList(change, undo, shopify ? bulkFieldNamesText(host, [change.field], t) : bulkVisibleText(change.field), view)}
+		{@const list = bulkMarkupList(change, undo, shopify ? bulkFieldNamesText(host, [change.field], t) : bulkVisibleName(change.field), view)}
 		<div class="mt-1 text-xs [overflow-wrap:anywhere]" data-testid="bulk-markup">
 			{#if list.head}<div class="text-text-subtle" data-testid="bulk-markup-head">{@render sentence(bulkSentenceParts(view.t('bulk.markup.head'), 'field', {}), [change.field])}</div>{/if}
 			{#if list.restoresNote}<p class={list.restoresActive ? 'text-warning' : 'text-text-subtle'} data-testid="bulk-markup-restores-note">{list.restoresNote}</p>{/if}

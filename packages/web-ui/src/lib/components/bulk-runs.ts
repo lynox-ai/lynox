@@ -1160,10 +1160,11 @@ export function bulkTargetName(targetSystem: string, target: { key: string }): B
 	return { number: m[1]!, adminUrl: `https://${host}/admin/products/${m[1]}` };
 }
 
-/** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, else its key. */
+/** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, else its key, shown
+ *  through {@link bulkVisibleName}: the key names the target, as a field name names a field. */
 export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>): string {
 	const name = bulkTargetName(targetSystem, target);
-	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleText(target.key);
+	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleName(target.key);
 }
 
 /** A WooCommerce product's id, read from its address only when the address is exactly a product
@@ -1190,7 +1191,7 @@ export function bulkProbeTarget(targetSystem: string, target: { key: string; tit
 		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(target.key) : null };
 	}
 	if (name.number !== null) return { kind: 'product', text: i18n.tf('bulk.target.product', { n: name.number }) };
-	return { kind: 'key', key: bulkVisibleText(target.key) };
+	return { kind: 'key', key: bulkVisibleName(target.key) };
 }
 
 /** A name cut at its spaces, each piece keeping the spaces that end it: the box wraps only there
@@ -1225,9 +1226,10 @@ export function bulkFieldLabelKey(host: string | null, field: string): string | 
 }
 
 /** Field names as the owner reads them, joined: a readable name where the host has one, else the
- *  field's own name, shown through {@link bulkVisibleText} — a field name is the planner's text. */
+ *  field's own name, shown through {@link bulkVisibleName} like its box: a field name is the
+ *  planner's text, and a mark between its letters must show in the sentence as it does there. */
 export function bulkFieldNamesText(host: string | null, fields: readonly string[], label: (key: string) => string): string {
-	return fields.map((f) => { const key = bulkFieldLabelKey(host, f); return key === null ? bulkVisibleText(f) : label(key); }).join(', ');
+	return fields.map((f) => { const key = bulkFieldLabelKey(host, f); return key === null ? bulkVisibleName(f) : label(key); }).join(', ');
 }
 
 /** One piece of a sentence split at a field-name slot: plain text, or the place where the field
@@ -2221,7 +2223,7 @@ export function bulkInvalidText(
 	// a dash where the name would be.
 	if (reason === 'secret_in_context') {
 		const name = context?.field;
-		const field = name === undefined ? '—' : shopify ? bulkFieldNamesText(context?.host ?? null, [name], (k) => i18n.t(k)) : bulkVisibleText(name);
+		const field = name === undefined ? '—' : shopify ? bulkFieldNamesText(context?.host ?? null, [name], (k) => i18n.t(k)) : bulkVisibleName(name);
 		return i18n.tf(bulkSecretInContextKey(shopify, context?.dataStore === true), { field });
 	}
 	// A WooCommerce run has two HTML fields and the ledger names neither: its own sentence (U-186).

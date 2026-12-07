@@ -12,6 +12,7 @@ import {
 	bulkKeyParts, BULK_KEY_PARTS_MAX,
 } from './bulk-runs.js';
 import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
+import { bulkProbeTarget, bulkTargetLabel } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
@@ -2387,6 +2388,29 @@ describe('bulkVisibleName', () => {
 		expect(bulkVisibleName('pri\u00adce')).toBe('pri⟨U+00AD⟩ce');
 		expect(bulkVisibleName('a\u200f-1')).toBe('a⟨U+200F⟩-1');
 		expect(bulkVisibleName('price')).toBe('price');
+	});
+});
+
+// A name the planner set reads the same in a sentence as in its box: a joiner, a soft hyphen or a
+// direction mark between its letters is marked in both, never hidden in the sentence alone.
+describe('a name inside a sentence shows the marks its box shows', () => {
+	const odd = 'pri\u200cce';
+	const shown = 'pri⟨U+200C⟩ce';
+	const own: BulkI18n = { t: (k) => k, tf: (k, v) => `${k}:${Object.values(v).join('|')}` };
+
+	it('marks it in a field name the host has no readable name for', () => {
+		expect(bulkFieldNamesText('shop.example.com', [odd], (k) => k)).toBe(shown);
+		expect(bulkFieldNamesText(null, ['title', odd], (k) => k)).toBe(`title, ${shown}`);
+	});
+
+	it('marks it in the field that held a credential, in the data store and in an entry field', () => {
+		expect(bulkInvalidText('secret_in_context', false, true, own, { field: odd, host: null, dataStore: true })).toBe(`bulk.invalid.secret_in_context_column:${shown}`);
+		expect(bulkInvalidText('secret_in_context', false, true, own, { field: odd, host: 'api.example.com', dataStore: false })).toBe(`bulk.invalid.secret_in_context_field:${shown}`);
+	});
+
+	it('marks it in a target key, which names its target as a field name names a field', () => {
+		expect(bulkTargetLabel('workspace', { key: `a/${odd}.md` }, own)).toBe(`a/${shown}.md`);
+		expect(bulkProbeTarget('workspace', { key: odd }, own)).toEqual({ kind: 'key', key: shown });
 	});
 });
 

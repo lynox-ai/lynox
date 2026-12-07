@@ -386,6 +386,14 @@ describe('a target key in the preview', () => {
 		expect(before).toEqual(['tee-', 'abendruhe.', 'sommer_']);
 	});
 
+	it('marks a joiner between the letters of a key, as the box of a field name does', async () => {
+		run = makeRun({ phase: 'previewed', undone: 0, undoneBy: null, targetSystem: 'workspace', total: 1, applied: 0,
+			changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		targets = [{ seq: 1, key: 'tee\u200cabend-ruhe', change: 'update', diff: fieldsDiff('', 'Neu'), error: null, deselected: false } as BulkTarget];
+		await render();
+		expect(target.querySelector('table [data-testid="bulk-target-key"]')?.textContent).toBe('tee⟨U+200C⟩abend-ruhe');
+	});
+
 	// In the list of what an undo deletes, which does not scroll, a key with no hyphen, dot or underscore gets
 	// no break point of its own but `break-words`, so the browser may cut it where it would leave its
 	// box. Where a browser then breaks the key needs a layout and is not checked here.
