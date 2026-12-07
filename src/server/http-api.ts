@@ -255,6 +255,16 @@ const ACCESS_TRAIL_MAX_ROWS = 500;
 const storeConnectOf = new WeakMap<IncomingMessage, string>();
 /** A mandate may; the handler marks the act. */
 const MARK: MandateStance = { kind: 'mark' };
+/** The answer to a person with access who switches on a plan someone else set up. */
+export const FOREIGN_SWITCH_ON_REFUSAL = 'Only the owner of this instance can switch on a plan someone else set up.';
+/**
+ * Whether switching this plan on is the owner's alone for `principal`: a person with access
+ * switches on only a plan they set up or last changed. The switch route refuses by it, and the
+ * plan list tells the view by it.
+ */
+function switchOnIsOwners(principal: RequestPrincipal, trigger: Pick<TriggerRecord, 'edited_by' | 'created_by'>): boolean {
+  return !isOwnerPrincipal(principal) && (trigger.edited_by ?? trigger.created_by) !== principalTag(principal);
+}
 /** A mandate may act on what it set up or last changed itself; the handler checks it. */
 const OWN: MandateStance = { kind: 'own' };
 /** The connect route, which the consent page posts its confirmation to (see the dispatch). */
@@ -3849,6 +3859,42 @@ export class LynoxHTTPApi {
       throw err;
     }
     return false;
+  }
+
+  /**
+   * A person's switch with a short id that names more than one plan: refused before anything reads
+   * one of them (the pause check included), since each read would take whichever row the store
+   * reads first. The owner's switch is left as it was. True when it answered the request.
+   */
+  private _refuseAmbiguousSwitch(req: IncomingMessage, res: ServerResponse, id: string): boolean {
+    if (isOwnerPrincipal(this._principalOf(req))) return false;
+    if (this.engine?.getRunHistory()?.isAmbiguousTriggerId(id) !== true) return false;
+    errorResponse(res, 409, 'That id matches more than one task. Use the full id.', 'ambiguous_id');
+    return true;
+  }
+
+  /**
+   * The enabled switch of a person with access. Switching is no authorship of a plan's content,
+   * so on a plan someone else set up or last changed it names no editor: the plan keeps acting for
+   * whom it acted for, and a hand test run stays theirs. Switching off starts nothing, and goes
+   * through with the stamp kept. Switching on is consent to run, which is the owner's: refused.
+   * On a plan of their own the switch marks and clears the stamp as before. The access trail
+   * records every such request with the person and the path as sent, written by the dispatcher
+   * before this runs; its closing row names the plan by its whole id. A short id that names more
+   * than one plan was refused before (`_refuseAmbiguousSwitch`). True when it answered the request.
+   */
+  private _refuseForeignSwitch(req: IncomingMessage, res: ServerResponse, taskManager: TaskManager, id: string, enabled: boolean): boolean {
+    const principal = this._principalOf(req);
+    if (isOwnerPrincipal(principal)) return false;
+    // Resolved as `setEnabled` resolves it, so the check and the write read the same row.
+    const trigger = taskManager.getTrigger(id);
+    if (trigger === undefined) return false;
+    // The path may carry only a prefix of the id, so the closing row names the plan.
+    this._requestTrailNotes.set(req, `trigger:${trigger.id}`);
+    if (!switchOnIsOwners(principal, trigger)) return this._markMandateEdit(req, res, taskManager, id);
+    if (!enabled) return false;
+    errorResponse(res, 403, FOREIGN_SWITCH_ON_REFUSAL, 'owner_switches_on');
+    return true;
   }
 
   /**
@@ -10680,6 +10726,9 @@ export class LynoxHTTPApi {
             // only for a trigger whose run can send (an agent's or a workflow's run, not a reminder).
             recipients_unconfirmed: isOwnerPrincipal(principal) && recipientsConfirmable(trigger)
               && (trigger.effect === undefined || trigger.effect === null || trigger.effect === 'run_agent' || trigger.effect === 'run_workflow'),
+            // A person with access switches on only a plan of their own; the view offers no resume
+            // on any other, and says who resumes it. Sent only where it holds.
+            ...(switchOnIsOwners(principal, trigger) ? { owner_switches_on: true } : {}),
             ...(isBulk ? { bulk_host: bulkSystem === undefined ? null : externalHostOf(bulkSystem) } : {}),
             setup: setupNameOf === null ? [] : setupLines(NO_APPROVAL_ENTRY, triggerSetupMarks(trigger), undefined, setupNameOf),
             // The workflow's name where the title is that name as the engine wrote it (scheduled
@@ -10944,10 +10993,11 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Send enabled and modelTier in separate requests.');
         return;
       }
+      if (typeof b['enabled'] === 'boolean' && this._refuseAmbiguousSwitch(_req, res, params['id']!)) return;
       if (this._refusePaused(_req, res, taskManager, params['id']!, typeof b['enabled'] === 'boolean' ? 'enable' : 'edit')) return;
       // Slice B2: cron kill-switch toggle — `{ "enabled": true|false }`.
       if (typeof b['enabled'] === 'boolean') {
-        if (this._markMandateEdit(_req, res, taskManager, params['id']!)) return;
+        if (this._refuseForeignSwitch(_req, res, taskManager, params['id']!, b['enabled'])) return;
         let found: boolean;
         try {
           found = taskManager.setEnabled(params['id']!, b['enabled']);

@@ -3148,6 +3148,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.watch_every': { de: 'Prüft alle {minutes} Minuten.', en: 'Checks every {minutes} minutes.' },
 	'triggers.confirm': { de: 'Bestätigen', en: 'Confirm' },
 	'triggers.confirm_owner_only_notice': { de: 'Läuft erst, wenn der Inhaber diesen Plan bestätigt.', en: 'Runs only once the owner confirms this plan.' },
+	'triggers.resume_owner_only_notice': { de: 'Fortsetzen kann diesen Plan nur der Inhaber dieser Instanz.', en: 'Only the owner of this instance can resume this plan.' },
 	'triggers.confirm_label': { de: 'Bestätigen, dass dieser Trigger ohne dich laufen darf', en: 'Confirm that this trigger may run without you' },
 	'triggers.confirmed': { de: 'Bestätigt.', en: 'Confirmed.' },
 	'triggers.confirm_failed': { de: 'Bestätigen fehlgeschlagen. Bitte erneut versuchen.', en: 'Could not confirm. Please try again.' },
