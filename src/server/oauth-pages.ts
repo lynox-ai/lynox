@@ -189,24 +189,24 @@ export const OAUTH_RESULT_TEXTS = {
   // A store's exchange that got no pass (`storeExchangePassFor`), one text per cause. Only the
   // one the control plane did not answer says to try again: for the others, it changes nothing.
   shopifySwitchedOff: {
-    en: 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only lynox can switch them on.',
-    de: 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.',
+    en: 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only the lynox team can switch them on.',
+    de: 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur das lynox-Team.',
   },
   shopifySelfHosted: {
     en: 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.',
     de: 'Shopify-Shops erreicht lynox nur auf Instanzen, die lynox betreibt, und diese gehört nicht dazu. Es wurde nichts gespeichert.',
   },
   shopifyNotSetUp: {
-    en: 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.',
-    de: 'Shopify ist auf dieser Instanz nicht eingerichtet. Es wurde nichts gespeichert. Das behebt lynox, nicht du; bis dahin ändert ein neuer Versuch nichts.',
+    en: 'Shopify is not set up on this instance. Nothing was stored. The lynox team has to fix this, not you; until then, trying again changes nothing.',
+    de: 'Shopify ist auf dieser Instanz nicht eingerichtet. Es wurde nichts gespeichert. Das behebt das lynox-Team, nicht du; bis dahin ändert ein neuer Versuch nichts.',
   },
   shopifyUnconfirmed: {
     en: 'lynox could not confirm just now that this instance may reach Shopify. Nothing was stored. Try again in a few minutes.',
     de: 'lynox konnte gerade nicht bestätigen, dass diese Instanz Shopify erreichen darf. Es wurde nichts gespeichert. Versuch es in ein paar Minuten noch einmal.',
   },
   shopifyNotCleared: {
-    en: 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only lynox can clear it.',
-    de: 'Shopify ist für diese Instanz zurzeit nicht freigegeben. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; freigeben kann nur lynox.',
+    en: 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only the lynox team can clear it.',
+    de: 'Shopify ist für diese Instanz zurzeit nicht freigegeben. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; freigeben kann nur das lynox-Team.',
   },
   unreadableAnswer: {
     en: 'The provider answered with something lynox could not read. Nothing was stored.',

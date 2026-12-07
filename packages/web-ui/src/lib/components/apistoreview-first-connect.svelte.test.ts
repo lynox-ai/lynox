@@ -303,3 +303,77 @@ describe('the first connect of a profile on a built-in provider', () => {
 		expect(q('api-connect-first-not-yours')).toBeNull();
 	});
 });
+
+// A store connect the engine refuses after the sign-in whatever it carries (`connect_off` from the
+// server: a self-hosted instance, or the store exchange switched off): the page offers no connect
+// there and says why, in the link's place. Where no link would stand, its own sentence stays.
+describe('a store connect the engine would refuse, whatever it carries', () => {
+	const FIRST = 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet, darum kannst du gerade kein Konto verbinden. Einschalten kann sie nur das lynox-Team.';
+	const AGAIN = 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet, darum kannst du den Shop gerade nicht neu verbinden. Einschalten kann sie nur das lynox-Team.';
+	const SELF = 'Shopify-Shops erreicht lynox nur auf Instanzen, die lynox betreibt. Diese Instanz wird selbst betrieben, deshalb lässt sich hier kein Konto verbinden.';
+	const revoked = { connection: true, state: 'revoked', revoked_at: new Date(Date.now() - DAY).toISOString() };
+	const ANNA_OWN = { created_by: 'mandate:anna@example.com', reader_may_connect: true, reader_client_withheld: false };
+
+	it('the owner, app credentials saved, no grant, switched off: the first-connect sentence, no "Konto verbinden"', async () => {
+		serve('owner', [{ ...shop, connect_off: 'switched_off' }]);
+		await render();
+		expect(q('api-connect-off')?.textContent).toBe(FIRST);
+		expect(all('api-connect-off')).toBe(1);
+		expect(q('api-connect-first-link')).toBeNull();
+		expect(q('api-connect-first')).toBeNull();
+	});
+
+	it('the owner, the same in English', async () => {
+		(await import('../i18n.svelte.js')).setLocale('en');
+		serve('owner', [{ ...shop, connect_off: 'switched_off' }]);
+		await render();
+		expect(q('api-connect-off')?.textContent).toBe('Shopify connections are switched off on this instance, so you cannot connect an account right now. Only the lynox team can switch them on.');
+	});
+
+	it('the owner on a self-hosted instance: the self-hosting sentence, not the lynox team', async () => {
+		serve('owner', [{ ...shop, connect_off: 'self_hosted' }, { ...shop, id: 'gone', oauth_grant: revoked, connect_off: 'self_hosted' }]);
+		await render();
+		expect([...target.querySelectorAll('[data-testid="api-connect-off"]')].map((e) => e.textContent)).toEqual([SELF, SELF]);
+		expect(target.textContent).not.toContain('lynox-Team');
+		expect(q('api-connect-first-link')).toBeNull();
+		expect(q('api-reconnect')).toBeNull();
+	});
+
+	it('the person who set it up, client pair released, switched off: the first-connect sentence, no link', async () => {
+		serve('mandate', [{ ...shop, ...ANNA_OWN, connect_off: 'switched_off' }]);
+		await render();
+		expect(q('api-connect-off')?.textContent).toBe(FIRST);
+		expect(q('api-connect-first-member')).toBeNull();
+	});
+
+	it('the person who set it up, client pair not released, switched off: who has to act, as before', async () => {
+		serve('mandate', [{ ...shop, created_by: 'mandate:anna@example.com', reader_may_connect: true, reader_client_withheld: true, connect_off: 'switched_off' }]);
+		await render();
+		expect(q('api-connect-first-withheld')).not.toBeNull();
+		expect(q('api-connect-off')).toBeNull();
+	});
+
+	it('another person with access, switched off: not theirs to connect, as before', async () => {
+		serve('mandate', [{ ...shop, reader_may_connect: false, connect_off: 'switched_off' }, { ...shop, id: 'gone', reader_may_connect: false, oauth_grant: revoked, connect_off: 'switched_off' }]);
+		await render();
+		expect(q('api-connect-first-not-yours')).not.toBeNull();
+		expect(q('api-reconnect-not-yours')).not.toBeNull();
+		expect(q('api-connect-off')).toBeNull();
+	});
+
+	it('the owner, grant revoked, switched off: the reconnect sentence in place of the link', async () => {
+		serve('owner', [{ ...shop, oauth_grant: revoked, connect_off: 'switched_off' }]);
+		await render();
+		expect(q('api-connect-off')?.textContent).toBe(AGAIN);
+		expect(q('api-reconnect')).toBeNull();
+		expect(q('api-connect-first-link')).toBeNull();
+	});
+
+	it('CONTROL: the same profiles without the field keep their links', async () => {
+		serve('owner', [shop, { ...shop, id: 'gone', oauth_grant: revoked }]);
+		await render();
+		expect(q('api-connect-first-link')?.getAttribute('href')).toBe('/api/oauth/connect/shop');
+		expect(q('api-reconnect')?.getAttribute('href')).toBe('/api/oauth/connect/gone');
+		expect(q('api-connect-off')).toBeNull();
+	});
+});

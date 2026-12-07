@@ -14396,9 +14396,11 @@ export class LynoxHTTPApi {
       let exchangePass: StorePass | undefined;
       let exchangeRefused: StoreExchangeRefusal | undefined;
       if (storeCallback !== undefined) {
-        const { storeExchangePassFor } = await import('../tools/builtin/http.js');
+        const { storeExchangePassFor, storeConnectOff } = await import('../tools/builtin/http.js');
         const got = await storeExchangePassFor(storeCallback, endpoints.tokenUrl, serializeTokenBody(exchangeParams, bodyFormat), engine.getToolContext());
-        if (typeof got === 'string') exchangeRefused = got;
+        // The switch is read first, so a self-hosted instance with it off gets `switched_off`; the
+        // page names the cause no switch changes.
+        if (typeof got === 'string') exchangeRefused = got === 'switched_off' && storeConnectOff() === 'self_hosted' ? 'self_hosted' : got;
         else exchangePass = got;
       }
       const exchanged = await exchangeToken({
@@ -15567,7 +15569,12 @@ export class LynoxHTTPApi {
       // `owner_may_take_over`: only to the owner, on a profile a person with access set up, whether
       // the owner's save would take it over (`ownerSaveHeldByMemberConnection`, the condition the
       // save asks), so the page offers the way only where it goes through.
+      // `connect_off`: on a profile whose connect ends at the store exchange, why that exchange is
+      // refused on this instance whatever the request carries (`storeConnectOff`), so the page
+      // offers no connect the callback would refuse after the sign-in. The callback stays the boundary.
       const reader = this._principalOf(req);
+      const { storeConnectOff } = await import('../tools/builtin/http.js');
+      const storeOff = storeConnectOff();
       const now = Date.now();
       const vault = engine.getSecretStore();
       const readCtx = { principal: reader, ends: engine.getMandateEnds(), releases: engine.getSecretReleases() };
@@ -15586,6 +15593,7 @@ export class LynoxHTTPApi {
             ...(withheld === undefined ? {} : { reader_client_withheld: withheld }),
             ...(reader.kind === 'owner' && isMandateAuthored(p) ? { owner_may_take_over: !ownerSaveHeldByMemberConnection(p, readCtx.ends) } : {}),
             built_in_provider: builtInPresetOf(p)?.label ?? null,
+            ...(storeOff !== null && builtInPresetOf(p)?.callbackVerification === 'shopify-hmac' ? { connect_off: storeOff } : {}),
             ...(end === null ? {} : { store_access_ends: { host: end.host, ended: end.ended, ...(end.until === null ? {} : { at: new Date(end.until).toISOString() }) } }),
           };
         }),

@@ -270,6 +270,8 @@ vi.mock('../core/oauth-presets.js', async (importActual) => {
 // The connect callback's exchange pass (`http.ts › storeExchangePassFor`): the real one unless a
 // test stands it in, to see what the callback hands it and what it does with the pass.
 const exchangePassFor = vi.hoisted(() => ({ standIn: null as ((...a: unknown[]) => unknown) | null, calls: [] as unknown[][] }));
+// What `storeConnectOff` answers in a test that sets it; null asks the real one (no control plane here: self-hosted).
+const connectOff = vi.hoisted(() => ({ standIn: null as 'self_hosted' | 'switched_off' | 'none' | null }));
 vi.mock('../tools/builtin/http.js', async (importActual) => {
   const actual = await importActual<typeof import('../tools/builtin/http.js')>();
   return {
@@ -278,6 +280,7 @@ vi.mock('../tools/builtin/http.js', async (importActual) => {
       exchangePassFor.calls.push(a);
       return exchangePassFor.standIn !== null ? exchangePassFor.standIn(...a) : (actual.storeExchangePassFor as (...x: unknown[]) => unknown)(...a);
     },
+    storeConnectOff: () => connectOff.standIn === null ? actual.storeConnectOff() : connectOff.standIn === 'none' ? null : connectOff.standIn,
   };
 });
 
@@ -7972,6 +7975,44 @@ describe('LynoxHTTPApi', () => {
         expect(Object.fromEntries(list.profiles.map((p) => [p.id, p.built_in_provider])))
           .toEqual({ shop: 'Shopify', books: 'bexio', lookalike: null, plain: null, keyed: null });
       } finally {
+        mockGetApiStore.mockReturnValue(null);
+      }
+    });
+
+    // A store's connect that the callback refuses after the sign-in whatever it carries: the list
+    // names why per profile whose connect ends at the store exchange, and only there.
+    it('names in the list why a store profile\'s connect would be refused, and only on such a profile', async () => {
+      const { ApiStore } = await import('../core/api-store.js');
+      const store = new ApiStore();
+      const oauth = (id: string, preset: string | undefined) => ({
+        id, name: id, base_url: 'https://api.example.com', description: 'd',
+        auth: { type: 'oauth2' as const, ...(preset === undefined ? {} : { oauth: { preset_id: preset } }) },
+      });
+      store.register(oauth('shop', 'shopify'));
+      store.register(oauth('books', 'bexio'));
+      store.register(oauth('plain', undefined));
+      store.register({ id: 'keyed', name: 'keyed', base_url: 'https://api.example.com', description: 'd', auth: { type: 'bearer' as const, oauth: { preset_id: 'shopify' } } } as never);
+      mockGetApiStore.mockReturnValue(store);
+      const named = async (): Promise<Record<string, unknown>> => {
+        const token = webUiLoginSession(TEST_SECRET, null)!.token;
+        const res = await fetch(`${baseUrl}/api/api-profiles`, { headers: { cookie: `lynox_session=${token}` } });
+        expect(res.status).toBe(200);
+        const list = await res.json() as { profiles: Record<string, unknown>[] };
+        return Object.fromEntries(list.profiles.map((p) => [p['id'] as string, 'connect_off' in p ? p['connect_off'] : 'absent']));
+      };
+      const rest = { books: 'absent', plain: 'absent', keyed: 'absent' };
+      try {
+        connectOff.standIn = 'switched_off';
+        expect(await named()).toEqual({ shop: 'switched_off', ...rest });
+        connectOff.standIn = 'self_hosted';
+        expect(await named()).toEqual({ shop: 'self_hosted', ...rest });
+        connectOff.standIn = 'none';
+        expect(await named()).toEqual({ shop: 'absent', ...rest });
+        // The real answer here, without a control plane: self-hosted.
+        connectOff.standIn = null;
+        expect(await named()).toEqual({ shop: 'self_hosted', ...rest });
+      } finally {
+        connectOff.standIn = null;
         mockGetApiStore.mockReturnValue(null);
       }
     });
@@ -23922,11 +23963,11 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
     // What `exchangeToken` answers a store's exchange without a pass (oauth-token-exchange.ts).
     const refusedExchange = { ok: false, message: 'token exchange refused: no pass', unsentForPass: true };
     it.each([
-      ['switched_off', 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only lynox can switch them on.'],
+      ['switched_off', 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only the lynox team can switch them on.'],
       ['self_hosted', 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.'],
-      ['not_set_up', 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.'],
+      ['not_set_up', 'Shopify is not set up on this instance. Nothing was stored. The lynox team has to fix this, not you; until then, trying again changes nothing.'],
       ['unconfirmed', 'lynox could not confirm just now that this instance may reach Shopify. Nothing was stored. Try again in a few minutes.'],
-      ['not_cleared', 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only lynox can clear it.'],
+      ['not_cleared', 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only the lynox team can clear it.'],
       ['not_this_store', 'The authorization could not be completed with the provider. Nothing was stored. You can start the connection again.'],
     ])('%s', async (why, text) => {
       repayRateWindow(); // this file shares one per-IP rate window
@@ -23934,6 +23975,7 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       mockExchangeToken.mockResolvedValue(refusedExchange);
       mockSecretSet.mockClear();
       exchangePassFor.standIn = async () => why;
+      connectOff.standIn = 'switched_off'; // a managed instance: the switch is the cause
       try {
         const res = await call(signed(good()), cookie);
         expect(res.status).toBe(502);
@@ -23948,6 +23990,26 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
         expect(mockSecretSet).not.toHaveBeenCalled();
       } finally {
         exchangePassFor.standIn = null;
+        connectOff.standIn = null;
+      }
+    });
+
+    // The switch is read first, so a self-hosted instance with it off is refused as `switched_off`:
+    // the page names the cause no switch changes, not the lynox team.
+    it('switched off on a self-hosted instance: the self-hosting text', async () => {
+      repayRateWindow();
+      const { cookie } = await arrange();
+      mockExchangeToken.mockResolvedValue(refusedExchange);
+      exchangePassFor.standIn = async () => 'switched_off';
+      connectOff.standIn = 'self_hosted';
+      try {
+        const page = await (await call(signed(good()), cookie)).text();
+        expect(page).toContain('<p>lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.</p>');
+        expect(page).not.toContain('switched off');
+        expect(page).not.toContain('lynox team');
+      } finally {
+        exchangePassFor.standIn = null;
+        connectOff.standIn = null;
       }
     });
 
@@ -23987,16 +24049,18 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       repayRateWindow();
       const before = process.env['LYNOX_SHOPIFY_EXCHANGE'];
       delete process.env['LYNOX_SHOPIFY_EXCHANGE'];
+      connectOff.standIn = 'switched_off'; // a managed instance: the switch is the cause
       const config = loadConfig as unknown as { mockReturnValue: (v: unknown) => void };
       config.mockReturnValue({ default_tier: 'deep', language: 'de' });
       try {
         const { cookie } = await arrange();
         mockExchangeToken.mockResolvedValue(refusedExchange);
         const page = await (await call(signed(good()), cookie)).text();
-        expect(page).toContain('<p>Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.</p>');
+        expect(page).toContain('<p>Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur das lynox-Team.</p>');
         expect(page).not.toContain('neu starten');
       } finally {
         config.mockReturnValue({ default_tier: 'deep' });
+        connectOff.standIn = null;
         if (before !== undefined) process.env['LYNOX_SHOPIFY_EXCHANGE'] = before;
       }
     });

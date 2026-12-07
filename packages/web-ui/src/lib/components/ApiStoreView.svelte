@@ -35,7 +35,20 @@
 		/** A store whose access runs out soon, has, or whose refresh ended (`storeAccessEnd` in the engine). */
 		store_access_ends?: StoreAccessEnd;
 		/** The built-in provider the profile signs in through, by its display name; null for none (`builtInPresetOf`). */
-		built_in_provider?: string | null; }
+		built_in_provider?: string | null;
+		/** On a profile whose connect ends at the store exchange: why the engine would refuse that
+		 *  connect after the sign-in whatever it carries (`storeConnectOff`), so the page offers none. */
+		connect_off?: 'self_hosted' | 'switched_off'; }
+
+	// A connect the engine would refuse after the sign-in: a self-hosted instance, or the store exchange switched off.
+	function connectOff(p: ApiProfile): boolean {
+		return p.connect_off === 'self_hosted' || p.connect_off === 'switched_off';
+	}
+	// What stands where that connect would: why it is missing, and who can change it.
+	function connectOffText(p: ApiProfile, step: 'first' | 'reconnect'): string {
+		if (p.connect_off === 'self_hosted') return t('apis.connect_off_self_hosted');
+		return t(step === 'first' ? 'apis.connect_off_first' : 'apis.connect_off_reconnect');
+	}
 
 	// A profile a person with access set up, in the owner's view: its name is that person's words.
 	function setUpByMember(profile: ApiProfile): boolean {
@@ -314,7 +327,10 @@
 								{/if}
 							{/if}
 							{#if viewLinks(view)}
-								{#if profile.reader_may_connect !== false}
+								{#if profile.reader_may_connect !== false && connectOff(profile)}
+									<!-- Where the link would stand: the engine would refuse the reconnect after the sign-in. -->
+									<p data-testid="api-connect-off">{connectOffText(profile, 'reconnect')}</p>
+								{:else if profile.reader_may_connect !== false}
 									<!-- A full page load: the engine's route answers with a page or a redirect to the provider. -->
 									<a href={connectHref(getApiBase(), profile.id)} data-sveltekit-reload data-testid="api-reconnect"
 										class="inline-block rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/15">{t('apis.reconnect')}</a>
@@ -355,6 +371,8 @@
 							{/if}
 							{#if !line.button}
 								<!-- The revocation view above already offers the way. -->
+							{:else if access.mayConnect && connectOff(profile)}
+								<p data-testid="api-connect-off">{connectOffText(profile, 'reconnect')}</p>
 							{:else if access.mayConnect}
 								<a href={connectHref(getApiBase(), profile.id)} data-sveltekit-reload data-testid="api-reconnect"
 									class="inline-block rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/15">{t('apis.reconnect')}</a>
@@ -386,7 +404,15 @@
 						{/if}
 					{:else if onBuiltInProvider(profile) && isOwnerSession()}
 						<div class="border-t border-border px-4 py-3">
-							<PresetClientForm profileId={profile.id} connectHref={notYetConnected(profile) ? connectHref(getApiBase(), profile.id) : null} />
+							<PresetClientForm profileId={profile.id} connectHref={notYetConnected(profile) && !connectOff(profile) ? connectHref(getApiBase(), profile.id) : null} />
+							{#if notYetConnected(profile) && connectOff(profile)}
+								<p class="mt-3 border-t border-border pt-3 text-sm text-text-muted" data-testid="api-connect-off">{connectOffText(profile, 'first')}</p>
+							{/if}
+						</div>
+					{:else if notYetConnected(profile) && profile.reader_client_withheld === false && profile.reader_may_connect !== false && connectOff(profile)}
+						<!-- Where the first connect of the person who set it up would stand: the engine would refuse it. -->
+						<div class="border-t border-border px-4 py-3 text-xs text-text-muted">
+							<p data-testid="api-connect-off">{connectOffText(profile, 'first')}</p>
 						</div>
 					{:else if notYetConnected(profile) && profile.reader_client_withheld === false && profile.reader_may_connect !== false}
 						<!-- The person who set it up, once the owner released the client pair to it: the first connect. -->

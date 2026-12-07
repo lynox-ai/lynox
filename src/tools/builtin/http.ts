@@ -2298,6 +2298,18 @@ export function shopifyExchangeSwitchOn(): boolean {
 }
 
 /**
+ * Why a store connect on this instance ends in a refusal whatever the request carries, for the
+ * pages that offer the connect and the page that refuses it: a self-hosted instance first, since
+ * no switch changes that (step 1 of {@link storeExchangePassFor} refuses it once the switch is
+ * on), then the switch of step 0; `null` when neither holds. It decides nothing:
+ * {@link storeExchangePassFor} stays the boundary.
+ */
+export function storeConnectOff(): 'self_hosted' | 'switched_off' | null {
+  if (controlPlaneFromEnv() === null) return 'self_hosted';
+  return shopifyExchangeSwitchOn() ? null : 'switched_off';
+}
+
+/**
  * Why {@link storeExchangePassFor} minted no pass, for the connect callback's page: the switch is
  * off, a self-hosted instance, a managed one that misses a part, the control plane did not answer
  * or refused, or the callback, its token URL and the profile on the host are not one store.
