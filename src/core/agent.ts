@@ -1961,25 +1961,7 @@ export class Agent implements IAgent {
     return false;
   }
 
-  /** Whether the loaded history names outside-content tools and all of them are `bash`: then a
-   *  record of outside reads came from the shell's own output. False when it names none. */
-  private _historyShowsOnlyShellReads(): boolean {
-    let shell = false;
-    for (const msg of this.messages) {
-      if (!Array.isArray(msg.content)) continue;
-      for (const block of msg.content as unknown[]) {
-        const b = block as { type?: unknown; name?: unknown } | null;
-        if (b?.type !== 'tool_use' || typeof b.name !== 'string' || !this.isExternalContentTool(b.name)) continue;
-        if (b.name !== 'bash') return false;
-        shell = true;
-      }
-    }
-    return shell;
-  }
-
-  /** `byToolName`: whether a call of an outside-content tool counts as well (the latch's reading);
-   *  without it only the wrap marker in the text does. */
-  private _contextHoldsUntrustedMarker(byToolName = true): boolean {
+  private _contextHoldsUntrustedMarker(): boolean {
     for (const msg of this.messages) {
       const content = msg.content;
       if (typeof content === 'string') {
@@ -1994,7 +1976,7 @@ export class Agent implements IAgent {
           // arms the taint by NAME during a live run — those results carry no wrap
           // marker — so the resume re-derivation must scan tool_use names too, or a
           // rehydrated thread that ran such a tool silently disarms its durable-write gate.
-          if (byToolName && this.isExternalContentTool(block.name)) return true;
+          if (this.isExternalContentTool(block.name)) return true;
         } else if (block.type === 'tool_result') {
           const rc = block.content;
           if (typeof rc === 'string') {
@@ -2064,10 +2046,11 @@ export class Agent implements IAgent {
     // blocks the history still holds: any one is enough. A record that cannot be read counts as set.
     this._providerSearchSeen = this.messages.some((m) => holdsProviderSearch(m.content));
     if (this._contextHoldsUntrustedMarker() || this.conversationLatch?.isSet() === true || this._providerSearchSeen) {
-      // Outside content unless the history shows only the shell as what could have armed it. A
-      // record the history no longer explains (a compaction summarized the reads away) counts as
-      // outside content: asking more, never less.
-      this._armConversationLatch(this._contextHoldsUntrustedMarker(false) || this._providerSearchSeen || !this._historyShowsOnlyShellReads());
+      // A reloaded conversation that read anything counts as having read outside content, the
+      // shell's own output included. Neither the history nor the record says reliably what armed
+      // it: a compaction summarizes the reader away, and a workflow run or a sub-agent arms it
+      // without a reader in this history. Asking once too often after a reload is the price.
+      this._armConversationLatch();
     } else {
       this._conversationSawUntrusted = false;
       this._conversationSawForeign = false;

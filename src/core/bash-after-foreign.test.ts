@@ -140,34 +140,69 @@ describe('what is handed over says whether it is outside content', () => {
     expect(sawForeignContent({ conversationSawForeign: true })).toBe(true);
   });
 
-  it('on a load, a recorded read the history shows came from the shell alone stays the shell\'s', () => {
+  /** An agent whose thread has a record of outside reads, reloaded with `history`. */
+  function reloaded(history: Parameters<Agent['loadMessages']>[0], over: Record<string, unknown>): Agent {
     const latch = ConversationLatch.detached();
     latch.set();
-    const agent = agentOf({ conversationLatch: latch });
-    agent.loadMessages([
-      { role: 'user', content: 'list the files' },
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'u1', name: 'bash', input: { command: 'ls' } }] },
-      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u1', content: 'a.txt' }] },
-    ]);
-    expect(agent.conversationSawUntrusted).toBe(true);
-    expect(agent.conversationSawForeign).toBe(false);
+    const agent = agentOf({ conversationLatch: latch, ...over });
+    agent.loadMessages(history);
+    return agent;
+  }
+  const toolTurn = (id: string, name: string, input: Record<string, unknown>, result: string): Parameters<Agent['loadMessages']>[0] => [
+    { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: result }] },
+  ];
+
+  it('reloaded after a workflow run read a mail and a shell command ran: the next shell command is asked about', async () => {
+    const ask = asker('deny');
+    const bash = stub('bash');
+    const agent = reloaded([
+      { role: 'user', content: 'run the inbox workflow, then list the files' },
+      ...toolTurn('w1', 'run_workflow', { name: 'inbox' }, '{"steps":[{"result":"mail summary"}]}'),
+      ...toolTurn('b1', 'bash', { command: 'ls' }, 'a.txt'),
+    ], { tools: [bash], promptUser: ask.fn });
+    expect(agent.conversationSawForeign).toBe(true);
+    await call(agent, 'bash', { command: GET_WITH_DATA });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]!.question).toContain(LABEL);
+    expect(bash.calls).toEqual([]);
   });
 
-  it('on a load, a recorded read the history shows another reader for, or no reader at all, is outside content', () => {
-    for (const messages of [
-      [
-        { role: 'user' as const, content: 'read it' },
-        { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'u1', name: 'read_file', input: { path: 'a' } }] },
-        { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 'u1', content: 'text' }] },
-      ],
-      [{ role: 'user' as const, content: 'summary of an earlier conversation' }],
-    ]) {
-      const latch = ConversationLatch.detached();
-      latch.set();
-      const agent = agentOf({ conversationLatch: latch });
-      agent.loadMessages(messages);
-      expect(agent.conversationSawForeign).toBe(true);
-    }
+  it('reloaded after a compaction summarized the reader away and a shell command survived: the next shell command is asked about', async () => {
+    const ask = asker('deny');
+    const bash = stub('bash');
+    const agent = reloaded([
+      { role: 'user', content: 'Summary of the earlier conversation: the user had a file read and asked for a report.' },
+      ...toolTurn('b1', 'bash', { command: 'ls' }, 'a.txt'),
+    ], { tools: [bash], promptUser: ask.fn });
+    expect(agent.conversationSawForeign).toBe(true);
+    await call(agent, 'bash', { command: GET_WITH_DATA });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]!.question).toContain(LABEL);
+  });
+
+  it('a worker on a reloaded thread that ran only shell commands is refused, and the refusal says why', async () => {
+    const bash = stub('bash');
+    const agent = reloaded([
+      { role: 'user', content: 'list the files' },
+      ...toolTurn('b1', 'bash', { command: 'ls' }, 'a.txt'),
+    ], { tools: [bash], autonomy: 'autonomous' });
+    const refused = await call(agent, 'bash', { command: 'ls' });
+    expect(refused.is_error).toBe(true);
+    expect(String(refused.content)).toContain(REFUSED);
+    expect(bash.calls).toEqual([]);
+  });
+
+  it('a reloaded thread with no record and no reader stays clean', async () => {
+    const ask = asker('deny');
+    const bash = stub('bash');
+    const agent = agentOf({ tools: [bash], promptUser: ask.fn });
+    agent.loadMessages([{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'hi' }]);
+    expect(agent.conversationSawUntrusted).toBe(false);
+    expect(agent.conversationSawForeign).toBe(false);
+    await call(agent, 'bash', { command: 'ls' });
+    expect(ask.asked).toEqual([]);
+    expect(bash.calls).toHaveLength(1);
   });
 });
 
