@@ -24,7 +24,7 @@
 		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
-	import { bulkHopelessKey } from './bulk-runs.js';
+	import { bulkHopelessKey, bulkApproveMost } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
@@ -87,6 +87,47 @@
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(body ?? {}),
 		});
+	}
+
+	// The verdicts the owner's preview showed: each row of a judged run's approval view that came on
+	// screen is reported once, a few at a time. The engine counts only what it was told, and a run
+	// past the first judged run's size on a host and form needs an earlier one whose verdicts all were.
+	const seenQueued = new Set<number>();
+	const seenSent = new Set<number>();
+	let seenRun: string | null = null;
+	let seenTimer: ReturnType<typeof setTimeout> | null = null;
+	let seenObserver: IntersectionObserver | null = null;
+	async function sendSeen(): Promise<void> {
+		seenTimer = null;
+		const id = seenRun;
+		const seqs = [...seenQueued].slice(0, 500);
+		if (id === null || seqs.length === 0) return;
+		for (const seq of seqs) { seenQueued.delete(seq); seenSent.add(seq); }
+		const r = await json<{ seen?: number; judged?: number }>(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
+			method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
+		});
+		// A refused or lost report is sent again with the next row that comes on screen.
+		if (!r.ok) { for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); } return; }
+		if (run?.id === id && run.judgeSeen && typeof r.body.seen === 'number' && typeof r.body.judged === 'number') {
+			run = { ...run, judgeSeen: { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged } };
+		}
+		if (seenQueued.size > 0) seenTimer = setTimeout(() => void sendSeen(), 400);
+	}
+	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
+		if (run === null || !approving || !run.judgeSeen) return;
+		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); }
+		for (const e of entries) {
+			const seq = Number((e.target as HTMLElement).dataset['seq']);
+			if (e.isIntersecting && Number.isSafeInteger(seq) && !seenSent.has(seq)) seenQueued.add(seq);
+		}
+		if (seenQueued.size > 0 && seenTimer === null) seenTimer = setTimeout(() => void sendSeen(), 400);
+	}
+	/** Watch a target row for coming on screen; a no-op where the browser has no observer. */
+	function seenRow(node: HTMLElement): { destroy(): void } {
+		if (typeof IntersectionObserver === 'undefined') return { destroy() {} };
+		seenObserver ??= new IntersectionObserver(onRowsSeen, { threshold: 0.6 });
+		seenObserver.observe(node);
+		return { destroy() { seenObserver?.unobserve(node); } };
 	}
 
 	/** A page of the run's targets. A failed fetch throws: an empty page would read as a run
@@ -252,7 +293,7 @@
 			changedOnly = firstChanged;
 			creates = deleted;
 			// A follow ask runs only while the engine works, when the page offers the owner no input.
-			maxTargets = Math.max(1, bulkWriting(run));
+			maxTargets = Math.max(1, bulkApproveMost(run));
 			unmeasuredOk = false;
 			probeOk = false;
 			supersedable = null;
@@ -319,6 +360,7 @@
 		start_domains_frozen: 'bulk.start_domains.frozen',
 		shopify_off: 'bulk.resume.refused.shopify_off',
 		undo_stale: 'bulk.resume.refused.undo_stale',
+		first_judged_run: 'bulk.approve.refused.first_judged_run',
 	};
 	/** After the refusal of a run while Shopify bulk changes are off, the way to turn them on —
 	 *  unless the run halted on that switch, whose halt already says it above. A preview is
@@ -377,7 +419,7 @@
 		if (r.body.deselected !== before.deselected + (deselected ? 1 : -1)) return false;
 		run = r.body;
 		targets = targets.map((x) => (x.seq === seq ? { ...x, deselected } : x));
-		maxTargets = Math.max(1, bulkWriting(r.body));
+		maxTargets = Math.max(1, bulkApproveMost(r.body));
 		unmeasuredOk = false;
 		probeOk = false;
 		supersedable = null;
@@ -1063,7 +1105,7 @@
 							<tbody>
 								{#each orderedTargets as target (target.seq)}
 									<!-- svelte-ignore a11y_no_redundant_roles -->
-									<tr role="row" class="{undoApproving ? 'block sm:table-row ' : ''}border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-row">
+									<tr role="row" class="{undoApproving ? 'block sm:table-row ' : ''}border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-row" data-seq={target.seq} use:seenRow>
 										<td role="cell" class={undoApproving ? 'block sm:table-cell pt-1.5 sm:pb-1.5 pr-3' : 'py-1.5 pr-3'}>
 											{@render targetName(target)}
 											{#if undoApproving && target.undoOpen && !target.deselected}
@@ -1410,13 +1452,18 @@
 					{#if bulkIsShopifyHost(host)}
 						<p class="text-sm">{t('bulk.approve.shopify_visible')}</p>
 					{/if}
+					{#if run.judgeSeen}
+						<!-- Of the verdicts, how many the page has shown; until an earlier judged run on this host
+						     and form had every one seen, the approval goes to at most the first run's size. -->
+						<p class="text-sm" data-testid="bulk-judge-seen">{tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped && bulkWriting(run) > run.judgeSeen.firstRunMax}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>
+					{/if}
 					{#if host !== null && !run.probeConfirmed}
 						<!-- With one target to write, the first is the whole run: nothing is left to approve after it. -->
 						<p class="text-sm">{t(bulkWriting(run) === 1 ? 'bulk.approve.only_one' : 'bulk.approve.one_first')}</p>
 					{:else}
 						<label class="flex items-center gap-2 text-sm">
 							{t('bulk.approve.at_most')}
-							<input type="number" class={inputClass} min="1" max={bulkWriting(run)} bind:value={maxTargets} />
+							<input type="number" class={inputClass} min="1" max={bulkApproveMost(run)} bind:value={maxTargets} />
 							{t('bulk.approve.targets_write')}
 						</label>
 					{/if}

@@ -156,6 +156,10 @@ export interface BulkRunDetailData extends BulkRun {
 	/** A judged run's verdicts that differ from the rest of it, where the preview can be approved;
 	 *  null elsewhere. A reading order, never a check. */
 	judgeOutliers?: BulkJudgeOutliers | null | undefined;
+	/** A judged run's verdicts the owner's preview showed, of how many; `capped` where the approval
+	 *  goes to at most `firstRunMax` targets until an earlier judged run on the host and form had
+	 *  every verdict seen. Null for a run without a judge. */
+	judgeSeen?: { seen: number; judged: number; firstRunMax: number; capped: boolean } | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
 	judgeModel: string | null;
@@ -1565,6 +1569,13 @@ export function bulkConflictsText(run: Pick<BulkRun, 'conflicts' | 'heads'>, i18
 /** Targets the run writes — the most an approval can let it write. */
 export function bulkWriting(run: Pick<BulkRun, 'changes'>): number {
 	return run.changes.update + run.changes.create + run.changes.delete;
+}
+
+/** The most this approval may let the run write: all its targets, or the first judged run's
+ *  size where the engine holds it there ({@link BulkRunDetailData} `judgeSeen.capped`). */
+export function bulkApproveMost(run: Pick<BulkRunDetailData, 'changes' | 'judgeSeen'>): number {
+	const all = bulkWriting(run);
+	return run.judgeSeen?.capped === true ? Math.min(all, run.judgeSeen.firstRunMax) : all;
 }
 
 /** Whether the run stands at its probe: an external run that wrote one target and halted.

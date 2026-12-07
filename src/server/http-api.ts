@@ -157,7 +157,7 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
-import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf } from '../core/bulk-ledger.js';
+import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX } from '../core/bulk-ledger.js';
 import { judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
 import { shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
@@ -1708,6 +1708,8 @@ function requestIsTls(req: IncomingMessage, trustProxy: boolean): boolean {
  * when a run stays at one target (`probeHolds`): a probe is per host, verb and kind of entry,
  * and an unchecked change needs a probe of its own run, written to an unchecked target.
  */
+export const BULK_FIRST_JUDGED_RUN =
+  'A judged run writes to at most 50 targets of a kind on a host until an earlier judged run there was approved for at most 50, and every one of its verdicts was shown in the preview. Approve this one for at most 50, or look through such a run first.';
 export const BULK_PROBE_REQUIRED =
   'This run writes one target first. Approve it with maxTargets 1, check that target at the provider, confirm the ' +
   'probe, then resume with more. One probe covers one kind of entry changed in one way, so a run that changes ' +
@@ -11544,6 +11546,7 @@ export class LynoxHTTPApi {
       external_in_progress: [409, 'Another external dry run is still reading its targets. Start this one when that one is done.'],
       mail_api: [403, 'A bulk run does not write to a mail provider\'s API — not a change, and not the undo of one. Send mail from the chat, where lynox asks before each email, and change a mail setting at the provider itself.'],
       probe_required: [409, BULK_PROBE_REQUIRED],
+      first_judged_run: [409, BULK_FIRST_JUDGED_RUN],
       not_a_probe: [409, 'A probe is an external run that wrote exactly one target and has stopped.'],
       shopify_off: [409, 'Bulk runs on a Shopify store are switched off on this instance, so this run cannot be approved or resumed.'],
       unmeasured_unconfirmed: [409, `lynox has not checked this kind of change with this provider. Approve it with "unmeasuredConfirmed": true — the statement "${BULK_UNMEASURED_CONFIRMATION}"`],
@@ -11662,10 +11665,15 @@ export class LynoxHTTPApi {
     };
     /** A refusal for want of a probe, with the engine's reason: what each kind of entry lacks and
      *  where the run stands, from the same check that refused it. */
-    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock }): void => {
+    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock }): void => {
       if (out.reason === 'probe_required' && out.probe !== undefined) {
         const [code, msg] = BULK_REFUSALS['probe_required']!;
         errorResponse(res, code, msg, 'probe_required', { probe: out.probe });
+        return;
+      }
+      if (out.reason === 'first_judged_run' && out.firstRun !== undefined) {
+        const [code, msg] = BULK_REFUSALS['first_judged_run']!;
+        errorResponse(res, code, msg, 'first_judged_run', { firstRun: out.firstRun });
         return;
       }
       refuse(res, out.reason);
@@ -11717,6 +11725,11 @@ export class LynoxHTTPApi {
         // A judged run's verdicts that differ from the rest of it, listed first in the approval view:
         // a reading order, never a check (`bulk-outliers.ts`). Only where the run can be approved.
         judgeOutliers,
+        // How many of a judged run's verdicts the owner's preview showed: a run above the first-run
+        // size on a host and form needs an earlier one there whose verdicts were all seen.
+        judgeSeen: status.judge !== null
+          ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: status.phase === 'previewed' && ledger.firstRunCapped(params['id']!) }
+          : null,
         // A Shopify list has no page address: what is read is the store's GraphQL endpoint, with
         // the engine's own documents. It stands here so the owner sees where the read goes. A stored
         // source with no address to build (a form without a spec, a filter holding a list) shows its
@@ -11997,6 +12010,21 @@ export class LynoxHTTPApi {
       if (!out.ok) { refuseOut(res, out); return; }
       jsonResponse(res, 200, withBinding(out.status));
     }, ownerOnly('approve a bulk run')));
+
+    // The owner's preview reports the verdicts it showed. Owner only: what counts as seen is what
+    // the owner saw, and it opens the way past the first judged run on a host and form.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/seen', async (_req, res, params, body) => {
+      const ledger = bulkLedger(res);
+      if (!ledger) return;
+      const raw = (body as Record<string, unknown> | null)?.['seqs'];
+      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500 || !raw.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) {
+        errorResponse(res, 400, '"seqs" must be a list of 1 to 500 target numbers.');
+        return;
+      }
+      const out = ledger.markSeen(params['id']!, raw as number[]);
+      if (!out.ok) { refuse(res, out.reason); return; }
+      jsonResponse(res, 200, { marked: out.marked, ...ledger.seenOf(params['id']!) });
+    }, ownerOnly('mark verdicts of a bulk run as seen')));
 
     // Discarding a run before its approval: the owner's act, like the approval it forgoes. A
     // mandate asks the owner (U-324). Nothing was written, so nothing is told: the owner did it.

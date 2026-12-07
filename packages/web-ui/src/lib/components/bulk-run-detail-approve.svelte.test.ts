@@ -58,6 +58,8 @@ let holds: Record<string, Promise<void>>;
 let failIds: Record<string, 'status' | 'throw'>;
 // Who the server says reads the page.
 let viewerOf: 'owner' | 'mandate';
+// The verdicts the engine counts as seen, as the page's reports add them.
+let seenCount: number;
 
 beforeEach(() => {
 	target = document.createElement('div');
@@ -74,6 +76,7 @@ beforeEach(() => {
 	holds = {};
 	failIds = {};
 	viewerOf = 'owner';
+	seenCount = 0;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -86,6 +89,11 @@ beforeEach(() => {
 			const m = /\/targets\/(\d+)\/deselect$/.exec(u);
 			if (m && refuseDeselect !== null) return reply({ error: 'engine English', code: refuseDeselect }, 409);
 			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove }, 409);
+			if (u.endsWith('/seen')) {
+				const seqs = (body as { seqs: number[] }).seqs;
+				seenCount += seqs.length;
+				return reply({ marked: seqs.length, seen: seenCount, judged: run.judgeSeen?.judged ?? 0 });
+			}
 			if (u.endsWith('/resume') && refuseResume !== null) {
 				const code = refuseResume;
 				// The engine names the run a judged start would end once; the start that names it passes.
@@ -2933,5 +2941,78 @@ describe('approving an undo, per target (U-466)', () => {
 		expect(t('bulk.undo.now_back')).toBe('Jetzt → zurück auf');
 		setLocale('en');
 		expect(t('bulk.undo.now_back')).toBe('Now → back to');
+	});
+});
+
+describe('the verdicts a judged run\'s approval view showed', () => {
+	/** A stand-in for the browser's observer: the test says which rows came on screen. */
+	let observed: Element[];
+	let report: ((entries: { target: Element; isIntersecting: boolean }[]) => void) | null;
+	beforeEach(() => {
+		observed = [];
+		report = null;
+		vi.stubGlobal('IntersectionObserver', class {
+			constructor(cb: (entries: { target: Element; isIntersecting: boolean }[]) => void) { report = cb; }
+			observe(el: Element): void { observed.push(el); }
+			unobserve(el: Element): void { observed = observed.filter((x) => x !== el); }
+			disconnect(): void { observed = []; }
+		});
+	});
+	const judged = (o: Partial<BulkRunDetailData> = {}): BulkRunDetailData => makeRun({
+		judge: { tier: 'balanced', unjudged: 0, judged: 3 } as BulkRunDetailData['judge'], probeConfirmed: true,
+		changes: { update: 60, create: 0, delete: 0, unchanged: 1, invalid: 1 },
+		judgeSeen: { seen: 0, judged: 3, firstRunMax: 50, capped: true }, ...o,
+	});
+	const seenLine = (): string | null | undefined => target.querySelector('[data-testid="bulk-judge-seen"]')?.textContent;
+
+	it('reports each row that came on screen once, counts it, and holds the most at the first run\'s size', async () => {
+		run = judged();
+		await render();
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '0', m: '3' })} ${tf('bulk.approve.first_run', { max: '50' })}`);
+		const most = target.querySelector<HTMLInputElement>('input[type="number"]')!;
+		expect(most.max).toBe('50');
+		expect(most.value).toBe('50');
+		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		// The unchanged target is folded until the owner unfolds it: a row not on the page is not watched.
+		expect(rows.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '3']);
+		report!([{ target: rows[0]!, isIntersecting: true }, { target: rows[1]!, isIntersecting: false }]);
+		report!([{ target: rows[0]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }]);
+		expect(seenLine()).toBe(`${tf('bulk.approve.seen', { n: '1', m: '3' })} ${tf('bulk.approve.first_run', { max: '50' })}`);
+		// A row already reported is not sent again.
+		report!([{ target: rows[0]!, isIntersecting: true }, { target: rows[1]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }, { seqs: [3] }]);
+	});
+
+	it('offers every target and no first-run sentence where the engine does not hold the run', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false } });
+		await render();
+		expect(seenLine()).toBe(tf('bulk.approve.seen', { n: '3', m: '3' }));
+		const most = target.querySelector<HTMLInputElement>('input[type="number"]')!;
+		expect(most.max).toBe('60');
+		expect(most.value).toBe('60');
+	});
+
+	it('words the engine\'s first-run refusal in the page\'s language', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false } });
+		refuseApprove = 'first_judged_run';
+		await render();
+		buttonByText(t('bulk.approve.approve'))!.click();
+		await settle();
+		expect(target.textContent).toContain(t('bulk.approve.refused.first_judged_run'));
+	});
+
+	it('reports nothing for a run without a judge', async () => {
+		run = makeRun({ probeConfirmed: true });
+		await render();
+		expect(seenLine()).toBeUndefined();
+		for (const el of observed) report!([{ target: el, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
 	});
 });
