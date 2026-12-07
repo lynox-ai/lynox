@@ -141,7 +141,7 @@ describe('a full stop or question mark right after a value\'s box stands with th
 		expect(row.nextSibling!.textContent).toBe(' Then stop.');
 	});
 
-	it('draws the row inline, so the sentence reads and copies as one line around the box', () => {
+	it('draws the row as a plain inline span, with no display class of its own (the class string is pinned in full by the boundary test)', () => {
 		const row = markup([frame('Daten senden an '), value('x.example'), frame('? Danach stoppen.')]).querySelector('[data-value-tail]')!;
 		// No display of its own: a plain inline span, and the box in it stays an inline block.
 		expect(row.tagName).toBe('SPAN');
