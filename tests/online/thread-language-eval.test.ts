@@ -113,7 +113,8 @@ function stamped(message: string): string {
 /**
  * The request the agent's recovery call sends for a turn without the chip call
  * (`Agent._recoverFollowUps`): `buildFollowUpRequest` with the stamped question and the answer,
- * forced `tool_choice`, to the preset's fast model. Mistral's main model never calls the chip tool
+ * in the new arm with the language the marker names (old arm: none), forced `tool_choice`, to the
+ * preset's fast model. Mistral's main model never calls the chip tool
  * on its own (see follow-up-fallback.ts), so its chips come only from here, and its dump rows say
  * so (`recovered`). Not reproduced: the agent recovers only after a turn that ended normally and
  * not after an empty chip call, it drops chips `normalizeFollowUpSuggestions` rejects, and it gives

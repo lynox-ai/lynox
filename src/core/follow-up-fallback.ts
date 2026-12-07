@@ -91,8 +91,9 @@ const LANGUAGE_NAME: Record<MessageLanguage, string> = { de: 'German', en: 'Engl
  * The recovery call's system prompt for a turn whose language the engine could tell
  * (`messageLanguage`, the same reading the turn's `[Now: …]` marker names). "The same language
  * as the answer" alone was not followed every time: under an English answer, Mistral's fast
- * model wrote the chips of 1 in 8 runs in another language. Named, the language covers the task as well, because a chip's
- * task is sent as the user's next message and is read for its language in turn.
+ * model wrote the chips of 1 in 8 runs in another language. Named, the language covers the
+ * task as well, because a chip's task is sent as the user's next message and is read for its
+ * language in turn.
  */
 export function followUpFallbackSystem(writtenIn?: MessageLanguage | null | undefined): string {
   if (!writtenIn) return FOLLOW_UP_FALLBACK_SYSTEM;
@@ -126,7 +127,9 @@ export function buildFollowUpExcerpt(question: string, answer: string): string {
  * The system, message and tool of the follow-up recovery call, built from the turn's last
  * user text and the answer, and the language the user wrote in where the engine could tell
  * (`followUpFallbackSystem`). One builder for the agent and for the model-fitness replay
- * (`scripts/model-fitness/replay.ts`), so the replay measures the request the agent sends.
+ * (`scripts/model-fitness/caller-replay.ts`). The replay passes no language, so it measures the
+ * request the agent sends for a turn that names none; for a German or English turn the agent's
+ * prompt differs from it in the one line that names the language.
  * The caller adds the model, `max_tokens` and the forced `tool_choice`.
  */
 export function buildFollowUpRequest(

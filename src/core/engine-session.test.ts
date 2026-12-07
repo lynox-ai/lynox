@@ -861,11 +861,14 @@ describe('Engine + Session (Orchestrator)', () => {
       const { session } = await createEngineAndSession();
       const agent = (): unknown => (session as unknown as { agent: { writtenIn: unknown } }).agent.writtenIn;
       await session.run('What should I check before raising my prices by 5 %?');
+      expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*; message written in English\]/), expect.anything());
       expect(agent()).toBe('en');
       await session.run('Was sollte ich prüfen, bevor ich meine Preise um 5 % erhöhe?');
+      expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*; message written in German\]/), expect.anything());
       expect(agent()).toBe('de');
       // The previous turn's language does not carry over to a turn that names none.
       await session.run('ok, mach');
+      expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*Z\]\n\nok, mach$/), expect.anything());
       expect(agent()).toBeNull();
       await session.run('What should I check before raising my prices by 5 %?');
       await session.run('Summarize the conversation above for the next part of the thread, in its language.', { internal: true });
