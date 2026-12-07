@@ -1375,4 +1375,12 @@ describe('after a person erasure took the address of a person with access', () =
     expect(texts[0]).toContain('A deleted person');
     expect(texts[1]).toContain('einer gelöschten Person');
   });
+
+  it('the German title says whose access ended without a name to put in it', () => {
+    const entry: PausedFor = { mandateId: 'g1', email: '~g1', reason: 'revoked', endsAt: nowS() - H, roles: ['created'], closedPrompt: false };
+    expect([1, 2].map((c) => pauseNotice(entry, c, 'none', 'de').title)).toEqual([
+      '⏸ Plan pausiert: Zugang einer gelöschten Person beendet',
+      '⏸ 2 Pläne pausiert: Zugang einer gelöschten Person beendet',
+    ]);
+  });
 });
