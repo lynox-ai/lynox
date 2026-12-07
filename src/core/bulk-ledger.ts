@@ -412,7 +412,7 @@ export type BulkProbeStep = 'write_one' | 'confirm' | 'too_many' | 'already_firs
  */
 export const FIRST_JUDGED_RUN_MAX = 50;
 /** The phases in which the owner's page reports the verdicts it showed. */
-const SEEN_PHASES: readonly BulkPhase[] = ['previewed', 'approved', 'writing'];
+export const SEEN_PHASES: readonly BulkPhase[] = ['previewed', 'approved', 'writing'];
 /** Why a judged run may not go past {@link FIRST_JUDGED_RUN_MAX} targets: the kinds (resource
  *  paths, or a Shopify write form) on its host without such an earlier run. */
 export interface BulkFirstRunBlock {
@@ -2520,7 +2520,14 @@ export class BulkLedger {
     return run !== undefined && this.firstJudgedRunMissing(run, this.countWriting(runId)).length > 0;
   }
 
-  /** How many of a run's verdicts the owner's preview showed, of how many there are. */
+  /** Whether the owner's page holds this run to {@link FIRST_JUDGED_RUN_MAX}: in a phase that reports
+   *  seen verdicts ({@link SEEN_PHASES}), and {@link firstRunCapped}. */
+  seenCapped(runId: string): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && SEEN_PHASES.includes(run.phase) && this.firstRunCapped(runId);
+  }
+
+  /** How many of a run's verdicts the owner's page showed, of how many there are. */
   seenOf(runId: string): { seen: number; judged: number } {
     const row = this.engineDb.getDb().prepare(
       `SELECT COUNT(*) AS judged, SUM(CASE WHEN seen_at IS NOT NULL THEN 1 ELSE 0 END) AS seen
@@ -3148,7 +3155,6 @@ export class BulkLedger {
       const writing = this.countWriting(runId);
       maxTargets = params.maxTargets;
       if (!Number.isInteger(maxTargets) || maxTargets < 1 || maxTargets > writing) return { ok: false, reason: 'bad_max_targets' };
-      if (run.atomic === 1 && maxTargets !== writing) return { ok: false, reason: 'bad_max_targets' };
     }
     // Also when the cap stays: a run approved for more than one target under an earlier rule,
     // or before its probe stopped holding, must not go on wide.
@@ -3157,8 +3163,10 @@ export class BulkLedger {
       if (!coverage.holds) return { ok: false, reason: 'probe_required', probe: { missing: coverage.missing, step: this.probeStep(run) } };
     }
     // Also when the cap stays, like the probe: a run approved wide before this rule must not go on.
+    // Before the atomic check, as in the approval: the reason the owner can act on comes first.
     const firstRun = this.firstJudgedRunMissing(run, maxTargets ?? this.countWriting(runId));
     if (firstRun.length > 0) return { ok: false, reason: 'first_judged_run', firstRun: { max: FIRST_JUDGED_RUN_MAX, missing: firstRun } };
+    if (params.maxTargets !== undefined && run.atomic === 1 && params.maxTargets !== this.countWriting(runId)) return { ok: false, reason: 'bad_max_targets' };
     const now = params.now ?? Date.now();
     const db = this.engineDb.getDb();
     let triggerId = '';

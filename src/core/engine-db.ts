@@ -1827,7 +1827,7 @@ const MIGRATIONS: string[] = [
    CREATE INDEX idx_connection_records_connection ON connection_records(connection_id);
    CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant)
      WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled';`,
-  // v86: when the owner's preview first showed a target's verdict (`bulk_targets.seen_at`, NULL
+  // v86: when the owner's page first showed a target's verdict (`bulk_targets.seen_at`, NULL
   // until the row was on screen), and the cap a run was first approved with
   // (`bulk_runs.first_approved_max`; a resume that widens `max_targets` leaves it). A judged run
   // above the first-run size on a host and form needs an earlier one there, approved within it,

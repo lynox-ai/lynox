@@ -62,6 +62,8 @@ let viewerOf: 'owner' | 'mandate';
 let seenCount: number;
 // The next seen reports the engine refuses.
 let seenFails: number;
+// What the engine answers about the cap after a seen report; null: held while any verdict is unseen.
+let seenCappedReply: boolean | null;
 
 beforeEach(() => {
 	target = document.createElement('div');
@@ -80,6 +82,7 @@ beforeEach(() => {
 	viewerOf = 'owner';
 	seenCount = 0;
 	seenFails = 0;
+	seenCappedReply = null;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -96,7 +99,8 @@ beforeEach(() => {
 			if (u.endsWith('/seen')) {
 				const seqs = (body as { seqs: number[] }).seqs;
 				seenCount += seqs.length;
-				return reply({ marked: seqs.length, seen: seenCount, judged: run.judgeSeen?.judged ?? 0 });
+				const judgedAll = run.judgeSeen?.judged ?? 0;
+				return reply({ marked: seqs.length, seen: seenCount, judged: judgedAll, capped: seenCappedReply ?? seenCount < judgedAll });
 			}
 			if (u.endsWith('/resume') && refuseResume !== null) {
 				const code = refuseResume;
@@ -3037,6 +3041,20 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
 		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).length).toBe(1);
+	});
+
+	it('lifts the first run\'s most once the engine says the last verdict is in', async () => {
+		run = judged();
+		seenCappedReply = false;
+		await render();
+		const most = (): string => target.querySelector<HTMLInputElement>('input[type="number"]')!.max;
+		expect(most()).toBe('50');
+		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		report!(rows.map((r) => ({ target: r, isIntersecting: true })));
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(seenLine()).toBe(tf('bulk.approve.seen', { n: String(rows.length), m: '3' }));
+		expect(most()).toBe('60');
 	});
 
 	it('reports nothing for a run without a judge', async () => {

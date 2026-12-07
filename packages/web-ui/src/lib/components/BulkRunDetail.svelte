@@ -89,7 +89,7 @@
 		});
 	}
 
-	// The verdicts the owner's preview showed: each row of a judged run's approval view that came on
+	// The verdicts the owner's page showed: each row of a judged run's approval, probe or resume view that came on
 	// screen is reported once, a few at a time. The engine counts only what it was told, and a run
 	// past the first judged run's size on a host and form needs an earlier one whose verdicts all were.
 	const seenQueued = new Set<number>();
@@ -97,22 +97,28 @@
 	let seenRun: string | null = null;
 	let seenTimer: ReturnType<typeof setTimeout> | null = null;
 	let seenObserver: IntersectionObserver | null = null;
+	let seenGone = false;
+	function seenLater(): void {
+		if (!seenGone && seenTimer === null && seenQueued.size > 0) seenTimer = setTimeout(() => void sendSeen(), 400);
+	}
 	async function sendSeen(): Promise<void> {
 		seenTimer = null;
 		const id = seenRun;
 		const seqs = [...seenQueued].slice(0, 500);
 		if (id === null || seqs.length === 0) return;
 		for (const seq of seqs) { seenQueued.delete(seq); seenSent.add(seq); }
-		const r = await json<{ seen?: number; judged?: number }>(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
+		const r = await json<{ seen?: number; judged?: number; capped?: boolean }>(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
 			method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
 		});
-		// A refused or lost report is sent again with the next row that comes on screen.
-		// Only while the page still shows that run: another run's queue must not take its numbers.
-		if (!r.ok) { if (seenRun === id) for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); } return; }
+		// A refused or lost report is sent again. Only while the page still shows that run: another
+		// run's queue must not take its numbers.
+		if (!r.ok) { if (seenRun === id) for (const seq of seqs) { seenSent.delete(seq); seenQueued.add(seq); } seenLater(); return; }
+		// The engine says whether the run is still held: with the last verdict in, the cap goes.
 		if (run?.id === id && run.judgeSeen && typeof r.body.seen === 'number' && typeof r.body.judged === 'number') {
-			run = { ...run, judgeSeen: { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged } };
+			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
+			run = { ...run, judgeSeen: { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped } };
 		}
-		if (seenQueued.size > 0) seenTimer = setTimeout(() => void sendSeen(), 400);
+		seenLater();
 	}
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
 		if (run === null || !seenReports || !run.judgeSeen) return;
@@ -121,10 +127,11 @@
 			const seq = Number((e.target as HTMLElement).dataset['seq']);
 			if (e.isIntersecting && Number.isSafeInteger(seq) && !seenSent.has(seq)) seenQueued.add(seq);
 		}
-		if (seenQueued.size > 0 && seenTimer === null) seenTimer = setTimeout(() => void sendSeen(), 400);
+		seenLater();
 	}
 	// Nothing is reported once the page is gone: the pending send and the watch end with it.
 	$effect(() => () => {
+		seenGone = true;
 		if (seenTimer !== null) clearTimeout(seenTimer);
 		seenObserver?.disconnect();
 	});

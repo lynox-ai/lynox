@@ -11726,10 +11726,10 @@ export class LynoxHTTPApi {
         // A judged run's verdicts that differ from the rest of it, listed first in the approval view:
         // a reading order, never a check (`bulk-outliers.ts`). Only where the run can be approved.
         judgeOutliers,
-        // How many of a judged run's verdicts the owner's preview showed: a run above the first-run
+        // How many of a judged run's verdicts the owner's page showed: a run above the first-run
         // size on a host and form needs an earlier one there whose verdicts were all seen.
         judgeSeen: status.judge !== null
-          ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ['previewed', 'approved', 'writing'].includes(status.phase) && ledger.firstRunCapped(params['id']!) }
+          ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ledger.seenCapped(params['id']!) }
           : null,
         // A Shopify list has no page address: what is read is the store's GraphQL endpoint, with
         // the engine's own documents. It stands here so the owner sees where the read goes. A stored
@@ -12024,7 +12024,8 @@ export class LynoxHTTPApi {
       }
       const out = ledger.markSeen(params['id']!, raw as number[]);
       if (!out.ok) { refuse(res, out.reason); return; }
-      jsonResponse(res, 200, { marked: out.marked, ...ledger.seenOf(params['id']!) });
+      // With whether the run is still held: the page lifts its cap once the last verdict is in.
+      jsonResponse(res, 200, { marked: out.marked, ...ledger.seenOf(params['id']!), capped: ledger.seenCapped(params['id']!) });
     }, ownerOnly('mark verdicts of a bulk run as seen')));
 
     // Discarding a run before its approval: the owner's act, like the approval it forgoes. A

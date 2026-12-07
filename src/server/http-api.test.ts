@@ -1827,7 +1827,8 @@ describe('LynoxHTTPApi', () => {
       const asMandate = await send(webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token);
       expect(asMandate.status).toBe(403);
       expect(((await asMandate.json()) as { error: string }).error).toContain('Only the owner');
-      expect((await send(webUiLoginSession(TEST_SECRET, null)!.token)).status).not.toBe(403);
+      // The owner gets through to the ledger, which knows no such run.
+      expect((await send(webUiLoginSession(TEST_SECRET, null)!.token)).status).toBe(404);
     });
 
     it('takes a target out of a bulk run, or puts it back, for the owner only', async () => {
@@ -16262,7 +16263,7 @@ describe('LynoxHTTPApi', () => {
       expect(await ownOf(planRun())).toBe(false);
     });
 
-    it('stamps the verdicts the owner\'s preview showed, counts them on the run, and words the first-run refusal', async () => {
+    it('stamps the verdicts the owner\'s page showed, counts them on the run, lifts the cap with the last one, and words the first-run refusal', async () => {
       const host = 'shop.example.com';
       // One past the first judged run's size, with no earlier run: the approval view is held to it.
       const keys = Array.from({ length: 51 }, (_, i) => `https://${host}/products/${String(i)}`);
@@ -16282,13 +16283,17 @@ describe('LynoxHTTPApi', () => {
       const mark = (seqs: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs }) });
       const marked = await mark([0, 2]);
       expect(marked.status).toBe(200);
-      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51 });
+      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, capped: true });
       expect(await seenOf()).toEqual({ seen: 2, judged: 51, firstRunMax: 50, capped: true });
       for (const bad of [[], [-1], ['0'], [0.5], 'x', Array.from({ length: 501 }, (_, i) => i)]) expect((await mark(bad)).status).toBe(400);
       // Approved for its probe, the run still takes the verdicts its page shows, and stays held.
       expect(bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)!, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
       expect((await mark([1])).status).toBe(200);
       expect(await seenOf()).toEqual({ seen: 3, judged: 51, firstRunMax: 50, capped: true });
+      // The last verdict on screen: the answer says the run is no longer held, and so does the run.
+      const last = await mark(Array.from({ length: 51 }, (_, i) => i));
+      expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, capped: false });
+      expect(await seenOf()).toEqual({ seen: 51, judged: 51, firstRunMax: 50, capped: false });
       // Once the run is over, nothing is stamped.
       bulkLedger.setPhase(id, ['approved'], 'writing');
       bulkLedger.setPhase(id, ['writing'], 'done');
