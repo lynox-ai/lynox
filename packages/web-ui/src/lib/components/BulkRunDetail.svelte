@@ -129,8 +129,9 @@
 		if (asked === seenAsked && run?.id === id && run.judgeSeen && typeof r.body.seen === 'number' && typeof r.body.judged === 'number') {
 			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
 			const lifted = run.judgeSeen.capped && !capped;
-			run = { ...run, judgeSeen: { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped } };
-			if (lifted && maxTargets === run.judgeSeen.firstRunMax) maxTargets = bulkApproveMost(run);
+			const judgeSeen = { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped };
+			run = { ...run, judgeSeen };
+			if (lifted && maxTargets === judgeSeen.firstRunMax) maxTargets = bulkApproveMost(run);
 		}
 		// Rows that came on screen while this report was out.
 		seenLater();
