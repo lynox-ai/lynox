@@ -4349,6 +4349,15 @@ describe('the first judged run on a host and form', () => {
     expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
   });
 
+  it('does not count an earlier run on another host', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET target_system = 'http:other.example.com' WHERE id = ?`).run(first);
+    const second = await judgedRun(60, s);
+    expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+  });
+
   it('lets a run approved for 50 with every verdict seen be resumed wider, and not otherwise', async () => {
     const runId = await judgedRun(60, s);
     expect(ledger.markSeen(runId, allSeqs(59)).ok).toBe(true);
