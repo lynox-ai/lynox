@@ -266,7 +266,7 @@
 				<div id="wl-cap-monthly-note">
 					{#if fieldErrors.monthly}
 						{@render capText(fieldErrors.monthly, 'text-danger')}
-					{:else if costCaps.monthly && !managed && staleOwn.monthly !== undefined && config.max_monthly_cost_usd == null}
+					{:else if costCaps.monthly && !managed && staleOwn.monthly !== undefined && (config.max_monthly_cost_usd === undefined || config.max_monthly_cost_usd === null)}
 						{@render capText(staleLine(staleOwn.monthly, costCaps.monthly), 'text-text-muted')}
 					{:else if costCaps.monthly && !managed}
 						{@render capText(ceilingLine(costCaps.monthly), 'text-text-muted')}
@@ -288,7 +288,7 @@
 				<div id="wl-cap-daily-note">
 					{#if fieldErrors.daily}
 						{@render capText(fieldErrors.daily, 'text-danger')}
-					{:else if costCaps.daily && !managed && staleOwn.daily !== undefined && config.max_daily_cost_usd == null}
+					{:else if costCaps.daily && !managed && staleOwn.daily !== undefined && (config.max_daily_cost_usd === undefined || config.max_daily_cost_usd === null)}
 						{@render capText(staleLine(staleOwn.daily, costCaps.daily), 'text-text-muted')}
 					{:else if costCaps.daily && !managed}
 						{@render capText(ceilingLine(costCaps.daily), 'text-text-muted')}
@@ -310,7 +310,7 @@
 				<div id="wl-cap-session-note">
 					{#if fieldErrors.session}
 						{@render capText(fieldErrors.session, 'text-danger')}
-					{:else if costCaps.session && !managed && staleOwn.session !== undefined && config.max_session_cost_usd == null}
+					{:else if costCaps.session && !managed && staleOwn.session !== undefined && (config.max_session_cost_usd === undefined || config.max_session_cost_usd === null)}
 						{@render capText(staleLine(staleOwn.session, costCaps.session), 'text-text-muted')}
 					{:else if costCaps.session && !managed}
 						{@render capText(ceilingLine(costCaps.session), 'text-text-muted')}
