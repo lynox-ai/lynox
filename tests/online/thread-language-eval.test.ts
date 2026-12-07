@@ -111,10 +111,14 @@ function stamped(message: string): string {
 }
 
 /**
- * The chips a turn without the chip call gets in production: the agent's recovery call
- * (`Agent._recoverFollowUps`), the same request (`buildFollowUpRequest` with the stamped question
- * and the answer, forced `tool_choice`) to the preset's fast model. Mistral's main model never
- * calls the chip tool on its own (see follow-up-fallback.ts), so its chips come only from here.
+ * The request the agent's recovery call sends for a turn without the chip call
+ * (`Agent._recoverFollowUps`): `buildFollowUpRequest` with the stamped question and the answer,
+ * forced `tool_choice`, to the preset's fast model. Mistral's main model never calls the chip tool
+ * on its own (see follow-up-fallback.ts), so its chips come only from here, and its dump rows say
+ * so (`recovered`). Not reproduced: the agent recovers only after a turn that ended normally and
+ * not after an empty chip call, it drops chips `normalizeFollowUpSuggestions` rejects, and it gives
+ * up after `FOLLOW_UP_TIMEOUT_MS`; here every turn with answer text and no chips is recovered and
+ * the raw chips are graded. A failed recovery leaves the run without chips, as the agent does.
  */
 interface Recovery { model: string; client: () => Client }
 async function recoverChips(recovery: Recovery, question: string, answer: string): Promise<Array<{ label?: unknown; task?: unknown }> | null> {
@@ -148,17 +152,25 @@ async function runTurn(model: string, client: Client, want: MessageLanguage, run
     const call = response.content.find((b) => b.type === 'tool_use' && b.name === suggestFollowUpsTool.definition.name);
     const input = call && call.type === 'tool_use' ? call.input as { suggestions?: unknown } : undefined;
     chips = Array.isArray(input?.suggestions) && input.suggestions.length > 0 ? input.suggestions as Array<{ label?: unknown; task?: unknown }> : null;
-    if (chips === null && recovery !== undefined && text !== '') chips = await recoverChips(recovery, userTurn, text);
   } catch (err) {
     if (transient(err)) { record({ model, arm: ARM, case: name, run, ok: null, why: `SKIP transient: ${String(err).slice(0, 120)}`, out: null }); return; }
     throw err;
+  }
+  let recovered = false;
+  if (chips === null && recovery !== undefined && text !== '') {
+    try {
+      chips = await recoverChips(recovery, userTurn, text);
+      recovered = chips !== null;
+    } catch (err) {
+      record({ model, arm: ARM, case: `${name}-recovery`, run, ok: null, why: `recovery failed: ${String(err).slice(0, 120)}`, out: null });
+    }
   }
   const answer = text === '' ? null : textLanguage(text) === want;
   record({ model, arm: ARM, case: `${name}-answer`, run, ok: answer, why: text === '' ? 'no answer text' : `answer ${textLanguage(text)}`, out: text.slice(0, 300) });
   const chipLangs = chips?.map((c) => textLanguage(`${String(c.label ?? '')}. ${String(c.task ?? '')}`)) ?? null;
   // A chip too short for the grader (`?`) does not fail the set; one in the other language does.
   const chipsOk = chipLangs === null ? null : chipLangs.some((l) => l === want) && chipLangs.every((l) => l === want || l === '?');
-  record({ model, arm: ARM, case: `${name}-chips`, run, ok: chipsOk, why: chipLangs === null ? 'no chips' : `chips ${chipLangs.join(',')}`, out: chips });
+  record({ model, arm: ARM, case: `${name}-chips`, run, ok: chipsOk, why: chipLangs === null ? 'no chips' : `${recovered ? 'recovered ' : ''}chips ${chipLangs.join(',')}`, out: chips });
 }
 
 /**
