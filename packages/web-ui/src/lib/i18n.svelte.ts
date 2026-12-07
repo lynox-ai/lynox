@@ -1475,7 +1475,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'erasure.step.memories_legacy': { de: 'Gedächtnis', en: 'memory' },
 	'erasure.step.memories_engine': { de: 'Gedächtnis-Index', en: 'memory index' },
 	'erasure.plans_one': { de: 'Ein Plan nennt die Person, weil sie daran etwas angelegt oder geändert hat. Dort steht danach „gelöschte Person“ statt ihrer Adresse.', en: 'One plan names the person because they created or changed something in it. It will then show “deleted person” instead of their address.' },
-	'erasure.access_ends': { de: 'Ihr Zugang endet damit.', en: 'Their access ends with it.' },
+	'erasure.access_ends': { de: 'Die Zugänge, über die sie an diesen Plänen gearbeitet hat, enden damit, auch für einen späteren Login. Hat sie noch einen anderen Zugang, findet die Löschung ihn nicht: Beende ihn vorher in deinem lynox-Konto unter „Access to your instances“ mit „Revoke“.', en: 'The access they used to work on these plans ends with it, also for a later sign-in. If they have any other access, the erasure does not find it: end it first in your lynox account under “Access to your instances” with “Revoke”.' },
 	'erasure.plans_many': { de: '{n} Pläne nennen die Person, weil sie daran etwas angelegt oder geändert hat. Dort steht danach „gelöschte Person“ statt ihrer Adresse.', en: '{n} plans name the person because they created or changed something in them. They will then show “deleted person” instead of their address.' },
 	'erasure.step.plan_marks': { de: 'Pläne', en: 'plans' },
 	'erasure.step.subject': { de: 'Person', en: 'person' },

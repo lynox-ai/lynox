@@ -151,7 +151,7 @@ export interface PersonErasureDeps {
    * rewrites their marks. Null without one: then no grant is ended, and an erasure that would
    * have to end one is refused like a live one.
    */
-  grants: Pick<MandateEnds, 'revokeInTransaction' | 'announceRevoked'> | null;
+  grants: Pick<MandateEnds, 'revokeInTransaction' | 'announceRevoked' | 'endRow'> | null;
 }
 
 export interface PersonErasureEntry { id: string; status: KnowledgeStatus; text: string; matchedBy: 'subject' | 'hint' | 'mention' }
@@ -173,8 +173,9 @@ export interface PersonErasurePreview {
    */
   plans: number;
   /**
-   * How many grants of the person stand beside those marks: the erasure ends each of them, so
-   * the person's access through it ends and a later login does not open it again.
+   * How many grants of the person beside those marks the erasure ends: each one not revoked
+   * already. A later login through it is refused. A grant of theirs that no mark names is not
+   * found, which the preview says.
    */
   accessEnds: number;
   /** Derived from the ids found, never from text. The erase call must send it back. */
@@ -298,7 +299,7 @@ function collect(deps: PersonErasureDeps, subjectId: string): Collected | Person
       legacyEntities,
       blocksMentioning: deps.knowledge.blocksMentioning(matches),
       plans: plans.length,
-      accessEnds: grants.length,
+      accessEnds: grants.filter((g) => deps.grants?.endRow(g)?.revoked_at == null).length,
       plan: planOf(deps, r, { entries, memories, legacyEntities }, plans, grants),
       notCovered: PERSON_ERASURE_NOT_COVERED,
     },
