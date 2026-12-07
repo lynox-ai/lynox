@@ -330,10 +330,10 @@ describe('a run halted with no way on', () => {
 		run = makeRun({ phase: 'writing', total: 3, changes: UPDATES(3), applied: 1, haltKey: 'checksum', haltReason: 'the run changed since it was approved', probeConfirmed: true, heads: { ...NONE, written: 1, open: 2 } });
 		await render();
 		expect(shown()).toContain(t('bulk.resume.none'));
-		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ohne\u00a0Ergebnis');
+		expect(counts()).toBe('3\u00a0Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ohne\u00a0Ergebnis');
 		unmount(component!);
 		run = { ...run, haltKey: 'unavailable', haltReason: 'unavailable', resumeOpen: 2, resumeTries: 2, resumeSends: 2 };
 		await render();
-		expect(counts()).toBe('3 Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
+		expect(counts()).toBe('3\u00a0Ziele: 1\u00a0geschrieben · 0\u00a0Konflikte · 0\u00a0fehlgeschlagen · 2\u00a0ausstehend');
 	});
 });
