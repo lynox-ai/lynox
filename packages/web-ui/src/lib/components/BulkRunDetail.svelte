@@ -10,7 +10,7 @@
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { loadFailedText } from '../load-failed.js';
-	import { isMandateSession, isOwnerSession, viewerNote } from '../stores/settings-viewer.svelte.js';
+	import { isMandateSession, isOwnerSession, isViewerKnown, viewerNote } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import BulkRefusedValue from './BulkRefusedValue.svelte';
 	import { markHidden } from '../utils/trigger-consent.js';
@@ -136,15 +136,26 @@
 		// Rows that came on screen while this report was out.
 		seenLater();
 	}
+	// Rows on screen before the server said whose page this is: the observer does not report them
+	// again, so they wait here and go to the queue once the reader is known to be the owner.
+	const seenEarly = new Set<number>();
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
-		if (run === null || !seenReports || !run.judgeSeen) return;
-		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); }
+		if (run === null || !run.judgeSeen) return;
+		const early = !isViewerKnown();
+		if (!early && !seenReports) return;
+		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); }
 		for (const e of entries) {
 			const seq = Number((e.target as HTMLElement).dataset['seq']);
-			if (e.isIntersecting && Number.isSafeInteger(seq) && !seenSent.has(seq)) seenQueued.add(seq);
+			if (e.isIntersecting && Number.isSafeInteger(seq) && !seenSent.has(seq)) (early ? seenEarly : seenQueued).add(seq);
 		}
 		seenLater();
 	}
+	$effect(() => {
+		if (!isViewerKnown() || seenEarly.size === 0) return;
+		if (seenReports && run?.id === seenRun) for (const seq of seenEarly) if (!seenSent.has(seq)) seenQueued.add(seq);
+		seenEarly.clear();
+		seenLater();
+	});
 	// Nothing is reported once the page is gone: the pending send and the watch end with it.
 	$effect(() => () => {
 		seenGone = true;

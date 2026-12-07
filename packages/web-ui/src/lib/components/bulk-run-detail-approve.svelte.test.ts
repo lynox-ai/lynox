@@ -66,6 +66,8 @@ let seenFails: number;
 let seenCappedReply: boolean | null;
 // The status the engine answers the next seen reports with, before it counts them.
 let seenRefuse: number[];
+// The server's answer to who reads the page, held back until the test lets it through.
+let configHold: Promise<void> | null;
 
 beforeEach(() => {
 	target = document.createElement('div');
@@ -86,6 +88,7 @@ beforeEach(() => {
 	seenFails = 0;
 	seenCappedReply = null;
 	seenRefuse = [];
+	configHold = null;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -129,7 +132,7 @@ beforeEach(() => {
 		}
 		gets.push(u);
 		// The owner's session: the page offers its acts only once the server says so.
-		if (u.endsWith('/config')) return reply({ managed: true, viewer: viewerOf });
+		if (u.endsWith('/config')) { if (configHold !== null) await configHold; return reply({ managed: true, viewer: viewerOf }); }
 		// `changed=1`: the page asks for the targets the plan changes first (U-437).
 		const page = /\/targets\?offset=(\d+)&limit=(\d+)(&changed=1)?$/.exec(u);
 		const pageOf = /\/bulk\/runs\/([^/?]+)\/targets\?/.exec(u)?.[1];
@@ -3094,6 +3097,32 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await settle();
 		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
 	});
+
+	for (const viewer of ['owner', 'mandate'] as const) {
+		it(`keeps rows on screen before the server names the reader, and sends them once only for the owner (${viewer})`, async () => {
+			run = judged();
+			viewerOf = viewer;
+			resetSettingsViewer();
+			let release!: () => void;
+			configHold = new Promise((r) => { release = r; });
+			await render();
+			const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+			expect(rows.length).toBeGreaterThan(0);
+			report!(rows.map((r) => ({ target: r, isIntersecting: true })));
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			const seen = (): unknown[] => posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body);
+			expect(seen()).toEqual([]);
+			release();
+			await settle();
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			const seqs = rows.map((r) => Number(r.getAttribute('data-seq')));
+			expect(seen()).toEqual(viewer === 'owner' ? [{ seqs }] : []);
+		});
+	}
 
 	it('sends nothing once the page is gone', async () => {
 		run = judged();
