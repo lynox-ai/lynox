@@ -131,7 +131,8 @@ export interface ChatMessage {
 	failedOffline?: boolean;
 	/** The failure above happened before the server answered the request that starts the turn
 	 *  (connection lost, server unreachable), so the turn may or may not have arrived. Nothing
-	 *  sends it again without first asking the server whether a turn is still running. */
+	 *  sends it again without first asking the server whether a turn is still running. Its bubble
+	 *  says "no response", as for `noResponse`: no answer came, and the turn may have arrived. */
 	sendUnconfirmed?: boolean;
 	/** The failure above was the instance not answering the send (a 502 or 503 without a code):
 	 *  whether the turn began is not known, so the bubble says "no response" rather than "not sent". */
