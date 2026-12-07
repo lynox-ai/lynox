@@ -77,7 +77,7 @@ export function chatsGone(
 ): Set<string> {
   if (!threads) return new Set(chatIds);
   try {
-    return new Set(chatIds.filter((id) => id === '' || threads.getThread(id) == null));
+    return new Set(chatIds.filter((id) => id === '' || (threads.getThread(id) ?? null) === null));
   } catch {
     return new Set(chatIds);
   }
