@@ -4385,6 +4385,38 @@ describe('the first judged run on a host and form', () => {
     expect(approve(runId).ok).toBe(true);
   });
 
+  /** A run as the migration leaves one approved before the rule: marked -1. */
+  const approvedBeforeRule = (runId: string): void => {
+    engineDb.getDb().prepare('UPDATE bulk_runs SET first_approved_max = -1 WHERE id = ?').run(runId);
+  };
+
+  it('lets a run approved before the rule write on past 50, and holds a new run on its host and form', async () => {
+    const old = await judgedRun(60, s);
+    expect(approve(old, 1).ok).toBe(true);
+    approvedBeforeRule(old);
+    // Its page holds nothing and does not say it counts.
+    expect(ledger.firstRunCapped(old)).toBe(false);
+    expect(ledger.seenCapped(old)).toBe(false);
+    expect(ledger.firstRunCounts(old)).toBe(false);
+    expect(ledger.resume(old, { checksum: ledger.computeChecksum(old)!, maxTargets: 60 }).ok).toBe(true);
+    // Every verdict of it seen: still no earlier run for a new one.
+    engineDb.getDb().prepare('UPDATE bulk_targets SET seen_at = 1 WHERE run_id = ?').run(old);
+    const fresh = await judgedRun(60, s);
+    expect(approve(fresh)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+  });
+
+  it('does not count a partial run of at most 50 approved before the rule, every verdict seen', async () => {
+    const part = await judgedRun(50, s);
+    expect(ledger.markSeen(part, allSeqs(50)).ok).toBe(true);
+    expect(approve(part).ok).toBe(true);
+    approvedBeforeRule(part);
+    const fresh = await judgedRun(60, s);
+    expect(approve(fresh)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+    // Control: the same run approved under the rule opens the host and form.
+    engineDb.getDb().prepare('UPDATE bulk_runs SET first_approved_max = 50 WHERE id = ?').run(part);
+    expect(approve(fresh).ok).toBe(true);
+  });
+
   it('stamps a judged target once, and not one without a verdict or a missing one', async () => {
     const runId = await judgedRun(3, s);
     // A target the judge has not decided (set by hand): nothing to have seen.

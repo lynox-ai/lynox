@@ -411,6 +411,9 @@ export type BulkProbeStep = 'write_one' | 'confirm' | 'too_many' | 'already_firs
  * was approved for at most this many and the owner saw every one of its verdicts.
  */
 export const FIRST_JUDGED_RUN_MAX = 50;
+/** `bulk_runs.first_approved_max` of a run approved before the first judged run rule (set by the
+ *  migration that added it): such a run is not held by the rule, and it opens no host and form. */
+const APPROVED_BEFORE_FIRST_RUN_RULE = -1;
 /** The phases in which the owner's page reports the verdicts it showed. */
 export const SEEN_PHASES: readonly BulkPhase[] = ['previewed', 'approved', 'writing'];
 /** Why a judged run may not go past {@link FIRST_JUDGED_RUN_MAX} targets: the kinds (resource
@@ -2472,13 +2475,15 @@ export class BulkLedger {
    */
   private firstJudgedRunMissing(run: RunRow, maxTargets: number): string[] {
     if (run.kind !== 'apply' || run.judge_rule === null || maxTargets <= FIRST_JUDGED_RUN_MAX) return [];
+    // Approved before the rule (marked by the migration): it writes on as it was approved.
+    if (run.first_approved_max === APPROVED_BEFORE_FIRST_RUN_RULE) return [];
     const keys = this.writeKeysOf(run);
     if (keys.host === null) return [];
     if (keys.method === null || keys.kinds.length === 0) return ['*'];
     const db = this.engineDb.getDb();
     const earlier = db.prepare(
       `SELECT * FROM bulk_runs WHERE target_system = ? AND kind = 'apply' AND judge_rule IS NOT NULL AND approved_at IS NOT NULL
-         AND first_approved_max IS NOT NULL AND first_approved_max <= ?`,
+         AND first_approved_max BETWEEN 1 AND ?`,
     ).all(run.target_system, FIRST_JUDGED_RUN_MAX) as RunRow[];
     const allSeen = db.prepare(
       `SELECT COUNT(*) AS judged, SUM(CASE WHEN seen_at IS NULL THEN 1 ELSE 0 END) AS unseen
@@ -2524,7 +2529,7 @@ export class BulkLedger {
    *  first judged run on its host and form once every verdict is seen ({@link firstJudgedRunMissing}). */
   firstRunCounts(runId: string): boolean {
     const run = this.runRow(runId);
-    return run !== undefined && run.first_approved_max !== null && run.first_approved_max <= FIRST_JUDGED_RUN_MAX;
+    return run !== undefined && run.first_approved_max !== null && run.first_approved_max >= 1 && run.first_approved_max <= FIRST_JUDGED_RUN_MAX;
   }
 
   /** Whether the owner's page holds this run to {@link FIRST_JUDGED_RUN_MAX}: in a phase that reports

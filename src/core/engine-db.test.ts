@@ -640,6 +640,35 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
     again.close();
   });
 
+  it('v86 migration marks the runs a v85 database approved, leaves the others, and a second start changes nothing', () => {
+    // A v85 database: the current schema with v86's columns and version taken back out.
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-mig86-'));
+    tmpDirs.push(dir);
+    const dbPath = join(dir, 'engine.db');
+    new EngineDb(dbPath, '').close();
+    const raw = new Database(dbPath);
+    raw.exec(`
+      DELETE FROM schema_version WHERE version >= 86;
+      ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max;
+      INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, approved_at, max_targets) VALUES ('wide', 't', 'h', 'http:shop.example.com', 'restorable', 'writing', datetime('now'), 400);
+      INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase) VALUES ('open', 't', 'h', 'http:shop.example.com', 'restorable', 'previewed');
+      INSERT INTO bulk_targets (run_id, seq, target_key, change, before, after_planned) VALUES ('wide', 0, 'k', 'update', 'b', 'a');
+    `);
+    raw.close();
+    const marks = (db: Database.Database): unknown => ({
+      runs: db.prepare('SELECT id, first_approved_max FROM bulk_runs ORDER BY id').all(),
+      seen: db.prepare('SELECT seen_at FROM bulk_targets').all(),
+      version: (db.prepare('SELECT MAX(version) as v FROM schema_version').get() as { v: number }).v,
+    });
+    const e = new EngineDb(dbPath, '');
+    // Approved before the rule: -1, which no approval writes. Not approved: empty.
+    expect(marks(e.getDb())).toEqual({ runs: [{ id: 'open', first_approved_max: null }, { id: 'wide', first_approved_max: -1 }], seen: [{ seen_at: null }], version: 86 });
+    e.close();
+    const again = new EngineDb(dbPath, '');
+    expect(marks(again.getDb())).toEqual({ runs: [{ id: 'open', first_approved_max: null }, { id: 'wide', first_approved_max: -1 }], seen: [{ seen_at: null }], version: 86 });
+    again.close();
+  });
+
   it('v81 migration adds empty stamp columns to the runs and targets a v80 database holds, and a second start changes nothing', () => {
     // A v80 database: the current schema with v81's columns and version taken back out.
     const dir = mkdtempSync(join(tmpdir(), 'lynox-mig81-'));
