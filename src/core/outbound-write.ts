@@ -909,6 +909,9 @@ interface OutboundEffectField {
 // A path WordPress may decode once more than this does, or read up to a trailing newline, does
 // not normalize cleanly; a bulk run never plans one (`externalTargetKey`).
 const WOO = (resource: string): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}/\\d+$`);
+/** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
+const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'];
+const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
 
 /**
  * Fields whose VALUE sets off an effect at the provider that reaches someone else, moves
@@ -923,6 +926,13 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('orders'), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
   { path: WOO('customers'), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
   { path: WOO('webhooks'), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
+  // On save WooCommerce derives a product's stock status from its quantity, its backorders and
+  // whether it manages stock, and a change of status runs the hook its back-in-stock notices
+  // (and plugins) send customer mail from. `inventory_delta` changes the quantity under another
+  // name; `type` sets the status for external and grouped products. A variation is saved the
+  // same way and runs its own hook.
+  { path: WOO('products'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
+  { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
   { host: 'api.bexio.com', path: /^\/4\.0\/banking\/payments\/[^/]+$/, fields: 'any', effect: 'money', says: 'bexio pays this amount out on this date' },
   { host: 'api.bexio.com', path: /^\/2\.0\/kb_order\/\d+\/repetition$/, fields: 'any', effect: 'money', says: 'bexio invoices this order again on this schedule' },
   // The specification does not say whether a bill's payment runs when the bill is created or

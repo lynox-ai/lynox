@@ -57,9 +57,18 @@ describe('measured write forms', () => {
 
   // "Measured" frees a form from the notice and the per-run probe, never from the field-effect
   // table (outbound-write.ts): that block holds in the client whatever the form or the approval.
-  // No test drives a measured form through approval into that block, because no measured form
-  // lies on the table today. This keeps it so until one is written.
-  it('lists no form that also lies on the field-effect table', () => {
+  // A measured form that lies on the table needs a test that drives it through approval into that
+  // block; `DRIVEN` names the overlaps that have one.
+  /** The overlaps of a measured form and the field-effect table a test drives through approval into the block. */
+  const DRIVEN = new Set([
+    '^\\/wp-json\\/wc\\/v3\\/products\\/[0-9]+$ WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it',
+  ]);
+
+  it('lists no form that also lies on the field-effect table, unless a test drives it through approval into the block', () => {
+    // Each allowed overlap is one that exists: a stale entry would let a later one through unread.
+    for (const key of DRIVEN) {
+      expect(MEASURED_WRITE_FORMS.some((f) => OUTBOUND_EFFECT_FIELDS.some((e) => key === `${f.path.source} ${e.says}`)), key).toBe(true);
+    }
     expect(MEASURED_WRITE_FORMS.length * OUTBOUND_EFFECT_FIELDS.length * OUTBOUND_EFFECT_PATHS.length).toBeGreaterThan(0);
     for (const form of MEASURED_WRITE_FORMS) {
       // One concrete target of the form, built from its own pattern. The pattern must match the
@@ -78,6 +87,9 @@ describe('measured write forms', () => {
       const seen = normalized.path;
       for (const entry of OUTBOUND_EFFECT_FIELDS) {
         const sameHost = form.host === null || entry.host === undefined || form.host === entry.host;
+        // Driven through approval into the block: bulk-external-apply.test.ts, "an approved
+        // WooCommerce product run never sends a field its stock status follows from".
+        if (DRIVEN.has(`${form.path.source} ${entry.says}`)) continue;
         expect(sameHost && entry.path.test(seen),
           `measured form ${form.host ?? 'any host'} ${sample} carries a field of the field-effect table (${entry.says}): ${advice}`).toBe(false);
       }

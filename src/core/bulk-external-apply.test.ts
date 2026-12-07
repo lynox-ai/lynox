@@ -633,6 +633,33 @@ describe('applying an external run', () => {
   });
 
 
+  // The WooCommerce product form is measured, and a product's stock fields lie on the field-effect
+  // table: a run of that form is approved and written, and a stock field never goes out with it.
+  it('an approved WooCommerce product run never sends a field its stock status follows from, and writes the rest', async () => {
+    const s = shop();
+    const woo = (i: number): string => `https://${HOST}/wp-json/wc/v3/products/${String(i)}`;
+    for (const i of [0, 1]) s.items.set(`/wp-json/wc/v3/products/${String(i)}`, { id: i, name: `Item ${String(i)}`, price: '12.00', stock_quantity: 0, updated_at: 't0' });
+    const restore = serve(s);
+    try {
+      const c = client({ contract: mintBulkContract(HOST, [woo(0), woo(1)]) });
+      const runId = await approvedRun([{ target: woo(0), after: { price: '15' } }, { target: woo(1), after: { stock_quantity: 5 } }], c);
+      // The plan already holds the stock target as invalid; the approval covers the other.
+      expect(targetErrors(runId)).toEqual(['effect_field']);
+      s.requests.length = 0;
+      const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: writerFor(c) });
+      expect(out.status).toBe('done');
+      expect(s.requests.filter((r) => r.method !== 'GET').map((r) => [r.method, r.path, r.body])).toEqual([['PATCH', '/wp-json/wc/v3/products/0', { price: '15' }]]);
+      expect(s.items.get('/wp-json/wc/v3/products/1')).toMatchObject({ stock_quantity: 0 });
+      // Under the run's own contract the client refuses the stock field itself, before the transport.
+      s.requests.length = 0;
+      expect(await c.write(woo(1), 'PATCH', { stock_quantity: 5 })).toEqual({ kind: 'not_granted' });
+      expect(await c.write(woo(1), 'PATCH', { stock_status: 'instock' })).toEqual({ kind: 'not_granted' });
+      expect(s.requests).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
   it('a plan refuses a target whose address looks like a secret: it is never requested', () => {
     const [target] = planExternal([{ target: url(LOOKS_LIKE_A_KEY), after: { price: '1' } }], HOST, detectSecretInContent);
     expect(target).toMatchObject({ invalid: 'secret_in_target' });

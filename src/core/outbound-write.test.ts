@@ -753,8 +753,30 @@ describe('outboundEffectField', () => {
     expect(outboundEffectField(url, body)).toMatchObject({ field, effect });
   });
 
+  // WooCommerce sets a product's stock status from each of these on save, and a change of status
+  // can mail customers who signed up for a back-in-stock notice; a variation the same way.
+  const STOCK = ['stock_status', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'] as const;
+  it.each(STOCK.flatMap((field) => [
+    [`${SHOP}/wp-json/wc/v3/products/5`, field],
+    [`${SHOP}/wp-json/wc/v3/products/5/variations/8`, field],
+    [`${SHOP}/index.php/wp-json/wc/v2/products/5/variations/8/`, field],
+  ] as const))('%s with %s sets off a customer mail', (url, field) => {
+    expect(outboundEffectField(url, { name: 'x', [field]: field === 'manage_stock' ? true : '5' })).toMatchObject({ field, effect: 'third_party_mail' });
+  });
+
+  it('holds the stock fields under every name a request gives them', () => {
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { Stock_Status: 'instock' })).toMatchObject({ field: 'stock_status' });
+    expect(outboundEffectField(`${SHOP}/wp-json/wc/v3/products/5`, { stock_status: 'instock' })?.says).toBe('WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it');
+  });
+
   it.each([
     [`${SHOP}/wp-json/wc/v3/products/5`, { status: 'draft' }],
+    [`${SHOP}/wp-json/wc/v3/products/5`, { name: 'x', regular_price: '9.50', description: 'x', low_stock_amount: 2 }],
+    [`${SHOP}/wp-json/wc/v3/products/5/variations/8`, { regular_price: '9.50', low_stock_amount: 2 }],
+    // The batch route has no id at its end; a bulk run writes one target per request.
+    [`${SHOP}/wp-json/wc/v3/products/5/variations`, { stock_status: 'instock' }],
+    [`${SHOP}/wp-json/wc/v3/products/5/reviews/2`, { stock_status: 'instock' }],
+    [`${SHOP}/wp-json/wc/v3/orders/5`, { stock_quantity: 3 }],
     [`${SHOP}/wp-json/wc/v3/orders/5`, { transaction_id: 'x' }],
     [`${SHOP}/wp-json/wc/v3/orders`, { status: 'completed' }],
     [`${SHOP}/wp-json/wc/v3/orders/5/notes`, { status: 'completed' }],
