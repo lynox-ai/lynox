@@ -25624,6 +25624,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
         mockTaskGetTrigger.mockReturnValue({ id: 'task-1', effect: 'run_agent' });
       }
       expect(own.status).toBe(200);
+      expect(mockTaskSetEnabled).toHaveBeenCalledWith('task-1', true);
       expect(mockTaskMarkEditedBy).toHaveBeenCalledTimes(1);
       await jsonFetch('/api/tasks/task-1/complete', { method: 'POST' });
       expect(mockTaskMarkEditedBy).toHaveBeenCalledTimes(2);
