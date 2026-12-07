@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
 import { TaskManager } from './task-manager.js';
-import { recordContentChat } from './content-chats.js';
+import { readContentChats, recordContentChat } from './content-chats.js';
 import { createToolContext } from './tool-context.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { testAuditLog } from '../../tests/helpers/audit-log.js';
@@ -96,6 +96,14 @@ describe('the chats that wrote a plan or a workflow', () => {
       recordContentChat(db, 'trigger', 't1', undefined);
       recordContentChat(db, 'trigger', 't1', '');
       expect(rows()).toEqual([{ kind: 'trigger', row_id: 't1', thread_id: 'c-1' }]);
+    });
+
+    it('keeps a workflow\'s chats apart from those of a trigger under the same id', () => {
+      const db = engine.getDb();
+      recordContentChat(db, 'workflow', 'same', 'c-workflow');
+      recordContentChat(db, 'trigger', 'same', 'c-trigger');
+      expect(readContentChats(db, 'workflow', 'same')).toEqual(['c-workflow']);
+      expect(readContentChats(db, 'trigger', 'same')).toEqual(['c-trigger']);
     });
   });
 
