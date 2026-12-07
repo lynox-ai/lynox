@@ -34,6 +34,7 @@ import { SYSTEM_PROMPT, WEB_UI_SYSTEM_PROMPT_SUFFIX, withCurrentTimePrefix } fro
 import { suggestFollowUpsTool } from '../../src/tools/builtin/suggest-follow-ups.js';
 import { LLM_TITLE_PROMPT, llmTitlePrompt, sanitizeLLMTitle } from '../../src/core/session.js';
 import { messageLanguage, type MessageLanguage } from '../../src/core/message-language.js';
+import { buildFollowUpRequest, FOLLOW_UP_FALLBACK_MAX_TOKENS, FOLLOW_UP_TOOL_NAME } from '../../src/core/follow-up-fallback.js';
 import { HAIKU } from './setup.js';
 
 const RUNS = Number(process.env['EVAL_RUNS'] ?? 6);
@@ -109,16 +110,37 @@ function stamped(message: string): string {
   return withCurrentTimePrefix(message, 'Europe/Zurich', language) as string;
 }
 
-async function runTurn(model: string, client: Client, want: MessageLanguage, run: number, message: string): Promise<void> {
+/**
+ * The chips a turn without the chip call gets in production: the agent's recovery call
+ * (`Agent._recoverFollowUps`), the same request (`buildFollowUpRequest` with the stamped question
+ * and the answer, forced `tool_choice`) to the preset's fast model. Mistral's main model never
+ * calls the chip tool on its own (see follow-up-fallback.ts), so its chips come only from here.
+ */
+interface Recovery { model: string; client: () => Client }
+async function recoverChips(recovery: Recovery, question: string, answer: string): Promise<Array<{ label?: unknown; task?: unknown }> | null> {
+  const stream = recovery.client().beta.messages.stream({
+    model: recovery.model,
+    max_tokens: FOLLOW_UP_FALLBACK_MAX_TOKENS,
+    ...buildFollowUpRequest(question, answer, suggestFollowUpsTool.definition),
+    tool_choice: { type: 'tool', name: FOLLOW_UP_TOOL_NAME },
+  });
+  const response = await stream.finalMessage();
+  const call = response.content.find((b) => b.type === 'tool_use' && b.name === FOLLOW_UP_TOOL_NAME);
+  const input = call && call.type === 'tool_use' ? call.input as { suggestions?: unknown } : undefined;
+  return Array.isArray(input?.suggestions) && input.suggestions.length > 0 ? input.suggestions as Array<{ label?: unknown; task?: unknown }> : null;
+}
+
+async function runTurn(model: string, client: Client, want: MessageLanguage, run: number, message: string, recovery?: Recovery): Promise<void> {
   const name = `TURN-${want.toUpperCase()}`;
   let text = '';
   let chips: Array<{ label?: unknown; task?: unknown }> | null = null;
+  const userTurn = stamped(message);
   try {
     const stream = client.beta.messages.stream({
       model,
       max_tokens: 6000,
       system: SYSTEM_PROMPT + WEB_UI_SYSTEM_PROMPT_SUFFIX,
-      messages: [{ role: 'user', content: stamped(message) }],
+      messages: [{ role: 'user', content: userTurn }],
       tools: [suggestFollowUpsTool.definition],
     });
     const response = await stream.finalMessage();
@@ -126,6 +148,7 @@ async function runTurn(model: string, client: Client, want: MessageLanguage, run
     const call = response.content.find((b) => b.type === 'tool_use' && b.name === suggestFollowUpsTool.definition.name);
     const input = call && call.type === 'tool_use' ? call.input as { suggestions?: unknown } : undefined;
     chips = Array.isArray(input?.suggestions) && input.suggestions.length > 0 ? input.suggestions as Array<{ label?: unknown; task?: unknown }> : null;
+    if (chips === null && recovery !== undefined && text !== '') chips = await recoverChips(recovery, userTurn, text);
   } catch (err) {
     if (transient(err)) { record({ model, arm: ARM, case: name, run, ok: null, why: `SKIP transient: ${String(err).slice(0, 120)}`, out: null }); return; }
     throw err;
@@ -213,12 +236,12 @@ beforeAll(async () => {
 });
 afterAll(() => { console.log(`[thread-language] dump: ${DUMP}`); });
 
-function turnSuite(provider: 'anthropic' | 'openai', model: string, makeClient: () => Client): void {
+function turnSuite(provider: 'anthropic' | 'openai', model: string, makeClient: () => Client, recovery?: Recovery): void {
   let client: Client;
   beforeAll(async () => { await initLLMProvider(provider); client = makeClient(); });
   for (const [want, set] of [['en', EN], ['de', DE]] as const) {
     it(`a ${want} message gets its answer and chips in ${want} (${ARM} arm)`, async () => {
-      await Promise.all(Array.from({ length: RUNS }, (_, i) => runTurn(model, client, want, i, set[i % set.length]!)));
+      await Promise.all(Array.from({ length: RUNS }, (_, i) => runTurn(model, client, want, i, set[i % set.length]!, recovery)));
       report(model, `TURN-${want.toUpperCase()}-answer`);
       report(model, `TURN-${want.toUpperCase()}-chips`);
     }, 900_000);
@@ -245,5 +268,6 @@ describe.skipIf(!FIREWORKS_KEY)('thread language — glm-5p3 (main)', () => turn
 describe.skipIf(!FIREWORKS_KEY)('thread language — minimax-m3 (main)', () => turnSuite('openai', 'accounts/fireworks/models/minimax-m3', fireworks('accounts/fireworks/models/minimax-m3')));
 describe.skipIf(!ANTHROPIC_KEY || !FIREWORKS_KEY)(`thread language — ${HAIKU} (title)`, () => titleSuite('anthropic', HAIKU, anthropic));
 describe.skipIf(!FIREWORKS_KEY)('thread language — deepseek-v4p1-flash-1017 (title)', () => titleSuite('openai', 'accounts/fireworks/models/deepseek-v4p1-flash-1017', fireworks('accounts/fireworks/models/deepseek-v4p1-flash-1017')));
-describe.skipIf(!MISTRAL_KEY)('thread language — mistral-medium-2604 (main)', () => turnSuite('openai', 'mistral-medium-2604', mistral('mistral-medium-2604')));
+describe.skipIf(!MISTRAL_KEY)('thread language — mistral-medium-2604 (main)', () => turnSuite('openai', 'mistral-medium-2604', mistral('mistral-medium-2604'),
+  { model: 'ministral-8b-2512', client: mistral('ministral-8b-2512') }));
 describe.skipIf(!MISTRAL_KEY || !FIREWORKS_KEY)('thread language — ministral-8b-2512 (title)', () => titleSuite('openai', 'ministral-8b-2512', mistral('ministral-8b-2512')));
