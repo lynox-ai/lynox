@@ -199,6 +199,66 @@ describe('a Shopify run\'s page', () => {
 		expect(box?.classList.contains('text-text')).toBe(true);
 	});
 
+	it('marks a field name\'s break points only after a dot or an underscore, not after a hyphen, and glues its colon on', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: 'workspace' });
+		const t1 = written(1, false);
+		targets = [{ ...t1, diff: { kind: 'fields', fields: [{ field: 'meta.regular-price_net', before: '', after: '15.00' }] } } as BulkTarget];
+		await render();
+		const box = target.querySelector('[data-testid="bulk-field-name"] [data-testid="bulk-field-own-name"]');
+		expect(box?.textContent).toBe('meta.regular-price_net');
+		// Each part is a box of its own, whole while it fits on a line; only a part longer than a line
+		// breaks inside, so a long name neither runs past its box nor widens its column.
+		const parts = [...(box?.children ?? [])].filter((e) => e.nodeName === 'SPAN');
+		expect(parts.map((p) => p.textContent)).toEqual(['meta.', 'regular-price_', 'net']);
+		for (const p of parts) {
+			expect(p.classList.contains('inline-block')).toBe(true);
+			expect(p.classList.contains('max-w-full')).toBe(true);
+			expect(p.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+			expect(p.classList.contains('break-all')).toBe(true);
+		}
+		// A break opportunity stands after the dot and the underscore, not after the hyphen.
+		const before: string[] = [];
+		let sofar = '';
+		for (const node of box?.childNodes ?? []) {
+			if (node.nodeName === 'WBR') { before.push(sofar); sofar = ''; } else sofar += node.textContent ?? '';
+		}
+		expect(before).toEqual(['meta.', 'regular-price_']);
+		// The hyphen stays with the character after it in an element that does not wrap, so no line ends after it.
+		const glued = [...(box?.querySelectorAll('[data-hyphen-glued]') ?? [])];
+		expect(glued.map((g) => g.textContent)).toEqual(['-p']);
+		expect(glued[0]?.classList.contains('whitespace-nowrap')).toBe(true);
+		// The colon stands in one flex row with the box, right behind it: the row moves on as a whole
+		// and never breaks between them; the box shrinks to leave the colon room.
+		const glue = box?.parentElement;
+		expect(glue?.classList.contains('inline-flex')).toBe(true);
+		expect(glue?.classList.contains('max-w-full')).toBe(true);
+		// The colon sits on the baseline of the box's last line, not its first.
+		expect(glue?.classList.contains('items-baseline-last')).toBe(true);
+		expect(box?.classList.contains('min-w-0')).toBe(true);
+		expect(glue?.textContent).toBe('meta.regular-price_net:');
+		expect(target.querySelector('[data-testid="bulk-field-name"]')?.textContent?.trim()).toBe('meta.regular-price_net:');
+	});
+
+	it('reads a field name led by a right-to-left letter left to right, its parts in their order', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: 'workspace' });
+		const t1 = written(1, false);
+		targets = [{ ...t1, diff: { kind: 'fields', fields: [{ field: 'א.price_net', before: '', after: '15.00' }] } } as BulkTarget];
+		await render();
+		const box = target.querySelector('[data-testid="bulk-field-name"] [data-testid="bulk-field-own-name"]');
+		// Its parts are boxes that carry no direction: the box sets one, or they would stand in reverse.
+		expect(box?.getAttribute('dir')).toBe('ltr');
+		expect([...(box?.children ?? [])].filter((e) => e.nodeName === 'SPAN').map((p) => p.textContent)).toEqual(['א.', 'price_', 'net']);
+	});
+
+	it('shows a joiner or a direction mark hidden between the letters of a field name, so it does not read as another name', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: 'workspace' });
+		const t1 = written(1, false);
+		targets = [{ ...t1, diff: { kind: 'fields', fields: [{ field: 'pri\u200cce', before: '', after: '1' }, { field: 'a\u200f-1', before: '', after: '2' }] } } as BulkTarget];
+		await render();
+		const boxes = [...target.querySelectorAll('[data-testid="bulk-field-own-name"]')].map((b) => b.textContent);
+		expect(boxes).toEqual(['pri⟨U+200C⟩ce', 'a⟨U+200F⟩-1']);
+	});
+
 	it('a Shopify field\'s readable name stands as lynox\'s own word, without the value box (U-333)', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null });
 		targets = [written(1, false)];

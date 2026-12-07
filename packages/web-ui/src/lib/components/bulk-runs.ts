@@ -806,6 +806,12 @@ export function bulkMergeAnswer(
 /** Text the owner reads before a run acts on it, every hidden character shown as its code point
  *  (see `visible-text.ts`, which the approval queue shares). */
 export const bulkVisibleText: (text: string) => string = visibleText;
+/** A name (a field's key) with every hidden character shown, also the ones running text keeps in
+ *  place between letters (a joiner, a soft hyphen, a direction mark): a key is a name, not running
+ *  text, so `pri` + ZWNJ + `ce` must not read as `price` (as the engine checks keys). */
+export function bulkVisibleName(name: string): string {
+	return visibleText(name, { inPlace: false });
+}
 
 /** Above this length a key is not cut: a part per separator would cost a node each, without bound. */
 export const BULK_KEY_PARTS_MAX = 256;
@@ -816,6 +822,23 @@ export const BULK_KEY_PARTS_MAX = 256;
 export function bulkKeyParts(key: string): string[] {
 	if (key.length > BULK_KEY_PARTS_MAX) return [key];
 	return key.split(/(?<=[-._])/);
+}
+
+/** A field name's parts, each a place its box may break after: an underscore or a dot. A hyphen
+ *  is no such place; the page glues it to the character after it (`HyphenGlue`, U-387). A name
+ *  longer than {@link BULK_KEY_PARTS_MAX} stays whole. */
+export function bulkFieldNameParts(name: string): string[] {
+	if (name.length > BULK_KEY_PARTS_MAX) return [name];
+	// Cut between the characters a reader sees, so a mark that follows a dot or an underscore (an
+	// accent) stays with it rather than opening the next part on its own.
+	const parts: string[] = [];
+	let part = '';
+	for (const g of graphemes(name)) {
+		part += g;
+		if (g[0] === '.' || g[0] === '_') { parts.push(part); part = ''; }
+	}
+	if (part !== '' || parts.length === 0) parts.push(part);
+	return parts;
 }
 
 /** At most this many characters of a refused link's domain on the page (U-311). */
