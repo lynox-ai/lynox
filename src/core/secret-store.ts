@@ -646,8 +646,9 @@ export const EXPORT_SCAN_MIN = 8;
  * down whole: an OAuth or app-password secret is a JSON blob whose refresh token can appear on its
  * own, and any value can appear JSON-escaped (once or twice: a tool result inside a JSON column),
  * base64-encoded or URL-encoded. Each stored value contributes itself, the string leaves of its
- * JSON (at least `EXPORT_MASK_LEAF_MIN` characters), and those forms of each. Named remainder:
- * base64 is matched only at the alignment it starts on, and other encodings are not derived.
+ * JSON (at least `EXPORT_MASK_LEAF_MIN` characters), and those forms of each: JSON-escaped once
+ * and twice, base64 and base64url at the value's own alignment and, from `EXPORT_SHIFT_MIN`
+ * characters on, at the three offsets inside a longer text ({@link shiftedBase64}), and URL-encoded.
  */
 /** Shortest value whose base64 is also derived at a shifted offset: below it the run is too short to tell. */
 const EXPORT_SHIFT_MIN = 12;
@@ -875,7 +876,7 @@ function maskStoredForms(text: string, stored: readonly string[], env: readonly 
 export function maskSecretsAndPatterns(
   text: string,
   values: readonly string[],
-  opts?: { includeGeneric?: boolean; wholeTokenBelow?: number },
+  opts?: { includeGeneric?: boolean; wholeTokenBelow?: number | undefined },
 ): string {
   // `suffix`: whether this span alone could show its last four. A merged span shows them only
   // if every span in it could, since the union's last four may belong to a short one.
@@ -900,21 +901,29 @@ interface MaskSpan { start: number; end: number; suffix: boolean }
 export interface ValueMaskOptions {
   /**
    * A value below this many characters is matched as a whole token: no letter or digit
-   * (`\p{L}`, `\p{N}`) right before or after it; the start and end of the text count as an edge.
-   * A longer value is matched wherever it occurs. Absent: every value wherever it occurs.
+   * (`\p{L}`, `\p{N}`) right before or after it; the start and end of the text count as an edge,
+   * and so does a JSON escape right before it (a backslash and one of b, f, n, r, t, or a
+   * backslash, u and four hex digits), so a value at the start of a line inside JSON text is
+   * matched. A longer value is matched wherever it occurs. Absent: every value wherever it occurs.
    */
   wholeTokenBelow?: number | undefined;
 }
 
 const TOKEN_CHAR = /[\p{L}\p{N}]/u;
+/** A JSON escape that ends right where the text is cut: a backslash and b, f, n, r, t, or u and four hex digits. */
+const JSON_ESCAPE_AT_END = /\\(?:[bfnrt]|u[0-9a-fA-F]{4})$/;
 
-/** Whether the occurrence `text[at, at + length)` has no letter or digit on either side. */
+/**
+ * Whether the occurrence `text[at, at + length)` has no letter or digit on either side. A JSON
+ * escape right before it counts as an edge: its last character is a letter or digit of the escape.
+ */
 function standsAlone(text: string, at: number, length: number): boolean {
   // The character before: two code units back when it is the low half of a surrogate pair.
   const back = at >= 2 && /[\uDC00-\uDFFF]/.test(text[at - 1] ?? '') ? at - 2 : at - 1;
   const before = at > 0 ? String.fromCodePoint(text.codePointAt(back) ?? 0) : '';
   const after = at + length < text.length ? String.fromCodePoint(text.codePointAt(at + length) ?? 0) : '';
-  return !TOKEN_CHAR.test(before) && !TOKEN_CHAR.test(after);
+  const edgeBefore = !TOKEN_CHAR.test(before) || JSON_ESCAPE_AT_END.test(text.slice(Math.max(0, at - 6), at));
+  return edgeBefore && !TOKEN_CHAR.test(after);
 }
 
 /** Every occurrence of every value in `text`, as spans over the text as given. */
@@ -988,7 +997,12 @@ const ENV_SECRETS_NOT_MASKED: ReadonlySet<string> = new Set([
   'GOOGLE_CLIENT_ID',
 ]);
 
-const MIN_ENV_SECRET_LENGTH = 8;
+/**
+ * The shortest env secret the maskers see. A text mask that matches values below some length only
+ * as whole words keeps every env secret matched wherever it occurs while that length is at most
+ * this one (the thread debug export takes it as its own).
+ */
+export const MIN_ENV_SECRET_LENGTH = 8;
 
 /**
  * The values of the engine's own env secrets (the registry rows marked `secret`), read
@@ -1476,21 +1490,23 @@ export class SecretStore implements SecretStoreLike {
   /**
    * The data export's guard for file bytes: masks text with {@link maskForExport}, and says
    * whether raw bytes hold any of the export's forms of a stored value. Built once per export;
-   * the values stay inside the closure, never in what it returns.
+   * the values stay inside the closure, never in what it returns. `wholeTokenBelow` goes to both
+   * text masks as {@link ValueMaskOptions} has it; the byte scan is the same either way.
    */
-  exportGuard(): {
+  exportGuard(opts?: ValueMaskOptions): {
     mask: (text: string) => string; maskListed: (text: string) => string; holds: (bytes: Buffer) => boolean; readonly maxNeedle: number;
   } {
     const values = exportMaskValues(this._maskedValues());
-    // Shorter forms would occur by chance in almost any binary file and withhold it: the scan
-    // looks for forms of at least EXPORT_SCAN_MIN characters (a named remainder below that).
+    const wholeTokenBelow = opts?.wholeTokenBelow;
+    // The byte scan looks for forms of at least EXPORT_SCAN_MIN characters: shorter ones occur by
+    // chance in almost any binary file and would withhold it.
     const needles = values.filter(v => v.length >= EXPORT_SCAN_MIN).map(v => Buffer.from(v, 'utf8'));
     return {
-      mask: (text) => maskSecretsAndPatterns(text, values),
+      mask: (text) => maskSecretsAndPatterns(text, values, { wholeTokenBelow }),
       // What the stored lists of facts get: the same, and the long-token shape on a text long enough
       // for the facts' own write check to read it, so a list carries nothing that check would have
       // refused. One pass over the text as stored: a value inside a long token masks the whole span.
-      maskListed: (text) => maskSecretsAndPatterns(text, values, { includeGeneric: text.length >= GENERIC_SHAPE_MIN_TEXT }),
+      maskListed: (text) => maskSecretsAndPatterns(text, values, { includeGeneric: text.length >= GENERIC_SHAPE_MIN_TEXT, wholeTokenBelow }),
       holds: (bytes) => needles.some(n => bytes.includes(n)),
       maxNeedle: needles.reduce((m, n) => Math.max(m, n.length), 0),
     };
