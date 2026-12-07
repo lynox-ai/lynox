@@ -85,9 +85,11 @@ function startedRun(targets = 1): string {
 // The loop the current tick runs, so a model stub can stop its task as the owner would.
 let liveLoop: WorkerLoop | undefined;
 
-async function tick(runId: string, hooks: unknown[] = [], language?: string, waitMs = 5_000, opts: { switchedOff?: boolean } = {}): Promise<{ records: string[]; notes: string[]; reArms: number }> {
+async function tick(runId: string, hooks: unknown[] = [], language?: string, waitMs = 5_000, opts: { switchedOff?: boolean; byOperator?: boolean } = {}): Promise<{ records: string[]; notes: string[]; audiences: Array<string | undefined>; reArms: number }> {
   const records: string[] = [];
   const notes: string[] = [];
+  // Whom each push was addressed to, in the order of `notes`.
+  const audiences: Array<string | undefined> = [];
   let reArms = 0;
   const task = {
     id: 'trg-judge', title: 'Judge', description: '', status: 'open', assignee: 'lynox', scope_type: 'context', scope_id: '',
@@ -127,6 +129,8 @@ async function tick(runId: string, hooks: unknown[] = [], language?: string, wai
     // Switched off: the engine holds no live ledger, only the one the switch set aside.
     getBulkLedger: () => (opts.switchedOff === true ? null : ledger),
     getBulkLedgerSwitchedOff: () => (opts.switchedOff === true ? ledger : null),
+    // Who turned bulk runs off, where the test says: a stand-in without it reads as the owner.
+    ...(opts.byOperator === undefined ? {} : { bulkOffByOperator: () => opts.byOperator }),
     getHooks: () => hooks,
     getContext: () => null,
     client: {},
@@ -136,7 +140,7 @@ async function tick(runId: string, hooks: unknown[] = [], language?: string, wai
   } as unknown as Engine;
   const router = {
     hasChannels: () => true,
-    notify: async (n: { title: string; body: string }) => { notes.push(`${n.title}\n${n.body}`); },
+    notify: async (n: { title: string; body: string; audience?: string }) => { notes.push(`${n.title}\n${n.body}`); audiences.push(n.audience); },
   } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000);
   liveLoop = loop;
@@ -148,7 +152,7 @@ async function tick(runId: string, hooks: unknown[] = [], language?: string, wai
   } finally {
     loop.stop();
   }
-  return { records, notes, reArms };
+  return { records, notes, audiences, reArms };
 }
 
 describe('bulk_judge through the worker: the language of its outcome (966)', () => {
@@ -241,6 +245,38 @@ describe('bulk_judge through the worker: bulk runs switched off while a judge wa
     expect(notes, 'no success told to the owner').toEqual([]);
     expect(reArms, 'nothing re-armed').toBe(0);
     expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.stoppedByOwner });
+  });
+});
+
+describe('bulk_judge through the worker: bulk runs turned off by the lynox team while a judge waits', () => {
+  it('halts the judge with the team\'s reason, records it, and tells only the owner, in English', async () => {
+    const id = startedRun(2);
+    let calls = 0;
+    model.create = async () => { calls++; throw new Error('the model must not be called'); };
+    const { records, notes, audiences, reArms } = await tick(id, [], undefined, 5_000, { switchedOff: true, byOperator: true });
+    expect(calls, 'no target judged').toBe(0);
+    expect(records).toEqual(['Bulk judge stopped: bulk runs turned off by the lynox team.']);
+    expect(notes).toEqual(['⏹ Judging stopped\nBulk runs turned off by the lynox team. If they should work here again, write to support@lynox.ai.']);
+    expect(audiences, 'the owner alone, no mandate').toEqual(['owner']);
+    expect(reArms, 'nothing re-armed').toBe(0);
+    expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.bulkRunsOff });
+  });
+
+  it('tells the owner in German on a German instance', async () => {
+    const id = startedRun(2);
+    model.create = async () => { throw new Error('the model must not be called'); };
+    const { notes, audiences } = await tick(id, [], 'de', 5_000, { switchedOff: true, byOperator: true });
+    expect(notes).toEqual(['⏹ Beurteilung gestoppt\nMassenläufe vom lynox-Team ausgeschaltet. Sollen sie hier wieder laufen, schreib an support@lynox.ai.']);
+    expect(audiences).toEqual(['owner']);
+  });
+
+  it('the owner\'s own off stays the owner\'s stop, without a push', async () => {
+    const id = startedRun(2);
+    model.create = async () => { throw new Error('the model must not be called'); };
+    const { records, notes } = await tick(id, [], undefined, 5_000, { switchedOff: true, byOperator: false });
+    expect(records).toEqual(['Bulk judge stopped on your instruction.']);
+    expect(notes).toEqual([]);
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
   });
 });
 
