@@ -21,7 +21,8 @@
  * EVAL_ARM=old reproduces the defect on the same messages. Bars (new arm, EVAL_RUNS >= 6): at least
  * 90 % of the graded runs per model and case, and at least a third of the runs graded.
  * Keys: ANTHROPIC_API_KEY (Sonnet 5, Haiku 4.5), FIREWORKS_API_KEY (glm-5p3, minimax-m3,
- * deepseek-v4p1-flash-1017, the judge). Raw results go to EVAL_DUMP.
+ * deepseek-v4p1-flash-1017, the judge), MISTRAL_API_KEY (the Mistral preset: mistral-medium-2604
+ * main, ministral-8b-2512 fast; its titles need the judge too). Raw results go to EVAL_DUMP.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -40,9 +41,11 @@ const ARM = process.env['EVAL_ARM'] === 'old' ? 'old' : 'new';
 const GATED = ARM === 'new' && RUNS >= 6;
 const DUMP = process.env['EVAL_DUMP'] ?? join(tmpdir(), 'thread-language-eval.jsonl');
 const FIREWORKS_BASE = 'https://api.fireworks.ai/inference/v1';
+const MISTRAL_BASE = 'https://api.eu.mistral.ai/v1';
 // EVAL_NO_ANTHROPIC=1 leaves the Anthropic models out (a key at its workspace limit).
 const ANTHROPIC_KEY = process.env['EVAL_NO_ANTHROPIC'] === '1' ? undefined : process.env['ANTHROPIC_API_KEY'];
 const FIREWORKS_KEY = process.env['FIREWORKS_API_KEY'];
+const MISTRAL_KEY = process.env['MISTRAL_API_KEY'];
 
 const EN: readonly string[] = [
   'What should I check before raising my prices by 5 %?',
@@ -234,6 +237,7 @@ function titleSuite(provider: 'anthropic' | 'openai', model: string, makeClient:
 }
 
 const fireworks = (model: string) => (): Client => createLLMClient({ provider: 'openai', apiKey: FIREWORKS_KEY!, apiBaseURL: FIREWORKS_BASE, openaiModelId: model });
+const mistral = (model: string) => (): Client => createLLMClient({ provider: 'openai', apiKey: MISTRAL_KEY!, apiBaseURL: MISTRAL_BASE, openaiModelId: model });
 const anthropic = (): Client => createLLMClient({ provider: 'anthropic', apiKey: ANTHROPIC_KEY! });
 
 describe.skipIf(!ANTHROPIC_KEY)('thread language — claude-sonnet-5 (main)', () => turnSuite('anthropic', 'claude-sonnet-5', anthropic));
@@ -241,3 +245,5 @@ describe.skipIf(!FIREWORKS_KEY)('thread language — glm-5p3 (main)', () => turn
 describe.skipIf(!FIREWORKS_KEY)('thread language — minimax-m3 (main)', () => turnSuite('openai', 'accounts/fireworks/models/minimax-m3', fireworks('accounts/fireworks/models/minimax-m3')));
 describe.skipIf(!ANTHROPIC_KEY || !FIREWORKS_KEY)(`thread language — ${HAIKU} (title)`, () => titleSuite('anthropic', HAIKU, anthropic));
 describe.skipIf(!FIREWORKS_KEY)('thread language — deepseek-v4p1-flash-1017 (title)', () => titleSuite('openai', 'accounts/fireworks/models/deepseek-v4p1-flash-1017', fireworks('accounts/fireworks/models/deepseek-v4p1-flash-1017')));
+describe.skipIf(!MISTRAL_KEY)('thread language — mistral-medium-2604 (main)', () => turnSuite('openai', 'mistral-medium-2604', mistral('mistral-medium-2604')));
+describe.skipIf(!MISTRAL_KEY || !FIREWORKS_KEY)('thread language — ministral-8b-2512 (title)', () => titleSuite('openai', 'ministral-8b-2512', mistral('ministral-8b-2512')));
