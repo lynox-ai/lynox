@@ -30,7 +30,9 @@ export function bulkRunsOn(config: { bulk_runs_enabled?: boolean | undefined }, 
  * decides, and while bulk runs are on.
  */
 export function bulkRunsOffByOperator(config: { bulk_runs_enabled?: boolean | undefined }, billingTier: string | undefined): boolean {
-  return cpSuppliesLLMKey(billingTier) && config.bulk_runs_enabled !== false && !isFeatureEnabled('bulk-runs');
+  // The owner's own off is theirs, whatever the team does.
+  if (config.bulk_runs_enabled === false) return false;
+  return cpSuppliesLLMKey(billingTier) && !isFeatureEnabled('bulk-runs');
 }
 
 /** Where the answer of {@link bulkRunsOn} comes from, for the owner's settings page. */
