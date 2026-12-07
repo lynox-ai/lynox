@@ -411,8 +411,9 @@ export type BulkProbeStep = 'write_one' | 'confirm' | 'too_many' | 'already_firs
  * was approved for at most this many and the owner saw every one of its verdicts.
  */
 export const FIRST_JUDGED_RUN_MAX = 50;
-/** `bulk_runs.first_approved_max` of a run approved before the first judged run rule (set by the
- *  migration that added it): such a run is not held by the rule, and it opens no host and form. */
+/** `bulk_runs.first_approved_max` of a run approved wide (no cap, or above 50) before the first judged
+ *  run rule, set by the migration that added it: the rule does not hold such a run, and it opens no
+ *  host and form. */
 const APPROVED_BEFORE_FIRST_RUN_RULE = -1;
 /** The phases in which the owner's page reports the verdicts it showed. */
 export const SEEN_PHASES: readonly BulkPhase[] = ['previewed', 'approved', 'writing'];
@@ -2475,7 +2476,8 @@ export class BulkLedger {
    */
   private firstJudgedRunMissing(run: RunRow, maxTargets: number): string[] {
     if (run.kind !== 'apply' || run.judge_rule === null || maxTargets <= FIRST_JUDGED_RUN_MAX) return [];
-    // Approved before the rule (marked by the migration): it writes on as it was approved.
+    // Approved wide before the rule (marked by the migration): the rule does not hold it, also when a
+    // resume widens its cap; the probe gate still does.
     if (run.first_approved_max === APPROVED_BEFORE_FIRST_RUN_RULE) return [];
     const keys = this.writeKeysOf(run);
     if (keys.host === null) return [];

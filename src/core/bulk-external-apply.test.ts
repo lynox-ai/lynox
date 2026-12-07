@@ -4405,6 +4405,15 @@ describe('the first judged run on a host and form', () => {
     expect(approve(fresh)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
   });
 
+  it('holds a run approved for its probe before the rule when it writes on past 50', async () => {
+    const probe = await judgedRun(60, s);
+    expect(approve(probe, 1).ok).toBe(true);
+    // As the migration leaves a run approved within 50: empty.
+    engineDb.getDb().prepare('UPDATE bulk_runs SET first_approved_max = NULL WHERE id = ?').run(probe);
+    expect(ledger.firstRunCounts(probe)).toBe(false);
+    expect(ledger.resume(probe, { checksum: ledger.computeChecksum(probe)!, maxTargets: 60 })).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+  });
+
   it('does not count a partial run of at most 50 approved before the rule, every verdict seen', async () => {
     const part = await judgedRun(50, s);
     expect(ledger.markSeen(part, allSeqs(50)).ok).toBe(true);

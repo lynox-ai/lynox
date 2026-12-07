@@ -640,7 +640,7 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
     again.close();
   });
 
-  it('v86 migration marks the runs a v85 database approved, leaves the others, and a second start changes nothing', () => {
+  it('v86 migration marks the runs a v85 database approved wide, leaves the others, and a second start changes nothing', () => {
     // A v85 database: the current schema with v86's columns and version taken back out.
     const dir = mkdtempSync(join(tmpdir(), 'lynox-mig86-'));
     tmpDirs.push(dir);
@@ -651,6 +651,10 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
       DELETE FROM schema_version WHERE version >= 86;
       ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max;
       INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, approved_at, max_targets) VALUES ('wide', 't', 'h', 'http:shop.example.com', 'restorable', 'writing', datetime('now'), 400);
+      INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, approved_at) VALUES ('all', 't', 'h', 'http:shop.example.com', 'restorable', 'done', datetime('now'));
+      INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, approved_at, max_targets) VALUES ('edge', 't', 'h', 'http:shop.example.com', 'restorable', 'writing', datetime('now'), 51);
+      INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, approved_at, max_targets) VALUES ('fifty', 't', 'h', 'http:shop.example.com', 'restorable', 'writing', datetime('now'), 50);
+      INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, approved_at, max_targets) VALUES ('probe', 't', 'h', 'http:shop.example.com', 'restorable', 'writing', datetime('now'), 1);
       INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase) VALUES ('open', 't', 'h', 'http:shop.example.com', 'restorable', 'previewed');
       INSERT INTO bulk_targets (run_id, seq, target_key, change, before, after_planned) VALUES ('wide', 0, 'k', 'update', 'b', 'a');
     `);
@@ -661,11 +665,16 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
       version: (db.prepare('SELECT MAX(version) as v FROM schema_version').get() as { v: number }).v,
     });
     const e = new EngineDb(dbPath, '');
-    // Approved before the rule: -1, which no approval writes. Not approved: empty.
-    expect(marks(e.getDb())).toEqual({ runs: [{ id: 'open', first_approved_max: null }, { id: 'wide', first_approved_max: -1 }], seen: [{ seen_at: null }], version: 86 });
+    // Approved wide before the rule (no cap, or above 50): -1, which no approval writes. Approved
+    // within 50 (a probe, a partial run) or not approved: empty.
+    const after = { runs: [
+      { id: 'all', first_approved_max: -1 }, { id: 'edge', first_approved_max: -1 }, { id: 'fifty', first_approved_max: null },
+      { id: 'open', first_approved_max: null }, { id: 'probe', first_approved_max: null }, { id: 'wide', first_approved_max: -1 },
+    ], seen: [{ seen_at: null }], version: 86 };
+    expect(marks(e.getDb())).toEqual(after);
     e.close();
     const again = new EngineDb(dbPath, '');
-    expect(marks(again.getDb())).toEqual({ runs: [{ id: 'open', first_approved_max: null }, { id: 'wide', first_approved_max: -1 }], seen: [{ seen_at: null }], version: 86 });
+    expect(marks(again.getDb())).toEqual(after);
     again.close();
   });
 

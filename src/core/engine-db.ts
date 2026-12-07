@@ -1831,13 +1831,15 @@ const MIGRATIONS: string[] = [
   // until the row was on screen), and the cap a run was first approved with
   // (`bulk_runs.first_approved_max`; a resume that widens `max_targets` leaves it). A judged run
   // above the first-run size on a host and form needs an earlier one there, approved within it,
-  // whose verdicts all carry the stamp (`BulkLedger.firstJudgedRunMissing`). A run approved before
-  // this step is marked -1 (no approval writes less than 1): it writes on as approved, and it is
-  // never an earlier run that opens a host and form for others.
+  // whose verdicts all carry the stamp (`BulkLedger.firstJudgedRunMissing`). A run approved wide
+  // before this step (no cap, or one above the first-run size of 50) is marked -1, which no approval
+  // writes: the rule does not hold it when it writes on, and it is never an earlier run that opens a
+  // host and form for others. A run approved within 50 before this step stays empty: held like a new
+  // one past 50, and no earlier run either.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
    ALTER TABLE bulk_targets ADD COLUMN seen_at INTEGER;
    ALTER TABLE bulk_runs ADD COLUMN first_approved_max INTEGER;
-   UPDATE bulk_runs SET first_approved_max = -1 WHERE approved_at IS NOT NULL;`,
+   UPDATE bulk_runs SET first_approved_max = -1 WHERE approved_at IS NOT NULL AND (max_targets IS NULL OR max_targets > 50);`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
