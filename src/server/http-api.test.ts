@@ -27131,8 +27131,9 @@ describe('mandate stance of every user route', () => {
   // The customer texts of the Shopify and bexio presets say a bulk run writes without asking at each
   // change only after the OWNER confirmed its list. Every route that releases a run's writes —
   // approving it, confirming its probe, resuming it, planning its undo, whose approval is the same
-  // approve route — and every route that changes the list it confirms (taking a target out or
-  // putting it back) refuses everyone else. A new writing bulk route joins the set by its path.
+  // approve route, marking its verdicts seen, which lifts the first judged run's cap — and every
+  // route that changes the list it confirms (taking a target out or putting it back) refuses
+  // everyone else. A new writing bulk route joins the set by its path.
   it('lets only the owner release the writes of a bulk run, its undo included', () => {
     const writing = users().filter(r => WRITE.has(r.method) && r.path.startsWith('/api/bulk/'));
     expect(writing.map(name).sort()).toEqual([
@@ -27140,6 +27141,7 @@ describe('mandate stance of every user route', () => {
       'POST /api/bulk/runs/stance-probe/confirm-probe',
       'POST /api/bulk/runs/stance-probe/discard',
       'POST /api/bulk/runs/stance-probe/resume',
+      'POST /api/bulk/runs/stance-probe/seen',
       'POST /api/bulk/runs/stance-probe/targets/stance-probe/deselect',
       'POST /api/bulk/runs/stance-probe/targets/stance-probe/reselect',
       'POST /api/bulk/runs/stance-probe/undo',
