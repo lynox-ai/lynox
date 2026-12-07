@@ -1675,7 +1675,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
  * unreadable session answer, a request cut off. The server may or may not have the turn, so
  * the message is marked failed AND unconfirmed: it is never sent again without first asking
  * whether a turn is still running (`askBeforeResend`). A session the server refused and a thread
- * it reports deleted are answers: no run was sent, and the message is failed only.
+ * it reports deleted are answers: no run started, and the message is failed only.
  */
 function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false): void {
 	// Still the turn's thread: its own message is in the list (the list may have been rebuilt),
@@ -1696,7 +1696,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		&& messages === _hydratedLocal;
 	const sameThread = ownMsg !== null || shownFromSavedCopy || (turn.userMsg === null && messages === turn.messages);
 	// Unconfirmed only when no answer came. A refused session or a deleted thread is the server's
-	// answer: no run was sent, so the message is not sent.
+	// answer: no run started, so the message is not sent.
 	const unconfirmed = !threadDeleted && refusedStatus === null;
 	if (sameThread) {
 		let userMsg: ChatMessage | undefined = ownMsg ?? undefined;

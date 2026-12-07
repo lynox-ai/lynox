@@ -47,7 +47,7 @@ function serve(answer: RunAnswer): void {
 		if (url.endsWith('/run')) {
 			runPosts++;
 			if (answer.kind === 'network') throw new TypeError('Failed to fetch');
-			if (answer.kind === 'session') return json({});
+			if (answer.kind === 'session') throw new Error('no run is sent after a refused session');
 			return json(answer.body, answer.status);
 		}
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
@@ -116,7 +116,7 @@ describe('the line under a message whose send failed', () => {
 	for (const status of [429, 500, 410]) {
 		it(`says not sent when the server answered ${status} to the request for a session`, async () => {
 			await failedTurn({ kind: 'session', status });
-			// No run was sent: the server's answer to the session request ended the turn.
+			// The server's answer to the session request ended the turn: no run was asked for.
 			expect(runPosts).toBe(0);
 			expect(theMessage()?.failed).toBe(true);
 			expect(theMessage()?.sendUnconfirmed).not.toBe(true);

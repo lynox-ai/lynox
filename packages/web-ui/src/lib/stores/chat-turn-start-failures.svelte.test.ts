@@ -55,7 +55,7 @@ const runPosts = (): number => calls.filter((u) => u.endsWith('/run')).length;
 const lastUser = () => [...store.getMessages()].reverse().find((m) => m.role === 'user');
 
 /** The four things every start failure must leave behind. `unconfirmed`: no answer came, so the
- *  server may hold the message; a refused session is an answer, and no run was sent. */
+ *  server may hold the message; a refused session is an answer, and no run started. */
 function expectFailedAndFree(text: string, unconfirmed = true): void {
 	const msgs = store.getMessages();
 	const user = msgs.find((m) => m.role === 'user' && m.content === text);
