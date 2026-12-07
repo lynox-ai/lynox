@@ -13,7 +13,7 @@
 
 import { originCardMail } from './origin-notices.js';
 import type { ApprovalEntry, ApprovalKind, ApprovalOrigin, ApprovalListScope, ApprovalSource, ApprovalStatus, StoredAddress } from './approval-store.js';
-import { isMandateTag, MANDATE_TAG_PREFIX, principalTag, unhandledPrincipal, type RequestPrincipal } from './request-principal.js';
+import { isMandateTag, MANDATE_TAG_PREFIX, principalTag, unhandledPrincipal, type RequestPrincipal, isErasedMandateEmail } from './request-principal.js';
 import { recipientSpread } from '../integrations/mail/send-core.js';
 
 /** Whose list is read: the owner sees every entry, a mandate only the ones filed under its own grant. */
@@ -271,6 +271,9 @@ export function mandateAddressOf(tag: string | null): string | null {
 /** The name of a mandate that has neither a name it may be shown under nor an address. */
 export const UNNAMED_MANDATE = 'unnamed mandate';
 
+/** The name of a mandate a person erasure took the address of. */
+export const ERASED_MANDATE = 'deleted person';
+
 /**
  * How a mandate is named to another mandate: not by its name, not by its address. A mandate
  * learns that a mark is not its own, never whose it is (as the workflow library does).
@@ -303,9 +306,12 @@ export function mandateNamer(scope: ApprovalScope, displayNameOf: DisplayNameOf)
     const mandateId = grantOf(markId, tag);
     if (scope.viewer === 'mandate' && mandateId === null) return SOME_MANDATE;
     if (scope.viewer === 'mandate' && mandateId !== scope.mandateId) return OTHER_MANDATE;
+    // A person an erasure took the address of is not named by the name the audit kept either.
+    const address = mandateAddressOf(tag);
+    if (isErasedMandateEmail(address)) return ERASED_MANDATE;
     const display = mandateId !== null ? displayNameOf(mandateId) : null;
     if (display !== null && display !== '') return display;
-    return mandateAddressOf(tag) ?? UNNAMED_MANDATE;
+    return address ?? UNNAMED_MANDATE;
   };
 }
 

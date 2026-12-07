@@ -119,7 +119,7 @@ import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
-import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -376,8 +376,10 @@ export const TAKEOVER_REFUSALS: Record<TakeoverRefusal | 'changed' | 'prompts' |
  * and the address only when it is one — with more, each plan's own stamp says who it is. Null when
  * that is no one.
  */
-function asksShown(asked: readonly RequestPrincipal[]): { count: number; name: string | null } | null {
-  const people = asked.filter((p) => p.kind === 'mandate');
+export function asksShown(asked: readonly RequestPrincipal[]): { count: number; name: string | null } | null {
+  // A person a person erasure took the address of answers nothing (their plans stay paused until
+  // taken over), so they are not counted.
+  const people = asked.filter((p) => p.kind === 'mandate' && !isErasedMandateEmail(p.email));
   if (people.length === 0) return null;
   return { count: people.length, name: people.length === 1 && people[0]!.kind === 'mandate' ? people[0]!.email : null };
 }
@@ -523,6 +525,14 @@ export const WORKFLOW_TAKEOVER_REFUSALS: Record<WorkflowTakeoverRefusal | 'chang
  * `chatExists` decides whether the escalation's chat still stands and has something in it;
  * without it, once the chat is deleted, or while it is empty, the trigger links to no chat.
  */
+/** A plan's mark columns as the owner reads them: a pseudonym a person erasure wrote keeps only its prefix. */
+const MARK_COLUMNS = ['created_by', 'edited_by', 'mandate_editor', 'covered_created_by', 'covered_edited_by'] as const;
+function shownMarks<T extends object>(row: T): T {
+  const out = { ...row } as Record<string, unknown>;
+  for (const col of MARK_COLUMNS) if (typeof out[col] === 'string') out[col] = shownMandateTag(out[col] as string);
+  return out as T;
+}
+
 export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
   // The stored run cause leaves only as `blocked_reason`, parsed (`storedRunCause`), never as stored.
   const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: memberNotes, ...shaped } = trigger;
@@ -531,7 +541,7 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
   const owner = isOwnerPrincipal(principal);
   const lastRunResult = memberNotes === undefined || memberNotes.length === 0 ? shaped.last_run_result
     : lastRunResultFor(trigger, owner, WORKER_NOTICES[noticeLanguage(loadConfig().language)].memberEndForMandates(memberEndOfStatus(trigger.last_run_status)));
-  const stored = { ...shaped, last_run_result: lastRunResult };
+  const stored = { ...shownMarks(shaped), last_run_result: lastRunResult };
   // Whether a wakeup reached the owner, why it did not, the step to take then (their push
   // subscription) and the chat it points to are the owner's: a mandate reading them would be
   // told about the owner's devices as if they were its own, and could act on neither. An absent
@@ -548,8 +558,8 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
   return {
     ...rest,
     paused,
-    paused_who: entries.map((e) => e.email),
-    paused_ended: entries.map((e) => ({ email: e.email, reason: e.reason, ends_at: new Date(e.endsAt * 1000).toISOString(), warned: e.warned === true })),
+    paused_who: entries.map((e) => shownMandateEmail(e.email)),
+    paused_ended: entries.map((e) => ({ email: shownMandateEmail(e.email), reason: e.reason, ends_at: new Date(e.endsAt * 1000).toISOString(), warned: e.warned === true })),
   };
 }
 
@@ -3206,7 +3216,9 @@ export class LynoxHTTPApi {
     const history = this.engine?.getRunHistory();
     if (!history) return null;
     const p = await planAsks(trigger, history, liveIn(this.engine?.getMandateEnds()));
-    return p !== undefined && p.kind === 'mandate' ? p.email : null;
+    // The preview shows it and the confirm hashes it: both the same value. A person a person
+    // erasure took the address of answers nothing: their plans stay paused until taken over.
+    return p !== undefined && p.kind === 'mandate' && !isErasedMandateEmail(p.email) ? p.email : null;
   }
 
   /** {@link #planAsksShown} with the reader in hand, without an await: for the confirm. */
@@ -3214,7 +3226,7 @@ export class LynoxHTTPApi {
     const history = this.engine?.getRunHistory();
     if (!history) return null;
     const p = planAsksWith(read, trigger, history, liveIn(this.engine?.getMandateEnds()));
-    return p !== undefined && p.kind === 'mandate' ? p.email : null;
+    return p !== undefined && p.kind === 'mandate' && !isErasedMandateEmail(p.email) ? p.email : null;
   }
 
   /**
@@ -3258,7 +3270,7 @@ export class LynoxHTTPApi {
     if (plan.unreadable || plan.of === undefined) return { listed: null, by: null, workflow };
     return {
       listed: { wf: plan.workflowConfirmedAt, entries: stampEntriesFor(plan.of, apiStore, engine.getMandateEnds() ?? null) },
-      by: plan.of.email,
+      by: shownMandateEmail(plan.of.email),
       workflow,
     };
   }
@@ -10027,7 +10039,7 @@ export class LynoxHTTPApi {
             const ended = this._workflowAuthorEnded(runAs);
             // A mark without a grant id cannot tell whose access it was: the view names no one then.
             const undetermined = runAs.mandateId === undefined ? { undetermined: true as const } : {};
-            return { runs_as: { person: runAs.email, ended, ...undetermined, ...(ended ? { covered_by_takeover: coveredCount(row.id) } : {}) } };
+            return { runs_as: { person: shownMandateEmail(runAs.email), ended, ...undetermined, ...(ended ? { covered_by_takeover: coveredCount(row.id) } : {}) } };
           })(),
         });
       }
@@ -10148,7 +10160,7 @@ export class LynoxHTTPApi {
       // unreadable, before any step: the same answer as no row.
       const runAs = workflowRunsAs(plannedForRun === undefined ? undefined : authorshipOrNone(() => history.getWorkflowAuthorship(plannedForRun.id)));
       if (principalHasEnded(runAs, (id) => this._mandateLive(id))) {
-        errorResponse(res, 403, WORKFLOW_ENDED_REFUSAL, 'author_ended', { runs_as: runAs.kind === 'mandate' ? runAs.email : null });
+        errorResponse(res, 403, WORKFLOW_ENDED_REFUSAL, 'author_ended', { runs_as: runAs.kind === 'mandate' ? shownMandateEmail(runAs.email) : null });
         return;
       }
       // Loaded BEFORE the claim is taken, and that order is load-bearing: this was the one
@@ -11315,7 +11327,8 @@ export class LynoxHTTPApi {
       const { connectionBy, ...preview } = out.preview;
       const connections = out.preview.connections.flatMap((e, i) => {
         const p = known.get(e.profile);
-        return p === undefined ? [] : [{ id: p.id, profile: p.name, provider: connectionShown(p).provider, account: p.oauth_grant?.account?.label ?? null, by: connectionBy[i] ?? null }];
+        // `''`: a person an erasure took the address of; their account label is not shown either.
+        return p === undefined ? [] : [{ id: p.id, profile: p.name, provider: connectionShown(p).provider, account: connectionBy[i] === '' ? null : p.oauth_grant?.account?.label ?? null, by: connectionBy[i] ?? null }];
       });
       jsonResponse(res, 200, { ...preview, connections, refusal: null });
     }, ownerOnly('see what taking over a plan would do')));
@@ -12378,6 +12391,9 @@ export class LynoxHTTPApi {
       return {
         engineDb, subjects, knowledge, layer,
         mask: (t: string) => maskSecretPatterns(secretStore ? secretStore.maskSecrets(t) : t),
+        // The check a run makes; without the store no grant counts as live, as for a run.
+        isLive: liveIn(engine.getMandateEnds()),
+        grants: engine.getMandateEnds(),
       };
     };
     const personErasureRefusal = (res: ServerResponse, r: PersonErasureRefusal): void => {
@@ -12387,6 +12403,7 @@ export class LynoxHTTPApi {
         case 'is_self': noStoreJson(res, 400, { error: 'This is the owner\'s own subject; it cannot be erased this way', code: 'is_self' }); return;
         case 'plan_changed': noStoreJson(res, 409, { error: 'What would be erased has changed since the preview, so nothing was erased; preview again', code: 'plan_changed' }); return;
         case 'unknown_ids': noStoreJson(res, 400, { error: 'Some selected ids are not among what the preview found, so nothing was erased', code: 'unknown_ids', ids: r.ids }); return;
+        case 'access_live': noStoreJson(res, 409, { error: 'This person still has access. End or revoke the access first, then erase the person.', code: 'access_live' }); return;
         case 'audit_unavailable': noStoreJson(res, 503, { error: 'This erasure cannot be recorded in the instance log right now, so nothing was erased.', code: 'audit_unavailable' }); return;
       }
     };
