@@ -69,9 +69,8 @@ export function retentionChangeFromNever(input: unknown, badInput = false): Rete
 
 /**
  * Read the backup settings, or `null` when they could not be read, with why handed to `failed`.
- * Never rejects. A view must not
- * fall back to defaults on `null`: an editable form showing defaults would let a save overwrite the
- * real settings with values the user never saw.
+ * Never rejects. A view must not fall back to defaults on `null`: an editable form showing defaults
+ * would let a save overwrite the real settings with values the user never saw.
  */
 export async function fetchBackupConfig(apiBase: string, failed?: LoadFailureSink): Promise<BackupConfigFields | null> {
 	try {
