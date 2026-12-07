@@ -425,6 +425,17 @@ describe('SecretStore', () => {
         expect(mask('tokenQp4zRt8wLm2Xv7Nkend')).not.toContain('Qp4zRt8wLm2Xv7Nk');
       });
 
+      it('counts a JSON escape right before a short value as an edge, and a letter as none', () => {
+        const { mask } = store().exportGuard({ wholeTokenBelow: 8 });
+        // Text as a JSON string carries it: a backslash, then the escape's letter or hex digits.
+        const bs = String.fromCharCode(92);
+        for (const escape of ['n', 't', 'r', 'b', 'f', 'u00e9']) {
+          expect(mask(`{"note":"PIN:${bs}${escape}4711"}`), escape).toBe(`{"note":"PIN:${bs}${escape}***"}`);
+        }
+        expect(mask(`{"note":"x4711"}`)).toBe('{"note":"x4711"}');
+        expect(mask(`{"note":"${bs}x4711"}`)).toBe(`{"note":"${bs}x4711"}`);
+      });
+
       it('without the option masks a short value inside a word too', () => {
         const { mask } = store().exportGuard();
         expect(mask('order 147112')).not.toContain('4711');
@@ -466,7 +477,7 @@ describe('SecretStore', () => {
       expect(store.maskSecrets(`k=${mistral}`)).toBe('k=***efgh');
     });
 
-    it('the export guard with wholeTokenBelow at the shortest env secret masks every env secret inside a word too', () => {
+    it('the export guard with wholeTokenBelow at the shortest env secret length masks an env secret of that length inside a word, and a short stored value there not', () => {
       const env = 'zq7kp2m9'.slice(0, MIN_ENV_SECRET_LENGTH);
       expect(env).toHaveLength(MIN_ENV_SECRET_LENGTH);
       process.env['MISTRAL_API_KEY'] = env;

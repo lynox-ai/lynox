@@ -8075,7 +8075,7 @@ export class LynoxHTTPApi {
         engine: { version: PKG_VERSION, build_sha: buildSha.length > 0 ? buildSha : null },
         // The export is the user's own data, exported by their own action; it contains PII
         // (kept — scrubbing it would destroy the diagnostic value) with SECRETS masked below.
-        sharing_notice: 'This export contains your own conversation data — including personal information, stored memories, and knowledge entries still awaiting your review. Values stored in your vault and common key formats are masked. A password or token you wrote into the chat yourself may still be readable. Share it only with recipients you trust.',
+        sharing_notice: 'This export contains your own conversation data — including personal information, stored memories, and knowledge entries still awaiting your review. lynox masks values from your vault and common key formats where it recognises them, but it does not catch every case: a password or token may still be readable, especially one you wrote into the chat yourself. Check the file before you share it. Share it only with recipients you trust.',
         thread,
         debug_summary: debugSummary,
         wire_capture_summary: wireCaptureSummary,

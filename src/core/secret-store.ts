@@ -901,21 +901,29 @@ interface MaskSpan { start: number; end: number; suffix: boolean }
 export interface ValueMaskOptions {
   /**
    * A value below this many characters is matched as a whole token: no letter or digit
-   * (`\p{L}`, `\p{N}`) right before or after it; the start and end of the text count as an edge.
-   * A longer value is matched wherever it occurs. Absent: every value wherever it occurs.
+   * (`\p{L}`, `\p{N}`) right before or after it; the start and end of the text count as an edge,
+   * and so does a JSON escape right before it (a backslash and one of b, f, n, r, t, or a
+   * backslash, u and four hex digits), so a value at the start of a line inside JSON text is
+   * matched. A longer value is matched wherever it occurs. Absent: every value wherever it occurs.
    */
   wholeTokenBelow?: number | undefined;
 }
 
 const TOKEN_CHAR = /[\p{L}\p{N}]/u;
+/** A JSON escape that ends right where the text is cut: a backslash and b, f, n, r, t, or u and four hex digits. */
+const JSON_ESCAPE_AT_END = /\\(?:[bfnrt]|u[0-9a-fA-F]{4})$/;
 
-/** Whether the occurrence `text[at, at + length)` has no letter or digit on either side. */
+/**
+ * Whether the occurrence `text[at, at + length)` has no letter or digit on either side. A JSON
+ * escape right before it counts as an edge: its last character is a letter or digit of the escape.
+ */
 function standsAlone(text: string, at: number, length: number): boolean {
   // The character before: two code units back when it is the low half of a surrogate pair.
   const back = at >= 2 && /[\uDC00-\uDFFF]/.test(text[at - 1] ?? '') ? at - 2 : at - 1;
   const before = at > 0 ? String.fromCodePoint(text.codePointAt(back) ?? 0) : '';
   const after = at + length < text.length ? String.fromCodePoint(text.codePointAt(at + length) ?? 0) : '';
-  return !TOKEN_CHAR.test(before) && !TOKEN_CHAR.test(after);
+  const edgeBefore = !TOKEN_CHAR.test(before) || JSON_ESCAPE_AT_END.test(text.slice(Math.max(0, at - 6), at));
+  return edgeBefore && !TOKEN_CHAR.test(after);
 }
 
 /** Every occurrence of every value in `text`, as spans over the text as given. */

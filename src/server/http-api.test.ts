@@ -12182,7 +12182,9 @@ describe('LynoxHTTPApi', () => {
       ];
       const history = {
         getRunsBySession: () => [{ id: 'run-1', session_id: 't1', task_text: `task ${SYNTAX} ${OPAQUE}`, response_text: 'done', prompt_hash: 'ph1', provider: 'anthropic', status: 'completed', cost_usd: 0.02, tokens_in: 100, tokens_out: 0, tokens_cache_read: 0, tokens_cache_write: 0, composition_json: null, error_text: null }],
-        getRunToolCalls: () => [], getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
+        // A tool input as stored: JSON text, so a line break before the PIN is a backslash and n.
+        getRunToolCalls: () => [{ tool_name: 'http_request', input_json: JSON.stringify({ note: `PIN:\n${PIN}` }), output_json: '', duration_ms: 5, sequence_order: 0 }],
+        getPromptSnapshot: () => null, getCompactionEventsBySession: () => [], getWireSnapshotsForRun: () => [],
       };
       const exportOf = async (values: readonly string[]): Promise<Response> => {
         let res: Response | undefined;
@@ -12209,6 +12211,14 @@ describe('LynoxHTTPApi', () => {
         for (const hidden of [OPAQUE, KEY_VALUE, JSON.stringify(QUOTED).slice(1, -1), '"count":4711', `is ${PIN}`]) expect(text).not.toContain(hidden);
         expect(text).toContain('my pin is ***');
         expect(text).toContain('"count":"***"');
+      });
+
+      it('masks a short value at the start of a line inside a stored tool input', async () => {
+        repayRateWindow();
+        const body = await (await exportOf(ALL)).json() as { runs: Array<{ tool_calls: Array<{ input: string }> }> };
+        const input = body.runs[0]!.tool_calls[0]!.input;
+        expect(input).not.toContain(PIN);
+        expect(JSON.parse(input)).toEqual({ note: 'PIN:\n***' });
       });
 
       it('leaves a short value inside a word, so the prose around it stays readable', async () => {
