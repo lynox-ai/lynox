@@ -281,6 +281,31 @@ describe('on a managed plan', () => {
 		expect(dailyInput().closest('label')?.hasAttribute('title')).toBe(false);
 	});
 
+	function notice(): string {
+		const link = target.querySelector('a[href="mailto:support@lynox.ai"]');
+		return (link?.closest('p')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+	}
+
+	it('the support notice names what lynox sets and links the address, in both languages', async () => {
+		await render(MANAGED);
+		expect(notice()).toBe('A higher limit than your plan allows, or a different HTTP limit, is set by lynox. Write to support@lynox.ai.');
+		unmount(component!);
+		component = undefined;
+		setLocale('de');
+		await render(MANAGED);
+		expect(notice()).toBe('Eine höhere Grenze, als dein Tarif erlaubt, oder ein anderes HTTP-Limit stellt lynox ein. Schreib an support@lynox.ai.');
+	});
+
+	it('the plan pill stands alone, without a note beside it', async () => {
+		await render(MANAGED);
+		expect(target.textContent).toContain(`${t('settings.workspace.limits.pill_tier')}:`);
+		expect(target.textContent).not.toContain('Caps managed by your plan');
+		expect(target.textContent).not.toContain('Contact support@lynox.ai to adjust.');
+		setLocale('de');
+		await settle();
+		expect(target.textContent).not.toContain('Caps werden von deinem Managed-Plan verwaltet');
+	});
+
 	it('a value above the plan\'s ceiling is refused before saving', async () => {
 		await render(MANAGED);
 		type(dailyInput(), '30');

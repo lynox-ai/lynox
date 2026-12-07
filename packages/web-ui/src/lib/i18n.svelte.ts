@@ -230,7 +230,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'cost_limits.save_failed':     { de: 'Speichern fehlgeschlagen.',                    en: 'Save failed.' },
 	'cost_limits.loading':         { de: 'Lädt …',                                       en: 'Loading …' },
 	'cost_limits.load_failed':     { de: 'Daten konnten nicht geladen werden.',          en: 'Could not load data.' },
-	'cost_limits.hard.managed_notice':    { de: 'Verwaltetes Konto — Kontingente werden über den Support angepasst:',             en: 'Managed account — quotas are adjusted via support:' },
+	'cost_limits.hard.managed_notice':    { de: 'Eine höhere Grenze, als dein Tarif erlaubt, oder ein anderes HTTP-Limit stellt lynox ein. Schreib an', en: 'A higher limit than your plan allows, or a different HTTP limit, is set by lynox. Write to' },
 	// Voice settings page (PRD-SETTINGS-REFACTOR Phase 3)
 	'voice.title':         { de: 'Sprache',                                                          en: 'Voice' },
 	'voice.subtitle':      { de: 'Spracheingabe (STT) und -ausgabe (TTS) konfigurieren.',            en: 'Configure speech input (STT) and output (TTS).' },
@@ -2588,7 +2588,6 @@ const translations: Record<string, Record<Locale, string>> = {
 	'settings.workspace.limits.stale_nonpositive_env': { de: 'Dein gespeicherter Wert von {own} liegt nicht über 0 und gilt darum nicht. Es gilt {ceiling}, der Höchstwert, den die Umgebungsvariable {var} hier erlaubt; du kannst einen tieferen Wert setzen. Speicherst du die Seite, wird der alte Wert entfernt.', en: 'Your saved value of {own} is not above 0, so it does not apply. {ceiling} applies, the most that the environment variable {var} allows here; you can set a lower value. Saving this page removes the old value.' },
 	'settings.workspace.limits.default_holds': { de: 'Ohne eigenen Wert gilt hier {default}.', en: 'Without a value of your own, {default} applies here.' },
 	'settings.workspace.limits.not_positive': { de: 'Gib einen Betrag über 0 ein, oder lass das Feld leer.', en: 'Enter an amount above 0, or leave the field empty.' },
-	'settings.workspace.limits.pill_managed_note':  { de: 'Caps werden von deinem Managed-Plan verwaltet. Anpassung über support@lynox.ai.', en: 'Caps managed by your plan. Contact support@lynox.ai to adjust.' },
 	'settings.workspace.limits.disabled_managed_tooltip': { de: 'Von deinem Managed-Plan vorgegeben. Anpassung über support@lynox.ai.', en: 'Set by your Managed plan. Contact support@lynox.ai to adjust.' },
 	'settings.workspace.updates': { de: 'Updates', en: 'Updates' },
 	'settings.workspace.updates_desc': { de: 'Beim Engine-Start nach neuen Versionen suchen', en: 'Check for new versions at engine startup' },

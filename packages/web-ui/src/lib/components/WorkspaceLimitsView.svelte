@@ -232,7 +232,6 @@
 							<span class="text-text-muted">{t('settings.workspace.limits.pill_tier')}:</span>
 							<span class="font-mono">{hardLimits.tier}</span>
 						</span>
-						<span class="text-text-muted self-center">{t('settings.workspace.limits.pill_managed_note')}</span>
 					{/if}
 				</div>
 			</section>
@@ -335,12 +334,10 @@
 		</section>
 
 		{#if managed}
-			<!-- Item 8: a managed plan raises its quotas (the HTTP limit, a cap above the plan's)
+			<!-- A managed plan raises its quotas (the HTTP limit, a cap above the plan's)
 			     through support; the CTA is the actionable path for those. -->
 			<section class="border-t border-border pt-6 text-sm text-text-muted">
-				<p>{t('cost_limits.hard.managed_notice')}
-					<a href="mailto:support@lynox.ai" class="text-accent-text underline">support@lynox.ai</a>
-				</p>
+				<p>{t('cost_limits.hard.managed_notice')} <a href="mailto:support@lynox.ai" class="text-accent-text underline">support@lynox.ai</a>.</p>
 			</section>
 		{/if}
 		<!-- Save row — every tier: on a managed plan it saves the spending caps only. -->

@@ -28,7 +28,7 @@ import { noticeLanguage } from '../core/notice-language.js';
 import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
 import { MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { containsUntrustedMarker } from '../core/data-boundary.js';
-import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
+import { MANAGED_USER_WRITABLE_CONFIG, readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
 import { ApprovalStore, type ApprovalFiling } from '../core/approval-store.js';
@@ -8955,6 +8955,18 @@ describe('LynoxHTTPApi', () => {
           }
         });
 
+        it('the write gate lets exactly these fields through on a managed plan', () => {
+          // A key added to the gate must be added here on purpose.
+          expect([...MANAGED_USER_WRITABLE_CONFIG].sort()).toEqual([
+            'api_base_url', 'balanced_model', 'bugsink_enabled', 'bulk_runs_enabled', 'changeset_review',
+            'context_cost_log', 'custom_endpoints', 'debug_wire_capture', 'default_tier', 'disabled_tools',
+            'display_name', 'effort_level', 'escalation_mail', 'experience', 'greeting',
+            'knowledge_graph_enabled', 'llm_mode', 'max_context_window_tokens', 'max_daily_cost_usd',
+            'max_monthly_cost_usd', 'max_session_cost_usd', 'memory_auto_scope', 'memory_extraction',
+            'openai_model_id', 'provider', 'routing_mode', 'thinking_mode', 'tier_preset', 'tier_set', 'tts_voice',
+          ]);
+        });
+
         for (const field of COST_FIELDS) {
           it(`PUT stores ${field} below the plan's ceiling`, async () => {
             repayRateWindow();
@@ -9039,6 +9051,7 @@ describe('LynoxHTTPApi', () => {
         it('PUT refuses an own cap that is not above 0', async () => {
           managedPlan();
           vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', '25');
+          await stored({ ...DEFAULT_STORED });
           const before = (await saveCalls()).length;
           for (const value of [0, -1]) {
             repayRateWindow();

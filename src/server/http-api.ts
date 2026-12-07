@@ -1084,7 +1084,7 @@ function blockedForAgentPrompt(name: string): boolean {
  * search/OAuth hijacking, and so on. Allowlist (not blocklist) so future
  * config fields fail closed.
  */
-const MANAGED_USER_WRITABLE_CONFIG = new Set([
+export const MANAGED_USER_WRITABLE_CONFIG: ReadonlySet<string> = new Set([
   'display_name',
   'experience',
   'thinking_mode',
