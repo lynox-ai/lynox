@@ -38,15 +38,16 @@ let i18n: typeof import('../i18n.svelte.js');
 let runPosts: number;
 
 /** How the send that starts the turn ends: thrown before any answer, or answered with a status. */
-type RunAnswer = { kind: 'network' } | { kind: 'status'; status: number; body: unknown };
+type RunAnswer = { kind: 'network' } | { kind: 'status'; status: number; body: unknown } | { kind: 'session'; status: number };
 
 function serve(answer: RunAnswer): void {
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
 		const url = String(input);
-		if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
+		if (url.endsWith('/sessions')) return answer.kind === 'session' ? json({ error: 'refused' }, answer.status) : json({ sessionId: 't1' });
 		if (url.endsWith('/run')) {
 			runPosts++;
 			if (answer.kind === 'network') throw new TypeError('Failed to fetch');
+			if (answer.kind === 'session') return json({});
 			return json(answer.body, answer.status);
 		}
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
@@ -112,9 +113,22 @@ describe('the line under a message whose send failed', () => {
 		expect(shown('chat.send_no_response')).toBe(false);
 	});
 
+	for (const status of [429, 500, 410]) {
+		it(`says not sent when the server answered ${status} to the request for a session`, async () => {
+			await failedTurn({ kind: 'session', status });
+			// No run was sent: the server's answer to the session request ended the turn.
+			expect(runPosts).toBe(0);
+			expect(theMessage()?.failed).toBe(true);
+			expect(theMessage()?.sendUnconfirmed).not.toBe(true);
+			expect(shown('chat.send_failed')).toBe(true);
+			expect(shown('chat.send_no_response')).toBe(false);
+		});
+	}
+
 	it('still says no response when the instance answered 502 without a code', async () => {
 		await failedTurn({ kind: 'status', status: 502, body: { error: 'Bad gateway' } });
 		expect(theMessage()?.failed).toBe(true);
+		expect(theMessage()?.noResponse).toBe(true);
 		expect(shown('chat.send_no_response')).toBe(true);
 		expect(shown('chat.send_failed')).toBe(false);
 	});

@@ -1674,7 +1674,8 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
  * A turn failed before the server answered the request that starts it: no connection, an
  * unreadable session answer, a request cut off. The server may or may not have the turn, so
  * the message is marked failed AND unconfirmed: it is never sent again without first asking
- * whether a turn is still running (`askBeforeResend`).
+ * whether a turn is still running (`askBeforeResend`). A session the server refused and a thread
+ * it reports deleted are answers: no run was sent, and the message is failed only.
  */
 function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false): void {
 	// Still the turn's thread: its own message is in the list (the list may have been rebuilt),
@@ -1694,6 +1695,9 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 	const shownFromSavedCopy = inTurnThread && turn.userMsg !== null && _hydratedLocal !== null
 		&& messages === _hydratedLocal;
 	const sameThread = ownMsg !== null || shownFromSavedCopy || (turn.userMsg === null && messages === turn.messages);
+	// Unconfirmed only when no answer came. A refused session or a deleted thread is the server's
+	// answer: no run was sent, so the message is not sent.
+	const unconfirmed = !threadDeleted && refusedStatus === null;
 	if (sameThread) {
 		let userMsg: ChatMessage | undefined = ownMsg ?? undefined;
 		if (!userMsg && queueId !== undefined) userMsg = messages.find((m) => m.role === 'user' && m.queueId === queueId);
@@ -1707,7 +1711,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		if (userMsg) {
 			userMsg.queued = false;
 			userMsg.failed = true;
-			userMsg.sendUnconfirmed = true;
+			userMsg.sendUnconfirmed = unconfirmed;
 			// A send cut at its bound got no answer, and is shown as such.
 			userMsg.noResponse = noAnswer;
 		}
@@ -1737,7 +1741,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		// so going back shows it, can send it again, and is not replaced by the server's shorter
 		// transcript (which never got it). Not when the turn's thread is the one on screen: what
 		// is shown there is what gets saved.
-		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg, noAnswer);
+		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg, noAnswer, unconfirmed);
 		return;
 	}
 	// Another turn is streaming in this thread by now: the screen and the queue are its.
@@ -1781,7 +1785,7 @@ function isSameTurn(a: ChatMessage, b: ChatMessage): boolean {
 }
 
 /** Mark a turn failed in a thread's saved copy, adding it when the copy predates it. */
-function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = false): void {
+function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = false, unconfirmed = true): void {
 	// A thread archived or deleted meanwhile stays gone.
 	if (_droppedThreads.has(threadId)) return;
 	const root = readPersistedRoot();
@@ -1794,7 +1798,7 @@ function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = 
 	const saved = list[i]!;
 	saved.queued = false;
 	saved.failed = true;
-	saved.sendUnconfirmed = true;
+	saved.sendUnconfirmed = unconfirmed;
 	// As on screen: a send cut at its bound got no answer, and is shown as such.
 	saved.noResponse = noAnswer;
 	const next = list[i + 1];
