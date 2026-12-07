@@ -110,14 +110,17 @@ function anotherProcessTakesOver(tid: string): void {
   expect(otherTriggers.claimLease(tid, 'other-process', new Date(Date.now() + 15 * 60_000).toISOString(), new Date().toISOString())).not.toBe('held');
 }
 
-function makeLoop(): { loop: WorkerLoop; notify: ReturnType<typeof vi.fn> } {
+function makeLoop(opts: { switchedOff?: boolean; byOperator?: boolean; language?: 'de' | 'en' } = {}): { loop: WorkerLoop; notify: ReturnType<typeof vi.fn> } {
   const notify = vi.fn(async () => {});
   const engine = {
     getTaskManager: () => tm,
     getRunHistory: () => history,
     getToolContext: () => ({ containment: null }),
-    getBulkLedger: () => ledger,
-    getBulkLedgerSwitchedOff: () => null,
+    getBulkLedger: () => (opts.switchedOff === true ? null : ledger),
+    getBulkLedgerSwitchedOff: () => (opts.switchedOff === true ? ledger : null),
+    // Who turned bulk runs off, where the test says: a stand-in without it reads as the owner.
+    ...(opts.byOperator === undefined ? {} : { bulkOffByOperator: () => opts.byOperator }),
+    ...(opts.language === undefined ? {} : { config: { language: opts.language } }),
     getApiStore: () => null,
     getSecretStore: () => null,
     getAuditLog: () => null,
@@ -280,6 +283,20 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop and its trigge
     expect(lostLease(err)).toBe(0);
   });
 
+  it('the loop that took the run over ends a run the other process halted because the lynox team turned bulk runs off as stopped, and tells no one', async () => {
+    // The other process's loop wrote the team's halt and told the owner; this one tells nobody again.
+    const { tid, runId } = readRun(effect);
+    read.ends = 'gone';
+    read.during = () => { new BulkLedger(other, null).haltPreview(runId, BULK_HALT_REASONS.bulkRunsOff); };
+    const err = silenceLog();
+    const { loop, notify } = makeLoop();
+    await tickUntilRecorded(loop);
+    expect(trig(tid).last_run_status).toBe('stopped');
+    expect(trig(tid).last_run_result).toBe(effect === 'bulk_preview' ? 'Bulk preview stopped: bulk runs turned off by the lynox team.' : 'Bulk judge stopped: bulk runs turned off by the lynox team.');
+    expect(notify).not.toHaveBeenCalled();
+    expect(lostLease(err)).toBe(0);
+  });
+
   it('a read that finds its run moved on after another process took the lease books nothing, tells no one and says so once', async () => {
     const { runId, tid } = readRun(effect);
     read.ends = 'gone';
@@ -326,5 +343,48 @@ describe('a bulk judge reading its run\'s targets and the trigger\'s run lease',
     const { loop } = makeLoop();
     await tickUntilRecorded(loop);
     expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.timeBudget);
+  });
+});
+
+/**
+ * Bulk runs turned off by the lynox team, not the owner (a pool instance restarted without the
+ * control plane's flag): the read's next tick halts the run with the team's reason, records its own
+ * result, and tells the owner alone, with the way to get bulk runs back.
+ */
+describe('a preview whose tick fires while the lynox team has turned bulk runs off', () => {
+  it('halts the run with the team\'s reason, records the result and tells only the owner, in English', async () => {
+    const { runId, tid } = readRun('bulk_preview');
+    const { loop, notify } = makeLoop({ switchedOff: true, byOperator: true });
+    await tickUntilRecorded(loop);
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.bulkRunsOff });
+    expect([trig(tid).last_run_status, trig(tid).last_run_result]).toEqual(['stopped', 'Bulk preview stopped: bulk runs turned off by the lynox team.']);
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(notify.mock.calls[0]![0]).toMatchObject({
+      title: '⏹ Preview stopped',
+      body: 'Bulk runs turned off by the lynox team. If they should work here again, write to support@lynox.ai.',
+      audience: 'owner',
+    });
+  });
+
+  it('tells the owner in German on a German instance', async () => {
+    readRun('bulk_preview');
+    const { loop, notify } = makeLoop({ switchedOff: true, byOperator: true, language: 'de' });
+    await tickUntilRecorded(loop);
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(notify.mock.calls[0]![0]).toMatchObject({
+      title: '⏹ Vorschau gestoppt',
+      body: 'Massenläufe vom lynox-Team ausgeschaltet. Sollen sie hier wieder laufen, schreib an support@lynox.ai.',
+      audience: 'owner',
+    });
+  });
+
+  it('the owner\'s own off stays the owner\'s stop, without a push', async () => {
+    const { runId, tid } = readRun('bulk_preview');
+    const { loop, notify } = makeLoop({ switchedOff: true, byOperator: false });
+    await tickUntilRecorded(loop);
+    expect(ledger.getStatus(runId)?.haltReason).toBe(BULK_HALT_REASONS.stoppedByOwner);
+    expect(trig(tid).last_run_result).toBe('Bulk preview stopped on your instruction.');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(notify).not.toHaveBeenCalled();
   });
 });

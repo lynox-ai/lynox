@@ -29,7 +29,7 @@ import { BULK_MAX_TARGET_BYTES, BulkForeignFile, BulkLinkOnTheWay, bulkKeyRel, h
 import { processUmask } from './workspace-rel.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, withinReadingBounds } from './html-tree.js';
-import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
+import { BULK_NOTICES, type BulkAtomicCause, type BulkNotices } from './bulk-notices.js';
 import { shopifyConsentBlock, shopifyProductWriteAccess } from './bulk-shopify.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
 import { sidecarReplaceMode, sidecarWriteModes } from './workspace-write-modes.js';
@@ -217,6 +217,12 @@ export interface BulkEffectDeps {
   /** A stop given in this process whose mark the ledger refused: read beside the mark. */
   stopMarkFailed?: () => boolean;
   /**
+   * Who the stop the run ends on came from: the owner (their stop, or their config turning bulk
+   * runs off), or the lynox team (`operator`: the control plane turned bulk runs off for a pool
+   * instance). Only the stored reason differs; the run ends the same way. The owner without one.
+   */
+  stopCause?: 'owner' | 'operator' | undefined;
+  /**
    * The run lease this loop works under: the trigger it executes and its holder id. Every record
    * the loop makes holds it in the same statement, and a loop that lost it ends as `displaced`
    * at once. Without one (a caller outside the worker), the records are not fenced.
@@ -295,6 +301,7 @@ async function applyRunEffect(
   const now = deps.now ?? Date.now;
   const heartbeatMs = deps.claimHeartbeatMs ?? BULK_CLAIM_HEARTBEAT_MS;
   const lease = deps.lease ?? null;
+  const byOperator = deps.stopCause === 'operator';
   // A refusal read off the run before any record: a loop that lost the lease meanwhile reads
   // what the loop holding it did, so it ends displaced like every record of it would.
   const refusedUnlessDisplaced = (out: BulkEffectOutcome): BulkEffectOutcome =>
@@ -626,17 +633,19 @@ async function applyRunEffect(
    *  on that resume, as planned, and counted then. */
   async function endStopped(): Promise<BulkEffectOutcome> {
     if (run!.atomic && ledger.listAppliedDesc(runId).length > 0) {
-      const rolled = await rollBack(ledger, writer!, run!, now, say, 'stopped', lease);
+      const rolled = await rollBack(ledger, writer!, run!, now, say, byOperator ? 'operator' : 'stopped', lease);
       if (rolled.status === 'displaced') return rolled;
       return { ...rolled, status: 'stopped' };
     }
     return haltStopped();
   }
 
-  /** Halt the run on the owner's stop without a rollback: it can be resumed like any other. */
+  /** Halt the run on the owner's stop without a rollback: it can be resumed like any other. A stop
+   *  that came from the lynox team turning bulk runs off is stored under its own reason. */
   function haltStopped(): BulkEffectOutcome {
-    if (ledger.halt(runId, BULK_HALT_REASONS.stoppedByOwner, lease) === 'lease') return displaced();
-    return { status: 'stopped', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.stoppedByOwner), say) };
+    const reason = byOperator ? BULK_HALT_REASONS.bulkRunsOff : BULK_HALT_REASONS.stoppedByOwner;
+    if (ledger.halt(runId, reason, lease) === 'lease') return displaced();
+    return { status: 'stopped', summary: summarize(ledger, runId, say.halted('apply', reason), say) };
   }
 
   /** One claimed target: what to record for it. */
@@ -728,7 +737,7 @@ async function applyRunEffect(
  */
 async function rollBack(
   ledger: BulkLedger, writer: TargetWriter, run: BulkRunForApply, now: () => number, say: BulkNotices,
-  cause: 'failed' | 'stopped' | 'time' = 'failed',
+  cause: BulkAtomicCause = 'failed',
   /** The loop's run lease: a rollback record that finds it gone ends the rollback as `displaced`. */
   lease: BulkLease | null = null,
 ): Promise<BulkEffectOutcome> {
@@ -775,13 +784,15 @@ async function rollBack(
   }
   // The reason names the cause: a stopped or timed-out run that read "could not be written"
   // would tell the owner a target failed when none did.
-  const reason = cause === 'stopped'
+  const reason = cause === 'operator'
+    ? (complete ? BULK_HALT_REASONS.atomicOffRolledBack : BULK_HALT_REASONS.atomicOffRollbackIncomplete)
+    : cause === 'stopped'
     ? (complete ? BULK_HALT_REASONS.atomicStoppedRolledBack : BULK_HALT_REASONS.atomicStoppedRollbackIncomplete)
     : cause === 'time'
       ? (complete ? BULK_HALT_REASONS.atomicTimeRolledBack : BULK_HALT_REASONS.atomicTimeRollbackIncomplete)
       : (complete ? BULK_HALT_REASONS.atomicRolledBack : BULK_HALT_REASONS.atomicRollbackIncomplete);
   if (ledger.setPhase(run.id, ['writing'], 'aborted', reason, lease) === 'lease') return displaced;
-  return { status: 'aborted', summary: summarize(ledger, run.id, say.atomicEnded(cause, complete), say) };
+  return { status: 'aborted', summary: summarize(ledger, run.id, say.atomicEnded(cause, complete, run.kind === 'undo'), say) };
 }
 
 // ── Target systems ────────────────────────────────────────────────────────────

@@ -442,6 +442,10 @@ export const BULK_HALT_REASONS = {
   atomicStoppedRollbackIncomplete: 'the owner stopped an atomic run, and rolling back the targets written before the stop did not complete',
   atomicTimeRolledBack: 'an atomic run used up its time budget; the targets written before were rolled back',
   atomicTimeRollbackIncomplete: 'an atomic run used up its time budget, and rolling back the targets written before did not complete',
+  // The lynox team turned bulk runs off for a pool instance (the control plane's flag, read at
+  // boot), not the owner: the run ends as the owner's stop ends it, under its own reason.
+  atomicOffRolledBack: 'the lynox team turned off bulk runs for this instance during an atomic run; the targets written before were rolled back',
+  atomicOffRollbackIncomplete: 'the lynox team turned off bulk runs for this instance during an atomic run, and rolling back the targets written before did not complete',
   unavailable: 'the target system is not available',
   credential: 'the access credential for this host cannot be attached',
   unauthorized: 'the host did not accept the stored credential',
@@ -451,6 +455,7 @@ export const BULK_HALT_REASONS = {
   // (`MARKUP_RULE_VERSION`, bulk-html.ts): an engine update changed the rule since the preview.
   markupRuleChanged: 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again',
   stoppedByOwner: 'the owner stopped the run',
+  bulkRunsOff: 'the lynox team turned off bulk runs for this instance',
   mandateEnded: 'the access that planned this run has ended before it was approved',
   unrecorded: 'a read for this run could not be recorded in the instance\'s log, so it was not sent',
   runUnrecorded: 'this run could not be recorded in the instance\'s log, so nothing was read or written',
