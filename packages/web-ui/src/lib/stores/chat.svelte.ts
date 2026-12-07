@@ -1707,7 +1707,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			userMsg.queued = false;
 			userMsg.failed = true;
 			userMsg.sendUnconfirmed = true;
-			// A send cut at its bound got no answer; it is not said to be not sent.
+			// A send cut at its bound got no answer, and is shown as such.
 			userMsg.noResponse = noAnswer;
 		}
 		let aIdx = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
@@ -1794,7 +1794,7 @@ function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = 
 	saved.queued = false;
 	saved.failed = true;
 	saved.sendUnconfirmed = true;
-	// As on screen: a send cut at its bound got no answer, and is not said to be not sent.
+	// As on screen: a send cut at its bound got no answer, and is shown as such.
 	saved.noResponse = noAnswer;
 	const next = list[i + 1];
 	if (next && next.role === 'assistant' && !next.content && !next.blocks?.length && !next.toolCalls?.length) {
@@ -2010,8 +2010,8 @@ function requeueHeldInThread(sid: string, turn: TurnStart, task: string, files: 
  *  at most; then it is failed, for a tap. */
 const TURN_KEY_MAX_WAITS = 30;
 
-/** How long one send of a turn waits for the headers of its answer. Only that wait: once the
- *  headers are in, the answer's body (the run's stream) has its own handling. */
+/** How long one send of a turn waits for the headers of its answer. The answer's body (the run's
+ *  stream) has its own handling. */
 export const RUN_SEND_HEADERS_MS = 60_000;
 
 /** The same bound for a send that carries files: their upload is part of the wait. */
@@ -2172,8 +2172,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// The sends made here (the first, and the one again after a lost session, a rate limit or a
 	// provider error) each end when the headers of their answer do not come in RUN_SEND_HEADERS_MS,
 	// or RUN_SEND_HEADERS_FILES_MS when they carry files, whose upload is part of the wait. Such a
-	// send then fails as one without an answer (RunSendTimeoutError). Once the headers are in,
-	// nothing here cuts the body.
+	// send then fails as one without an answer (RunSendTimeoutError). The bound applies to the wait
+	// for the headers.
 	const headersMs = files !== undefined && files.length > 0 ? RUN_SEND_HEADERS_FILES_MS : RUN_SEND_HEADERS_MS;
 	const sendRun = async (): Promise<Response> => {
 		const own = new AbortController();

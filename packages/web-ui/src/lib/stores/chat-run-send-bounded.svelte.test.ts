@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // The sends that start a turn. Each is cut when the headers of its answer do not come within a
 // bound (a longer one when it carries files), and a rate limit's wait before the one send again is
-// capped. Once an answer's headers are in, its stream is not cut by the bound.
+// capped. The bound applies to the wait for an answer's headers.
 
 type Store = typeof import('./chat.svelte.js');
 
