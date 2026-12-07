@@ -404,10 +404,8 @@
 						{/if}
 					{:else if onBuiltInProvider(profile) && isOwnerSession()}
 						<div class="border-t border-border px-4 py-3">
-							<PresetClientForm profileId={profile.id} connectHref={notYetConnected(profile) && !connectOff(profile) ? connectHref(getApiBase(), profile.id) : null} />
-							{#if notYetConnected(profile) && connectOff(profile)}
-								<p class="mt-3 border-t border-border pt-3 text-sm text-text-muted" data-testid="api-connect-off">{connectOffText(profile, 'first')}</p>
-							{/if}
+							<PresetClientForm profileId={profile.id} connectHref={notYetConnected(profile) && !connectOff(profile) ? connectHref(getApiBase(), profile.id) : null}
+								connectOff={notYetConnected(profile) && connectOff(profile) ? connectOffText(profile, 'first') : null} />
 						</div>
 					{:else if notYetConnected(profile) && profile.reader_client_withheld === false && profile.reader_may_connect !== false && connectOff(profile)}
 						<!-- Where the first connect of the person who set it up would stand: the engine would refuse it. -->

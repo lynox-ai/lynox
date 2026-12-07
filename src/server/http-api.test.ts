@@ -23994,6 +23994,27 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       }
     });
 
+    // Only `switched_off` gives way to the self-hosted text: any other cause is named as it is.
+    it.each([
+      ['not_set_up', 'the lynox team has to fix this'],
+      ['unconfirmed', 'could not confirm'],
+      ['not_this_store', 'start the connection again'],
+    ])('%s on a self-hosted instance keeps its own text', async (why, part) => {
+      repayRateWindow();
+      const { cookie } = await arrange();
+      mockExchangeToken.mockResolvedValue(refusedExchange);
+      exchangePassFor.standIn = async () => why;
+      connectOff.standIn = 'self_hosted';
+      try {
+        const page = await (await call(signed(good()), cookie)).text();
+        expect(page.toLowerCase()).toContain(part);
+        expect(page).not.toContain('run by lynox');
+      } finally {
+        exchangePassFor.standIn = null;
+        connectOff.standIn = null;
+      }
+    });
+
     // The switch is read first, so a self-hosted instance with it off is refused as `switched_off`:
     // the page names the cause no switch changes, not the lynox team.
     it('switched off on a self-hosted instance: the self-hosting text', async () => {

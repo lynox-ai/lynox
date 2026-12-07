@@ -2288,9 +2288,9 @@ export function storeAttachRefusal(refusal: string): StoreAttachRefusal | null {
 
 /**
  * Whether the switch of {@link storeExchangePassFor}'s step 0 is on, read at each call. The one
- * reading of it: the exchange asks it, and so does the session that decides whether the system
- * prompt names the store preset (`core/session.ts`). The prompt only follows it; the exchange
- * is the boundary.
+ * reading of it: the exchange asks it, and so do the session that decides whether the system
+ * prompt names the store preset (`core/session.ts`) and {@link storeConnectOff}, which names the
+ * cause on the pages. Those only follow it; the exchange is the boundary.
  */
 export function shopifyExchangeSwitchOn(): boolean {
   const sw = process.env['LYNOX_SHOPIFY_EXCHANGE'];

@@ -323,6 +323,13 @@ describe('a store connect the engine would refuse, whatever it carries', () => {
 		expect(q('api-connect-first')).toBeNull();
 	});
 
+	it('the owner, no secret saved, switched off: no sentence, the form is the step before', async () => {
+		serve('owner', [{ ...shop, connect_off: 'switched_off' }], false);
+		await render();
+		expect(q('api-connect-off')).toBeNull();
+		expect(q('api-connect-first-link')).toBeNull();
+	});
+
 	it('the owner, the same in English', async () => {
 		(await import('../i18n.svelte.js')).setLocale('en');
 		serve('owner', [{ ...shop, connect_off: 'switched_off' }]);

@@ -14,8 +14,9 @@
 
 	// `connectHref`: the engine's connect route for this profile, given by the page only while the
 	// profile has no grant and no revocation of one to show; with the secret saved, the form then
-	// offers the first connect right below the app credentials.
-	let { profileId, connectHref = null }: { profileId: string; connectHref?: string | null } = $props();
+	// offers the first connect right below the app credentials. `connectOff`: the sentence that
+	// stands there instead, when the engine would refuse that connect after the sign-in.
+	let { profileId, connectHref = null, connectOff = null }: { profileId: string; connectHref?: string | null; connectOff?: string | null } = $props();
 
 	interface ClientState {
 		preset: string;
@@ -46,6 +47,8 @@
 	const secretInputShown = $derived(client !== null && (!client.client_secret_set || replacing || idDiffers));
 	// Not while another app is being entered: the connect would use the stored one.
 	const connectFirst = $derived(connectHref !== null && client !== null && client.client_secret_set && !secretInputShown);
+	// Where the first connect would stand, and only there.
+	const connectOffShown = $derived(connectOff !== null && client !== null && client.client_secret_set && !secretInputShown);
 	const canSave = $derived(
 		client !== null && !saving && clientId.trim() !== '' && (secretInputShown ? clientSecret.trim() !== '' : true),
 	);
@@ -202,6 +205,8 @@
 				<a href={connectHref} data-sveltekit-reload data-testid="api-connect-first-link"
 					class="inline-block rounded-[var(--radius-sm)] bg-accent/10 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/15">{t('apis.connect_first')}</a>
 			</div>
+		{:else if connectOffShown}
+			<p class="border-t border-border pt-3 text-sm text-text-muted" data-testid="api-connect-off">{connectOff}</p>
 		{/if}
 	</div>
 {/if}
