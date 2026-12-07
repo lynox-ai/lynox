@@ -910,7 +910,7 @@ interface OutboundEffectField {
 // not normalize cleanly; a bulk run never plans one (`externalTargetKey`).
 const WOO = (resource: string): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}/\\d+$`);
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
-const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'];
+const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
 
 /**
@@ -929,8 +929,8 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // On save WooCommerce derives a product's stock status from its quantity, its backorders and
   // whether it manages stock, and a change of status runs the hook its back-in-stock notices
   // (and plugins) send customer mail from. `inventory_delta` changes the quantity under another
-  // name; `type` sets the status for external and grouped products. A variation is saved the
-  // same way and runs its own hook.
+  // name; `in_stock` sets the status in the older API versions; `type` sets it for external and
+  // grouped products. A variation is saved the same way and runs its own hook.
   { path: WOO('products'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
   { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
   { host: 'api.bexio.com', path: /^\/4\.0\/banking\/payments\/[^/]+$/, fields: 'any', effect: 'money', says: 'bexio pays this amount out on this date' },

@@ -641,7 +641,8 @@ describe('applying an external run', () => {
     for (const i of [0, 1]) s.items.set(`/wp-json/wc/v3/products/${String(i)}`, { id: i, name: `Item ${String(i)}`, price: '12.00', stock_quantity: 0, updated_at: 't0' });
     const restore = serve(s);
     try {
-      const c = client({ contract: mintBulkContract(HOST, [woo(0), woo(1)]) });
+      // A connected account: the measured form is what this run writes under, not the probed way.
+      const c = client({ contract: mintBulkContract(HOST, [woo(0), woo(1)]), connectedAccount: () => true });
       const runId = await approvedRun([{ target: woo(0), after: { price: '15' } }, { target: woo(1), after: { stock_quantity: 5 } }], c);
       // The plan already holds the stock target as invalid; the approval covers the other.
       expect(targetErrors(runId)).toEqual(['effect_field']);
@@ -655,6 +656,9 @@ describe('applying an external run', () => {
       expect(await c.write(woo(1), 'PATCH', { stock_quantity: 5 })).toEqual({ kind: 'not_granted' });
       expect(await c.write(woo(1), 'PATCH', { stock_status: 'instock' })).toEqual({ kind: 'not_granted' });
       expect(s.requests).toEqual([]);
+      // The control: the same target with a field off the table goes out under the same contract.
+      expect(await c.write(woo(1), 'PATCH', { price: '9' })).toEqual({ kind: 'ok', value: undefined });
+      expect(s.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['PATCH /wp-json/wc/v3/products/1']);
     } finally {
       restore();
     }
