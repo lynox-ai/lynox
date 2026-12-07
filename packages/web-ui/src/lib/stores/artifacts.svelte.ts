@@ -1,5 +1,6 @@
 import { getApiBase } from '../config.svelte.js';
 import { t } from '../i18n.svelte.js';
+import type { LoadFailureSink } from '../load-failed.js';
 
 export type ArtifactType = 'html' | 'mermaid' | 'svg' | 'markdown' | 'csv' | 'tsv' | 'json' | 'text';
 
@@ -43,12 +44,14 @@ export async function loadArtifacts(): Promise<void> {
 	}
 }
 
-export async function getArtifact(id: string): Promise<Artifact | null> {
+/** One artifact, or `null` when it could not be read, with why handed to `failed`. Never rejects. */
+export async function getArtifact(id: string, failed?: LoadFailureSink): Promise<Artifact | null> {
 	try {
 		const res = await fetch(`${getApiBase()}/artifacts/${id}`);
 		if (res.ok) return (await res.json()) as Artifact;
-	} catch {
-		// non-critical
+		failed?.(res.status);
+	} catch (e) {
+		failed?.(e);
 	}
 	return null;
 }
