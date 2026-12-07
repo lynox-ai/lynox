@@ -206,6 +206,18 @@ describe('the exchange pass is minted in one place, for the connect callback alo
     expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\)\)/g) ?? []).toHaveLength(2);
   });
 
+  it('the cause a store connect ends in is asked by the profile list and the callback\'s page alone, and decides nothing there', () => {
+    const callers = sources(SRC)
+      .filter((p) => /\bstoreConnectOff\(\)/.test(readFileSync(p, 'utf-8').replace('export function storeConnectOff()', '')))
+      .map((p) => relative(SRC, p).replace(/\\/g, '/'))
+      .sort();
+    expect(callers).toEqual(['server/http-api.ts']);
+    const api = readFileSync(join(SRC, 'server/http-api.ts'), 'utf-8');
+    expect(api.match(/\bstoreConnectOff\(\)/g) ?? []).toHaveLength(2);
+    // On the callback it only renames a refusal: the pass is asked before it, and a refusal stays one.
+    expect(api).toContain("exchangeRefused = got === 'switched_off' && storeConnectOff() === 'self_hosted' ? 'self_hosted' : got;");
+  });
+
   it('only the connect callback asks for an exchange pass', () => {
     // A call, not a mention: doc comments name the function in two more files.
     const callers = sources(SRC)
