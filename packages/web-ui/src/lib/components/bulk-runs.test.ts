@@ -746,6 +746,9 @@ describe('going on from a run that halted', () => {
 		});
 		expect(bulkHaltText(at('consecutiveFailures', { targetSystem: 'data_store' }), true, DE, true)?.cause)
 			.toBe('Dreimal hintereinander liess sich ein Ziel oder eine Seite der Liste nicht lesen.');
+		// The step points to the preview the page shows above it (U-573).
+		expect(bulkHaltText(at('consecutiveFailures'), true, DE, true)?.before).toBe('Prüfe in der Vorschau die Ziele mit Fehler, bevor du weitermachst.');
+		expect(bulkHaltText(at('consecutiveFailures'), true, EN, true)?.before).toBe('Check the targets with an error in the preview before you continue.');
 	});
 
 	it('keeps the engine\'s reason on a run past its plan, which halts on the same keys for writes', () => {
