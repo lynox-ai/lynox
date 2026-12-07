@@ -105,7 +105,7 @@ import { CONSENT_UNRECOGNISED } from '../contract/prompt.js';
 import { decideConsent } from '../core/consent-ask.js';
 import { APPROVAL_PURGE_AFTER_MS, approvalQueueEnabled, type DecideAction, type DecideResult } from '../core/approval-store.js';
 import { withoutForeignMarks } from '../core/foreign-marks.js';
-import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, type DisplayNameOf, type SetupMarks } from '../core/approval-view.js';
+import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, threadRunActive, type DisplayNameOf, type SetupMarks } from '../core/approval-view.js';
 import type { ApprovalStore } from '../core/approval-store.js';
 import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
@@ -11841,9 +11841,16 @@ export class LynoxHTTPApi {
       const displayNameOf = this.#displayNameReader();
       const threads = this.engine?.getThreadStore() ?? null;
       const containment = this.engine?.getToolContext().containment ?? null;
-      const threadOf = (threadId: string): { createdBy: string | null; contained: boolean } | undefined => {
+      // A run that is still at work in the thread keeps "change in chat" out of it
+      // (`threadRunActive`); asked once per thread, as several cards can share one.
+      const runs = this.engine?.getRunHistory() ?? null;
+      const runActiveIn = new Map<string, boolean>();
+      const threadOf = (threadId: string): { createdBy: string | null; contained: boolean; runActive: boolean } | undefined => {
         const thread = threads?.getThread(threadId);
-        return thread === undefined ? undefined : { createdBy: thread.created_by, contained: threadIsContained(containment, threadId) };
+        if (thread === undefined) return undefined;
+        let runActive = runActiveIn.get(threadId);
+        if (runActive === undefined) { runActive = threadRunActive(runs, threadId); runActiveIn.set(threadId, runActive); }
+        return { createdBy: thread.created_by, contained: threadIsContained(containment, threadId), runActive };
       };
       const now = Date.now();
       const cards = entries.map((entry) => {
