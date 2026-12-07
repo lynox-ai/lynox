@@ -92,10 +92,22 @@ describe('a field diff of two right-to-left values', () => {
 		await render();
 		expect(target.querySelector('[data-testid="bulk-before"]')?.tagName).toBe('SPAN');
 		expect(isolated('bulk-before')).toEqual({ tag: 'BDI', text: OLD });
+		const after = target.querySelector<HTMLElement>('[data-testid="bulk-after"]')!;
+		expect(after.tagName).toBe('SPAN');
+		expect(after.classList.contains('text-text-subtle')).toBe(true);
 		expect(isolated('bulk-after')).toEqual({ tag: 'BDI', text: NEW });
 	});
 
-	it('keeps the arrow outside both isolated values, between them', async () => {
+	it('isolates a new value whose hidden characters are marked, marks and all', async () => {
+		targets = [{ ...written(false), diff: { kind: 'fields', fields: [{ field: 'seo_title', before: OLD, after: 'עו\u00adלם 34' }] }, hiddenAdds: [{ field: 'seo_title', codePoints: [0x00ad] }] } as BulkTarget];
+		await render();
+		const after = target.querySelector<HTMLElement>('[data-testid="bulk-after"]')!;
+		expect([...after.children].map((el) => el.tagName)).toEqual(['BDI']);
+		expect(after.firstElementChild!.textContent).toBe(after.textContent);
+		expect(after.firstElementChild!.children.length).toBeGreaterThan(0);
+	});
+
+	it('puts the arrow outside both bdi, after the old value and before the new one in the DOM', async () => {
 		await render();
 		const before = target.querySelector<HTMLElement>('[data-testid="bulk-before"] > bdi')!;
 		const after = target.querySelector<HTMLElement>('[data-testid="bulk-after"] > bdi')!;
