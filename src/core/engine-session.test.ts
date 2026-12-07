@@ -823,7 +823,6 @@ describe('Engine + Session (Orchestrator)', () => {
 
     it('names the language the user wrote in, in the marker of that turn', async () => {
       const { session } = await createEngineAndSession();
-      mockSend.mockResolvedValue('ok');
       await session.run('What should I check before raising my prices by 5 %?');
       expect(mockSend).toHaveBeenLastCalledWith(
         expect.stringMatching(/^\[Now: [^\]\n]*; message written in English\]\n\nWhat should I check/),
@@ -862,7 +861,6 @@ describe('Engine + Session (Orchestrator)', () => {
       const engine = new Engine({ language: 'fr' } as import('../types/index.js').LynoxConfig);
       await engine.init();
       const session = engine.createSession();
-      mockSend.mockResolvedValue('ok');
       await session.run('What should I check before raising my prices by 5 %?');
       expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*Z\]\n\nWhat should/), expect.anything());
     });
