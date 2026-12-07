@@ -134,12 +134,20 @@ describe('the note\'s lines', () => {
 		expect(owner.linkKey).toBeUndefined();
 	});
 
-	it('an own cap on a managed plan gives the reason alone', () => {
+	it('an own cap on a managed plan names the limits page, like on any tier', () => {
 		const plan = budgetNoteLines({ ...daily, own: true }, 'plan', false, now, 'de');
 		expect(plan.reasonKey).toBe('chat.note.budget.own_daily');
-		expect(plan.nextKey).toBeUndefined();
-		expect(plan.href).toBeUndefined();
-		expect(plan.linkKey).toBeUndefined();
+		expect(plan).toMatchObject({ nextKey: 'chat.note.budget.own_next_self', href: LIMITS_PAGE, linkKey: 'chat.note.budget.link_limits' });
+	});
+
+	it('the plan\'s own cap on a managed plan still names no step', () => {
+		for (const cap of ['daily', 'monthly'] as const) {
+			const plan = budgetNoteLines({ ...daily, cap }, 'plan', false, now, 'en');
+			expect(plan.reasonKey).toBe(`chat.note.budget.${cap}`);
+			expect(plan.nextKey).toBeUndefined();
+			expect(plan.href).toBeUndefined();
+			expect(plan.linkKey).toBeUndefined();
+		}
 	});
 });
 

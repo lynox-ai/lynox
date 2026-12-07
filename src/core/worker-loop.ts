@@ -336,12 +336,11 @@ const WORKER_MAX_COST_USD = 15;
 
 /**
  * Whether the owner can raise these caps under Settings → Limits: where the owner's own value is
- * the cap that holds (up to the ceiling), except on a managed plan, whose page does not offer the
- * caps; and on a self-hosted instance where no environment variable sets a ceiling.
+ * the cap that holds (up to the ceiling), on every tier, a managed plan included; and on a
+ * self-hosted instance where no environment variable sets a ceiling.
  */
 function canRaiseBudget(caps: readonly BudgetCapName[]): boolean {
   const tier = readEnvAlias('LYNOX_BILLING_TIER');
-  if (cpSuppliesLLMKey(tier)) return false;
   return caps.every(cap => budgetCapIsOwn(cap) || (!isHostedInstance(tier) && !budgetCapSetByEnv(cap)));
 }
 /**

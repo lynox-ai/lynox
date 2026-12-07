@@ -1079,7 +1079,7 @@ function blockedForAgentPrompt(name: string): boolean {
 
 /**
  * Config fields a managed-tier user can change via PUT /api/config. Everything
- * else (cost caps, OAuth client ids, search/embedding/backup config, etc.) is
+ * else (HTTP and mail limits, OAuth client ids, search/embedding/backup config, etc.) is
  * CP-managed — letting a customer flip those would allow billing-drain,
  * search/OAuth hijacking, and so on. Allowlist (not blocklist) so future
  * config fields fail closed.
@@ -1160,6 +1160,12 @@ const MANAGED_USER_WRITABLE_CONFIG = new Set([
   // (`LYNOX_FEATURE_BULK_RUNS`, `core/bulk-switch.ts`); the owner's `true` opens nothing
   // without it, so the field can only take bulk runs AWAY from the owner's own instance.
   'bulk_runs_enabled',
+  // The owner's own spending caps. They can only LOWER the plan's caps: the engine applies the
+  // lower of the plan's ceiling and the own value (`costCapState`), and the PUT handler refuses a
+  // value above the ceiling (400) before it is stored. Raising a cap stays the plan's.
+  'max_session_cost_usd',
+  'max_daily_cost_usd',
+  'max_monthly_cost_usd',
   // Not here: `background_model`. On a managed pool tier a tenant cannot set or change
   // it: it is not tenant-writable until the published description of the operator's
   // worker routing covers a tenant's own choice. Self-host and BYOK are not behind this
@@ -9124,8 +9130,8 @@ export class LynoxHTTPApi {
           : limitsMod.getHardLimits(),
       };
       // The spending caps' ceilings and who sets them, so the limits page can say that an own
-      // value holds only below them. Not on a managed plan, whose page does not offer the caps.
-      if (!isManagedTier) redacted['cost_caps'] = costCapViews(effectiveConfig, tier ?? undefined, config);
+      // value holds only below them. On a managed plan too: its owner can lower the plan's caps.
+      redacted['cost_caps'] = costCapViews(effectiveConfig, tier ?? undefined, config);
       // Whose session asks, as in `/api/approvals`. `PUT /api/config` is the owner's, so the
       // settings pages show a mandate the values as text instead of fields it cannot save.
       redacted['viewer'] = approvalScopeOf(this._principalOf(req))?.viewer ?? 'none';
@@ -9487,25 +9493,25 @@ export class LynoxHTTPApi {
         delete bodyObj['confirm_custom_endpoint'];
       }
       // An own spending cap sent as null is cleared, so the ceiling applies again: the schema
-      // takes numbers only, so the null is held here and applied at the merge below. Not on a
-      // managed plan, whose caps the lock gate keeps.
+      // takes numbers only, so the null is held here and applied at the merge below. On every
+      // tier, a managed plan included: there the plan's ceiling applies again.
       const tierForCaps = readEnvAlias('LYNOX_BILLING_TIER');
       const clearedCostCaps: string[] = [];
-      if (!cpSuppliesLLMKey(tierForCaps)) {
-        for (const cap of COST_CAP_NAMES) {
-          const field = COST_CAP_FIELDS[cap];
-          if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
-        }
+      for (const cap of COST_CAP_NAMES) {
+        const field = COST_CAP_FIELDS[cap];
+        if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
       }
       const parsed = LynoxUserConfigSchema.safeParse(body);
       if (!parsed.success) {
         errorResponse(res, 400, `Invalid config: ${parsed.error.issues.map(i => i.message).join(', ')}`);
         return;
       }
-      // An own spending cap: at most the ceiling the environment sets, and above 0. Only a CHANGE
-      // is checked, like the fields above: a stored value above a ceiling set later does not
-      // hold anyway (the lower one does) and must not block saving everything else.
-      if (!cpSuppliesLLMKey(tierForCaps)) {
+      // An own spending cap: at most the ceiling the environment (on a managed plan, the plan) sets,
+      // and above 0. Only a CHANGE is checked, like the fields above: a stored value above a
+      // ceiling set later does not hold anyway (the lower one does) and must not block saving
+      // everything else. Before the managed lock gate, so a value it refuses is a 400 naming the
+      // ceiling, not a 403.
+      {
         const stored = readUserConfig();
         for (const cap of COST_CAP_NAMES) {
           const field = COST_CAP_FIELDS[cap];
@@ -9577,7 +9583,7 @@ export class LynoxHTTPApi {
         }
       }
       // Managed-pool tiers (cpSuppliesLLMKey): CP locks provider +
-      // cost-caps + integrations. Starter BYOK is NOT gated here — customer
+      // HTTP/mail limits + integrations (own spending caps only lower the plan's). Starter BYOK is NOT gated here — customer
       // owns their LLM, owns their config. The Web UI re-sends every field on
       // every save (PRD-SETTINGS-REFACTOR Principle 6), so we can't reject
       // non-allowlist fields outright — compare each against the *effective*

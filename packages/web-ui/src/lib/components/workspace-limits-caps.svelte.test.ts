@@ -249,10 +249,58 @@ describe('one line under each field, whatever its siblings have', () => {
 		expect(target.querySelector('#wl-cap-session-note')?.textContent?.trim()).toBe('Without a value of your own, $50.00 applies here.');
 	});
 
-	it('on a managed plan no line stands under the fields, and no subtitle points to one', async () => {
-		await render({ managed: 'managed', cost_caps: PLAN_DAILY });
-		expect(dailyNote().textContent?.trim()).toBe('');
-		expect(target.querySelector('#wl-cap-session-note')?.textContent?.trim()).toBe('');
-		expect(target.textContent).not.toContain('An empty field means the value below it applies.');
+});
+
+describe('on a managed plan', () => {
+	const PLAN_CAPS = {
+		session: { ceiling_usd: 50, source: 'plan', variable: null, default_usd: null },
+		daily: { ceiling_usd: 25, source: 'plan', variable: null, default_usd: null },
+		monthly: { ceiling_usd: 500, source: 'plan', variable: null, default_usd: null },
+	};
+	const MANAGED = { managed: 'managed', cost_caps: PLAN_CAPS, max_http_requests_per_hour: 300, capabilities: { hard_limits: { tier: 'managed', contact_for_quotas: true } } };
+
+	function httpInput(): HTMLInputElement {
+		return target.querySelector<HTMLInputElement>('input[max="100000"]')!;
+	}
+
+	it('the spending fields are open, each with the plan\'s line under it, and the subtitle stands', async () => {
+		await render(MANAGED);
+		for (const name of ['session', 'daily', 'monthly']) {
+			expect(target.querySelector<HTMLInputElement>(`input[aria-describedby="wl-cap-${name}-note"]`)!.disabled, name).toBe(false);
+		}
+		expect(dailyNote().textContent?.trim()).toBe('Your plan allows at most $25.00 here. You can set a lower value.');
+		expect(target.querySelector('#wl-cap-session-note')?.textContent?.trim()).toBe('Your plan allows at most $50.00 here. You can set a lower value.');
+		expect(target.querySelector('#wl-cap-monthly-note')?.textContent?.trim()).toBe('Your plan allows at most $500.00 here. You can set a lower value.');
+		expect(target.textContent).toContain('The most this instance may spend on AI. An empty field means the value below it applies.');
+	});
+
+	it('the HTTP field stays closed, with the plan\'s tooltip', async () => {
+		await render(MANAGED);
+		expect(httpInput().disabled).toBe(true);
+		expect(httpInput().closest('label')?.getAttribute('title')).toBe(t('settings.workspace.limits.disabled_managed_tooltip'));
+		expect(dailyInput().closest('label')?.hasAttribute('title')).toBe(false);
+	});
+
+	it('a value above the plan\'s ceiling is refused before saving', async () => {
+		await render(MANAGED);
+		type(dailyInput(), '30');
+		expect(dailyNote().textContent?.trim()).toBe('$30.00 is above the $25.00 your plan allows here. Enter at most $25.00, or leave the field empty to use $25.00.');
+		expect(saveButton().disabled).toBe(true);
+		await save();
+		expect(puts).toEqual([]);
+	});
+
+	it('saves the spending caps alone: the HTTP limit, which the plan sets, is not sent', async () => {
+		await render(MANAGED);
+		type(dailyInput(), '10');
+		await save();
+		expect(puts).toHaveLength(1);
+		expect(puts[0]).toEqual({ max_daily_cost_usd: 10, max_session_cost_usd: null, max_monthly_cost_usd: null });
+	});
+
+	it('a stored value above the plan\'s ceiling loads empty, with the line that says it does not apply', async () => {
+		await render({ ...MANAGED, max_daily_cost_usd: 40 });
+		expect(dailyInput().value).toBe('');
+		expect(dailyNote().textContent?.trim()).toBe('Your saved value of $40.00 is above the $25.00 your plan allows here, so it does not apply. $25.00 applies; you can set a lower value. Saving this page removes the old value.');
 	});
 });

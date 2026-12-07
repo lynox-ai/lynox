@@ -22,6 +22,8 @@ let component: Record<string, unknown> | undefined;
 let trailStatus = 200;
 let trailDown = false;
 let trailPending = false;
+/** The billing tier `/api/config` names: false on a self-hosted instance. */
+let managedTier: string | false = false;
 
 beforeEach(() => {
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -29,7 +31,7 @@ beforeEach(() => {
 		if (u.includes('/access-trail') && trailDown) throw new TypeError('network down');
 		if (u.includes('/access-trail') && trailPending) return new Promise<Response>(() => {});
 		if (u.includes('/access-trail')) return new Response(JSON.stringify({ entries: [], before: null, complete: true }), { status: trailStatus });
-		if (u.endsWith('/config')) return new Response(JSON.stringify({ managed: false }), { status: 200 });
+		if (u.endsWith('/config')) return new Response(JSON.stringify({ managed: managedTier }), { status: 200 });
 		return new Response(JSON.stringify({}), { status: 200 });
 	}));
 	// The index asks for the viewport to hide mobile-only items; a desktop width here.
@@ -46,6 +48,7 @@ afterEach(() => {
 	trailDown = false;
 	trailPending = false;
 	trailStatus = 200;
+	managedTier = false;
 });
 
 async function render(): Promise<void> {
@@ -101,6 +104,17 @@ describe('the instance log item in settings', () => {
 		await render();
 		expect(hrefs()).not.toContain('/app/settings/account/access-log');
 		expect(hrefs(), 'the control: the index itself is there').toContain('/app/settings/account/security');
+	});
+});
+
+// The limits page is the owner's on every tier: on a managed plan it lowers the plan's spending caps.
+describe('the limits item in settings', () => {
+	it.each([['self-host', false], ['hosted', 'hosted'], ['managed', 'managed'], ['managed_pro', 'managed_pro']] as const)('is shown on %s', async (_name, tier) => {
+		managedTier = tier;
+		await render();
+		expect(hrefs()).toContain('/app/settings/workspace/limits');
+		// The control: a self-host-only item next to it follows its tier.
+		expect(hrefs().includes('/app/settings/workspace/backups')).toBe(tier === false);
 	});
 });
 

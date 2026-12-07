@@ -652,8 +652,9 @@ function probeManagedTier(): Promise<void> {
 
 /**
  * Whose session it is, for the next step of a note on a message the spending cap blocked
- * (`budget-note.ts`): a mandate's session names the owner, a managed plan names no step, and
- * anyone else is `self`, who gets the limits page only on a self-hosted instance. Null while the
+ * (`budget-note.ts`): a mandate's session names the owner, a managed plan names a step only for
+ * a cap the owner set, and anyone else is `self`, who gets the limits page on a self-hosted
+ * instance or for an own cap. Null while the
  * tier is not known yet.
  */
 export function getBudgetAudience(): BudgetAudience | null {

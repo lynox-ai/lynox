@@ -121,7 +121,7 @@ export interface PersistentCaps {
   sessionCapUSD?: number | undefined;
   dailyCapUSD?: number | undefined;
   monthlyCapUSD?: number | undefined;
-  /** The caps with a ceiling an environment variable sets. */
+  /** The caps with a ceiling an environment variable sets (on a managed plan without one, its fixed default). */
   setByEnv?: readonly BudgetCapName[] | undefined;
   /** The caps where the owner's own value, below any ceiling, is the one that holds. */
   ownCaps?: readonly BudgetCapName[] | undefined;

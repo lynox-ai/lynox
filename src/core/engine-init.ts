@@ -36,7 +36,7 @@ import { ifReturned, ifStored, InstanceWriteUnrecorded, withInstanceWriteAs, typ
 import { ALL_NAMESPACES } from '../types/index.js';
 import { INSTANCE_WRITE_SITES } from './mandate-tool-lock.js';
 import type { KnowledgeStoreResult } from '../types/index.js';
-import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps, type BudgetCapName, type PersistentCaps } from './session-budget.js';
+import { configurePersistentBudget, isPersistentBudgetUnverifiable, describeSetCaps, defaultCapUSD, type BudgetCapName, type PersistentCaps } from './session-budget.js';
 import { describeConnectionTokens } from './profile-secret-view.js';
 import { cpSuppliesLLMKey } from '../contract/vocab.js';
 import { readEnvAlias } from './env.js';
@@ -110,8 +110,8 @@ const COST_CAP_FIELD = {
 
 /**
  * One cap as it applies: the ceiling the environment sets (on a control-plane instance its plan,
- * on a self-hosted one its operator), the owner's own value from the config, and which of the two
- * holds. The lower one holds: an own value can only take the cap down, never above the ceiling.
+ * on a self-hosted one its operator; on a managed plan without one, the fixed default), the
+ * owner's own value from the config, and which of the two holds. The lower one holds: an own value can only take the cap down, never above the ceiling.
  * Without a ceiling the own value alone holds, as before ceilings existed.
  */
 export interface CostCapState {
@@ -135,13 +135,13 @@ const COST_CAP_CEILING: Readonly<Record<CostCapName, () => number | undefined>> 
 };
 
 export function costCapState(userConfig: LynoxUserConfig, cap: CostCapName): CostCapState {
-  const ceilingUSD = COST_CAP_CEILING[cap]();
-  // On a managed plan the plan's caps hold alone: its settings do not offer the caps, so an own
-  // value carried in (a migration import, a project config) could not be changed there. Unlike
-  // before, a config value no longer stands in where the plan sets no ceiling; the control plane
-  // is expected to set all three on every tier (`env-registry.ts`: emitted always, for all tiers). Under a ceiling, an own value not above 0 is no own value: the settings
-  // refuse it, and one carried in must not stop every run. Without a ceiling it keeps its meaning.
-  const raw = cpSuppliesLLMKey(readEnvAlias('LYNOX_BILLING_TIER')) ? undefined : ownValue(userConfig[COST_CAP_FIELD[cap]]);
+  // On a managed plan the plan sets every cap: where the environment names none, the fixed default
+  // is its ceiling, so an own value can take a cap down there too but never lift it above what
+  // held without one. Elsewhere a cap without a ceiling is the owner's own value alone. Under a
+  // ceiling, an own value not above 0 is no own value: the settings refuse it, and one carried in
+  // must not stop every run. Without a ceiling it keeps its meaning.
+  const ceilingUSD = COST_CAP_CEILING[cap]() ?? (cpSuppliesLLMKey(readEnvAlias('LYNOX_BILLING_TIER')) ? defaultCapUSD(cap) : undefined);
+  const raw = ownValue(userConfig[COST_CAP_FIELD[cap]]);
   const ownUSD = raw !== undefined && ceilingUSD !== undefined && !(raw > 0) ? undefined : raw;
   if (ownUSD === undefined) return { ceilingUSD, ownUSD, appliesUSD: ceilingUSD, ownHolds: false };
   if (ceilingUSD === undefined || ownUSD < ceilingUSD) return { ceilingUSD, ownUSD, appliesUSD: ownUSD, ownHolds: true };

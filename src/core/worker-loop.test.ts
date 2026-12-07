@@ -2437,6 +2437,32 @@ describe('WorkerLoop', () => {
         expect(recorded).not.toContain('Einstellungen → Limits');
       });
 
+      it('on a managed plan an own cap below the plan\'s is named as the owner\'s own, with the way to raise it', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] });
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], true, true));
+        expect(recorded).toContain('Dein eigenes Tagesbudget war fast aufgebraucht.');
+        expect(recorded).toContain('Einstellungen → Limits');
+      });
+
+      it('on a managed plan the plan\'s own cap still names no step', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'] });
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false));
+        expect(recorded).not.toMatch(/Dein eigenes|Einstellungen → Limits/);
+      });
+
+      it('on a managed plan a run that acts for a mandate gets neither "your own" nor the way to raise the owner\'s cap', async () => {
+        vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+        onTestFinished(() => { vi.stubEnv('LYNOX_BILLING_TIER', ''); });
+        const task = makeTask({ id: 'task-mandate', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'TEST-GRANT-EVA' });
+        const { recorded } = await stopUnder({ dailyCapUSD: 15, setByEnv: ['daily'], ownCaps: ['daily'] }, 0.22, undefined, task);
+        expect(recorded).toContain(WORKER_NOTICES.de.budgetCutWaitWayOut(['daily'], false, false));
+        expect(recorded).not.toMatch(/Dein eigenes|Your own|Einstellungen → Limits|Settings → Limits/);
+      });
+
       it('the session ceiling, not the budget, set the grant: the way out stays "split it"', async () => {
         // $14.78 of daily room, but a $4 session ceiling: the run was too big for one run.
         const { recorded } = await stopUnder({ dailyCapUSD: 15, sessionCapUSD: 4 });
