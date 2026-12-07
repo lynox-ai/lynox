@@ -104,7 +104,7 @@ describe('a field diff of two right-to-left values', () => {
 		const after = target.querySelector<HTMLElement>('[data-testid="bulk-after"]')!;
 		expect([...after.children].map((el) => el.tagName)).toEqual(['BDI']);
 		expect(after.firstElementChild!.textContent).toBe(after.textContent);
-		expect(after.firstElementChild!.children.length).toBeGreaterThan(0);
+		expect(after.querySelectorAll(':scope > bdi [data-testid="bulk-hidden-mark"]')).toHaveLength(1);
 	});
 
 	it('puts the arrow outside both bdi, after the old value and before the new one in the DOM', async () => {
