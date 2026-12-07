@@ -76,7 +76,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -3684,19 +3684,23 @@ export class LynoxHTTPApi {
   }
 
   /**
-   * Whether `principal` may not read the words of `trigger`: a plan on a workflow that is not saved
-   * carries the words of the chats its workflow ran from (its title, the workflow's name, its
-   * instruction), so where one of those chats is one `principal` may not read, by the rule
-   * GET /api/workflows leaves such runs out by (`_unreadableChats`), the trigger routes answer the
-   * row without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed:
-   * what cannot be read hides the words. `known.workflow` is the definition the caller already read.
+   * Whether `principal` may not read the words of `trigger`: a plan carries the words of the chats
+   * that wrote it and its workflow, and a plan on a workflow that is not saved those of the chats
+   * its workflow ran from (its title, the workflow's name, its instruction), so where one of those
+   * chats is one `principal` may not read, by the rule GET /api/workflows leaves such runs out by
+   * (`_unreadableChats`), or a chat that wrote them is gone, the trigger routes answer the row
+   * without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed: what
+   * cannot be read hides the words. `known.workflow` is the definition the caller already read.
    * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
   private _planChatUnreadable(principal: RequestPrincipal, trigger: TriggerRecord, known?: { workflow: PlannedPipeline | undefined }): boolean {
     if (isOwnerPrincipal(principal)) return false;
     let history: PlanOriginReads | null | undefined;
     try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
-    return planChatUnreadable(trigger, history, (chats) => this._unreadableChats(principal, chats), known);
+    return planChatUnreadable(trigger, history, {
+      unreadable: (chats) => this._unreadableChats(principal, chats),
+      gone: (chats) => chatsGone(this.engine?.getThreadStore(), chats),
+    }, known);
   }
 
   /** `shaped`, a trigger route's answer for `trigger`, without the words `principal` may not read. */

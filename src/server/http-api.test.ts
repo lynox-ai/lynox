@@ -392,6 +392,8 @@ vi.mock('../core/engine.js', () => ({
       // No workflow run in this history: every id is a chat's own (register 1112).
       getPipelineRunOrigins: () => new Map(),
       getPipelineOriginChats: () => [],
+      // No chat wrote a plan or a workflow here: a plan reads whole to its readers (`planChatUnreadable`).
+      getContentChats: () => [],
       getRecentRuns: mockHistoryGetRecentRuns,
       searchRuns: mockHistorySearchRuns,
       getRun: mockHistoryGetRun,

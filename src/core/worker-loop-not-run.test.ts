@@ -88,6 +88,8 @@ function makeEngine(tm: TaskManager, session: Session, language?: string): Engin
     getAuditLog: vi.fn(() => ({ record: vi.fn() })),
     getToolContext: vi.fn(() => ({ containment: null })),
     getEngineDb: () => null,
+    // No chat wrote these plans: the people with access read them by their title (`planChatUnreadable`).
+    getRunHistory: vi.fn(() => ({ getWorkflowExact: () => undefined, getWorkflowOriginChats: () => [], getPipelineRunOrigins: () => new Map(), getContentChats: () => [] })),
   } as unknown as Engine;
 }
 

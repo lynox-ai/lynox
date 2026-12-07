@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import type { EngineDb } from './engine-db.js';
 import { isMandateTag, isOwnerPrincipal, planAuthorshipOfWorkflow, principalTag, type RequestPrincipal } from './request-principal.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
+import { dropContentChats, readContentChats, recordContentChat } from './content-chats.js';
 import { mandateTouched, nextWorkflowStamp, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
 
 /**
@@ -159,8 +160,18 @@ export class WorkflowStore {
    * author would read as the owner. The creator is written by the INSERT alone. A re-save
    * leaves it, so a mandate that changes someone else's workflow becomes its editor and never
    * its creator; a mandate's re-save sets the editor, anyone else's leaves it.
+   *
+   * `contentChat` is the chat the save comes from, recorded with the row in the same transaction
+   * (`content-chats.ts`); a save from no chat records none.
    */
-  upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }): void {
+  upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, contentChat?: string | undefined): void {
+    this.db.transaction(() => {
+      this._upsertRow(row, author, ts);
+      recordContentChat(this.db, 'workflow', row.id, contentChat);
+    })();
+  }
+
+  private _upsertRow(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }): void {
     const by = authorColumns(author);
     this.db.prepare(`
       INSERT INTO workflows (id, name, description, definition_json, is_template, source_run_id, status, created_at, updated_at,
@@ -217,9 +228,9 @@ export class WorkflowStore {
    * pasted text can be edited or dropped by whoever pastes it, so a mark taken from there would
    * protect nothing. A copy that must carry another's mark needs a path on the server.
    */
-  upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string): void {
+  upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string, contentChat?: string | undefined): void {
     this.db.transaction(() => {
-      this.upsert(row, author);
+      this.upsert(row, author, undefined, contentChat);
       const src = this.authorship(sourceId);
       if (src === undefined) return;
       const mark = src.mandateEditor !== null
@@ -444,7 +455,21 @@ export class WorkflowStore {
   remove(id: string): boolean {
     const target = this._resolveWriteId(id);
     if (target === null) return false;
-    return this.db.prepare('DELETE FROM workflows WHERE id = ?').run(target).changes > 0;
+    return this._delete(target);
+  }
+
+  /** Delete the row `id` and the chats recorded for it, in one transaction: a later workflow
+   *  under the same id starts without them. */
+  private _delete(id: string): boolean {
+    return this.db.transaction(() => {
+      dropContentChats(this.db, 'workflow', id);
+      return this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id).changes > 0;
+    })();
+  }
+
+  /** The chats that wrote into the workflow with exactly this id (`content-chats.ts`). Throws what the read throws. */
+  contentChats(id: string): string[] {
+    return readContentChats(this.db, 'workflow', id);
   }
 
   /**
@@ -470,8 +495,7 @@ export class WorkflowStore {
    * only for `!isTemplate`), so this never removes a library template.
    */
   dropExecuted(id: string): boolean {
-    const res = this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id);
-    return res.changes > 0;
+    return this._delete(id);
   }
 
   /**

@@ -23,6 +23,7 @@ import type { EngineDb } from './engine-db.js';
 import { WorkflowStore, type ContentMigrationCounts, type WorkflowAuthorship, type WorkflowGrantRow } from './workflow-store.js';
 import { migratePipelineBlob, CURRENT_PIPELINE_SCHEMA_VERSION } from './pipeline-schema-migration.js';
 import { TriggerStore } from './trigger-store.js';
+import type { ContentChatKind } from './content-chats.js';
 import { TaskStore, taskRecordToRow } from './task-store.js';
 import { HISTORY_MARKERS_DDL } from './history-markers.js';
 import { deletedChatGuardDdl, dropDeletedChatGuardDdl } from './deleted-chat-guard.js';
@@ -3509,6 +3510,17 @@ export class RunHistory {
   }
 
   /**
+   * The chats that wrote into the plan or workflow with exactly this id (`content-chats.ts`):
+   * with the chats a workflow's runs started from, the chats whose reader decides whether the
+   * plan shows its words (`planChatUnreadable`). Throws what the read throws, so a caller that
+   * cannot tell hides the words. Without engine.db none: no plan or workflow is stored then, so
+   * there are no words to keep, as {@link getWorkflowExact} reads none.
+   */
+  getContentChats(kind: ContentChatKind, rowId: string): string[] {
+    return (kind === 'workflow' ? this._workflowStore?.contentChats(rowId) : this._triggerStore?.contentChats(rowId)) ?? [];
+  }
+
+  /**
    * The chat a pipeline run was started from, by its exact id: `null` for a run no chat
    * started (or an older row), `undefined` for no such run. Not part of {@link getPipelineRun},
    * whose row the run API sends as it is.
@@ -3599,8 +3611,10 @@ export class RunHistory {
    *  makes. Required, so no caller can leave it out (`WorkflowStore.upsert`). `copiedFrom` names
    *  the workflow whose steps this one copies; the copy then carries that workflow's mandate mark
    *  (`WorkflowStore.upsertCopy`). Pass it only when the server knows the source itself; a
-   *  workflow imported from text or saved from what a session did carries its saver's mark alone. */
-  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string): void {
+   *  workflow imported from text or saved from what a session did carries its saver's mark alone.
+   *  `contentChat` is the chat the save comes from (`chatThreadOf`), recorded with the row
+   *  (`content-chats.ts`); a save from no chat leaves it out. */
+  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: string | undefined): void {
     // Fail-closed contract validation at the save chokepoint (Slice B / D2):
     // every producer (save_workflow, plan_task, the Slice-C edit tool) routes
     // through here, so a contract-governed workflow with an unconstrained
@@ -3651,8 +3665,8 @@ export class RunHistory {
       sourceRunId: null,
     };
     const store = this._requireWorkflowStore();
-    if (copiedFrom === undefined) store.upsert(row, author);
-    else store.upsertCopy(row, author, copiedFrom);
+    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat);
+    else store.upsertCopy(row, author, copiedFrom, contentChat);
   }
 
   /** Move 1 (PRD §4.1): forward-migrate every stored workflow-definition blob to
@@ -3845,6 +3859,8 @@ export class RunHistory {
     createdMandateId?: string | undefined;
     /** Principal tag of whoever supplied `confirmedAt`. */
     confirmedBy?: string | undefined;
+    /** The chat the trigger is created from (`content-chats.ts`); absent for a create no chat makes. */
+    contentChat?: string | undefined;
   }): void {
     this._requireTriggerStore().insert(params);
   }
@@ -3891,6 +3907,8 @@ export class RunHistory {
     modelTier?: ModelTier | null | undefined;
     /** See `TriggerStore.updateFields`: the mark of the turn that edits the instruction. */
     editedUntrusted?: string | null | undefined;
+    /** See `TriggerStore.updateFields`: the chat the edit of the instruction comes from. */
+    contentChat?: string | undefined;
   }, opts?: { scopeFilter?: Array<{ type: string; id: string }> | undefined; leaseHolder?: string | undefined }): boolean {
     return this._requireTriggerStore().updateFields(id, params, opts);
   }

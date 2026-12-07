@@ -5,6 +5,7 @@ import type { TriggerRecord, TriggerSource, TriggerEffect, TriggerStatus, BulkTr
 import type { DeliveryCase, DeliveryDetail, DeliverySummary } from './notification-router.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { PLAN_PAUSE_SQL_FN, planPauseOn } from './plan-pause.js';
+import { dropContentChats, readContentChats, recordContentChat } from './content-chats.js';
 import { recipientConfirmDigest, recipientsConfirmable, type RecipientConfirmOutcome } from './recipient-confirm.js';
 
 /**
@@ -599,10 +600,19 @@ export class TriggerStore {
     return hits.length === 1 ? hits[0]!.id : null;
   }
 
-  /** Exact-id delete (mirrors legacy `deleteTrigger`, which is exact-id). */
+  /** Exact-id delete (mirrors legacy `deleteTrigger`, which is exact-id). The chats recorded for
+   *  the trigger go in the same transaction: a later trigger under the same id starts without them. */
   remove(id: string): boolean {
     if (id === '') return false;
-    return this.db.prepare('DELETE FROM triggers WHERE id = ?').run(id).changes > 0;
+    return this.db.transaction(() => {
+      dropContentChats(this.db, 'trigger', id);
+      return this.db.prepare('DELETE FROM triggers WHERE id = ?').run(id).changes > 0;
+    })();
+  }
+
+  /** The chats that wrote into the trigger with exactly this id (`content-chats.ts`). Throws what the read throws. */
+  contentChats(id: string): string[] {
+    return readContentChats(this.db, 'trigger', id);
   }
 
   /**
@@ -645,7 +655,17 @@ export class TriggerStore {
     createdMandateId?: string | undefined;
     /** Principal tag of whoever supplied `confirmedAt` — only the owner does. */
     confirmedBy?: string | undefined;
+    /** The chat the trigger is created from (`content-chats.ts`), recorded in the same
+     *  transaction; absent for a create no chat makes. */
+    contentChat?: string | undefined;
   }): void {
+    this.db.transaction(() => {
+      this._insertRow(params);
+      recordContentChat(this.db, 'trigger', params.id, params.contentChat);
+    })();
+  }
+
+  private _insertRow(params: Omit<Parameters<TriggerStore['insert']>[0], 'contentChat'>): void {
     this.upsert({
       id: params.id,
       title: params.title,
@@ -925,6 +945,9 @@ export class TriggerStore {
     /** What the turn that edits the instruction had taken in (`describeTurnUntrusted`), or
      *  null/absent for a clean one. Read only with a title/description edit; it only ever adds. */
     editedUntrusted?: string | null | undefined;
+    /** The chat the edit comes from (`content-chats.ts`). Recorded only with a title/description
+     *  edit that changed the row, in the same transaction; absent for an edit no chat makes. */
+    contentChat?: string | undefined;
   }, opts?: {
     scopeFilter?: Array<{ type: string; id: string }> | undefined;
     /** Only while this holder holds the trigger's run lease, checked in the same statement. */
@@ -1007,7 +1030,12 @@ export class TriggerStore {
       where.push('lease_holder = ?');
       values.push(opts.leaseHolder);
     }
-    return this.db.prepare(`UPDATE triggers SET ${sets.join(', ')} WHERE ${where.join(' AND ')}`).run(...values).changes > 0;
+    const writesWords = params.title !== undefined || params.description !== undefined;
+    return this.db.transaction(() => {
+      const changed = this.db.prepare(`UPDATE triggers SET ${sets.join(', ')} WHERE ${where.join(' AND ')}`).run(...values).changes > 0;
+      if (changed && writesWords) recordContentChat(this.db, 'trigger', id, params.contentChat);
+      return changed;
+    })();
   }
 
   /** S3f write-cutover: record a run result DIRECTLY on engine.db, mirroring the

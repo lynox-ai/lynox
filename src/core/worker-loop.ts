@@ -16,7 +16,7 @@ import { recipientsConfirmable } from './recipient-confirm.js';
 import { errorText, errorTextReduced, FixedTextError, processErrorText, scheduleInLog } from './error-egress.js';
 import { liveIn } from './mandate-ends.js';
 import { containThreadFrom, threadIsContained } from './containment.js';
-import { chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
+import { chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
@@ -2350,7 +2350,7 @@ export class WorkerLoop {
    * trigger routes, `planChatUnreadable`; fail-closed). The owner keeps the title; a push to one
    * person alone names the plan for that person (`#planNameFor`).
    */
-  #planNameForGrants(task: Pick<TriggerRecord, 'title' | 'effect' | 'pipeline_id'>): string {
+  #planNameForGrants(task: Pick<TriggerRecord, 'id' | 'title' | 'effect' | 'pipeline_id'>): string {
     return this.#planNameFor(task, undefined);
   }
 
@@ -2362,12 +2362,12 @@ export class WorkerLoop {
    * Whoever a run is for (its planner, its starter, the one it asks) is judged as a reader too: a
    * person with access becomes one by switching an owner's plan on, without reading its chat.
    */
-  #planNameFor(task: Pick<TriggerRecord, 'title' | 'effect' | 'pipeline_id'>, reader: RequestPrincipal | undefined): string {
+  #planNameFor(task: Pick<TriggerRecord, 'id' | 'title' | 'effect' | 'pipeline_id'>, reader: RequestPrincipal | undefined): string {
     return this.#planHiddenFrom(task, reader) ? WORKER_NOTICES[noticeLanguage(this.engine.config?.language)].unsharedChatPlan : task.title;
   }
 
   /** Whether {@link #planNameFor} names the plan otherwise than by its title for `reader`. */
-  #planHiddenFrom(task: Pick<TriggerRecord, 'effect' | 'pipeline_id'>, reader: RequestPrincipal | undefined): boolean {
+  #planHiddenFrom(task: Pick<TriggerRecord, 'id' | 'effect' | 'pipeline_id'>, reader: RequestPrincipal | undefined): boolean {
     if (reader !== undefined && isOwnerPrincipal(reader)) return false;
     let history: ReturnType<Engine['getRunHistory']> | undefined;
     try { history = this.engine.getRunHistory(); } catch { history = undefined; }
@@ -2376,7 +2376,7 @@ export class WorkerLoop {
       if (reader !== undefined) return chatsReaderCannotRead(reader, history, containment, this.engine.getThreadStore(), chats);
       return history ? chatsNotEveryGrantReads(history, containment, chats) : new Set(['']);
     };
-    return planChatUnreadable(task, history, unreadable);
+    return planChatUnreadable(task, history, { unreadable, gone: (chats) => chatsGone(this.engine.getThreadStore(), chats) });
   }
 
   /**

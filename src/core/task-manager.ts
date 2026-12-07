@@ -240,6 +240,9 @@ export interface TaskCreateParams {
   createdMandateId?: string | undefined;
   /** Principal tag of whoever supplied `confirmedAt` — only ever the owner. */
   confirmedBy?: string | undefined;
+  /** The chat the create comes from (`chatThreadOf`): a trigger records it as a chat that wrote
+   *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
+  contentChat?: string | undefined;
 }
 
 export interface TaskUpdateParams {
@@ -264,6 +267,9 @@ export interface TaskUpdateParams {
   /** What the editing turn had taken in (`describeTurnUntrusted`). On a trigger whose title or
    *  description this changes, anything but `none` is recorded as its mark; it never clears one. */
   untrusted?: UntrustedCause | undefined;
+  /** The chat the edit comes from (`chatThreadOf`). On a trigger whose title or description this
+   *  changes, it is recorded as a chat that wrote its words (`content-chats.ts`). */
+  contentChat?: string | undefined;
 }
 
 /** Whether a trigger with this effect starts an agent session, the only kind of run a
@@ -438,6 +444,7 @@ export class TaskManager {
         createdBy: params.createdBy,
         createdMandateId: params.createdMandateId,
         confirmedBy: params.confirmedAt ? params.confirmedBy : undefined,
+        contentChat: params.contentChat,
       });
 
       return this.history.getTrigger(id)!;
@@ -671,8 +678,10 @@ export class TaskManager {
         scheduleCron?: string | null | undefined;
         modelTier?: ModelTier | null | undefined;
         editedUntrusted?: string | null | undefined;
+        contentChat?: string | undefined;
       } = {};
       if (params.title !== undefined) triggerUpdate.title = params.title;
+      if (params.contentChat !== undefined) triggerUpdate.contentChat = params.contentChat;
       if (params.untrusted !== undefined && params.untrusted !== 'none') triggerUpdate.editedUntrusted = params.untrusted;
       if (params.modelTier !== undefined) {
         // Clearing is allowed on any trigger; setting only where a run would read it.

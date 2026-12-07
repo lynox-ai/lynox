@@ -7,6 +7,7 @@ import { inferPipelineMode } from '../../orchestrator/human-in-the-loop.js';
 import { parseAndValidatePortable, PortableImportError } from '../../core/workflow-portable.js';
 import { getErrorMessage } from '../../core/utils.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
+import { chatThreadOf } from './private-thread.js';
 
 interface ImportWorkflowInput {
   block?: string | undefined;
@@ -203,7 +204,8 @@ export const importWorkflowTool: ToolEntry<ImportWorkflowInput> = {
     try {
       const workflowId = planned.id;
       withInstanceWrite(agent, { site: 'import_workflow#create', kind: 'create', store: 'workflows', target: () => [['workflow', workflowId]], main: ['pipeline'] }, (w) => {
-        w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal), ifReturned);
+        // The chat it is imported in wrote its words (`content-chats.ts`).
+        w.run('pipeline', () => runHistory.insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent)), ifReturned);
         w.created('pipeline', workflowId);
       });
     } catch (err: unknown) {

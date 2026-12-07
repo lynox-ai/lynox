@@ -133,6 +133,7 @@ function makeHarness(o?: {
     getWorkflowExact: () => ({ id: 'wf-asks', template: false }),
     getWorkflowOriginChats: () => ['c-origin'],
     getPipelineRunOrigins: () => new Map<string, string>(),
+    getContentChats: (): string[] => [],
   };
 
   // In the module cache, as `worker-loop-stop.test.ts` does: a trigger in the store would have

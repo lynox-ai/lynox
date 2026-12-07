@@ -2,40 +2,84 @@ import type { PlannedPipeline } from '../types/pipeline.js';
 import type { TriggerRecord } from '../types/index.js';
 import { containedThreads, type Containment } from './containment.js';
 import { isOwnerPrincipal, ownedBy, type RequestPrincipal } from './request-principal.js';
+import type { ContentChatKind } from './content-chats.js';
 
-/** The reads of the run history the rule needs: a workflow's definition and the chats its runs started from. */
+/** The reads of the run history the rule needs: a workflow's definition, the chats its runs
+ *  started from, and the chats that wrote a plan or a workflow (`content-chats.ts`). */
 export interface PlanOriginReads {
   getWorkflowExact(id: string): PlannedPipeline | undefined;
   getWorkflowOriginChats(workflowId: string): string[];
   getPipelineRunOrigins(ids: readonly string[]): Map<string, string>;
+  getContentChats(kind: ContentChatKind, rowId: string): string[];
+}
+
+/**
+ * How a reader reads chats. `unreadable` names the chats of a list the reader may not read (the
+ * rule a run's origin is judged by). `gone` names those no chat stands under any more (deleted,
+ * or never one): a chat that wrote a plan's words and is gone cannot be checked, so it counts as
+ * one the reader may not read. Only the chats that wrote the words are judged by `gone`; a run's
+ * origin chat keeps the rule it had.
+ */
+export interface PlanChatReader {
+  unreadable(chatIds: readonly string[]): ReadonlySet<string>;
+  gone(chatIds: readonly string[]): ReadonlySet<string>;
 }
 
 /**
  * Whether a reader may not read the words of `trigger` (its title, its workflow's name, its
- * instruction). A plan on a workflow that is not saved carries the words of the chats its workflow
- * ran from, so where one of those chats is one the reader may not read (`unreadable` names them),
- * the words stay from that reader. A saved workflow is the tenant's: its plan reads whole. Only a
- * plan that runs a workflow is judged. Fail-closed: no history, or a read that fails, hides the
- * words. `known.workflow` is the definition the caller already read.
+ * instruction). A plan carries the words of the chats that wrote it (`content-chats.ts`), and a
+ * plan on a workflow carries those of the chats that wrote the workflow and of the chats its
+ * workflow ran from. Where one of those chats is one the reader may not read (`reader.unreadable`),
+ * or a chat that wrote the words is gone (`reader.gone`), the words stay from that reader. A saved
+ * workflow is the tenant's: its chats and runs do not count, the plan's own chats still do. Every
+ * plan is judged, whatever it does. Fail-closed: no history, or a read that fails, hides the words.
+ * A plan from before the chats that wrote it were recorded is judged by its workflow's runs alone.
+ * `known.workflow` is the definition the caller already read.
  *
  * The one rule for every place that hands a plan's words to someone other than the owner: the
  * trigger routes (GET /api/triggers and the routes that write a plan) and the worker loop's pushes
  * to the people with access.
  */
 export function planChatUnreadable(
-  trigger: Pick<TriggerRecord, 'effect' | 'pipeline_id'>,
+  trigger: Pick<TriggerRecord, 'id' | 'effect' | 'pipeline_id'>,
   history: PlanOriginReads | null | undefined,
-  unreadable: (chatIds: readonly string[]) => ReadonlySet<string>,
+  reader: PlanChatReader,
   known?: { workflow: PlannedPipeline | undefined },
 ): boolean {
-  if (trigger.effect !== 'run_workflow' || !trigger.pipeline_id) return false;
   try {
     if (!history) return true;
-    const workflow = known !== undefined ? known.workflow : history.getWorkflowExact(trigger.pipeline_id);
-    if (workflow?.template === true) return false;
-    return unreadable(history.getWorkflowOriginChats(trigger.pipeline_id)).size > 0;
+    const wrote = [...history.getContentChats('trigger', trigger.id)];
+    const ran: string[] = [];
+    if (trigger.effect === 'run_workflow' && trigger.pipeline_id) {
+      const workflow = known !== undefined ? known.workflow : history.getWorkflowExact(trigger.pipeline_id);
+      if (workflow?.template !== true) {
+        wrote.push(...history.getContentChats('workflow', trigger.pipeline_id));
+        ran.push(...history.getWorkflowOriginChats(trigger.pipeline_id));
+      }
+    }
+    if (wrote.length > 0) {
+      const chats = [...new Set(wrote)];
+      if (reader.gone(chats).size > 0 || reader.unreadable(chats).size > 0) return true;
+    }
+    return ran.length > 0 && reader.unreadable([...new Set(ran)]).size > 0;
   } catch {
     return true;
+  }
+}
+
+/**
+ * The chats of `chatIds` no chat stands under: deleted, or never one. Every one of them when
+ * there is no thread store to ask, or the read fails (fail-closed).
+ */
+export function chatsGone(
+  threads: { getThread(id: string): unknown } | null | undefined,
+  chatIds: readonly string[],
+): Set<string> {
+  if (!threads) return new Set(chatIds);
+  try {
+    return new Set(chatIds.filter((id) => id === '' || threads.getThread(id) == null));
+  } catch {
+    return new Set(chatIds);
   }
 }
 

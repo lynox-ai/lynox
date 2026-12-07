@@ -78,7 +78,7 @@ import type { CostGuardConfig } from '../types/index.js';
  *  bound its steps (`workflow-stamp.ts`); the stamp's own tests are in workflow-stamp.test.ts. */
 const STAMPED_IF_CONFIRMED = (p: { confirmedAt?: string }): 'holds' | 'unconfirmed' => (p.confirmedAt ? 'holds' : 'unconfirmed');
 /** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`). */
-const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>() };
+const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [] };
 
 function makeRunState(overrides?: Partial<RunState>): RunState {
   return {
@@ -226,6 +226,9 @@ function makeEngine(opts?: {
     // A failed task's push asks whether its thread is contained.
     getToolContext: vi.fn(() => ({ containment: opts?.containment ?? null })),
     getEngineDb: () => null,
+    // A run history that names no chat a plan or its workflow came from: the people with access
+    // read every plan by its title (`planChatUnreadable`), as with a real history of such plans.
+    getRunHistory: vi.fn(() => NO_ORIGIN_CHATS),
   } as unknown as Engine;
 }
 
@@ -7916,7 +7919,7 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession('Ran.'), threadOwners: { 'c-origin': originOwner } });
     Object.assign(engine as unknown as Record<string, unknown>, {
       getRunHistory: () => ({
-        getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(),
+        getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [],
         getPlannedPipeline: () => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) }),
         getWorkflowAuthorship: () => authorship.value,
       }),

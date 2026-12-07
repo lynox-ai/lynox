@@ -9,9 +9,10 @@ import { reloadConfig } from '../core/config.js';
 import type { Engine } from '../core/engine.js';
 
 /**
- * The trigger list keeps the words of a plan whose workflow ran from a chat the reader may not
- * read, by the rule GET /api/workflows leaves such runs out by: what stays is that the plan
- * exists, its schedule and its status. Through a real engine and the real dispatcher.
+ * The trigger list keeps the words of a plan written in a chat the reader may not read, or whose
+ * workflow was written in or ran from one, by the rule GET /api/workflows leaves such runs out
+ * by: what stays is that the plan exists, its schedule and its status. Through a real engine and
+ * the real dispatcher.
  */
 
 const SECRET = `t-${randomBytes(12).toString('hex')}`;
@@ -22,7 +23,7 @@ type Row = Record<string, unknown> & { id: string };
 const IDA = 'mandate:ida@example.invalid';
 const saved: Record<string, string | undefined> = {};
 
-describe('the trigger list and a plan whose workflow ran from a chat the reader cannot read (real engine)', () => {
+describe('the trigger list and a plan written in, or whose workflow was written in or ran from, a chat the reader cannot read (real engine)', () => {
   let dir: string;
   let api: LynoxHTTPApi;
   let base: string;
@@ -65,14 +66,17 @@ describe('the trigger list and a plan whose workflow ran from a chat the reader 
     threads.createThread('c-owner-closed', { title: 'a', created_by: 'owner' });
     threads.createThread('c-ida-closed', { title: 'b', created_by: IDA });
     threads.createThread('c-open', { title: 'c', created_by: 'owner' });
+    // An open chat that is deleted once a plan was written in it.
+    threads.createThread('c-gone', { title: 'd', created_by: 'owner' });
     containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' });
     containment.contain({ kind: 'thread', id: 'c-ida-closed' }, { kind: 'api', connectionId: 'shop-x' });
 
-    const workflow = (id: string, template: boolean): void => {
+    // `chat`: the chat the workflow is written in, as the tools that save one from a chat pass it.
+    const workflow = (id: string, template: boolean, chat?: string): void => {
       history.insertPlannedPipeline({
         id, name: `Name of ${id}`, goal: 'g', steps: [{ id: 's1', task: 't' }], reasoning: '', estimatedCost: 0,
         createdAt: '2026-01-01T00:00:00.000Z', template,
-      }, { kind: 'owner' });
+      }, { kind: 'owner' }, undefined, chat);
     };
     const run = (id: string, workflowId: string, originThreadId?: string): void => {
       history.insertPipelineRun({
@@ -94,8 +98,16 @@ describe('the trigger list and a plan whose workflow ran from a chat the reader 
     workflow('wf-own', false); run('r-own', 'wf-own', 'c-ida-closed'); plan('p-own', 'wf-own');
     // Ran only from an open chat.
     workflow('wf-open', false); run('r-open', 'wf-open', 'c-open'); plan('p-open', 'wf-open');
-    // Ran only on its schedule: no run names a chat.
-    workflow('wf-scheduled', false); run('r-scheduled', 'wf-scheduled'); plan('p-scheduled', 'wf-scheduled');
+    // Written in the owner's contained chat, and ran only on its schedule: no run names a chat.
+    workflow('wf-scheduled', false, 'c-owner-closed'); run('r-scheduled', 'wf-scheduled'); plan('p-scheduled', 'wf-scheduled');
+    // Written in an open chat, and ran only on its schedule.
+    workflow('wf-scheduled-open', false, 'c-open'); run('r-scheduled-open', 'wf-scheduled-open'); plan('p-scheduled-open', 'wf-scheduled-open');
+    // Written in an open chat, then rewritten in the owner's contained chat; never ran.
+    workflow('wf-rewritten', false, 'c-open'); workflow('wf-rewritten', false, 'c-owner-closed'); plan('p-rewritten', 'wf-rewritten');
+    // Written in an open chat, then rewritten in the mandate's own contained chat.
+    workflow('wf-rewritten-own', false, 'c-open'); workflow('wf-rewritten-own', false, 'c-ida-closed'); plan('p-rewritten-own', 'wf-rewritten-own');
+    // Saved to the library, though written in the owner's contained chat.
+    workflow('wf-saved-wrote', true, 'c-owner-closed'); plan('p-saved-wrote', 'wf-saved-wrote');
     // Its runs cannot be read.
     workflow('wf-fails', false); run('r-fails', 'wf-fails', 'c-open'); plan('p-fails', 'wf-fails');
 
@@ -106,6 +118,15 @@ describe('the trigger list and a plan whose workflow ran from a chat the reader 
       id: 'p-agent', title: 'Agent plan', description: 'words of p-agent', source: 'cron', effect: 'run_agent',
       scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', pipelineId: 'wf-mixed', createdBy: 'owner',
     });
+
+    // Plans that run no workflow, each created in a chat, as `task_create` passes it.
+    for (const [id, chat] of [['a-closed', 'c-owner-closed'], ['a-own', 'c-ida-closed'], ['a-open', 'c-open'], ['a-gone', 'c-gone']] as const) {
+      history.insertTrigger({
+        id, title: `Agent ${id}`, description: `words of ${id}`, source: 'cron', effect: 'run_agent',
+        scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: chat,
+      });
+    }
+    threads.deleteThread('c-gone');
 
     const read = history.getWorkflowOriginChats.bind(history);
     history.getWorkflowOriginChats = (id: string) => {
@@ -132,9 +153,15 @@ describe('the trigger list and a plan whose workflow ran from a chat the reader 
     return new Map(body.triggers.map((t) => [t.id, t]));
   };
   const asMandate = (): Record<string, string> => ({ cookie: `lynox_session=${mandateCookie}` });
+  const asOwner = (): Record<string, string> => ({ authorization: `Bearer ${SECRET}` });
   const shown = (row: Row): void => {
     expect(row['title']).toBe(`Name of ${String(row['pipeline_id'])}`);
     expect(row['title_workflow']).toBe(`Name of ${String(row['pipeline_id'])}`);
+    expect(row['description']).toBe(`words of ${row.id}`);
+    expect(row).not.toHaveProperty('chat_unreadable');
+  };
+  const agentShown = (row: Row): void => {
+    expect(row['title']).toBe(`Agent ${row.id}`);
     expect(row['description']).toBe(`words of ${row.id}`);
     expect(row).not.toHaveProperty('chat_unreadable');
   };
@@ -151,7 +178,8 @@ describe('the trigger list and a plan whose workflow ran from a chat the reader 
   it('control: the owner reads every plan whole, by cookie and by bearer', async () => {
     for (const headers of [{ cookie: `lynox_session=${ownerCookie}` }, { authorization: `Bearer ${SECRET}` }]) {
       const rows = await triggers(headers);
-      for (const id of ['p-mixed', 'p-saved', 'p-own', 'p-open', 'p-scheduled', 'p-fails']) shown(rows.get(id)!);
+      for (const id of ['p-mixed', 'p-saved', 'p-own', 'p-open', 'p-scheduled', 'p-scheduled-open', 'p-rewritten', 'p-rewritten-own', 'p-saved-wrote', 'p-fails']) shown(rows.get(id)!);
+      for (const id of ['a-closed', 'a-own', 'a-open', 'a-gone']) agentShown(rows.get(id)!);
     }
   });
 
@@ -169,8 +197,94 @@ describe('the trigger list and a plan whose workflow ran from a chat the reader 
     shown(rows.get('p-open')!);
   });
 
-  it('gives a person with access a plan whose workflow ran only on its schedule whole: no run names the chat it was planned in', async () => {
-    shown((await triggers(asMandate())).get('p-scheduled')!);
+  it('keeps from a person with access the words of a plan whose workflow was written in another person\'s contained chat and ran only on its schedule', async () => {
+    const row = (await triggers(asMandate())).get('p-scheduled')!;
+    hidden(row);
+    expect(JSON.stringify(row)).not.toContain('Name of wf-scheduled');
+  });
+
+  it('gives a person with access a plan whose workflow was written in an open chat and ran only on its schedule whole', async () => {
+    shown((await triggers(asMandate())).get('p-scheduled-open')!);
+  });
+
+  it('keeps from a person with access the words of a plan whose workflow was written in an open chat and rewritten in another person\'s contained chat', async () => {
+    hidden((await triggers(asMandate())).get('p-rewritten')!);
+  });
+
+  it('gives a person with access a plan whose workflow was rewritten in their own contained chat whole', async () => {
+    shown((await triggers(asMandate())).get('p-rewritten-own')!);
+  });
+
+  it('gives a person with access a plan on a saved workflow whole, though it was written in another person\'s contained chat', async () => {
+    shown((await triggers(asMandate())).get('p-saved-wrote')!);
+  });
+
+  it('keeps from a person with access the title and words of a plan that runs no workflow, created in another person\'s contained chat', async () => {
+    const row = (await triggers(asMandate())).get('a-closed')!;
+    hidden(row);
+    expect(JSON.stringify(row)).not.toContain('Agent a-closed');
+    expect(JSON.stringify(row)).not.toContain('words of a-closed');
+  });
+
+  it('gives a person with access a plan that runs no workflow whole when it was created in their own contained chat or an open one', async () => {
+    const rows = await triggers(asMandate());
+    agentShown(rows.get('a-own')!);
+    agentShown(rows.get('a-open')!);
+  });
+
+  it('keeps from a person with access the words of a plan created in a chat that was deleted; the owner reads them', async () => {
+    hidden((await triggers(asMandate())).get('a-gone')!);
+    agentShown((await triggers(asOwner())).get('a-gone')!);
+  });
+
+  it('removes the chats that wrote a plan with the plan: a new plan under the same id starts without them', async () => {
+    const engine = (api as unknown as Inner).engine;
+    const history = engine.getRunHistory()!;
+    const raw = engine.getEngineDb()!.getDb();
+    const recorded = (kind: string, id: string): unknown[] => raw.prepare('SELECT thread_id FROM content_chats WHERE kind = ? AND row_id = ?').all(kind, id);
+    const agentPlan = (chat?: string): void => {
+      history.insertTrigger({
+        id: 'a-reuse', title: 'Agent a-reuse', description: 'words of a-reuse', source: 'cron', effect: 'run_agent',
+        scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', ...(chat !== undefined ? { contentChat: chat } : {}),
+      });
+    };
+    agentPlan('c-owner-closed');
+    expect(recorded('trigger', 'a-reuse')).toEqual([{ thread_id: 'c-owner-closed' }]);
+    hidden((await triggers(asMandate())).get('a-reuse')!);
+    expect(history.deleteTrigger('a-reuse')).toBe(true);
+    expect(recorded('trigger', 'a-reuse')).toEqual([]);
+    agentPlan();
+    expect(recorded('trigger', 'a-reuse')).toEqual([]);
+    agentShown((await triggers(asMandate())).get('a-reuse')!);
+  });
+
+  it('removes the chats that wrote a workflow with the workflow: a new workflow under the same id starts without them', async () => {
+    const engine = (api as unknown as Inner).engine;
+    const history = engine.getRunHistory()!;
+    const raw = engine.getEngineDb()!.getDb();
+    const recorded = (): unknown[] => raw.prepare("SELECT thread_id FROM content_chats WHERE kind = 'workflow' AND row_id = 'wf-reuse'").all();
+    const save = (chat?: string): void => {
+      history.insertPlannedPipeline({
+        id: 'wf-reuse', name: 'Name of wf-reuse', goal: 'g', steps: [{ id: 's1', task: 't' }], reasoning: '', estimatedCost: 0,
+        createdAt: '2026-01-01T00:00:00.000Z', template: false,
+      }, { kind: 'owner' }, undefined, chat);
+    };
+    const planOn = (id: string): void => {
+      history.insertTrigger({
+        id, title: 'Name of wf-reuse', description: `words of ${id}`, source: 'cron', effect: 'run_workflow',
+        scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', pipelineId: 'wf-reuse', createdBy: 'owner',
+      });
+    };
+    save('c-owner-closed');
+    planOn('p-reuse-1');
+    expect(recorded()).toEqual([{ thread_id: 'c-owner-closed' }]);
+    hidden((await triggers(asMandate())).get('p-reuse-1')!);
+    expect(history.deletePlannedPipeline('wf-reuse')).toBe(true);
+    expect(recorded()).toEqual([]);
+    save();
+    planOn('p-reuse-2');
+    expect(recorded()).toEqual([]);
+    shown((await triggers(asMandate())).get('p-reuse-2')!);
   });
 
   it('gives a person with access a plan that is not a workflow\'s whole, though it names a workflow', async () => {
@@ -189,7 +303,6 @@ describe('the trigger list and a plan whose workflow ran from a chat the reader 
     expect(res.status).toBe(200);
     return await res.json() as Row;
   };
-  const asOwner = (): Record<string, string> => ({ authorization: `Bearer ${SECRET}` });
   const whole = (row: Row, id: string): void => {
     expect(row['title']).toBe('Name of wf-mixed');
     expect(row['description']).toBe(`words of ${id}`);

@@ -116,6 +116,8 @@ async function tick(runId: string, hooks: unknown[] = [], language?: string, wai
       getTrigger: () => task, updateTrigger: () => { reArms++; }, recordBulkJudgeCost: () => undefined, settleBulkJudgeCost: () => { /* none */ },
       // The loop holds the trigger's lease, as `claimLease` above answers.
       underTriggerLease: <T>(_id: string, _holder: string, fn: () => T) => ({ held: true as const, value: fn() }),
+      // No chat wrote a bulk run's trigger (`planChatUnreadable`).
+      getContentChats: (): string[] => [],
     }),
     getUserConfig: () => ({}),
     workerRunModelOverride: () => ({}),
