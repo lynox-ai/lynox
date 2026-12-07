@@ -1475,6 +1475,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'erasure.step.memories_legacy': { de: 'Gedächtnis', en: 'memory' },
 	'erasure.step.memories_engine': { de: 'Gedächtnis-Index', en: 'memory index' },
 	'erasure.plans_one': { de: 'Ein Plan nennt die Person, weil sie daran etwas angelegt oder geändert hat. Dort steht danach „gelöschte Person“ statt ihrer Adresse.', en: 'One plan names the person because they created or changed something in it. It will then show “deleted person” instead of their address.' },
+	'erasure.access_ends': { de: 'Ihr Zugang endet damit.', en: 'Their access ends with it.' },
 	'erasure.plans_many': { de: '{n} Pläne nennen die Person, weil sie daran etwas angelegt oder geändert hat. Dort steht danach „gelöschte Person“ statt ihrer Adresse.', en: '{n} plans name the person because they created or changed something in them. They will then show “deleted person” instead of their address.' },
 	'erasure.step.plan_marks': { de: 'Pläne', en: 'plans' },
 	'erasure.step.subject': { de: 'Person', en: 'person' },

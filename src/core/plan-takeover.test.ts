@@ -19,7 +19,7 @@ import { creatorCovered, editorCovered, erasedMandateEmail, isErasedMandateEmail
 import { erasePlanMarks, grantsNaming, holdsWholeAddress, planMarksNaming } from './plan-mark-erasure.js';
 import { advanceWarning, pauseNotice } from './plan-pause.js';
 import { savedWorkflowSource } from '../orchestrator/run-source.js';
-import { planOfTrigger } from './plan-stamp.js';
+import { planActsFor, planAsks, planOfTrigger } from './plan-stamp.js';
 import { _resetPipelineStore } from '../tools/builtin/pipeline.js';
 import { TaskManager } from './task-manager.js';
 
@@ -1374,6 +1374,26 @@ describe('after a person erasure took the address of a person with access', () =
     for (const t of texts) expect(t).not.toContain('~');
     expect(texts[0]).toContain('A deleted person');
     expect(texts[1]).toContain('einer gelöschten Person');
+  });
+
+  it('a grant no login recorded an end for: a later login would make the plan act for and ask the erased person, unless the erasure ended it with the marks', async () => {
+    const isLive = (b: Box) => (id: string): boolean => b.ends.isLive(id);
+    // Without ending the grant: the case the erasure has to close.
+    const open = box();
+    plan(open, 'p', { by: ADDR, grant: 'g1' });
+    expect(open.ends.endRow('g1')).toBeUndefined();
+    erasePlanMarks(open.db, ADDR);
+    renewed(open, ADDR, 'g1');
+    expect((await planActsFor(open.history.getTrigger('p')!, open.history, isLive(open)))?.kind).toBe('mandate');
+    expect(await planAsks(open.history.getTrigger('p')!, open.history, isLive(open))).toMatchObject({ kind: 'mandate', email: '~g1' });
+    // Ending it in the same step: the login stays ended, the plan neither acts for the person nor asks them.
+    const b = box();
+    plan(b, 'p', { by: ADDR, grant: 'g1' });
+    erasePlanMarks(b.db, ADDR, (g) => { b.ends.revokeInTransaction(g); });
+    renewed(b, ADDR, 'g1');
+    expect(b.ends.isLive('g1')).toBe(false);
+    expect(await planActsFor(b.history.getTrigger('p')!, b.history, isLive(b))).toBeUndefined();
+    expect(await planAsks(b.history.getTrigger('p')!, b.history, isLive(b))).toBeUndefined();
   });
 
   it('the German title says whose access ended without a name to put in it', () => {

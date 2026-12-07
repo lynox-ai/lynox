@@ -126,7 +126,8 @@ export function planMarksNaming(db: Database.Database, address: string | null): 
 /**
  * The grants beside the marks and pause records of this address, sorted: the erasure refuses
  * while one of them is live (`MandateEnds.isLive`, the check a run makes), since a person whose
- * access still runs would go on writing their address next to the pseudonym.
+ * access still runs would go on writing their address next to the pseudonym, and ends the others
+ * ({@link erasePlanMarks}), so a later login cannot bring one back.
  */
 export function grantsNaming(db: Database.Database, address: string | null): string[] {
   if (address === null || address.trim() === '') return [];
@@ -137,13 +138,17 @@ export function grantsNaming(db: Database.Database, address: string | null): str
 
 /**
  * Writes the pseudonyms in one transaction, marks and pause records together, so a plan never
- * names the person one way in its marks and another in its pause. Returns how many schedules and
- * workflows changed. Running it again finds nothing.
+ * names the person one way in its marks and another in its pause. `endGrant` is called in that
+ * transaction for each grant beside them, sorted, to end it there too (`MandateEnds.revokeInTransaction`):
+ * the access goes with the address, and a write that fails takes both back. Returns how many
+ * schedules and workflows changed. Running it again finds nothing.
  */
-export function erasePlanMarks(db: Database.Database, address: string | null): number {
+export function erasePlanMarks(db: Database.Database, address: string | null, endGrant?: (grantId: string) => void): number {
   if (address === null || address.trim() === '') return 0;
   return db.transaction((): number => {
-    const found = find(db, address);
+    const grants = new Set<string>();
+    const found = find(db, address, grants);
+    if (endGrant !== undefined) for (const g of [...grants].sort()) endGrant(g);
     for (const f of found) {
       const cols = Object.keys(f.set);
       db.prepare(`UPDATE ${f.table} SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...cols.map((c) => f.set[c]), f.id);

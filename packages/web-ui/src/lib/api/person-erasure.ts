@@ -56,6 +56,8 @@ export interface PersonErasurePreview {
 	blocksMentioning: Array<'profile' | 'playbook'>;
 	/** Schedules and workflows that name the person, as someone with access, by their address. */
 	plans?: number | undefined;
+	/** The person's grants beside those marks: the erasure ends each, so their access ends with it. */
+	accessEnds?: number | undefined;
 	plan: string;
 	notCovered: PersonErasureNotCovered[];
 	/** Set-aside copies of the databases it deletes in (names only); `null` when they could not be listed. */

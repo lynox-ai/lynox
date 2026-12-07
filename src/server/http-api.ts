@@ -12314,6 +12314,7 @@ export class LynoxHTTPApi {
         mask: (t: string) => maskSecretPatterns(secretStore ? secretStore.maskSecrets(t) : t),
         // The check a run makes; without the store no grant counts as live, as for a run.
         isLive: liveIn(engine.getMandateEnds()),
+        grants: engine.getMandateEnds(),
       };
     };
     const personErasureRefusal = (res: ServerResponse, r: PersonErasureRefusal): void => {

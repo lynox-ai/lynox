@@ -34,6 +34,7 @@ import type { KnowledgeStatus, MemoryBlockId } from '../types/memory.js';
 import { readdirSync } from 'node:fs';
 import { setAsideDatabaseOf } from './set-aside-stores.js';
 import { erasePlanMarks, grantsNaming, planMarksNaming } from './plan-mark-erasure.js';
+import type { MandateEnds } from './mandate-ends.js';
 
 /** The confirmation word the erase call must carry. */
 export const PERSON_ERASURE_CONFIRM = 'ERASE_PERSON';
@@ -145,6 +146,12 @@ export interface PersonErasureDeps {
   mask: (text: string) => string;
   /** Whether a grant is live: `MandateEnds.isLive`, the check a run makes. */
   isLive: (mandateId: string) => boolean;
+  /**
+   * The store of grant ends on engine.db, to end the person's grants in the transaction that
+   * rewrites their marks. Null without one: then no grant is ended, and an erasure that would
+   * have to end one is refused like a live one.
+   */
+  grants: Pick<MandateEnds, 'revokeInTransaction' | 'announceRevoked'> | null;
 }
 
 export interface PersonErasureEntry { id: string; status: KnowledgeStatus; text: string; matchedBy: 'subject' | 'hint' | 'mention' }
@@ -165,6 +172,11 @@ export interface PersonErasurePreview {
    * and waiting for the owner's stamp without the address.
    */
   plans: number;
+  /**
+   * How many grants of the person stand beside those marks: the erasure ends each of them, so
+   * the person's access through it ends and a later login does not open it again.
+   */
+  accessEnds: number;
   /** Derived from the ids found, never from text. The erase call must send it back. */
   plan: string;
   notCovered: readonly PersonErasureNotCovered[];
@@ -248,10 +260,11 @@ function resolve(deps: PersonErasureDeps, subjectId: string): Resolved | PersonE
   return { canonical, shells, name: row.name, aliases: [...aliases], forms, email };
 }
 
-function planOf(deps: PersonErasureDeps, r: Resolved, p: Omit<PersonErasurePreview, 'plan' | 'subject' | 'notCovered' | 'blocksMentioning' | 'plans'>, plans: readonly string[]): string {
+function planOf(deps: PersonErasureDeps, r: Resolved, p: Omit<PersonErasurePreview, 'plan' | 'subject' | 'notCovered' | 'blocksMentioning' | 'plans' | 'accessEnds'>, plans: readonly string[], grants: readonly string[]): string {
   return deps.engineDb.keyedHash([
-    'person-erasure:v3',
+    'person-erasure:v4',
     ...plans.map(id => `p:${id}`),
+    ...grants.map(id => `g:${id}`),
     r.canonical,
     ...[...r.shells].sort().map(id => `s:${id}`),
     ...p.entries.map(e => `e:${e.id}:${e.matchedBy}`).sort(),
@@ -264,8 +277,10 @@ function collect(deps: PersonErasureDeps, subjectId: string): Collected | Person
   const r = resolve(deps, subjectId);
   if ('refused' in r) return r;
   // A person whose access still runs keeps writing their address into plans: the owner ends or
-  // revokes it first. Checked again by the erase, which collects anew.
-  if (grantsNaming(deps.engineDb.getDb(), r.email).some((g) => deps.isLive(g))) return { refused: 'access_live' };
+  // revokes it first. Checked again by the erase, which collects anew. Without a store of ends
+  // no grant can be ended with the marks, so one beside them refuses as well.
+  const grants = grantsNaming(deps.engineDb.getDb(), r.email);
+  if (grants.some((g) => deps.isLive(g)) || (grants.length > 0 && deps.grants === null)) return { refused: 'access_live' };
   const ids = new Set([r.canonical, ...r.shells]);
   const matches = personMatcher(r.forms);
   const entries = deps.knowledge.erasureCandidates(ids, matches);
@@ -283,7 +298,8 @@ function collect(deps: PersonErasureDeps, subjectId: string): Collected | Person
       legacyEntities,
       blocksMentioning: deps.knowledge.blocksMentioning(matches),
       plans: plans.length,
-      plan: planOf(deps, r, { entries, memories, legacyEntities }, plans),
+      accessEnds: grants.length,
+      plan: planOf(deps, r, { entries, memories, legacyEntities }, plans, grants),
       notCovered: PERSON_ERASURE_NOT_COVERED,
     },
     unlinkedStubs: new Set(found.unlinkedStubs),
@@ -386,8 +402,13 @@ export function erasePerson(
       result.counts.memories = memoryIds.length;
     }],
     // Before the subject: its id is what a retry starts from, and its email is how the marks are found.
+    // The person's grants end in the transaction that rewrites the marks; who listens for a
+    // revoke hears of it once that transaction has committed.
     ['plan_marks', () => {
-      result.counts.plans = erasePlanMarks(deps.engineDb.getDb(), collected.email);
+      const ended: string[] = [];
+      const ends = deps.grants;
+      result.counts.plans = erasePlanMarks(deps.engineDb.getDb(), collected.email, ends === null ? undefined : (g) => { if (ends.revokeInTransaction(g)) ended.push(g); });
+      for (const g of ended) ends?.announceRevoked(g);
     }],
     // Counted as the person's subjects that are gone afterwards: the engine.db step's orphan
     // reap can already have taken one that nothing else held.
