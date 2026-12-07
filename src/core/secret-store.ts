@@ -587,22 +587,22 @@ function mandateCredentialIn(text: string): string | null {
 }
 
 /**
- * Whether a document a mandate's helper uploads holds a credential, read by its form alone: a vendor's
+ * Whether a document a mandate's helper uploads holds a credential, read by its form: a vendor's
  * key, a JWT or a private key block (`maskCredentialInput`), a key of the forms only a helper is
- * likely to paste (`MANDATE_EXTRA_SHAPES`), a bearer header or user:pass in a URL. Not the cue words
- * and not the one-word rule of `mandateCredentialInput`: a document says "Schlüssel" or "Key" and
- * carries long reference numbers as a matter of course, and a key with no prefix in one is not
- * covered. Returns a fixed label, never any part of the text.
+ * likely to paste (`MANDATE_EXTRA_SHAPES`), a bearer header or user:pass in a URL. When the first
+ * reading finds none and the document holds one of the characters in `UNTRUSTED_SEPARATOR`, a second
+ * reading takes those as spaces and looks for a private key's BEGIN line and the context forms
+ * (`joinedBySpaceIn`). Returns a fixed label, never any part of the text.
  */
 export function mandateDocumentCredential(text: string): string | null {
   return documentCredentialIn(text) ?? (HAS_UNTRUSTED_SEPARATOR.test(text) ? joinedBySpaceIn(separatorsAsSpaces(text)) : null);
 }
 
 /**
- * What only the second reading of a document can find: the forms with a space inside them (a bearer
- * header, a private key's BEGIN line), which a control character in place of the space hid from the
- * first. A vendor's key, a JWT or a helper's key form has no space in it, so a space the second
- * reading puts in can split one, never join one.
+ * The second reading of a document: a private key's BEGIN line and the context forms (`CONTEXT_SHAPES`:
+ * a bearer header, user:pass in a URL). Apart from the private key block, whose BEGIN line this reading
+ * covers, the shapes in `maskCredentialInput` and `MANDATE_EXTRA_SHAPES` contain no whitespace; a shape
+ * added there that does belongs in this reading as well.
  */
 function joinedBySpaceIn(text: string): string | null {
   if (KEY_BLOCK_HEAD.test(text)) return 'private key';
