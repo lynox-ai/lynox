@@ -1621,7 +1621,10 @@ export class Session {
     // cache. Computed once so the durable persist below and the agent buffer
     // carry byte-identical user content (keeps the count-based eager-persist
     // delta aligned — no duplicate row).
-    const userContent = withCurrentTimePrefix(task, this._userTimezone ?? undefined, this._writtenIn(task, runOptions));
+    const writtenIn = this._writtenIn(task, runOptions);
+    const userContent = withCurrentTimePrefix(task, this._userTimezone ?? undefined, writtenIn);
+    // The chip recovery names the same language as the marker, on the agent that will send.
+    this.agent.writtenIn = writtenIn;
 
     // Seq floor for this run's footprint — captured BEFORE the durable persist
     // so the failed-turn catch flips exactly the rows this run created.

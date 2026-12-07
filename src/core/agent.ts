@@ -63,6 +63,7 @@ import {
   normalizeFollowUpSuggestions,
   lastUserText,
 } from './follow-up-fallback.js';
+import type { MessageLanguage } from './message-language.js';
 import {
   CAPTURE_FALLBACK_MAX_TOKENS, CAPTURE_TIMEOUT_MS,
   CAPTURE_TOOL_NAME, buildCaptureRequest, excerptOverridesAttribution, parseExtractedFacts,
@@ -1163,6 +1164,12 @@ export class Agent implements IAgent {
    */
   followUpFallback = false;
   /**
+   * The language the user wrote this turn's message in, as the session read it for the turn's
+   * marker (`Session._writtenIn`), or `null` where it named none. Set by the Session before each
+   * run; the follow-up recovery names it ({@link _recoverFollowUps}).
+   */
+  writtenIn: MessageLanguage | null = null;
+  /**
    * Whether the turn-end capture pass runs. Opt-in, and for the same two reasons
    * its sibling is: it must only run where the proposal can actually be SHOWN
    * (a chip nobody sees is a silent write), and it must be switchable off without
@@ -2219,7 +2226,7 @@ export class Agent implements IAgent {
       // So the wrong client stays until the right one can be chosen WITH its credentials, and
       // the catch below now says when this path fails — which is what was missing to measure
       // how often it actually fires.
-      const request = buildFollowUpRequest(question, text, entry.definition);
+      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn);
       const signalWasAborted = timeout.signal.aborted || this.abortController?.signal.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,

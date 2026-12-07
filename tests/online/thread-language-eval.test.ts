@@ -121,11 +121,11 @@ function stamped(message: string): string {
  * the raw chips are graded. A failed recovery leaves the run without chips, as the agent does.
  */
 interface Recovery { model: string; client: () => Client }
-async function recoverChips(recovery: Recovery, question: string, answer: string): Promise<Array<{ label?: unknown; task?: unknown }> | null> {
+async function recoverChips(recovery: Recovery, question: string, answer: string, writtenIn: MessageLanguage | null): Promise<Array<{ label?: unknown; task?: unknown }> | null> {
   const stream = recovery.client().beta.messages.stream({
     model: recovery.model,
     max_tokens: FOLLOW_UP_FALLBACK_MAX_TOKENS,
-    ...buildFollowUpRequest(question, answer, suggestFollowUpsTool.definition),
+    ...buildFollowUpRequest(question, answer, suggestFollowUpsTool.definition, writtenIn),
     tool_choice: { type: 'tool', name: FOLLOW_UP_TOOL_NAME },
   });
   const response = await stream.finalMessage();
@@ -159,7 +159,7 @@ async function runTurn(model: string, client: Client, want: MessageLanguage, run
   let recovered = false;
   if (chips === null && recovery !== undefined && text !== '') {
     try {
-      chips = await recoverChips(recovery, userTurn, text);
+      chips = await recoverChips(recovery, userTurn, text, ARM === 'new' ? messageLanguage(message) : null);
       recovered = chips !== null;
     } catch (err) {
       record({ model, arm: ARM, case: `${name}-recovery`, run, ok: null, why: `recovery failed: ${String(err).slice(0, 120)}`, out: null });

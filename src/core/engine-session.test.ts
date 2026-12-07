@@ -857,12 +857,28 @@ describe('Engine + Session (Orchestrator)', () => {
       expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*Z\]\n\nok, mach$/), expect.anything());
     });
 
+    it('hands the agent the language the marker names, for the follow-up recovery of that turn', async () => {
+      const { session } = await createEngineAndSession();
+      const agent = (): unknown => (session as unknown as { agent: { writtenIn: unknown } }).agent.writtenIn;
+      await session.run('What should I check before raising my prices by 5 %?');
+      expect(agent()).toBe('en');
+      await session.run('Was sollte ich prüfen, bevor ich meine Preise um 5 % erhöhe?');
+      expect(agent()).toBe('de');
+      // The previous turn's language does not carry over to a turn that names none.
+      await session.run('ok, mach');
+      expect(agent()).toBeNull();
+      await session.run('What should I check before raising my prices by 5 %?');
+      await session.run('Summarize the conversation above for the next part of the thread, in its language.', { internal: true });
+      expect(agent()).toBeNull();
+    });
+
     it('names no language in the marker where the instance has one set: that preference stays the only one', async () => {
       const engine = new Engine({ language: 'fr' } as import('../types/index.js').LynoxConfig);
       await engine.init();
       const session = engine.createSession();
       await session.run('What should I check before raising my prices by 5 %?');
       expect(mockSend).toHaveBeenLastCalledWith(expect.stringMatching(/^\[Now: [^\]\n]*Z\]\n\nWhat should/), expect.anything());
+      expect((session as unknown as { agent: { writtenIn: unknown } }).agent.writtenIn).toBeNull();
     });
 
     it('extended debug capture: wires onWireSnapshot → insertWireSnapshot when debug_wire_capture is ON', async () => {
