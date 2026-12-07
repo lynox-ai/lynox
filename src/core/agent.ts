@@ -534,6 +534,10 @@ function holdsProviderSearch(content: unknown): boolean {
   });
 }
 
+/** Why a shell command was refused in a run with no one to ask, once the conversation read outside
+ *  content (the guard's `AFTER_FOREIGN_BASH`). For the model: it names the cause, not a way around. */
+const BASH_AFTER_FOREIGN_REFUSED = 'This conversation has read outside content, so every shell command needs a person\'s OK, and this run has no one to ask. Do the step with a tool that needs no shell, or leave it to the owner.';
+
 /** Whether a `bash` command matches a rule for sending data out (`SENDS_OR_KEEPS_BASH`). */
 function bashMaySend(input: unknown): boolean {
   const command = (input as { command?: unknown } | null)?.command;
@@ -5734,7 +5738,7 @@ export class Agent implements IAgent {
       : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, {
         provider: inherits.provider, apiKey: undefined, apiBaseURL: undefined,
         openaiModelId: inherits.openaiModelId, openaiAuth: undefined, modelPinnedByProfile: inherits.modelPinnedByProfile,
-      }, this.dialogLanguage, writeTarget);
+      }, this.dialogLanguage, writeTarget, tc.name === 'bash' && taintedBeforeThisCall);
     // Self-confirming tools: only honour BLOCKED warnings (autonomous mode), skip generic warnings
     const effectiveSignal = (selfConfirming && signal && !signal.warning.includes('[BLOCKED')) ? null : signal;
     // A run nobody watches may hand a queueable call to its owner instead of asking or being
@@ -5797,7 +5801,7 @@ export class Agent implements IAgent {
         // A shell command that may send data out cannot name its target, so the check before a
         // send has nothing to compare. Once the conversation read outside content, the question
         // says so; the decision stays the guard's.
-        const guardPrompt = tc.name === 'bash' && taintedBeforeThisCall && bashMaySend(tc.input)
+        const guardPrompt = tc.name === 'bash' && taintedBeforeThisCall && (bashMaySend(tc.input) || effectiveSignal.afterForeign === true)
           ? pv`${effectiveSignal.prompt}\n\n${originBashAfterForeign(this._noticeLanguage())}`
           : effectiveSignal.prompt;
         const kind = offersDowngrade ? 'deep' : 'guard';
@@ -5825,7 +5829,7 @@ export class Agent implements IAgent {
         }
       } else {
         const governing = this.governingContract();
-        const refusal = `Permission denied (non-interactive): ${tc.name}${headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted', governing.contract)}`;
+        const refusal = `Permission denied (non-interactive): ${tc.name}${effectiveSignal.afterForeign === true ? `\n${BASH_AFTER_FOREIGN_REFUSED}` : headlessRefusalNote(tc.name, tc.input, governing.withheld === 'untrusted', governing.contract)}`;
         // Streamed like every other result, so a step's recorder sees the refusal: a
         // headless run's owner learns of a refused write only through it (the step itself
         // still completes). Same shape as the escalated-skip result above.

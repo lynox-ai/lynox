@@ -630,6 +630,9 @@ export interface DangerSignal {
   /** A hard block: refused in an unattended run instead of being queued for approval. Set only by
    *  the rule that decided it; an action that asks for an OK has `[BLOCKED` without this. */
   hardBlock?: true | undefined;
+  /** Set when the question exists only because the conversation read outside content: the command
+   *  itself matched no rule (`AFTER_FOREIGN_BASH`). */
+  afterForeign?: true | undefined;
 }
 
 /**
@@ -662,18 +665,18 @@ function extractDangerPayload(toolName: string, input: unknown, autonomy: Autono
  * this directly to also receive `payload`, so the GO can offer a cheaper tier
  * when `payload.downgradeTo` is set.
  */
-export function isDangerousDetailed(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, runId?: string, contract?: CapabilityContract, parentProvider?: ProviderConfigSnapshot | null, language: DialogLanguage = 'en', writeTarget?: string | null): DangerSignal | null {
-  const signal = _decideDanger(toolName, input, autonomy, entry, runId, contract, parentProvider, language, writeTarget);
+export function isDangerousDetailed(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, runId?: string, contract?: CapabilityContract, parentProvider?: ProviderConfigSnapshot | null, language: DialogLanguage = 'en', writeTarget?: string | null, afterForeign = false): DangerSignal | null {
+  const signal = _decideDanger(toolName, input, autonomy, entry, runId, contract, parentProvider, language, writeTarget, afterForeign);
   // Observed against the FINAL decision: a call a contract lets
   // through runs without a question, and is recorded as one that does.
   observeBashProof(toolName, input, autonomy, signal?.warning ?? null, runId);
   return signal;
 }
 
-function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel | undefined, entry: ToolEntry | undefined, runId: string | undefined, contract: CapabilityContract | undefined, parentProvider: ProviderConfigSnapshot | null | undefined, language: DialogLanguage, writeTarget: string | null | undefined): DangerSignal | null {
+function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel | undefined, entry: ToolEntry | undefined, runId: string | undefined, contract: CapabilityContract | undefined, parentProvider: ProviderConfigSnapshot | null | undefined, language: DialogLanguage, writeTarget: string | null | undefined, afterForeign: boolean): DangerSignal | null {
   // The rules run in English, whose text is the warning the audit and the `[BLOCKED` checks
   // read, and which decides; the person is asked in `language`, by the same rule.
-  const danger = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, 'en', writeTarget);
+  const danger = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, 'en', writeTarget, afterForeign);
   if (!danger) return null;
   const { warning } = danger;
 
@@ -709,14 +712,14 @@ function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel
   let prompt = danger.prompt;
   if (language !== 'en') {
     try {
-      prompt = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, language, writeTarget)?.prompt ?? danger.prompt;
+      prompt = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, language, writeTarget, afterForeign)?.prompt ?? danger.prompt;
     } catch {
       prompt = danger.prompt;
     }
   }
 
   const payload = extractDangerPayload(toolName, input, autonomy, entry, parentProvider);
-  return { warning, prompt, ...(payload ? { payload } : {}), ...(danger.hardBlock === true ? { hardBlock: true as const } : {}) };
+  return { warning, prompt, ...(payload ? { payload } : {}), ...(danger.hardBlock === true ? { hardBlock: true as const } : {}), ...(danger.afterForeign === true ? { afterForeign: true as const } : {}) };
 }
 
 /**
@@ -1647,6 +1650,16 @@ const CURL_LONG_WITH_VALUE = new Set([
 
 const CURL_UNREADABLE = 'HTTP request with an option the guard cannot read (shell expansion)';
 
+/**
+ * The rule for a shell command once the conversation has read outside content (a mail, a page, a
+ * file, a connector). A command cannot name where it sends, and no list of programs or options can
+ * say that it sends nothing, so after outside content every command the other rules let through is
+ * asked about: in a chat the person, in a run with a prompt store its owner, and a run with no one
+ * to ask refuses it. It asks; it never blocks, and a capability contract does not lift it
+ * (`contractGrants` grants only `http_request`).
+ */
+const AFTER_FOREIGN_BASH = { label: 'shell command after the conversation read outside content' } as const;
+
 /** The text of a word the shell takes as written, or null when an expansion is part of it. */
 function plainText(word: WordPart[]): string | null {
   let out = '';
@@ -1954,7 +1967,7 @@ const LONG_VALUE = 80;
 
 /** A danger as `_detectDanger` returns it: the prompt the person is asked with, the warning, and
  *  whether it is a hard block (see {@link hardBlock}). */
-interface Danger { prompt: PromptText; warning: string; hardBlock?: true }
+interface Danger { prompt: PromptText; warning: string; hardBlock?: true; afterForeign?: true }
 
 /**
  * Mark a danger as a hard block: an unattended run may never do this, and nobody approves it
@@ -2056,7 +2069,7 @@ export function pathFieldsRead(toolName: string, input: unknown, autonomy?: Auto
   return [...fields];
 }
 
-function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, parentProvider?: ProviderConfigSnapshot | null, asPath: AsPath = asIs, language: DialogLanguage = 'en', writeTarget?: string | null): Danger | null {
+function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, parentProvider?: ProviderConfigSnapshot | null, asPath: AsPath = asIs, language: DialogLanguage = 'en', writeTarget?: string | null, afterForeign = false): Danger | null {
   // The dialog's words in `language`: the tool's word, the fixed sentence parts, a rule's label.
   const tool = (name: string): ToolText => ({ toolName: name, language });
   const T = GUARD_TEXT[language];
@@ -2068,6 +2081,8 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // Short preview for user display (first line, max 80 chars)
     const firstLine = rawCmd.split('\n')[0]!;
     const preview = firstLine.length > 80 ? firstLine.slice(0, 77) + '...' : firstLine;
+    // Only where no rule of the command's own matched: a rule that matched keeps its label.
+    const afterForeignDanger = (): Danger => ({ ...framed`⚠ ${tool(toolName)}: ${system(L(AFTER_FOREIGN_BASH.label))} — "${agentText(preview)}"`, afterForeign: true });
 
     // One pass per class, strictest first, each over the whole command: in a chain, the
     // strictest rule any segment matches decides, wherever that segment stands.
@@ -2081,7 +2096,7 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
       if (ask) {
         return framed`⚠ ${tool(toolName)}: ${system(L(ask.label))} — "${agentText(preview)}"`;
       }
-      return null;
+      return afterForeign ? afterForeignDanger() : null;
     }
 
     // In a chat everything an unattended run blocks is asked about too: a rule that stops a run
@@ -2092,6 +2107,7 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     if (hit) {
       return framed`⚠ ${tool(toolName)}: ${system(L(hit.label))} — "${agentText(preview)}"`;
     }
+    if (afterForeign) return afterForeignDanger();
   }
 
   if (toolName === 'read_file' && input && typeof input === 'object' && 'path' in input) {
