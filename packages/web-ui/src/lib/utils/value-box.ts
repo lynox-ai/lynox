@@ -13,11 +13,27 @@ export const VALUE_PIECE_CLASS = 'inline-block max-w-full break-all';
 export const VALUE_MARK_CLASS = 'sr-only';
 /**
  * A value's box together with the punctuation of the frame right after it (`boxedTails`): one row
- * that does not wrap, the box narrowed by the mark's width when it takes the whole line, so the mark
- * stands at the box's last line and never alone on the next. Both align on their last line, and the
- * row stands in the sentence on it, as the box alone does.
+ * that does not wrap, the box in it wrapping again and narrowed by room for the mark, so the mark
+ * stands at the box's last line and never alone on the next. The row is a plain inline span: the
+ * box's width is measured against the paragraph, not against the row (an inline block around it
+ * would size itself by the box and the box by it, and break a short value). And a copy or a screen
+ * reader takes the sentence as one line, with no break around the box (a flex row would make the
+ * box a block, and a copy would break the line before and after it).
  */
-export const VALUE_TAIL_CLASS = 'inline-flex max-w-full items-baseline-last [baseline-source:last]';
+export const VALUE_TAIL_CLASS = 'text-nowrap *:text-wrap *:max-w-[calc(100%-1.5em)]!';
+
+/**
+ * The closing punctuation at the start of `frame` that stands with the value's box before it, or
+ * undefined. When another value follows right after the frame, a mark at its end that would open
+ * that value (`FRAME_MARK_BEFORE`) is not taken: it belongs to the next value, not to this box.
+ */
+export function tailOf(frame: string, valueFollows: boolean): string | undefined {
+	const tail = CLOSING_MARKS.exec(frame)?.[0];
+	if (tail === undefined || !valueFollows || tail.length !== frame.length) return tail;
+	const open = FRAME_MARK_BEFORE.exec(tail)?.[0];
+	const kept = open === undefined ? tail : tail.slice(0, tail.length - open.length);
+	return kept === '' ? undefined : kept;
+}
 
 /** A run of a value: its own white space, or a run without it cut into pieces. */
 export type ValueRun = { kind: 'space'; text: string } | { kind: 'pieces'; pieces: string[] };
@@ -168,10 +184,10 @@ export function boxedTails(segments: readonly BoxedSegment[]): TailedSegment[] {
 	for (let i = 0; i < segments.length; i++) {
 		const s = segments[i]!;
 		const next = segments[i + 1];
-		const m = s.kind === 'value' && next?.kind === 'frame' ? CLOSING_MARKS.exec(next.text) : null;
-		if (m === null || next === undefined) { out.push({ seg: s, tail: '' }); continue; }
-		out.push({ seg: s, tail: m[0] });
-		if (next.text.length > m[0].length) out.push({ seg: { ...next, text: next.text.slice(m[0].length) }, tail: '' });
+		const tail = s.kind === 'value' && next?.kind === 'frame' ? tailOf(next.text, segments[i + 2]?.kind === 'value') : undefined;
+		if (tail === undefined || next === undefined) { out.push({ seg: s, tail: '' }); continue; }
+		out.push({ seg: s, tail });
+		if (next.text.length > tail.length) out.push({ seg: { ...next, text: next.text.slice(tail.length) }, tail: '' });
 		i++;
 	}
 	return out;

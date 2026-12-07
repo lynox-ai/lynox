@@ -104,10 +104,11 @@ function closerFrom(g: readonly string[]): number {
 	if (j === g.length || j === 0 || g.length - j > CLOSER_RUN_MAX) return -1;
 	const before = g[j - 1]!;
 	if (before.length > GLUED_GRAPHEME_MAX || BREAK_AFTER.test(before)) return -1;
-	if (HYPHENS.has(before)) return j - 1;
+	// The run of hyphens right before the `@` (when the character is one) or right before the character.
+	const end = HYPHENS.has(before) ? j : j - 1;
 	let h = j - 1;
 	while (h > 0 && HYPHENS.has(g[h - 1]!)) h--;
-	return j - 1 - h > HYPHEN_RUN_MAX ? j - 1 : h;
+	return end - h > HYPHEN_RUN_MAX ? j - 1 : h;
 }
 
 /**

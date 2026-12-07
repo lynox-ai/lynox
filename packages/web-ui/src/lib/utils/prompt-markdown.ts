@@ -1,7 +1,7 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, marksPair, pieceParts, quotedValue, valueBoxRuns } from './value-box.js';
-import { CLOSING_MARKS, hyphenGlued } from './value-breaks.js';
+import { FRAME_MARK_AFTER, FRAME_MARK_BEFORE, VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, marksPair, pieceParts, quotedValue, tailOf, valueBoxRuns } from './value-box.js';
+import { hyphenGlued } from './value-breaks.js';
 
 /**
  * Markdown rendering for CONFIRMATION-PROMPT text — the prompts a human answers
@@ -376,8 +376,8 @@ function gluedHtml(text: string): string {
 
 /** A value's box with the closing punctuation the frame puts right after it (`part`, markup): the
  *  two in one row (`VALUE_TAIL_CLASS`), as `boxedTails` does in the field. */
-function withTail(box: string, part: string): string {
-	const tail = CLOSING_MARKS.exec(part)?.[0];
+function withTail(box: string, part: string, valueFollows: boolean): string {
+	const tail = tailOf(part, valueFollows);
 	return tail === undefined ? box + part : `<span data-value-tail class="${VALUE_TAIL_CLASS}">${box}${tail}</span>${part.slice(tail.length)}`;
 }
 
@@ -443,8 +443,8 @@ export function renderPromptSegments(segments: readonly RenderablePromptSegment[
 		const open = FRAME_MARK_BEFORE.exec(acc)?.[0];
 		const close = FRAME_MARK_AFTER.exec(part)?.[0];
 		// A full stop or a question mark the frame puts right after the box stands with it (`withTail`).
-		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(VALUE_BOX_OPEN + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part);
-		return acc.slice(0, acc.length - open.length) + withTail(VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length));
+		if (open === undefined || close === undefined || !marksPair(open, close)) return acc + withTail(VALUE_BOX_OPEN + boxedPieces(raw, isQuoted) + VALUE_BOX_CLOSE, part, i < parts.length - 1);
+		return acc.slice(0, acc.length - open.length) + withTail(VALUE_BOX_OPEN + unseenMark(open) + boxedPieces(raw, isQuoted) + unseenMark(close) + VALUE_BOX_CLOSE, part.slice(close.length), i < parts.length - 1);
 	}, '');
 }
 

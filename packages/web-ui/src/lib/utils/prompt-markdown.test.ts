@@ -570,7 +570,7 @@ describe('ChatView wiring', () => {
 			'rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 box-decoration-clone font-mono inline-block max-w-full [overflow-wrap:anywhere]',
 			'inline-block max-w-full break-all',
 			'sr-only',
-			'inline-flex max-w-full items-baseline-last [baseline-source:last]',
+			'text-nowrap *:text-wrap *:max-w-[calc(100%-1.5em)]!',
 		]);
 		// What it shows are the props as given: nothing in the script derives or reassigns them.
 		expect(inField.filter((n) => n.type === 'VariableDeclarator' && code(fieldSource, n).includes('$props(')).map((n) => code(fieldSource, n)))

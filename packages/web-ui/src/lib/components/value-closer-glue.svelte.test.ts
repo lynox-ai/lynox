@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { shownValue } from '../utils/plan-takeover.js';
 import { valueGlued } from '../utils/value-breaks.js';
-import { VALUE_TAIL_CLASS, boxedTails } from '../utils/value-box.js';
+import { VALUE_TAIL_CLASS, boxedSegments, boxedTails } from '../utils/value-box.js';
 import { renderPromptSegments } from '../utils/prompt-markdown.js';
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
@@ -49,7 +49,11 @@ describe('the @ that ends a piece of an account stays with the character before 
 		expect(valueGlued('a-@', true)).toEqual([{ text: 'a', glue: null }, { text: '-@', glue: 'closer' }]);
 		expect(valueGlued('a@', true)).toEqual([{ text: 'a@', glue: 'closer' }]);
 		expect(valueGlued('a@@@', true)).toEqual([{ text: 'a@@@', glue: 'closer' }]);
-		for (const t of ['lohnabrechnung@', 'kunden-c@', 'a-@', 'a@', 'a@@@@', '@@', 'x', '', 'a @', 'x----b@']) {
+		// A run of hyphens right before the @ is held whole with it, so no line ends after one of them.
+		expect(valueGlued('a--@', true)).toEqual([{ text: 'a', glue: null }, { text: '--@', glue: 'closer' }]);
+		expect(valueGlued('a---@', true)).toEqual([{ text: 'a', glue: null }, { text: '---@', glue: 'closer' }]);
+		expect(valueGlued('a----@', true)).toEqual([{ text: 'a---', glue: null }, { text: '-@', glue: 'closer' }]);
+		for (const t of ['lohnabrechnung@', 'kunden-c@', 'a-@', 'a--@', 'a----@', 'a@', 'a@@@@', '@@', 'x', '', 'a @', 'x----b@']) {
 			expect(valueGlued(t, true).map((p) => p.text).join(''), t).toBe(t);
 		}
 	});
@@ -135,6 +139,30 @@ describe('a full stop or question mark right after a value\'s box stands with th
 		expect(row.querySelector('bdi')!.textContent).toBe('“x.example”');
 		expect(row.lastChild!.textContent).toBe('?');
 		expect(row.nextSibling!.textContent).toBe(' Then stop.');
+	});
+
+	it('draws the row inline, so the sentence reads and copies as one line around the box', () => {
+		const row = markup([frame('Daten senden an '), value('x.example'), frame('? Danach stoppen.')]).querySelector('[data-value-tail]')!;
+		// No display of its own: a plain inline span, and the box in it stays an inline block.
+		expect(row.tagName).toBe('SPAN');
+		expect(row.className.split(' ').filter((c) => /^(inline-)?(block|flex|grid|table)$|^(contents|hidden)$/.test(c))).toEqual([]);
+	});
+
+	it('leaves the opening mark of the next value to that value, in the markup as in the field', () => {
+		const segs = [frame('Send “'), value('a.example'), frame('”,“'), value('b.example'), frame('”?')];
+		const doc = markup(segs);
+		const rows = [...doc.querySelectorAll('[data-value-tail]')];
+		expect(rows.map((r) => r.querySelector('bdi')!.textContent)).toEqual(['“a.example”', '“b.example”']);
+		expect(rows.map((r) => r.lastChild!.textContent)).toEqual([',', '?']);
+		// The field moves the pairs into the boxes first (`boxedSegments`), then takes the tails.
+		const field = boxedTails(boxedSegments(segs)).filter((t) => t.seg.kind === 'value');
+		expect(field.map((t) => [t.seg.marks?.open, t.seg.text, t.seg.marks?.close, t.tail])).toEqual([['“', 'a.example', '”', ','], ['“', 'b.example', '”', '?']]);
+		// And with no pair moved, the tail still leaves the next value's opening mark in the frame.
+		expect(boxedTails([value('a'), frame(',“'), value('b')]).map((t) => t.tail)).toEqual([',', '', '']);
+		expect(doc.body.textContent!.trim()).toBe('Send “a.example”,“b.example”?');
+		// A frame of nothing but an opening mark before the next value gives no row at all.
+		expect(boxedTails([value('a'), frame('“'), value('b')]).map((t) => t.tail)).toEqual(['', '', '']);
+		expect(markup([frame('x '), value('a'), frame('“'), value('b'), frame('”')]).querySelectorAll('[data-value-tail]')).toHaveLength(0);
 	});
 
 	it('draws no row when no mark follows the box', () => {
