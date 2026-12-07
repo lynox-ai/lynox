@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EngineDb } from './engine-db.js';
-import { AuditLog, DISPLAY_NAME_SQL, OutwardReadUnrecorded, delegatedRedirects, httpTarget, namedTarget, outwardReadRecorder, requestOutcomePhase, requestPathTarget } from './audit-log.js';
+import { AuditLog, DISPLAY_NAME_SQL, MANDATE_PERSON_ANY_SQL, MANDATE_REVOKED_ACTION, recordMandateRevoked, OutwardReadUnrecorded, delegatedRedirects, httpTarget, namedTarget, outwardReadRecorder, requestOutcomePhase, requestPathTarget } from './audit-log.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
+import { maskSecretPatterns } from './secret-store.js';
 import { createMailReadTool } from '../integrations/mail/tools/mail-read.js';
 import { createMailSearchTool } from '../integrations/mail/tools/mail-search.js';
 import { createMailTriageTool } from '../integrations/mail/tools/mail-triage.js';
@@ -51,9 +52,41 @@ describe('audit_log in engine.db (v22)', () => {
     expect(log.displayNameOf('TEST-MANDATE-9')).toBeNull();
   });
 
-  it('reads a grant\'s display name through the partial index, not a walk over the trail (v55)', () => {
+  it('names a grant\'s person from its latest named row, else from its latest row with an address, else not at all', () => {
+    const log = new AuditLog(db.getDb());
+    const at = (email: string, display: string | undefined, mandateId: string): void =>
+      log.record({ principal: { kind: 'mandate', email, display, mandateId }, action: 'x', phase: 'read', correlationId: 'c' });
+    at('old@example.invalid', 'Old Name', 'TEST-MANDATE-1');
+    at('new@example.invalid', 'New Name', 'TEST-MANDATE-1');
+    at('later@example.invalid', undefined, 'TEST-MANDATE-1');
+    at('plain@example.invalid', undefined, 'TEST-MANDATE-2');
+    // The latest row that carries a name: address and name together, from that one row.
+    expect(log.mandatePrincipalOf('TEST-MANDATE-1')).toEqual({ kind: 'mandate', email: 'new@example.invalid', display: 'New Name', mandateId: 'TEST-MANDATE-1' });
+    // No row with a name: the address alone.
+    expect(log.mandatePrincipalOf('TEST-MANDATE-2')).toEqual({ kind: 'mandate', email: 'plain@example.invalid', mandateId: 'TEST-MANDATE-2' });
+    expect(log.mandatePrincipalOf('TEST-MANDATE-9')).toBeNull();
+  });
+
+  it('a revoke writes one done row under the grant\'s person, and nothing for a grant that never acted', () => {
+    const log = new AuditLog(db.getDb());
+    log.record({ principal: MANDATE, action: 'x', phase: 'read', correlationId: 'c' });
+    expect(recordMandateRevoked(log, 'TEST-MANDATE-1')).toBe(true);
+    expect(recordMandateRevoked(log, 'TEST-MANDATE-9')).toBe(false);
+    const got = rows().slice(1);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ actor_kind: 'mandate', actor_email: 'recipient@example.invalid', actor_display: 'TEST-DISPLAY', mandate_id: 'TEST-MANDATE-1', action: MANDATE_REVOKED_ACTION, target: null, phase: 'done' });
+  });
+
+  it('looks a grant\'s person up through an index also when no row carries a name, not a walk over the trail (v70)', () => {
+    const plan = (db.getDb().prepare(`EXPLAIN QUERY PLAN ${MANDATE_PERSON_ANY_SQL}`).all('TEST-MANDATE-1') as { detail: string }[]).map((r) => r.detail);
+    expect(plan).toEqual(['SEARCH audit_log USING INDEX idx_audit_log_mandate (mandate_id=?)']);
+  });
+
+  it('reads a grant\'s display name through an index on the grant, not a walk over the trail (v55, v70)', () => {
     const plan = (db.getDb().prepare(`EXPLAIN QUERY PLAN ${DISPLAY_NAME_SQL}`).all('TEST-MANDATE-1') as { detail: string }[]).map((r) => r.detail);
-    expect(plan).toEqual(['SEARCH audit_log USING INDEX idx_audit_log_mandate_display (mandate_id=?)']);
+    // Either index on the grant serves it; since v70 the planner may take the full one.
+    expect(plan).toHaveLength(1);
+    expect(plan[0]).toMatch(/^SEARCH audit_log USING INDEX idx_audit_log_mandate(_display)? \(mandate_id=\?\)$/);
     // The index holds only the rows that carry a name.
     const idx = db.getDb().prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_audit_log_mandate_display'").get() as { sql: string } | undefined;
     expect(idx?.sql).toMatch(/WHERE actor_display IS NOT NULL$/);
@@ -95,9 +128,11 @@ describe('audit_log in engine.db (v22)', () => {
     db = new EngineDb(join(dir, 'engine.db'));
   });
 
-  it('has no way to read the trail back but a grant\'s display name (it never reaches a model\'s context)', () => {
+  it('has no way to read the trail back but a grant\'s person, address and name (it never reaches a model\'s context)', () => {
+    // `mandatePrincipalOf` reads who a grant's person is, for the row its revoke leaves: what the
+    // owner's view shows next to every row of that person anyway. No act, target or content.
     const methods = Object.getOwnPropertyNames(AuditLog.prototype).filter(n => n !== 'constructor');
-    expect(methods.sort()).toEqual(['displayNameOf', 'record']);
+    expect(methods.sort()).toEqual(['displayNameOf', 'mandatePrincipalOf', 'record']);
   });
 });
 
@@ -275,6 +310,54 @@ describe('requestPathTarget: no secret shape survives into a read row', () => {
   it('keeps an id readable', () => {
     expect(requestPathTarget(new URL('http://h/api/files/M%C3%A4rz%20Bericht.pdf').pathname)).toBe('/api/files/März Bericht.pdf');
     expect(requestPathTarget('/api/files/read', [['path', 'notes/März Bericht.pdf']])).toBe('/api/files/read?path=notes/März Bericht.pdf');
+  });
+
+  it('writes a segment its handler reads as sent as it was sent, so an escaped id names what was looked up', () => {
+    const t = (p: string, asSent?: number): string => requestPathTarget(asParsed(p), [], asSent);
+    // An escaped letter: undone without `asSent`, kept as sent with it (its escape sign escaped).
+    expect(t('/api/artifacts/%61bc')).toBe('/api/artifacts/abc');
+    expect(t('/api/artifacts/%61bc', 3)).toBe('/api/artifacts/%2561bc');
+    expect(t('/api/subjects/%73ub-1/footprint', 3)).toBe('/api/subjects/%2573ub-1/footprint');
+    expect(t('/api/inbox/items/%69-1/full', 4)).toBe('/api/inbox/items/%2569-1/full');
+    // Only that segment: another one is written as before.
+    expect(t('/api/%61rtifacts/%61bc', 3)).toBe('/api/artifacts/%2561bc');
+    // A plain id is the same row either way, an encoded slash and a double escape stay apart.
+    expect(t('/api/artifacts/abc', 3)).toBe('/api/artifacts/abc');
+    expect(t('/api/artifacts/a%2Fb', 3)).toBe('/api/artifacts/a%252Fb');
+    expect(t('/api/artifacts/a%252Fb', 3)).toBe('/api/artifacts/a%25252Fb');
+    // Still read undone for an address and a secret: neither survives as sent.
+    expect(t('/api/artifacts/max%40firma.example', 3)).toBe('/api/artifacts/<address>');
+    const key = `sk-ant-${'Q7x9Kp2L'.repeat(3)}`;
+    const escapedKey = [...key].map((c) => `%${c.charCodeAt(0).toString(16)}`).join('');
+    expect(t(`/api/artifacts/${escapedKey}`, 3)).toBe('/api/artifacts/***Kp2L');
+    expect(t(`/api/artifacts/${escapedKey}`, 3)).not.toContain('Q7x9');
+  });
+
+  it('masks a shape that stands whole only as sent, and keeps a masked segment one segment', () => {
+    const t = (p: string, asSent?: number): string => requestPathTarget(asParsed(p), [], asSent);
+    // Built at runtime: the public repo's scan looks for the literal.
+    const aws = `AKIA${'IOSFODNN7EXAMPLE'}`;
+    // Undone, an escaped letter right behind the key breaks its word boundary; as sent it does not.
+    const behind = t(`/api/artifacts/${aws}%41`, 3);
+    expect(behind).not.toContain(aws);
+    expect(maskSecretPatterns(behind, { includeGeneric: true })).toBe(behind);
+    // A key behind an encoded slash in the id: the masked row keeps the id and its rest one segment.
+    expect(t(`/api/threads/th-1%2F${aws}/messages`, 3)).toBe('/api/threads/th-1%2F***MPLE/messages');
+    expect(t(`/api/threads/th-1%2F${aws}/messages`, 3).split('/')[3]).not.toBe('th-1');
+    expect(t(`/api/inbox/items/i-1%2Fx%2F${aws}/full`, 4)).toBe('/api/inbox/items/i-1%2Fx%2F***MPLE/full');
+    // Without `asSent` the masked row is written as before.
+    expect(t(`/api/threads/th-1%2F${aws}/messages`)).toBe('/api/threads/th-1/***MPLE/messages');
+  });
+
+  it('keeps a masked contact name one segment, written undone: a name and a key behind an encoded slash is not a read of the name', () => {
+    const aws = `AKIA${'IOSFODNN7EXAMPLE'}`;
+    const row = requestPathTarget(asParsed(`/api/crm/contacts/Anna%2F${aws}/deals`), [], undefined, 4);
+    expect(row).toBe('/api/crm/contacts/Anna%2F***MPLE/deals');
+    expect(row.split('/')[4]).not.toBe('Anna');
+    // Unmasked, the name is written undone as before, an encoded slash kept.
+    expect(requestPathTarget(asParsed('/api/crm/contacts/%41nna%2FB/deals'), [], undefined, 4)).toBe('/api/crm/contacts/Anna%2FB/deals');
+    // An address in that segment is replaced whole, and the masked row joins nothing to it.
+    expect(requestPathTarget(asParsed(`/api/crm/contacts/max%40firma.example/x%2F${aws}`), [], undefined, 4)).toBe('/api/crm/contacts/<address>/x/***MPLE');
   });
 });
 

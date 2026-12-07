@@ -7,6 +7,8 @@
  */
 
 import type { PersistentBudgetCheck, PersistentBudgetReservation, SessionCounters } from '../types/index.js';
+import type { BudgetNoteRef } from './render-projection.js';
+import type { NoticeLanguage } from './notice-language.js';
 
 const DEFAULT_SESSION_COST_USD = 50;
 
@@ -105,17 +107,41 @@ let _reservedInFlightUSD = 0;
  * cap still applies, and a daily or monthly cap that is set can no longer be
  * checked: every run is refused with that reason instead of running unchecked.
  */
-export function configurePersistentBudget(opts: {
-  costProvider: CostQueryProvider | null;
+export function configurePersistentBudget(opts: { costProvider: CostQueryProvider | null } & PersistentCaps): void {
+  _costProvider = opts.costProvider;
+  _configured = true;
+  setPersistentCaps(opts);
+}
+
+/** The persistent caps a run's headroom can come from. */
+export type BudgetCapName = 'daily' | 'monthly';
+
+/** The caps {@link setPersistentCaps} takes; an absent cap falls back to its default. */
+export interface PersistentCaps {
   sessionCapUSD?: number | undefined;
   dailyCapUSD?: number | undefined;
   monthlyCapUSD?: number | undefined;
-}): void {
-  _costProvider = opts.costProvider;
-  _configured = true;
-  _maxSessionCostUSD = opts.sessionCapUSD ?? DEFAULT_SESSION_COST_USD;
-  _dailyCapUSD = opts.dailyCapUSD ?? DEFAULT_DAILY_CAP_USD;
-  _monthlyCapUSD = opts.monthlyCapUSD ?? DEFAULT_MONTHLY_CAP_USD;
+  /** The caps an environment variable set: the owner cannot change those in the settings. */
+  setByEnv?: readonly BudgetCapName[] | undefined;
+}
+
+let _capsSetByEnv: readonly BudgetCapName[] = [];
+
+/**
+ * Set the caps without touching the cost provider or the runs in flight. Boot sets them
+ * through {@link configurePersistentBudget}; a config reload sets them again here, so a cap
+ * the owner changes takes effect for the next run without a restart.
+ */
+export function setPersistentCaps(caps: PersistentCaps): void {
+  _maxSessionCostUSD = caps.sessionCapUSD ?? DEFAULT_SESSION_COST_USD;
+  _dailyCapUSD = caps.dailyCapUSD ?? DEFAULT_DAILY_CAP_USD;
+  _monthlyCapUSD = caps.monthlyCapUSD ?? DEFAULT_MONTHLY_CAP_USD;
+  _capsSetByEnv = caps.setByEnv ?? [];
+}
+
+/** True when an environment variable set this cap, so changing it in the settings has no effect. */
+export function budgetCapSetByEnv(cap: BudgetCapName): boolean {
+  return _capsSetByEnv.includes(cap);
 }
 
 /**
@@ -171,22 +197,119 @@ export function describeSetCaps(): string {
   ].filter((c): c is string => c !== null).join(', ');
 }
 
+/** An amount as the budget sentences show it: always two decimals. */
+function usd(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+/** The budgets that are set, named in a sentence: "the daily budget of $15.00 and the monthly …". */
+function budgetsPhrase(language: NoticeLanguage): string {
+  const parts = language === 'de'
+    ? [_dailyCapUSD < Infinity ? `das Tagesbudget von ${usd(_dailyCapUSD)}` : null,
+      _monthlyCapUSD < Infinity ? `das Monatsbudget von ${usd(_monthlyCapUSD)}` : null]
+    : [_dailyCapUSD < Infinity ? `the daily budget of ${usd(_dailyCapUSD)}` : null,
+      _monthlyCapUSD < Infinity ? `the monthly budget of ${usd(_monthlyCapUSD)}` : null];
+  return parts.filter((c): c is string => c !== null).join(language === 'de' ? ' und ' : ' and ');
+}
+
 /**
- * The refusal while spend is unknown. Two readers: a self-hoster can read the startup log and
+ * The refusal while spend is unknown. Two readers: a self-hoster can read the server log and
  * repair the file; a managed tenant can do neither, and the operator is alerted instead (the
- * health probe reports the instance degraded). Managed is recognised by the same env as
- * everywhere else in the engine. Read per refusal, not cached at boot.
+ * health probe reports the instance degraded, and the control plane's health monitor alerts on
+ * it). Managed is recognised by the same env as everywhere else in the engine. Read per refusal,
+ * not cached at boot.
  */
-function unverifiableReason(): string {
-  const head = `Spending cap (${describeSetCaps()}) cannot be checked: `;
-  const tail = "so today's and this month's spend are unknown. The agent does not run, not even for a chat, until lynox opens the history database again at a restart. ";
-  if (process.env['LYNOX_MANAGED_INSTANCE_ID']) {
-    return `${head}the history database did not open when lynox started, ${tail}`
-      + 'The lynox team gets an automatic alert about it.';
+function unverifiableReason(language: NoticeLanguage): string {
+  const managed = Boolean(process.env['LYNOX_MANAGED_INSTANCE_ID']);
+  if (language === 'de') {
+    const head = `lynox kann ${budgetsPhrase('de')} nicht prüfen: Die Verlaufsdatenbank (history.db) hat sich beim Start nicht geöffnet, `
+      + 'darum sind die Ausgaben von heute und diesem Monat unbekannt. '
+      + 'Bis lynox sie bei einem Neustart wieder öffnet, läuft der Agent nicht, auch nicht für einen Chat. ';
+    return managed
+      ? `${head}Das lynox-Team bekommt dazu automatisch eine Meldung.`
+      : `${head}Den Grund nennt das lynox-Server-Log („RunHistory init failed“). Behebe ihn, zum Beispiel `
+        + 'eine volle Festplatte, fehlende Dateirechte oder eine beschädigte Datei, und starte lynox neu.';
   }
-  return `${head}the history database (history.db) did not open when lynox started, ${tail}`
-    + 'The log lynox writes at startup names the cause ("RunHistory init failed"); fix it, for example '
-    + 'a full disk, missing file permissions or a damaged file, and restart lynox.';
+  const head = `lynox cannot check ${budgetsPhrase('en')}: the history database (history.db) did not open at startup, `
+    + "so today's and this month's spend are unknown. "
+    + 'Until lynox opens it again at a restart, the agent does not run, not even for a chat. ';
+  return managed
+    ? `${head}The lynox team gets an automatic alert about it.`
+    : `${head}The lynox server log names the reason ("RunHistory init failed"). Fix it, for example `
+      + 'a full disk, missing file permissions or a damaged file, and restart lynox.';
+}
+
+/** A reached budget, as a person reads it. */
+function capReason(cap: 'daily' | 'monthly', limitUSD: number, spentUSD: number, language: NoticeLanguage): string {
+  if (language === 'de') {
+    return cap === 'daily'
+      ? `Tagesbudget von ${usd(limitUSD)} erreicht, heute ${usd(spentUSD)}.`
+      : `Monatsbudget von ${usd(limitUSD)} erreicht, diesen Monat ${usd(spentUSD)}.`;
+  }
+  return cap === 'daily'
+    ? `Daily budget of ${usd(limitUSD)} reached, today ${usd(spentUSD)}.`
+    : `Monthly budget of ${usd(limitUSD)} reached, this month ${usd(spentUSD)}.`;
+}
+
+/**
+ * A refused check's reason in `language`, for every result a person reads: a chat's run and a
+ * saved workflow's run. The check's own `reason` stays English, for the server log and the
+ * callers that answer an API client.
+ */
+export function budgetRefusal(check: PersistentBudgetCheck, language: NoticeLanguage): string {
+  const cap = reachedCap(check);
+  if (cap === 'daily' && check.dailyLimitUSD !== null) return capReason('daily', check.dailyLimitUSD, check.todayCostUSD, language);
+  if (cap === 'monthly' && check.monthlyLimitUSD !== null) return capReason('monthly', check.monthlyLimitUSD, check.monthCostUSD, language);
+  if (check.cap === 'unknown') return unverifiableReason(language);
+  return check.reason ?? (language === 'de' ? 'Budget erreicht.' : 'Budget reached.');
+}
+
+/**
+ * Which of the instance's own spending caps a refused check reached: the cap the check says it
+ * refused on, or else the one over its spend; `unknown` when it refused without either (spend
+ * cannot be checked).
+ */
+export function reachedCap(check: PersistentBudgetCheck): 'daily' | 'monthly' | 'unknown' {
+  if (check.cap !== undefined) return check.cap;
+  if (check.dailyLimitUSD !== null && check.todayCostUSD >= check.dailyLimitUSD) return 'daily';
+  if (check.monthlyLimitUSD !== null && check.monthCostUSD >= check.monthlyLimitUSD) return 'monthly';
+  return 'unknown';
+}
+
+/** What a chat names about a refused check: the cap reached, its limit and the spend against it. */
+export function budgetNoteRef(check: PersistentBudgetCheck): BudgetNoteRef {
+  const cap = reachedCap(check);
+  if (cap === 'daily' && check.dailyLimitUSD !== null) return { cap, limitUSD: check.dailyLimitUSD, spentUSD: check.todayCostUSD };
+  if (cap === 'monthly' && check.monthlyLimitUSD !== null) return { cap, limitUSD: check.monthlyLimitUSD, spentUSD: check.monthCostUSD };
+  return { cap: 'unknown' };
+}
+
+/**
+ * Why a background admission refused a run that would reserve `estimateUSD`, read apart:
+ * - `reached`: recorded spend is at a cap, or cannot be checked ({@link checkPersistentBudget});
+ * - `too_small`: recorded spend alone, without the runs in flight, leaves less than the run's
+ *   estimate under a cap — the run cannot be admitted before the cap resets, whatever else ends;
+ * - `in_flight`: only the reservations of runs in flight stand in the way; it passes once they end.
+ * Compared as {@link reservePersistentBudget} compares: a projection over the cap refuses.
+ */
+export type AdmissionShortfall =
+  | { kind: 'reached'; check: PersistentBudgetCheck }
+  | { kind: 'too_small'; cap: 'daily' | 'monthly'; limitUSD: number; spentUSD: number }
+  | { kind: 'in_flight' };
+
+export function admissionShortfall(estimateUSD: number): AdmissionShortfall {
+  const check = checkPersistentBudget();
+  if (!check.allowed) return { kind: 'reached', check };
+  const spend = computeRecordedSpend();
+  if (spend) {
+    if (_dailyCapUSD < Infinity && spend.todayCost + estimateUSD > _dailyCapUSD) {
+      return { kind: 'too_small', cap: 'daily', limitUSD: _dailyCapUSD, spentUSD: spend.todayCost };
+    }
+    if (_monthlyCapUSD < Infinity && spend.monthCost + estimateUSD > _monthlyCapUSD) {
+      return { kind: 'too_small', cap: 'monthly', limitUSD: _monthlyCapUSD, spentUSD: spend.monthCost };
+    }
+  }
+  return { kind: 'in_flight' };
 }
 
 /** Check if persistent daily/monthly budget allows another run. */
@@ -196,7 +319,7 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
       allowed: false, todayCostUSD: 0, monthCostUSD: 0,
       dailyLimitUSD: _dailyCapUSD < Infinity ? _dailyCapUSD : null,
       monthlyLimitUSD: _monthlyCapUSD < Infinity ? _monthlyCapUSD : null,
-      reason: unverifiableReason(),
+      reason: unverifiableReason('en'), cap: 'unknown',
     };
   }
   const spend = computeRecordedSpend();
@@ -209,7 +332,7 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
     return {
       allowed: false, todayCostUSD: todayCost, monthCostUSD: monthCost,
       dailyLimitUSD: _dailyCapUSD, monthlyLimitUSD: _monthlyCapUSD < Infinity ? _monthlyCapUSD : null,
-      reason: `Daily spending cap ($${_dailyCapUSD}) reached. Today: $${todayCost.toFixed(2)}.`,
+      reason: capReason('daily', _dailyCapUSD, todayCost, 'en'), cap: 'daily',
     };
   }
 
@@ -217,7 +340,7 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
     return {
       allowed: false, todayCostUSD: todayCost, monthCostUSD: monthCost,
       dailyLimitUSD: _dailyCapUSD < Infinity ? _dailyCapUSD : null, monthlyLimitUSD: _monthlyCapUSD,
-      reason: `Monthly spending cap ($${_monthlyCapUSD}) reached. This month: $${monthCost.toFixed(2)}.`,
+      reason: capReason('monthly', _monthlyCapUSD, monthCost, 'en'), cap: 'monthly',
     };
   }
 
@@ -229,12 +352,34 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
 }
 
 /**
+ * Every reservation {@link reservePersistentBudget} handed out that still holds money, by
+ * identity. A run's cost guard is told its budget is already held against the caps only by an
+ * object in here (see {@link isHeldReservation}), so a plain object with the same fields, built
+ * anywhere else or decoded from a request, is not one. ⚠ Only {@link releaseReservation} takes one
+ * out; a release by amount ({@link releasePersistentBudget}) gives the money back and leaves the
+ * object in, so an object that is handed on must be given back through `releaseReservation`.
+ */
+const _held = new WeakSet<PersistentBudgetReservation>();
+
+/** Whether `r` is a reservation this module issued and that `releaseReservation` has not given back. */
+export function isHeldReservation(r: unknown): r is PersistentBudgetReservation {
+  return typeof r === 'object' && r !== null && _held.has(r as PersistentBudgetReservation);
+}
+
+/** Give back a reservation by the object it was issued as; a second call is a no-op. */
+export function releaseReservation(r: PersistentBudgetReservation): void {
+  if (!_held.delete(r)) return;
+  releasePersistentBudget(r.reservedUSD);
+}
+
+/**
  * Admission control for parallel background dispatch. Projects `estimatedCostUSD`
  * (a run's WORST case) on top of recorded spend AND already-reserved in-flight
  * cost, then admits only if the projection stays within the caps — so a tick
  * that fires N due tasks at once can't collectively overshoot. On admission the
  * estimate is held in the module accumulator (visible to the next task in the
- * same synchronous tick); the caller MUST {@link releasePersistentBudget} it
+ * same synchronous tick); the caller MUST give it back — with {@link releaseReservation} when the
+ * object is handed on, else {@link releasePersistentBudget} —
  * once the run's actual cost has landed in the provider.
  *
  * Worst-case reservation is deliberate: it can defer a would-be-cheap task when
@@ -245,7 +390,7 @@ export function checkPersistentBudget(): PersistentBudgetCheck {
  */
 export function reservePersistentBudget(estimatedCostUSD: number): PersistentBudgetReservation {
   // Before the zero-estimate shortcut: with spend unknown there is no headroom to admit into.
-  if (spendUnverifiable()) return { allowed: false, reservedUSD: 0, reason: unverifiableReason() };
+  if (spendUnverifiable()) return { allowed: false, reservedUSD: 0, reason: unverifiableReason('en') };
   const spend = computeRecordedSpend();
   if (!spend || estimatedCostUSD <= 0) {
     // No enforcement (no provider / caps disabled), or nothing to reserve.
@@ -253,20 +398,32 @@ export function reservePersistentBudget(estimatedCostUSD: number): PersistentBud
   }
   const projectedToday = spend.todayCost + _reservedInFlightUSD + estimatedCostUSD;
   const projectedMonth = spend.monthCost + _reservedInFlightUSD + estimatedCostUSD;
+  // What a refused caller is told is left: from these same figures, the tighter cap's, never
+  // negative (spend can exceed a cap lowered mid-month).
+  const leftToday = _dailyCapUSD - spend.todayCost - _reservedInFlightUSD;
+  const leftMonth = _monthlyCapUSD - spend.monthCost - _reservedInFlightUSD;
+  const tighter = leftMonth < leftToday
+    ? { cap: 'monthly' as const, capUSD: _monthlyCapUSD, headroomUSD: Math.max(0, leftMonth) }
+    : { cap: 'daily' as const, capUSD: _dailyCapUSD, headroomUSD: Math.max(0, leftToday) };
   if (_dailyCapUSD < Infinity && projectedToday > _dailyCapUSD) {
     return {
       allowed: false, reservedUSD: 0,
       reason: `Daily spending cap ($${_dailyCapUSD}) would be exceeded by in-flight tasks.`,
+      ...tighter,
     };
   }
   if (_monthlyCapUSD < Infinity && projectedMonth > _monthlyCapUSD) {
     return {
       allowed: false, reservedUSD: 0,
       reason: `Monthly spending cap ($${_monthlyCapUSD}) would be exceeded by in-flight tasks.`,
+      ...tighter,
     };
   }
   _reservedInFlightUSD += estimatedCostUSD;
-  return { allowed: true, reservedUSD: estimatedCostUSD };
+  // Frozen: the amount a guard compares against and `releaseReservation` gives back is fixed.
+  const reservation: PersistentBudgetReservation = Object.freeze({ allowed: true, reservedUSD: estimatedCostUSD });
+  _held.add(reservation);
+  return reservation;
 }
 
 /**
@@ -307,6 +464,23 @@ export function persistentBudgetHeadroom(): number | null {
   return Math.max(0, Math.min(...remaining));
 }
 
+/**
+ * The caps to wait for before a run of `needUSD` can have its full room again: every cap
+ * whose room after recorded spend is below `needUSD` (both when both are). Empty when
+ * waiting does not give that room back: no cap is short on spend (runs still in flight took
+ * the room, and they hand it back when they settle), or a short cap is itself below
+ * `needUSD`, so a new day or month does not make it enough.
+ */
+export function budgetCapsToWaitFor(needUSD: number): readonly BudgetCapName[] {
+  const spend = computeRecordedSpend();
+  if (!spend) return [];
+  const short: Array<readonly [BudgetCapName, number]> = [];
+  if (_dailyCapUSD - spend.todayCost < needUSD) short.push(['daily', _dailyCapUSD]);
+  if (_monthlyCapUSD - spend.monthCost < needUSD) short.push(['monthly', _monthlyCapUSD]);
+  if (short.some(([, cap]) => cap < needUSD)) return [];
+  return short.map(([name]) => name);
+}
+
 /** Release a reservation held by {@link reservePersistentBudget}. */
 export function releasePersistentBudget(reservedUSD: number): void {
   if (reservedUSD <= 0) return;
@@ -337,4 +511,5 @@ export function resetPersistentBudget(): void {
   _reservedInFlightUSD = 0;
   _dailyCapUSD = DEFAULT_DAILY_CAP_USD;
   _monthlyCapUSD = DEFAULT_MONTHLY_CAP_USD;
+  _capsSetByEnv = [];
 }

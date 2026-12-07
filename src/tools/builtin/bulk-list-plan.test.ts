@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bulkPlanTool, bulkStatusTool, NO_PLACE_NOTE } from './bulk.js';
+import { bulkPlanTool, bulkStatusTool, RUN_PLACE_NOTE, bulkPlanAnswer, BulkPlanRefusal } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { BulkLedger, BULK_HALT_REASONS } from '../../core/bulk-ledger.js';
 import { mintBulkContract, parseBulkContract } from '../../core/bulk-external.js';
@@ -31,7 +31,7 @@ function runIdOf(result: string): string {
   return m[1]!;
 }
 
-const plan = (extra: Record<string, unknown> = {}): Promise<string> => bulkPlanTool.handler({
+const plan = (extra: Record<string, unknown> = {}): Promise<string> => bulkPlanAnswer({
   target_system: 'http', target_host: HOST,
   source_list: { path: PATH, filters: { category: 12 }, after: { status: 'draft' } },
   ...extra,
@@ -52,8 +52,8 @@ describe('bulk_plan with source_list', () => {
     const out = await plan({ write_method: 'PUT' });
     expect(out).toContain('List dry run recorded — nothing was sent, read or written.');
     expect(out).toContain('0 page(s) read');
-    // The result asks the model not to name a place for the run.
-    expect(out).toContain(NO_PLACE_NOTE);
+    // The result names the place of the run, as fixed text.
+    expect(out).toContain(RUN_PLACE_NOTE);
     const id = runIdOf(out);
     const run = ledger.getListRun(id)!;
     expect(run).toMatchObject({ state: 'pending', page: 0, phase: 'planned', haltReason: BULK_HALT_REASONS.awaitingStart });
@@ -98,7 +98,22 @@ describe('bulk_plan with source_list', () => {
     const first = runIdOf(await plan());
     ledger.resumePreview(first, Date.now(), { listChecksum: ledger.listStartChecksum(first)! });
     expect(await plan()).toBe('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
+    await expect(bulkPlanTool.handler({
+      target_system: 'http', target_host: HOST, source_list: { path: PATH, filters: { category: 12 }, after: { status: 'draft' } },
+    } as Parameters<typeof bulkPlanTool.handler>[0], agent())).rejects.toBeInstanceOf(BulkPlanRefusal);
     expect(ledger.listRuns()).toHaveLength(1);
+  });
+
+  it('tells the chat the id the ledger gave the list run, and nothing when it refuses the plan', async () => {
+    const events: unknown[] = [];
+    const watched = { toolContext: { bulkLedger: ledger, streamHandler: (e: unknown) => { events.push(e); } }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
+    const args = { target_system: 'http', target_host: HOST, source_list: { path: PATH, after: { status: 'draft' } } } as Parameters<typeof bulkPlanTool.handler>[0];
+    const first = runIdOf(await bulkPlanTool.handler(args, watched));
+    expect(ledger.getListRun(first)).not.toBeNull();
+    expect(events).toEqual([{ type: 'bulk_run_planned', runId: first }]);
+    ledger.resumePreview(first, Date.now(), { listChecksum: ledger.listStartChecksum(first)! });
+    expect(await bulkPlanAnswer(args, watched)).toMatch(/^Error: another external dry run/);
+    expect(events).toHaveLength(1);
   });
 
   it('says, once the list is read, that the targets wait for the user\'s second start', async () => {
@@ -116,19 +131,19 @@ describe('bulk_plan with source_list', () => {
 
 describe('bulk_plan with source_list and judge', () => {
   const judge = { rule: 'Mark the draft.', schema: { status: { type: 'string', enum: ['draft', 'publish'] } } };
-  const judged = (list: Record<string, unknown>): Promise<string> => bulkPlanTool.handler({
+  const judged = (list: Record<string, unknown>): Promise<string> => bulkPlanAnswer({
     target_system: 'http', target_host: HOST, source_list: { path: PATH, filters: { category: 12 }, ...list }, judge,
   } as Parameters<typeof bulkPlanTool.handler>[0], agent());
 
   it('takes the list without "after": every target planned with the rule\'s template', async () => {
     const id = runIdOf(await judged({}));
     expect(ledger.getListRun(id)!.source.after).toEqual({ status: null });
-    expect(ledger.getStatus(id)!.judge).toEqual({ tier: 'fast', unjudged: 0 });
+    expect(ledger.getStatus(id)!.judge).toEqual({ tier: 'fast', unjudged: 0, judged: 0 });
   });
 
   it('refuses "after" beside judge, and a rule that decides the id field', async () => {
     expect(await judged({ after: { status: 'draft' } })).toMatch(/takes no "after"/);
-    expect(await bulkPlanTool.handler({
+    expect(await bulkPlanAnswer({
       target_system: 'http', target_host: HOST, source_list: { path: PATH, filters: {} },
       judge: { rule: 'x', schema: { id: { type: 'integer' } } },
     } as Parameters<typeof bulkPlanTool.handler>[0], agent())).toMatch(/id field/);

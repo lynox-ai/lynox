@@ -30,6 +30,7 @@
  * the resolver in `http.ts`, fed by the profile store. No tool input reaches it,
  * so a value the model supplies cannot become the stamp.
  */
+import { normalizeMailTarget } from './send-target.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AuditLog } from './audit-log.js';
 import type { RequestPrincipal } from './request-principal.js';
@@ -109,6 +110,9 @@ export interface CallSlot {
    *  agent built for this call carries it: a call made from inside the handler runs in a slot
    *  of its own. */
   filing?: boolean | undefined;
+  /** What the agent's check on where the call's send targets come from found, set with the slot
+   *  (`Agent._checkSendOrigin`). Absent for a call whose tool declares no targets. */
+  targetOrigin?: CallTargetOrigin | undefined;
   /** Set by {@link noteCallFiled} when this call's filing settled, either way. */
   filed?: CallFiled | undefined;
   /** Who makes this call, for the rows a write inside the instance leaves (`instance-trail.ts`):
@@ -123,6 +127,11 @@ export interface CallSlot {
   instanceRefused?: boolean | undefined;
   /** Set by {@link noteApiCost} when this call sent a request to an API whose profile has a cost. */
   apiCost?: CallApiCost | undefined;
+  /** Added by {@link onCallDelivered}: each is handed the result as the model reads it. */
+  delivered?: Array<(text: string) => void> | undefined;
+  /** The agent's mask of stored values, the one its results pass: a text a handler builds from
+   *  its input can hide a stored value in a form that mask does not see (`currentCallMask`). */
+  mask?: ((text: string) => string) | undefined;
 }
 
 /**
@@ -241,6 +250,44 @@ export function currentCallFiling(): boolean {
   return slotStorage.getStore()?.filing === true;
 }
 
+/**
+ * What the check before a send found about one call's targets. `known` lists the normalized
+ * targets the check found the owner had named; `allKnown` is true only when the call named at
+ * least one target and every one of them was owner-known without a question. A yes to the
+ * question never sets it. `unnamed` is set when a target was not owner-known and the call went on
+ * anyway (a filing, or a yes): the targets, and where they come from.
+ */
+export interface CallTargetOrigin {
+  readonly known: readonly string[];
+  readonly allKnown: boolean;
+  readonly unnamed?: { readonly targets: readonly string[]; readonly origin: import('./origin-notices.js').SendOrigin } | undefined;
+}
+
+/** The current call's {@link CallTargetOrigin}; `undefined` outside a slot or without a check. */
+export function currentCallTargetOrigin(): CallTargetOrigin | undefined {
+  return slotStorage.getStore()?.targetOrigin;
+}
+
+/**
+ * Whether every one of `recipients` was checked as owner-known for the current call, with no
+ * question asked. False for an empty list, outside a slot, and for any recipient the check did not
+ * see (a reply's default recipients). Compared in the targets' normal form.
+ */
+export function currentCallOwnerKnownFor(recipients: readonly string[]): boolean {
+  const origin = slotStorage.getStore()?.targetOrigin;
+  if (origin === undefined || !origin.allKnown || recipients.length === 0) return false;
+  const known = new Set(origin.known);
+  return recipients.every((r) => {
+    const value = normalizeMailTarget(r)?.value;
+    return value !== undefined && known.has(value);
+  });
+}
+
+/** The current call's mask of stored values; `undefined` outside a slot or for a slot without one. */
+export function currentCallMask(): ((text: string) => string) | undefined {
+  return slotStorage.getStore()?.mask;
+}
+
 /** The current call's abort signal; `undefined` outside a slot or for a slot without one. */
 export function currentCallSignal(): AbortSignal | undefined {
   return slotStorage.getStore()?.abort?.signal;
@@ -325,6 +372,28 @@ export function noteCallConnection(connection: CallConnection): void {
  *  slot built without one. */
 export function currentInstanceTrail(): InstanceTrail | 'exempt' | 'unnamed' | undefined {
   return slotStorage.getStore()?.instanceTrail;
+}
+
+/**
+ * Hand `fn` this call's result as the agent returns it for the model: after the engine masked known
+ * secrets, scanned it, and cut it to the tool-result limit (`Agent`). For a handler that may only
+ * record what it showed once it is known to have left whole. `fn` runs at most once, and not at all
+ * outside a slot or for a call that ended as a failure. It runs when the call returns, not when a
+ * model has read the result: a batch the run then drops, a run that ends or is stopped before its next turn, or a
+ * later trim of an overfull context that cuts the result before the next turn, still had it
+ * delivered.
+ */
+export function onCallDelivered(fn: (text: string) => void): void {
+  const slot = slotStorage.getStore();
+  if (slot) (slot.delivered ??= []).push(fn);
+}
+
+/** Hand `text`, the result as delivered, to every reader {@link onCallDelivered} added to `slot`. */
+export function deliverCallResult(slot: CallSlot, text: string): void {
+  for (const fn of slot.delivered ?? []) {
+    // A reader that throws only loses its own record; the call has already answered.
+    try { fn(text); } catch { /* see above */ }
+  }
 }
 
 /** Whether there is a slot at all: a write outside one takes its actor from the writer. */

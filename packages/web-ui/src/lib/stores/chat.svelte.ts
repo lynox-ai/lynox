@@ -1,5 +1,6 @@
 import { getApiBase } from '../config.svelte.js';
-import { cpSuppliesLLMKey } from '../utils/billing-tier.js';
+import { cpSuppliesLLMKey, isHostedInstance } from '../utils/billing-tier.js';
+import { parseBudgetNoteRef, type BudgetAudience, type BudgetNoteRef } from '../utils/budget-note.js';
 import { estimateCost } from '../format.js';
 import { t, tf } from '../i18n.svelte.js';
 import { mergeDoneUsage, type UsageInfo } from './chat-usage.js';
@@ -20,21 +21,27 @@ import {
 	type ContentBlock,
 } from './chat-attribution.js';
 import { parseFollowUps, followUpsFromToolInput, stripFollowUpsFromHistory, type FollowUpSuggestion } from './follow-ups.js';
+import { carryPlannedBulkRuns, plannedBulkRunId } from './planned-bulk-run.js';
 import { markCall, trimToMark, type CallMark } from './stream-attempt.js';
-import { turnEndSettlesTools, promptCreatedAtMs, lostPromptRecheckVerdict, shouldArmRecheck } from './prompt-liveness.js';
+import { turnEndSettlesTools, lostPromptRecheckVerdict, shouldArmRecheck } from './prompt-liveness.js';
 import { projectKnowledgeWrite, performRetire, performReview, reviewRequestBody, parseReviewFailure, carryKnowledgeWrites, allKnowledgeWrites, queueEntriesToChips, anchorKnowledgeChips, type KnowledgeWriteChip } from './knowledge-chip.js';
 import { setContext, clearContext } from './context-panel.svelte.js';
-import { loadThreads } from './threads.svelte.js';
+import { loadThreads, getRunStatus } from './threads.svelte.js';
 import { addToast } from './toast.svelte.js';
 import { privateToggleFailure, privateToggleNoAnswer, privateToggleOutcomeUnknown } from './private-toggle.js';
 import { containedPrefill } from './contained-way-out.js';
 import { closedCodeOf, closedDraftAllowed, closedSentenceKey, draftOfAnswer, isConsentCard, type ClosedCode } from './closed-question.js';
-import { isMandateSession, loadSettingsViewer } from './settings-viewer.svelte.js';
+import { CONSENT_UNRECOGNISED, isConsentKind, type ConsentKind, isConsentAction, type ConsentAction, consentTakesText } from '../contract/prompt.js';
+import { isMandateSession, isViewerKnown, loadSettingsViewer } from './settings-viewer.svelte.js';
 import { suppressSessionExpiredBanner } from './session.svelte.js';
 import { selectPendingPromptHead } from '../utils/pipeline-status.js';
-import { selectReattachTarget, scheduledQuestionWaits, shouldRefireOfflineTurn, shouldProbeServerAfterStream, trailingTurnNote, appendNoteOnce, type ReattachTarget, type ReattachOutcome } from '../utils/active-runs.js';
+import { selectReattachTarget, runIsAnotherMessages, transcriptHoldsKey, scheduledQuestionWaits, offlineTurnArrived, shouldRefireOfflineTurn, shouldProbeServerAfterStream, trailingTurnNote, appendNoteOnce, type ReattachTarget, type ReattachOutcome } from '../utils/active-runs.js';
 import { originFromEvent, originFromPending, type PromptOrigin } from '../utils/prompt-origin.js';
 import { containedTextKeys, readContainedUnknown, type ContainedUnknown } from './contained-text.js';
+import { newTurnKey, collapseKeyedRetries, answeredKeys, type LiveRun } from '../utils/chat-turn-key.js';
+import { isChatRunClientKey, isChatRunConflictCode, type ChatRunConflictCode } from '../contract/http.js';
+import { targetKey, type LinkPolicy } from '../utils/allowed-targets.js';
+import { targetSet } from './link-policy.js';
 
 // Re-export the canonical UsageInfo + helpers from the pure module so existing
 // `import { UsageInfo } from './chat.svelte.js'` callers keep working.
@@ -84,6 +91,9 @@ export interface ChatMessage {
 	 *  chat from one that only reads (`containedPrefill`); a text the app composed does not.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	typed?: boolean;
+	/** The context this turn was opened with (an approval's "change in chat", a run's "fix"): a
+	 *  send of it again carries it too. Client-only: a chat loaded from the server carries none. */
+	context?: RunOptions['context'];
 	/** Set on the answer of the run that made this chat read-only; the line under it says so.
 	 *  Client-only: a chat loaded from the server carries no mark. */
 	containedNotice?: boolean;
@@ -121,8 +131,26 @@ export interface ChatMessage {
 	failedOffline?: boolean;
 	/** The failure above happened before the server answered the request that starts the turn
 	 *  (connection lost, server unreachable), so the turn may or may not have arrived. Nothing
-	 *  sends it again without first asking the server whether a turn is still running. */
+	 *  sends it again without first asking the server whether a turn is still running. Its bubble
+	 *  says "no response", as for `noResponse`: no answer came, and the turn may have arrived. */
 	sendUnconfirmed?: boolean;
+	/** The failure above was the instance not answering the send (a 502 or 503 without a code):
+	 *  whether the turn began is not known, so the bubble says "no response" rather than "not sent". */
+	noResponse?: boolean;
+	/** The key this message got once, when its bubble was made (`newTurnKey`), sent as `client_key`
+	 *  with every send of it, so a send repeated after its answer was lost does not run it twice.
+	 *  Never put on another message. A message loaded from the server carries the key it was sent
+	 *  with, when it had one. */
+	turnKey?: string;
+	/** A new message held back, unsent, because a scheduled run's question waited in this chat
+	 *  when it was sent, or a changeset review opened while the server was asked. Not a failure: nothing sends it by itself (not the reconnect, not an
+	 *  answered question), it outlives a reload and the server's transcript, and only a tap
+	 *  sends it (`sendHeldMessage`), asking the server first. */
+	held?: boolean;
+	/** What a held message sends when it is not its shown text (a chip's prompt). */
+	heldTask?: string;
+	/** The run options a held message is sent with (effort, thinking, typed, context). */
+	heldOptions?: RunOptions;
 	/** Agent-generated follow-up suggestions (parsed from <follow_ups> block) */
 	followUps?: FollowUpSuggestion[];
 	/** DK-UX: durable-knowledge writes made during this turn, surfaced as inline chips
@@ -130,6 +158,10 @@ export interface ChatMessage {
 	 *  populated from the SSE side-channel, never persisted to the thread and never folded
 	 *  back into model context (so a resume cannot re-inject the untrusted wording). */
 	knowledgeWrites?: KnowledgeWriteChip[];
+	/** The bulk run a `bulk_plan` call of this turn recorded, for the button that opens its page.
+	 *  CLIENT-ONLY, from the SSE side-channel: the ledger's id, never the model's text. The last
+	 *  recorded run wins; a refused plan records none. */
+	plannedBulkRunId?: string;
 	/** Set on a synthetic marker bubble inserted when the engine auto-compacts
 	 *  the conversation — renders as an inline "conversation compacted" divider.
 	 *  The occupancy pair is what the compaction actually DID, in tokens, and is
@@ -142,7 +174,7 @@ export interface ChatMessage {
 	 *  engine sends a structured code (not prose) so the UI renders a localized
 	 *  banner; `detail` is a sanitized provider-error snippet. Present only on
 	 *  rows the render projection flagged as notes (reload path). */
-	note?: { code: string; detail?: string; approval?: { id: string; outcome: string } };
+	note?: { code: string; detail?: string; approval?: { id: string; outcome: string }; budget?: BudgetNoteRef };
 	/** ISO timestamp the server persisted this message at (`created_at`), carried
 	 *  through the render projection so the UI can show a subtle per-message time.
 	 *  Optional/undefined-safe: older persisted rows + not-yet-reconciled live
@@ -208,9 +240,10 @@ export interface PermissionPrompt {
 	 *  which is exactly how this rendered before the split existed. */
 	segments?: PromptSegment[];
 	options?: string[];
-	/** Timeout in ms from server — used for countdown display */
+	/** The time the question had left when this tab learned of it, in ms, from the server's
+	 *  `expiresInMs` (never the full timeout): the countdown runs from here. */
 	timeoutMs?: number;
-	/** Timestamp when the prompt was received */
+	/** When this tab learned of the question (its own clock), the start of that countdown. */
 	receivedAt?: number;
 	/** Persistent prompt ID (for resumable prompts) */
 	promptId?: string;
@@ -219,6 +252,11 @@ export interface PermissionPrompt {
 	multiSelect?: boolean;
 	/** The workflow step that raised this prompt, when one did. */
 	origin?: PromptOrigin;
+	/** One of the engine's own confirmations, by its marker: the card is drawn from this alone,
+	 *  its options are that kind's keys, and its answer is one of them. */
+	consent?: ConsentKind;
+	/** What the card's confirming button names (a Google write); words only. */
+	consentAction?: ConsentAction;
 }
 
 /** Question descriptor inside a multi-question tabs prompt. Mirrors the
@@ -251,6 +289,8 @@ interface QueuedMessage {
 	 *  context-bearing send (e.g. "Bearbeiten"/"Fixen") that lands mid-stream
 	 *  still carries its `{kind,id}` preamble when it flushes. */
 	runOptions?: RunOptions;
+	/** The key of the message this entry sends (`ChatMessage.turnKey`), saved with the queue. */
+	turnKey?: string;
 }
 
 function newQueueId(): string {
@@ -284,7 +324,7 @@ interface PersistedChat {
 	 *  in-memory only (base64 would blow the localStorage quota and take the
 	 *  whole snapshot down with it); on reload their bubble is reconciled to
 	 *  `failed` so the user re-sends rather than seeing a silently-stuck pill. */
-	queues?: Record<string, { id: string; task: string }[]>;
+	queues?: Record<string, { id: string; task: string; turnKey?: string; context?: RunOptions['context'] }[]>;
 	/** Per-thread "deferred follow-ups" tray: the un-taken siblings of a pill the
 	 *  user clicked, kept visible + clickable so a second matching suggestion
 	 *  isn't lost when taking the first (2026-07-17). Plain {label,task}
@@ -321,9 +361,15 @@ function readPersistedRoot(): PersistedChat {
 	return { sessionId: null, threads: {} };
 }
 
-/** Restore a thread's pending send-queue (text-only entries — see PersistedChat.queues). */
+/** Restore a thread's pending send-queue (text-only entries — see PersistedChat.queues). An entry
+ *  saved before messages had keys gets one here; nothing is sent for it. */
 function loadPersistedQueue(threadId: string): QueuedMessage[] {
-	return (readPersistedRoot().queues?.[threadId] ?? []).map((q) => ({ id: q.id, task: q.task }));
+	return (readPersistedRoot().queues?.[threadId] ?? []).map((q) => ({
+		id: q.id,
+		task: q.task,
+		...(q.context ? { runOptions: { context: q.context } } : {}),
+		turnKey: isChatRunClientKey(q.turnKey) ? q.turnKey : newTurnKey(),
+	}));
 }
 
 function writePersistedRoot(root: PersistedChat): void {
@@ -425,7 +471,7 @@ function persistChatNow(): void {
 		// bearing entries are dropped here — see PersistedChat.queues.
 		const fileless = messageQueue
 			.filter((q) => !q.files || q.files.length === 0)
-			.map((q) => ({ id: q.id, task: q.task }));
+			.map((q) => ({ id: q.id, task: q.task, ...(q.runOptions?.context ? { context: q.runOptions.context } : {}), ...(q.turnKey !== undefined ? { turnKey: q.turnKey } : {}) }));
 		root.queues = root.queues ?? {};
 		if (fileless.length > 0) root.queues[sessionId] = fileless;
 		else if (root.queues[sessionId]) delete root.queues[sessionId];
@@ -510,6 +556,9 @@ export interface MailConnectPromptView {
 	origin?: PromptOrigin;
 }
 let pendingMailConnect = $state<MailConnectPromptView | null>(null);
+/** A question a member's test run by hand asks, as the owner sees it (U-529): who it waits for, and
+ *  nothing of its words. The engine refuses the owner's answer to it, so there is no card. */
+let pendingTestQuestion = $state<{ promptId: string; who: string } | null>(null);
 let mailConnectGeneration = $state(0);
 
 // Pipeline-status-v2 PromptAnchor inputs. Both reset on newChat /
@@ -578,6 +627,9 @@ let compactionOffer = $state<number | null>(null);
 // (normalized) or null on self-host, mapped to '' below; cpSuppliesLLMKey decides who brings the key.
 let managedTier = $state<string | null>(null);
 let managedProbePromise: Promise<void> | null = null;
+/** The engine answered the tier probe: a failed probe also leaves `managedTier` at '', which is
+ *  not proof of self-host. */
+let managedTierAnswered = $state(false);
 
 function probeManagedTier(): Promise<void> {
 	if (managedProbePromise) return managedProbePromise;
@@ -587,6 +639,7 @@ function probeManagedTier(): Promise<void> {
 			if (res.ok) {
 				const data = (await res.json()) as { managed?: string | null };
 				managedTier = typeof data.managed === 'string' ? data.managed : '';
+				managedTierAnswered = true;
 			} else {
 				managedTier = '';
 			}
@@ -595,6 +648,31 @@ function probeManagedTier(): Promise<void> {
 		}
 	})();
 	return managedProbePromise;
+}
+
+/**
+ * Whose session it is, for the next step of a note on a message the spending cap blocked
+ * (`budget-note.ts`): a mandate's session names the owner, a managed plan names no step, and
+ * anyone else is `self`, who gets the limits page only on a self-hosted instance. Null while the
+ * tier is not known yet.
+ */
+export function getBudgetAudience(): BudgetAudience | null {
+	// Unknown is no one here: a step that sends a mandate to a page it cannot change, or a managed
+	// tenant to restart lynox, is worse than no step.
+	if (!isViewerKnown() || !managedTierAnswered || managedTier === null) return null;
+	if (isMandateSession()) return 'owner';
+	return cpSuppliesLLMKey(managedTier) ? 'plan' : 'self';
+}
+
+/** Whether the instance is self-hosted (no billing tier); null while the engine has not said. */
+export function isInstanceSelfHosted(): boolean | null {
+	return !managedTierAnswered || managedTier === null ? null : !isHostedInstance(managedTier);
+}
+
+/** Ask for what {@link getBudgetAudience} needs: both answers are cached after the first. */
+export function learnBudgetAudience(): void {
+	void probeManagedTier();
+	void loadSettingsViewer();
 }
 
 /** True iff the instance supplies the LLM credentials (managed tiers).
@@ -608,10 +686,23 @@ function isInstanceSuppliedLlm(): boolean {
 let pendingChangeset = $state<ChangesetFileInfo[] | null>(null);
 /** The run whose changes `pendingChangeset` shows; the review answer sends it back. */
 let pendingChangesetRunId: string | null = null;
+/** A rollback of the open review that stopped partway: the files it has not restored, for the
+ *  card to say so until the review is decided or a later answer succeeds. Tied to the review's
+ *  run, so a review of a later run never shows it. */
+let rollbackStopped = $state<{ runId: string | null; files: string[] } | null>(null);
 let changesetLoading = $state(false);
 let skipExtraction = $state(false);
 /** The open chat read data through a store connection (`contained` on the thread). */
 let threadContained = $state(false);
+/** The link targets answers in this thread may show as links (`allowedTargets` of its messages,
+ *  then every `allowed_target` event of a run). Empty for a new chat and a thread from before. */
+let allowedTargets: ReadonlySet<string> = new Set();
+/** The same set as the policy `MarkdownRenderer` takes: one object per change, so a render reruns only then. */
+let linkPolicy = $state.raw<LinkPolicy>({ links: 'checked', allowed: allowedTargets });
+function setAllowedTargets(next: ReadonlySet<string>): void {
+	allowedTargets = next;
+	linkPolicy = { links: 'checked', allowed: next };
+}
 /** The engine refused this reader the open chat or its live run (register 1112, ux U-091): the
  *  text key the page shows instead of the history, or null. */
 let threadReadRefusal = $state<ContainedReadKey | null>(null);
@@ -648,27 +739,71 @@ let _offlineProbeInFlight = false;
 let _userStopEpoch = -1;
 let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
 
+/** The queued message the server last held for a review the fetch after it did not show. Held a
+ *  second time in a row without a card, it is not sent again by itself (see `_runTurn`). */
+let _heldWithoutCard: string | null = null;
+/** The changeset fetch in flight, so a drain that starts meanwhile waits for what it says. */
+let _changesetFetch: Promise<boolean> | null = null;
+/** The opening of a thread a drain is due or waiting for. A second drain asked for in the same
+ *  opening is the same one; one asked for after the thread was opened (again) is its own, and
+ *  the earlier one drops itself. */
+let _drainDue: { sid: string | null; gen: number } | null = null;
+
+/**
+ * Start the next queued turn after `delayMs`. Every automatic send from the queue goes through
+ * here. When the turn would start, an open changeset review holds it, also one whose fetch is
+ * still in flight, and so does a running turn. A drain asked for before the thread was left or
+ * opened again is dropped.
+ * A held turn stays first in the queue; an answered review starts it. One drain at a time, so
+ * two that wait for the same fetch do not start two turns.
+ */
+function drainQueueSoon(delayMs: number): void {
+	if (messageQueue.length === 0) return;
+	if (_drainDue && _drainDue.sid === sessionId && _drainDue.gen === _resumeGeneration) return;
+	const due = { sid: sessionId, gen: _resumeGeneration };
+	_drainDue = due;
+	setTimeout(() => { void drainQueueNow(due); }, delayMs);
+}
+
+async function drainQueueNow(due: { sid: string | null; gen: number }): Promise<void> {
+	// The fetch never rejects (`loadChangeset` answers false instead).
+	while (_changesetFetch) await _changesetFetch;
+	if (_drainDue === due) _drainDue = null;
+	// A new chat (newChat) leaves the opening as it is: the thread says it.
+	if (sessionId !== due.sid || _resumeGeneration !== due.gen || isStreaming || messageQueue.length === 0) return;
+	// The open review holds the turn, checked right before it is sent.
+	if (sendBlockedByReview({ silent: true })) return;
+	const next = messageQueue.shift()!;
+	persistChatNow(); // queue shrank — keep the durable copy in sync
+	// The entry's key goes with it, for a run that finds no bubble by its id and makes one.
+	const runOptions = next.turnKey !== undefined ? { ...(next.runOptions ?? {}), turnKey: next.turnKey } : next.runOptions;
+	await _executeRun(next.task, next.files, undefined, runOptions, next.id);
+}
+
+/** The key of a user message, given to it here if it has none (a message saved before messages
+ *  had keys). Given once: every later send of the message reads the same key. */
+function turnKeyOf(msg: ChatMessage): string {
+	if (!isChatRunClientKey(msg.turnKey)) msg.turnKey = newTurnKey();
+	return msg.turnKey;
+}
+
 /** Queue a failed user turn for another send. Extracted so the confirmed and
  *  the offline-verified paths below re-fire through exactly one place. */
 function refireFailedTurn(msg: ChatMessage): void {
 	// Runs past `sendMessage`, so it checks the open review itself. Silently: it is not the
 	// user's action, and browsers fire `online` in bursts. The turn stays failed, with its
 	// tap-to-retry and its `failedOffline` mark, so the next automatic re-send probes again.
-	if (pendingChangeset) return;
+	if (sendBlockedByReview({ silent: true })) return;
 	msg.failed = false;
 	msg.failedOffline = false;
 	msg.sendUnconfirmed = false;
+	msg.noResponse = false;
 	msg.queued = true;
 	msg.queueId = newQueueId();
-	messageQueue.push({ id: msg.queueId, task: msg.content });
+	messageQueue.push({ id: msg.queueId, task: msg.content, ...(msg.context ? { runOptions: { context: msg.context } } : {}), turnKey: turnKeyOf(msg) });
 	chatError = null;
-	// Small delay to let network stabilize
-	setTimeout(() => {
-		if (messageQueue.length > 0) {
-			const next = messageQueue.shift()!;
-			void _executeRun(next.task, next.files, undefined, next.runOptions, next.id);
-		}
-	}, 500);
+	// Small delay to let network stabilize. A review can open in it: the drain checks again.
+	drainQueueSoon(500);
 }
 
 // Offline detection + auto-retry on reconnect
@@ -711,13 +846,17 @@ if (typeof window !== 'undefined') {
 						let reached = false;
 						let lastRole: string | undefined;
 						let activeRun: boolean | undefined;
+						let anotherMessagesRun = false;
 						let scheduledQuestion = false;
+						let transcript: unknown = null;
 						if (!probeSid) return;
 						try {
 							const ar = await fetch(`${getApiBase()}/runs/active`);
 							if (ar.ok) {
 								const body: unknown = await ar.json();
-								activeRun = selectReattachTarget(body, probeSid) !== null;
+								const target = selectReattachTarget(body, probeSid);
+								activeRun = target !== null;
+								anotherMessagesRun = runIsAnotherMessages(target, lastFailed.turnKey);
 								scheduledQuestion = scheduledQuestionWaits(body, probeSid);
 							}
 						} catch { /* leave undefined — treated as blind, not as "no run" */ }
@@ -731,17 +870,29 @@ if (typeof window !== 'undefined') {
 								if (Array.isArray(md.messages)) {
 									reached = true;
 									lastRole = md.messages.at(-1)?.role;
+									transcript = md;
 								}
 							}
 						} catch { /* still blind — shouldRefireOfflineTurn declines */ }
 						if (sessionId !== probeSid) return; // thread switched mid-probe
 						// A scheduled run's question waits here. A transcript ending on it reads as
 						// "answered", which cleared the failed message and lost it. It stays failed and marked
-						// offline, is not sent past the question, and the card comes back. Whether it arrived
-						// meanwhile is not decided here: text equality cannot tell it from an earlier message
-						// with the same words. Once the question is answered, the user decides by tapping;
-						// if it had arrived after all, that tap sends it a second time.
+						// offline, is not sent past the question, and the card comes back. A message the
+						// server holds after all is no longer failed, so a tap after the answer does not send
+						// it a second time: the server holds one user row more than this client counts, and
+						// that row carries its words (`offlineTurnArrived`). Equal words alone would not say
+						// it: an earlier message with the same words is a row the client counts already. With
+						// another failed message in the list the count says nothing, so it stays held.
 						if (scheduledQuestion) {
+							const counted = messages.filter((m) => m.role === 'user' && !m.queued && !m.failed && !m.held && m.content.trim().length > 0).length;
+							const onlyFailed = messages.filter((m) => m.role === 'user' && m.failed).length === 1;
+							if (onlyFailed && offlineTurnArrived(transcript, counted, lastFailed.content, lastFailed.turnKey)) {
+								lastFailed.failed = false;
+								lastFailed.failedOffline = false;
+								chatError = null;
+								await reconcileThread();
+								if (sessionId !== probeSid) return;
+							}
 							sayQuestionWaiting(await checkPendingPrompt());
 							return;
 						}
@@ -751,8 +902,10 @@ if (typeof window !== 'undefined') {
 							// its tap-to-retry, which is the user's explicit decision.
 							// Only CLEAR the failed state when the server actually told us
 							// something — a live run or a persisted answer both mean the
-							// bubble is lying.
-							if (reached || activeRun === true) {
+							// bubble is lying. Not when the live run names another message's
+							// key: it is not this message's run, and this one stays failed,
+							// unless the transcript holds it by its key.
+							if ((reached || activeRun === true) && (!anotherMessagesRun || transcriptHoldsKey(transcript, lastFailed.turnKey))) {
 								lastFailed.failed = false;
 								lastFailed.failedOffline = false;
 								chatError = null;
@@ -843,6 +996,12 @@ class ThreadDeletedError extends Error {
 	constructor() { super('thread_deleted'); this.name = 'ThreadDeletedError'; }
 }
 
+/** A send that starts a turn got no headers within its bound (RUN_SEND_HEADERS_MS). The server
+ *  may have the message all the same, so it ends as one without an answer, not as one not sent. */
+class RunSendTimeoutError extends Error {
+	constructor() { super('run_send_timeout'); this.name = 'RunSendTimeoutError'; }
+}
+
 function handleSessionExpired(assistantIdx?: number, userMsgIdx?: number): void {
 	endStreaming();
 	streamingActivity = 'idle';
@@ -886,15 +1045,26 @@ export interface RunOptions {
 	/** The text is what the user typed or dictated in the composer. Client-only, never sent:
 	 *  it marks the message `typed` (see `ChatMessage.typed`). */
 	typed?: boolean;
+	/** The text is the composer's, and the composer was empty when the person started it: no
+	 *  prefill, no retry, no follow-up chip, nothing the app put there. Only then the run carries
+	 *  the text as `typed`, which the engine may count as words the owner wrote. */
+	composedFromEmpty?: boolean;
+	/** Client-internal: the key of the message this send repeats (`ChatMessage.turnKey`), for a
+	 *  path that sends it again as a new bubble. Sent as `client_key`; a new message has none, and
+	 *  gets a key of its own. */
+	turnKey?: string;
 }
 
 /**
  * Whether a send must wait for the open changeset review — and if so, says so and points at
  * the review. A caller that holds the user's text asks this BEFORE clearing it: `sendMessage`
- * returns without sending in that case, and text cleared first is lost.
+ * returns without sending in that case, and text cleared first is lost. `silent` is for a send
+ * the user did not take (the queue's drain, a re-send on reconnect): it waits without a word,
+ * as browsers fire `online` in bursts.
  */
-export function sendBlockedByReview(): boolean {
+export function sendBlockedByReview(opts?: { silent?: boolean }): boolean {
 	if (!pendingChangeset) return false;
+	if (opts?.silent === true) return true;
 	addToast(t('changeset.review_pending'), 'info', 4000);
 	// Scroll changeset into view if visible
 	setTimeout(() => {
@@ -918,8 +1088,9 @@ export async function sendMessage(task: string, displayText?: string | FileAttac
 		const display = displayText ?? task;
 		const fileNames = files?.map((f) => f.name).join(', ');
 		const id = newQueueId();
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), queued: true, queueId: id, createdAt: new Date().toISOString() });
-		messageQueue.push({ id, task, files, ...(runOptions ? { runOptions } : {}) });
+		const turnKey = runOptions?.turnKey ?? newTurnKey();
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), queued: true, queueId: id, turnKey, createdAt: new Date().toISOString() });
+		messageQueue.push({ id, task, files, ...(runOptions ? { runOptions } : {}), turnKey });
 		// The message a closed question's sentence asked for is sent; the sentence goes with it.
 		if (chatError !== null && chatError === closedReplySentence) chatError = null;
 		// Flush immediately so a reload before the next persist tick (or before
@@ -928,27 +1099,235 @@ export async function sendMessage(task: string, displayText?: string | FileAttac
 		return;
 	}
 
+	// A scheduled run's question waits in this chat: the message is held, not sent past it.
+	// Asked only when the chat may be waiting, so an ordinary send starts in this same tick.
+	if (mayHold(files)) {
+		const sid = sessionId!;
+		const held = await inHoldOrder(() => holdAtScheduledQuestion(sid, task, displayText, runOptions));
+		if (held) return;
+		// A review that opened while the server was asked blocks this send. The composer is
+		// cleared already, so the message stays as a held bubble; a tap sends it once the
+		// review is answered (`sendHeldMessage` checks the review again).
+		if (sendBlockedByReview()) {
+			messages.push(heldBubble(task, displayText, runOptions));
+			persistChatNow();
+			return;
+		}
+	}
+	await sendNow(task, displayText, files, runOptions);
+}
+
+/** The send after any hold: behind a running turn it waits in the queue, else it starts. */
+async function sendNow(task: string, displayText: string | undefined, files: FileAttachment[] | undefined, runOptions: RunOptions | undefined): Promise<void> {
+	// A turn started while the server was asked: this message waits behind it.
+	if (isStreaming) { await sendMessage(task, displayText, files, runOptions); return; }
 	// The reason for a refused chat or run is about what came before: the reader's own message
 	// starts what follows, so it goes (register 1112).
 	threadReadRefusal = null;
 	await _executeRun(task, files, displayText, runOptions);
 }
 
+/** Whether a new message may be held: a chat the nav's poll shows waiting for input, online,
+ *  with no files. Synchronous, so a send that cannot be held is not delayed by a tick. Files are
+ *  not held because a held message must outlive a reload, and the saved chat keeps no files. A
+ *  question that came up since the last poll (4 s) is not seen; that message is sent as before. */
+function mayHold(files: FileAttachment[] | undefined): boolean {
+	if (!sessionId || (files !== undefined && files.length > 0)) return false;
+	if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+	return getRunStatus(sessionId) === 'awaiting_input';
+}
+
+/** The asks before a hold run one after another, so two messages sent while the server is asked
+ *  keep their order, and a tap waits for a send's ask instead of being dropped. */
+let _holdOrder: Promise<unknown> = Promise.resolve();
+function inHoldOrder<T>(step: () => Promise<T>): Promise<T> {
+	const run = _holdOrder.then(step, step);
+	_holdOrder = run.catch(() => undefined);
+	return run;
+}
+
+/** How long a hold waits for the server's answer; then the message is sent as before. Every ask
+ *  waits behind the one before it, so one that never answers must not hold up the rest. */
+const HOLD_ASK_MS = 5_000;
+
+/** What a held message keeps of its run options: those a reload can save. A context opens a new
+ *  chat first, but a failed turn opened with one, sent again by a tap, can be held: it keeps its
+ *  context. `composedFromEmpty` is not kept, so a held message is never sent as words the owner
+ *  typed; `typed` only marks its bubble. */
+function heldOptions(runOptions: RunOptions | undefined): RunOptions | undefined {
+	if (!runOptions) return undefined;
+	const { effort, thinking, typed, context } = runOptions;
+	const kept: RunOptions = { ...(effort ? { effort } : {}), ...(thinking ? { thinking } : {}), ...(typed === true ? { typed: true } : {}), ...(context ? { context } : {}) };
+	return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/** An unsent bubble for a message that is held: only a tap sends it. */
+function heldBubble(task: string, displayText: string | undefined, runOptions: RunOptions | undefined): ChatMessage {
+	const shown = displayText ?? task;
+	const options = heldOptions(runOptions);
+	return {
+		role: 'user', content: shown, held: true,
+		...(task !== shown ? { heldTask: task } : {}),
+		...(options ? { heldOptions: options } : {}),
+		...(options?.typed === true ? { typed: true } : {}),
+		...(options?.context ? { context: options.context } : {}),
+		turnKey: runOptions?.turnKey ?? newTurnKey(),
+		createdAt: new Date().toISOString(),
+	};
+}
+
+/**
+ * Asks the server whether a scheduled run's question waits in thread `sid`, and if so holds the
+ * message: an unsent bubble marked `held` (or `existing`, the held bubble a tap sends), and the
+ * question's card is brought back with the sentence for it. A server that cannot be asked sends
+ * as before. When the thread changed while the server was asked, the message goes into its own
+ * thread's saved copy, held, whatever the answer: it is never sent into the chat now on screen.
+ * Never rejects.
+ */
+async function holdAtScheduledQuestion(sid: string, task: string, displayText: string | undefined, runOptions: RunOptions | undefined, existing?: ChatMessage): Promise<boolean> {
+	let waits: boolean | null = null;
+	if (sessionId === sid && (typeof navigator === 'undefined' || navigator.onLine)) {
+		try {
+			const res = await fetch(`${getApiBase()}/runs/active`, { signal: AbortSignal.timeout(HOLD_ASK_MS) });
+			if (res.ok) {
+				const body: unknown = await res.json();
+				waits = selectReattachTarget(body, sid) === null && scheduledQuestionWaits(body, sid);
+			}
+		} catch { /* not asked: sent as before */ }
+	}
+	const held: ChatMessage = existing ?? heldBubble(task, displayText, runOptions);
+	if (sessionId !== sid) {
+		if (!existing) holdInSavedThread(sid, held);
+		return true;
+	}
+	if (waits !== true) return false;
+	if (!existing) messages.push(held);
+	persistChatNow();
+	// The card is fetched outside the order: the message is held already, and the next ask need
+	// not wait for it.
+	void checkPendingPrompt().then((card) => { if (sessionId === sid) sayQuestionWaiting(card, true); });
+	return true;
+}
+
+/** Put a held message into a thread's saved copy, for a thread no longer on screen. A thread
+ *  archived or deleted meanwhile stays gone, as for a failed turn. */
+function holdInSavedThread(threadId: string, msg: ChatMessage): void {
+	if (_droppedThreads.has(threadId) || _deletedOnServer.has(threadId)) return;
+	const root = readPersistedRoot();
+	const list = root.threads[threadId] ?? [];
+	list.push({ ...msg });
+	root.threads[threadId] = list;
+	writePersistedRoot(root);
+}
+
+/**
+ * The tap on a held message. Asks the server first: while the question still waits, the message
+ * stays held and the card comes back; once it is gone, the message is sent at once, without
+ * asking the user again (the bubble is the check; for a chip it shows the chip's label, and the
+ * chip's prompt is sent as the chip offered it) and without asking the server a
+ * second time, so it is never off screen unsaved. Never rejects.
+ */
+export async function sendHeldMessage(msg: ChatMessage): Promise<void> {
+	if (!msg.held || !sessionId) return;
+	if (sendBlockedByReview()) return;
+	const sid = sessionId;
+	const task = msg.heldTask ?? msg.content;
+	const display = msg.heldTask !== undefined ? msg.content : undefined;
+	// The held bubble goes and a new one is made for the send: it carries the held message's key.
+	const runOptions: RunOptions = { ...(msg.heldOptions ?? (msg.typed === true ? { typed: true } : {})), turnKey: turnKeyOf(msg) };
+	const send = await inHoldOrder(async () => {
+		// A second tap on the same bubble finds it sent already.
+		if (!msg.held || sessionId !== sid || !messages.includes(msg)) return false;
+		if (await holdAtScheduledQuestion(sid, task, display, runOptions, msg)) return false;
+		// A review that opened while the server was asked holds the send, and the message stays.
+		if (sendBlockedByReview()) return false;
+		const i = messages.indexOf(msg);
+		if (i < 0 || !msg.held) return false;
+		messages.splice(i, 1);
+		return true;
+	});
+	if (!send) return;
+	await sendNow(task, display, undefined, runOptions);
+}
+
+/** The X on a held message: it goes, unsent. */
+export function removeHeldMessage(msg: ChatMessage): void {
+	const i = messages.indexOf(msg);
+	if (i < 0 || !msg.held) return;
+	messages.splice(i, 1);
+	persistChatNow();
+}
+
+/** A message the server never had and a taken server transcript keeps: a held one, or one still
+ *  waiting in the send-queue (a bubble whose entry is gone has been sent or dropped). */
+function carriedOver(m: ChatMessage, serverKeys?: ReadonlySet<string>): boolean {
+	if (m.role !== 'user') return false;
+	// The server has this message by its key: it is not one the server never had.
+	if (serverKeys !== undefined && m.turnKey !== undefined && serverKeys.has(m.turnKey)) return false;
+	return m.held === true || (m.queued === true && m.queueId !== undefined && messageQueue.some((q) => q.id === m.queueId));
+}
+
+/** The keys of the messages a server transcript holds as arrived: a key whose last row only a
+ *  failure note (or nothing) answered is not among them (`answeredKeys`), so a local copy waiting
+ *  to send that message again is kept, with its queue entry. */
+function keysIn(list: readonly ChatMessage[], runLive: LiveRun = false): Set<string> {
+	return answeredKeys(list, (m) => m.turnKey, runLive);
+}
+
+/** Whether a transcript's `activeRun` is a run still going (running, or waiting for an answer),
+ *  with the key of the message it was started for when the server names one. */
+function liveRunOf(run: { status: string; clientKey?: unknown } | null | undefined): LiveRun {
+	if (run?.status !== 'running' && run?.status !== 'awaiting_input') return false;
+	return isChatRunClientKey(run.clientKey) ? { key: run.clientKey } : true;
+}
+
+/** How many messages of a local list the server can have: the ones {@link carryHeld} carries
+ *  over are not counted when a server transcript is compared with it. `server` is that
+ *  transcript, already folded (`collapseKeyedRetries`), so both sides count the same rows. */
+function serverLength(list: ChatMessage[], server?: readonly ChatMessage[], runLive: LiveRun = false): number {
+	const keys = server !== undefined ? keysIn(server, runLive) : undefined;
+	return list.filter((m) => !carriedOver(m, keys)).length;
+}
+
+/** After a server transcript replaced the list: the messages the server never had (held, or
+ *  still waiting in the send-queue) go on at its end. One the server has by its key is not
+ *  carried, and its queue entry goes: it is not sent a second time. */
+function carryHeld(from: ChatMessage[], to: ChatMessage[], runLive: LiveRun = false): void {
+	const keys = keysIn(to, runLive);
+	for (const m of from) {
+		if (m.role === 'user' && m.turnKey !== undefined && keys.has(m.turnKey) && !to.includes(m)) {
+			if (m.queueId !== undefined) messageQueue = messageQueue.filter((q) => q.id !== m.queueId);
+			continue;
+		}
+		if (carriedOver(m) && !to.includes(m)) to.push(m);
+	}
+}
+
+/** Whether a local message is unsent or unconfirmed (failed, queued, a chip awaiting review), so
+ *  a shorter server transcript must not replace it. A message the server has by its key is not. */
+function unpersistedLocal(m: ChatMessage, serverKeys: ReadonlySet<string>): boolean {
+	if (m.knowledgeWrites?.some((w) => w.status === 'pending_review') === true) return true;
+	if (m.turnKey !== undefined && serverKeys.has(m.turnKey)) return false;
+	return m.failed === true || m.queued === true;
+}
+
 /** The run refused because no AI provider is set up (`code: 'llm_not_configured'`): the
  *  sentence for this reader, or null for any other answer. The server says whether this reader
  *  may set it up; only then does it name the provider, what is missing and the page to go to.
- *  `missing` is `['key']`, or the settings fields when the key is there. */
+ *  `missing` is `['key']`, or the settings fields when the key is there; `key_not_anthropic`
+ *  says a key is stored but is not an Anthropic key, so it was not sent. */
 function noLlmKeyText(status: number, detail: string): string | null {
 	if (status !== 400) return null;
 	let body: unknown;
 	try { body = JSON.parse(detail); } catch { return null; }
 	if (typeof body !== 'object' || body === null) return null;
-	const b = body as { code?: unknown; may_configure?: unknown; provider?: unknown; missing?: unknown };
+	const b = body as { code?: unknown; may_configure?: unknown; provider?: unknown; missing?: unknown; key_not_anthropic?: unknown };
 	if (b.code !== 'llm_not_configured') return null;
 	if (b.may_configure === false) return t('chat.error_no_llm_key_mandate');
 	if (b.may_configure !== true || typeof b.provider !== 'string' || b.provider === '') return null;
 	const label = t('settings.config');
 	const missing = Array.isArray(b.missing) ? b.missing : ['key'];
+	if (missing.includes('key') && b.key_not_anthropic === true) return tf('chat.error_llm_key_not_anthropic_owner', { provider: b.provider, label });
 	if (missing.includes('key')) return tf('chat.error_no_llm_key_owner', { provider: b.provider, label });
 	const names = missing.map((m) => (LLM_FIELDS.includes(m) ? t(`chat.llm_field.${String(m)}`) : null));
 	if (names.length === 0 || names.length > 2 || names.includes(null)) return null;
@@ -992,17 +1371,95 @@ function isKeyInputRefusal(status: number, detail: string | null): boolean {
 /** The code the run stream's terminal `error` event carries when the AI service cut the reply off
  *  on every attempt (the engine's `StreamIncompleteError.CODE`). */
 const STREAM_INCOMPLETE_CODE = 'stream_incomplete';
+/** The code of the server's 503 for a send that reached it while it restarts. */
+const INSTANCE_RESTARTING_CODE = 'instance_restarting';
+/** The code of the server's 503 for a send that reached it while it restores data. */
+const INSTANCE_RESTORING_CODE = 'instance_restoring';
 
-/** Map HTTP status + error detail to a user-friendly i18n message. */
-function mapApiError(status: number, detail: string, code?: string): string {
+/** The `code` of an error body, when the body is JSON and carries a string one. */
+function bodyCode(detail: string): string | undefined {
+	try {
+		const code = (JSON.parse(detail) as { code?: unknown } | null)?.code;
+		return typeof code === 'string' ? code : undefined;
+	} catch { return undefined; }
+}
+
+/** The server's own code for a 503 that refused a send unrun: a restart or a data restore. Only
+ *  these two, and only on a 503: any other code there, or either of them on another status, is
+ *  not taken, so it cannot step in front of the checks on the text (the sign-in one first). */
+function refusedUnrunCode(status: number, detail: string): string | undefined {
+	if (status !== 503) return undefined;
+	const code = bodyCode(detail);
+	return code === INSTANCE_RESTARTING_CODE || code === INSTANCE_RESTORING_CODE ? code : undefined;
+}
+
+/** How long, and how much of, an error answer's body is read. */
+const ERROR_BODY_MS = 5000;
+const ERROR_BODY_CHARS = 16_384;
+
+/** Reads the body of an error answer within {@link ERROR_BODY_MS} and up to
+ *  {@link ERROR_BODY_CHARS} characters, one bound for the whole of each answer: an answer whose body never ends
+ *  would otherwise hold the send in its running state. Past the time the body counts as empty and
+ *  the status decides. The answer's own stream is read, not a copy, and is let go either way, so
+ *  its connection is free again. Read through {@link errorBodyOf}: once per answer. */
+async function readErrorBody(res: Response): Promise<string> {
+	const stream = res.body;
+	if (!stream) return '';
+	let reader: ReadableStreamDefaultReader<Uint8Array>;
+	try { reader = stream.getReader(); } catch { return ''; }
+	const decoder = new TextDecoder();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const expired = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ERROR_BODY_MS); });
+	let text = '';
+	try {
+		while (text.length < ERROR_BODY_CHARS) {
+			const next = await Promise.race([reader.read(), expired]);
+			if (next === null) return '';
+			if (next.done) { text += decoder.decode(); break; }
+			text += decoder.decode(next.value, { stream: true });
+		}
+		return text.slice(0, ERROR_BODY_CHARS);
+	} catch {
+		return '';
+	} finally {
+		clearTimeout(timer);
+		reader.cancel().catch(() => {});
+	}
+}
+
+/** The bounded body of each error answer, read once: the checks on one answer (the review codes,
+ *  the restart code, the error text) share it instead of each waiting out a body of their own. */
+const errorBodies = new WeakMap<Response, Promise<string>>();
+function errorBodyOf(res: Response): Promise<string> {
+	let body = errorBodies.get(res);
+	if (!body) {
+		body = readErrorBody(res);
+		errorBodies.set(res, body);
+	}
+	return body;
+}
+
+/** Map HTTP status + error detail to a user-friendly i18n message. `fromRun` is true only for the
+ *  answer to the send itself: there a 502 or 503 means the instance did not answer. A status read
+ *  out of a reply's text comes from the AI service and does not mean that. */
+function mapApiError(status: number, detail: string, code?: string, fromRun = false): string {
 	// A stable code from the engine decides before any text does.
 	if (code === STREAM_INCOMPLETE_CODE) return t('chat.error_incomplete');
+	// A send the server refused because it is restarting: the message was not run, and sending it
+	// again in a moment is all there is to do.
+	if (code === INSTANCE_RESTARTING_CODE) return t('chat.error_instance_restarting');
+	// The same refusal while the instance restores data, which can take minutes, not a moment.
+	if (code === INSTANCE_RESTORING_CODE) return t('chat.error_instance_restoring');
 	const lower = detail.toLowerCase();
 	if (status === 409) return t('chat.error_busy');
 	if (status === 401 || lower.includes('authentication') || lower.includes('invalid_api_key') || lower.includes('invalid x-api-key')) {
 		authError = true;
 		return t('chat.error_auth');
 	}
+	// A 502 or 503 without one of the codes above, after any retry: a proxy answered for an instance
+	// that did not. Whether the run began is not known, so the text says neither that it ran nor that
+	// it did not, and it does not point at the settings, where there is nothing to do.
+	if (fromRun && (status === 502 || status === 503)) return t('chat.error_instance_unresponsive');
 	if (lower.includes('insufficient_quota') || lower.includes('billing') || lower.includes('credit'))
 		return isInstanceSuppliedLlm() ? t('chat.error_llm_unavailable') : t('chat.error_insufficient_quota');
 	if (lower.includes('content_policy') || lower.includes('content policy') || lower.includes('safety'))
@@ -1153,21 +1610,32 @@ async function reattachToActiveRun(sid: string, assistantIdx: number): Promise<R
 	// `since` = what THIS client already rendered, so no event double-renders.
 	const since = lastAppliedSeq > 0 ? lastAppliedSeq : target.lastPersistedSeq;
 	const epochBefore = streamEpoch;
-	await reattachRun(sid, target.runId, since, _resumeGeneration);
+	const gen = _resumeGeneration;
+	const reattach = await reattachRun(sid, target.runId, since, gen);
 	if (streamEpoch !== epochBefore) return 'took-over'; // reattachRun took over + owns teardown
 	// Non-takeover: the run finished in the tiny /runs/active → /stream gap
-	// (reattachRun 404'd before claiming the stream). We already spliced the empty
+	// (reattachRun 404'd before claiming the stream), or the stream could not be
+	// reached or read and the run may still go on. We already spliced the empty
 	// bubble and may have restored a now-stale prompt, so reconcile to the
-	// authoritative persisted transcript instead of leaving the just-finished turn
-	// invisible until a manual reload. Return true so the caller skips its own
+	// authoritative persisted transcript instead of leaving the turn invisible
+	// until a manual reload. Return true so the caller skips its own
 	// (now stale-indexed) cleanup + tail.
-	endStreaming();
-	streamingActivity = 'idle';
-	streamingToolName = null;
-	streamingToolPhase = null;
-	pendingPermission = null;
-	pendingTabsPrompt = null;
-	await reconcileThread();
+	// Another thread opened meanwhile has its own state (the card of a question waiting there):
+	// it is left as it is, and it is not this turn's to reconcile.
+	if (sessionId === sid) {
+		endStreaming();
+		streamingActivity = 'idle';
+		streamingToolName = null;
+		streamingToolPhase = null;
+		pendingPermission = null;
+		pendingTabsPrompt = null;
+		await reconcileThread();
+	}
+	// The stream could not be reached or its reading was refused: the run may still go on. When
+	// this turn still streamed, the wait for its end that reattachRun started stopped at once; now
+	// that it does not, a turn queued behind it waits for the run's end from here (a wait that
+	// already runs for this run is not started twice).
+	if (reattach === 'let-go') drainWhenRunEnds(target.runId, gen);
 	return 'took-over';
 }
 
@@ -1182,6 +1650,9 @@ interface TurnStart {
 	epoch: number;
 	/** The run's stream was reached: from here the run's own handling owns the turn. */
 	streaming: boolean;
+	/** The key the turn's requests carry (`client_key`), once its message has one. A bubble put
+	 *  back after a failure takes it: the server may hold the turn under it. */
+	sentKey?: string;
 }
 
 /** Run one turn. Never rejects: a turn that cannot be started is marked failed and reported. */
@@ -1195,7 +1666,7 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
 			console.error('[chat] a run failed after its stream began', err);
 			return;
 		}
-		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null);
+		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context, err instanceof RunSendTimeoutError);
 	}
 }
 
@@ -1203,9 +1674,10 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
  * A turn failed before the server answered the request that starts it: no connection, an
  * unreadable session answer, a request cut off. The server may or may not have the turn, so
  * the message is marked failed AND unconfirmed: it is never sent again without first asking
- * whether a turn is still running (`askBeforeResend`).
+ * whether a turn is still running (`askBeforeResend`). A session the server refused and a thread
+ * it reports deleted are answers: no run started, and the message is failed only.
  */
-function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null): void {
+function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[] | undefined, queueId: string | undefined, threadDeleted = false, refusedStatus: number | null = null, turnKey?: string, context?: RunOptions['context'], noAnswer = false): void {
 	// Still the turn's thread: its own message is in the list (the list may have been rebuilt),
 	// or, for a turn that failed before adding one, the list is the one it started in.
 	let ownMsg = turn.userMsg && messages.includes(turn.userMsg) ? turn.userMsg : null;
@@ -1223,6 +1695,9 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 	const shownFromSavedCopy = inTurnThread && turn.userMsg !== null && _hydratedLocal !== null
 		&& messages === _hydratedLocal;
 	const sameThread = ownMsg !== null || shownFromSavedCopy || (turn.userMsg === null && messages === turn.messages);
+	// Unconfirmed only when no answer came. A refused session or a deleted thread is the server's
+	// answer: no run started, so the message is not sent.
+	const unconfirmed = !threadDeleted && refusedStatus === null;
 	if (sameThread) {
 		let userMsg: ChatMessage | undefined = ownMsg ?? undefined;
 		if (!userMsg && queueId !== undefined) userMsg = messages.find((m) => m.role === 'user' && m.queueId === queueId);
@@ -1230,13 +1705,15 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			// It failed before the message was added, or the thread's saved copy predates it: add it,
 			// so the user's text is not lost.
 			const fileNames = files?.map((f) => f.name).join(', ');
-			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, createdAt: new Date().toISOString() });
+			messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(context ? { context } : {}), turnKey: turn.sentKey ?? turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 			userMsg = messages[messages.length - 1];
 		}
 		if (userMsg) {
 			userMsg.queued = false;
 			userMsg.failed = true;
-			userMsg.sendUnconfirmed = true;
+			userMsg.sendUnconfirmed = unconfirmed;
+			// A send cut at its bound got no answer, and is shown as such.
+			userMsg.noResponse = noAnswer;
 		}
 		let aIdx = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 		// In a reloaded copy the empty reply is a new object too: the one right after the turn.
@@ -1264,7 +1741,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		// so going back shows it, can send it again, and is not replaced by the server's shorter
 		// transcript (which never got it). Not when the turn's thread is the one on screen: what
 		// is shown there is what gets saved.
-		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg);
+		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg, noAnswer, unconfirmed);
 		return;
 	}
 	// Another turn is streaming in this thread by now: the screen and the queue are its.
@@ -1277,8 +1754,11 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 	// message stays on screen, failed, to be copied into a new chat.
 	// A session the server refused is not a lost connection. A rate limit says so; other refusals
 	// get the text their status maps to (often the general one), since the body is not read.
+	// A send cut at its bound is told as a 502 or 503 without a code is: the instance did not
+	// answer, which says neither that the message ran nor that it did not.
 	chatError = threadDeleted ? t('chat.error_thread_deleted')
 		: refusedStatus !== null ? mapApiError(refusedStatus, '')
+		: noAnswer ? t('chat.error_instance_unresponsive')
 		: t('chat.error_connection');
 	chatErrorDetail = null;
 	if (threadDeleted) {
@@ -1296,11 +1776,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 	// The turns queued behind this one still get their go, once there is a connection to try:
 	// a turn started offline returns without sending and would be dropped from the queue.
 	const online = typeof navigator === 'undefined' || navigator.onLine;
-	if (online && !pendingChangeset && messageQueue.length > 0) {
-		const next = messageQueue.shift()!;
-		persistChatNow();
-		setTimeout(() => { void _executeRun(next.task, next.files, undefined, next.runOptions, next.id); }, 100);
-	}
+	if (online) drainQueueSoon(100);
 }
 
 /** The same user turn in another copy of a thread's list: same text, sent at the same time. */
@@ -1309,20 +1785,22 @@ function isSameTurn(a: ChatMessage, b: ChatMessage): boolean {
 }
 
 /** Mark a turn failed in a thread's saved copy, adding it when the copy predates it. */
-function markFailedInSavedThread(threadId: string, msg: ChatMessage): void {
+function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = false, unconfirmed = true): void {
 	// A thread archived or deleted meanwhile stays gone.
 	if (_droppedThreads.has(threadId)) return;
 	const root = readPersistedRoot();
 	const list = root.threads[threadId] ?? [];
 	let i = list.findIndex((m) => isSameTurn(m, msg));
 	if (i < 0) {
-		list.push({ role: 'user', content: msg.content, ...(msg.createdAt ? { createdAt: msg.createdAt } : {}) });
+		list.push({ role: 'user', content: msg.content, ...(msg.context ? { context: msg.context } : {}), ...(msg.turnKey !== undefined ? { turnKey: msg.turnKey } : {}), ...(msg.createdAt ? { createdAt: msg.createdAt } : {}) });
 		i = list.length - 1;
 	}
 	const saved = list[i]!;
 	saved.queued = false;
 	saved.failed = true;
-	saved.sendUnconfirmed = true;
+	saved.sendUnconfirmed = unconfirmed;
+	// As on screen: a send cut at its bound got no answer, and is shown as such.
+	saved.noResponse = noAnswer;
 	const next = list[i + 1];
 	if (next && next.role === 'assistant' && !next.content && !next.blocks?.length && !next.toolCalls?.length) {
 		list.splice(i + 1, 1);
@@ -1339,7 +1817,7 @@ let _resendProbeInFlight = false;
  * attached. A scheduled run's question waiting there holds it back too: the user is told and
  * the question's card is brought back. Resolves whether to send; never rejects.
  */
-async function askBeforeResend(opts: { unreachableSends?: boolean } = {}): Promise<boolean> {
+async function askBeforeResend(opts: { unreachableSends?: boolean; sayTurnStarted?: boolean } = {}): Promise<boolean> {
 	if (_resendProbeInFlight || isStreaming) return false;
 	const sid = sessionId;
 	// No session yet: the failed turn never reached one, so nothing can be running.
@@ -1364,8 +1842,16 @@ async function askBeforeResend(opts: { unreachableSends?: boolean } = {}): Promi
 	} finally {
 		_resendProbeInFlight = false;
 	}
-	// The thread changed, or a turn started meanwhile: that is now the turn in charge.
-	if (sessionId !== sid || isStreaming) return false;
+	// The thread changed meanwhile: the message belongs to a chat no longer shown, so nothing is said.
+	if (sessionId !== sid) return false;
+	// A turn started meanwhile: that is now the turn in charge, and the message is not sent again.
+	// A tap or a Retry the user made is told why it did nothing (`sayTurnStarted`); the re-send on
+	// reconnect is not the user's action, and the turn running is usually the one they just sent;
+	// the failed message keeps its tap either way.
+	if (isStreaming) {
+		if (opts.sayTurnStarted === true) addToast(t('chat.still_running'), 'info', STILL_RUNNING_TOAST_MS);
+		return false;
+	}
 	if (live === null && scheduledQuestion) {
 		// A scheduled run's question has no stream to attach: the way on is to answer it, so
 		// its card is brought back rather than a turn sent past it.
@@ -1377,7 +1863,7 @@ async function askBeforeResend(opts: { unreachableSends?: boolean } = {}): Promi
 	// comes with the attached stream, so the sentence names no card and no X; for an approval it
 	// says "question", as main did, rather than fetch the card and race a second probe.
 	if (live.status === 'awaiting_input') addToast(t('chat.question_waiting_plain'), 'info', QUESTION_TOAST_MS);
-	else addToast(t('chat.still_running'), 'info', 6000);
+	else addToast(t('chat.still_running'), 'info', STILL_RUNNING_TOAST_MS);
 	// The last run's checkpoint says nothing about this run's stream.
 	lastAppliedSeq = 0;
 	// Attaches to the running turn's stream and resolves when that turn ends; it handles its
@@ -1392,44 +1878,51 @@ async function askBeforeResend(opts: { unreachableSends?: boolean } = {}): Promi
  * does another kind of card that came back (several questions, a secret, a mail connection). With
  * no card restored, nothing is said: a sentence about one could be false.
  */
-function sayQuestionWaiting(card: PendingCard): void {
-	const key = questionWaitingKey(card);
+function sayQuestionWaiting(card: PendingCard, held = false): void {
+	const key = questionWaitingKey(card, held);
 	if (key !== null) addToast(t(key), 'info', QUESTION_TOAST_MS);
 }
 
 /** The longest of these sentences runs to about 200 characters; 6 s was too short to read it. */
 const QUESTION_TOAST_MS = 10_000;
 
-/** The sentence for `card`, or null when no card came back. */
-export function questionWaitingKey(card: PendingCard): string | null {
-	if (card === 'decision') return 'chat.question_waiting_decision';
-	if (card === 'question') return 'chat.question_waiting';
-	if (card === 'other') return 'chat.question_waiting_plain';
+/** `chat.still_running` runs to about 120 characters: 8 s, by the same measure (6 s was short). */
+const STILL_RUNNING_TOAST_MS = 8_000;
+
+/** The sentence for `card` (for a held message when `held`), or null when no card came back. */
+export function questionWaitingKey(card: PendingCard, held = false): string | null {
+	// A held message was never sent, so its sentence does not say "not sent again".
+	const end = held ? '_held' : '';
+	if (card === 'decision') return `chat.question_waiting_decision${end}`;
+	if (card === 'question') return `chat.question_waiting${end}`;
+	if (card === 'other') return `chat.question_waiting_plain${end}`;
 	return null;
 }
 
 /** The tap on a failed message: asks first, then sends `text` again. Never rejects. */
 export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<void> {
 	if (isStreaming) {
-		addToast(t('chat.still_running'), 'info', 6000);
+		addToast(t('chat.still_running'), 'info', STILL_RUNNING_TOAST_MS);
 		return;
 	}
 	if (sendBlockedByReview()) return;
-	if (!await askBeforeResend()) return;
+	if (!await askBeforeResend({ sayTurnStarted: true })) return;
 	const shown = messages.includes(msg);
 	if (!shown) {
 		msg.failed = false;
 		msg.sendUnconfirmed = false;
-		// A typed message sent again is still the user's own words.
-		await sendMessage(text, undefined, undefined, msg.typed === true ? { typed: true } : undefined);
+		// A typed message sent again is still the user's own words. It is the same message, so it
+		// goes with its key.
+		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) });
 		return;
 	}
 	// The message on screen is the one sent again, not a copy added under it: it goes out as a
 	// queued turn, which the run finds by its id, as the automatic re-send does. The checks
 	// sendMessage makes are made again here, after the question to the server: a review may
-	// have opened meanwhile.
+	// have opened meanwhile. A turn that started during the question is already said by
+	// askBeforeResend; this guards the step between its answer and here.
 	if (isStreaming) {
-		addToast(t('chat.still_running'), 'info', 6000);
+		addToast(t('chat.still_running'), 'info', STILL_RUNNING_TOAST_MS);
 		return;
 	}
 	if (sendBlockedByReview()) return;
@@ -1437,21 +1930,155 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 	const id = newQueueId();
 	msg.failed = false;
 	msg.sendUnconfirmed = false;
+	msg.noResponse = false;
 	msg.queued = true;
 	msg.queueId = id;
 	// A typed message sent again is still the user's own words, also if the run cannot find it
 	// by its id (the list was replaced meanwhile) and adds it anew.
-	await _executeRun(text, undefined, undefined, msg.typed === true ? { typed: true } : undefined, id);
+	await _executeRun(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) }, id);
 	// A turn that stopped before its run took the message (offline, a signed-out session) leaves
 	// it queued with an id no queue holds: nothing would ever send it. It is failed again, so the
 	// tap and the reconnect can.
-	if (msg.queued === true && msg.queueId === id) {
+	// A message the open review holds is in the queue again and waits there.
+	if (msg.queued === true && msg.queueId === id && !messageQueue.some((q) => q.id === id)) {
 		msg.queued = false;
 		msg.failed = true;
 	}
 }
 
+/** Drop the empty answer bubble a turn put right after its message. */
+function dropEmptyAnswerAfter(list: ChatMessage[], i: number): void {
+	const next = list[i + 1];
+	if (next && next.role === 'assistant' && !next.content && !(next.toolCalls && next.toolCalls.length > 0) && !(next.blocks && next.blocks.length > 0)) list.splice(i + 1, 1);
+}
+
+/**
+ * The open review held a message after its thread was left or opened again: the message waits
+ * in that thread, so it is back, waiting, when the thread is shown. Opened again, that is the list
+ * on screen; left, it is the thread's saved copy (or, with none yet, the list the turn started
+ * in), which a waiting message keeps over the server's transcript when the thread opens. A copy
+ * from before the message gets it added, as {@link markFailedInSavedThread} does. A message still
+ * in its thread's queue waits already. A message with files cannot wait in the saved copy (its
+ * queue keeps text only) and is marked failed there: a tap sends its text again, without the
+ * files, and failed says something went wrong. Held would promise the message as shown.
+ */
+function requeueHeldInThread(sid: string, turn: TurnStart, task: string, files: FileAttachment[] | undefined): void {
+	const msg = turn.userMsg;
+	if (!msg || _deletedOnServer.has(sid) || _droppedThreads.has(sid)) return;
+	const withFiles = files !== undefined && files.length > 0;
+	const place = (list: ChatMessage[]): number => {
+		const i = list.findIndex((m) => isSameTurn(m, msg));
+		if (i >= 0) return i;
+		list.push({ role: 'user', content: msg.content, ...(msg.context ? { context: msg.context } : {}), ...(msg.turnKey !== undefined ? { turnKey: msg.turnKey } : {}), ...(msg.createdAt ? { createdAt: msg.createdAt } : {}) });
+		return list.length - 1;
+	};
+	if (sessionId === sid) {
+		const i = place(messages);
+		const shown = messages[i]!;
+		dropEmptyAnswerAfter(messages, i);
+		if (!(shown.queued === true && shown.queueId !== undefined && messageQueue.some((q) => q.id === shown.queueId))) {
+			const id = newQueueId();
+			shown.queueId = id;
+			shown.queued = true;
+			shown.failed = false;
+			messageQueue.unshift({ id, task, ...(withFiles ? { files } : {}), ...(shown.context ? { runOptions: { context: shown.context } } : {}), turnKey: turnKeyOf(shown) });
+		}
+		persistChatNow();
+		// The card of the review that holds it, as `holdForReview` fetches it.
+		void fetchChangeset();
+		return;
+	}
+	const root = readPersistedRoot();
+	// The debounced save writes the thread on screen only, so a thread left mid-turn may have no
+	// saved copy yet: the list the turn started in is that thread's.
+	const list = root.threads[sid] ?? (JSON.parse(JSON.stringify(turn.messages)) as ChatMessage[]);
+	root.threads[sid] = list;
+	const i = place(list);
+	const saved = list[i]!;
+	dropEmptyAnswerAfter(list, i);
+	const savedQueue = root.queues?.[sid] ?? [];
+	const waitsAlready = saved.queued === true && saved.queueId !== undefined && savedQueue.some((q) => q.id === saved.queueId);
+	if (!waitsAlready && withFiles) {
+		saved.queued = false;
+		saved.failed = true;
+	} else if (!waitsAlready) {
+		const id = newQueueId();
+		saved.queueId = id;
+		saved.queued = true;
+		saved.failed = false;
+		root.queues = { ...(root.queues ?? {}), [sid]: [{ id, task, ...(saved.context ? { context: saved.context } : {}), turnKey: turnKeyOf(saved) }, ...savedQueue] };
+	}
+	writePersistedRoot(root);
+}
+
+/** How often a message whose key is still being prepared or could not be checked is sent again,
+ *  at most; then it is failed, for a tap. */
+const TURN_KEY_MAX_WAITS = 30;
+
+/** How long one send of a turn waits for the headers of its answer. The answer's body (the run's
+ *  stream) has its own handling. */
+export const RUN_SEND_HEADERS_MS = 60_000;
+
+/** The same bound for a send that carries files: their upload is part of the wait. */
+export const RUN_SEND_HEADERS_FILES_MS = 300_000;
+
+/** The longest wait a rate limit's Retry-After gets before the one send again. */
+export const RUN_RETRY_AFTER_MAX_MS = 30_000;
+
+/** The wait a rate limit's Retry-After (seconds) names: 5 s when it names none a number can be
+ *  read from, never less than nothing, and never more than RUN_RETRY_AFTER_MAX_MS. */
+export function retryAfterWaitMs(header: string | null): number {
+	const seconds = Number.parseInt(header ?? '', 10);
+	if (!Number.isFinite(seconds) || seconds < 0) return 5_000;
+	return Math.min(seconds * 1000, RUN_RETRY_AFTER_MAX_MS);
+}
+
+/** The wait before such a send, as the server names it (`retryAfterMs`), within sane bounds. */
+function turnKeyWaitMs(retryAfterMs: number | undefined): number {
+	if (retryAfterMs === undefined || !Number.isFinite(retryAfterMs)) return 1000;
+	return Math.min(Math.max(retryAfterMs, 250), 10_000);
+}
+
+/** The form of a run's stream id: the engine makes it with `randomUUID()`. */
+const STREAM_RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The answer of `/run` to this message's key (`ChatRunConflictBody`): `turn_in_progress` or
+ *  `turn_already_ran` on a 409, `turn_unknown` on a 503; null for any other answer. Reads the body
+ *  once, through {@link errorBodyOf}. */
+async function turnKeyAnswerIn(res: Response): Promise<{ code: ChatRunConflictCode; runId?: string; retryAfterMs?: number } | null> {
+	if (res.status !== 409 && res.status !== 503) return null;
+	let body: unknown;
+	try { body = JSON.parse(await errorBodyOf(res)); } catch { return null; }
+	if (typeof body !== 'object' || body === null) return null;
+	const { code, runId, retryAfterMs } = body as { code?: unknown; runId?: unknown; retryAfterMs?: unknown };
+	if (!isChatRunConflictCode(code)) return null;
+	const keyed = res.status === 409 ? code === 'turn_in_progress' || code === 'turn_already_ran' : code === 'turn_unknown';
+	if (!keyed) return null;
+	return {
+		code,
+		// Only an id of the form the engine gives a run's stream (a UUID) is attached to; any other
+		// is read as no id, and the same request goes again after the wait.
+		...(typeof runId === 'string' && STREAM_RUN_ID.test(runId) ? { runId } : {}),
+		...(typeof retryAfterMs === 'number' ? { retryAfterMs } : {}),
+	};
+}
+
+/** Whether a refused `/run` says the open review holds the message (`code: 'review_pending'`).
+ *  Reads the body once, through {@link errorBodyOf}, so the later checks on the same answer get it too. */
+async function reviewPendingIn(res: Response): Promise<boolean> {
+	return bodyCode(await errorBodyOf(res)) === 'review_pending';
+}
+
+/** Whether a refused `/run` says another person's open review in this conversation keeps the
+ *  run from starting (`code: 'review_pending_owner'`): the sender cannot answer it, so waiting
+ *  would never end. Reads the body as {@link reviewPendingIn} does. */
+async function ownerReviewPendingIn(res: Response): Promise<boolean> {
+	return bodyCode(await errorBodyOf(res)) === 'review_pending_owner';
+}
+
 async function _runTurn(task: string, files: FileAttachment[] | undefined, displayText: string | undefined, runOptions: RunOptions | undefined, queueId: string | undefined, turn: TurnStart): Promise<void> {
+	// The opening of the thread this turn started in: a hold below acts on its list only.
+	const turnGen = _resumeGeneration;
 	chatError = null;
 	retryStatus = null;
 
@@ -1483,17 +2110,25 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	const display = displayText ?? task;
 	const queuedIdx = queueId !== undefined
 		? messages.findIndex((m) => m.role === 'user' && m.queued && m.queueId === queueId)
-		: messages.findIndex((m) => m.role === 'user' && m.queued && m.content.startsWith(display.slice(0, 50)));
+		// A bubble with another message's key is that message, whatever its words: never taken.
+		: messages.findIndex((m) => m.role === 'user' && m.queued && m.content.startsWith(display.slice(0, 50)) && (m.turnKey === undefined || m.turnKey === runOptions?.turnKey));
 	if (queuedIdx !== -1) {
 		messages[queuedIdx]!.queued = false;
 		messages[queuedIdx]!.failed = false;
+		messages[queuedIdx]!.noResponse = false;
+		// A bubble saved before messages had keys takes the one its queue entry got on loading.
+		if (!isChatRunClientKey(messages[queuedIdx]!.turnKey) && runOptions?.turnKey !== undefined) messages[queuedIdx]!.turnKey = runOptions.turnKey;
 		userMsgIdx = queuedIdx;
 	} else {
 		const fileNames = files?.map((f) => f.name).join(', ');
-		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), createdAt: new Date().toISOString() });
+		// A message sent again as a new bubble keeps its key; a new message gets its own.
+		messages.push({ role: 'user', content: fileNames ? `${display}\n📎 ${fileNames}` : display, ...(runOptions?.typed === true ? { typed: true } : {}), ...(runOptions?.context ? { context: runOptions.context } : {}), turnKey: runOptions?.turnKey ?? newTurnKey(), createdAt: new Date().toISOString() });
 		userMsgIdx = messages.length - 1;
 	}
 	turn.userMsg = messages[userMsgIdx] ?? null;
+	// Read once: every send of this turn below (the 404 recovery, the waits, the busy poll) carries it.
+	const turnKey = turn.userMsg ? turnKeyOf(turn.userMsg) : (runOptions?.turnKey ?? newTurnKey());
+	turn.sentKey = turnKey;
 
 	const assistantIdx = messages.length;
 	messages.push({ role: 'assistant', content: '', toolCalls: [] });
@@ -1515,12 +2150,16 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// shows_changeset_review: this client fetches and shows the run's changes for review
 	// afterwards (`changeset_ready` → fetchChangeset), so the run may skip the checks before
 	// a file write. A client that does not show the review leaves it out.
-	const payload: Record<string, unknown> = { task, protocol: 2, shows_changeset_review: true };
+	// `client_key`: the message's key, so a send repeated after its answer was lost is not run again.
+	const payload: Record<string, unknown> = { task, protocol: 2, shows_changeset_review: true, client_key: turnKey };
 	if (files && files.length > 0) {
 		payload['files'] = files;
 	}
 	if (runOptions?.effort) payload['effort'] = runOptions.effort;
 	if (runOptions?.thinking) payload['thinking'] = runOptions.thinking;
+	// Only a message the person wrote from an empty composer says what was typed; everything else
+	// (a prefill, a retry, a chip, a view's own message) sends none.
+	if (runOptions?.composedFromEmpty === true && runOptions.typed === true) payload['typed'] = task;
 	if (runOptions?.context) payload['context'] = runOptions.context;
 	// The first run of a chat opened with "Plan in a new chat" carries where it came from: the
 	// engine turns that into a fixed sentence pointing at a bulk run, and reads nothing by it.
@@ -1535,11 +2174,32 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// `[Now: …]` marker so scheduled times render in user wallclock, not UTC.
 	if (USER_TIMEZONE) payload['tz'] = USER_TIMEZONE;
 
-	let res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify(payload)
-	});
+	// The sends made here (the first, and the one again after a lost session, a rate limit or a
+	// provider error) each end when the headers of their answer do not come in RUN_SEND_HEADERS_MS,
+	// or RUN_SEND_HEADERS_FILES_MS when they carry files, whose upload is part of the wait. Such a
+	// send then fails as one without an answer (RunSendTimeoutError). The bound applies to the wait
+	// for the headers.
+	const headersMs = files !== undefined && files.length > 0 ? RUN_SEND_HEADERS_FILES_MS : RUN_SEND_HEADERS_MS;
+	const sendRun = async (): Promise<Response> => {
+		const own = new AbortController();
+		// run-group-starter: the bound on one send's wait for the headers of its answer.
+		const timer = setTimeout(() => own.abort(), headersMs);
+		try {
+			return await fetch(`${getApiBase()}/sessions/${sid}/run`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(payload),
+				signal: own.signal,
+			});
+		} catch (err) {
+			if (own.signal.aborted) throw new RunSendTimeoutError();
+			throw err;
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+
+	let res = await sendRun();
 
 	// Session record missing (e.g. after container restart, eviction) —
 	// recreate via the resume path and retry. Without `resumeThreadId`, the
@@ -1559,44 +2219,244 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			}
 			throw err;
 		}
-		res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
+		res = await sendRun();
 	}
 
-	// Rate limited — show feedback, wait, and retry once
+	// Rate limited — show feedback, wait (at most RUN_RETRY_AFTER_MAX_MS), and retry once
 	if (res.status === 429 && !retried) {
-		const retryAfter = parseInt(res.headers.get('Retry-After') ?? '5', 10);
 		retryStatus = { attempt: 1, maxAttempts: 1 };
-		await new Promise(r => setTimeout(r, retryAfter * 1000));
+		await new Promise(r => setTimeout(r, retryAfterWaitMs(res.headers.get('Retry-After'))));
 		retryStatus = null;
 		retried = true;
-		res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
+		res = await sendRun();
 	}
 
-	// Provider error (502/503) — retry once after 2s (Vertex AI cold start)
-	if ((res.status === 502 || res.status === 503) && !retried) {
+	// Provider error (502/503) — retry once after 2s (Vertex AI cold start). Not the server's own
+	// 503 for a restart or a data restore: the message was not run, the instance is going away, and
+	// a second send would meet a refused connection or a proxy's 502 instead of the reason.
+	const refusedUnrun = res.status === 503 && refusedUnrunCode(res.status, await errorBodyOf(res)) !== undefined;
+	// Nor the 503 that says the message's key could not be checked: it is sent again below, after
+	// the wait the server names.
+	const keyUnchecked = res.status === 503 && bodyCode(await errorBodyOf(res)) === 'turn_unknown';
+	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun && !keyUnchecked) {
 		retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
 		await new Promise(r => setTimeout(r, 2000));
 		retryStatus = null;
 		retried = true;
-		res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
+		res = await sendRun();
 	}
+
+	// The answers to this message's key (`client_key`): the same message is running, is being
+	// prepared, has run to its end, or could not be checked. None of them starts a run, and none
+	// is followed by a send of anything but this same request.
+	let keyedWaits = 0;
+	/** The wait ran out, or was cut (a stop, another thread): the message is failed, for a tap.
+	 *  `error` is said only when the wait ran out. `mayRun`: the server may start or have started
+	 *  the turn (it was being prepared, or a send was cut off on its way), so the message is also
+	 *  unconfirmed and nothing sends it again without asking first. */
+	const failKeyedTurn = (error: string | null, mayRun: boolean): void => {
+		if (sessionId === sid && _resumeGeneration === turnGen) {
+			if (turn.userMsg) {
+				turn.userMsg.queued = false;
+				turn.userMsg.failed = true;
+				if (mayRun) turn.userMsg.sendUnconfirmed = true;
+			}
+			const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
+			if (a >= 0 && !messages[a]!.content) messages.splice(a, 1);
+			if (error !== null) {
+				chatError = error;
+				chatErrorDetail = null;
+			}
+			// The streaming state is this opening's only while it is shown: another thread opened
+			// meanwhile may be running a turn of its own.
+			endStreaming(turn.assistantMsg);
+			streamingActivity = 'idle';
+			streamingToolName = null;
+			streamingToolPhase = null;
+			retryStatus = null;
+		}
+	};
+	/** Clears what the bubble said went wrong, and drops the empty answer: nothing new runs here. */
+	const settleKeyedBubble = (): void => {
+		const own = turn.userMsg;
+		if (own) {
+			own.queued = false;
+			own.failed = false;
+			own.failedOffline = false;
+			own.sendUnconfirmed = false;
+			own.noResponse = false;
+		}
+		// The list, the streaming state and the error belong to this opening of this thread; after a
+		// switch (or a reopen) they are another chat's, and are left as it has them.
+		if (sessionId !== sid || _resumeGeneration !== turnGen) return;
+		const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
+		if (a >= 0 && !messages[a]!.content && !messages[a]!.blocks?.length && !messages[a]!.toolCalls?.length) messages.splice(a, 1);
+		endStreaming(turn.assistantMsg);
+		streamingActivity = 'idle';
+		streamingToolName = null;
+		streamingToolPhase = null;
+		retryStatus = null;
+		chatError = null;
+		chatErrorDetail = null;
+	};
+	/** Whether `res` was such an answer, which this then saw through. False when it was not, or
+	 *  when a send again got another answer, which is then in `res`. `shared`: the busy poll's own
+	 *  controller, which a stop cuts; without it the waits here get one of their own. */
+	const answerTurnKey = async (shared?: AbortController): Promise<boolean> => {
+		for (;;) {
+			const answer = await turnKeyAnswerIn(res);
+			if (answer === null) return false;
+			if (answer.code === 'turn_already_ran') {
+				// Run to its end already: the conversation is loaded, nothing is started.
+				settleKeyedBubble();
+				if (sessionId === sid && _resumeGeneration === turnGen) {
+					await reconcileThread();
+					drainQueueSoon(100);
+				}
+				return true;
+			}
+			if (answer.code === 'turn_in_progress' && answer.runId !== undefined) {
+				// Running: its stream is attached. A run that ended before that (404) is loaded.
+				settleKeyedBubble();
+				if (sessionId !== sid || _resumeGeneration !== turnGen) return true;
+				const epochBefore = streamEpoch;
+				lastAppliedSeq = 0;
+				await reattachRun(sid, answer.runId, 0, turnGen);
+				if (streamEpoch === epochBefore && sessionId === sid && _resumeGeneration === turnGen) await reconcileThread();
+				return true;
+			}
+			// Still being prepared, or not checked: the same request again after the named wait.
+			if (keyedWaits >= TURN_KEY_MAX_WAITS) {
+				failKeyedTurn(answer.code === 'turn_unknown' ? mapApiError(503, '', undefined, true) : t('chat.error_busy'), answer.code === 'turn_in_progress');
+				return true;
+			}
+			keyedWaits++;
+			const controller = shared ?? new AbortController();
+			if (!shared) _queuePollController = controller;
+			try {
+				// run-group-starter: the wait the server names before the same message is sent again.
+				await new Promise<void>((resolve) => {
+					const timer = setTimeout(resolve, turnKeyWaitMs(answer.retryAfterMs));
+					controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+				});
+				if (controller.signal.aborted || sessionId !== sid) {
+					failKeyedTurn(null, answer.code === 'turn_in_progress');
+					return true;
+				}
+				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify(payload),
+					signal: controller.signal,
+				});
+			} catch (err) {
+				// Cut on its way: it may have reached the server.
+				if (controller.signal.aborted) { failKeyedTurn(null, true); return true; }
+				throw err;
+			} finally {
+				if (!shared && _queuePollController === controller) _queuePollController = null;
+			}
+		}
+	};
+	if (await answerTurnKey()) return;
 
 	// Session still running a previous turn (common on mobile PWA: iOS Safari
 	// pauses JS when backgrounded → SSE drops → client thinks idle → user resends
 	// → server says 409). Show the message as queued, not failed, and poll until
 	// the previous run completes.
+	// The server holds the message while the review of the last run is open: a new run would
+	// replace it. The message waits, first in the queue, and the review card is fetched; the
+	// answer to the review sends it. Read before the question fast-fail below and in every poll,
+	// since the review can be what answers there too.
+	const holdForReview = async (): Promise<void> => {
+		if (_queuePollController) {
+			_queuePollController.abort();
+			_queuePollController = null;
+		}
+		// The thread was left or opened again meanwhile: the list belongs to another opening now.
+		// The message still waits for the review, in the thread it was typed in.
+		if (sessionId !== sid || _resumeGeneration !== turnGen) {
+			endStreaming(turn.assistantMsg);
+			streamingActivity = 'idle';
+			streamingToolName = null;
+			streamingToolPhase = null;
+			requeueHeldInThread(sid, turn, task, files);
+			return;
+		}
+		const held = messages[userMsgIdx];
+		let id: string | null = null;
+		if (held) {
+			id = held.queueId ?? newQueueId();
+			held.queueId = id;
+			held.queued = true;
+			held.failed = false;
+			if (!messageQueue.some((q) => q.id === id)) {
+				messageQueue.unshift({ id, task, ...(files && files.length > 0 ? { files } : {}), ...(runOptions ? { runOptions } : {}), turnKey: turnKeyOf(held) });
+			}
+			persistChatNow();
+		}
+		if (messages[assistantIdx] && !messages[assistantIdx]!.content) {
+			messages.splice(assistantIdx, 1);
+		}
+		endStreaming(turn.assistantMsg);
+		streamingActivity = 'idle';
+		streamingToolName = null;
+		streamingToolPhase = null;
+		const answered = await fetchChangeset();
+		if (sessionId !== sid || _resumeGeneration !== turnGen || held === undefined || id === null) return;
+		if (pendingChangeset) { _heldWithoutCard = null; return; }
+		// No card, although the server holds the message. Answered without one, the review is
+		// gone by now (answered elsewhere, its files put back): the message goes once more. Not
+		// answered, or held again right after that try, the card cannot be shown: the message
+		// is failed, for a tap to send again, instead of asking the server again and again.
+		if (answered && _heldWithoutCard !== id) {
+			_heldWithoutCard = id;
+			drainQueueSoon(100);
+			return;
+		}
+		_heldWithoutCard = null;
+		const at = messageQueue.findIndex((q) => q.id === id);
+		if (at >= 0) messageQueue.splice(at, 1);
+		held.queued = false;
+		held.failed = true;
+		persistChatNow();
+		// The messages behind it do not wait on it: each is sent and, held the same way, failed the same way.
+		drainQueueSoon(100);
+	};
+
+	if (res.status === 409 && await reviewPendingIn(res)) {
+		await holdForReview();
+		return;
+	}
+
+	// Polling would not help: only the owner's answer, or a new chat, lets a run start here.
+	const refusedForOwnerReview = (): void => {
+		// The messages and the error belong to this opening of this thread; after a switch (or a
+		// reopen) they are another list.
+		if (sessionId === sid && _resumeGeneration === turnGen) {
+			if (messages[userMsgIdx]) {
+				messages[userMsgIdx]!.queued = false;
+				messages[userMsgIdx]!.failed = true;
+			}
+			if (messages[assistantIdx] && !messages[assistantIdx]!.content) {
+				messages.splice(assistantIdx, 1);
+			}
+			chatError = t('changeset.review_pending_owner');
+			chatErrorDetail = null;
+		}
+		endStreaming(turn.assistantMsg);
+		streamingActivity = 'idle';
+		streamingToolName = null;
+		streamingToolPhase = null;
+		// The messages behind it do not wait on it: each is sent and, refused the same way,
+		// failed the same way.
+		if (sessionId === sid && _resumeGeneration === turnGen) drainQueueSoon(100);
+	};
+	if (res.status === 409 && await ownerReviewPendingIn(res)) {
+		refusedForOwnerReview();
+		return;
+	}
+
 	if (res.status === 409) {
 		// Fast-fail when we already know the engine is blocked on a prompt
 		// from this client. Polling for up to 6 min won't unblock anything —
@@ -1631,10 +2491,14 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			messages[userMsgIdx]!.failed = false;
 		}
 		const POLL_MS = 3000;
-		const MAX_POLLS = 120; // 6 min — long enough to cover heavy research runs
-		_queuePollController = new AbortController();
-		const signal = _queuePollController.signal;
+		const MAX_POLLS = 120; // 6 min of polls — long enough to cover heavy research runs (an answer whose body never ends adds up to ERROR_BODY_MS to its poll)
+		const pollController = new AbortController();
+		_queuePollController = pollController;
+		const signal = pollController.signal;
 		let bailedOut = false;
+		let heldForReview = false;
+		let heldByOwnerReview = false;
+		let answeredForKey = false;
 		try {
 			for (let attempt = 1; attempt <= MAX_POLLS && res.status === 409; attempt++) {
 				// Stop / thread-switch: drop out of the loop without another fetch.
@@ -1660,11 +2524,30 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					if (signal.aborted) { bailedOut = true; break; }
 					throw err;
 				}
+				if (res.status === 409 && await reviewPendingIn(res)) { heldForReview = true; break; }
+				if (res.status === 409 && await ownerReviewPendingIn(res)) { heldByOwnerReview = true; break; }
+				// An answer to this message's key is seen through; one that ends on another answer
+				// (busy again, a review) is read as any poll's answer, and the poll goes on.
+				if (await turnKeyAnswerIn(res) !== null) {
+					if (await answerTurnKey(pollController)) { answeredForKey = true; break; }
+					if (res.status === 409 && await reviewPendingIn(res)) { heldForReview = true; break; }
+					if (res.status === 409 && await ownerReviewPendingIn(res)) { heldByOwnerReview = true; break; }
+				}
 			}
 		} finally {
 			retryStatus = null;
 			_queuePollController = null;
 		}
+
+		if (heldForReview) {
+			await holdForReview();
+			return;
+		}
+		if (heldByOwnerReview) {
+			refusedForOwnerReview();
+			return;
+		}
+		if (answeredForKey) return;
 
 		if (bailedOut) {
 			// Only mutate the reactive messages[] if we're still on the same
@@ -1702,7 +2585,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			handleSessionExpired(assistantIdx, userMsgIdx);
 			return;
 		}
-		try { chatErrorDetail = await res.text(); } catch { chatErrorDetail = `HTTP ${res.status}`; }
+		chatErrorDetail = (await errorBodyOf(res)) || `HTTP ${res.status}`;
 		if (isKeyInputRefusal(res.status, chatErrorDetail)) {
 			// The message read as carrying a key in a chat that takes none (a mandate's): the server
 			// kept nothing of it, and this page drops it too, so it is neither stored here nor sent
@@ -1721,10 +2604,15 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			chatErrorDetail = null;
 			return;
 		}
-		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '');
+		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', refusedUnrunCode(res.status, chatErrorDetail ?? ''), true);
 		// Remove empty assistant message and mark user message as failed
 		if (messages[assistantIdx] && !messages[assistantIdx]!.content) messages.splice(assistantIdx, 1);
-		if (messages[userMsgIdx]) messages[userMsgIdx]!.failed = true;
+		if (messages[userMsgIdx]) {
+			messages[userMsgIdx]!.failed = true;
+			// A 502 or 503 without a code: the instance did not answer, and whether the turn began is
+			// not known. The bubble says so instead of "not sent".
+			if ((res.status === 502 || res.status === 503) && bodyCode(chatErrorDetail ?? '') === undefined) messages[userMsgIdx]!.noResponse = true;
+		}
 		return;
 	}
 
@@ -1782,8 +2670,14 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 						const data = JSON.parse(line.slice(6)) as Record<string, unknown>;
 						if (eventType === 'done') sawTerminal = true;
 						else if (eventType === 'error' && !isRecoveredError(data)) sawErrorEvent = true;
-						handleSSEEvent(eventType, data, assistantIdx, userMsgIdx, { deferErrorDisposition: true });
-						if (eventSeq > 0) lastAppliedSeq = eventSeq;
+						// The events write into the open chat by index, and into its shared state (the
+						// card of a question). Once another thread is open, or a newer run or re-attach
+						// owns that state, they are not this run's to write; the run's end is still read
+						// above.
+						if (streamEpoch === epoch && sessionId === sid) {
+							handleSSEEvent(eventType, data, assistantIdx, userMsgIdx, { deferErrorDisposition: true, threadId: sid });
+							if (eventSeq > 0) lastAppliedSeq = eventSeq;
+						}
 					} catch { /* skip malformed SSE events */ }
 					eventType = '';
 					eventSeq = 0;
@@ -1947,7 +2841,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				try {
 					const r = await fetch(`${getApiBase()}/threads/${encodeURIComponent(sid)}/messages`);
 					if (r.ok) {
-						const localUserTurns = messages.filter((m) => m.role === 'user' && !m.queued && !m.failed && m.content.trim().length > 0).length;
+						const localUserTurns = messages.filter((m) => m.role === 'user' && !m.queued && !m.failed && !m.held && m.content.trim().length > 0).length;
 						const note = trailingTurnNote(await r.json(), localUserTurns);
 						// The bubble by object, after the awaits: opening the thread again
 						// in between replaces `messages` (same session id, so an id check
@@ -1962,13 +2856,19 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		}
 	}
 
-	endStreaming(turn.assistantMsg);
-	streamingActivity = 'idle';
-	streamingToolName = null;
-	streamingToolPhase = null;
-	pendingPermission = null;
-	pendingTabsPrompt = null;
-	retryStatus = null;
+	// The streaming state is the open chat's. A run started since (in a new chat, or in this one
+	// opened again) owns it now, and this run's end leaves it as that run has it. Another thread
+	// opened since without a run of its own has its own state too (the card of a question waiting
+	// there): this run's end leaves it.
+	if (streamEpoch === turn.epoch && sessionId === sid) {
+		endStreaming(turn.assistantMsg);
+		streamingActivity = 'idle';
+		streamingToolName = null;
+		streamingToolPhase = null;
+		pendingPermission = null;
+		pendingTabsPrompt = null;
+		retryStatus = null;
+	}
 
 	// Parse follow-up suggestions from assistant response. FALLBACK only: if the
 	// agent used the suggest_follow_ups tool, the tool_call handler already set
@@ -1978,7 +2878,12 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// Skipped after a reconcile: `messages` was just replaced from the server, so
 	// `assistantIdx` no longer addresses this turn's bubble — and the reconciled
 	// messages already carry whatever the server persisted.
-	const lastMsg = reconciledAfterDrop ? undefined : messages[assistantIdx];
+	// Only on the run's own bubble: after a switch the index addresses a message of another
+	// thread, and this would strip and mark that one. The bubble is the run's own while it is the
+	// same object, or while the run's thread is open and no newer run or re-attach owns it (its
+	// copy loaded again, which the read loop above wrote into).
+	const ownBubble = messages[assistantIdx] === turn.assistantMsg || (streamEpoch === epoch && sessionId === sid);
+	const lastMsg = reconciledAfterDrop || !ownBubble ? undefined : messages[assistantIdx];
 	if (lastMsg && lastMsg.role === 'assistant' && lastMsg.content && !lastMsg.followUps) {
 		const parsed = parseFollowUps(lastMsg.content);
 		if (parsed.suggestions.length > 0) {
@@ -2011,13 +2916,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		setTimeout(() => { void loadThreads(); }, 6000);
 	}
 
-	// Process queue: send next queued message
-	if (messageQueue.length > 0) {
-		const next = messageQueue.shift()!;
-		persistChatNow(); // queue shrank — keep the durable copy in sync
-		// Small delay so the UI updates before next run starts
-		setTimeout(() => { void _executeRun(next.task, next.files, undefined, next.runOptions, next.id); }, 100);
-	}
+	// Process queue: send next queued message. Small delay so the UI updates before the next
+	// run starts; a review this run left open holds it (`drainQueueSoon`). Only the queue of the
+	// thread this run ran in, as it was opened then: a thread shown since has its own queue and
+	// review, and its opening drains them.
+	if (sessionId === sid && _resumeGeneration === turnGen) drainQueueSoon(100);
 }
 
 /**
@@ -2060,7 +2963,7 @@ function syncSpawnContext(msg: ChatMessage): void {
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
  *  transcript after the stream; `reattachRun` reconciles to the persisted
  *  transcript after the stream's `done`. */
-function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean }): void {
+function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number, userIdx: number, opts?: { deferErrorDisposition?: boolean; threadId?: string }): void {
 	// Any event arriving counts as proof the connection is alive. Drives the
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap
 	// grows beyond the server heartbeat interval (~10s).
@@ -2292,28 +3195,30 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			break;
 		}
 		case 'prompt':
+			pendingTestQuestion = null;
 			if (!pendingPermission) runPromptCount++;
 			pendingPermission = {
 				question: String(data['question'] ?? ''),
 				segments: parsePromptSegments(data['segments']),
 				options: data['options'] as string[] | undefined,
-				timeoutMs: data['timeoutMs'] as number | undefined,
-				receivedAt: Date.now(),
+				...promptClock(data),
 				promptId: data['promptId'] as string | undefined,
 				multiSelect: data['multi_select'] === true,
 				origin: originFromEvent(data),
+				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
+				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
 			};
 			break;
 		case 'prompt_tabs': {
 			const questions = Array.isArray(data['questions']) ? (data['questions'] as TabsPromptQuestion[]) : [];
 			const promptId = typeof data['promptId'] === 'string' ? data['promptId'] : '';
 			if (!promptId || questions.length === 0) break; // malformed, ignore
+			pendingTestQuestion = null;
 			if (!pendingTabsPrompt) runPromptCount++;
 			pendingTabsPrompt = {
 				promptId,
 				questions,
-				timeoutMs: typeof data['timeoutMs'] === 'number' ? data['timeoutMs'] : undefined,
-				receivedAt: Date.now(),
+				...promptClock(data),
 				origin: originFromEvent(data),
 			};
 			break;
@@ -2326,9 +3231,14 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			if (pendingTabsPrompt?.promptId === promptId) pendingTabsPrompt = null;
 			if (pendingSecretPrompt?.promptId === promptId) pendingSecretPrompt = null;
 			if (pendingMailConnect?.promptId === promptId) pendingMailConnect = null;
+			if (pendingTestQuestion?.promptId === promptId) pendingTestQuestion = null;
 			break;
 		}
 		case 'secret_prompt':
+			// The same prompt again (a re-attach replays the run's events): the card stays as it is,
+			// with what the user has typed into it.
+			if (sameOpenPrompt(pendingSecretPrompt?.promptId, data['promptId'])) break;
+			pendingTestQuestion = null;
 			if (!pendingSecretPrompt) runPromptCount++;
 			pendingSecretPrompt = {
 				name: String(data['name'] ?? ''),
@@ -2341,6 +3251,8 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			secretPromptGeneration++;
 			break;
 		case 'mail_connect_prompt':
+			if (sameOpenPrompt(pendingMailConnect?.promptId, data['promptId'])) break;
+			pendingTestQuestion = null;
 			if (!pendingMailConnect) runPromptCount++;
 			pendingMailConnect = {
 				promptId: data['promptId'] as string | undefined,
@@ -2538,6 +3450,12 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 					'info',
 					8000,
 				);
+			} else if (code === 'run_blocked' && data['reason'] === 'hold_exhausted') {
+				// Refused because nothing of the AI budget is free for this run (another task may hold
+				// it). Shown as a note in the owner's language; the engine's own sentence is the note's
+				// detail line, and `done` does not render it a second time as the reply.
+				const detail = String(data['detail'] ?? '').slice(0, 300);
+				msg.note = { code: 'hold_exhausted', ...(detail ? { detail } : {}) };
 			} else if (code === 'run_blocked') {
 				// A run the engine fail-closed before the LLM (stale managed-credit
 				// status, budget reached). 'info' not 'error' — it's transient and
@@ -2583,9 +3501,15 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// so the `!msg.content` guard prevents a duplicate render.
 			const streamedText = msg.blocks?.some(b => b.type === 'text' && b.text) ?? false;
 			const result = typeof data['result'] === 'string' ? data['result'] : '';
-			if (!msg.content && !streamedText && result.trim()) {
+			if (!msg.content && !streamedText && result.trim() && msg.note?.code !== 'hold_exhausted') {
 				msg.content = result;
-				msg.blocks = [{ type: 'text', text: result }];
+				// The engine says when the result is its own sentence, not the model's (`notice`):
+				// shown as the note a reload shows, without the AI mark. Anything else stays text.
+				const notice = engineNotice(data['notice']);
+				msg.blocks = [notice === undefined
+					? { type: 'text', text: result }
+					: noticeBlock(notice, result, parseBudgetNoteRef(data['budget']))];
+				if (notice === 'run_blocked') learnBudgetAudience();
 			}
 			// Budget threshold check — usage dashboard Phase 4. Dynamic import
 			// keeps the alerts code out of the initial chat-store bundle for
@@ -2705,6 +3629,22 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			if (chip) (msg.knowledgeWrites ??= []).push(chip);
 			break;
 		}
+		case 'allowed_target': {
+			// A search listed it or a read opened it during this run: the answer may link to it.
+			// Only into the set of the chat the run belongs to: a stream still read after the owner opened
+			// another chat (a reattached run, a new chat) must not make its targets links there.
+			if (opts?.threadId === undefined || opts.threadId !== sessionId) break;
+			const key = typeof data['address'] === 'string' ? targetKey(data['address']) : null;
+			if (key !== null && !allowedTargets.has(key)) setAllowedTargets(new Set([...allowedTargets, key]));
+			break;
+		}
+		case 'bulk_run_planned': {
+			// bulk_plan recorded a run: the answer gets the button that opens its page. Only an id in
+			// the ledger's form is taken (`plannedBulkRunId`), so nothing else reaches the address.
+			const runId = plannedBulkRunId(data);
+			if (runId !== null) msg.plannedBulkRunId = runId;
+			break;
+		}
 	}
 }
 
@@ -2712,10 +3652,14 @@ export async function replyPermission(answer: string): Promise<void> {
 	if (!sessionId) return;
 	const promptId = pendingPermission?.promptId;
 	// A consent card's answer is a click; as text in the message field it would approve nothing.
-	const draftable = isConsentCard(pendingPermission?.options) ? null : answer;
+	const consent = pendingPermission?.consent;
+	const draftable = isConsentCard(consent) && !consentTakesText(consent) ? null : answer;
 	pendingPermission = null;
 	// The prompt is gone from the screen either way; an answer that did not arrive is said aloud.
 	const sid = sessionId;
+	// Without the question's id the answer is not sent: the server would take it for whatever
+	// question is open by then, so the open one is brought back to be answered by name.
+	if (!promptId) { await reportReply(sid, 'id_required', null); return; }
 	await reportReply(sid, await postReplyWithRetry(`${getApiBase()}/sessions/${sid}/reply`, { answer, promptId }), draftable);
 }
 
@@ -2754,6 +3698,28 @@ async function reportReply(sid: string, outcome: ReplyOutcome, answer: string | 
 		const returned = answer !== null && composerDraft !== null && composerDraft(answer);
 		chatError = t(returned ? 'chat.mandate_key_input_returned' : 'chat.mandate_key_input');
 		chatErrorDetail = null;
+		return;
+	}
+	if (outcome === 'consent_unrecognised') {
+		if (sessionId !== sid) return;
+		chatError = t('chat.consent_unrecognised');
+		chatErrorDetail = null;
+		return;
+	}
+	if (outcome === 'id_required') {
+		// Nothing was answered. The open question comes back with its id, to be answered again on
+		// purpose: sending the same answer to it unasked could approve what the person never saw.
+		if (sessionId !== sid) return;
+		let saidNoneOpen = false;
+		await checkPendingPrompt((nothingOpen) => { saidNoneOpen = nothingOpen; });
+		if (sessionId !== sid) return;
+		// The answer does not go back into the message field: which question is open now is not
+		// known to match the one answered (a mail to send, say), and one keystroke would answer it.
+		// "Nothing is open" only when the server said so; a failed check says nothing either way.
+		const none = saidNoneOpen;
+		chatError = t(none ? 'chat.reply_needs_question_none' : 'chat.reply_needs_question');
+		chatErrorDetail = null;
+		unmatchedAnswerCount++;
 		return;
 	}
 	if (outcome === 'settled' || sessionId !== sid) return;
@@ -2803,8 +3769,10 @@ export async function postTabProgress(promptId: string, partial: (string | null)
 /** How a reply ended: `lost` when the server could not be reached or failed twice, `closed` when
  *  it answered 410 (a closed question, with the reason the server gave, or null), `key_refused`
  *  when it refused the answer as carrying a key (422 `mandate_key_input`), and `settled` for
- *  every other final word. */
-type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | { readonly closed: ClosedCode | null };
+ *  every other final word except `id_required`: the answer went without the question's id
+ *  (409 `prompt_id_required`), so nothing was answered; `consent_unrecognised` when the answer
+ *  resolved an engine confirmation but was none of its keys, so the gate refused. */
+type ReplyOutcome = 'settled' | 'lost' | 'key_refused' | 'id_required' | 'consent_unrecognised' | { readonly closed: ClosedCode | null };
 
 /** POST a reply with a single retry on a network error or 5xx. The server is idempotent for
  *  repeat promptIds (returns 200 with `idempotent: true`), so retrying is safe. Never rejects. */
@@ -2827,6 +3795,12 @@ async function postReplyWithRetry(url: string, body: Record<string, unknown>): P
 				try { detail = await res.text(); } catch { /* no body */ }
 				if (isKeyInputRefusal(422, detail)) return 'key_refused';
 			}
+			// Sent without the question's id: nothing was answered, the open question waits.
+			if (res.status === 409) {
+				let code: unknown;
+				try { code = ((await res.clone().json()) as { code?: unknown } | null)?.code; } catch { /* no body */ }
+				if (code === 'prompt_id_required') return 'id_required';
+			}
 			// 5xx → retry once
 			if (res.status >= 500) {
 				if (attempt === 0) {
@@ -2834,6 +3808,13 @@ async function postReplyWithRetry(url: string, body: Record<string, unknown>): P
 					continue;
 				}
 				return 'lost';
+			}
+			// An answer to one of the engine's confirmations that is none of its keys: recorded as a
+			// refusal, and said to the person, never a silent "no".
+			if (res.ok) {
+				let refused: unknown;
+				try { refused = ((await res.json()) as { refused?: unknown } | null)?.refused; } catch { /* no body */ }
+				if (refused === CONSENT_UNRECOGNISED) return 'consent_unrecognised';
 			}
 			// 2xx and the other final answers (404 stale, 409 refused, 400) are all "done".
 			return 'settled';
@@ -3037,6 +4018,10 @@ export function getPendingMailConnect() {
 	return pendingMailConnect;
 }
 
+export function getPendingTestQuestion() {
+	return pendingTestQuestion;
+}
+
 export function getMailConnectGeneration() {
 	return mailConnectGeneration;
 }
@@ -3047,11 +4032,17 @@ export function getMailConnectGeneration() {
  */
 export type PendingCard = 'question' | 'decision' | 'other' | null;
 
+/** Whether `incoming` names the prompt whose card is open already. A prompt without an id is
+ *  never the same one, so it is set as before. */
+function sameOpenPrompt(open: string | undefined, incoming: unknown): boolean {
+	return typeof open === 'string' && open.length > 0 && incoming === open;
+}
+
 /**
  * Check the server for a pending prompt that survived a disconnect/refresh.
  * Restores pendingPermission or pendingSecretPrompt so the UI re-shows it, and says which card.
  */
-export async function checkPendingPrompt(): Promise<PendingCard> {
+export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => void): Promise<PendingCard> {
 	const sid = sessionId;
 	if (!sid) return null;
 	let card: PendingCard = null;
@@ -3063,32 +4054,33 @@ export async function checkPendingPrompt(): Promise<PendingCard> {
 		// The chat may have changed while the request ran: the card belongs to the chat it was
 		// asked for, and set now it would show in another one.
 		if (sessionId !== sid) return null;
+		// This call got the server's word on what is open; a failed one knows nothing about it.
+		onAnswered?.(data['pending'] === false);
+		pendingTestQuestion = null;
 		if (!data['pending']) return null;
+		// A member's test question, as the owner is shown it: only whom it waits for (U-529). It
+		// brings back no card (the owner may not answer it), so a card still set from an earlier
+		// question goes, and the caller hears of none: nothing waits for the owner here.
+		if (typeof data['testQuestionOf'] === 'string' && data['testQuestionOf'].length > 0) {
+			pendingPermission = null;
+			pendingTabsPrompt = null;
+			pendingSecretPrompt = null;
+			pendingMailConnect = null;
+			pendingTestQuestion = { promptId: String(data['promptId'] ?? ''), who: data['testQuestionOf'] };
+			return null;
+		}
 
 		const promptType = data['promptType'] as string;
 		const kind = data['kind'] as string | undefined;
 		// Restored the same way for every kind: a prompt that named its workflow
 		// while the stream was live must still name it after a reload (v52).
 		const origin = originFromPending(data['origin']);
-		// The countdown is `timeoutMs - (now - receivedAt)`, so `receivedAt` has
-		// to mean "when the prompt was CREATED", not "when this tab learned of
-		// it". Stamping `Date.now()` here restarts the clock on every reload:
-		// a prompt three hours into its 24h TTL rendered as 23:59:49 (observed
-		// 2026-09-06), i.e. the UI promises time the prompt does not have, and
-		// promises it again after each refresh. The server already sends
-		// `createdAt` — a SQLite `datetime()` string in UTC without a zone
-		// suffix, which `Date.parse` would otherwise read as LOCAL time, so
-		// normalise before parsing. Falls back to now when absent or unparseable
-		// (an old engine, a malformed row): a restarted clock is wrong, but a
-		// NaN one renders nothing at all.
-		const createdAt = promptCreatedAtMs(data['createdAt'], Date.now());
 		if (promptType === 'ask_user' && kind === 'tabs' && Array.isArray(data['questions'])) {
 			pendingTabsPrompt = {
 				promptId: String(data['promptId'] ?? ''),
 				questions: data['questions'] as TabsPromptQuestion[],
 				partialAnswers: Array.isArray(data['partialAnswers']) ? (data['partialAnswers'] as (string | null)[]) : undefined,
-				timeoutMs: data['timeoutMs'] as number | undefined,
-				receivedAt: createdAt,
+				...promptClock(data),
 				origin,
 			};
 			card = 'other';
@@ -3097,16 +4089,20 @@ export async function checkPendingPrompt(): Promise<PendingCard> {
 				question: String(data['question'] ?? ''),
 				segments: parsePromptSegments(data['segments']),
 				options: data['options'] as string[] | undefined,
-				timeoutMs: data['timeoutMs'] as number | undefined,
-				receivedAt: createdAt,
+				...promptClock(data),
 				promptId: data['promptId'] as string | undefined,
 				// Restore multi-select pills on reconnect (v33) — without this the
 				// prompt degraded to single-select after a reload mid-prompt.
 				multiSelect: data['multiSelect'] === true,
 				origin,
+				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
+				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
 			};
-			card = isConsentCard(pendingPermission.options) ? 'decision' : 'question';
+			card = isConsentCard(pendingPermission.consent) ? 'decision' : 'question';
 		} else if (promptType === 'ask_secret') {
+			// The card already open for this prompt stays, with what the user has typed into it: a
+			// reconnect asks again, and setting it anew would clear the field.
+			if (sameOpenPrompt(pendingSecretPrompt?.promptId, data['promptId'])) return 'other';
 			pendingSecretPrompt = {
 				name: String(data['secretName'] ?? ''),
 				prompt: String(data['question'] ?? ''),
@@ -3117,6 +4113,7 @@ export async function checkPendingPrompt(): Promise<PendingCard> {
 			secretPromptGeneration++;
 			card = 'other';
 		} else if (promptType === 'connect_mail' && data['mailConnect']) {
+			if (sameOpenPrompt(pendingMailConnect?.promptId, data['promptId'])) return 'other';
 			const mc = data['mailConnect'] as Record<string, unknown>;
 			pendingMailConnect = {
 				promptId: data['promptId'] as string | undefined,
@@ -3228,39 +4225,78 @@ export async function compactNow(): Promise<{ ok: boolean; error?: string }> {
 	}
 }
 
-async function fetchChangeset(): Promise<void> {
-	if (!sessionId) return;
+/** Ask the server for the open review; true when it answered (with or without one). */
+function fetchChangeset(): Promise<boolean> {
+	const run = loadChangeset();
+	_changesetFetch = run;
+	void run.finally(() => { if (_changesetFetch === run) _changesetFetch = null; });
+	return run;
+}
+
+async function loadChangeset(): Promise<boolean> {
+	if (!sessionId) return false;
+	// The answer is about the thread open when it was asked for. Once another thread is shown (or
+	// this one was opened again) it says nothing about the view: it sets no card there, and it is
+	// no answer for that view's queue.
+	const sid = sessionId;
+	const gen = _resumeGeneration;
+	const stale = (): boolean => sessionId !== sid || _resumeGeneration !== gen;
 	changesetLoading = true;
 	try {
-		const res = await fetch(`${getApiBase()}/sessions/${sessionId}/changeset`);
-		if (res.ok) {
-			const data = (await res.json()) as { hasChanges: boolean; runId?: string; files: ChangesetFileInfo[] };
-			if (data.hasChanges && data.files.length > 0) {
-				pendingChangeset = data.files;
-				pendingChangesetRunId = data.runId ?? null;
-			}
+		// No time limit of its own: a slow answer that carries a review must still show it, and a
+		// queued turn waits for it. A fetch the network ends lands in the catch and frees the queue.
+		const res = await fetch(`${getApiBase()}/sessions/${sid}/changeset`);
+		const data = res.ok ? (await res.json()) as { hasChanges: boolean; runId?: string; files: ChangesetFileInfo[] } : null;
+		// Checked once the whole answer is in. The same thread opened again: its review is read
+		// again, for that opening.
+		if (stale()) return sessionId === sid ? await loadChangeset() : false;
+		// No session on the server (restarted, or dropped): it holds no review, which is an answer.
+		if (res.status === 404) return true;
+		if (!data) return false;
+		if (data.hasChanges && data.files.length > 0) {
+			pendingChangeset = data.files;
+			pendingChangesetRunId = data.runId ?? null;
 		}
-	} catch { /* best-effort — don't block UX */ }
+		if (rollbackStopped && (!(data.hasChanges && data.files.length > 0) || rollbackStopped.runId !== (data.runId ?? null))) rollbackStopped = null;
+		return true;
+	} catch { return false; /* best-effort — don't block UX */ }
 	finally { changesetLoading = false; }
 }
 
 /** The most file names the "not restored" message lists before it counts the rest. */
 const NOT_RESTORED_SHOWN = 5;
 
+/** File names for a message the person acts on: at most {@link NOT_RESTORED_SHOWN}, then a count. */
+function namedFiles(names: string[]): string {
+	const shown = names.slice(0, NOT_RESTORED_SHOWN).join(', ');
+	return names.length > NOT_RESTORED_SHOWN
+		? tf('changeset.not_restored_more', { files: shown, n: String(names.length - NOT_RESTORED_SHOWN) })
+		: shown;
+}
+
 export async function submitChangesetReview(
 	action: 'accept' | 'rollback' | 'partial',
 	rolledBackFiles?: string[],
 ): Promise<void> {
 	if (!sessionId) return;
+	// The answer is about this thread as it is open now. When another thread is shown by the time
+	// the server answers (or this one was opened again), the review and the queue on screen are
+	// not the ones answered: nothing here clears or drains them.
+	const sid = sessionId;
+	const gen = _resumeGeneration;
+	const stale = (): boolean => sessionId !== sid || _resumeGeneration !== gen;
 	// The server refuses an answer whose run is not the one holding the changes now.
 	const body: Record<string, unknown> = { action, runId: pendingChangesetRunId };
+	// The card as it was answered: a rollback that stops partway brings back what is left of it.
+	const shown = pendingChangeset;
+	const shownRunId = pendingChangesetRunId;
 	if (action === 'partial' && rolledBackFiles) {
 		body['rolledBackFiles'] = rolledBackFiles;
 	}
 	let status: number;
 	let res: Response;
 	try {
-		res = await fetch(`${getApiBase()}/sessions/${sessionId}/changeset/review`, {
+		res = await fetch(`${getApiBase()}/sessions/${sid}/changeset/review`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(body),
@@ -3271,30 +4307,77 @@ export async function submitChangesetReview(
 		addToast(t('changeset.review_unsent'), 'error', 5000);
 		return;
 	}
-	pendingChangeset = null;
-	pendingChangesetRunId = null;
+	if (!stale()) {
+		pendingChangeset = null;
+		pendingChangesetRunId = null;
+	}
 	if (status >= 200 && status < 300) {
+		if (!stale()) rollbackStopped = null;
 		// A rollback leaves a file as it is when it was replaced or linked since the review, or
 		// could not be written. Closing the review without a word would read as all restored.
-		const notRestored = await res.json().then(
-			(j: unknown) => (j as { notRestored?: unknown } | null)?.notRestored,
-			() => undefined,
+		const answer = await res.json().then(
+			(j: unknown) => j as { notRestored?: unknown; rolledBack?: unknown } | null,
+			() => null,
 		);
+		const notRestored = answer?.notRestored;
+		// No count (`rolledBack: null`): the server could not read the changes and rolled back
+		// from the backups alone, so it does not know why a file stayed. The usual reason would
+		// be a guess; this answer says the reason is unknown.
+		const reasonUnknown = answer?.rolledBack === null;
 		const names = Array.isArray(notRestored) ? notRestored.filter((f): f is string => typeof f === 'string') : [];
 		if (names.length > 0) {
 			// The person has to act on this list: it stays until they close it, and names at most five.
-			const shown = names.slice(0, NOT_RESTORED_SHOWN).join(', ');
-			const files = names.length > NOT_RESTORED_SHOWN
-				? tf('changeset.not_restored_more', { files: shown, n: String(names.length - NOT_RESTORED_SHOWN) })
-				: shown;
-			addToast(tf('changeset.not_restored', { files }), 'error', null);
+			addToast(tf(reasonUnknown ? 'changeset.not_restored_unknown' : 'changeset.not_restored', { files: namedFiles(names) }), 'error', null);
 		}
+		// The turns queued behind the run that opened the review go now.
+		if (!stale()) drainQueueSoon(100);
+		return;
+	}
+	const failed = await res.json().then(
+		(j: unknown) => j as { code?: unknown; notRestored?: unknown } | null,
+		() => null,
+	);
+	if (failed?.code === 'rollback_aborted') {
+		// The rollback stopped partway. The server keeps the review with what is left, and its
+		// backups: the card comes back with those files and says what is not restored yet, so the
+		// person can try again or accept them, and the held messages keep waiting on it.
+		const left = Array.isArray(failed.notRestored) ? failed.notRestored.filter((f): f is string => typeof f === 'string') : [];
+		if (stale()) return;
+		// Nothing named: the throw came after the last file was back, and there is nothing to retry.
+		rollbackStopped = left.length > 0 ? { runId: typeof body['runId'] === 'string' ? body['runId'] : null, files: left } : null;
+		// Until the server's card arrives, the card shows what is left of the one answered, so the
+		// sentence is on screen even when that fetch fails.
+		const rest = (shown ?? []).filter((f) => left.includes(f.file));
+		// Read back after the assignment: the state holds its own proxy of `rest`, not `rest`.
+		let provisional: typeof pendingChangeset = null;
+		if (rest.length > 0) {
+			pendingChangeset = rest;
+			pendingChangesetRunId = shownRunId;
+			provisional = pendingChangeset;
+		}
+		const answered = await fetchChangeset();
+		if (!answered || stale()) return;
+		// The server answered without a card (none open any more, or no session): the card shown
+		// for the meantime claims a review it just denied, so it goes, and so does the sentence.
+		// The files it named may still carry the change, and their backups may be gone: the person
+		// is told which, as when a rollback leaves files without knowing why, before the message goes.
+		if (provisional !== null && pendingChangeset === provisional) {
+			pendingChangeset = null;
+			pendingChangesetRunId = null;
+			rollbackStopped = null;
+			addToast(tf('changeset.not_restored_unknown', { files: namedFiles(left) }), 'error', null);
+		}
+		// The drain waits while a card is shown, so this sends only once the review is over.
+		drainQueueSoon(100);
 		return;
 	}
 	// The answer did nothing. Closing the review silently would read as done: say so, and show
 	// what is pending now. 409 is the review of an earlier run, or a run in progress.
 	addToast(t(status === 409 ? 'changeset.review_refused' : 'changeset.review_failed'), 'info', 5000);
-	await fetchChangeset();
+	// Only an answer from the server says nothing is pending: a failed fetch leaves no review
+	// shown, and the queued turns would go past the one the server still holds.
+	if (stale()) return;
+	if (await fetchChangeset() && !stale()) drainQueueSoon(100);
 }
 
 export function cancelQueue(): void {
@@ -3372,6 +4455,31 @@ export async function reviewKnowledge(
 
 export function getMessages() {
 	return messages;
+}
+/**
+ * A question's countdown, from the time the server says it has left (`expiresInMs`, read from
+ * the stored question's own end), counted from now. A reload asks the server again, so it does not
+ * restart a full day. Without it (an older engine) the card shows no countdown rather than a
+ * guessed one.
+ */
+function promptClock(data: Record<string, unknown>): { timeoutMs: number | undefined; receivedAt: number } {
+	const left = data['expiresInMs'];
+	return { timeoutMs: typeof left === 'number' && Number.isFinite(left) && left >= 0 ? left : undefined, receivedAt: Date.now() };
+}
+
+/** The codes `done.notice` may carry: a run the engine ended with a sentence of its own. */
+const ENGINE_NOTICES = ['content_refused', 'run_blocked'] as const;
+/** How the engine opens a hook's block, in the instance's language; the note's title says it, so
+ *  the line keeps the reason. */
+const RUN_BLOCKED_PREFIXES = ['Run blocked: ', 'Lauf blockiert: '] as const;
+function engineNotice(value: unknown): (typeof ENGINE_NOTICES)[number] | undefined {
+	return ENGINE_NOTICES.find((c) => c === value);
+}
+/** The note block for lynox's own sentence; a run the spending cap blocked carries which cap. */
+function noticeBlock(code: (typeof ENGINE_NOTICES)[number], result: string, budget: BudgetNoteRef | undefined): ContentBlock {
+	const prefix = code === 'run_blocked' ? RUN_BLOCKED_PREFIXES.find((p) => result.startsWith(p)) : undefined;
+	const text = prefix !== undefined ? result.slice(prefix.length) : result;
+	return code === 'run_blocked' && budget !== undefined ? { type: 'notice', code, text, budget } : { type: 'notice', code, text };
 }
 /** Add a temporary placeholder message (e.g. voice transcription bubble). Returns its index. */
 export function pushPlaceholder(content: string): number {
@@ -3465,6 +4573,9 @@ export type PromptKind = 'permission' | 'tabs' | 'secret' | 'mail';
 export interface PendingPromptHead {
 	kind: PromptKind;
 	question: string;
+	/** A confirmation's frame/value split, when the engine sent one: the bar shows its frame as the
+	 *  words its markdown reads as and each value in its box (`promptBarSegments`). */
+	segments?: PromptSegment[];
 	promptId?: string;
 	options?: string[];
 	/** The workflow step that raised it. The anchor is the surface shown when
@@ -3486,6 +4597,12 @@ export function getRunStartedAt(): number | null {
 export function getRunPromptCount(): number {
 	return runPromptCount;
 }
+/** Bumped each time an answer named no question: the chat moves focus to the sentence then. */
+let unmatchedAnswerCount = $state(0);
+export function getUnmatchedAnswerCount(): number {
+	return unmatchedAnswerCount;
+}
+
 export function getChatError() {
 	return chatError;
 }
@@ -3526,12 +4643,23 @@ export function clearError() {
 	chatErrorDetail = null;
 	authError = false;
 }
+/** The files a stopped rollback of the open review has not restored yet, or null. */
+export function getRollbackStopped(): string[] | null {
+	return rollbackStopped?.files ?? null;
+}
+
 export function getPendingChangeset() {
 	return pendingChangeset;
 }
 export function getSkipExtraction() {
 	return skipExtraction;
 }
+
+/** The link policy for model text in this thread (`MarkdownRenderer`'s `links`). */
+export function getLinkPolicy(): LinkPolicy {
+	return linkPolicy;
+}
+
 export function getThreadContained() {
 	return threadContained;
 }
@@ -3716,11 +4844,15 @@ export function newChat() {
 	pendingTabsPrompt = null;
 	pendingSecretPrompt = null;
 	pendingMailConnect = null;
+	pendingTestQuestion = null;
 	pendingChangeset = null;
+	rollbackStopped = null;
 	changesetLoading = false;
 	skipExtraction = false;
 	threadContained = false;
 	threadContainedUnknown = null;
+	allowedTargets = new Set();
+	linkPolicy = { links: 'checked', allowed: allowedTargets };
 	threadReadRefusal = null;
 	containedOrigin = null;
 	containedPrefillText = null;
@@ -3815,19 +4947,33 @@ export async function repickSessionModel(tier: string): Promise<
 > {
 	if (!sessionId) return { ok: false, reason: 'no_session' };
 	if (isStreaming) return { ok: false, reason: 'busy' };
+	const sid = sessionId;
+	const repick = (): Promise<Response> => fetch(`${getApiBase()}/sessions/${sid}/model`, {
+		method: 'PATCH',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ tier }),
+	});
 	try {
-		const res = await fetch(`${getApiBase()}/sessions/${sessionId}/model`, {
-			method: 'PATCH',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ tier }),
-		});
+		let res = await repick();
+		// The server no longer holds this chat's session (dropped while idle, or a restart), as on
+		// a page reloaded long after: open it again for this chat, as a run does, and ask once more.
+		if (res.status === 404) {
+			const reopened = await fetch(`${getApiBase()}/sessions`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ threadId: sid }),
+			});
+			if (!reopened.ok || sessionId !== sid) return { ok: false, reason: 'error' };
+			res = await repick();
+		}
 		if (res.ok) {
 			const data = (await res.json()) as { model?: string; modelId?: string };
 			// `model` is the resolved (clamped) TIER; `modelId` is the concrete
 			// model-id. Keep sessionModel a model-id (consistent with the turn_end
 			// frame + the StatusBar tooltip) and sessionTier the tier (drives the
 			// per-thread control). Falling back to the tier only if modelId is absent.
-			if (data.model) {
+			// Only on the chat it was asked for: the user may have switched chats meanwhile.
+			if (data.model && sessionId === sid) {
 				sessionTier = data.model;
 				sessionModel = data.modelId ?? data.model;
 			}
@@ -3867,18 +5013,21 @@ export async function retryInterruptedRun(): Promise<void> {
 	// Before the dismiss: a blocked send would otherwise take the banner and its Retry with it.
 	if (sendBlockedByReview()) return;
 	let lastUserText = '';
+	let lastUserKey: string | undefined;
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i];
-		if (m && m.role === 'user' && m.content) { lastUserText = m.content; break; }
+		// A held message was never sent: it is not the interrupted turn, and its tap sends it.
+		if (m && m.role === 'user' && m.content && m.held !== true) { lastUserText = m.content; lastUserKey = m.turnKey; break; }
 	}
 	// Asked before the dismiss: a waiting question (or a live run, or no answer from the server)
 	// keeps the banner and its Retry, and nothing is sent. The chat is checked after each await,
 	// so the retry never goes into a chat opened meanwhile.
 	const sid = sessionId;
-	if (lastUserText && !await askBeforeResend()) return;
+	if (lastUserText && !await askBeforeResend({ sayTurnStarted: true })) return;
 	await dismissInterruptedRun();
 	if (sessionId !== sid) return;
-	if (lastUserText) await sendMessage(lastUserText);
+	// The same message sent again: with its key, when it was sent with one.
+	if (lastUserText) await sendMessage(lastUserText, undefined, undefined, lastUserKey !== undefined ? { turnKey: lastUserKey } : undefined);
 }
 
 /**
@@ -3893,7 +5042,92 @@ export async function retryInterruptedRun(): Promise<void> {
  * already-finished run (404 / immediate `done`) or an awaiting-input run (no
  * events until the user answers) never leaves an empty bubble.
  */
-async function reattachRun(threadId: string, runId: string, since: number, gen: number): Promise<void> {
+/**
+ * After a re-attach that found its run already ended: the turns queued in this opening go once
+ * the review is asked for. Only an answer from the server says no review holds them; an open one
+ * holds them in the drain. The run a turn was queued behind drains nothing here: the thread was
+ * opened again since.
+ */
+function drainAfterReattach(gen: number): void {
+	if (gen !== _resumeGeneration) return;
+	void fetchChangeset().then((answered) => { if (answered && gen === _resumeGeneration) drainQueueSoon(100); });
+}
+
+/** How long to wait between asks whether a run a re-attach lost hold of still runs. */
+const RUN_END_POLL_MS = 2000;
+/** How often it is asked, at most (six minutes, as the busy wait); then the turn waits for the user. */
+const RUN_END_MAX_ASKS = 180;
+/** The wait for a run's end in progress, by opening, stream and run: one at a time. */
+let _runEndWait: string | null = null;
+
+/**
+ * The run was still going when the wait ran out: the turns queued in this opening are marked
+ * failed, for a tap to send again, as the busy wait leaves a turn after its six minutes. A turn
+ * without its bubble on screen gets one.
+ */
+function failWaitingTurns(): void {
+	const waiting = messageQueue;
+	messageQueue = [];
+	for (const q of waiting) {
+		const m = messages.find((x) => x.role === 'user' && x.queueId === q.id);
+		if (m) {
+			m.queued = false;
+			m.failed = true;
+		} else {
+			// The opening showed the server's transcript, without the waiting bubble: it comes
+			// back, failed, so the turn is not dropped unseen.
+			messages.push({ role: 'user', content: q.task, failed: true, ...(q.runOptions?.typed === true ? { typed: true } : {}), ...(q.runOptions?.context ? { context: q.runOptions.context } : {}), ...(q.turnKey !== undefined ? { turnKey: q.turnKey } : {}) });
+		}
+	}
+	persistChatNow();
+}
+
+/**
+ * A re-attach let go of its run before the run ended: the stream dropped, could not be reached,
+ * or its reading was refused. The run may still go on on the server, so a turn queued in this
+ * opening waits for its end: sent earlier, the server would answer busy. The registry is asked
+ * for six minutes at most (then the turns are failed, for a tap), until the run is no longer in it (or no longer running), then the turns go as after a re-attach that found its run
+ * ended (the review is asked for first). An unanswered ask is asked again. It stops when the
+ * thread is left or opened again, a run of this chat starts (that run drains the queue), or
+ * nothing waits any more.
+ */
+function drainWhenRunEnds(runId: string, gen: number): void {
+	const epoch = streamEpoch;
+	const key = `${gen}:${epoch}:${runId}`;
+	if (_runEndWait === key) return; // one wait per opening, stream and run
+	_runEndWait = key;
+	let asks = 0;
+	const current = (): boolean => _runEndWait === key && gen === _resumeGeneration && streamEpoch === epoch && !isStreaming && messageQueue.length > 0;
+	const stop = (): void => { if (_runEndWait === key) _runEndWait = null; };
+	const ask = async (): Promise<void> => {
+		if (!current()) { stop(); return; }
+		if (++asks > RUN_END_MAX_ASKS) { stop(); failWaitingTurns(); return; }
+		let ended = false;
+		try {
+			const res = await fetch(`${getApiBase()}/runs/active`);
+			if (res.ok) {
+				const runs = ((await res.json()) as { runs?: unknown } | null)?.runs;
+				// Only a running or answer-awaiting run goes on: one a restart left `interrupted`
+				// stays listed but runs no more.
+				ended = Array.isArray(runs) && !runs.some((r) => {
+					if (typeof r !== 'object' || r === null) return false;
+					const { runId: id, status } = r as { runId?: unknown; status?: unknown };
+					return id === runId && (status === 'running' || status === 'awaiting_input');
+				});
+			}
+		} catch { /* not answered: asked again */ }
+		if (!current()) { stop(); return; }
+		if (ended) { stop(); drainAfterReattach(gen); return; }
+		setTimeout(() => { void ask(); }, RUN_END_POLL_MS);
+	};
+	void ask();
+}
+
+/**
+ * How a re-attach that did not take over the stream ended: `let-go` when the stream could not be
+ * reached or its reading was refused (the run may still go on), `other` otherwise.
+ */
+async function reattachRun(threadId: string, runId: string, since: number, gen: number): Promise<'let-go' | 'other'> {
 	// userIdx for handleSSEEvent's error path = the last user message.
 	let userIdx = -1;
 	for (let i = messages.length - 1; i >= 0; i--) {
@@ -3909,18 +5143,21 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 
 	let res: Response;
 	try {
-		res = await fetch(`${getApiBase()}/runs/${runId}/stream?since=${since}`);
+		res = await fetch(`${getApiBase()}/runs/${encodeURIComponent(runId)}/stream?since=${since}`);
 	} catch {
-		return; // network drop — nav poll still reflects the run; user can reload
+		// Network drop — nav poll still reflects the run; user can reload. A turn queued here
+		// waits for the run's end.
+		drainWhenRunEnds(runId, gen);
+		return 'let-go';
 	}
 	// Refused (register 1112): the live part is not this reader's; say so, the transcript stays.
 	const refused = res.ok ? null : await containedReadKey(res);
-	if (refused !== null) { if (gen === _resumeGeneration) threadReadRefusal = refused; return; }
+	if (refused !== null) { if (gen === _resumeGeneration) threadReadRefusal = refused; drainWhenRunEnds(runId, gen); return 'let-go'; }
 	// 404 = the run completed between the transcript read and this re-attach
 	// (benign race) — the transcript already has it; nothing to stream. It may have contained
 	// the chat after the thread was read, so read again.
-	if (!res.ok || !res.body) { runEnded(null); signalRunEnded(); return; }
-	if (gen !== _resumeGeneration) { try { await res.body.cancel(); } catch { /* */ } return; }
+	if (!res.ok || !res.body) { runEnded(null); signalRunEnded(); drainAfterReattach(gen); return 'other'; }
+	if (gen !== _resumeGeneration) { try { await res.body.cancel(); } catch { /* */ } return 'other'; }
 
 	const myEpoch = ++streamEpoch;
 	isStreaming = true;
@@ -3967,7 +5204,7 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 						// banner raised in the call below report the event either way).
 						// Settling on the event would mark a turn that is still running as
 						// failed and drop its bubble mid-stream.
-						handleSSEEvent(eventType, data, assistantIdx, userIdx, { deferErrorDisposition: true });
+						handleSSEEvent(eventType, data, assistantIdx, userIdx, { deferErrorDisposition: true, threadId });
 						if (eventSeq > 0) lastAppliedSeq = eventSeq;
 					} catch { /* skip malformed */ }
 					eventType = '';
@@ -4016,17 +5253,17 @@ async function reattachRun(threadId: string, runId: string, since: number, gen: 
 			// comment above ("the queued turn drains after it") assumes THIS
 			// finally drains it — but it never did, so a message typed while a
 			// resumed run streamed sat in the queue forever. Mirror the
-			// normal-path drain in _executeRun's finally; skip if the resumed
-			// run left a changeset to review (sendMessage's guard is bypassed
-			// because we call _executeRun directly).
-			if (!pendingChangeset && messageQueue.length > 0) {
-				const next = messageQueue.shift()!;
-				persistChatNow(); // queue shrank — keep the durable copy in sync
-				setTimeout(() => { void _executeRun(next.task, next.files, undefined, next.runOptions, next.id); }, 100);
-			}
+			// normal-path drain at the end of `_runTurn`; a changeset the resumed
+			// run left to review holds it (`drainQueueSoon`). A thread opened meanwhile has its
+			// own queue and review: not this re-attach's to drain.
+			if (gen === _resumeGeneration) drainQueueSoon(100);
+		} else if (!completedNormally && streamEpoch === myEpoch && gen === _resumeGeneration) {
+			// The stream ended without its `done`: the run may still be going.
+			drainWhenRunEnds(runId, gen);
 		}
 		persistChat();
 	}
+	return 'other';
 }
 
 /**
@@ -4082,11 +5319,15 @@ export async function resumeThread(threadId: string): Promise<void> {
 	// independently). See PR #236 review.
 	pendingSecretPrompt = null;
 	pendingMailConnect = null;
+	pendingTestQuestion = null;
 	pendingChangeset = null;
+	rollbackStopped = null;
 	changesetLoading = false;
 	skipExtraction = false;
 	threadContained = false;
 	threadContainedUnknown = null;
+	allowedTargets = new Set();
+	linkPolicy = { links: 'checked', allowed: allowedTargets };
 	threadReadRefusal = null;
 	containedOrigin = null;
 	containedPrefillText = null;
@@ -4123,7 +5364,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 
 	// The thread's live run, captured from the messages endpoint (atomic with
 	// the transcript) and consumed after checkPendingPrompt to re-attach.
-	let resumeActiveRun: { runId: string; status: string; lastPersistedSeq: number } | null = null;
+	let resumeActiveRun: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null = null;
 	// True only when we adopted the server transcript (not the kept-local copy);
 	// the re-attach `since` aligns to the server transcript, so we re-attach only
 	// in that case to avoid a local/server seq mismatch.
@@ -4215,15 +5456,17 @@ export async function resumeThread(threadId: string): Promise<void> {
 				blocks?: ContentBlock[];
 				toolCalls?: ToolCallInfo[];
 				usage?: UsageInfo;
-				note?: { code: string; detail?: string; approval?: { id: string; outcome: string } };
+				note?: { code: string; detail?: string; approval?: { id: string; outcome: string }; budget?: BudgetNoteRef };
+				client_key?: string;
 				created_at?: string;
 			}
 			const msgData = (await msgRes.json()) as {
 				messages: ServerRenderedMessage[];
 				// Tier-2: the thread's live run, read atomically with the transcript
 				// so `lastPersistedSeq` is exactly this transcript's durable boundary.
-				activeRun?: { runId: string; status: string; lastPersistedSeq: number } | null;
+				activeRun?: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null;
 				threadMissing?: boolean;
+				allowedTargets?: Array<{ address: string; source: string }>;
 			};
 			// Old/deleted thread (or a transient tenant-scope race): the server
 			// returns 200 + threadMissing instead of a 404 (which would land as
@@ -4232,8 +5475,11 @@ export async function resumeThread(threadId: string): Promise<void> {
 			// misleading connection error for a thread that's simply gone.
 			if (msgData.threadMissing) return;
 			resumeActiveRun = msgData.activeRun ?? null;
+			// Not a superseded load's: its targets would become links in the chat opened since.
+			if (gen === _resumeGeneration) setAllowedTargets(targetSet(msgData.allowedTargets));
+			// A failed send of a message and its later send show as one bubble (the later one).
 			const serverMessages: ChatMessage[] = dropEmptyUserMessages(
-				msgData.messages.map((m) => {
+				collapseKeyedRetries(msgData.messages).map((m) => {
 					const cm: ChatMessage = {
 						role: m.role === 'assistant' ? 'assistant' : 'user',
 						content: m.content ?? '',
@@ -4241,7 +5487,8 @@ export async function resumeThread(threadId: string): Promise<void> {
 					if (m.blocks && m.blocks.length > 0) cm.blocks = m.blocks;
 					if (m.toolCalls && m.toolCalls.length > 0) cm.toolCalls = m.toolCalls;
 					if (m.usage) cm.usage = m.usage;
-					if (m.note) cm.note = m.note;
+					if (m.note) { cm.note = m.note; if (m.note.budget) learnBudgetAudience(); }
+					if (m.role === 'user' && isChatRunClientKey(m.client_key)) cm.turnKey = m.client_key;
 					if (m.created_at) cm.createdAt = m.created_at;
 					return cm;
 				}),
@@ -4269,20 +5516,24 @@ export async function resumeThread(threadId: string): Promise<void> {
 			// the transcript loaded marks (or puts back) its message there. In the browser `messages`
 			// is a proxy over a copy of `localMessages`, so those marks are not in `localMessages`.
 			const shown = messages === _hydratedLocal ? messages : localMessages;
-			const hasUnpersistedLocal = shown.some((m) =>
-				m.failed || m.queued || m.knowledgeWrites?.some((w) => w.status === 'pending_review'));
+			// A local message the server has by its key is not unpersisted.
+			const runLive = liveRunOf(resumeActiveRun);
+			const serverKeys = keysIn(serverMessages, runLive);
+			const hasUnpersistedLocal = shown.some((m) => unpersistedLocal(m, serverKeys));
 			// The shorter-transcript adoption must NOT fire while a turn is streaming: the
 			// fetch above awaited a round-trip, and a turn sent in that window is in local
 			// `messages` but not yet on the server (activeRun null, not failed/queued), so
 			// adopting the shorter server list would wipe the in-flight user bubble +
 			// placeholder. The `>=` path stays unguarded — a thread switch that legitimately
 			// loads an equal-or-longer transcript is unaffected.
-			if (serverMessages.length >= shown.length
+			if (serverMessages.length >= serverLength(shown, serverMessages, runLive)
 				|| (!isStreaming && !resumeActiveRun && !hasUnpersistedLocal)) {
 				// Server messages never carry chips — without this, adoption wipes a
 				// pending-review chip at run end (the observed end-of-run flicker) and
 				// loses it for good on a settled reload.
 				carryKnowledgeWrites(localMessages, serverMessages);
+				carryPlannedBulkRuns(localMessages, serverMessages);
+				carryHeld(shown, serverMessages, runLive);
 				messages = serverMessages;
 				adoptedServer = true;
 				// The carried chips cover what LOCAL storage remembered, but a reload
@@ -4351,10 +5602,10 @@ export async function resumeThread(threadId: string): Promise<void> {
 		// streamed, then carried across a reload. Only when this resume is still
 		// current, the thread is idle, there's no pending prompt blocking, and
 		// we're not re-attaching to a live run (the queued turn drains after it).
-		if (gen === _resumeGeneration && !isStreaming && !reattaching && !pendingChangeset && messageQueue.length > 0) {
-			const next = messageQueue.shift()!;
-			persistChatNow();
-			setTimeout(() => { void _executeRun(next.task, next.files, undefined, next.runOptions, next.id); }, 100);
+		// A review the server holds was not shown before the reload: it is asked for first, and
+		// the turn waits for it. Without an answer the turn stays queued.
+		if (gen === _resumeGeneration && !isStreaming && !reattaching && messageQueue.length > 0) {
+			void fetchChangeset().then((answered) => { if (answered && gen === _resumeGeneration) drainQueueSoon(100); });
 		}
 		// The chip that announced any queued write in this thread is client-only and did not
 		// survive the reload, so ask the server what is still waiting HERE.
@@ -4390,6 +5641,25 @@ export async function resumeThread(threadId: string): Promise<void> {
  *
  * Safe to call on every ChatView mount — additive, no SSE-lifecycle change.
  */
+/**
+ * After a reload the chat holds its id (kept in this browser) but not its tier: no session was
+ * opened, the transcript was only read back, so nothing set the tier and the model row and picker
+ * stayed hidden. The thread's record says the tier it runs on (`run_tier`: the stored pick held to
+ * today's ceiling as a resume would; not the stored pick as asked). Read
+ * only while the tier is unknown, and kept only if the same chat is still open and nothing set a
+ * tier meanwhile.
+ */
+async function restoreThreadTier(sid: string): Promise<void> {
+	if (sessionTier !== null) return;
+	const res = await fetch(`${getApiBase()}/threads/${encodeURIComponent(sid)}`).catch(() => null);
+	if (!res?.ok) return;
+	const data = (await res.json().catch(() => null)) as { thread?: { run_tier?: unknown } | null } | null;
+	// Checked once the whole answer is in: the user may have switched chats, or a session set the tier.
+	if (sessionId !== sid || sessionTier !== null) return;
+	const tier = data?.thread?.run_tier;
+	if (typeof tier === 'string' && tier !== '') sessionTier = tier;
+}
+
 export async function reconcileThread(): Promise<void> {
 	const tid = sessionId;
 	if (!tid) return;
@@ -4397,6 +5667,7 @@ export async function reconcileThread(): Promise<void> {
 	// run answered in the drop window, a mount), and the run may have contained the chat. Not
 	// every end does: the server's refusal stays the enforcement, this only keeps the switch honest.
 	runEnded(null);
+	void restoreThreadTier(tid);
 	if (isStreaming) return;
 	try {
 		const res = await fetch(`${getApiBase()}/threads/${tid}/messages`);
@@ -4407,19 +5678,21 @@ export async function reconcileThread(): Promise<void> {
 			blocks?: ContentBlock[];
 			toolCalls?: ToolCallInfo[];
 			usage?: UsageInfo;
-			note?: { code: string; detail?: string; approval?: { id: string; outcome: string } };
+			note?: { code: string; detail?: string; approval?: { id: string; outcome: string }; budget?: BudgetNoteRef };
+			client_key?: string;
 			created_at?: string;
 		}
 		const data = (await res.json()) as {
 			messages: ServerRenderedMessage[];
-			activeRun?: { runId: string; status: string; lastPersistedSeq: number } | null;
+			activeRun?: { runId: string; status: string; lastPersistedSeq: number; clientKey?: unknown } | null;
 			threadMissing?: boolean;
 		};
 		// Missing/old thread returns 200 + threadMissing — never overwrite the
 		// local snapshot with the empty server transcript.
 		if (data.threadMissing) return;
+		// A failed send of a message and its later send show as one bubble (the later one).
 		const serverMessages: ChatMessage[] = dropEmptyUserMessages(
-			data.messages.map((m) => {
+			collapseKeyedRetries(data.messages).map((m) => {
 				const cm: ChatMessage = {
 					role: m.role === 'assistant' ? 'assistant' : 'user',
 					content: m.content ?? '',
@@ -4427,7 +5700,8 @@ export async function reconcileThread(): Promise<void> {
 				if (m.blocks && m.blocks.length > 0) cm.blocks = m.blocks;
 				if (m.toolCalls && m.toolCalls.length > 0) cm.toolCalls = m.toolCalls;
 				if (m.usage) cm.usage = m.usage;
-				if (m.note) cm.note = m.note;
+				if (m.note) { cm.note = m.note; if (m.note.budget) learnBudgetAudience(); }
+				if (m.role === 'user' && isChatRunClientKey(m.client_key)) cm.turnKey = m.client_key;
 				if (m.created_at) cm.createdAt = m.created_at;
 				return cm;
 			}),
@@ -4448,8 +5722,10 @@ export async function reconcileThread(): Promise<void> {
 		// no unpersisted local message adopts a merely-shorter server transcript
 		// too, so a thread cached with the old fragmented shape picks up the #4
 		// merged projection instead of staying stale forever.
-		const hasUnpersistedLocal = messages.some((m) =>
-			m.failed || m.queued || m.knowledgeWrites?.some((w) => w.status === 'pending_review'));
+		// A local message the server has by its key is not unpersisted.
+		const runLive = liveRunOf(data.activeRun);
+		const serverKeys = keysIn(serverMessages, runLive);
+		const hasUnpersistedLocal = messages.some((m) => unpersistedLocal(m, serverKeys));
 		let adopted = false;
 		// RE-CHECK isStreaming HERE, not just at entry: the fetch above awaited a full
 		// round-trip, during which the user may have sent a turn (tapped a follow-up pill
@@ -4459,10 +5735,12 @@ export async function reconcileThread(): Promise<void> {
 		// server transcript and WIPE the just-sent user bubble + streaming placeholder.
 		// Never adopt while a turn is in flight.
 		if (tid === sessionId && !isStreaming
-			&& (serverMessages.length >= messages.length || (!data.activeRun && !hasUnpersistedLocal))) {
+			&& (serverMessages.length >= serverLength(messages, serverMessages, runLive) || (!data.activeRun && !hasUnpersistedLocal))) {
 			// Same carry-over as resumeThread — a reconcile on remount must not wipe
 			// a pending-review chip either.
 			carryKnowledgeWrites(messages, serverMessages);
+			carryPlannedBulkRuns(messages, serverMessages);
+			carryHeld(messages, serverMessages, runLive);
 			messages = serverMessages;
 			adopted = true;
 			persistChatNow();

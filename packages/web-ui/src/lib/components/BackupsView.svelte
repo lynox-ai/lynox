@@ -2,10 +2,11 @@
 	import { getApiBase } from '../config.svelte.js';
 	import { saveFailedText, throwIfRefused } from '../api/save-refusal.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
+	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { addToast } from '../stores/toast.svelte.js';
 	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, type BackupConfigFields } from '../backup-config.js';
 	import { backupCoverageNotice, type BackupCoverageFields } from '../backup-coverage.js';
-	import { isManaged, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
+	import { managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import OwnerOnlyNotice from './settings-readonly/OwnerOnlyNotice.svelte';
@@ -25,6 +26,10 @@
 	let unverified = $state<{ id: string; reason: string; mismatch: boolean } | null>(null);
 	/** After a restore that left entries out: what was not written and where it still is (U-132). Stays until closed. */
 	let skippedNotice = $state<string[] | null>(null);
+	/** A restore refused by a lock holder the engine cannot check: it names a file to remove on the host, so it stays until closed or the next restore starts. */
+	let lockNotice = $state(false);
+	/** The lock file the notice names, as the engine calls it. */
+	const LOCK_FILE_NAME = '.restore-lock';
 	let error = $state('');
 
 	// Backup settings (loaded from config)
@@ -46,10 +51,10 @@
 		loading = true; error = '';
 		try {
 			const res = await fetch(`${getApiBase()}/backups`);
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			const data = (await res.json()) as { backups: Backup[] };
 			backups = data.backups;
-		} catch { error = t('common.load_failed'); }
+		} catch (e) { error = loadFailedText(e); }
 		loading = false;
 	}
 
@@ -62,7 +67,7 @@
 		if (loaded) {
 			config = loaded;
 			neverDelete = loaded.backup_retention_days === 0;
-		} else configError = t('common.load_failed');
+		} else configError = loadFailedText();
 		configLoading = false;
 	}
 
@@ -115,7 +120,7 @@
 		creating = true;
 		try {
 			const res = await fetch(`${getApiBase()}/backups`, { method: 'POST' });
-			if (!res.ok) throw new Error();
+			ensureOk(res);
 			addToast(t('backups.create'), 'success');
 			await loadBackups();
 		} catch { addToast(t('common.error'), 'error'); }
@@ -124,6 +129,7 @@
 
 	async function restoreBackup(backupId: string, allowUnverified = false) {
 		restoring = backupId;
+		lockNotice = false;
 		try {
 			const outcome = await requestRestore(getApiBase(), backupId, allowUnverified);
 			unverified = null;
@@ -139,6 +145,11 @@
 				unverified = { id: backupId, reason: outcome.reason, mismatch: outcome.mismatch };
 			} else if (outcome.kind === 'running') {
 				addToast(t('backups.restore_running'), 'error', 12000);
+			} else if (outcome.kind === 'import_running') {
+				addToast(t('backups.restore_import_running'), 'error', 12000);
+			} else if (outcome.kind === 'lock_unchecked') {
+				// It names a file to remove on the host: read in a shell, not in a toast's seconds.
+				lockNotice = true;
 			} else {
 				addToast(outcome.error ?? t('backups.restore_failed'), 'error', 6000);
 			}
@@ -202,6 +213,17 @@
 		</div>
 	{/if}
 
+	{#if lockNotice}
+		<div class="rounded-[var(--radius-md)] bg-warning/10 border border-warning/20 px-4 py-3 text-sm mb-4" role="status" data-testid="restore-lock-unchecked">
+			<!-- The file name is kept on one line: broken at its hyphen it no longer reads as one name. -->
+			<p class="break-words">{#each t('backups.restore_lock_unchecked').split(LOCK_FILE_NAME) as part, i (i)}{#if i > 0}<span class="whitespace-nowrap" data-testid="restore-lock-file">{LOCK_FILE_NAME}</span>{/if}{part}{/each}</p>
+			<button onclick={() => lockNotice = false}
+				class="mt-2 rounded-[var(--radius-sm)] border border-border px-3 py-1 text-xs hover:bg-bg-subtle">
+				{t('common.dismiss')}
+			</button>
+		</div>
+	{/if}
+
 	<!-- Backup List -->
 	{#if loading}
 		<p class="text-text-subtle text-sm">{t('common.loading')}</p>
@@ -210,7 +232,7 @@
 	{:else}
 		<div class="space-y-2 mb-8">
 			{#each backups as backup}
-				{@const coverage = backupCoverageNotice(backup, isManaged())}
+				{@const coverage = backupCoverageNotice(backup, managedWayOut())}
 				<div class="rounded-[var(--radius-md)] border border-border bg-bg-subtle px-4 py-3">
 					<div class="flex items-center justify-between">
 						<span class="text-sm font-mono">{new Date(backup.created_at).toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
@@ -221,7 +243,7 @@
 							{#if coverage}
 								<span data-testid="backup-coverage-badge" class="text-xs rounded-[var(--radius-sm)] px-1.5 py-0.5 {coverage.tone === 'warning' ? 'bg-warning/15 text-warning' : 'bg-border text-text-muted'}">{t(coverage.badge)}</span>
 							{/if}
-							<span class="text-xs text-text-muted">{fileCount(backup)} {t('backups.files')}</span>
+							<span class="text-xs text-text-muted">{fileCount(backup)} {t(fileCount(backup) === 1 ? 'backups.files_one' : 'backups.files')}</span>
 						</div>
 					</div>
 					{#if coverage}

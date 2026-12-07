@@ -89,9 +89,21 @@ export const TARGET_MAX = 400;
 export const DISPLAY_NAME_SQL =
   'SELECT actor_display FROM audit_log WHERE mandate_id = ? AND actor_display IS NOT NULL ORDER BY id DESC LIMIT 1';
 
+/** The reads behind {@link AuditLog.mandatePrincipalOf}: a row with a name first, on the partial
+ *  index above; else any row of the grant, on `idx_audit_log_mandate` (engine.db v70). */
+const MANDATE_PERSON_NAMED_SQL =
+  'SELECT actor_email, actor_display FROM audit_log WHERE mandate_id = ? AND actor_display IS NOT NULL ORDER BY id DESC LIMIT 1';
+export const MANDATE_PERSON_ANY_SQL =
+  'SELECT actor_email, actor_display FROM audit_log WHERE mandate_id = ? AND actor_email IS NOT NULL ORDER BY id DESC LIMIT 1';
+
+/** The action of the row a revoked grant leaves in its person's trail. */
+export const MANDATE_REVOKED_ACTION = 'mandate:revoke';
+
 export class AuditLog {
   private readonly insert: Database.Statement;
   private displayName: Database.Statement | undefined;
+  private personNamed: Database.Statement | undefined;
+  private personAny: Database.Statement | undefined;
 
   constructor(private readonly db: Database.Database) {
     this.insert = db.prepare(
@@ -108,6 +120,20 @@ export class AuditLog {
     this.displayName ??= this.db.prepare(DISPLAY_NAME_SQL);
     const r = this.displayName.get(mandateId) as { actor_display: string } | undefined;
     return r === undefined ? null : r.actor_display;
+  }
+
+  /**
+   * The person of a grant as its latest row names them: address and, when a row carries one, the
+   * name. Null when the grant has no row with an address: it never acted here, so the trail has
+   * no person to put anything under.
+   */
+  mandatePrincipalOf(mandateId: string): RequestPrincipal | null {
+    this.personNamed ??= this.db.prepare(MANDATE_PERSON_NAMED_SQL);
+    this.personAny ??= this.db.prepare(MANDATE_PERSON_ANY_SQL);
+    type Row = { actor_email: string | null; actor_display: string | null };
+    const r = (this.personNamed.get(mandateId) as Row | undefined) ?? (this.personAny.get(mandateId) as Row | undefined);
+    if (r === undefined || r.actor_email === null) return null;
+    return { kind: 'mandate', email: r.actor_email, mandateId, ...(r.actor_display !== null ? { display: r.actor_display } : {}) };
   }
 
   /** Append one row. Throws when it cannot be written; the caller refuses the act then. */
@@ -134,6 +160,22 @@ export class AuditLog {
       TRAIL_FORM,
     );
   }
+}
+
+/**
+ * The row a revoke leaves in the revoked person's trail, so the owner sees when the access ended
+ * there and which reads came before it. Written when the instance learns of the revoke, which is
+ * after the owner's click by however long the control plane takes to tell it; reads in between
+ * stand before this row, and none after it (a revoked session is refused before its read row, and a
+ * change is asked again before its attempt row, so one whose body was still arriving does not run).
+ * False when the grant never acted here: there is no person in the trail to put it under.
+ * Throws when the row cannot be written.
+ */
+export function recordMandateRevoked(log: AuditLog, mandateId: string): boolean {
+  const principal = log.mandatePrincipalOf(mandateId);
+  if (principal === null) return false;
+  log.record({ principal, action: MANDATE_REVOKED_ACTION, phase: 'done', correlationId: newCorrelationId() });
+  return true;
 }
 
 export function newCorrelationId(): string {
@@ -244,6 +286,27 @@ function decodePieces(s: string): Piece[] {
 export const withoutAddresses = (value: string): string =>
   value.split('/').map((part) => (holdsAddress(part) ? ADDRESS_PLACEHOLDER : part)).join('/');
 
+/** How many `/`-separated pieces the undone text of these segments holds (an encoded slash splits one). */
+const piecesOf = (parts: ReadonlyArray<readonly unknown[]>): number => parts.reduce((n, sub) => n + sub.length, 0);
+
+/**
+ * The masked row, escaped. With `kept` (the pieces before and after a segment written as sent),
+ * that segment's pieces are joined by an encoded slash, so its masked rest stays one segment
+ * and the view never reads its first piece as the id: `<id>%2F<key>` was not a read of `<id>`.
+ * The pieces around it are a route's fixed words, which no mask touches; if a mask did join
+ * across them, the row is written as without `kept`.
+ */
+function maskedPath(masked: string, kept: { readonly before: number; readonly after: number } | undefined): string {
+  const pieces = masked.split('/');
+  if (kept === undefined || pieces.length < kept.before + kept.after + 1) return pieces.map(escapeForRow).join('/');
+  const end = pieces.length - kept.after;
+  return [
+    ...pieces.slice(0, kept.before).map(escapeForRow),
+    pieces.slice(kept.before, end).map(escapeForRow).join('%2F'),
+    ...pieces.slice(end).map(escapeForRow),
+  ].join('/');
+}
+
 /**
  * What a read row names as its target: the request's own path on this instance, plus the query
  * parameters the route declares as naming what it was asked for (`path=`, `threadId=`), each as
@@ -261,18 +324,32 @@ export const withoutAddresses = (value: string): string =>
  *   row, so a path cannot pose as a query, a value cannot add a pair, `%2F` and `%252F` stay
  *   apart, and an escaped byte that is not UTF-8 is written as sent.
  * A double-encoded key (`%2573…`) is undone once only, as the handler undoes it.
+ *
+ * `asSent` is the index of a path segment its handler reads as sent, without undoing its escapes
+ * (a route's id, `readSegmentAsSent`). That segment is written as sent, its escape signs escaped,
+ * so the row names the id the handler looked up: `%61bc` asks for `%61bc`, not for `abc`, and the
+ * view does not name `abc` for a read that was answered 404. It is still read undone to find a
+ * secret or an address, and the row is masked once more as written. In a masked row that segment
+ * stays one segment (`maskedPath`), and so does `oneSegment`, a segment written undone that the
+ * view reads a name from (a contact's): `Anna%2F<key>` is not a read of `Anna`.
  */
-export function requestPathTarget(pathname: string, identifiers: ReadonlyArray<readonly [string, string]> = []): string {
+export function requestPathTarget(pathname: string, identifiers: ReadonlyArray<readonly [string, string]> = [], asSent?: number, oneSegment?: number): string {
   const mask = (s: string): string => maskSecretPatterns(s, { includeGeneric: true });
-  const parts = pathname.split('/').map((segment) => {
-    const sub = segment.split(/%2F/i).map(decodePieces);
-    return sub.some((pieces) => holdsAddress(textOf(pieces))) ? [[{ text: ADDRESS_PLACEHOLDER }]] : sub;
-  });
+  const segments = pathname.split('/');
+  const addressed = segments.map((segment) => segment.split(/%2F/i).some((piece) => holdsAddress(textOf(decodePieces(piece)))));
+  const parts = segments.map((segment, i) => (addressed[i] === true ? [[{ text: ADDRESS_PLACEHOLDER }]] : segment.split(/%2F/i).map(decodePieces)));
   const found = parts.map((sub) => sub.map((pieces) => pieces.map((p) => ('text' in p ? p.text : '\uFFFD')).join('')).join('/')).join('/');
   const masked = mask(found);
+  const kept = asSent !== undefined && addressed[asSent] !== true ? asSent : undefined;
+  // The segment a masked row keeps as one: the one written as sent, else the one the view reads a
+  // name from. An address there is one piece already (its placeholder), so joining it changes nothing.
+  const joined = kept ?? oneSegment;
   const path = masked !== found
-    ? masked.split('/').map(escapeForRow).join('/')
-    : parts.map((sub) => sub.map((pieces) => pieces.map((p) => ('text' in p ? escapeForRow(p.text) : p.raw)).join('')).join('%2F')).join('/');
+    ? maskedPath(masked, joined === undefined ? undefined : { before: piecesOf(parts.slice(0, joined)), after: piecesOf(parts.slice(joined + 1)) })
+    // Masked once more as written: a shape the undone text broke (`\b` before an escaped letter) may stand whole in it.
+    : mask(parts.map((sub, i) => (i === kept
+      ? escapeForRow(segments[i] ?? '')
+      : sub.map((pieces) => pieces.map((p) => ('text' in p ? escapeForRow(p.text) : p.raw)).join('')).join('%2F'))).join('/'));
   const query = identifiers.map(([name, value]) => `${name}=${escapeForRow(mask(withoutAddresses(value)))}`).join('&');
   return query === '' ? path : `${path}?${query}`;
 }
