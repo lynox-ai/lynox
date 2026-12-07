@@ -65,4 +65,16 @@ describe('keepSettingsItem (shared SettingsIndex + CommandPalette tier gate)', (
 		expect(keepSettingsItem({ selfHostOnly: true, managedOnly: true }, false)).toBe(false);
 		expect(keepSettingsItem({ selfHostOnly: true, managedOnly: true }, null)).toBe(false);
 	});
+
+	it('ownKeyOnly: shown on self-host and hosted, hidden on a managed plan', () => {
+		// Hosted: a control-plane instance, but the owner's own key.
+		expect(keepSettingsItem({ ownKeyOnly: true }, true, false)).toBe(true);
+		expect(keepSettingsItem({ ownKeyOnly: true }, false, false)).toBe(true);
+		expect(keepSettingsItem({ ownKeyOnly: true }, true, true)).toBe(false);
+	});
+
+	it('ownKeyOnly: hidden while it is not known who supplies the key', () => {
+		expect(keepSettingsItem({ ownKeyOnly: true }, true, null)).toBe(false);
+		expect(keepSettingsItem({ ownKeyOnly: true }, false)).toBe(false);
+	});
 });
