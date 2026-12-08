@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { consentAnswer, consentTakesText } from '../contract/prompt.js';
-	import { ANSWERED_STATE_KEY, answeredState, type AnsweredState } from '../utils/answered-state.js';
+	import { ANSWERED_RUNNING_KEY, ANSWERED_STATE_KEY, answeredState, type AnsweredState, type RunningState } from '../utils/answered-state.js';
 	import { getLinkPolicy } from '../stores/chat.svelte.js';
 	import { UNCHECKED_WORDS } from '../stores/link-policy.js';
 	import { insertChecked } from '../utils/allowed-targets.js';
@@ -930,7 +930,7 @@
 	// streaming spinner with no visible confirmation that their click was
 	// received. We hold the form open in an "in-flight" state for a few
 	// seconds so the click feels like it produced a result.
-	let approvalInflight = $state<{ question: string; answer: 'y' | 'n' } | null>(null);
+	let approvalInflight = $state<{ question: string; state: RunningState } | null>(null);
 	let approvalInflightTimer: ReturnType<typeof setTimeout> | null = null;
 	let recordingSeconds = $state(0);
 	let recordingTimer: ReturnType<typeof setInterval> | null = null;
@@ -1400,8 +1400,6 @@
 		// were stacking the entire decision history above the active prompt
 		// and pushing the chat off-screen. Users only need the last answer
 		// to reconsider via the "edit" button below.
-		// A click on one of the engine's confirmations, by its key; typed text is no key.
-		const decided = pendingPermission.consent !== undefined ? consentAnswer(pendingPermission.consent, answer) : undefined;
 		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key, except a skip.
 		const state = answeredState(pendingPermission.consent, answer);
 		answeredPrompts = [{ question: pendingPermission.question, answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
@@ -1411,9 +1409,10 @@
 		// the prompt card to the streaming spinner with no acknowledgment
 		// that the click landed. Hold a transient confirmation in the same
 		// slot until the next assistant token streams or a short timeout.
-		// An adjust asks what to change and the run goes on: it is acknowledged as neither.
-		if (decided !== undefined && decided !== 'adjust') {
-			approvalInflight = { question: pendingPermission.question, answer: decided === 'deny' || decided === 'cancel' ? 'n' : 'y' };
+		// It says the bar's state. An adjust asks what to change and the run goes on, and a skip
+		// decided nothing: neither is acknowledged.
+		if (state !== undefined && state !== 'skipped') {
+			approvalInflight = { question: pendingPermission.question, state };
 			if (approvalInflightTimer) clearTimeout(approvalInflightTimer);
 			approvalInflightTimer = setTimeout(() => { approvalInflight = null; approvalInflightTimer = null; }, 6000);
 		}
@@ -3685,8 +3684,8 @@
 	{#if approvalInflight && !pendingPermission && !inBatchMode}
 		<div class="border-t border-border bg-bg-subtle px-4 py-3" role="status" aria-live="polite">
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto flex items-start gap-2">
-				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mt-0.5 shrink-0 {approvalInflight.answer === 'y' ? 'text-success' : 'text-text-subtle'}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-					{#if approvalInflight.answer === 'y'}
+				<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mt-0.5 shrink-0 {approvalInflight.state !== 'denied' ? 'text-success' : 'text-text-subtle'}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+					{#if approvalInflight.state !== 'denied'}
 						<path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
 					{:else}
 						<path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -3699,7 +3698,7 @@
 							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
 							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
 						</svg>
-						<span>{approvalInflight.answer === 'y' ? t('chat.permission_running') : t('chat.permission_denied_running')}</span>
+						<span data-answered-running={approvalInflight.state}>{t(ANSWERED_RUNNING_KEY[approvalInflight.state])}</span>
 					</div>
 				</div>
 			</div>

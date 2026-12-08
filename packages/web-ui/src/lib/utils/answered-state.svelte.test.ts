@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { CONSENT_KEYS, type ConsentKind } from '../contract/prompt.js';
-import { ANSWERED_STATE_KEY, DISMISSED_ANSWER, answeredState } from './answered-state.js';
+import { ANSWERED_RUNNING_KEY, ANSWERED_STATE_KEY, DISMISSED_ANSWER, answeredState } from './answered-state.js';
 import { setLocale, t } from '../i18n.svelte.js';
 
 // Every key of every confirmation, with the state its answered bar says. A key added to a kind
@@ -42,6 +42,18 @@ describe('the state an answered question shows', () => {
 		expect(answeredState(undefined, 'allow')).toBeUndefined();
 		expect(answeredState('plan', 'Bitte erst morgen')).toBeUndefined();
 		expect(answeredState('guard', 'cancel')).toBeUndefined();
+	});
+
+	it('every state but a skip has its acknowledgement in German and English', () => {
+		const words = { de: {} as Record<string, string>, en: {} as Record<string, string> };
+		for (const locale of ['de', 'en'] as const) {
+			setLocale(locale);
+			for (const [state, key] of Object.entries(ANSWERED_RUNNING_KEY)) words[locale][state] = t(key);
+		}
+		expect(words).toEqual({
+			de: { allowed: 'Erlaubt — wird ausgeführt…', denied: 'Abgelehnt — wird beendet…', 'deep-allowed': 'Stufe Tief erlaubt — wird ausgeführt…', balanced: 'Mit Ausgewogen — wird ausgeführt…', 'as-text': 'Als Text — wird ausgeführt…', 'as-formulas': 'Als Formeln — wird ausgeführt…' },
+			en: { allowed: 'Allowed — running…', denied: 'Denied — finishing up…', 'deep-allowed': 'Deep allowed — running…', balanced: 'On Balanced — running…', 'as-text': 'As text — running…', 'as-formulas': 'As formulas — running…' },
+		});
 	});
 
 	it('every state has its words in German and English', () => {

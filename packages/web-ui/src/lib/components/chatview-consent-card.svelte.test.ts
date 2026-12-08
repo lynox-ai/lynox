@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { ANSWERED_RUNNING_KEY } from '../utils/answered-state.js';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { readable } from 'svelte/store';
@@ -163,6 +164,30 @@ describe('the engine\'s own confirmation', () => {
 		expect(target.textContent).toContain(i18n.t('chat.permission_denied_running'));
 	});
 
+	// The acknowledgement says the same state as the bar after it: an answer that allowed nothing
+	// is not acknowledged as "allowed". Only a refusal draws the cross instead of the tick.
+	for (const locale of ['de', 'en'] as const) {
+		for (const [options, consent, button, state, running] of [
+			[['deep', 'balanced', 'cancel'], 'deep', 'chat.consent_allow_deep', 'deep-allowed', 'chat.running_deep_allowed'],
+			[['deep', 'balanced', 'cancel'], 'deep', 'chat.consent_run_balanced', 'balanced', 'chat.running_balanced'],
+			[['as-text', 'as-formulas', 'cancel'], 'formula', 'chat.consent.write_text', 'as-text', 'chat.running_as_text'],
+			[['as-text', 'as-formulas', 'cancel'], 'formula', 'chat.consent.write_formulas', 'as-formulas', 'chat.running_as_formulas'],
+			[['as-text', 'as-formulas', 'cancel'], 'formula', 'chat.consent.dont_write', 'denied', 'chat.permission_denied_running'],
+		] as const) {
+			it(`${locale}: ${consent} ${state} is acknowledged as ${state} while the run goes on`, async () => {
+				i18n.setLocale(locale);
+				const bar = await renderPrompt([...options], consent);
+				await click(bar, i18n.t(button));
+				const ack = target.querySelector<HTMLElement>('[data-answered-running]');
+				expect(ack?.getAttribute('data-answered-running')).toBe(state);
+				expect(ack?.textContent).toBe(i18n.t(running));
+				expect(target.textContent).not.toContain(i18n.t('chat.permission_running'));
+				const icon = ack?.closest('[role="status"]')?.querySelector('svg');
+				expect(icon?.classList.contains(state === 'denied' ? 'text-text-subtle' : 'text-success')).toBe(true);
+			});
+		}
+	}
+
 	for (const locale of ['de', 'en'] as const) {
 		for (const [key, state] of [['allow', 'allowed'], ['deny', 'denied']] as const) {
 			it(`${locale}: a ${key} answered before the next question shows its state, not the button's label`, async () => {
@@ -205,8 +230,8 @@ describe('the engine\'s own confirmation', () => {
 		await settle();
 		expect(replies.map((r) => r.answer)).toEqual(['__dismissed__']);
 		// A skip decided nothing: no acknowledgement that something runs or was denied.
-		expect(target.textContent).not.toContain(i18n.t('chat.permission_running'));
-		expect(target.textContent).not.toContain(i18n.t('chat.permission_denied_running'));
+		expect(target.querySelector('[data-answered-running]')).toBeNull();
+		for (const key of Object.values(ANSWERED_RUNNING_KEY)) expect(target.textContent).not.toContain(i18n.t(key));
 		run.send('prompt', { question: '⚠ Command: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
 		await settle();
 		svelte.flushSync();

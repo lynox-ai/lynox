@@ -20,6 +20,17 @@ export const ANSWERED_STATE_KEY: Readonly<Record<AnsweredState, string>> = {
 };
 
 /** The key a skip sends for any question. */
+/** A state that was decided and lets the run go on: every state but a skip. */
+export type RunningState = Exclude<AnsweredState, 'skipped'>;
+
+/** The acknowledgement between a click and the run's next output: the same state as the bar,
+ *  with what the run does next, so the two never say different things. */
+export const ANSWERED_RUNNING_KEY: Readonly<Record<RunningState, string>> = {
+	allowed: 'chat.permission_running', denied: 'chat.permission_denied_running',
+	'deep-allowed': 'chat.running_deep_allowed', balanced: 'chat.running_balanced',
+	'as-text': 'chat.running_as_text', 'as-formulas': 'chat.running_as_formulas',
+};
+
 export const DISMISSED_ANSWER = '__dismissed__';
 
 export function answeredState(consent: ConsentKind | undefined, answer: string): AnsweredState | undefined {
