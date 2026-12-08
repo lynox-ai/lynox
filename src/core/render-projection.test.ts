@@ -855,6 +855,25 @@ describe('the opener of a thread the engine starts', () => {
     expect(out.map((m) => [m.role, m.content])).toEqual([['assistant', 'Which list?'], ['user', 'A.'], ['assistant', 'Taking A. Done.']]);
   });
 
+  it('an answer merged from several iterations stays apart from the report after it', () => {
+    const out = projectMessages([
+      rec(0, 'user', [{ type: 'text', text: STORED[2] }]),
+      rec(1, 'assistant', [{ type: 'text', text: 'First, ' }]),
+      rec(2, 'assistant', [{ type: 'text', text: 'it failed.' }]),
+      rec(3, 'user', [{ type: 'text', text: STORED[2] }]),
+      rec(4, 'assistant', [{ type: 'text', text: 'It failed again.' }]),
+    ]);
+    expect(out.map((m) => [m.role, m.content])).toEqual([['assistant', 'First, it failed.'], ['assistant', 'It failed again.']]);
+  });
+
+  it('the raw view of the debug export keeps the row the model reads', () => {
+    const out = projectMessages([
+      rec(0, 'user', [{ type: 'text', text: STORED[0] }]),
+      rec(1, 'assistant', [{ type: 'text', text: 'Which list?' }]),
+    ], { mergeTurns: false });
+    expect(out.map((m) => [m.role, m.content])).toEqual([['user', STORED[0]], ['assistant', 'Which list?']]);
+  });
+
   it('the same words the owner sent from a chat still render', () => {
     const typed = { ...rec(0, 'user', [{ type: 'text', text: STORED[0] }]), client_key: 'k-1' };
     expect(projectMessages([typed]).map((m) => m.content)).toEqual([STORED[0]]);

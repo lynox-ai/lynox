@@ -429,7 +429,8 @@ function mergeAssistantInto(into: RenderedMessage, add: RenderedMessage): void {
  * @param opts.mergeTurns — collapse a turn's consecutive assistant iterations
  *   into one message (the UI-ready default). Pass `false` for a raw,
  *   per-iteration view — the debug export wants the granular row-by-row truth,
- *   not the merged bubble the chat renders (#4).
+ *   not the merged bubble the chat renders (#4). It also keeps the engine's
+ *   opener of a thread it starts, which the chat's view leaves out.
  * @param opts.unsuccessfulToolUseIds — tool calls the ledger records as failed. The stored
  *   tool_result of a soft failure carries no `is_error` (the model must read it as a plain
  *   answer), so the ledger is the only place that knows; a `done` call in this set is marked
@@ -482,9 +483,12 @@ export function projectMessages(
       // The agent's own "please continue" turn: the model reads it, the user
       // never wrote it. The answer before and after it renders as one turn.
       if (text === MAX_TOKENS_CONTINUATION_PROMPT || text === THINKING_ONLY_CONTINUATION_PROMPT) continue;
-      // The engine's opener of a thread it starts. A message the owner sent from a chat carries its
-      // key, so the same words typed by the owner still render.
-      if (typeof r.client_key !== 'string' && ENGINE_OPENERS.has(text)) { turnStartsAt.add(out.length); continue; }
+      // The engine's opener of a thread it starts, in the chat's view only: the raw view
+      // (`mergeTurns: false`, the debug export) keeps the row the model reads. A message the owner
+      // sent from a chat carries its key, so the same words typed there still render; one sent with
+      // no key (an API call without one, a row from before keys) and exactly these words does not,
+      // and loses nothing, since the four sentences are fixed and say nothing of their own.
+      if (mergeTurns && typeof r.client_key !== 'string' && ENGINE_OPENERS.has(text)) { turnStartsAt.add(out.length); continue; }
       out.push({
         seq: r.seq,
         role: 'user',
