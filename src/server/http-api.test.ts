@@ -11175,6 +11175,83 @@ describe('LynoxHTTPApi', () => {
           expect('allowedTargets' in ((await res.json()) as object)).toBe(false);
         })));
       });
+
+      describe('the history entry of a sub-agent of a workflow step', () => {
+        const ANSWER = '[Goldpreis](https://www.gold.de/kurse/goldpreis/) und mehr.';
+        const UNKNOWN_RUN = 'f00dbabe-0000-4000-8000-000000000000';
+        // Run rows as the runner and spawn_agent record them: a step names its workflow run as parent
+        // and session; a sub-agent of a step names the step as parent and no chat.
+        type Row = { id: string; session_id: string; run_type: string; spawn_parent_id: string | null; response_text: string };
+        const child = (id: string, parent: string | null): Row => ({ id, session_id: '', run_type: 'single', spawn_parent_id: parent, response_text: ANSWER });
+        const step = (id: string, run: string): Row => ({ id, session_id: run, run_type: 'pipeline_step', spawn_parent_id: run, response_text: '' });
+        const ROWS: Record<string, Row> = {
+          'step-headless': step('step-headless', RUN),
+          'step-chat': step('step-chat', CHAT_RUN),
+          'step-unknown': step('step-unknown', UNKNOWN_RUN),
+          'child-headless': child('child-headless', 'step-headless'),
+          'child-quiet': { ...child('child-quiet', 'step-headless'), response_text: 'Nichts verlinkt.' },
+          'child-chat': child('child-chat', 'step-chat'),
+          'child-unknown': child('child-unknown', 'step-unknown'),
+          'child-orphan': child('child-orphan', 'step-gone'),
+          'child-unlinked': child('child-unlinked', null),
+          'run-of-chat': { id: 'run-of-chat', session_id: 't-own', run_type: 'single', spawn_parent_id: null, response_text: ANSWER },
+        };
+        // Every run here recorded the address the answer names, so only the run's origin decides.
+        const GOLD_SET = [{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' as const }];
+        const store = { ...threadStore, allowedTargets: (key: string) => (key.startsWith('run:') ? GOLD_SET : []) };
+        let spawnLinkThrows = false;
+        async function withRows(test: () => Promise<void>): Promise<void> {
+          const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
+          const orig = engineRef.getRunHistory;
+          engineRef.getRunHistory = () => ({
+            ...orig(),
+            getRun: (id: string) => ROWS[id],
+            getSpawnLink: (id: string) => {
+              if (spawnLinkThrows) throw new Error('database is locked');
+              const r = ROWS[id];
+              return r && { run_type: r.run_type, session_id: r.session_id, spawn_parent_id: r.spawn_parent_id };
+            },
+            getPipelineRunOrigin: (id: string) => ORIGINS[id],
+          });
+          try { await withThreadStore(store, test); } finally { engineRef.getRunHistory = orig; spawnLinkThrows = false; }
+        }
+        const entryOf = async (id: string): Promise<Record<string, unknown>> => {
+          const res = await jsonFetch(`/api/history/runs/${id}`);
+          expect(res.status).toBe(200);
+          return (await res.json()) as Record<string, unknown>;
+        };
+        const targetsOf = async (id: string): Promise<unknown> => (await entryOf(id))['allowedTargets'];
+
+        it('serves the addresses of the run with no chat it ran in that its answer names', async () => {
+          await withRows(async () => {
+            expect(await targetsOf('child-headless')).toEqual([{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' }]);
+            expect(await targetsOf('child-quiet')).toEqual([]);
+          });
+        });
+
+        it('a sub-agent of a step of a chat\'s run, of an unknown run, or one whose step cannot be found, serves none', async () => {
+          await withRows(async () => {
+            for (const id of ['child-chat', 'child-unknown', 'child-orphan', 'child-unlinked']) {
+              expect({ id, targets: await targetsOf(id) }).toEqual({ id, targets: [] });
+            }
+          });
+        });
+
+        it('a history that fails while it is read serves none', async () => {
+          await withRows(async () => {
+            spawnLinkThrows = true;
+            expect(await targetsOf('child-headless')).toEqual([]);
+          });
+        });
+
+        it('a run of a chat is served as before, with no set of its own (its chat\'s thread serves it)', async () => {
+          await withRows(async () => {
+            const entry = await entryOf('run-of-chat');
+            expect('allowedTargets' in entry).toBe(false);
+            expect(entry['response_text']).toBe(ANSWER);
+          });
+        });
+      });
     });
 
     it('GET /api/threads/:id/messages on an existing-but-empty thread omits threadMissing (distinguishes gone from empty)', async () => {

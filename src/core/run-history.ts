@@ -2245,6 +2245,15 @@ export class RunHistory {
   }
 
   /**
+   * Where the run `id` was spawned from, by its exact id (never a prefix): its kind, session and
+   * parent run. `undefined` for no such run. Holds no text, so nothing is decrypted.
+   */
+  getSpawnLink(id: string): { run_type: string; session_id: string | null; spawn_parent_id: string | null } | undefined {
+    return this.db.prepare('SELECT run_type, session_id, spawn_parent_id FROM runs WHERE id = ?').get(id) as
+      { run_type: string; session_id: string | null; spawn_parent_id: string | null } | undefined;
+  }
+
+  /**
    * Whether a run in this session (thread) has not ended: its row still reads `running`. A run
    * ends its row when it completes, fails or is aborted. A row stays `running` past its run when
    * a crash cut the run off, or when recording its end failed; {@link sweepStuckRuns} ends such a

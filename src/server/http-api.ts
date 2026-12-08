@@ -110,7 +110,7 @@ import { approvalCard, approvalScopeOf, listScopeOf, mandateNamer, setupLines, t
 import type { ApprovalStore } from '../core/approval-store.js';
 import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
-import { allowedTargetsOf, headlessRunTargets, targetsNamedIn } from '../core/allowed-targets.js';
+import { allowedTargetsOf, headlessRunTargets, targetsNamedIn, workflowRunOfSpawnChild } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
@@ -9849,7 +9849,22 @@ export class LynoxHTTPApi {
       if (!requireService(res, history, 'History')) return;
       const run = history.getRun(params['id']!);
       if (!run) { errorResponse(res, 404, 'Run not found'); return; }
-      jsonResponse(res, 200, run);
+      // A run of a chat reads its links from that chat's thread, as before. A run naming no chat
+      // (a sub-agent of a step of a run with no chat) reads them from the run it ran in, found in
+      // the run history from its own row up to its step (`workflowRunOfSpawnChild`), and only those
+      // its answer names, as an artifact does. Anything that run is not: none.
+      if (run.session_id) { jsonResponse(res, 200, run); return; }
+      let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
+      try {
+        const threads = engine.getThreadStore();
+        const workflowRun = workflowRunOfSpawnChild(run, (id) => history.getSpawnLink(id));
+        if (threads && workflowRun !== undefined) {
+          allowedTargets = targetsNamedIn(run.response_text ?? '', allowedTargetsOf([], headlessRunTargets(workflowRun, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        }
+      } catch {
+        allowedTargets = [];
+      }
+      jsonResponse(res, 200, { ...run, allowedTargets });
     }, readsThread((p) => ({ historyRun: p['id'] ?? '' }))));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/history/runs/:id/tool-calls', async (_req, res, params) => {

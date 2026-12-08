@@ -63,6 +63,37 @@ export function linkPolicyOfArtifact(artifact: { readonly threadId: string; read
 
 const ofArtifact = new WeakMap<object, Promise<LinkPolicy>>();
 
+/**
+ * The link policy of a run's answer in the run history. A run of a chat reads its chat's targets. A
+ * run naming no chat (a sub-agent of a step of a run with no chat) reads the targets the engine
+ * serves with that run's entry (`allowedTargets`): the set of the run it ran in, as the engine finds
+ * it, only those the answer names. Any other run, or an entry that cannot be read: every target is
+ * text. One request per run and page view.
+ */
+export function linkPolicyOfHistoryRun(run: { readonly id: string; readonly session_id: string; readonly spawn_parent_id?: string | null | undefined }): Promise<LinkPolicy> {
+	if (run.session_id) return linkPolicyOfThread(run.session_id);
+	if (!run.spawn_parent_id || run.id === '') return Promise.resolve(NO_KNOWN_TARGETS);
+	let pending = ofHistoryRun.get(run.id);
+	if (pending === undefined) {
+		pending = fetchRunPolicy(run.id);
+		ofHistoryRun.set(run.id, pending);
+	}
+	return pending;
+}
+
+const ofHistoryRun = new Map<string, Promise<LinkPolicy>>();
+
+async function fetchRunPolicy(runId: string): Promise<LinkPolicy> {
+	try {
+		const res = await fetch(`${getApiBase()}/history/runs/${encodeURIComponent(runId)}`);
+		if (!res.ok) return NO_KNOWN_TARGETS;
+		const data = (await res.json()) as { allowedTargets?: unknown };
+		return Array.isArray(data.allowedTargets) ? { links: 'checked', allowed: targetSet(data.allowedTargets) } : NO_KNOWN_TARGETS;
+	} catch {
+		return NO_KNOWN_TARGETS;
+	}
+}
+
 async function fetchPolicy(threadId: string): Promise<LinkPolicy> {
 	try {
 		const res = await fetch(`${getApiBase()}/threads/${encodeURIComponent(threadId)}/messages?limit=1`);

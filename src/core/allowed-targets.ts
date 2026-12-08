@@ -112,6 +112,41 @@ export function headlessRunTargets(
   return recorded(allowedTargetsKey({ run: runId }));
 }
 
+/** How far {@link workflowRunOfSpawnChild} climbs from a sub-agent to the step it was spawned from. */
+const SPAWN_CHAIN_LIMIT = 16;
+
+/** The part of a recorded run row that says where it was spawned from. */
+export interface SpawnLink {
+  readonly run_type: string;
+  readonly session_id: string | null;
+  readonly spawn_parent_id: string | null;
+}
+
+/**
+ * The workflow run a sub-agent ran in: from the recorded run of a sub-agent, up its parents (a
+ * sub-agent of a sub-agent shares its parent's set) to the workflow step it was spawned from, whose
+ * row names its workflow run as both parent and session. Read from the run history only, each row
+ * by its exact id. `undefined` for anything else: a row that is not a sub-agent's, a parent that
+ * is missing or of another kind, a step row whose two names disagree, or a chain longer than the
+ * limit. What the caller then reads is {@link headlessRunTargets} of that run.
+ */
+export function workflowRunOfSpawnChild(child: SpawnLink, runOf: (id: string) => SpawnLink | undefined): string | undefined {
+  let current = child;
+  for (let hop = 0; hop < SPAWN_CHAIN_LIMIT; hop++) {
+    if (current.run_type !== 'single') return undefined;
+    const parentId = current.spawn_parent_id;
+    if (parentId === null || parentId === '') return undefined;
+    const parent = runOf(parentId);
+    if (parent === undefined) return undefined;
+    if (parent.run_type === 'pipeline_step') {
+      const run = parent.spawn_parent_id;
+      return run !== null && run !== '' && parent.session_id === run ? run : undefined;
+    }
+    current = parent;
+  }
+  return undefined;
+}
+
 /**
  * The targets an artifact's own text names, of a set served with it: a reader of the artifact gets
  * no address of the run's set that the artifact does not show. An address is named when the text

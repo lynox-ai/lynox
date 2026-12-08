@@ -2768,6 +2768,18 @@ describe('RunHistory', () => {
     });
   });
 
+  describe('getSpawnLink', () => {
+    it('reads where a run was spawned from by its exact id, never a prefix', () => {
+      const h = createHistory();
+      const step = h.insertRun({ sessionId: 'wf-run-1', taskText: 'step', modelTier: 'balanced', modelId: 'm', runType: 'pipeline_step', spawnParentId: 'wf-run-1', spawnDepth: 1 });
+      const child = h.insertRun({ sessionId: '', taskText: 'child', modelTier: 'balanced', modelId: 'm', spawnParentId: step, spawnDepth: 2 });
+      expect(h.getSpawnLink(step)).toEqual({ run_type: 'pipeline_step', session_id: 'wf-run-1', spawn_parent_id: 'wf-run-1' });
+      expect(h.getSpawnLink(child)).toEqual({ run_type: 'single', session_id: '', spawn_parent_id: step });
+      expect(h.getSpawnLink(child.slice(0, 8))).toBeUndefined();
+      expect(h.getSpawnLink('no-such-run')).toBeUndefined();
+    });
+  });
+
   // === A2 observability: pipeline_step run rows ===
   describe('pipeline_step observability overlay', () => {
     function insertCompleted(h: RunHistory, params: Parameters<RunHistory['insertRun']>[0], cost: number, createdAt?: string): string {
