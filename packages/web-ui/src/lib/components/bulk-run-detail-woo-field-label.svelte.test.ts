@@ -7,8 +7,9 @@ import { BULK_FIELD_PART_WHOLE_MAX } from './bulk-runs.js';
 
 // A WooCommerce run's fields carry the names the shop's own German admin gives them (U-597), as a
 // Shopify run's carry the Shopify admin's: `regular_price` reads „Regulärer Preis“, not as a value
-// box with the raw name in it. WooCommerce runs on the shop's own host, so the page knows the run by
-// its list form or its targets' addresses.
+// box with the raw name in it. WooCommerce runs on the shop's own host, so the page knows a field by
+// its own address: a row by its target's, the probe sentence by the probe's; only the lists of the
+// run's fields without an address go by the list form.
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
 type SvelteClient = {
@@ -108,12 +109,14 @@ describe('a WooCommerce run\'s field names', () => {
 				phase: 'planned', haltKey: 'listed', haltReason: 'engine English', checksum: null, listForm,
 				judge: { tier: 'standard', unjudged: 1 }, judgeRuleHash: 'h1', judgeServedBy: { provider: 'anthropic', label: 'Modell' },
 				judgeRule: { rule: 'r', tier: 'standard', schema: { properties: { regular_price: { type: 'string' } } } },
-				list: { state: 'done' }, startDomains: null,
+				list: listForm === null ? null : { state: 'done' }, startDomains: null,
 			} as Partial<BulkRunDetailData>);
+			// Planned: nothing is written yet.
+			const planned = (key: string, field: string): BulkTarget => ({ ...written(key, [field]), written: false });
 			const startFields = (): string[] => [...target.querySelectorAll('[data-testid="bulk-start-field"]')].map((li) => li.textContent?.trim() ?? '');
 			run = judged('woocommerce');
 			// A list run stored before its form read products only can hold an order: its row stays raw.
-			targets = [written(`https://${HOST}/wp-json/wc/v3/orders/7`, ['status'])];
+			targets = [planned(`https://${HOST}/wp-json/wc/v3/orders/7`, 'status')];
 			await render();
 			expect(startFields()).toEqual(['Regulärer Preis: Text']);
 			expect(fieldNames()).toEqual(['status:']);
@@ -121,7 +124,7 @@ describe('a WooCommerce run\'s field names', () => {
 			target.replaceChildren();
 			// Products given one by one: the rows by the shop's word, the rule's list (without an address) raw.
 			run = judged(null);
-			targets = [written(WOO_KEY(11), ['regular_price'])];
+			targets = [planned(WOO_KEY(11), 'regular_price')];
 			await render();
 			expect(startFields()).toEqual(['regular_price: Text']);
 			expect(fieldNames()).toEqual(['Regulärer Preis:']);
@@ -156,20 +159,22 @@ describe('a WooCommerce run\'s field names', () => {
 	it('names the probe\'s fields by the probe\'s own address, the rows each by its own', async () => {
 		await inLocale('de', async () => {
 			const category = `https://${HOST}/wp-json/wc/v3/products/categories/3`;
-			const probe = (key: string): BulkRunDetailData => makeRun({ phase: 'writing', total: 2, probeConfirmed: false, haltReason: 'The run waits until its first write is confirmed.', haltKey: 'probeRequired', probe: { key, fields: ['name'] } });
+			const probe = (key: string): BulkRunDetailData => makeRun({ phase: 'writing', total: 2, changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 0 }, probeConfirmed: false, haltReason: 'The run waits until its first write is confirmed.', haltKey: 'probeRequired', probe: { key, fields: ['name'] } });
 			const explain = (): string => target.querySelector('[data-testid="bulk-probe-explain"]')?.textContent ?? '';
-			const both = (): BulkTarget[] => [written(WOO_KEY(11), ['name']), { ...written(category, ['name']), seq: 2 }];
+			// Waiting at the probe: only the probe's own target is written.
+			const both = (probeKey: string): BulkTarget[] => [WOO_KEY(11), category].map((key, i) => ({ ...written(key, ['name']), seq: i + 1, written: key === probeKey }));
 			run = probe(WOO_KEY(11));
-			targets = both();
+			targets = both(WOO_KEY(11));
 			await render();
 			expect(explain()).toContain('Produktname');
 			expect(fieldNames()).toEqual(['Produktname:', 'name:']);
 			if (component) unmount(component);
 			target.replaceChildren();
 			run = probe(category);
-			targets = both();
+			targets = both(category);
 			await render();
 			expect(explain()).not.toContain('Produktname');
+			expect(target.querySelector('[data-testid="bulk-probe-explain"] [data-testid="bulk-field-own-name"]')?.textContent).toBe('name');
 			expect(fieldNames()).toEqual(['Produktname:', 'name:']);
 		});
 	});
