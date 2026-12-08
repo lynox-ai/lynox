@@ -454,7 +454,7 @@
 	 *  run as this page showed it. The checksum does not cover the probe, so confirming does
 	 *  not move it; a run that changed since it was shown is refused, never resumed. A resume the
 	 *  rate limit refuses after the confirmation was saved says the probe stands and only writing
-	 *  on is to be tried again; pressing the button again confirms nothing twice. */
+	 *  on is to be tried again; confirming again only overwrites the same confirmation. */
 	function confirmProbeAndResume(): Promise<void> {
 		return act(async (id) => {
 			if (!run?.checksum) return loadFailedText();
