@@ -771,7 +771,8 @@ describe('runManifest — v1.1 parallel execution', () => {
   // The rule, written down here as a table and not taken from runner.ts. Causes arrive in order;
   // the run names the first. A rejection replaces a cause that is no decision (a failure, a
   // reported failure, an expiry), unless a stop, a caller's end, an unanswered question or an
-  // ended access is in force, whether or not it is the named cause. Nothing else is ever replaced.
+  // ended access a step's run reported is in force, whether or not it is the named cause. Nothing
+  // else is ever replaced.
   const NO_DECISION: ReadonlySet<Cause> = new Set(['fail', 'reported', 'expire']);
   const IN_FORCE: ReadonlySet<Cause> = new Set(['stop', 'caller', 'question', 'access', 'check']);
   const referenceCause = (causes: readonly Cause[]): number => {
