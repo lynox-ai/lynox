@@ -168,31 +168,70 @@ function multipartNamesMethod(body: string): boolean {
 }
 
 /**
- * The one form of a part header read here: `Content-Disposition: form-data; name="…"`, with an
- * optional `; filename="…"`, on one line, the name without a quote, backslash or line break.
+ * The two forms a line of a part's header block may have to be read here: a Content-Disposition
+ * with exactly one `name="…"` and an optional `filename="…"`, or a bare Content-Type. Names hold
+ * no quote, backslash or control character.
  */
-const STRICT_PART_HEADER = /^content-disposition:[ \t]*form-data[ \t]*;[ \t]*name="([^"\\\r\n]*)"(?:[ \t]*;[ \t]*filename="[^"\\\r\n]*")?[ \t]*$/i;
+const STRICT_PART_DISPOSITION = /^content-disposition:[ \t]*form-data[ \t]*;[ \t]*name="([^"\\\x00-\x1f\x7f]*)"(?:[ \t]*;[ \t]*filename="[^"\\\x00-\x1f\x7f]*")?[ \t]*$/i;
+const STRICT_PART_TYPE = /^content-type:[ \t]*[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+[ \t]*$/i;
+/** A first line `--<boundary>`, the boundary in RFC 2046's characters. */
+const FIRST_BOUNDARY = /^--([0-9a-z'()+_,./:=?-]{1,70})\r\n/i;
+const PART_DISPOSITION_WORD = /content-disposition/i;
 
 /**
- * The part names of a multipart body, read in one strict form only ({@link STRICT_PART_HEADER}).
- * Servers read part headers in more forms than any list here names (single quotes, no quotes, a
- * name before `form-data`, RFC 2231 pieces, a header folded onto the next line), so this does not
- * try to: any line that starts like a part header and is not in the strict form, or is folded,
- * makes the body `unread`, and the caller then counts every field (or the strongest method) as set.
- * The wall is that fallback, not a list of forms.
+ * The part names of a multipart body. One rule, and no list of the forms servers accept: a body
+ * that mentions a Content-Disposition is read only when it is a multipart body in one strict
+ * shape, and then every Content-Disposition in it, wherever it stands, is a line of a part's
+ * header block that was read. Otherwise it is `unread`, and the caller counts every field (or the
+ * strongest method) as set. The strict shape:
+ * - the body opens with `--<boundary>` and CRLF, and each part ends at CRLF `--<boundary>`; the
+ *   last delimiter is followed by `--`;
+ * - each header block ends at the first empty line, its lines are split at CRLF only and each is
+ *   exactly {@link STRICT_PART_DISPOSITION} or {@link STRICT_PART_TYPE}: any other line (a folded
+ *   or second-name header, another header, a bare CR or LF, a NUL, a vertical tab or form feed)
+ *   makes the body unread.
+ * The boundary is the body's own first line, not the Content-Type's: a server that cuts the body
+ * at another boundary sees no Content-Disposition this has not read as a strict header line.
  */
 function multipartParts(body: string): { names: string[]; unread: boolean } {
+  const unread = { names: [], unread: true };
+  if (!PART_DISPOSITION_WORD.test(body)) return { names: [], unread: false };
+  const boundary = FIRST_BOUNDARY.exec(body)?.[1];
+  if (boundary === undefined) return unread;
+  const delimiter = `\r\n--${boundary}`;
   const names: string[] = [];
-  let unread = false;
-  const lines = body.split(/\r?\n/);
-  lines.forEach((line, i) => {
-    if (!/^\s*content-disposition/i.test(line)) return;
-    const strict = STRICT_PART_HEADER.exec(line);
-    if (strict === null || /^[ \t]/.test(lines[i + 1] ?? '')) unread = true;
-    // As written and with its escapes read: more names than a parser reads, never fewer.
-    else names.push(strict[1]!, percentDecoded(strict[1]!));
-  });
-  return { names, unread };
+  const readAt = new Set<number>();
+  // Each segment follows a delimiter: a part opens with CRLF, the closing delimiter with `--`.
+  const segments = `\r\n${body}`.split(delimiter).slice(1);
+  let offset = 0;
+  let closed = false;
+  for (const segment of segments) {
+    const start = offset;
+    offset += delimiter.length + segment.length;
+    if (closed) continue;
+    if (segment.startsWith('--')) { closed = true; continue; }
+    if (!segment.startsWith('\r\n')) return unread;
+    const end = segment.indexOf('\r\n\r\n');
+    if (end === -1) return unread;
+    // Where the block's first line stands in `body`: the CRLF put in front of it shifts each
+    // segment by two, and the segment's own CRLF by two back.
+    let lineAt = start + delimiter.length;
+    for (const line of segment.slice(2, end).split('\r\n')) {
+      if (/[\r\n\0\v\f]/.test(line)) return unread;
+      const disposition = STRICT_PART_DISPOSITION.exec(line);
+      if (disposition !== null) {
+        readAt.add(lineAt);
+        // As written and with its escapes read: more names than a parser reads, never fewer.
+        names.push(disposition[1]!, percentDecoded(disposition[1]!));
+      } else if (!STRICT_PART_TYPE.test(line)) {
+        return unread;
+      }
+      lineAt += line.length + 2;
+    }
+  }
+  if (!closed) return unread;
+  for (const m of body.matchAll(new RegExp(PART_DISPOSITION_WORD.source, 'gi'))) if (!readAt.has(m.index)) return unread;
+  return { names, unread: false };
 }
 
 /**
@@ -990,15 +1029,18 @@ export function isOutboundEffectFieldWrite(
 }
 
 /**
- * Whether the headers declare the body as JSON and nothing else: exactly one Content-Type, and it
- * is `application/json`, with at most a UTF-8 charset. PHP fills its form fields only for a form or
- * multipart type, so such a body that parses as JSON is read as JSON alone. Two Content-Types, a
- * list of types, any other parameter or no header at all: read every way.
+ * Whether the headers declare the body as JSON and nothing else: at least one Content-Type, and
+ * each is `application/json`, with at most a UTF-8 charset. PHP fills its form fields only for a
+ * form or multipart type, and reads a Content-Type given twice (sent joined by a comma) up to its
+ * first comma, so such a body that parses as JSON is read as JSON alone. A form or multipart type
+ * beside it, a list in one header, any other parameter or no header at all: read every way.
+ * The http tool rewrites a connected account's headers to one of these two values or refuses
+ * the call, so the headers as written and as rewritten are judged alike here.
  */
 function declaredJsonAlone(headers: Readonly<Record<string, string>> | undefined): boolean {
   if (headers === undefined) return false;
   const types = Object.entries(headers).filter(([name]) => name.trim().toLowerCase() === 'content-type').map(([, value]) => value);
-  return types.length === 1 && /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset[ \t]*=[ \t]*"?utf-8"?[ \t]*)?$/i.test(types[0]!);
+  return types.length > 0 && types.every((t) => /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset[ \t]*=[ \t]*"?utf-8"?[ \t]*)?$/i.test(t));
 }
 
 /** A write request as the servers that may receive it read it ({@link readWriteRequest}). */

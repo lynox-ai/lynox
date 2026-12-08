@@ -20,8 +20,11 @@ import { detectSecretInContent } from '../tools/builtin/http.js';
  *
  * What this covers on the bulk side: a form whose address the bulk run cannot take as a target
  * (a query, a path it does not read cleanly) is held at planning and never reaches the send; that
- * is the `planned: false` rows. Every other row goes through the plan and, judged on its own, through
- * the send, so a plan or a send that reads a body apart from the http tool fails here.
+ * is the rows planned as `no target`. Every other row goes through the plan, which must name the
+ * field table as its reason (`effect_field`), and, judged on its own, through the send, so a plan
+ * or a send that reads a body apart from the http tool fails here. A batch body is never planned
+ * (its values are not scalars, `field_not_scalar`): there the send alone judges it, and the POST
+ * controls show the send lets an ordinary batch through.
  */
 describe('the http tool and a bulk run judge a write request alike', () => {
   const HOST = 'shop.example.com';
@@ -55,33 +58,33 @@ describe('the http tool and a bulk run judge a write request alike', () => {
   }
 
   /**
-   * How a bulk run judges it: whether planning holds it (no target key, or an after-state it
-   * refuses), and whether its real send holds it, judged on its own, whatever the plan said.
+   * How a bulk run judges it: why planning refuses it (`no target` without a target key, the
+   * refusal of the after-state, or null where it is planned), and whether its real send holds
+   * it, judged on its own, whatever the plan said.
    */
-  async function bulkJudges(url: string, after: Record<string, unknown>, method: BulkWriteMethod, planned: boolean): Promise<{ plan: boolean; send: boolean }> {
+  async function bulkJudges(url: string, after: Record<string, unknown>, method: BulkWriteMethod): Promise<{ plan: string | null; send: boolean }> {
     const key = externalTargetKey(HOST, url);
-    expect(key !== null).toBe(planned);
-    if (key === null) return { plan: true, send: true };
-    return { plan: refuseExternalAfter(key, after, () => null) !== null, send: !(await bulkSends(key, after, method)) };
+    if (key === null) return { plan: 'no target', send: true };
+    return { plan: refuseExternalAfter(key, after, () => null), send: !(await bulkSends(key, after, method)) };
   }
   const httpHolds = (url: string, after: Record<string, unknown>, method: BulkWriteMethod): boolean =>
     isOutboundEffectFieldWrite(url, method, JSON.stringify(after), { 'Content-Type': 'application/json' });
 
   it.each([
-    ['an order status on the item route', ORDER, STATUS, 'PUT', true],
-    ['an order status on the route that creates one', `${SHOP}/wp-json/wc/v3/orders`, STATUS, 'POST', true],
-    ['a customer email on the route that creates one', `${SHOP}/wp-json/wc/v3/customers`, { email: 'a@example.test' }, 'POST', true],
-    ['a webhook on the route that creates one', `${SHOP}/wp-json/wc/v3/webhooks`, { name: 'x' }, 'POST', true],
-    ['a stock field on a variation', `${SHOP}/wp-json/wc/v3/products/5/variations/8`, { stock_quantity: 0 }, 'PUT', true],
-    ['an order status in a batch of items keyed by name', `${SHOP}/wp-json/wc/v3/orders/batch`, { update: { a: { id: 5, status: 'completed' } } }, 'POST', true],
-    ['an order status in a batch list', `${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 5, status: 'completed' }] }, 'POST', true],
-    ['an order status behind a rest_route', `${SHOP}/?rest_route=/wc/v3/orders/5`, STATUS, 'PUT', false],
-    ['an order status behind a rest_route over another route', `${SHOP}/wp-json/wc/v3/products/5?rest_route=/wc/v3/orders/5`, STATUS, 'PUT', false],
-    ['an order status on a path a query parser splits', `${ORDER}&x`, STATUS, 'PUT', false],
-    ['an order status on a path with a line break', `${ORDER}%0A`, STATUS, 'PUT', false],
-  ] as const)('both hold %s', async (_form, url, after, method, planned) => {
+    ['an order status on the item route', ORDER, STATUS, 'PUT', 'effect_field'],
+    ['an order status on the route that creates one', `${SHOP}/wp-json/wc/v3/orders`, STATUS, 'POST', 'effect_field'],
+    ['a customer email on the route that creates one', `${SHOP}/wp-json/wc/v3/customers`, { email: 'a@example.test' }, 'POST', 'effect_field'],
+    ['a webhook on the route that creates one', `${SHOP}/wp-json/wc/v3/webhooks`, { name: 'x' }, 'POST', 'effect_field'],
+    ['a stock field on a variation', `${SHOP}/wp-json/wc/v3/products/5/variations/8`, { stock_quantity: 0 }, 'PUT', 'effect_field'],
+    ['an order status in a batch of items keyed by name', `${SHOP}/wp-json/wc/v3/orders/batch`, { update: { a: { id: 5, status: 'completed' } } }, 'POST', 'field_not_scalar'],
+    ['an order status in a batch list', `${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 5, status: 'completed' }] }, 'POST', 'field_not_scalar'],
+    ['an order status behind a rest_route', `${SHOP}/?rest_route=/wc/v3/orders/5`, STATUS, 'PUT', 'no target'],
+    ['an order status behind a rest_route over another route', `${SHOP}/wp-json/wc/v3/products/5?rest_route=/wc/v3/orders/5`, STATUS, 'PUT', 'no target'],
+    ['an order status on a path a query parser splits', `${ORDER}&x`, STATUS, 'PUT', 'no target'],
+    ['an order status on a path with a line break', `${ORDER}%0A`, STATUS, 'PUT', 'no target'],
+  ] as const)('both hold %s', async (_form, url, after, method, plan) => {
     expect(httpHolds(url, after, method)).toBe(true);
-    expect(await bulkJudges(url, after, method, planned)).toEqual({ plan: true, send: true });
+    expect(await bulkJudges(url, after, method)).toEqual({ plan, send: true });
   });
 
   it.each([
@@ -92,6 +95,19 @@ describe('the http tool and a bulk run judge a write request alike', () => {
     ['a description with a link whose query names a field', `${SHOP}/wp-json/wc/v3/products/5`, { description: '<a href="https://x.example/?id=1&type=pdf">sheet</a>' }],
   ] as const)('both let %s through, and the bulk run sends it', async (_form, url, after) => {
     expect(httpHolds(url, after, 'PUT')).toBe(false);
-    expect(await bulkJudges(url, after, 'PUT', true)).toEqual({ plan: false, send: false });
+    expect(await bulkJudges(url, after, 'PUT')).toEqual({ plan: null, send: false });
+  });
+
+  // The controls for the POST rows above: the same keys, POSTed with an ordinary field, are sent,
+  // so a hold there is the field table's and not a refusal of the key or the method. On the
+  // webhook route every write counts, so it has no such control.
+  it.each([
+    ['an ordinary field to the route that creates an order', `${SHOP}/wp-json/wc/v3/orders`, { customer_note: 'call first' }, null],
+    ['an ordinary field to the route that creates a customer', `${SHOP}/wp-json/wc/v3/customers`, { first_name: 'Ada' }, null],
+    ['an ordinary field in an order batch', `${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 5, customer_note: 'call first' }] }, 'field_not_scalar'],
+    ['an ordinary field in a product batch', `${SHOP}/wp-json/wc/v3/products/batch`, { update: { a: { id: 5, name: 'Mug' } } }, 'field_not_scalar'],
+  ] as const)('both let %s through by POST, and the bulk run sends it', async (_form, url, after, plan) => {
+    expect(httpHolds(url, after, 'POST')).toBe(false);
+    expect(await bulkJudges(url, after, 'POST')).toEqual({ plan, send: false });
   });
 });

@@ -276,10 +276,11 @@ describe('a body larger than the gate reads', () => {
   const MULTIPART = { 'content-type': 'multipart/form-data; boundary=b' };
   /** A part in the strict form whose content costs the form readings most (many `; `), `bytes` long. */
   const slowMultipart = (bytes: number): string => {
-    const head = 'content-disposition: form-data; name="note"\r\n\r\n';
-    const filler = '; '.repeat(Math.floor((bytes - head.length) / 2));
+    const head = '--b\r\ncontent-disposition: form-data; name="note"\r\n\r\n';
+    const tail = '\r\n--b--';
+    const filler = '; '.repeat(Math.floor((bytes - head.length - tail.length) / 2));
     const body = head + filler;
-    return body + 'x'.repeat(bytes - body.length);
+    return body + 'x'.repeat(bytes - body.length - tail.length) + tail;
   };
 
   it('gates a part header outside the strict form as a DELETE, however short', () => {
@@ -852,6 +853,20 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a multipart part header folded onto a second line', ORDER, '--x\r\nContent-Disposition: form-data; name="note"\r\n ; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a multipart part header in a form no list names', ORDER, '--x\r\nContent-Disposition: form-data; name=\u00abstatus\u00bb\r\n\r\ncompleted\r\n--x--'],
     ['a multipart rest_route in single quotes', 'https://shop.example.com/', "--x\r\nContent-Disposition: form-data; name='rest_route'\r\n\r\n/wc/v3/orders/5\r\n--x--"],
+    // One rule for a part's header block, not a list of forms: each line is the strict
+    // Content-Disposition or a bare Content-Type, split at CRLF only. Anything else is unread.
+    ['a line without a colon after a strict part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a line opening with a form feed after a strict part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\f; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a line opening with a vertical tab after a strict part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\v; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a second name in the same part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a part header block with a fifth form no rule names', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nX-Foo: bar\r\n\r\ncompleted\r\n--x--'],
+    ['a NUL in a part name', ORDER, '--x\r\nContent-Disposition: form-data; name="status\u0000x"\r\n\r\ncompleted\r\n--x--'],
+    ['a part header block split at a bare LF', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a part header in the content of another part', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\n--x\nContent-Disposition: form-data; name="status"\n\ncompleted\r\n--x--'],
+    ['a part header behind a preamble', ORDER, 'note\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart body without its closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted'],
+    ['a strict part named status beside an ordinary one', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--\r\n'],
+    ['a strict part named with an escape', ORDER, '--x\r\nContent-Disposition: form-data; name="st%61tus"\r\n\r\ncompleted\r\n--x--'],
     // WordPress decodes a path once more when its rewrite does not match it as sent.
     ['a doubly encoded route under another prefix', 'https://shop.example.com/ap%69/wc%252Fv3%252Forders%252F5', '{"status":"completed"}'],
     // WordPress dispatches by `rest_route` over the path.
@@ -888,6 +903,7 @@ describe('isOutboundEffectFieldWrite', () => {
   it('holds nothing for a multipart part in the strict form that names an ordinary field, nor on another API for any part header', () => {
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nx\r\n--x--')).toBe(false);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\nx\r\n--x--')).toBe(false);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF\r\n--x--\r\n')).toBe(false);
     expect(isOutboundEffectFieldWrite('https://api.example.com/v1/files', 'POST', "--x\r\nContent-Disposition: form-data; name='status'\r\n\r\nx\r\n--x--")).toBe(false);
   });
 
@@ -903,6 +919,8 @@ describe('isOutboundEffectFieldWrite', () => {
     it.each([
       ['application/json', { 'Content-Type': 'application/json' }],
       ['application/json with a UTF-8 charset', { 'content-type': 'application/json; charset=UTF-8' }],
+      // As written, and as the http tool rewrites it on a connected account (one header): alike.
+      ['two Content-Type headers, both JSON', { 'Content-Type': 'application/json', 'content-type': 'application/json; charset=utf-8' }],
     ] as const)('is read as JSON alone under %s', (_how, headers) => {
       expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', LINK, headers)).toBe(false);
     });
