@@ -2492,15 +2492,40 @@ export function bulkSampleOrder<T extends { seq: number }>(targets: readonly T[]
 export function bulkSampleLeadText(sample: BulkSampleBlock | null | undefined, outliers: BulkJudgeOutliers | null | undefined, phase: string, i18n: BulkI18n): string | null {
 	if (!sample || sample.total === 0) return null;
 	const m = String(sample.total);
-	if (phase !== 'previewed') return i18n.tf('bulk.sample.lead_probe', { m });
 	const due = new Set(sample.seqs);
 	const k = (outliers?.flagged ?? []).filter((f) => due.has(f.seq)).length;
+	// One verdict alone: named in the singular, marked or drawn.
+	if (sample.total === 1) return phase !== 'previewed' ? i18n.t('bulk.sample.lead_probe_single') : i18n.t(k === 1 ? 'bulk.sample.lead_single_marked' : 'bulk.sample.lead_single_drawn');
+	if (phase !== 'previewed') return i18n.tf('bulk.sample.lead_probe', { m });
 	const s = sample.total - k;
 	if (k === 0) return i18n.tf('bulk.sample.lead_none', { m });
 	if (s === 0) return i18n.tf('bulk.sample.lead_all_marked', { m });
 	if (k === 1) return i18n.tf(s === 1 ? 'bulk.sample.lead_one_one' : 'bulk.sample.lead_one', { m, s: String(s) });
 	if (s === 1) return i18n.tf('bulk.sample.lead_one_drawn', { m, k: String(k) });
 	return i18n.tf('bulk.sample.lead', { m, k: String(k), s: String(s) });
+}
+
+/**
+ * The block over the button that holds for the sample, with the count seen so far: before the
+ * approval, or before the run writes on (at the probe and at a resume past the approval). One
+ * verdict alone is named in the singular.
+ */
+export function bulkSampleBlockText(sample: BulkSampleBlock, approval: boolean, i18n: BulkI18n): string {
+	const at = approval ? 'approve' : 'probe';
+	const n = String(sample.seen);
+	return sample.total === 1 ? i18n.tf(`bulk.${at}.sample_single`, { n }) : i18n.tf(`bulk.${at}.sample`, { n, m: String(sample.total) });
+}
+
+/** The hint under the button the sample holds: what frees it. One verdict alone in the singular. */
+export function bulkSampleFirstText(sample: BulkSampleBlock, approval: boolean, i18n: BulkI18n): string {
+	const at = approval ? 'approve' : 'probe';
+	return sample.total === 1 ? i18n.t(`bulk.${at}.sample_first_single`) : i18n.tf(`bulk.${at}.sample_first`, { m: String(sample.total) });
+}
+
+/** The refusal of an act for its sample, with the engine's count. One verdict alone in the singular. */
+export function bulkSampleRefusedText(sample: BulkSampleBlock | null, i18n: BulkI18n): string {
+	const n = String(sample?.seen ?? 0);
+	return sample?.total === 1 ? i18n.tf('bulk.approve.refused.sample_unseen_single', { n }) : i18n.tf('bulk.approve.refused.sample_unseen', { n, m: String(sample?.total ?? 0) });
 }
 
 /** The thin row after the sample: how many verdicts follow it. Null when none do. */

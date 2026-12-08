@@ -21,7 +21,7 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
+		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen } from './bulk-runs.js';
@@ -331,7 +331,7 @@
 			if (left()) return false;
 			// Another run's domains are never sent with this one, and its wrong line never holds
 			// this one's start.
-			if (r.body.id !== run?.id) { startDomains = []; startDomainsValid = true; actionError = ''; showUnchanged = false; hopeless = null; }
+			if (r.body.id !== run?.id) { startDomains = []; startDomainsValid = true; actionError = ''; sampleRefusal = false; showUnchanged = false; hopeless = null; }
 			run = r.body;
 			targets = shown;
 			changedOnly = firstChanged;
@@ -378,6 +378,8 @@
 
 	// The last act was refused for its sample: the page loads the run again after it.
 	let sampleRefused = false;
+	// And the refusal stands under the button the sample holds, in place of the hint (U-591).
+	let sampleRefusal = $state(false);
 	async function act(fn: (id: string) => Promise<string | null>): Promise<void> {
 		// While another run loads, the page still shows the one before: nothing it shows is sent
 		// for the run it opens. Each act is bound to the run it began on: every request names that
@@ -387,9 +389,11 @@
 		busy = true;
 		actionError = '';
 		sampleRefused = false;
+		sampleRefusal = false;
 		try {
 			const refusal = await fn(id);
 			if (runId === id) {
+				sampleRefusal = refusal !== null && sampleRefused;
 				if (refusal !== null) actionError = refusal;
 				else await load();
 				// Refused for its sample: the run is loaded again, whole, with the sample the engine
@@ -451,7 +455,7 @@
 			const sample = bulkSampleOf((r.body as { sample?: unknown }).sample);
 			if (sample !== null && run !== null) run = { ...run, judgeSample: sample };
 			sampleRefused = true;
-			return tf(key, { n: String(sample?.seen ?? 0), m: String(sample?.total ?? 0) });
+			return bulkSampleRefusedText(sample, view);
 		}
 		const way = refusalWayOf(code);
 		return way !== null ? `${t(key)} ${way}` : t(key);
@@ -894,6 +898,8 @@
 	const outlierCount = $derived(sampleLead ?? bulkOutlierCountText(outliers, view));
 	// Where the sample ends: the first row after it, and how many verdicts follow.
 	const sampleRest = $derived(sample !== null && sample.total > 0 ? bulkSampleRestText((run?.judgeSeen?.judged ?? 0) - sample.total, view) : null);
+	// A resume past the approval (to a higher cap) needs the sample seen, as the engine holds it.
+	const resumeSample = $derived(resumeKind === 'max' && sample !== null && sample.total > 0);
 	const firstAfterSample = $derived(sampleRest === null ? null : orderedTargets.find((x) => !sampleSeqs.has(x.seq))?.seq ?? null);
 	const outlierSpread = $derived(bulkOutlierSpreadParts(outliers, view));
 	const outlierSpreadClosing = $derived(bulkOutlierSpreadClosing(outliers, view));
@@ -1506,10 +1512,20 @@
 							<!-- The window sentence first: what the failures allow then hangs on it ("Dabei …"). -->
 							<p class="text-sm" data-testid="bulk-resume-window">{resumeText.allows ? `${resumeWords!.window} ` : resumeWords!.window}{#if resumeText.allows}{@render hostText(resumeText.allows)}{/if}</p>
 						{/if}
+						{#if resumeSample && sample !== null}
+							<!-- Writing on past the approval waits for the sample, as the approval and the probe do (U-591). -->
+							<p class="text-sm rounded-[var(--radius-sm)] {sampleOpen ? 'bg-warning/10 border border-warning/30' : 'bg-bg-muted border border-border'} px-3 py-2" data-testid="bulk-sample">{bulkSampleBlockText(sample, false, view)}</p>
+						{/if}
 						<div class="flex flex-wrap gap-2">
-							<button type="button" class={btnPrimary} disabled={busy || (resumeKind === 'max' && bulkResumeMax(maxTargets, run.maxTargets, bulkApproveMost(run)) === null)} onclick={resume}>{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
+							<button type="button" class={btnPrimary} disabled={busy || (resumeKind === 'max' && bulkResumeMax(maxTargets, run.maxTargets, bulkApproveMost(run)) === null) || (resumeSample && sampleOpen)}
+								aria-describedby={resumeSample && (sampleOpen || sampleRefusal) ? 'bulk-resume-sample-first' : undefined} onclick={resume}>{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
 							<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 						</div>
+						{#if resumeSample && sampleRefusal && actionError}
+							<p id="bulk-resume-sample-first" class="text-sm text-danger" data-testid="bulk-action-error">{actionError}</p>
+						{:else if resumeSample && sampleOpen && sample !== null}
+							<p id="bulk-resume-sample-first" class="text-xs text-text-subtle" data-testid="bulk-resume-sample-first">{bulkSampleFirstText(sample, false, view)}</p>
+						{/if}
 					{/if}
 				</div>
 				{#if canUndo}
@@ -1552,7 +1568,7 @@
 					{/if}
 					{#if sample !== null && sample.total > 0}
 						<!-- Past the host's first judged run: the sample and the marked verdicts, read before the approval. -->
-						<p class="text-sm rounded-[var(--radius-sm)] {sampleOpen ? 'bg-warning/10 border border-warning/30' : 'bg-bg-muted border border-border'} px-3 py-2" data-testid="bulk-sample">{tf('bulk.approve.sample', { n: String(sample.seen), m: String(sample.total) })}</p>
+						<p class="text-sm rounded-[var(--radius-sm)] {sampleOpen ? 'bg-warning/10 border border-warning/30' : 'bg-bg-muted border border-border'} px-3 py-2" data-testid="bulk-sample">{bulkSampleBlockText(sample, true, view)}</p>
 					{/if}
 					{#if host !== null && !run.probeConfirmed}
 						<!-- With one target to write, the first is the whole run: nothing is left to approve after it. -->
@@ -1576,7 +1592,7 @@
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btnPrimary} bind:this={approveButton}
 							disabled={busy || hopelessReason !== null || sampleOpen || (run.writeForm === 'unmeasured' && !unmeasuredOk)}
-							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}
+							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}
 							onclick={() => approve(host !== null && !run!.probeConfirmed)}>
 							{host !== null && !run.probeConfirmed ? t(bulkWriting(run) === 1 ? 'bulk.approve.write_only' : 'bulk.approve.write_one') : t('bulk.approve.approve')}
 						</button>
@@ -1585,8 +1601,11 @@
 					{#if hopelessReason !== null}
 						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}</p>
 					{:else}
-						{#if sampleOpen && sample !== null}
-							<p id="bulk-approve-sample-first" class="text-xs text-text-subtle" data-testid="bulk-approve-sample-first">{tf('bulk.approve.sample_first', { m: String(sample.total) })}</p>
+						{#if sampleRefusal && actionError}
+							<!-- Refused for its sample: the refusal says it, under the button, in place of the hint. -->
+							<p id="bulk-approve-sample-first" class="text-sm text-danger" data-testid="bulk-action-error">{actionError}</p>
+						{:else if sampleOpen && sample !== null}
+							<p id="bulk-approve-sample-first" class="text-xs text-text-subtle" data-testid="bulk-approve-sample-first">{bulkSampleFirstText(sample, true, view)}</p>
 						{/if}
 						{#if run.writeForm === 'unmeasured' && !unmeasuredOk}
 							<p id="bulk-approve-confirm-first" class="text-xs text-text-subtle">{t('bulk.approve.confirm_first')}</p>
@@ -1613,7 +1632,7 @@
 					</label>
 					{@render judgeSeenLine()}
 					{#if sample !== null && sample.total > 0}
-						<p class="text-sm rounded-[var(--radius-sm)] {sampleOpen ? 'bg-warning/10 border border-warning/30' : 'bg-bg-muted border border-border'} px-3 py-2" data-testid="bulk-sample">{tf('bulk.probe.sample', { n: String(sample.seen), m: String(sample.total) })}</p>
+						<p class="text-sm rounded-[var(--radius-sm)] {sampleOpen ? 'bg-warning/10 border border-warning/30' : 'bg-bg-muted border border-border'} px-3 py-2" data-testid="bulk-sample">{bulkSampleBlockText(sample, false, view)}</p>
 					{/if}
 					<label class="flex items-center gap-2 text-sm">
 						{t('bulk.probe.in_total')}
@@ -1622,11 +1641,13 @@
 					</label>
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btnPrimary} disabled={busy || !probeOk || hopelessReason !== null || sampleOpen}
-							aria-describedby={hopelessReason !== null ? 'bulk-probe-hopeless' : sampleOpen ? 'bulk-probe-sample-first' : !probeOk ? 'bulk-probe-tick-first' : undefined} onclick={confirmProbeAndResume}>{t('bulk.probe.continue')}</button>
+							aria-describedby={hopelessReason !== null ? 'bulk-probe-hopeless' : sampleOpen || sampleRefusal ? 'bulk-probe-sample-first' : !probeOk ? 'bulk-probe-tick-first' : undefined} onclick={confirmProbeAndResume}>{t('bulk.probe.continue')}</button>
 						<button type="button" class={btnPlain} disabled={busy} onclick={planUndo}>{t('bulk.probe.undo_one')}</button>
 					</div>
-					{#if hopelessReason === null && sampleOpen && sample !== null}
-						<p id="bulk-probe-sample-first" class="text-xs text-text-subtle" data-testid="bulk-probe-sample-first">{tf('bulk.probe.sample_first', { m: String(sample.total) })}</p>
+					{#if hopelessReason === null && sampleRefusal && actionError}
+						<p id="bulk-probe-sample-first" class="text-sm text-danger" data-testid="bulk-action-error">{actionError}</p>
+					{:else if hopelessReason === null && sampleOpen && sample !== null}
+						<p id="bulk-probe-sample-first" class="text-xs text-text-subtle" data-testid="bulk-probe-sample-first">{bulkSampleFirstText(sample, false, view)}</p>
 					{:else if hopelessReason === null && !probeOk}
 						<!-- The sample first; once it was seen, what still holds the button is the tick. -->
 						<p id="bulk-probe-tick-first" class="text-xs text-text-subtle" data-testid="bulk-probe-tick-first">{t('bulk.probe.tick_first')}</p>
@@ -1687,7 +1708,7 @@
 					{/if}
 				</div>
 			{/if}
-			{#if actionError}
+			{#if actionError && !sampleRefusal}
 				<p class="text-sm text-danger" data-testid="bulk-action-error">{#if actionError.includes(VALUE_OPEN)}<MarkedLine text={actionError} mono={false} />{:else}{actionError}{/if}</p>
 			{/if}
 		</section>

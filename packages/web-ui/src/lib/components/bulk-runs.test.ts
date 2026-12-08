@@ -10,7 +10,7 @@ import {
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
-	bulkSampleLeadText, bulkSampleRestText,
+	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
 } from './bulk-runs.js';
 import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
@@ -382,7 +382,7 @@ describe('the approved unchecked-change texts', () => {
 		const page = readFileSync(fileURLToPath(new URL('./BulkRunDetail.svelte', import.meta.url)), 'utf8');
 		// A start check that can never pass names its cause first: ticking the box would not help.
 		// Then the sample still to see and the tick, each named where it holds the button.
-		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}`);
+		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}`);
 		expect(page).toContain(`<p id="bulk-approve-confirm-first" `);
 		expect(page).toContain(`<p id="bulk-approve-sample-first" `);
 	});
@@ -2940,6 +2940,11 @@ describe('the line over a list whose sample is due, and the row where the sample
 		['previewed, one of each', 'previewed', sample([1, 2]), marks(1), 'bulk.sample.lead_one_one{"m":"2","s":"1"}'],
 		['previewed, none marked (k=0)', 'previewed', sample([1, 2]), marks(), 'bulk.sample.lead_none{"m":"2"}'],
 		['previewed, every row marked (s=0)', 'previewed', sample([1, 2]), marks(1, 2), 'bulk.sample.lead_all_marked{"m":"2"}'],
+		['previewed, one verdict, marked (m=1, k=1, s=0)', 'previewed', sample([1]), marks(1), '<bulk.sample.lead_single_marked>'],
+		['previewed, one verdict, drawn (m=1, k=0)', 'previewed', sample([1]), marks(), '<bulk.sample.lead_single_drawn>'],
+		['previewed, one verdict, a mark outside it', 'previewed', sample([1]), marks(2), '<bulk.sample.lead_single_drawn>'],
+		['writing, one verdict', 'writing', sample([1]), marks(1), '<bulk.sample.lead_probe_single>'],
+		['approved, one verdict', 'approved', sample([1]), marks(), '<bulk.sample.lead_probe_single>'],
 		['approved, before it writes', 'approved', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_probe{"m":"3"}'],
 		['writing, at the probe', 'writing', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_probe{"m":"3"}'],
 		['writing, at another halt', 'writing', sample([1, 2, 3]), marks(), 'bulk.sample.lead_probe{"m":"3"}'],
@@ -2955,5 +2960,21 @@ describe('the line over a list whose sample is due, and the row where the sample
 		expect(bulkSampleRestText(28, t)).toBe('bulk.sample.rest{"r":"28"}');
 		expect(bulkSampleRestText(1, t)).toBe('<bulk.sample.rest_one>');
 		expect(bulkSampleRestText(0, t)).toBeNull();
+	});
+
+	it('words the block, the hint under the button and the refusal for a sample of many and of one', () => {
+		const one = { seqs: [3], seen: 0, total: 1 };
+		const many = { seqs: [1, 2], seen: 1, total: 2 };
+		expect(bulkSampleBlockText(many, true, t)).toBe('bulk.approve.sample{"n":"1","m":"2"}');
+		expect(bulkSampleBlockText(many, false, t)).toBe('bulk.probe.sample{"n":"1","m":"2"}');
+		expect(bulkSampleBlockText(one, true, t)).toBe('bulk.approve.sample_single{"n":"0"}');
+		expect(bulkSampleBlockText(one, false, t)).toBe('bulk.probe.sample_single{"n":"0"}');
+		expect(bulkSampleFirstText(many, true, t)).toBe('bulk.approve.sample_first{"m":"2"}');
+		expect(bulkSampleFirstText(many, false, t)).toBe('bulk.probe.sample_first{"m":"2"}');
+		expect(bulkSampleFirstText(one, true, t)).toBe('<bulk.approve.sample_first_single>');
+		expect(bulkSampleFirstText(one, false, t)).toBe('<bulk.probe.sample_first_single>');
+		expect(bulkSampleRefusedText(many, t)).toBe('bulk.approve.refused.sample_unseen{"n":"1","m":"2"}');
+		expect(bulkSampleRefusedText(one, t)).toBe('bulk.approve.refused.sample_unseen_single{"n":"0"}');
+		expect(bulkSampleRefusedText(null, t)).toBe('bulk.approve.refused.sample_unseen{"n":"0","m":"0"}');
 	});
 });

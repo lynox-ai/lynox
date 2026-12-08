@@ -3162,6 +3162,86 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 			expect(target.querySelector('[data-testid="bulk-outlier-count"]')?.textContent).toBe(tf('bulk.sample.lead_probe', { m: '2' }));
 		});
 
+		/** Halted at its cap after the probe, not at the probe: writing on asks for a higher cap. */
+		function pastProbe(): void {
+			later();
+			run = { ...run, phase: 'writing', haltKey: 'maxTargets', haltReason: 'x', applied: 1, probeConfirmed: true, maxTargets: 1, resumeOpen: 2, resumeTries: 2 };
+		}
+
+		/** Types a cap past the one approved, so only the sample can still hold writing on. */
+		async function typeCap(): Promise<void> {
+			const cap = target.querySelector<HTMLInputElement>('input[type="number"]')!;
+			cap.value = '2';
+			cap.dispatchEvent(new Event('input', { bubbles: true }));
+			await settle();
+		}
+
+		it('holds writing on past the approval until the sample was on screen, as the approval does', async () => {
+			pastProbe();
+			await render();
+			await typeCap();
+			const goOn = buttonByText(t('bulk.resume.write'))!;
+			expect(sampleLine()).toBe(tf('bulk.probe.sample', { n: '0', m: '2' }));
+			expect(goOn.disabled).toBe(true);
+			expect(goOn.getAttribute('aria-describedby')).toBe('bulk-resume-sample-first');
+			expect(target.querySelector('#bulk-resume-sample-first')?.textContent).toBe(tf('bulk.probe.sample_first', { m: '2' }));
+		});
+
+		it('lets writing on past the approval go once the sample was on screen', async () => {
+			pastProbe();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			sampleSeen.add(1).add(4);
+			await render();
+			await typeCap();
+			const goOn = buttonByText(t('bulk.resume.write'))!;
+			expect(sampleLine()).toBe(tf('bulk.probe.sample', { n: '2', m: '2' }));
+			expect(goOn.disabled).toBe(false);
+			expect(goOn.getAttribute('aria-describedby')).toBeNull();
+			expect(target.querySelector('#bulk-resume-sample-first')).toBeNull();
+		});
+
+		it('puts the sample refusal under the button it holds, in place of the hint, and nowhere else', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'sample_unseen';
+			sampleSeen.add(1);
+			await render();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 1, total: 2 } };
+			approveButton().click();
+			await settle();
+			const said = [...target.querySelectorAll('[data-testid="bulk-action-error"]')];
+			expect(said.map((el) => el.textContent)).toEqual([tf('bulk.approve.refused.sample_unseen', { n: '1', m: '2' })]);
+			expect(said[0]!.id).toBe('bulk-approve-sample-first');
+			expect(target.querySelector('[data-testid="bulk-approve-sample-first"]')).toBeNull();
+			// Under the approval, before anything else of the block.
+			expect(said[0]!.previousElementSibling?.contains(approveButton())).toBe(true);
+			expect(approveButton().getAttribute('aria-describedby')).toBe('bulk-approve-sample-first');
+		});
+
+		it('puts a refusal of writing on for its sample under that button too', async () => {
+			pastProbe();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseResume = 'sample_unseen';
+			await render();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 0, total: 2 } };
+			buttonByText(t('bulk.resume.write'))!.click();
+			await settle();
+			const said = [...target.querySelectorAll('[data-testid="bulk-action-error"]')];
+			expect(said.map((el) => el.id)).toEqual(['bulk-resume-sample-first']);
+			expect(said[0]!.previousElementSibling?.contains(buttonByText(t('bulk.resume.write'))!)).toBe(true);
+			expect(target.querySelector('[data-testid="bulk-resume-sample-first"]')).toBeNull();
+		});
+
+		it('names a sample of one verdict in the singular, over the list, in the block, under the button', async () => {
+			later();
+			sampleOf = [1];
+			run = { ...run, judgeSample: { seqs: [1], seen: 0, total: 1 } };
+			await render();
+			expect(sampleLine()).toBe(tf('bulk.approve.sample_single', { n: '0' }));
+			expect(target.querySelector('#bulk-approve-sample-first')?.textContent).toBe(t('bulk.approve.sample_first_single'));
+			expect(target.querySelector('[data-testid="bulk-outlier-count"]')?.textContent).toBe(t('bulk.sample.lead_single_drawn'));
+		});
+
 		it('draws no line after a sample nothing follows', async () => {
 			later();
 			run = { ...run, judgeSeen: { seen: 0, judged: 2, firstRunMax: 50, capped: false } };
@@ -3240,7 +3320,9 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		it('has every sentence in both languages', () => {
 			const before = getLocale();
 			onTestFinished(() => setLocale(before));
-			for (const key of ['bulk.approve.sample', 'bulk.approve.sample_first', 'bulk.approve.refused.sample_unseen', 'bulk.approve.refused.outliers_unknown', 'bulk.target.sampled', 'bulk.probe.sample', 'bulk.probe.sample_first']) {
+			for (const key of ['bulk.approve.sample', 'bulk.approve.sample_first', 'bulk.approve.refused.sample_unseen', 'bulk.approve.refused.outliers_unknown', 'bulk.target.sampled', 'bulk.probe.sample', 'bulk.probe.sample_first',
+				'bulk.approve.sample_single', 'bulk.approve.sample_first_single', 'bulk.approve.refused.sample_unseen_single', 'bulk.probe.sample_single', 'bulk.probe.sample_first_single',
+				'bulk.sample.lead_single_marked', 'bulk.sample.lead_single_drawn', 'bulk.sample.lead_probe_single', 'bulk.sample.lead_all_marked']) {
 				setLocale('en');
 				const en = t(key);
 				setLocale('de');
