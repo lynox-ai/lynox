@@ -33,6 +33,7 @@ describe('the trigger list and a plan written in, or whose workflow was written 
   // The list's one read of every workflow's runs fails, while each workflow's own read still works.
   let failListRead = false;
   const reads = { one: 0, list: 0 };
+  const readOne = new Set<string>();
 
   beforeAll(async () => {
     for (const k of ENV) saved[k] = process.env[k];
@@ -134,6 +135,7 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     const read = history.getWorkflowOriginChats.bind(history);
     history.getWorkflowOriginChats = (id: string) => {
       reads.one += 1;
+      readOne.add(id);
       if (id === failRunsOf) throw new Error('run list read failed');
       return read(id);
     };
@@ -367,9 +369,10 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     const before = await triggers(asMandate());
     failListRead = true;
     try {
-      reads.one = 0;
+      reads.one = 0; readOne.clear();
       const after = await triggers(asMandate());
-      expect(reads.one).toBeGreaterThan(0);
+      // Every workflow the list's plans run that is not saved is read on its own.
+      for (const wf of ['wf-mixed', 'wf-own', 'wf-open', 'wf-scheduled', 'wf-scheduled-open', 'wf-rewritten', 'wf-rewritten-own', 'wf-fails']) expect(readOne).toContain(wf);
       expect([...after.entries()]).toEqual([...before.entries()]);
       hidden(after.get('p-mixed')!);
       shown(after.get('p-open')!);
