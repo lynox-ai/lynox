@@ -10,6 +10,7 @@ import {
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
+	bulkSampleLeadText, bulkSampleRestText,
 } from './bulk-runs.js';
 import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
@@ -2922,5 +2923,36 @@ describe('the list of every host behind a spread line', () => {
 		const hosts = [...Array.from({ length: 6 }, (_, i) => `h${String(i)}.example`), 'x\u200bshop.example'];
 		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 9, hosts, marked: 0, hostCounts: [1, 1, 1, 1, 1, 1, 1] }]), DE, ['link']);
 		expect(all!.groups[0]!.hosts.map((h) => h.host)).toContain('x\u27e8U+200B\u27e9shop.example');
+	});
+});
+
+describe('the line over a list whose sample is due, and the row where the sample ends', () => {
+	const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => `${k}${JSON.stringify(vars)}` };
+	const marks = (...seqs: number[]) => ({ decided: 40, measured: true, spread: [], flagged: seqs.map((seq) => ({ seq, reasons: ['changed_fields' as const] })) });
+	const sample = (seqs: number[]) => ({ seqs, seen: 0, total: seqs.length });
+
+	it('names how many of the first rows differ and how many lynox drew', () => {
+		expect(bulkSampleLeadText(sample([1, 2, 3, 4]), marks(1, 2), false, t)).toBe('bulk.sample.lead{"m":"4","k":"2","s":"2"}');
+		// A mark outside the sample is not counted among its rows.
+		expect(bulkSampleLeadText(sample([1, 2, 3, 4]), marks(1, 2, 9), false, t)).toBe('bulk.sample.lead{"m":"4","k":"2","s":"2"}');
+	});
+
+	it('words one mark, one drawn, both, and none', () => {
+		expect(bulkSampleLeadText(sample([1, 2, 3]), marks(1), false, t)).toBe('bulk.sample.lead_one{"m":"3","s":"2"}');
+		expect(bulkSampleLeadText(sample([1, 2, 3]), marks(1, 2), false, t)).toBe('bulk.sample.lead_one_drawn{"m":"3","k":"2"}');
+		expect(bulkSampleLeadText(sample([1, 2]), marks(1), false, t)).toBe('bulk.sample.lead_one_one{"m":"2","s":"1"}');
+		expect(bulkSampleLeadText(sample([1, 2]), marks(), false, t)).toBe('bulk.sample.lead_none{"m":"2"}');
+	});
+
+	it('does not split the rows at a probe, and says nothing without a sample', () => {
+		expect(bulkSampleLeadText(sample([1, 2, 3]), marks(1), true, t)).toBe('bulk.sample.lead_probe{"m":"3"}');
+		expect(bulkSampleLeadText(null, marks(1), false, t)).toBeNull();
+		expect(bulkSampleLeadText(sample([]), marks(), false, t)).toBeNull();
+	});
+
+	it('counts the verdicts after the sample, one alone, and none', () => {
+		expect(bulkSampleRestText(28, t)).toBe('bulk.sample.rest{"r":"28"}');
+		expect(bulkSampleRestText(1, t)).toBe('<bulk.sample.rest_one>');
+		expect(bulkSampleRestText(0, t)).toBeNull();
 	});
 });

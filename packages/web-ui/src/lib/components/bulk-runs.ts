@@ -2483,6 +2483,30 @@ export function bulkSampleOrder<T extends { seq: number }>(targets: readonly T[]
 	return [...targets.filter((t) => due.has(t.seq)), ...targets.filter((t) => !due.has(t.seq))];
 }
 
+/**
+ * The line over the list while a sample is due (U-591): how many of the first rows differ and how many
+ * lynox drew, and that they are read before the approval. At a probe the marks' reasons are not served,
+ * so the line does not split them. Null without a sample: the line on the marks alone stands.
+ */
+export function bulkSampleLeadText(sample: BulkSampleBlock | null | undefined, outliers: BulkJudgeOutliers | null | undefined, atProbe: boolean, i18n: BulkI18n): string | null {
+	if (!sample || sample.total === 0) return null;
+	const m = String(sample.total);
+	if (atProbe) return i18n.tf('bulk.sample.lead_probe', { m });
+	const due = new Set(sample.seqs);
+	const k = (outliers?.flagged ?? []).filter((f) => due.has(f.seq)).length;
+	const s = sample.total - k;
+	if (k === 0) return i18n.tf('bulk.sample.lead_none', { m });
+	if (k === 1) return i18n.tf(s === 1 ? 'bulk.sample.lead_one_one' : 'bulk.sample.lead_one', { m, s: String(s) });
+	if (s === 1) return i18n.tf('bulk.sample.lead_one_drawn', { m, k: String(k) });
+	return i18n.tf('bulk.sample.lead', { m, k: String(k), s: String(s) });
+}
+
+/** The thin row after the sample: how many verdicts follow it. Null when none do. */
+export function bulkSampleRestText(rest: number, i18n: BulkI18n): string | null {
+	if (rest <= 0) return null;
+	return rest === 1 ? i18n.t('bulk.sample.rest_one') : i18n.tf('bulk.sample.rest', { r: String(rest) });
+}
+
 /** Whether the approval still waits for the page to show verdicts of the sample. */
 export function bulkSampleOpen(sample: BulkSampleBlock | null | undefined): boolean {
 	return sample !== null && sample !== undefined && sample.seen < sample.total;
