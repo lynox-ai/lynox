@@ -90,6 +90,7 @@ describe('whether a reminder reached the owner, by reader', () => {
       const owner = await view('r', OWNER_PRINCIPAL) as { route: string; list: string; update: string; filtered: unknown };
       expect(owner.route).not.toBe((ownerSent as { route: string }).route);
       expect(owner.route).toContain(`"last_escalation_outcome":"${outcome}"`);
+      // Keeps the helper's byte comparison free of fields with one-second resolution.
       expect(owner.route).not.toContain('updated_at');
       expect(owner.list).toContain('REMINDER NOT DELIVERED');
       expect(owner.update).toContain('REMINDER NOT DELIVERED');
