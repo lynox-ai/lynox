@@ -945,7 +945,7 @@ describe('a mail_send follow-up is kept as the tool takes it', () => {
     expect(store.get(bad)!.executable).toBe(false);
   });
 
-  it('approvalFollowup keeps the fields the reader accepts and drops what it would refuse', () => {
+  it('approvalFollowup keeps the fields the reader accepts and drops what it would refuse or the send would not register', () => {
     expect(approvalFollowup({ reminder_in_days: 2, reason: 'r', type: 'custom' })).toEqual({ reminder_in_days: 2, reason: 'r', type: 'custom' });
     expect(approvalFollowup({ reminder_in_days: 2, reason: 'r', type: 'other' })).toEqual({ reminder_in_days: 2, reason: 'r' });
     expect(approvalFollowup({ reminder_in_days: '2', reason: 'r' })).toBeNull();

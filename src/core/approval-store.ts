@@ -116,7 +116,7 @@ export interface MailSendPayload {
   /** As it will go out (reflowed). */
   bodyText: string;
   /** The follow-up the model asked for with `track_followup`, in that input's shape, registered
-   *  after the send; null when it asked for none. */
+   *  after the send; null when it asked for none the send registers (`approvalFollowup`). */
   trackFollowup: ApprovalFollowup | null;
 }
 
