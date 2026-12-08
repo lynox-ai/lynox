@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { consentAnswer, consentTakesText } from '../contract/prompt.js';
+	import { ANSWERED_STATE_KEY, answeredState, type AnsweredState } from '../utils/answered-state.js';
 	import { getLinkPolicy } from '../stores/chat.svelte.js';
 	import { UNCHECKED_WORDS } from '../stores/link-policy.js';
 	import { insertChecked } from '../utils/allowed-targets.js';
@@ -793,9 +794,9 @@
 		void pendingPermission?.promptId;
 		selectedOptions = [];
 	});
-	/** The last answered question of this run. An answer to one of the engine's confirmations keeps
-	 *  its state (`y` allowed, `n` denied), so the bar says what was decided, not which button said it. */
-	let answeredPrompts = $state<{ question: string; answer: string; decided?: 'y' | 'n' }[]>([]);
+	/** The last answered question of this run. An answer with a state (`answeredState`) keeps it, so
+	 *  the bar says what was decided, not which button said it. */
+	let answeredPrompts = $state<{ question: string; answer: string; decided?: AnsweredState }[]>([]);
 
 	// Prompt timeout countdown
 	let promptSecondsLeft = $state<number | null>(null);
@@ -1401,8 +1402,8 @@
 		// to reconsider via the "edit" button below.
 		// A click on one of the engine's confirmations, by its key; typed text is no key.
 		const decided = pendingPermission.consent !== undefined ? consentAnswer(pendingPermission.consent, answer) : undefined;
-		// An adjust asks what to change and the run goes on: it is acknowledged as neither.
-		const state: 'y' | 'n' | undefined = decided === undefined || decided === 'adjust' ? undefined : decided === 'deny' || decided === 'cancel' ? 'n' : 'y';
+		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key.
+		const state = answeredState(pendingPermission.consent, answer);
 		answeredPrompts = [{ question: pendingPermission.question, answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
 		// Answers to the engine's confirmations (its keys) hand off to a tool that takes
 		// seconds to run. The store clears `pendingPermission` synchronously
@@ -1410,8 +1411,9 @@
 		// the prompt card to the streaming spinner with no acknowledgment
 		// that the click landed. Hold a transient confirmation in the same
 		// slot until the next assistant token streams or a short timeout.
-		if (state !== undefined) {
-			approvalInflight = { question: pendingPermission.question, answer: state };
+		// An adjust asks what to change and the run goes on: it is acknowledged as neither.
+		if (decided !== undefined && decided !== 'adjust') {
+			approvalInflight = { question: pendingPermission.question, answer: decided === 'deny' || decided === 'cancel' ? 'n' : 'y' };
 			if (approvalInflightTimer) clearTimeout(approvalInflightTimer);
 			approvalInflightTimer = setTimeout(() => { approvalInflight = null; approvalInflightTimer = null; }, 6000);
 		}
@@ -3661,7 +3663,7 @@
 					<div class="flex items-center gap-2 text-xs group">
 						<span class="text-text-subtle flex-1">{ap.question}</span>
 						<!-- A state, or the answer given: plain text, not the link colour of something to click. -->
-						<span class="text-text-muted font-medium" data-answered data-answered-state={ap.decided ?? null}>{ap.decided === 'y' ? t('chat.answered_allowed') : ap.decided === 'n' ? t('chat.answered_denied') : ap.answer}</span>
+						<span class="text-text-muted font-medium" data-answered data-answered-state={ap.decided ?? null}>{ap.decided !== undefined ? t(ANSWERED_STATE_KEY[ap.decided]) : ap.answer}</span>
 						<button
 							onclick={() => { void abortRun().then((stopped) => { if (stopped) { answeredPrompts = []; addToast(t('chat.retry_hint'), 'info'); } }); /* never rejects; a stop that does not arrive is reported instead */ }}
 							class="text-text-subtle hover:text-accent-text transition-colors shrink-0 p-1.5"

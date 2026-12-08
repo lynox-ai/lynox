@@ -164,7 +164,7 @@ describe('the engine\'s own confirmation', () => {
 	});
 
 	for (const locale of ['de', 'en'] as const) {
-		for (const [key, state] of [['allow', 'y'], ['deny', 'n']] as const) {
+		for (const [key, state] of [['allow', 'allowed'], ['deny', 'denied']] as const) {
 			it(`${locale}: a ${key} answered before the next question shows its state, not the button's label`, async () => {
 				i18n.setLocale(locale);
 				const bar = await renderPrompt(['allow', 'deny'], 'guard');
@@ -174,13 +174,41 @@ describe('the engine\'s own confirmation', () => {
 				svelte.flushSync();
 				const answered = target.querySelector<HTMLElement>('[data-answered]');
 				expect(answered?.dataset['answeredState']).toBe(state);
-				expect(answered?.textContent).toBe(i18n.t(state === 'y' ? 'chat.answered_allowed' : 'chat.answered_denied'));
+				expect(answered?.textContent).toBe(i18n.t(state === 'allowed' ? 'chat.answered_allowed' : 'chat.answered_denied'));
 				expect(answered?.className).not.toContain('accent');
+				expect(answered?.classList.contains('text-text-muted')).toBe(true);
 				// The open card below still asks with its buttons.
 				expect(buttons(target.querySelector<HTMLElement>('[data-prompt-kind="permission"]')!)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.deny')]));
 			});
 		}
 	}
+
+	it('de: a deep run on Balanced says so, not "allowed"', async () => {
+		i18n.setLocale('de');
+		const bar = await renderPrompt(['deep', 'balanced', 'cancel'], 'deep');
+		await click(bar, i18n.t('chat.consent_run_balanced'));
+		run.send('prompt', { question: '⚠ Command: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		expect(target.querySelector<HTMLElement>('[data-answered]')?.textContent).toBe('Mit Ausgewogen weiter');
+	});
+
+	it('de: a skipped question says skipped, not its internal answer', async () => {
+		i18n.setLocale('de');
+		// Only a question the model wrote can be skipped; a confirmation has no skip.
+		await renderPrompt(['Liste A', 'Liste B']);
+		const dismiss = target.querySelector<HTMLButtonElement>(`[data-prompt-kind="permission"] button[aria-label="${i18n.t('chat.dismiss')}"]`);
+		if (!dismiss) throw new Error('no dismiss button on the card — the fixture is wrong');
+		dismiss.click();
+		await settle();
+		expect(replies.map((r) => r.answer)).toEqual(['__dismissed__']);
+		run.send('prompt', { question: '⚠ Command: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const answered = target.querySelector<HTMLElement>('[data-answered]');
+		expect(answered?.textContent).toBe('Übersprungen');
+		expect(target.textContent).not.toContain('__dismissed__');
+	});
 
 	it('an answer to a question the model wrote stays the answer given, in plain text', async () => {
 		i18n.setLocale('de');
@@ -192,7 +220,7 @@ describe('the engine\'s own confirmation', () => {
 		const answered = target.querySelector<HTMLElement>('[data-answered]');
 		expect(answered?.dataset['answeredState']).toBeUndefined();
 		expect(answered?.textContent).toBe('Liste A');
-		expect(answered?.className).not.toContain('accent');
+		expect(answered?.classList.contains('text-text-muted')).toBe(true);
 	});
 
 	it('an answer the engine reads as none of the keys is said, not a silent no', async () => {
