@@ -760,11 +760,12 @@
 			el.closest<HTMLElement>('[data-pending-prompt]')?.focus({ preventScroll: true });
 		});
 	}
-	// A new question, or one whose text changed in place, opens closed. Keyed on the text, not the
-	// parsed segments, which a reconnect rebuilds for the same question.
+	// A new question, or one whose text changed in place, opens closed. Keyed on id and text as one
+	// value, not on the prompt object or its parsed segments, which a reconnect rebuilds for the
+	// same question.
+	const openQuestionKey = $derived.by(() => (pendingPermission ? `${pendingPermission.promptId ?? ''}\u0000${pendingPermission.question}` : ''));
 	$effect(() => {
-		void pendingPermission?.promptId;
-		void pendingPermission?.question;
+		void openQuestionKey;
 		questionOpen = false;
 	});
 	$effect(() => {

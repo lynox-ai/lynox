@@ -499,7 +499,32 @@ describe('a question longer than its box', () => {
 		expect(box().className.split(/\s+/)).toContain('max-h-64');
 	});
 
-		it('the next question opens closed again', async () => {
+	it('the same question whose text changes in place opens closed', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		readMore()!.click();
+		await settle();
+		run.send('prompt', { question: `${LONG}\n\nGeändert.`, options: ['confirm', 'cancel'], promptId: 'p1', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(box().textContent).toContain('Geändert.');
+		expect(box().className.split(/\s+/)).toContain('max-h-64');
+	});
+
+	it('the same question sent again, as a reconnect does, stays open', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		readMore()!.click();
+		await settle();
+		run.send('prompt', { question: LONG, options: ['confirm', 'cancel'], promptId: 'p1', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(box().className.split(/\s+/)).not.toContain('max-h-64');
+	});
+
+	it('the next question opens closed again', async () => {
 		i18n.setLocale('de');
 		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
 		await settle();
