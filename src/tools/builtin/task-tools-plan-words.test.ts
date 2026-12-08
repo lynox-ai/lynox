@@ -14,7 +14,7 @@ import { testAuditLog } from '../../../tests/helpers/audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
 import { WAIT_EXPIRED_RESULT, WORKER_NOTICES } from '../../core/worker-notices.js';
 import { MandateEnds } from '../../core/mandate-ends.js';
-import { PAUSED_DONE_WORKFLOW_FIRST, setPlanPauseForTests } from '../../core/plan-pause.js';
+import { PAUSED_DONE_ITS_WORKFLOW_FIRST, PAUSED_DONE_WORKFLOW_FIRST, setPlanPauseForTests } from '../../core/plan-pause.js';
 
 /**
  * What a person with access reads of a plan through the chat tools (`task_list`, `task_update`)
@@ -133,10 +133,13 @@ describe('the chat tools and a plan whose words come from a chat the reader may 
     expect(hidden).toContain(`p-paused-done ${UNSHARED}`);
     expect(pausedCase(hidden)).toContain('completed, and paused');
     // The case read with the workflow, as the plan read whole reads it; without it, the condition (`unknown`).
+    expect(lineOf(list, 'p-paused-twin')).toContain('p-paused-twin Title of p-paused-twin');
     expect(pausedCase(hidden)).toBe(pausedCase(lineOf(list, 'p-paused-twin')));
+    expect(pausedCase(hidden)).toContain(PAUSED_DONE_ITS_WORKFLOW_FIRST);
     expect(pausedCase(hidden)).not.toContain(PAUSED_DONE_WORKFLOW_FIRST);
     const refused = await taskUpdateTool.handler({ task_id: 'p-paused-done', title: 'Renamed' }, agent(IDA));
     expect(refused).toContain('completed, and paused');
+    expect(refused).toContain(PAUSED_DONE_ITS_WORKFLOW_FIRST);
     expect(refused).toBe(await taskUpdateTool.handler({ task_id: 'p-paused-twin', title: 'Renamed' }, agent(IDA)));
     expect(refused).not.toContain('FX-wim');
     expect(list).not.toContain('FX-wim');
