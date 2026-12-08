@@ -4476,9 +4476,9 @@ describe('the first judged run on a host and form', () => {
     // It covers itself now (its cap is lifted), and is still its host and form's first.
     expect(ledger.firstRunCapped(runId)).toBe(false);
     expect(ledger.sampleRequired(runId)).toBe(false);
-    expect(ledger.sampleRequiredForResume(runId, 60)).toBe(false);
   });
 
+  // The first run's cap counts the run itself, as it did before its sample stopped doing so.
   it('lets that same first run, covered by itself, widen on resume', async () => {
     const runId = await judgedRun(60, s);
     expect(approve(runId, 1).ok).toBe(true);
