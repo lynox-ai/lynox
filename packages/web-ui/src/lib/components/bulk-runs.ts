@@ -857,8 +857,9 @@ export const BULK_KEY_PARTS_MAX = 256;
  *  390 px screen leaves the value column when the target's column gives up its room. */
 export const BULK_FIELD_PART_WHOLE_MAX = 24;
 
-/** Characters a monospace font draws two columns wide: East Asian wide and fullwidth forms, and emoji. */
-const WIDE_CHAR = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F300}-\u{1F64F}\u{1F900}-\u{1F9FF}\u{20000}-\u{3FFFD}]/u;
+/** Characters a monospace font may draw two columns wide: East Asian wide and fullwidth forms, emoji and
+ *  the symbol blocks around them. Counting a narrow one twice only lets its part break a little sooner. */
+const WIDE_CHAR = /[\u1100-\u115F\u2600-\u27BF\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F000}-\u{1FAFF}\u{20000}-\u{3FFFD}]/u;
 
 /** Whether a part of a field's own name stays whole in its box: its width in monospace columns, a wide
  *  character counted twice, is at most {@link BULK_FIELD_PART_WHOLE_MAX}. */
@@ -1279,14 +1280,14 @@ const WOOCOMMERCE_FIELD_KEYS: Readonly<Record<string, string>> = {
 	categories: 'bulk.field.woocommerce.categories',
 };
 
-/** Whether a run writes WooCommerce products: its list reads WooCommerce, or its probe is a WooCommerce
- *  product's address, or every target the page has is one. A run that mixes products with other
- *  resources of the shop keeps the raw names, so a label never stands for a field of something that is
- *  not a product. WooCommerce runs on the shop's own host, so the host cannot tell. */
-export function bulkIsWooRun(listForm: string | null | undefined, probeKey: string | undefined, keys: readonly string[]): boolean {
-	if (listForm === 'woocommerce') return true;
-	if (probeKey !== undefined && bulkWooProductId(probeKey) !== null) return true;
-	return keys.length > 0 && keys.every((k) => bulkWooProductId(k) !== null);
+/** Whether a field belongs to a WooCommerce product, decided for each address on its own: the run's
+ *  list reads WooCommerce (it lists products only), or the address is exactly a product's. Without an
+ *  address (a list of the run's fields as a whole), only the list form says so. A run that writes a
+ *  product and a category labels the product's fields and keeps the category's raw, and nothing the
+ *  page has loaded changes how a field already shown reads. WooCommerce runs on the shop's own host,
+ *  so the host cannot tell. */
+export function bulkIsWooRun(listForm: string | null | undefined, key: string | undefined): boolean {
+	return listForm === 'woocommerce' || (key !== undefined && bulkWooProductId(key) !== null);
 }
 
 /** The i18n key of a field's readable name on this host, or null: the field is then shown by its own
@@ -2280,7 +2281,8 @@ const BULK_INVALID_SUPPORT: Readonly<Record<string, string>> = {
 /** What the owner reads under a target lynox leaves out: on a Shopify run what is wrong, that
  *  lynox does not change it, and the next step; elsewhere a reason without a sentence of its own
  *  by its code and the step every run has. Unknown (not yet loaded) reads as managed, as the halt
- *  sentences do. */
+ *  sentences do. It knows a Shopify store's field names only; the run page names a WooCommerce
+ *  run's fields through its own field-name box. */
 export function bulkInvalidText(
 	reason: string, shopify: boolean, managed: boolean | null, i18n: BulkI18n,
 	/** With `secret_in_context`: the field that held it, and whether the run is a data-store run's.

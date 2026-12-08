@@ -264,18 +264,17 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldNamesText('shop.example.com', ['name', 'meta_data'], label, true)).toBe('<bulk.field.woocommerce.name>, meta_data');
 	});
 
-	it('knows a WooCommerce run by its list form, its probe, or every target being a product, not by its host', () => {
+	it('knows a WooCommerce product by the list form or its own address, not by its host', () => {
 		const P = (n: number): string => `https://shop.example.com/wp-json/wc/v3/products/${String(n)}`;
-		expect(bulkIsWooRun('woocommerce', undefined, [])).toBe(true);
-		expect(bulkIsWooRun(null, P(11), [])).toBe(true);
-		expect(bulkIsWooRun(null, undefined, [P(11), 'https://shop.example.com/sub/wp-json/wc/v3/products/12/'])).toBe(true);
-		// A run that also writes something that is not a product keeps the raw names, whichever target comes first.
-		expect(bulkIsWooRun(null, undefined, [P(11), 'https://shop.example.com/wp-json/wc/v3/products/categories/3'])).toBe(false);
-		expect(bulkIsWooRun(null, undefined, ['https://shop.example.com/wp-json/wp/v2/users/1', P(11)])).toBe(false);
-		expect(bulkIsWooRun(null, P(11) + '/variations/3', [])).toBe(false);
-		expect(bulkIsWooRun('shopify', 'gid://shopify/Product/1', ['gid://shopify/Product/1'])).toBe(false);
-		expect(bulkIsWooRun(null, undefined, [])).toBe(false);
-		expect(bulkIsWooRun(null, 'not a url', ['not a url'])).toBe(false);
+		expect(bulkIsWooRun('woocommerce', undefined)).toBe(true);
+		expect(bulkIsWooRun('woocommerce', 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(true);
+		expect(bulkIsWooRun(null, P(11))).toBe(true);
+		expect(bulkIsWooRun(undefined, 'https://shop.example.com/sub/wp-json/wc/v3/products/12/')).toBe(true);
+		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
+		expect(bulkIsWooRun(null, P(11) + '/variations/3')).toBe(false);
+		expect(bulkIsWooRun('shopify', 'gid://shopify/Product/1')).toBe(false);
+		expect(bulkIsWooRun(null, undefined)).toBe(false);
+		expect(bulkIsWooRun(null, 'not a url')).toBe(false);
 	});
 
 	it('keeps a field name\'s part whole up to the cap in monospace columns, a wide character counted twice', () => {
@@ -284,6 +283,10 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldPartWhole('\u5024'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2))).toBe(true);
 		expect(bulkFieldPartWhole('\u5024'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
 		expect(bulkFieldPartWhole('\uFF21'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		// Emoji outside the faces block, and the symbols around them, count twice as well.
+		expect(bulkFieldPartWhole('\u{1F680}'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\u{1FA70}'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\u2705'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
 	});
 
 	it('joins readable names, and shows a field of its own name with its hidden characters', () => {

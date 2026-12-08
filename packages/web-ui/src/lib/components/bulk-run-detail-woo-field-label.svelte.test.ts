@@ -120,21 +120,50 @@ describe('a WooCommerce run\'s field names', () => {
 		});
 	});
 
-	it('keeps the raw names on a run that writes a product and something else of the shop', async () => {
+	it('names each target\'s fields by its own address: a product\'s by the shop\'s word, a category\'s raw', async () => {
 		await inLocale('de', async () => {
-			targets = [written(WOO_KEY(11), ['name']), { ...written(`https://${HOST}/wp-json/wc/v3/products/categories/3`, ['name']), seq: 2 }];
+			const category = { ...written(`https://${HOST}/wp-json/wc/v3/products/categories/3`, ['name']), seq: 2 };
+			targets = [written(WOO_KEY(11), ['name']), category];
 			await render();
-			expect(fieldNames()).toEqual(['name:', 'name:']);
-			expect(ownNames()).toEqual(['name', 'name']);
+			expect(fieldNames()).toEqual(['Produktname:', 'name:']);
+			expect(ownNames()).toEqual(['name']);
+			// The same, whichever target the page has first.
+			if (component) unmount(component);
+			target.replaceChildren();
+			targets = [{ ...category, seq: 1 }, { ...written(WOO_KEY(11), ['name']), seq: 2 }];
+			await render();
+			expect(fieldNames()).toEqual(['name:', 'Produktname:']);
 		});
 	});
 
-	it('knows a run by its probe when the target the page has first is not a product', async () => {
+	it('names the probe\'s fields by the probe\'s own address, not by the targets the page has', async () => {
 		await inLocale('de', async () => {
-			run = makeRun({ probe: { key: WOO_KEY(11), fields: ['regular_price'] } });
+			const probe = (key: string): BulkRunDetailData => makeRun({ phase: 'writing', probeConfirmed: false, haltReason: 'probeRequired', haltKey: 'probeRequired', probe: { key, fields: ['regular_price'] } });
+			const explain = (): string => target.querySelector('[data-testid="bulk-probe-explain"]')?.textContent ?? '';
+			run = probe(WOO_KEY(11));
 			targets = [written(`https://${HOST}/wp-json/wc/v3/products/categories/3`, ['regular_price'])];
 			await render();
+			expect(explain()).toContain('Regulärer Preis');
+			expect(fieldNames()).toEqual(['regular_price:']);
+			if (component) unmount(component);
+			target.replaceChildren();
+			run = probe(`https://${HOST}/wp-json/wc/v3/products/categories/3`);
+			targets = [written(WOO_KEY(11), ['regular_price'])];
+			await render();
+			expect(explain()).toContain('regular_price');
+			expect(explain()).not.toContain('Regulärer Preis');
 			expect(fieldNames()).toEqual(['Regulärer Preis:']);
+		});
+	});
+
+	it('keeps a field name\'s wide part from holding its box whole, so the table stays on the screen', async () => {
+		await inLocale('de', async () => {
+			const wide = '\u5024'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1);
+			targets = [written(`https://${HOST}/api/items/11`, [wide])];
+			await render();
+			const part = target.querySelector('[data-testid="bulk-field-own-name"] span');
+			expect(part?.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+			expect(part?.classList.contains('[overflow-wrap:break-word]')).toBe(false);
 		});
 	});
 
