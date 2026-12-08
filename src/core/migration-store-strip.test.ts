@@ -221,6 +221,22 @@ describe('a migration import drops store connections', () => {
     damaged[kind].check(names, after?.oauth_grant);
   });
 
+  it.each([
+    ['oauth key field', { type: 'oauth2', oauth: { client_id_key: { toString: 1 }, client_secret_key: 'C_CSECRET' } }],
+    ['basic-auth key field', { type: 'basic', username_key: { toString: 1 }, password_key: 'C_CSECRET' }],
+  ])('a kept profile with an object, not a name, in its %s does not stop the restore', (_label, auth) => {
+    const src = tmp(); const dst = tmp();
+    mkdirSync(join(src, 'apis'));
+    const crm = { ...plainProfile, auth };
+    writeFileSync(join(src, 'apis', 'crm.json'), JSON.stringify(crm));
+    writeFileSync(join(src, 'apis', 'shop-acme.json'), JSON.stringify(storeProfile('shop-acme')));
+    seedVault(src, SRC_KEY, SECRETS);
+    expect(migrate(src, dst).reconnectStores).toEqual(['shop-acme']);
+    const names = vaultNames(dst);
+    expect(names).not.toContain(accessTokenKey('shop-acme'));
+    expect(names, 'a name the kept profile reads stays').toContain('C_CSECRET');
+  });
+
   /**
    * A symbolic link in `apis/`, or `apis/` itself one, is never written through: the file it
    * points to, outside the data dir, stays byte for byte. It is still read, as the boot reads it,
