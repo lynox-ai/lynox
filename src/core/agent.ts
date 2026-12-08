@@ -82,7 +82,7 @@ import { UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { OwnerKnownReader, OwnerKnownVerdict } from './owner-known-targets.js';
 import { policyNamesHost } from './network-guard.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
-import { CreatedDocuments } from './created-documents.js';
+import { CreatedDocuments, fileIdsInReadText } from './created-documents.js';
 import type { AllowedTargets } from './allowed-targets.js';
 import { providerSearchResults } from './provider-search-results.js';
 import type { ConversationLatch } from './conversation-latch.js';
@@ -517,6 +517,15 @@ export function providerSearchAdmitted(ctx: ToolContext | undefined): boolean {
 /** The name the provider's web search is offered under, and counted under as an external-content
  *  tool of the turn that ran it ({@link holdsProviderSearch}). */
 const PROVIDER_SEARCH_TOOL = 'web_search' as const;
+
+/** Every string in a tool's input, at any depth (bounded), for the addresses it names. */
+function stringsOf(value: unknown, depth = 0): string[] {
+  if (typeof value === 'string') return [value];
+  if (depth > 6 || value === null || typeof value !== 'object') return [];
+  const out: string[] = [];
+  for (const v of Array.isArray(value) ? value : Object.values(value)) out.push(...stringsOf(v, depth + 1));
+  return out;
+}
 
 /** The tools whose write puts text into a document or a spreadsheet: a write to one this
  *  conversation read is asked about although the owner named its ID (`Agent._checkReadBackWrite`).
@@ -5202,12 +5211,19 @@ export class Agent implements IAgent {
    * call too: it may have taken in part of the file. A declaration that throws notes nothing.
    */
   private _noteDocumentRead(tool: ToolEntry | undefined, input: unknown): void {
-    if (tool?.documentRead === undefined) return;
-    try {
-      this.createdDocuments.noteRead(tool.documentRead(input as never));
-    } catch {
-      // The declaration names nothing.
+    if (tool === undefined) return;
+    if (tool.documentRead !== undefined) {
+      try {
+        this.createdDocuments.noteRead(tool.documentRead(input as never));
+      } catch {
+        // The declaration names nothing.
+      }
+      return;
     }
+    // Any other tool that takes content in from outside (a fetch, the shell, a page read): every
+    // Google file an address in its input fetches (`fileIdsInReadText`).
+    if (!Agent.DIRECT_INGEST_TOOLS.has(tool.definition.name)) return;
+    for (const text of stringsOf(input)) for (const id of fileIdsInReadText(text)) this.createdDocuments.noteRead(id);
   }
 
   /**
@@ -5575,8 +5591,11 @@ export class Agent implements IAgent {
     // conversation created stays known (`_ownerKnownVerdict`); one the owner did not name is asked
     // about as such, below.
     const only = targets.length === 1 ? targets[0] : undefined;
+    // The instruction of the owner's trigger whose run this is, naming the file word for word, names
+    // it as the place its writes go: a person wrote that for this automation.
     if (writing && foreign.length === 0 && only !== undefined && only.kind === 'document' && READ_BACK_TOOLS.has(tc.name)
-      && !this.createdDocuments.has(only.value) && this.createdDocuments.wasRead(only.value)) {
+      && !this.createdDocuments.has(only.value) && this.createdDocuments.wasRead(only.value)
+      && this.ownerKnown?.namedInInstruction?.(only) !== true) {
       return this._checkReadBackWrite(tc, only.value, filingCall, guardRefuses);
     }
     if (foreign.length === 0) return { origin: { known, allKnown: true } };

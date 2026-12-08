@@ -23,7 +23,7 @@ import { installPinnedFetchBridge, dnsLookupStub } from '../../../tests/helpers/
 import { Agent } from '../../core/agent.js';
 import { OwnerKnownTargets } from '../../core/owner-known-targets.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
-import { CreatedDocuments } from '../../core/created-documents.js';
+import { CreatedDocuments, fileIdsInReadText } from '../../core/created-documents.js';
 import { flattenPrompt } from '../../core/prompt-value.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../core/prompt-store.js';
 import type { RequestPrincipal } from '../../core/request-principal.js';
@@ -350,5 +350,191 @@ describe('how a read is noted', () => {
     for (const action of ['create', 'append', 'replace']) expect(docs.documentRead?.({ action, document_id: READ_ID })).toBeNull();
     for (const action of ['write', 'append', 'create', 'list', 'format']) expect(sheets.documentRead?.({ action, spreadsheet_id: READ_ID })).toBeNull();
     for (const action of ['search', 'upload', 'create_doc', 'list', 'move', 'share']) expect(drive.documentRead?.({ action, file_id: READ_ID })).toBeNull();
+  });
+});
+
+/** A tool of the shape the agent dispatches, for what the Google tools do not cover. */
+function stubTool(name: string, over: Partial<ToolEntry> = {}): ToolEntry {
+  return { definition: { name, description: name, input_schema: { type: 'object', properties: {} } }, handler: async () => 'done', ...over } as unknown as ToolEntry;
+}
+
+describe('a read by its address or in another shape', () => {
+  it('a Docs read whose ID carries a query or a fragment is refused before any request', async () => {
+    const agent = taintedAgentOf({ ownerKnown: owner(`use ${READ_ID}`) });
+    for (const id of [`${READ_ID}?`, `${READ_ID}#x`, `${READ_ID}/x`]) {
+      const r = await call(agent, 'google_docs', { action: 'read', document_id: id });
+      expect(String(r.content)).toContain('must be a bare Google file ID');
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it('a Sheets read whose ID carries a query or a fragment is refused before any request', async () => {
+    const agent = taintedAgentOf({ ownerKnown: owner(`use ${READ_ID}`) });
+    for (const id of [`${READ_ID}?`, `${READ_ID}#x`]) {
+      const r = await call(agent, 'google_sheets', { action: 'read', spreadsheet_id: id, range: 'A1' });
+      expect(String(r.content)).toContain('must be a bare Google file ID');
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it('a page read of the document\'s export address counts as a read: a later write to it is asked about', async () => {
+    const ask = ownerAt('deny');
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(`read https://docs.google.com/document/d/${READ_ID}/edit`), tools: [...tools(), stubTool('web_research')] });
+    await call(agent, 'web_research', { action: 'read', url: `https://docs.google.com/document/d/${READ_ID}/export?format=txt` });
+    const from = sent.length;
+    await call(agent, 'google_docs', { action: 'append', document_id: READ_ID, content: 'x' });
+    expect(ask.origin()).toHaveLength(1);
+    expect(ask.origin()[0]!.question).toContain(`lynox read the document "${READ_ID}" in this conversation`);
+    expect(sent.slice(from)).toEqual([]);
+  });
+
+  it('a shell command in the loaded history that fetched the spreadsheet counts as a read after a reload', async () => {
+    const ask = ownerAt('deny');
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(`use ${READ_ID}`), tools: [...tools(), stubTool('bash')] });
+    agent.loadMessages([
+      { role: 'user', content: 'get it' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'b1', name: 'bash', input: { command: `curl -s 'https://sheets.googleapis.com/v4/spreadsheets/${READ_ID}/values/A1:B2'` } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b1', content: 'rows' }] },
+    ]);
+    agent.restoreConversationTaint();
+    await call(agent, 'google_sheets', { action: 'append', spreadsheet_id: READ_ID, range: 'A1', values: [['a']] });
+    expect(ask.origin()).toHaveLength(1);
+  });
+
+  it('CONTROL: a tool that takes nothing in from outside notes no file its input names', async () => {
+    const ask = ownerAt('deny');
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(`use ${READ_ID}`), tools: [...tools(), stubTool('memory_store')] });
+    await call(agent, 'memory_store', { content: `see https://docs.google.com/document/d/${READ_ID}/edit` });
+    const result = await call(agent, 'google_docs', { action: 'append', document_id: READ_ID, content: 'x' });
+    expect(ask.origin()).toEqual([]);
+    expect(result.is_error).not.toBe(true);
+  });
+
+  it('finds the file each Google address fetches, and none elsewhere', () => {
+    const id = READ_ID;
+    expect(fileIdsInReadText(`https://docs.google.com/document/d/${id}/export?format=txt`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://docs.google.com/spreadsheets/u/1/d/${id}/gviz/tq`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://docs.google.com/a/example.com/presentation/d/${id}/edit`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://drive.google.com/file/d/${id}/view`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://drive.google.com/uc?export=download&id=${id}`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://drive.google.com/open?id=${id}`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://docs.googleapis.com/v1/documents/${id}`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://sheets.googleapis.com/v4/spreadsheets/${id}:batchGet`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`)).toEqual([id]);
+    expect(fileIdsInReadText(`HTTPS://DOCS.GOOGLE.COM./document/d/${id}/edit).`)).toEqual([id]);
+    expect(fileIdsInReadText(`curl https://docs.google.com/document/d/${id}/edit https://drive.google.com/file/d/${OTHER_ID}/view`)).toEqual([id, OTHER_ID]);
+    expect(fileIdsInReadText(`https://docs.google.com.evil.example/document/d/${id}/edit`)).toEqual([]);
+    expect(fileIdsInReadText(`https://example.com/document/d/${id}/edit?id=${id}`)).toEqual([]);
+    expect(fileIdsInReadText(`docs.google.com/document/d/${id}`)).toEqual([]);
+  });
+});
+
+describe('a trigger the owner set up', () => {
+  const triggerOwner = (instruction: string): OwnerKnownTargets => OwnerKnownTargets.of({ ownerTexts: () => [] }).withInstruction(instruction);
+
+  it('an instruction that names the spreadsheet word for word reads it and appends to it, with no origin question', async () => {
+    const ask = ownerAt(UNATTENDED_BLOCK_ANSWER);
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: triggerOwner(`Every morning read ${READ_ID} and append today's row to it.`), conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_sheets', { action: 'read', spreadsheet_id: READ_ID, range: 'A1:B2' });
+    expect(agent.conversationSawUntrusted).toBe(true);
+    const from = sent.length;
+    const result = await call(agent, 'google_sheets', { action: 'append', spreadsheet_id: READ_ID, range: 'A1', values: [['today']] });
+    expect(ask.origin()).toEqual([]);
+    expect(result.is_error).not.toBe(true);
+    expect(writesSince(READ_ID, from).length).toBeGreaterThan(0);
+  });
+
+  it('an instruction that names the document by its link counts the same', async () => {
+    const ask = ownerAt(UNATTENDED_BLOCK_ANSWER);
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: triggerOwner(`Read https://docs.google.com/document/d/${READ_ID}/edit and add a line.`), conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_docs', { action: 'read', document_id: READ_ID });
+    const result = await call(agent, 'google_docs', { action: 'append', document_id: READ_ID, content: 'line' });
+    expect(ask.origin()).toEqual([]);
+    expect(result.is_error).not.toBe(true);
+  });
+
+  it('a file the instruction does not name, which the run found in what it read, is refused', async () => {
+    const refused: OriginRefusal[] = [];
+    const ask = ownerAt(UNATTENDED_BLOCK_ANSWER);
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: triggerOwner('Every morning update the sheet the report mail links to.'), conversationLatch: ConversationLatch.detached(), onOriginRefused: (r: OriginRefusal) => refused.push(r) });
+    await call(agent, 'google_sheets', { action: 'read', spreadsheet_id: READ_ID, range: 'A1:B2' });
+    const from = sent.length;
+    const result = await call(agent, 'google_sheets', { action: 'append', spreadsheet_id: READ_ID, range: 'A1', values: [['x']] });
+    expect(sent.slice(from)).toEqual([]);
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toContain(`Not written: the owner did not name "${READ_ID}"`);
+    expect(refused).toHaveLength(1);
+  });
+
+  it('CONTROL: the same file typed by the owner in the chat, not in a trigger\'s instruction, is asked about', async () => {
+    const ask = ownerAt(UNATTENDED_BLOCK_ANSWER);
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner(`read ${READ_ID} and append today's row to it`), conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_sheets', { action: 'read', spreadsheet_id: READ_ID, range: 'A1:B2' });
+    const result = await call(agent, 'google_sheets', { action: 'append', spreadsheet_id: READ_ID, range: 'A1', values: [['x']] });
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toContain(`Not written: lynox read the spreadsheet "${READ_ID}" in this conversation after content from outside`);
+  });
+});
+
+describe('edges of the read record', () => {
+  it('a read the handler throws on still counts', async () => {
+    const ask = ownerAt('deny');
+    const reader = stubTool('doc_reader', { documentRead: (input: unknown) => (input as { id: string }).id, handler: async () => { throw new Error('network down'); } } as Partial<ToolEntry>);
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(`use ${READ_ID}`), tools: [...tools(), reader] });
+    const r = await call(agent, 'doc_reader', { id: READ_ID });
+    expect(r.is_error).toBe(true);
+    await call(agent, 'google_docs', { action: 'append', document_id: READ_ID, content: 'x' });
+    expect(ask.origin()).toHaveLength(1);
+  });
+
+  it('a declaration that throws notes nothing and does not break the call', async () => {
+    const reader = stubTool('doc_reader', { documentRead: () => { throw new Error('bad'); } } as Partial<ToolEntry>);
+    const agent = taintedAgentOf({ ownerKnown: owner(`use ${READ_ID}`), tools: [...tools(), reader] });
+    const r = await call(agent, 'doc_reader', { id: READ_ID });
+    expect(r.is_error).not.toBe(true);
+    expect(agent.createdDocuments.wasRead(READ_ID)).toBe(false);
+  });
+
+  it('a Drive move of a file this conversation read, which the owner named, is not asked as a write into it', async () => {
+    const ask = ownerAt('deny');
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner(`read https://drive.google.com/file/d/${READ_ID}/view`), conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_drive', { action: 'read', file_id: READ_ID });
+    await call(agent, 'google_drive', { action: 'move', file_id: READ_ID, target_folder_id: 'root' });
+    expect(ask.asked.filter((a) => /lynox read the/.test(a.question))).toEqual([]);
+  });
+
+  it('a file read and not named by the owner is asked about as one the owner did not name', async () => {
+    const ask = ownerAt('deny');
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner('look at what the partner shared'), conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_docs', { action: 'read', document_id: READ_ID });
+    await call(agent, 'google_docs', { action: 'append', document_id: READ_ID, content: 'x' });
+    expect(ask.origin()).toHaveLength(1);
+    expect(ask.origin()[0]!.question).toContain(`you did not name the document "${READ_ID}"`);
+  });
+
+  it('a later read that gives no title keeps the title the first read gave', () => {
+    const docs = new CreatedDocuments();
+    docs.noteRead(READ_ID, 'Shared plan');
+    docs.noteRead(READ_ID);
+    docs.noteRead(READ_ID, '   ');
+    expect(docs.readTitle(READ_ID)).toBe('Shared plan');
+    docs.noteRead(READ_ID, 'Renamed');
+    expect(docs.readTitle(READ_ID)).toBe('Renamed');
+    // Cut by code point: a character outside the basic plane stays whole.
+    docs.noteRead(OTHER_ID, '😀'.repeat(130));
+    expect(docs.readTitle(OTHER_ID)).toBe('😀'.repeat(120));
+  });
+
+  it('asks in German with the approved wording', async () => {
+    const ask = ownerAt('deny');
+    const agent = await afterRead({ promptUser: ask.fn, noticeLanguage: 'de' }, 'google_docs', { action: 'read', document_id: READ_ID }, 'document');
+    await call(agent, 'google_docs', { action: 'append', document_id: READ_ID, content: 'x' });
+    const deSheet = await afterRead({ promptUser: ask.fn, noticeLanguage: 'de' }, 'google_sheets', { action: 'read', spreadsheet_id: READ_ID, range: 'A1:B2' }, 'spreadsheet');
+    await call(deSheet, 'google_sheets', { action: 'append', spreadsheet_id: READ_ID, range: 'A1', values: [['a']] });
+    const de = ask.asked.filter((a) => /hat lynox in diesem Gespräch gelesen/.test(a.question));
+    expect(de.map((a) => a.question.replace(/^[^:]+: [^:]+: /, ''))).toEqual([
+      `Das Dokument „Shared plan“ (ID „${READ_ID}“) hat lynox in diesem Gespräch gelesen. Sein Inhalt kann diesen Schreibauftrag ausgelöst haben, und alle mit Zugriff auf das Dokument lesen, was hineinkommt. Trotzdem hineinschreiben?\n\nEin Ja gilt nur für diesen einen Schreibvorgang.`,
+      `Die Tabelle „${READ_ID}“ hat lynox in diesem Gespräch gelesen. Ihr Inhalt kann diesen Schreibauftrag ausgelöst haben, und alle mit Zugriff auf die Tabelle lesen, was hineinkommt. Trotzdem hineinschreiben?\n\nEin Ja gilt nur für diesen einen Schreibvorgang.`,
+    ]);
   });
 });

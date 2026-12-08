@@ -1,4 +1,5 @@
 import type { ToolEntry, IAgent, PromptText } from '../../types/index.js';
+import { isFileId } from '../../core/created-documents.js';
 import { currentCallSignal } from '../../core/call-connection.js';
 import type { GoogleAuth } from './google-auth.js';
 import { SCOPES } from './google-auth.js';
@@ -539,6 +540,9 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
 
 async function handleRead(auth: GoogleAuth, input: SheetsInput): Promise<string> {
   if (!input.spreadsheet_id) return 'Error: "spreadsheet_id" is required for action "read".';
+  // Put into the address as given: a path, a dot segment, a query or a fragment in it would reach
+  // the file under an ID the conversation does not note as read.
+  if (!isFileId(input.spreadsheet_id)) return 'Error: "spreadsheet_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.';
   if (!input.range) return 'Error: "range" is required for action "read".';
 
   const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}`;

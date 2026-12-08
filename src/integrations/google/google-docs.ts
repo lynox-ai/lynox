@@ -1,4 +1,5 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
+import { isFileId } from '../../core/created-documents.js';
 import { currentCallSignal } from '../../core/call-connection.js';
 import type { GoogleAuth } from './google-auth.js';
 import { SCOPES } from './google-auth.js';
@@ -185,6 +186,9 @@ export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<Docs
 
 async function handleRead(auth: GoogleAuth, input: DocsInput, agent: IAgent): Promise<string> {
   if (!input.document_id) return 'Error: "document_id" is required for action "read".';
+  // Put into the address as given: a path, a dot segment, a query or a fragment in it would reach
+  // the file under an ID the conversation does not note as read.
+  if (!isFileId(input.document_id)) return 'Error: "document_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.';
 
   const response = await docsFetch(auth, `${DOCS_BASE}/${input.document_id}`, { signal: currentCallSignal() ?? null });
   if (!response.ok) {
