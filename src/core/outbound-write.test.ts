@@ -856,8 +856,8 @@ describe('isOutboundEffectFieldWrite', () => {
     // One rule for a part's header block, not a list of forms: each line is the strict
     // Content-Disposition or a bare Content-Type, split at CRLF only. Anything else is unread.
     ['a line without a colon after a strict part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n; name=status\r\n\r\ncompleted\r\n--x--'],
-    ['a line opening with a form feed after a strict part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\f; name=status\r\n\r\ncompleted\r\n--x--'],
-    ['a line opening with a vertical tab after a strict part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\v; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a line in no strict form, opening with a form feed', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\f; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a line in no strict form, opening with a vertical tab', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\v; name=status\r\n\r\ncompleted\r\n--x--'],
     ['a second name in the same part header', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a part header block with a fifth form no rule names', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nX-Foo: bar\r\n\r\ncompleted\r\n--x--'],
     ['a NUL in a part name', ORDER, '--x\r\nContent-Disposition: form-data; name="status\u0000x"\r\n\r\ncompleted\r\n--x--'],
@@ -865,8 +865,19 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a part header in the content of another part', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\n--x\nContent-Disposition: form-data; name="status"\n\ncompleted\r\n--x--'],
     ['a part header behind a preamble', ORDER, 'note\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a multipart body without its closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted'],
+    // A reader that cuts a long line, or takes the last `name=` in it, reads the same name.
+    ['a part header padded so a 5 KB line cut falls inside the name', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="status:x"\r\n\r\ncompleted\r\n--x--`],
+    ['a part header padded so the cut falls inside the name, its colon in the file name', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="statusx"; filename="a:b"\r\n\r\ncompleted\r\n--x--`],
+    ['two spaces after the colon of a part header', ORDER, '--x\r\nContent-Disposition:  form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a second name inside the quoted part name', ORDER, '--x\r\nContent-Disposition: form-data; name="a; name=status"\r\n\r\ncompleted\r\n--x--'],
+    ['a part name with a character outside the strict set', ORDER, '--x\r\nContent-Disposition: form-data; name="stat-us"\r\n\r\ncompleted\r\n--x--'],
+    ['a file name with a semicolon', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; filename="a; name=status"\r\n\r\ncompleted\r\n--x--'],
+    // Each Content-Disposition in the body is a header line that was read, or the body is not.
+    ['a part header after the closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x--\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a boundary that is the word itself', ORDER, '--content-disposition\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--content-disposition--'],
+    ['a delimiter that opens a longer line', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--xy\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a strict part named status beside an ordinary one', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--\r\n'],
-    ['a strict part named with an escape', ORDER, '--x\r\nContent-Disposition: form-data; name="st%61tus"\r\n\r\ncompleted\r\n--x--'],
+    ['a part name with an escape, which the strict form does not take', ORDER, '--x\r\nContent-Disposition: form-data; name="st%61tus"\r\n\r\ncompleted\r\n--x--'],
     // WordPress decodes a path once more when its rewrite does not match it as sent.
     ['a doubly encoded route under another prefix', 'https://shop.example.com/ap%69/wc%252Fv3%252Forders%252F5', '{"status":"completed"}'],
     // WordPress dispatches by `rest_route` over the path.
@@ -905,6 +916,20 @@ describe('isOutboundEffectFieldWrite', () => {
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\nx\r\n--x--')).toBe(false);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF\r\n--x--\r\n')).toBe(false);
     expect(isOutboundEffectFieldWrite('https://api.example.com/v1/files', 'POST', "--x\r\nContent-Disposition: form-data; name='status'\r\n\r\nx\r\n--x--")).toBe(false);
+  });
+
+  it('holds a part a server cuts at another boundary than the first line names', () => {
+    const body = '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\n--y\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--';
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', body, { 'Content-Type': 'multipart/form-data; boundary=y' })).toBe(true);
+  });
+
+  it('reads a body as multipart only under a multipart type, or with no Content-Type', () => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    const form = 'description=see+the+Content-Disposition+header';
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form, { 'Content-Type': 'application/x-www-form-urlencoded' })).toBe(false);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form, { 'Content-Type': 'Multipart/Form-Data; boundary=x' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form, {})).toBe(true);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', form)).toBe(true);
   });
 
   it('holds nothing for a doubly encoded path off WordPress', () => {

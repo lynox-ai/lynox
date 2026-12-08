@@ -91,11 +91,6 @@ function isOverrideFieldName(key: string): boolean {
   });
 }
 
-/** `text` with its `%XX` escapes read, the way a form or multipart parser reads a name. */
-function percentDecoded(text: string): string {
-  return text.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-}
-
 /**
  * Whether a body that does not parse as JSON holds `_method` as a key: `"_method":`, once its
  * `\uXXXX` escapes are read. A value or a longer name that only contains the word is not one.
@@ -168,12 +163,18 @@ function multipartNamesMethod(body: string): boolean {
 }
 
 /**
- * The two forms a line of a part's header block may have to be read here: a Content-Disposition
- * with exactly one `name="…"` and an optional `filename="…"`, or a bare Content-Type. Names hold
- * no quote, backslash or control character.
+ * The two forms a line of a part's header block may have to be read here, each spelled one way:
+ * `Content-Disposition: form-data; name="<name>"`, with an optional `; filename="<file>"`, or
+ * `Content-Type: <type>/<subtype>`. One space after the colon and after each `;`, nothing else.
+ * A name is letters, digits, `_` and brackets, the characters WooCommerce's and WordPress's field
+ * names are made of (`meta_data[0][key]`); a file name holds no `;`, `=`, `:`, quote, backslash
+ * or control character. So a reader that cuts the line, or takes the last `name=` in it, reads
+ * the same name. Anything else is not read ({@link multipartParts}).
  */
-const STRICT_PART_DISPOSITION = /^content-disposition:[ \t]*form-data[ \t]*;[ \t]*name="([^"\\\x00-\x1f\x7f]*)"(?:[ \t]*;[ \t]*filename="[^"\\\x00-\x1f\x7f]*")?[ \t]*$/i;
-const STRICT_PART_TYPE = /^content-type:[ \t]*[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+[ \t]*$/i;
+const STRICT_PART_DISPOSITION = /^content-disposition: form-data; name="([a-z0-9_[\]]{1,128})"(?:; filename="[^;=:"\\\x00-\x1f\x7f]{0,255}")?$/i;
+const STRICT_PART_TYPE = /^content-type: [a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,64}$/i;
+/** The longest header line read: far below the 5 KB a PHP server reads a line in. */
+const PART_HEADER_LINE_MAX = 1024;
 /** A first line `--<boundary>`, the boundary in RFC 2046's characters. */
 const FIRST_BOUNDARY = /^--([0-9a-z'()+_,./:=?-]{1,70})\r\n/i;
 const PART_DISPOSITION_WORD = /content-disposition/i;
@@ -186,10 +187,9 @@ const PART_DISPOSITION_WORD = /content-disposition/i;
  * strongest method) as set. The strict shape:
  * - the body opens with `--<boundary>` and CRLF, and each part ends at CRLF `--<boundary>`; the
  *   last delimiter is followed by `--`;
- * - each header block ends at the first empty line, its lines are split at CRLF only and each is
- *   exactly {@link STRICT_PART_DISPOSITION} or {@link STRICT_PART_TYPE}: any other line (a folded
- *   or second-name header, another header, a bare CR or LF, a NUL, a vertical tab or form feed)
- *   makes the body unread.
+ * - each header block ends at the first empty line, its lines are split at CRLF only, none is
+ *   longer than {@link PART_HEADER_LINE_MAX}, and each is exactly {@link STRICT_PART_DISPOSITION}
+ *   or {@link STRICT_PART_TYPE}: any other line makes the body unread.
  * The boundary is the body's own first line, not the Content-Type's: a server that cuts the body
  * at another boundary sees no Content-Disposition this has not read as a strict header line.
  */
@@ -217,12 +217,11 @@ function multipartParts(body: string): { names: string[]; unread: boolean } {
     // segment by two, and the segment's own CRLF by two back.
     let lineAt = start + delimiter.length;
     for (const line of segment.slice(2, end).split('\r\n')) {
-      if (/[\r\n\0\v\f]/.test(line)) return unread;
+      if (line.length > PART_HEADER_LINE_MAX) return unread;
       const disposition = STRICT_PART_DISPOSITION.exec(line);
       if (disposition !== null) {
         readAt.add(lineAt);
-        // As written and with its escapes read: more names than a parser reads, never fewer.
-        names.push(disposition[1]!, percentDecoded(disposition[1]!));
+        names.push(disposition[1]!);
       } else if (!STRICT_PART_TYPE.test(line)) {
         return unread;
       }
@@ -1107,6 +1106,10 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     for (const params of queryReadings(search)) readNamed(params);
   }
   const jsonAlone = declaredJsonAlone(headers);
+  // A server parses a body as multipart only under a multipart type; without a Content-Type it
+  // may guess, so the body is read as one then too.
+  const types = Object.entries(headers ?? {}).filter(([name]) => name.trim().toLowerCase() === 'content-type');
+  const mayBeMultipart = types.length === 0 || types.some(([, value]) => /multipart\//i.test(value));
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
     // The form and multipart readings cost time in the size of the body; a body over the bound is
     // read only as JSON, and only when it is declared as JSON alone. Otherwise it is not read.
@@ -1119,7 +1122,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     if (jsonAlone && parses) continue;
     if (large) { everyField = true; routeUnread = true; continue; }
     for (const params of queryReadings(text)) readNamed(params);
-    const parts = multipartParts(text);
+    const parts = mayBeMultipart ? multipartParts(text) : { names: [], unread: false };
     if (parts.unread) { everyField = true; routeUnread = true; }
     for (const name of parts.names) {
       const names = phpFieldNames(name);
