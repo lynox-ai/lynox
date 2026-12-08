@@ -875,6 +875,17 @@ describe('Engine + Session (Orchestrator)', () => {
       expect(agent()).toBeNull();
     });
 
+    it('hands the language to the agent that sends, where the turn rebuilds the agent first', async () => {
+      const { session } = await createEngineAndSession();
+      const internals = session as unknown as { agent: { writtenIn: unknown }; _registryVersion: unknown };
+      const before = internals.agent;
+      // A tool registry that moved since the agent was built makes the turn rebuild it.
+      internals._registryVersion = -1;
+      await session.run('What should I check before raising my prices by 5 %?');
+      expect(internals.agent).not.toBe(before);
+      expect(internals.agent.writtenIn).toBe('en');
+    });
+
     it('names no language in the marker where the instance has one set: that preference stays the only one', async () => {
       const engine = new Engine({ language: 'fr' } as import('../types/index.js').LynoxConfig);
       await engine.init();
