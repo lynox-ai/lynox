@@ -57,16 +57,6 @@ interface MailSendToolInput {
   } | undefined;
 }
 
-/**
- * Whether the send registers this follow-up once the owner approves the mail (`sendMail`): a
- * positive number of days whose reminder falls on a date, and a reason.
- */
-function sendRegisters(f: { reminder_in_days: number; reason: string }): boolean {
-  const days = f.reminder_in_days;
-  // An endless or too large a number of days gives no date (`recordFollowup` cannot store it).
-  return days > 0 && f.reason !== '' && !Number.isNaN(new Date(Date.now() + days * 86_400_000).getTime());
-}
-
 export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): ToolEntry<MailSendToolInput> {
   return {
     outwardWrite: () => 'send',
@@ -135,7 +125,7 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
 
       const coreInput: SendCoreInput = { to, cc, bcc, subject: input.subject, body: input.body };
       // Whether the mail was filed with a follow-up the send will register: a queue's refusal files
-      // neither, and a follow-up it could not read or would skip is not one.
+      // neither, and the queue stores no follow-up the send would skip (`approvalFollowup`).
       let filed = false;
       if (input.account !== undefined) coreInput.account = input.account;
 
@@ -161,7 +151,7 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
                 trackFollowup: followup,
               },
             });
-            filed = outcome.ok && followup !== null && sendRegisters(followup);
+            filed = outcome.ok && followup !== null;
             return { queued: outcome.message };
           }
           if (!promptUser) return false;
