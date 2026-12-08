@@ -184,17 +184,30 @@ describe('purgeIdleRuns: what stays', () => {
     expect([ledger.isPurged(src), ledger.isPurged(undo)]).toEqual([true, true]);
   });
 
-  it('leaves a family alone while one of its runs may write and names no end to its approval', () => {
+  it('halts a run that may write and names no end to its approval as expired too, as the apply loop counts it', () => {
     const src = writtenLocalRun();
     const undo = plannedUndo(src);
     const ok = ledger.approve(undo, { checksum: ledger.computeChecksum(undo)! });
     if (!ok.ok) throw new Error(ok.reason);
     backdate([src, undo], '2020-01-01T00:00:00.000Z');
     db().prepare('UPDATE bulk_runs SET expires_at = NULL WHERE id = ?').run(undo);
+    expect(ledger.purgeIdleRuns(LATER())).toBe(2);
+    expect(rawRun(undo)).toMatchObject({ phase: 'approved', halt_reason: BULK_HALT_REASONS.expired });
+    expect([ledger.isPurged(src), ledger.isPurged(undo)]).toEqual([true, true]);
+  });
+
+  it('keeps the halt of an expired run where another hold keeps the family this pass', () => {
+    const src = writtenLocalRun();
+    const undo = plannedUndo(src);
+    const ok = ledger.approve(undo, { checksum: ledger.computeChecksum(undo)! });
+    if (!ok.ok) throw new Error(ok.reason);
+    backdate([src, undo], '2020-01-01T00:00:00.000Z');
+    // A second undo of the family that reads now (planned, not halted) holds it.
+    db().prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, source_run_id, created_at)
+      VALUES ('reading', 'h', 'workspace', 'restorable', 'planned', ?, '2020-01-01T00:00:00.000Z')`).run(undo);
     expect(ledger.purgeIdleRuns(LATER())).toBe(0);
+    expect(rawRun(undo)).toMatchObject({ phase: 'approved', halt_reason: BULK_HALT_REASONS.expired });
     expect([ledger.isPurged(src), ledger.isPurged(undo)]).toEqual([false, false]);
-    expect(rawRun(undo)['halt_reason']).toBeNull();
-    expect(rawTargets(src).every((t) => t.target_key !== BULK_PURGED_TARGET_KEY && t['before'] !== null)).toBe(true);
   });
 
   it('halts a run that may write whose approval expired more than 90 days ago, with nothing since, and empties its family', () => {
@@ -810,29 +823,41 @@ describe('the status of an emptied run', () => {
     expect(ledger.getStatus(id)).toMatchObject({ purged: true, phase: 'planned', unread: 0, writeForm: null });
   });
 
+  it('names the deadline while a run of the family may write: the sweep halts it once the family is idle', () => {
+    process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+    const src = writtenLocalRun();
+    const undo = plannedUndo(src);
+    const ok = ledger.approve(undo, { checksum: ledger.computeChecksum(undo)! });
+    if (!ok.ok) throw new Error(ok.reason);
+    const expires = Date.parse(rawRun(undo)['expires_at'] as string);
+    expect(ledger.undoDeadline(src)).toBe(new Date(expires + BULK_IDLE_RETENTION_MS).toISOString());
+  });
+
   it('names no deadline for a run whose family cannot be emptied now', () => {
     process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
     const src = writtenLocalRun();
     expect(ledger.undoDeadline(src)).not.toBeNull();
-    const undo = plannedUndo(src);
-    const ok = ledger.approve(undo, { checksum: ledger.computeChecksum(undo)! });
-    if (!ok.ok) throw new Error(ok.reason);
+    db().prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, source_run_id)
+      VALUES ('reading', 'h', 'workspace', 'restorable', 'planned', ?)`).run(src);
     expect(ledger.undoDeadline(src)).toBeNull();
   });
 });
 
 describe('the planner of an emptied run, once the trail no longer names them', () => {
   const HELPER: RequestPrincipal = { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'grant-1' };
-  const TRAIL_PAST = (): number => Date.now() + AUDIT_RETENTION_MS + DAY;
+  const OLD = '2020-01-01T00:00:00.000Z';
+  /** A day past the time the trail keeps a row, counted from {@link OLD}. */
+  const TRAIL_PAST = (): number => Date.parse(OLD) + AUDIT_RETENTION_MS + DAY;
 
   it('clears a delegated planner\'s address and grant from every run of a family idle longer than the trail keeps a row', () => {
     const src = writtenLocalRun(HELPER);
     const undo = plannedUndo(src);
     db().prepare('UPDATE bulk_runs SET principal = ?, mandate_id = ? WHERE id = ?').run('mandate:helper@example.invalid', 'grant-1', undo);
-    expect(ledger.purgeIdleRuns(LATER())).toBe(2);
+    backdate([src, undo], OLD);
+    expect(ledger.purgeIdleRuns(Date.parse(OLD) + BULK_IDLE_RETENTION_MS + DAY)).toBe(2);
     expect(everyCell()).toContain('helper@example.invalid');
     ledger.purgeIdleRuns(TRAIL_PAST());
-    for (const id of [src, undo]) expect(rawRun(id)).toMatchObject({ principal: BULK_PLANNER_CLEARED, mandate_id: null });
+    for (const id of [src, undo]) expect(rawRun(id)).toMatchObject({ principal: BULK_PLANNER_CLEARED, mandate_id: null, created_by: null });
     expect(everyCell()).not.toContain('helper@example.invalid');
     expect(everyCell()).not.toContain('grant-1');
     // Still a mandate's run, never the owner's: who planned it is gone, not turned into the owner.
@@ -841,29 +866,30 @@ describe('the planner of an emptied run, once the trail no longer names them', (
 
   it('keeps the address while the family\'s last activity is within the time the trail keeps a row', () => {
     const src = writtenLocalRun(HELPER);
+    backdate([src], OLD);
     const now = TRAIL_PAST();
-    expect(ledger.purgeIdleRuns(LATER())).toBe(1);
+    expect(ledger.purgeIdleRuns(Date.parse(OLD) + BULK_IDLE_RETENTION_MS + DAY)).toBe(1);
     // A target of the run was taken back a day inside the trail's time before `now`.
     db().prepare('UPDATE bulk_targets SET undone_at = ? WHERE run_id = ?').run(new Date(now - AUDIT_RETENTION_MS + DAY).toISOString(), src);
     ledger.purgeIdleRuns(now);
-    expect(rawRun(src)).toMatchObject({ principal: 'mandate:helper@example.invalid', mandate_id: 'grant-1' });
+    expect(rawRun(src)).toMatchObject({ principal: 'mandate:helper@example.invalid', mandate_id: 'grant-1', created_by: 't' });
   });
 
   it('leaves an owner\'s run of the same family as it is', () => {
     const src = writtenLocalRun(HELPER);
     const undo = plannedUndo(src);
-    db().prepare('UPDATE bulk_runs SET principal = ?, mandate_id = NULL WHERE id = ?').run('owner', undo);
-    ledger.purgeIdleRuns(LATER());
+    db().prepare('UPDATE bulk_runs SET principal = ?, mandate_id = NULL, created_by = ? WHERE id = ?').run('owner', 'owner-thread', undo);
+    backdate([src, undo], OLD);
     ledger.purgeIdleRuns(TRAIL_PAST());
     expect(rawRun(src)).toMatchObject({ principal: BULK_PLANNER_CLEARED, mandate_id: null });
-    expect(rawRun(undo)).toMatchObject({ principal: 'owner', mandate_id: null });
+    expect(rawRun(undo)).toMatchObject({ principal: 'owner', mandate_id: null, created_by: 'owner-thread' });
   });
 
   it('leaves the owner\'s own run as it is', () => {
     const src = writtenLocalRun();
-    ledger.purgeIdleRuns(LATER());
+    backdate([src], OLD);
     ledger.purgeIdleRuns(TRAIL_PAST());
-    expect(rawRun(src)).toMatchObject({ principal: 'owner', mandate_id: null });
+    expect(rawRun(src)).toMatchObject({ principal: 'owner', mandate_id: null, created_by: 't' });
   });
 
   it('leaves a family that was not emptied as it is, however old', () => {
@@ -883,10 +909,33 @@ describe('the planner of an emptied run, once the trail no longer names them', (
     }
   });
 
+  it('clears under secure_delete, and leaves the connection\'s setting as it found it', () => {
+    const src = writtenLocalRun(HELPER);
+    backdate([src], OLD);
+    expect(ledger.purgeIdleRuns(Date.parse(OLD) + BULK_IDLE_RETENTION_MS + DAY)).toBe(1);
+    db().pragma('secure_delete = OFF');
+    const inner = ledger as unknown as { clearPlanners: (now: number) => void };
+    const original = inner.clearPlanners.bind(ledger);
+    const during: number[] = [];
+    const spy = vi.spyOn(inner, 'clearPlanners').mockImplementation((now) => {
+      during.push(db().pragma('secure_delete', { simple: true }) as number);
+      original(now);
+    });
+    try {
+      ledger.purgeIdleRuns(TRAIL_PAST());
+    } finally {
+      spy.mockRestore();
+    }
+    expect(during).toEqual([1]);
+    expect(rawRun(src)['principal']).toBe(BULK_PLANNER_CLEARED);
+    expect(db().pragma('secure_delete', { simple: true })).toBe(0);
+  });
+
   it('clears once: a second pass changes nothing', () => {
     const src = writtenLocalRun(HELPER);
-    ledger.purgeIdleRuns(LATER());
+    backdate([src], OLD);
     ledger.purgeIdleRuns(TRAIL_PAST());
+    expect(rawRun(src)['principal']).toBe(BULK_PLANNER_CLEARED);
     const once = rawRun(src);
     ledger.purgeIdleRuns(TRAIL_PAST() + DAY);
     expect(rawRun(src)).toEqual(once);
