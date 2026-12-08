@@ -951,6 +951,18 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a customer nested in the legacy API', 'https://shop.example.com/wc-api/v2/customers/5', 'PUT', '{"customer":{"email":"a@example.test"}}'],
       ['a WordPress batch', `${WP}/batch/v1`, 'POST', '{"requests":[{"method":"PUT","path":"/wc/v3/orders/5","body":{"status":"completed"}}]}'],
       ['a WordPress batch behind a rest_route', 'https://shop.example.com/?rest_route=/batch/v1', 'POST', '{"requests":[]}'],
+      // WordPress lets a site rename the prefix the batch route is served under.
+      ['a batch route on a host that does not look like WordPress', 'https://api.example.com/batch/v1', 'POST', '{"requests":[]}'],
+      ['a legacy API resource outside the four the reading names', 'https://shop.example.com/wc-api/v3/coupons/5', 'PUT', '{"coupon":{"amount":"10"}}'],
+      ['a legacy API route with a format suffix', 'https://shop.example.com/wc-api/v3/orders.json', 'PUT', '{"order":{"status":"completed"}}'],
+      // The legacy API also takes its route from query variables, on any path.
+      ['a legacy API route in the query', 'https://shop.example.com/?wc-api-version=3&wc-api-route=/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
+      ['a legacy API route in the query under another path', 'https://shop.example.com/wc-api/v3?wc-api-route=/orders/5', 'POST', '{}'],
+      ['a legacy API route in a percent-encoded query name', 'https://shop.example.com/?wc%2Dapi-version=3&w%2563-api-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a %u-encoded query name', 'https://shop.example.com/?%u0077c-api-route=/orders/5', 'PUT', '{}'],
+      ['a legacy API route in a form body', 'https://shop.example.com/', 'POST', 'wc-api-version=3&wc-api-route=%2Forders%2F5&order%5Bstatus%5D=completed'],
+      ['a legacy API route in a multipart part', 'https://shop.example.com/', 'POST', '--x\r\nContent-Disposition: form-data; name="WC-API-ROUTE"\r\n\r\n/orders/5\r\n--x--'],
+      ['a legacy API route in a JSON key with an escape', 'https://shop.example.com/', 'POST', '{"wc\\u002dapi-route":"/orders/5"}'],
     ] as const)('holds %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(true);
     });
@@ -958,11 +970,19 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a note for the shop only', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"called the customer"}'],
       ['a user name', `${WP}/wp/v2/users/7`, 'POST', '{"name":"Ada"}'],
       ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
-      ['a refund read', `${WP}/wc/v3/orders/5/refunds`, 'GET', undefined],
+      ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
       ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
-      ['a batch route of another version segment', `${WP}/batch/v1/x`, 'POST', '{}'],
+      ['a path below the batch route', `${WP}/batch/v1/x`, 'POST', '{}'],
     ] as const)('holds nothing for %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
+    });
+    // A write under the legacy API's path says what that API does, not only that the route is unclear.
+    it.each([
+      ['an order', 'https://shop.example.com/wc-api/v3/orders/5'],
+      ['a route with a format suffix', 'https://shop.example.com/wc-api/v3/orders.json'],
+      ['a resource outside the four the reading names', 'https://shop.example.com/wc-api/v3/coupons/5'],
+    ] as const)('names the legacy API for a write to %s', (_how, url) => {
+      expect(outboundEffectField(url, { order: { status: 'completed' } })).toMatchObject({ field: null, effect: 'money', says: expect.stringContaining('legacy WooCommerce API') as unknown });
     });
   });
 

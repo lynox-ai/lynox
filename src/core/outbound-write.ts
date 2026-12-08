@@ -1034,19 +1034,21 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
   // Routes next to the ones above that set off the same effects. A refund pays the amount back,
   // by default through the payment gateway; an order action emails the order to the customer; a
-  // note marked for the customer is emailed to them. A WordPress user is the customer's sign-in:
-  // their email, password and role decide access, and an application password is a credential
-  // of its own.
+  // note marked for the customer is emailed to them. A WordPress user, administrators included,
+  // signs in with their email and password, and their role decides what they may do; an
+  // application password is a credential of its own.
   { path: WOO('orders/\\d+/refunds', true), fields: 'any', effect: 'money', says: 'WooCommerce pays this refund back, by default through the payment gateway' },
-  { path: WOO('orders/\\d+/actions/[a-z_]+', true), fields: 'any', effect: 'third_party_mail', says: 'WooCommerce emails the order to the customer' },
+  { path: WOO('orders/\\d+/actions/[a-z_]+', true), fields: 'any', effect: 'third_party_mail', says: 'WooCommerce emails the order, or a message about it, to the customer' },
   { path: WOO('orders/\\d+/notes', true), fields: ['customer_note'], effect: 'third_party_mail', says: 'WooCommerce emails a note marked for the customer to the customer' },
   { path: WP_USERS, fields: ['email', 'password', 'roles'], effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
   { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
-  // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at
-  // the top level of the body one level further in (`{"order":{"status":…}}`, `requests[].body`
-  // under `requests[].path`), which this reading does not follow: every write there counts.
-  { path: /\/wc-api\/v\d+\/(?:orders|customers|webhooks|products)(?:\/.*)?$/, fields: 'any', effect: 'money', says: 'the legacy WooCommerce API takes order, payment, customer and stock fields nested in the body' },
-  { path: /\/batch\/v\d+$/, fields: 'any', effect: 'data_to_third_party', says: 'WordPress runs each request of a batch against the route it names' },
+  // The legacy API (`/wc-api/`) and the batch route take what the entries above read at the top
+  // level of the body one level further in (`{"order":{"status":…}}`, `requests[].body` under
+  // `requests[].path`), which this reading does not follow: every write there counts. The legacy
+  // API is also reached by its query variables on any path (`namesLegacyApi`). The batch route is
+  // matched on every host: WordPress lets a site rename the prefix it serves it under.
+  { path: /\/wc-api(?:\/|$)/, fields: 'any', effect: 'money', says: 'the legacy WooCommerce API sets order status and payment, customer sign-in, webhooks and stock from fields nested in the body' },
+  { path: /\/batch\/v\d+$/, fields: 'any', effect: 'data_to_third_party', says: 'each request of a batch runs against the route it names' },
   { host: 'api.bexio.com', path: /^\/4\.0\/banking\/payments\/[^/]+$/, fields: 'any', effect: 'money', says: 'bexio pays this amount out on this date' },
   { host: 'api.bexio.com', path: /^\/2\.0\/kb_order\/\d+\/repetition$/, fields: 'any', effect: 'money', says: 'bexio invoices this order again on this schedule' },
   // The specification does not say whether a bill's payment runs when the bill is created or
@@ -1205,8 +1207,27 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const wordpress = path === '/' || WORDPRESS_SHAPED.test(decoded) || fields.has('rest_route') ||
     routes.slice(1).some((r) => WORDPRESS_SHAPED.test(r)) ||
     (ambiguous && withinReadingBudget(() => [...serverReadings(parsed.pathname)].some((r) => WORDPRESS_SHAPED.test(r)), () => true));
-  unclear = (unclear || routeUnread) && wordpress;
+  unclear = ((unclear || routeUnread) && wordpress) || namesLegacyApi(url, body);
   return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear, fields, everyField };
+}
+
+/**
+ * `wc-api` anywhere in the URL or a body, in any case, each character as written or escaped
+ * (`%2d`, `%252d`, `%u002d`, `\u002d`). WooCommerce's legacy API takes its route from query
+ * variables of that name on any path, in a query or a form body; the request is not taken apart
+ * to find them, so a value that only mentions the word counts too.
+ */
+const LEGACY_API_WORD = new RegExp(
+  [...'wc-api'].map((c) => {
+    const hex = c.charCodeAt(0).toString(16).padStart(2, '0');
+    return `(?:${c}|%(?:25)*${hex}|%u00${hex}|\\\\u00${hex})`;
+  }).join(''),
+  'i',
+);
+function namesLegacyApi(url: string, body: BodyReadings | undefined): boolean {
+  if (LEGACY_API_WORD.test(url)) return true;
+  for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) if (LEGACY_API_WORD.test(text)) return true;
+  return false;
 }
 
 const isObjectValue = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
