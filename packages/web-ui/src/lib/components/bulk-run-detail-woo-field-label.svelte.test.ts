@@ -106,7 +106,8 @@ describe('a WooCommerce run\'s field names', () => {
 	it('names the rule\'s fields by the list form, and a row by its own address only', async () => {
 		await inLocale('de', async () => {
 			const judged = (listForm: string | null): BulkRunDetailData => makeRun({
-				phase: 'planned', haltKey: 'listed', haltReason: 'engine English', checksum: null, listForm,
+				// A list run halts at its start after the list is read; a run given its targets one by one awaits its start.
+				phase: 'planned', haltKey: listForm === null ? 'awaitingStart' : 'listed', haltReason: 'engine English', checksum: null, listForm,
 				judge: { tier: 'standard', unjudged: 1 }, judgeRuleHash: 'h1', judgeServedBy: { provider: 'anthropic', label: 'Modell' },
 				judgeRule: { rule: 'r', tier: 'standard', schema: { properties: { regular_price: { type: 'string' } } } },
 				list: listForm === null ? null : { state: 'done' }, startDomains: null,
