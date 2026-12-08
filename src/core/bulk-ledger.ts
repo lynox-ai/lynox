@@ -4321,8 +4321,9 @@ export class BulkLedger {
 
   /** Whether the family under `root` is not emptied whatever its age: a run of it reads now
    *  (planned and not halted), or is a started, unapproved judged run (its own 30-day sweep
-   *  deletes that). A run that may write does not hold it: once the family is idle, the sweep
-   *  halts that run first ({@link haltOpenRuns}). */
+   *  deletes that). Both can only be the root: an undo is never planned, and such a root has
+   *  written nothing, so a held family has no undo and no run that may write. A run that may write
+   *  does not hold a family: once it is idle, the sweep halts that run ({@link haltOpenRuns}). */
   private familyHeld(family: readonly string[]): boolean {
     const marks = family.map(() => '?').join(',');
     return this.engineDb.getDb().prepare(
@@ -4425,8 +4426,7 @@ export class BulkLedger {
    * approval has expired: `expires_at` counts as the family's activity, so it lies before the
    * cutoff; one with none (a row from before approvals named an end) counts as expired, as the
    * apply loop counts it. A live loop claims and writes targets, which is activity too, so no run
-   * halted here has had any for as long. The halt stands even where another hold
-   * ({@link familyHeld}) keeps the family from being emptied in this pass.
+   * halted here has had any for as long.
    */
   private haltOpenRuns(family: readonly string[]): void {
     this.engineDb.getDb().prepare(
@@ -4456,8 +4456,14 @@ export class BulkLedger {
       const last = this.familyLastActivity(root);
       return last !== null && last < cutoff;
     };
-    for (const root of new Set(named.map((r) => this.familyRoot(r.id)))) {
+    const done = new Set<string>();
+    for (const { id } of named) {
+      // Until its root is read, a family is named by this run.
+      let root = id;
       try {
+        root = this.familyRoot(id);
+        if (done.has(root)) continue;
+        done.add(root);
         // Read first without a lock: a family still inside the time is passed over without one.
         if (!idle(root)) continue;
         db.transaction((): void => {

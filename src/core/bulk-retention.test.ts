@@ -908,6 +908,56 @@ describe('the planner of an emptied run, once the trail no longer names them', (
     expect(db().pragma('secure_delete', { simple: true })).toBe(0);
   });
 
+  it('logs a family whose read fails by its root, clears the next, and tries it again on the next pass', () => {
+    const first = writtenLocalRun(HELPER);
+    const second = writtenLocalRun(HELPER);
+    backdate([first, second], OLD);
+    expect(ledger.purgeIdleRuns(Date.parse(OLD) + BULK_IDLE_RETENTION_MS + DAY)).toBe(2);
+    const inner = ledger as unknown as { familyLastActivity: (root: string) => number | null };
+    const original = inner.familyLastActivity.bind(ledger);
+    let fail = true;
+    const spy = vi.spyOn(inner, 'familyLastActivity').mockImplementation((root) => {
+      if (fail && root === first) throw new TypeError('broken');
+      return original(root);
+    });
+    const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      ledger.purgeIdleRuns(TRAIL_PAST());
+      expect([rawRun(first)['principal'], rawRun(second)['principal']]).toEqual(['mandate:helper@example.invalid', BULK_PLANNER_CLEARED]);
+      expect(said.mock.calls.map((c) => String(c[0])).join('')).toContain(`planner of the bulk run family ${first} failed`);
+      fail = false;
+      ledger.purgeIdleRuns(TRAIL_PAST());
+      expect(rawRun(first)['principal']).toBe(BULK_PLANNER_CLEARED);
+    } finally {
+      spy.mockRestore();
+      said.mockRestore();
+    }
+  });
+
+  it('logs a run whose family root cannot be read, and clears the other families', () => {
+    const first = writtenLocalRun(HELPER);
+    const second = writtenLocalRun(HELPER);
+    backdate([first, second], OLD);
+    expect(ledger.purgeIdleRuns(Date.parse(OLD) + BULK_IDLE_RETENTION_MS + DAY)).toBe(2);
+    const inner = ledger as unknown as { familyRoot: (runId: string) => string };
+    const original = inner.familyRoot.bind(ledger);
+    const spy = vi.spyOn(inner, 'familyRoot').mockImplementation((runId) => {
+      if (runId === first) throw new TypeError('broken');
+      return original(runId);
+    });
+    const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let log = '';
+    try {
+      ledger.purgeIdleRuns(TRAIL_PAST());
+      log = said.mock.calls.map((c) => String(c[0])).join('');
+    } finally {
+      spy.mockRestore();
+      said.mockRestore();
+    }
+    expect([rawRun(first)['principal'], rawRun(second)['principal']]).toEqual(['mandate:helper@example.invalid', BULK_PLANNER_CLEARED]);
+    expect(log).toContain(`planner of the bulk run family ${first} failed`);
+  });
+
   it('clears once: a second pass changes nothing', () => {
     const src = writtenLocalRun(HELPER);
     backdate([src], OLD);
