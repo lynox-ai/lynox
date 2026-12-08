@@ -490,6 +490,18 @@ describe('a trigger the owner set up', () => {
     expect(refused).toHaveLength(1);
   });
 
+  it('a trigger run whose thread has the file in the owner\'s typed words, but not its instruction, is refused', async () => {
+    const ask = ownerAt(UNATTENDED_BLOCK_ANSWER);
+    const ownerKnown = OwnerKnownTargets.of({ ownerTexts: () => [`read ${READ_ID}`] }).withInstruction('Every morning update the sheet.');
+    const agent = agentOf({ promptUser: ask.fn, ownerKnown, conversationLatch: ConversationLatch.detached() });
+    await call(agent, 'google_sheets', { action: 'read', spreadsheet_id: READ_ID, range: 'A1:B2' });
+    const from = sent.length;
+    const result = await call(agent, 'google_sheets', { action: 'append', spreadsheet_id: READ_ID, range: 'A1', values: [['x']] });
+    expect(sent.slice(from)).toEqual([]);
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toContain(`Not written: lynox read the spreadsheet "${READ_ID}" in this conversation after content from outside`);
+  });
+
   it('CONTROL: the same file typed by the owner in the chat, not in a trigger\'s instruction, is asked about', async () => {
     const ask = ownerAt(UNATTENDED_BLOCK_ANSWER);
     const agent = agentOf({ promptUser: ask.fn, ownerKnown: owner(`read ${READ_ID} and append today's row to it`), conversationLatch: ConversationLatch.detached() });
