@@ -452,7 +452,9 @@
 
 	/** Confirm the probe, then resume with the cap the owner set — against the checksum of the
 	 *  run as this page showed it. The checksum does not cover the probe, so confirming does
-	 *  not move it; a run that changed since it was shown is refused, never resumed. */
+	 *  not move it; a run that changed since it was shown is refused, never resumed. A resume the
+	 *  rate limit refuses after the confirmation was saved says the probe stands and only writing
+	 *  on is to be tried again; pressing the button again confirms nothing twice. */
 	function confirmProbeAndResume(): Promise<void> {
 		return act(async (id) => {
 			if (!run?.checksum) return loadFailedText();
@@ -461,6 +463,7 @@
 			if (!confirmed.ok) return refusalOf(confirmed);
 			if (runId !== id) return null;
 			const r = await post(`/bulk/runs/${encodeURIComponent(id)}/resume`, { checksum: shown, maxTargets });
+			if (r.status === 429) return tf('bulk.probe.confirmed_rate_limited', { button: t('bulk.probe.continue') });
 			return (await reachHopeless(id, r)) ? '' : refusalOf(r);
 		});
 	}

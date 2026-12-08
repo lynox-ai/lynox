@@ -638,6 +638,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.probe.in_total': { de: 'Insgesamt höchstens', en: 'In total at most' },
 	'bulk.probe.targets': { de: 'Ziele', en: 'targets' },
 	'bulk.probe.continue': { de: 'Probe bestätigen und weiterschreiben', en: 'Confirm the probe and keep writing' },
+	'bulk.probe.confirmed_rate_limited': { de: 'Die Probe ist bestätigt, aber der Lauf schreibt noch nicht weiter: zu viele Anfragen in kurzer Zeit. Warte einen Moment und drück dann noch einmal auf „{button}“.', en: 'The probe is confirmed, but the run is not writing yet: too many requests in a short time. Wait a moment, then press “{button}” again.' },
 	'bulk.probe.undo_one': { de: 'Das eine Ziel zurücknehmen', en: 'Take back the one target' },
 	'bulk.start.read_explain': { de: 'lynox liest zuerst jedes Ziel bei {provider}, damit du die Vorschau siehst. Geschrieben wird dabei nichts.', en: 'lynox first reads every target at {provider} so you can see the preview. Nothing is written yet.' },
 	'bulk.start.read': { de: 'Ziele lesen', en: 'Read the targets' },
