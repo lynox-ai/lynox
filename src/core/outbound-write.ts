@@ -1219,7 +1219,8 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
  */
 const LEGACY_API_WORD = new RegExp(
   [...'wc-api'].map((c) => {
-    const hex = c.charCodeAt(0).toString(16).padStart(2, '0');
+    // A letter escaped in either case: `%41` is `A`.
+    const hex = `(?:${[...new Set([c, c.toUpperCase()])].map((l) => l.charCodeAt(0).toString(16).padStart(2, '0')).join('|')})`;
     return `(?:${c}|%(?:25)*${hex}|%u00${hex}|\\\\u00${hex})`;
   }).join(''),
   'i',
