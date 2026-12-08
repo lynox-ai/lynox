@@ -160,8 +160,7 @@ import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
 import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf } from '../core/bulk-ledger.js';
-import { judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
-import { htmlFieldsOfFormName } from '../core/bulk-html.js';
+import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
 import { shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk-write-forms.js';
@@ -11777,7 +11776,7 @@ export class LynoxHTTPApi {
           literal: judgeRule.literal,
           // The read fields that are formatted: only plain text is a source for a literal field,
           // so the page says these confirm nothing (`bulk-literal.ts`).
-          formattedContext: (judgeRule.context ?? []).filter((f) => htmlFieldsOfFormName(status.list === null ? null : ledger.getListRun(params['id']!)?.source.form).includes(f)),
+          formattedContext: formattedContextOf(judgeRule, status.list === null ? null : ledger.getListRun(params['id']!)?.source.form),
         } : {}) } : null,
         judgeRuleHash: judgeRule?.hash ?? null,
         // A rule taken word for word from a saved artifact is not lynox's wording: the page says

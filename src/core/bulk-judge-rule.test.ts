@@ -3,7 +3,7 @@ import { BulkSourceError } from './bulk-plan.js';
 import { validateAgainstSchema } from './llm-helper.js';
 import {
   JUDGE_HTML_OUTPUT_CAP, JUDGE_MAX_AFTER_BYTES, JUDGE_MAX_HTML, JUDGE_MAX_STRING, judgeAfterBound, judgeCallSchema, judgeFields,
-  judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule, SHOPIFY_CONTEXT_FIELDS,
+  judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule, SHOPIFY_CONTEXT_FIELDS, formattedContextOf,
 } from './bulk-judge-rule.js';
 import { htmlFieldsOfFormName } from './bulk-html.js';
 
@@ -228,5 +228,16 @@ describe('normalizeJudgeRule — literal fields need a plain-text source', () =>
   it('takes it with one plain field beside them, and a rule without literal with formatted fields alone', () => {
     expect(normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml', 'tags'], literal: ['weight'] }, opts).literal).toEqual(['weight']);
     expect(normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml'] }, opts).literal).toBeUndefined();
+  });
+});
+
+describe('formattedContextOf — the read fields a start view names as no source for a literal field', () => {
+  it('names the formatted read fields of each list form, and none for a data store or an image list', () => {
+    expect(formattedContextOf({ context: ['descriptionHtml', 'tags'] }, 'shopify')).toEqual(['descriptionHtml']);
+    expect(formattedContextOf({ context: ['descriptionHtml', 'tags'] }, 'shopify_filtered')).toEqual(['descriptionHtml']);
+    expect(formattedContextOf({ context: ['name', 'description', 'short_description'] }, 'woocommerce')).toEqual(['description', 'short_description']);
+    expect(formattedContextOf({ context: ['alt'] }, 'shopify_media')).toEqual([]);
+    expect(formattedContextOf({ context: ['note'] }, null)).toEqual([]);
+    expect(formattedContextOf({}, 'shopify')).toEqual([]);
   });
 });

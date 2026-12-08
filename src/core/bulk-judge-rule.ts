@@ -16,6 +16,7 @@ import { BulkSourceError } from './bulk-plan.js';
 import type { ExtractSchema, ExtractSchemaProperty } from './llm-helper.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { hiddenCharAt } from './hidden-chars.js';
+import { htmlFieldsOfFormName } from './bulk-html.js';
 import { createHash } from 'node:crypto';
 import { isArtifactId, type ArtifactStore } from './artifact-store.js';
 
@@ -483,3 +484,10 @@ function judgeOutputCap(schema: ExtractSchema): number {
 
 /** Output tokens a verdict call with an HTML field may take. */
 export const JUDGE_HTML_OUTPUT_CAP = 16_000;
+
+/** The read fields of a literal rule that are formatted on the run's list form: only plain text is
+ *  a source for a literal field (`bulk-literal.ts`), so the start view says these confirm nothing. */
+export function formattedContextOf(rule: Pick<JudgeRule, 'context'>, form: unknown): string[] {
+  const html = htmlFieldsOfFormName(form);
+  return (rule.context ?? []).filter((f) => html.includes(f));
+}
