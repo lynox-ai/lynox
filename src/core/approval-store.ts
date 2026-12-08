@@ -396,10 +396,10 @@ const FOLLOWUP_MAX_DAYS = 36_500;
  * The follow-up a filing stores for a `track_followup` the model wrote: the fields the reader
  * accepts, or null. A value the reader would refuse is dropped here rather than stored, so it
  * cannot make the whole entry unsendable (an endless number is stored as `null`, which the reader
- * refuses); the send would have skipped such a follow-up too. So is one the send registers
- * nothing for (`sendMail`): no days ahead, too many, or no reason. What this returns is a follow-up
- * the approved send registers; the reader (`isFollowup`) does not check that, so an entry filed
- * before may hold one the send skips.
+ * refuses). So is one the send registers nothing for (`sendMail`: no days ahead, or no reason),
+ * and one more than `FOLLOWUP_MAX_DAYS` ahead, the queue's own limit. What this returns is a
+ * follow-up the approved send registers; the reader (`isFollowup`) does not check that, so an
+ * entry filed before may hold one the send skips.
  */
 export function approvalFollowup(v: unknown): ApprovalFollowup | null {
   if (typeof v !== 'object' || v === null) return null;
