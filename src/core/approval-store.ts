@@ -116,7 +116,8 @@ export interface MailSendPayload {
   /** As it will go out (reflowed). */
   bodyText: string;
   /** The follow-up the model asked for with `track_followup`, in that input's shape, registered
-   *  after the send; null when it asked for none the send registers (`approvalFollowup`). */
+   *  after the send; a filing stores null when it asked for none the send registers
+   *  (`approvalFollowup`). An entry filed before that may hold one the send skips. */
   trackFollowup: ApprovalFollowup | null;
 }
 
@@ -396,8 +397,9 @@ const FOLLOWUP_MAX_DAYS = 36_500;
  * accepts, or null. A value the reader would refuse is dropped here rather than stored, so it
  * cannot make the whole entry unsendable (an endless number is stored as `null`, which the reader
  * refuses); the send would have skipped such a follow-up too. So is one the send registers
- * nothing for (`sendMail`): no days ahead, too many, or no reason. What is stored is a follow-up
- * the approved send registers.
+ * nothing for (`sendMail`): no days ahead, too many, or no reason. What this returns is a follow-up
+ * the approved send registers; the reader (`isFollowup`) does not check that, so an entry filed
+ * before may hold one the send skips.
  */
 export function approvalFollowup(v: unknown): ApprovalFollowup | null {
   if (typeof v !== 'object' || v === null) return null;
