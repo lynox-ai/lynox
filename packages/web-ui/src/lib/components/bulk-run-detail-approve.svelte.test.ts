@@ -3147,6 +3147,27 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
 	});
 
+	it('sends nothing more once the page is gone while a report is out, also for a row the observer names late', async () => {
+		run = judged();
+		let release!: () => void;
+		holds['r1/seen'] = new Promise((r) => { release = r; });
+		await render();
+		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const sendLate = report!;
+		sendLate([{ target: rows[0]!, isIntersecting: true }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		const seen = (): unknown[] => posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body);
+		expect(seen()).toEqual([{ seqs: [1] }]);
+		unmount(component!);
+		component = undefined;
+		sendLate([{ target: rows[1]!, isIntersecting: true }]);
+		release();
+		await new Promise((r) => setTimeout(r, 900));
+		await settle();
+		expect(seen()).toEqual([{ seqs: [1] }]);
+	});
+
 	it('reports nothing for a run without a judge', async () => {
 		run = makeRun({ probeConfirmed: true });
 		await render();

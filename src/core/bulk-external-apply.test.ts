@@ -4502,6 +4502,36 @@ describe('the first judged run on a host and form', () => {
     expect(approve(runId)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
   });
 
+  it('keeps an atomic run whole on resume once the first run is no question', async () => {
+    const runId = await judgedRun(3, s);
+    engineDb.getDb().prepare('UPDATE bulk_runs SET atomic = 1 WHERE id = ?').run(runId);
+    expect(approve(runId).ok).toBe(true);
+    const checksum = ledger.computeChecksum(runId)!;
+    expect(ledger.resume(runId, { checksum, maxTargets: 2 })).toEqual({ ok: false, reason: 'bad_max_targets' });
+    expect(ledger.resume(runId, { checksum, maxTargets: 3 }).ok).toBe(true);
+  });
+
+  it('does not count an earlier run of at most 50 that holds no verdict', async () => {
+    const first = await judgedRun(50, s);
+    expect(approve(first).ok).toBe(true);
+    // No target decided (set by hand): nothing the owner could have seen.
+    engineDb.getDb().prepare('UPDATE bulk_targets SET judged_at = NULL WHERE run_id = ?').run(first);
+    expect(ledger.seenOf(first)).toEqual({ seen: 0, judged: 0 });
+    const second = await judgedRun(60, s);
+    expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+  });
+
+  it('says a run is held only in a phase whose page reports verdicts', async () => {
+    const runId = await judgedRun(60, s);
+    expect(approve(runId, 1).ok).toBe(true);
+    expect(ledger.seenCapped(runId)).toBe(true);
+    for (const phase of ['done', 'aborted']) {
+      engineDb.getDb().prepare('UPDATE bulk_runs SET phase = ? WHERE id = ?').run(phase, runId);
+      expect(ledger.firstRunCapped(runId)).toBe(true);
+      expect(ledger.seenCapped(runId)).toBe(false);
+    }
+  });
+
   // The first run and the probe count the same thing as "this host and form": the keys come from
   // one function, and the probe the ledger confirms is filed under exactly those keys.
   it('keys the first run on the host, method and kind the probe is filed under', async () => {
