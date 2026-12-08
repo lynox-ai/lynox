@@ -58,6 +58,17 @@ describe('planChatUnreadable, the one rule', () => {
     expect(planChatUnreadable(WORKFLOW_PLAN, reads([CLOSED]), grants(reads([CLOSED])), { workflow: { template: true } as unknown as PlannedPipeline })).toBe(false);
   });
 
+  it('judges by the chats a list read for the workflow, and reads a workflow the list has no entry for on its own', () => {
+    // The list read says the workflow ran from a closed chat; the plan's own read is never asked.
+    const never = reads([], { throws: true });
+    expect(planChatUnreadable(WORKFLOW_PLAN, never, grants(never), { workflow: undefined, originChats: new Map([['wf-1', [OPEN, CLOSED]]]) })).toBe(true);
+    expect(planChatUnreadable(WORKFLOW_PLAN, never, grants(never), { workflow: undefined, originChats: new Map([['wf-1', [OPEN]]]) })).toBe(false);
+    // No entry for the workflow: its own read decides, and one that fails hides the words.
+    const own = reads([CLOSED]);
+    expect(planChatUnreadable(WORKFLOW_PLAN, own, grants(own), { workflow: undefined, originChats: new Map([['wf-other', []]]) })).toBe(true);
+    expect(planChatUnreadable(WORKFLOW_PLAN, never, grants(never), { workflow: undefined, originChats: new Map() })).toBe(true);
+  });
+
   it('hides the words of a plan on a saved workflow that was itself written in a chat the reader may not read', () => {
     const h = reads([], { template: true, wrote: { 'trigger:p-1': [CLOSED] } });
     expect(planChatUnreadable(WORKFLOW_PLAN, h, grants(h))).toBe(true);
@@ -162,6 +173,10 @@ describe('the trigger routes and the worker loop\'s pushes follow the same rule'
     for (const file of ['../server/http-api.ts', './worker-loop.ts']) {
       expect(readFileSync(new URL(file, import.meta.url), 'utf8')).not.toMatch(/getWorkflowOriginChats\(/);
     }
+    // The trigger list reads them once for the whole list, in one place.
+    const api = readFileSync(new URL('../server/http-api.ts', import.meta.url), 'utf8');
+    expect(api.match(/getWorkflowsOriginChats\(/g)).toHaveLength(1);
+    expect(readFileSync(new URL('./worker-loop.ts', import.meta.url), 'utf8')).not.toMatch(/getWorkflowsOriginChats\(/);
   });
 });
 

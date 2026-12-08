@@ -76,7 +76,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanOriginReads } from '../core/plan-chat-words.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable, type PlanKnown, type PlanOriginReads } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
 import type { RunHistory, RunRecord } from '../core/run-history.js';
@@ -3690,10 +3690,10 @@ export class LynoxHTTPApi {
    * chats is one `principal` may not read, by the rule GET /api/workflows leaves such runs out by
    * (`_unreadableChats`), or a chat that wrote them is gone, the trigger routes answer the row
    * without them (`withoutChatWords`). A saved workflow is the tenant's (READS). Fail-closed: what
-   * cannot be read hides the words. `known.workflow` is the definition the caller already read.
+   * cannot be read hides the words. `known` is what the caller already read (`PlanKnown`).
    * The rule is the one the worker loop's pushes follow (`planChatUnreadable`).
    */
-  private _planChatUnreadable(principal: RequestPrincipal, trigger: TriggerRecord, known?: { workflow: PlannedPipeline | undefined }): boolean {
+  private _planChatUnreadable(principal: RequestPrincipal, trigger: TriggerRecord, known?: PlanKnown): boolean {
     if (isOwnerPrincipal(principal)) return false;
     let history: PlanOriginReads | null | undefined;
     try { history = this.engine?.getRunHistory(); } catch { history = undefined; }
@@ -10725,6 +10725,15 @@ export class LynoxHTTPApi {
         const reason = refused ?? storedRunCause(trigger);
         return reason === null ? null : { blocked_reason: reason };
       };
+      // The chats the runs of the list's workflows started from, read once for the whole list
+      // rather than once for each plan (the list reloads every few seconds). Only a reader who is
+      // not the owner is judged by them. A read that fails leaves each plan to read its own, which
+      // hides its words where that read fails too.
+      let originChats: ReadonlyMap<string, readonly string[]> | undefined;
+      if (!isOwnerPrincipal(principal)) {
+        const workflowIds = rows.flatMap((t) => (t.effect === 'run_workflow' && t.pipeline_id ? [t.pipeline_id] : []));
+        try { originChats = workflowIds.length > 0 ? history?.getWorkflowsOriginChats(workflowIds) : undefined; } catch { originChats = undefined; }
+      }
       const triggers = rows
         .map((trigger) => {
           const starter = loop?.runningStarterTag(trigger.id);
@@ -10771,7 +10780,7 @@ export class LynoxHTTPApi {
             // could not be read: the view then gives the condition, as before.
             ...pausedDoneWorkflowField(trigger, doneReader),
           };
-          return this._planChatUnreadable(principal, trigger, { workflow }) ? withoutChatWords(row) : row;
+          return this._planChatUnreadable(principal, trigger, { workflow, ...(originChats !== undefined ? { originChats } : {}) }) ? withoutChatWords(row) : row;
         });
       // What the owner's stamp of each confirmed plan lists, and how each entry stands (B3), for the
       // owner only: the connections are a helper's, and only the owner decides on them.

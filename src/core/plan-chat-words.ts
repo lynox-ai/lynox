@@ -26,6 +26,16 @@ export interface PlanChatReader {
 }
 
 /**
+ * What a caller already read for {@link planChatUnreadable}. `workflow`: the plan's workflow
+ * definition. `originChats`: the chats the runs of each workflow were started from, read for a
+ * whole list at once (`getWorkflowsOriginChats`); a workflow it has no entry for is read on its own.
+ */
+export interface PlanKnown {
+  workflow: PlannedPipeline | undefined;
+  originChats?: ReadonlyMap<string, readonly string[]>;
+}
+
+/**
  * Whether a reader may not read the words of `trigger` (its title, its workflow's name, its
  * instruction). A plan carries the words of the chats that wrote it (`content-chats.ts`), and a
  * plan on a workflow carries those of the chats that wrote the workflow and of the chats its
@@ -34,7 +44,7 @@ export interface PlanChatReader {
  * workflow is the tenant's: its chats and runs do not count, the plan's own chats still do. Every
  * plan is judged, whatever it does. Fail-closed: no history, or a read that fails, hides the words.
  * A plan from before the chats that wrote it were recorded is judged by its workflow's runs alone.
- * `known.workflow` is the definition the caller already read.
+ * `known` is what the caller already read (`PlanKnown`).
  *
  * The one rule for every place that hands a plan's words to someone other than the owner: the
  * trigger routes (GET /api/triggers and the routes that write a plan) and the worker loop's pushes
@@ -44,7 +54,7 @@ export function planChatUnreadable(
   trigger: Pick<TriggerRecord, 'id' | 'effect' | 'pipeline_id'>,
   history: PlanOriginReads | null | undefined,
   reader: PlanChatReader,
-  known?: { workflow: PlannedPipeline | undefined },
+  known?: PlanKnown,
 ): boolean {
   try {
     if (!history) return true;
@@ -54,7 +64,7 @@ export function planChatUnreadable(
       const workflow = known !== undefined ? known.workflow : history.getWorkflowExact(trigger.pipeline_id);
       if (workflow?.template !== true) {
         wrote.push(...history.getContentChats('workflow', trigger.pipeline_id));
-        ran.push(...history.getWorkflowOriginChats(trigger.pipeline_id));
+        ran.push(...(known?.originChats?.get(trigger.pipeline_id) ?? history.getWorkflowOriginChats(trigger.pipeline_id)));
       }
     }
     if (wrote.length > 0) {

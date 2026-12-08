@@ -3510,6 +3510,21 @@ export class RunHistory {
   }
 
   /**
+   * {@link getWorkflowOriginChats} for several workflows in one read, for a list of plans: an entry
+   * for every one of `workflowIds`, empty where no chat started a run of it. Throws what the read
+   * throws.
+   */
+  getWorkflowsOriginChats(workflowIds: readonly string[]): Map<string, string[]> {
+    const ids = [...new Set(workflowIds)];
+    const out = new Map<string, string[]>(ids.map((id) => [id, []]));
+    if (ids.length === 0) return out;
+    const rows = this.db.prepare("SELECT DISTINCT workflow_id AS wf, origin_thread_id AS id FROM pipeline_runs WHERE workflow_id IN (SELECT value FROM json_each(?)) AND origin_thread_id IS NOT NULL AND origin_thread_id != ''")
+      .all(JSON.stringify(ids)) as Array<{ wf: string; id: string }>;
+    for (const r of rows) out.get(r.wf)?.push(r.id);
+    return out;
+  }
+
+  /**
    * The chats that wrote into the plan or workflow with exactly this id (`content-chats.ts`):
    * with the chats a workflow's runs started from, the chats whose reader decides whether the
    * plan shows its words (`planChatUnreadable`). Throws what the read throws, so a caller that
