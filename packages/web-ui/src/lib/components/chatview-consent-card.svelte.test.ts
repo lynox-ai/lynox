@@ -184,6 +184,8 @@ describe('the engine\'s own confirmation', () => {
 				expect(target.textContent).not.toContain(i18n.t('chat.permission_running'));
 				const icon = ack?.closest('[role="status"]')?.querySelector('svg');
 				expect(icon?.classList.contains(state === 'denied' ? 'text-text-subtle' : 'text-success')).toBe(true);
+				// A cross for a refusal, a tick for everything else.
+				expect(icon?.querySelector('path')?.getAttribute('d')).toBe(state === 'denied' ? 'M6 18L18 6M6 6l12 12' : 'M5 13l4 4L19 7');
 			});
 		}
 	}
