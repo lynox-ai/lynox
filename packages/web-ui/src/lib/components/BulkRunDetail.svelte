@@ -372,6 +372,7 @@
 		} catch (e) {
 			if (left()) return false;
 			actionError = t(bulkLoadErrorKey([e instanceof BulkLoadFailed ? e.status : null]));
+			sampleRefusal = false;
 			return false;
 		}
 	}
@@ -507,6 +508,8 @@
 		const id = runId;
 		busy = true;
 		actionError = '';
+		// Its own refusal, if any, is not the sample's: it stands where refusals stand.
+		sampleRefusal = false;
 		try {
 			if (!run.checksum) {
 				actionError = loadFailedText();
@@ -969,7 +972,7 @@
 <!-- The way on after an undo refused as stale: the page of the run it takes back. -->
 <!-- Of a judged run's verdicts, how many the page has shown; until an earlier judged run on this host
      and form had every one seen, the run goes to at most the first run's size. -->
-{#snippet judgeSeenLine()}{#if run?.judgeSeen}<p class="text-sm" data-testid="bulk-judge-seen">{tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{SENTENCE_GAP}{tf(run.judgeSeen.counts === true ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>{/if}{/snippet}
+{#snippet judgeSeenLine()}{#if run?.judgeSeen}<p class="text-sm" data-testid="bulk-judge-seen">{run.judgeSeen.judged === 1 ? tf('bulk.approve.seen_single', { n: String(run.judgeSeen.seen) }) : tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{SENTENCE_GAP}{tf(run.judgeSeen.counts === true ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>{/if}{/snippet}
 {#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
      spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“

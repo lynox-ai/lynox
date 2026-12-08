@@ -3232,6 +3232,34 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 			expect(target.querySelector('[data-testid="bulk-resume-sample-first"]')).toBeNull();
 		});
 
+		it('puts a later refusal of a take-out where refusals stand, not under the approval', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'sample_unseen';
+			sampleSeen.add(1);
+			await render();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 1, total: 2 } };
+			approveButton().click();
+			await settle();
+			expect(target.querySelector('[data-testid="bulk-action-error"]')?.id).toBe('bulk-approve-sample-first');
+			refuseDeselect = 'something_else';
+			buttonByText(t('bulk.deselect.off'))!.click();
+			await settle();
+			const said = [...target.querySelectorAll('[data-testid="bulk-action-error"]')];
+			expect(said.map((el) => [el.id, el.textContent])).toEqual([['', 'engine English']]);
+			// The hint is back under the approval, and the button points at it.
+			expect(target.querySelector('[data-testid="bulk-approve-sample-first"]')?.id).toBe('bulk-approve-sample-first');
+			expect(approveButton().getAttribute('aria-describedby')).toBe('bulk-approve-sample-first');
+		});
+
+		it('counts the verdicts seen in the singular when the run judged one', async () => {
+			later();
+			sampleOf = [1];
+			run = { ...run, judgeSeen: { seen: 0, judged: 1, firstRunMax: 50, capped: false }, judgeSample: { seqs: [1], seen: 0, total: 1 } };
+			await render();
+			expect(target.querySelector('[data-testid="bulk-judge-seen"]')?.textContent).toBe(tf('bulk.approve.seen_single', { n: '0' }));
+		});
+
 		it('names a sample of one verdict in the singular, over the list, in the block, under the button', async () => {
 			later();
 			sampleOf = [1];
@@ -3322,7 +3350,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 			onTestFinished(() => setLocale(before));
 			for (const key of ['bulk.approve.sample', 'bulk.approve.sample_first', 'bulk.approve.refused.sample_unseen', 'bulk.approve.refused.outliers_unknown', 'bulk.target.sampled', 'bulk.probe.sample', 'bulk.probe.sample_first',
 				'bulk.approve.sample_single', 'bulk.approve.sample_first_single', 'bulk.approve.refused.sample_unseen_single', 'bulk.probe.sample_single', 'bulk.probe.sample_first_single',
-				'bulk.sample.lead_single_marked', 'bulk.sample.lead_single_drawn', 'bulk.sample.lead_probe_single', 'bulk.sample.lead_all_marked']) {
+				'bulk.sample.lead_single_marked', 'bulk.sample.lead_single_drawn', 'bulk.sample.lead_probe_single', 'bulk.sample.lead_all_marked', 'bulk.approve.seen_single']) {
 				setLocale('en');
 				const en = t(key);
 				setLocale('de');
