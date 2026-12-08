@@ -353,10 +353,10 @@ function bodyOverridesRead(body: string, headers: Record<string, string>): BodyO
   } catch {
     json = null;
   }
-  // Declared as JSON leaves the form reading out; a Content-Type under another spelling does not.
-  const jsonDeclared = contentType.includes('json') && !contentTypeAliased(headers);
+  const jsonDeclared = contentType.includes('json');
   const formDeclared = contentType.includes('application/x-www-form-urlencoded');
-  const form = jsonDeclared && !formDeclared && json !== null
+  // Declared as JSON leaves the form reading out; a Content-Type under another spelling does not.
+  const form = jsonDeclared && !contentTypeAliased(headers) && !formDeclared && json !== null
     ? []
     : [...new URLSearchParams(body)].filter(([name]) => isOverrideFieldName(name)).map(([, value]) => value);
   const looksJson = jsonDeclared || /^\s*[[{"]/.test(body);

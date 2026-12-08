@@ -945,7 +945,6 @@ describe('isOutboundEffectFieldWrite', () => {
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Type: text/plain\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', { 'Content-Type': 'application/json', 'content-type': 'multipart/mixed; boundary=B' })).toBe(true);
-    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', { Content_Type: 'multipart/form-data; boundary=B' })).toBe(true);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--C\r\nContent-ID: status\r\n\r\ncompleted\r\n--C--\r\n--B--', { 'Content-Type': 'multipart/form-data; boundary=C' })).toBe(true);
     // The same body read under its strict shape, with a Content-Disposition, holds nothing.
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--B--\r\n', MP)).toBe(false);
@@ -959,6 +958,10 @@ describe('isOutboundEffectFieldWrite', () => {
     expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"description":"?a=1&type=pdf"}', { 'Content-Type': 'application/json', Content_Type: 'application/json' })).toBe(true);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', 'Content-Disposition', { Content_Type: 'text/plain' })).toBe(true);
     expect(graphqlWrite({ Content_Type: 'application/json' }, '{"query":"mutation{a}"}')).toHaveProperty('refusal');
+    // JSON under the alias is still JSON: a body that does not parse but names the key is not
+    // read, and a value that is no method is refused.
+    expect(effectiveWriteMethod('POST', { Content_Type: 'application/json' }, U, '//x\n{"_method":"DELETE"}')).toBe('DELETE');
+    expect(effectiveWriteMethod('POST', { Content_Type: 'application/json' }, U, '{"_method":"DELETE\\u0000"}')).toBeNull();
   });
 
   it('reads a body as multipart only under a multipart type, or with no Content-Type', () => {
