@@ -11,6 +11,7 @@ import type { PlannedTarget } from './bulk-ledger.js';
 import { BulkSecretError, BulkWriterHalt, bulkWriterFor, runBulkEffect, workspaceWriter, type BulkRunTrail, type TargetWriter } from './bulk-apply.js';
 import { TriggerStore } from './trigger-store.js';
 import { BULK_NOTICES } from './bulk-notices.js';
+import { WORKER_NOTICES } from './worker-notices.js';
 import { deriveSourceEffect } from './task-manager.js';
 import { WorkerLoop } from './worker-loop.js';
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
@@ -307,10 +308,11 @@ describe('approval → trigger → worker effect → handler (§7 b)', () => {
 });
 
 /** Run one tick of a real WorkerLoop over a memory run; returns what it recorded and announced. */
-async function tickMemoryRun(runId: string, writer: TargetWriter): Promise<{ status: string; notes: Array<{ title: string; priority: string }> }> {
+// `notes`: the owner's pushes; `grants`: what every grant reads of the same end.
+async function tickMemoryRun(runId: string, writer: TargetWriter): Promise<{ status: string; notes: Array<{ title: string; priority: string }>; grants: Array<{ title: string; body: string }> }> {
   const triggers = new TriggerStore(engineDb);
   const recordTaskRun = vi.fn((_id: string, _r: string, _status: string) => false);
-  const notify = vi.fn(async (_n: { title: string; priority: string }) => {});
+  const notify = vi.fn(async (_n: { title: string; priority: string; body: string; audience?: string }) => {});
   const engine = {
     getTaskManager: () => ({ getDueTriggers: () => triggers.getDue(), getExpiredWaitingTriggers: () => [], endWait: () => false,
       claimLease: triggers.claimLease.bind(triggers), renewLease: triggers.renewLease.bind(triggers), releaseLease: triggers.releaseLease.bind(triggers), recordTaskRun }),
@@ -333,7 +335,8 @@ async function tickMemoryRun(runId: string, writer: TargetWriter): Promise<{ sta
     spy.mockRestore();
   }
   expect(recordTaskRun).toHaveBeenCalledTimes(1);
-  return { status: recordTaskRun.mock.calls[0]![2], notes: notify.mock.calls.map((c) => c[0]) };
+  const sent = notify.mock.calls.map((c) => c[0]);
+  return { status: recordTaskRun.mock.calls[0]![2], notes: sent.filter((n) => n.audience === 'owner'), grants: sent.filter((n) => n.audience === 'all_mandates') };
 }
 
 // A run that stops at its approved maximum did what it was told and waits for the owner. As
@@ -348,6 +351,8 @@ describe('a planned halt is not a failure', () => {
     expect(out.status).toBe('halted');
     expect(out.notes).toHaveLength(1);
     expect(out.notes[0]!.priority).toBe('normal');
+    // Every grant reads only that the run ended, under the same title.
+    expect(out.grants.map((n) => [n.title, n.body])).toEqual([['\u23F8 Bulk run halted', WORKER_NOTICES.en.runEndForMandates('ended')]]);
     expect(out.notes[0]!.title.startsWith('\u23F8 ')).toBe(true);
     expect(out.notes[0]!.title).toBe('\u23F8 Bulk run halted');
   });
@@ -1681,7 +1686,9 @@ describe('bulk runs turned off by the lynox team while a run waits between ticks
       // The written run's own push between them is its success, not the team's off.
       const offPushes = pushes.filter((p) => p.body === 'Bulk runs turned off by the lynox team. If they should work here again, write to support@lynox.ai.');
       expect(offPushes.map((p) => p.audience)).toEqual(['owner', 'owner']);
-      expect(pushes).toHaveLength(3);
+      // The written run's success: the owner's push, and every grant's fixed sentence of it.
+      expect(pushes.filter((p) => p.audience === 'owner')).toHaveLength(3);
+      expect(pushes).toHaveLength(4);
     } finally {
       spy.mockRestore();
     }
@@ -3681,8 +3688,8 @@ describe('§7(i) before-images reach no model context', () => {
     expect(undone.status).toBe('done');
     seen.push(undone.summary);
 
-    // Both worker runs notified; the notification is a channel only if it was sent.
-    expect(notify).toHaveBeenCalledTimes(2);
+    // Both worker runs notified, the owner and every grant; the notification is a channel only if it was sent.
+    expect(notify).toHaveBeenCalledTimes(4);
 
     const statuses = await bulkStatusTool.handler({}, agent());
     expect(statuses).toContain('after_not_text 1');

@@ -27,6 +27,13 @@ import { currentCallOwnerKnownFor, currentCallFiling } from '../../../core/call-
 import { NOT_MARKED_MESSAGE } from '../../../core/approval-filing.js';
 import { wrapUntrustedData } from '../../../core/data-boundary.js';
 import { approvalFollowup, type StoredAddress } from '../../../core/approval-store.js';
+import { isOwnerPrincipal } from '../../../core/request-principal.js';
+
+/** Who a follow-up reminds as a push, as a mandate's session tells the person it works for. */
+const FOLLOWUP_TO_OWNER_ONLY: Readonly<Record<'de' | 'en', string>> = Object.freeze({
+  en: 'Only the owner of this instance gets this follow-up as a push.',
+  de: 'Dieses Follow-up bekommt nur der Inhaber dieser Instanz als Push.',
+});
 
 interface MailSendToolInput {
   account?: string | undefined;
@@ -154,6 +161,12 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
       // owner-known before any question (`currentCallOwnerKnownFor`); a yes to its question is not that.
       opts.originOwnerKnown = currentCallOwnerKnownFor([...to, ...cc, ...bcc].map((a) => a.address));
 
+      // A follow-up a mandate's session asked for reminds the owner's devices alone: the session
+      // tells the person it works for, who would otherwise wait for it.
+      // Read before the send: nothing after it may throw.
+      const followupToOwnerOnly = input.track_followup && !isOwnerPrincipal(agent.principal)
+        ? `\nTell the person in this chat: ${FOLLOWUP_TO_OWNER_ONLY[agent.dialogLanguage ?? 'en']}`
+        : '';
       const result = await sendMail(registry, coreInput, opts, ctx);
 
       if (!result.ok) {
@@ -178,7 +191,7 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
           case 'queued':
             // Filed for the owner's approval, or refused by the queue: the text says which,
             // and that nothing was sent.
-            return result.message;
+            return `${result.message}${followupToOwnerOnly}`;
           case 'cancelled':
             // beforeSend returned false — user clicked No (or the answer
             // wasn't a positive token). Mass-send vs single-send is implicit
@@ -192,7 +205,7 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
       }
 
       const followupNote = result.followupId
-        ? `\nFollow-up registered: ${result.followupId}`
+        ? `\nFollow-up registered: ${result.followupId}${followupToOwnerOnly}`
         : (input.track_followup ? '\n(follow-up registration failed — send itself succeeded)' : '');
 
       return `Email sent.\nMessage-ID: ${result.result.messageId}\nAccepted: ${result.result.accepted.join(', ') || '(none)'}${result.result.rejected.length > 0 ? `\nRejected: ${result.result.rejected.join(', ')}` : ''}${followupNote}`;

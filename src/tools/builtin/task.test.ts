@@ -464,6 +464,22 @@ describe('Task Tools', () => {
       expect(own).not.toContain('delegated access');
     });
 
+    // A trigger's result is pushed to the owner's devices alone: a mandate's session tells the
+    // person it works for, in that person's language; the owner's session and a to-do say nothing.
+    it.each([
+      ['en', 'Only the owner of this instance gets this task\'s result as a push. You only get a notice that it ran.'],
+      ['de', 'Das Ergebnis dieser Aufgabe bekommt nur der Inhaber dieser Instanz als Push. Du bekommst nur die Nachricht, dass sie gelaufen ist.'],
+    ] as const)('tells a mandate\'s session in %s that only the owner gets a trigger\'s result as a push', async (language, sentence) => {
+      const mandate: RequestPrincipal = { kind: 'mandate', email: 'helper@example.org', mandateId: 'grant-1' };
+      const agent = { ...makeAgent(undefined, mandate), dialogLanguage: language } as IAgent;
+      const report = await taskCreateTool.handler({ title: 'Wochenbericht', schedule: '0 7 * * 1' }, agent);
+      expect(report.endsWith(`tell them the owner has to. Tell the person in this chat: ${sentence}`)).toBe(true);
+      const todo = await taskCreateTool.handler({ title: 'Anrufen' }, agent);
+      expect(todo).not.toContain('Tell the person in this chat');
+      const own = await taskCreateTool.handler({ title: 'Wochenbericht', schedule: '0 7 * * 1' }, { ...makeAgent(), dialogLanguage: language } as IAgent);
+      expect(own).not.toContain('Tell the person in this chat');
+    });
+
     it('keeps a watch interval that is already above the floor', async () => {
       const result = await taskCreateTool.handler(
         { title: 'Watch', watch_url: 'https://example.com', watch_interval_minutes: 30 },

@@ -167,17 +167,17 @@ describe('a workflow plan\'s run end, as the people with access read it', () => 
   });
 
   it.each([
-    ['en', true, '\u2713'], ['en', false, '\u2717'], ['en', 'halted', '\u23F8'], ['en', 'stopped', '\u23F9'],
-    ['de', true, '\u2713'], ['de', false, '\u2717'], ['de', 'halted', '\u23F8'], ['de', 'stopped', '\u23F9'],
-  ] as const)('%s, end %s: the owner reads the title after %s, every grant the name', (language, done, mark) => {
+    ['en', true, '\u2713', 'finished'], ['en', false, '\u2717', 'failed'], ['en', 'halted', '\u23F8', 'ended'], ['en', 'stopped', '\u23F9', 'stopped'],
+    ['de', true, '\u2713', 'finished'], ['de', false, '\u2717', 'failed'], ['de', 'halted', '\u23F8', 'ended'], ['de', 'stopped', '\u23F9', 'stopped'],
+  ] as const)('%s, end %s: the owner reads the title after %s, every grant the name and only how the run ended', (language, done, mark, end) => {
     const h = harness(language, [CLOSED]);
     h.end(done);
     expect(h.sent.map((m) => [m.audience, m.title])).toEqual([
       ['owner', `${mark} Weekly shop report`],
       ['all_mandates', `${mark} ${NAME[language]}`],
     ]);
-    // The body is the one every reader read before: only the name changes.
-    expect(h.sent[1]!.body).toBe(h.sent[0]!.body);
+    // Every grant reads how the run ended in the fixed sentence, not the owner's result.
+    expect(h.sent[1]!.body).toBe(WORKER_NOTICES[language].runEndForMandates(end));
   });
 
   it.each(['en', 'de'] as const)('%s: a run that finished with a member line reads the note before the name', async (language) => {
@@ -193,9 +193,9 @@ describe('a workflow plan\'s run end, as the people with access read it', () => 
     ]);
   });
 
-  it('CONTROL: a plan whose workflow ran only from chats every grant reads stays one push to every device, under its title', () => {
+  it('CONTROL: a plan whose workflow ran only from chats every grant reads keeps its title for every grant', () => {
     const h = harness('en', [OPEN]);
     h.end(true);
-    expect(h.sent.map((m) => [m.audience, m.title])).toEqual([[undefined, '\u2713 Weekly shop report']]);
+    expect(h.sent.map((m) => [m.audience, m.title])).toEqual([['owner', '\u2713 Weekly shop report'], ['all_mandates', '\u2713 Weekly shop report']]);
   });
 });

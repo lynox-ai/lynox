@@ -16,6 +16,7 @@ import { runInCallSlot } from '../../../core/call-connection.js';
 import { NOT_MARKED_MESSAGE, type FilingOutcome } from '../../../core/approval-filing.js';
 import type { ApprovalFiling } from '../../../core/approval-store.js';
 import { replyRecipientDiffers } from '../../../core/approval-view.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../../core/request-principal.js';
 
 class FakeProvider implements MailProvider {
   readonly accountId: string;
@@ -50,15 +51,29 @@ beforeEach(() => {
 });
 
 /** An agent of a run nobody watches: no one to ask, a filing method that records what it got. */
-function filingAgent(outcome: FilingOutcome = { ok: true, id: 'e-1', message: 'Queued for the owner\'s approval (entry e-1). Nothing was sent.' }) {
+function filingAgent(outcome: FilingOutcome = { ok: true, id: 'e-1', message: 'Queued for the owner\'s approval (entry e-1). Nothing was sent.' }, principal: RequestPrincipal = OWNER_PRINCIPAL) {
   const filed: ApprovalFiling[] = [];
-  const agent = { fileApproval: vi.fn((f: ApprovalFiling) => { filed.push(f); return outcome; }) } as unknown as IAgent;
+  const agent = { principal, fileApproval: vi.fn((f: ApprovalFiling) => { filed.push(f); return outcome; }) } as unknown as IAgent;
   return { agent, filed };
 }
 
 const marked = <T>(fn: () => Promise<T>): Promise<T> => runInCallSlot({ filing: true }, fn);
 
 describe('mail_send in a marked call', () => {
+  // A follow-up reminds the owner's devices alone (`followupDuePush`): a mandate's session is
+  // told to say so to the person it works for; the owner's is told nothing of it.
+  it.each([
+    ['a mandate', { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' }, true],
+    ['the owner', OWNER_PRINCIPAL, false],
+  ] as const)('files a mail with a follow-up for %s, and says whose devices the follow-up reaches as it should', async (_who, principal, told) => {
+    const { agent } = filingAgent(undefined, principal);
+    const out = await marked(() => createMailSendTool(registry).handler({
+      to: 'bob@example.com', subject: 's', body: 'b', track_followup: { reminder_in_days: 1, reason: 'r' },
+    }, agent));
+    expect(String(out).startsWith('Queued for the owner\'s approval (entry e-1). Nothing was sent.')).toBe(true);
+    expect(String(out).endsWith('\nTell the person in this chat: Only the owner of this instance gets this follow-up as a push.')).toBe(told);
+  });
+
   it('files the mail as it would go out, and sends nothing', async () => {
     const { agent, filed } = filingAgent();
     const body = 'Guten Tag,\nhier der Bericht\nfür die Woche.';

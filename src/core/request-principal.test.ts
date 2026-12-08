@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CP_ADMIN_PRINCIPAL, CP_ADMIN_TAG, OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, ownedBy, planMandate, planMembers, principalFromTag, principalHasEnded, principalTag, type RequestPrincipal } from './request-principal.js';
+import { CP_ADMIN_PRINCIPAL, CP_ADMIN_TAG, OWNER_PRINCIPAL, eventMandate, isMandateTag, isOwnerPrincipal, ownedBy, planMandate, planMembers, principalFromTag, principalHasEnded, principalTag, type RequestPrincipal } from './request-principal.js';
 
 const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'setup@example.org' };
 const OTHER: RequestPrincipal = { kind: 'mandate', email: 'other@example.org' };
@@ -71,6 +71,39 @@ describe('the control plane\'s admin bearer (cp-admin)', () => {
   });
   it('acts under no grant, so it counts as ended, whatever the grants', () => {
     expect(principalHasEnded(CP_ADMIN_PRINCIPAL, () => true)).toBe(true);
+  });
+});
+
+describe('eventMandate — the one person with access an event\'s report goes to beside the owner', () => {
+  const EVA = 'mandate:eva@kanzlei.example';
+  const JAN = 'mandate:jan@treuhand.example';
+  const CREATED = { created_by: EVA, created_mandate_id: 'g-eva', created_at: '2026-10-01 09:00:00' };
+  const TAKEN_OVER = { covered_created_by: EVA, covered_created_id: 'g-eva', covered_created_at: '2026-10-01 09:00:00' };
+  it('names the mandate that created the trigger, by its grant', () => {
+    expect(eventMandate(CREATED)).toEqual({ kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'g-eva' });
+  });
+  it('names that mandate when its own later change, under the same grant, is the last', () => {
+    expect(eventMandate({ ...CREATED, mandate_editor: EVA, mandate_editor_id: 'g-eva', mandate_edited_at: '2026-10-02 09:00:00' })?.mandateId).toBe('g-eva');
+  });
+  it('names that mandate when another mandate\'s change was taken over by the owner', () => {
+    const edited = { mandate_editor: JAN, mandate_editor_id: 'g-jan', mandate_edited_at: '2026-10-02 09:00:00' };
+    const covered = { covered_edited_by: JAN, covered_edited_id: 'g-jan', covered_edited_at: '2026-10-02 09:00:00' };
+    expect(eventMandate({ ...CREATED, ...edited, ...covered })?.mandateId).toBe('g-eva');
+  });
+  it.each([
+    ['the owner created it', { created_by: 'owner' }],
+    ['no creator is recorded', {}],
+    ['the owner took the creator mark over', { ...CREATED, ...TAKEN_OVER }],
+    ['an owner\'s copy of the creator mark does not match it', { ...CREATED, covered_created_by: EVA, covered_created_id: 'g-old', covered_created_at: '2026-09-01 09:00:00' }],
+    ['the creator mark names no grant', { created_by: EVA, created_at: '2026-10-01 09:00:00' }],
+    ['the creator mark names an empty grant', { ...CREATED, created_mandate_id: '' }],
+    ['another mandate changed it since', { ...CREATED, mandate_editor: JAN, mandate_editor_id: 'g-jan', mandate_edited_at: '2026-10-02 09:00:00' }],
+    ['the same address under another grant changed it since', { ...CREATED, mandate_editor: EVA, mandate_editor_id: 'g-eva-2', mandate_edited_at: '2026-10-02 09:00:00' }],
+    ['its last change names no grant', { ...CREATED, mandate_editor: EVA, mandate_edited_at: '2026-10-02 09:00:00' }],
+    ['a grant of a last change without its tag', { ...CREATED, mandate_editor_id: 'g-eva' }],
+    ['a last change by someone who is no mandate', { ...CREATED, mandate_editor: 'owner', mandate_editor_id: 'g-eva' }],
+  ] as const)('names nobody, so the owner alone hears it, when %s', (_case, a) => {
+    expect(eventMandate(a)).toBeUndefined();
   });
 });
 

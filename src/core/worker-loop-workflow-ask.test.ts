@@ -559,7 +559,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
   // As a real workflow run refuses: from the workflow, by its name (`stepOriginConfig`).
   const REFUSAL = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'workflowRun', name: TITLE } };
 
-  it('every grant reads the end without the title, in its title and in the lines of a refused send', async () => {
+  it('every grant reads the end without the title in its title, and only how it ended in its body', async () => {
     const h = makeHarness({ title: TITLE, originChatBy: 'owner' });
     wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [REFUSAL] });
     void h.loop.tick();
@@ -569,8 +569,10 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(owner.title).toBe(`\u2713 ${TITLE}`);
     expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
     expect(grants.title).toBe(`\u2713 ${NAME}`);
-    expect(grants.body).toContain('A plan from an unshared chat did not send to "x@evil.example": you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
+    // The refused send is the owner's to resolve: every grant reads the fixed sentence.
+    expect(grants.body).toBe(WORKER_NOTICES.en.runEndForMandates('finished'));
     expect(JSON.stringify(grants)).not.toContain('Mueller');
+    expect(JSON.stringify(grants)).not.toContain('x@evil.example');
   });
 
   it('a failed run of a plan for a person with access, from their own contained chat, tells them under its title and without its errors', async () => {
