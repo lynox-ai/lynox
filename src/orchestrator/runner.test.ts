@@ -757,7 +757,7 @@ describe('runManifest — v1.1 parallel execution', () => {
     ['reject', 'reported', 'rejected', REJECTED('s0'), undefined, WORKER_NOTICES.en.stepDeclined('s0')],
     ['reject', 'reject', 'rejected', REJECTED('s0'), undefined, WORKER_NOTICES.en.stepDeclined('s0')],
     ['expire', 'fail', 'rejected', EXPIRED('s0'), undefined, EXPIRED('s0')],
-    ['fail', 'expire', 'rejected', EXPIRED('s1'), undefined, EXPIRED('s1')],
+    ['fail', 'expire', 'failed', 's0 broke', undefined, WORKER_NOTICES.en.stepFailed('s0')],
     ['reported', 'fail', 'failed', 's0 could not', 's0', WORKER_NOTICES.en.stepReported('s0')],
     ['reject', 'author', 'rejected', REJECTED('s0'), undefined, WORKER_NOTICES.en.stepDeclined('s0')],
     ['author', 'reject', 'failed', WORKFLOW_ENDED_MID_RUN_ERROR, undefined, WORKFLOW_ENDED_MID_RUN_ERROR],
@@ -773,6 +773,27 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(state.error).toBe(error);
     expect(state.errorReportedBy?.stepId).toBe(reportedBy);
     expect(account.runError).toBe(runLine);
+  });
+
+  it('under on_failure: stop, a failure, then the owner\'s stop, then a rejection: the stop in force keeps the rejection from replacing the failure', async () => {
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'three-causes', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        { id: 's2', agent: 's2', runtime: 'inline', task: 't' },
+      ],
+      gate_points: [], on_failure: 'stop',
+    };
+    const stop = new AbortController();
+    const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    mockSpawnInline
+      .mockImplementationOnce(async () => { await later(10); throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => { await later(20); stop.abort(); throw new Error('s1 aborted'); })
+      .mockImplementationOnce(async () => { await later(30); throw new GateRejectedError('s2', 'no'); });
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: [], stopSignal: stop.signal });
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('s0 broke');
   });
 
   // s0 fails while s1, a gate point, still runs or already waits at its gate.

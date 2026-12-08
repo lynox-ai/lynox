@@ -984,8 +984,11 @@ const stoppedOnFailure = new WeakSet<RunState>();
 
 /**
  * The runs whose cause is a step's own failure under `on_failure: 'stop'`, as executeStep's stop
- * branch wrote it. An owner's no at a gate (a rejection or an expiry) outranks that cause and no
- * other: it is a decision on consent, and readers of the run's status act on it.
+ * branch wrote it. An owner's rejection at a gate outranks that cause and no other: it is a
+ * decision on consent, and readers of the run's status act on it. Today every other cause a run
+ * ends with inside a phase is caught before the rejection is read (the stop, the caller's end, an
+ * unanswered question, an ended access), and bounds are checked between phases; the set keeps the
+ * rule from resting on that order.
  */
 const endedOnStepFailure = new WeakSet<RunState>();
 
@@ -1446,13 +1449,16 @@ async function executeStep(
     if (err instanceof GateSkippedError) return 'halt';
 
     // Siblings of a phase run to the end, so several of them can end badly; the run names one
-    // cause. Among failures the first stays, and so among rejections, stops and ends: a later one
-    // does not overwrite it. The owner's no at a gate is the one cause that outranks another: it
-    // replaces a step's own failure (never a stop, a caller's end, an ended access or another no),
-    // since a run that reads as failed would hide it — a nested run would not halt its caller,
-    // the model would put the declined gate to the owner again, the escalation would not name it.
+    // cause. Among failures the first stays, and so among rejections, expiries, stops and ends: a
+    // later one does not overwrite it. The owner's rejection at a gate is the one cause that
+    // outranks another: it replaces a step's own failure, since a run that reads as failed would
+    // hide the decision — a nested run would not halt its caller, the model would put the declined
+    // gate to the owner again, the escalation would not name it. It does not when a stop, a
+    // caller's end or an ended access is in force (those end the run above, whichever came first),
+    // and it never replaces another cause. An expiry is no decision and does not outrank either.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
-      if (state.status === 'running' || (state.status === 'failed' && endedOnStepFailure.has(state))) {
+      const outranks = err instanceof GateRejectedError && state.status === 'failed' && endedOnStepFailure.has(state);
+      if (state.status === 'running' || outranks) {
         endedOnStepFailure.delete(state);
         state.status = 'rejected';
         state.error = error.message;
