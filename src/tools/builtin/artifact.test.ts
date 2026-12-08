@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -354,8 +354,11 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
     const RUN = '6c1d3f0e-8a2b-4c5d-9e7f-0a1b2c3d4e5f';
     let historyDir: string;
     let history: RunHistory;
-    beforeEach(() => { historyDir = mkdtempSync(join(tmpdir(), 'artifact-run-ref-')); history = new RunHistory(join(historyDir, 'history.db')); });
-    afterEach(() => { history.close(); rmSync(historyDir, { recursive: true, force: true }); });
+    // Opened once: a new store runs every migration, which under load can outlast a hook's timeout.
+    // Each test saves under a fresh id; the one fixed id starts with no notes.
+    beforeAll(() => { historyDir = mkdtempSync(join(tmpdir(), 'artifact-run-ref-')); history = new RunHistory(join(historyDir, 'history.db')); }, 60_000);
+    afterAll(() => { history.close(); rmSync(historyDir, { recursive: true, force: true }); });
+    beforeEach(() => { history.forgetArtifactRuns('deadbeef'); });
 
     const withHistory = (agent: IAgent): IAgent => ({ ...agent, toolContext: { ...agent.toolContext, runHistory: history } }) as unknown as IAgent;
     const inRun = (runId: string, threadId?: string): IAgent => withHistory({ ...makeAgent(store, threadId), allowedTargets: new AllowedTargets(undefined, runId) } as unknown as IAgent);

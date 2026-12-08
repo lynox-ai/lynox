@@ -11109,10 +11109,13 @@ describe('LynoxHTTPApi', () => {
       };
       const threadStore = { getThread: (id: string) => ({ id }), getMessages: () => [], ownerTypedTexts: () => [], allowedTargets: (key: string) => RECORDED[key] ?? [] };
       // Which run saved which artifact version: a real run history, as the artifact tool writes it.
+      // Opened once: a new store runs every migration, which under load can outlast a hook's
+      // timeout. Every test starts with no notes for the one artifact they use.
       let refsDir: string;
       let refs: RunHistory;
-      beforeEach(() => { refsDir = mkdtempSync(join(tmpdir(), 'artifact-run-refs-')); refs = new RunHistory(join(refsDir, 'history.db')); });
-      afterEach(() => { refs.close(); rmSync(refsDir, { recursive: true, force: true }); });
+      beforeAll(() => { refsDir = mkdtempSync(join(tmpdir(), 'artifact-run-refs-')); refs = new RunHistory(join(refsDir, 'history.db')); }, 60_000);
+      afterAll(() => { refs.close(); rmSync(refsDir, { recursive: true, force: true }); });
+      beforeEach(() => { refs.forgetArtifactRuns('a1b2c3d4'); });
       async function withOrigins(test: () => Promise<void>): Promise<void> {
         const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
         const orig = engineRef.getRunHistory;

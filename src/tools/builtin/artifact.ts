@@ -118,8 +118,8 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       }), ifReturned);
       // A run with no chat names its own set of link targets instead (`AllowedTargets.runId`). Which
       // run saved this version is noted in run history; any other save clears the note for its
-      // version. Best-effort: the save already holds,
-      // and a version with no note shows every address as text.
+      // version. Best-effort: the save already holds, and a version with no note shows every
+      // address as text.
       try {
         agent.toolContext.runHistory?.recordArtifactRun(artifact.id, artifact.version, !threadId ? agent.allowedTargets?.runId : undefined, input.content);
       } catch { /* the version shows no run's links */ }

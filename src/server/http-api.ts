@@ -12355,8 +12355,7 @@ export class LynoxHTTPApi {
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
       // An artifact no chat made reads its links from the run with no chat that saved its current
       // version with its current text, as run history noted it (`recordArtifactRun`), only those its
-      // text names; one a chat made
-      // reads them from that chat's thread, as before.
+      // text names; one a chat made reads them from that chat's thread, as before.
       if (artifact.threadId !== '') { jsonResponse(res, 200, artifact); return; }
       let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
       try {

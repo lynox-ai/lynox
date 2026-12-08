@@ -1734,10 +1734,10 @@ const MIGRATIONS: string[] = [
    );`,
   // v79: which run with no chat saved a version of an artifact (`recordArtifactRun`), so the
   // artifact route serves that run's link targets. Recorded on the server side at save time.
-  // `content_sha256` is the hash of the text the run saved:
-  // the reference holds only for that text. Deleted with the run's content
-  // (`blankRunHistoryRows`, `deleteRun`). No backfill: an artifact saved before has no row, and
-  // shows every address as text.
+  // `content_sha256` is the hash of the text the run saved: the reference holds only for that
+  // text. Deleted with the run's content (`blankRunHistoryRows`, `deleteRun`) and with the
+  // artifact (`forgetArtifactRuns`). No backfill: an artifact saved before has no row, and shows
+  // every address as text.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (79);
    CREATE TABLE IF NOT EXISTS artifact_run_refs (
      artifact_id TEXT NOT NULL,
