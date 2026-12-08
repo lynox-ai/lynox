@@ -378,3 +378,96 @@ describe('the model\'s batched questions', () => {
 		expect(target.textContent).not.toContain('Continue?');
 	});
 });
+
+// A question in markup taller than its box: "read more" opens the box to its full height instead of
+// scrolling it, so the line with the tool and the act never leaves the card. Layout is not computed
+// here; the heights are the ones measured at 390 px (box 256, content 301, line 22).
+describe('a question longer than its box', () => {
+	const BOX = 256;
+	const CONTENT = 301;
+	let boxTop = 0;
+	const restore: [string, PropertyDescriptor | undefined][] = [];
+	const scrolled: { el: string; top: number }[] = [];
+	const isBox = (el: Element): boolean => el.hasAttribute('data-prompt-markdown');
+	const open = (el: Element): boolean => !el.className.includes('max-h-64');
+	const box = (): HTMLElement => target.querySelector<HTMLElement>('[data-prompt-markdown]')!;
+	const readMore = (): HTMLButtonElement | null => target.querySelector<HTMLButtonElement>('[data-prompt-read-more]');
+	const LONG = '**Google Drive: Datei verschieben:** Die Datei „Q3.xlsx“ verschieben.\n\nZweiter Absatz.\n\nSoll ich die Datei verschieben?';
+
+	beforeEach(() => {
+		boxTop = 0;
+		scrolled.length = 0;
+		const proto = HTMLElement.prototype;
+		for (const prop of ['clientHeight', 'scrollHeight', 'getBoundingClientRect', 'scrollBy']) restore.push([prop, Object.getOwnPropertyDescriptor(proto, prop)]);
+		Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: HTMLElement) { return isBox(this) ? (open(this) ? CONTENT : BOX) : 0; } });
+		Object.defineProperty(proto, 'scrollHeight', { configurable: true, get(this: HTMLElement) { return isBox(this) ? CONTENT : 0; } });
+		Object.defineProperty(proto, 'getBoundingClientRect', { configurable: true, value(this: HTMLElement) {
+			const at = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) });
+			if (isBox(this)) return at(boxTop, this.clientHeight);
+			const owner = this.parentElement;
+			if (owner && isBox(owner)) return at(boxTop, CONTENT);
+			return at(0, 0);
+		} });
+		Object.defineProperty(proto, 'scrollBy', { configurable: true, value(this: HTMLElement, opts: ScrollToOptions) {
+			scrolled.push({ el: this.hasAttribute('data-chat-stack') ? 'stack' : isBox(this) ? 'box' : this.tagName, top: opts.top ?? 0 });
+		} });
+	});
+	afterEach(() => {
+		for (const [prop, desc] of restore.splice(0)) {
+			if (desc) Object.defineProperty(HTMLElement.prototype, prop, desc);
+			else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[prop];
+		}
+	});
+
+	it('read more opens the box to its full height; it no longer scrolls, and the button goes', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		expect(readMore()?.textContent).toContain(i18n.t('chat.prompt_read_more').replace('{n}', '3'));
+		expect(box().className.split(/\s+/)).toEqual(expect.arrayContaining(['max-h-64', 'overflow-y-auto']));
+		readMore()!.click();
+		await settle();
+		const cls = box().className.split(/\s+/);
+		expect(cls).not.toContain('max-h-64');
+		expect(cls).not.toContain('overflow-y-auto');
+		expect(scrolled.filter((s) => s.el === 'box')).toEqual([]);
+		box().dispatchEvent(new Event('scroll'));
+		await settle();
+		expect(readMore()).toBeNull();
+		expect(box().textContent).toContain('Google Drive: Datei verschieben:');
+	});
+
+	it('when the taller card moves the question\'s start above the stack, the stack goes back to it', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		boxTop = -40;
+		readMore()!.click();
+		await settle();
+		expect(scrolled).toEqual([{ el: 'stack', top: -40 }]);
+	});
+
+	it('control: a start still in view is left where it is', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		boxTop = 12;
+		readMore()!.click();
+		await settle();
+		expect(scrolled).toEqual([]);
+	});
+
+	it('the next question opens closed again', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		readMore()!.click();
+		await settle();
+		replies.length = 0;
+		await click(target.querySelector<HTMLElement>('[data-prompt-kind="permission"]')!, i18n.t('chat.consent_cancel'));
+		run.send('prompt', { question: LONG, options: ['confirm', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(box().className.split(/\s+/)).toContain('max-h-64');
+	});
+});
