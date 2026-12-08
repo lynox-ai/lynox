@@ -121,21 +121,26 @@ describe('the chat tools and a plan whose words come from a chat the reader may 
     // W's access ended: a record with an end in the past.
     const nowS = Math.floor(Date.now() / 1000);
     new MandateEnds(engine.getDb()).record({ ...W, mandateExp: nowS - 3600 }, nowS - 7200);
-    for (const id of ['p-paused-done']) {
-      history.insertTrigger({ id, title: `Title of ${id}`, source: 'cron', effect: 'run_workflow', pipelineId: 'wf-w', scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', confirmedAt: '2026-01-01T00:00:00.000Z', contentChat: 'c-owner-closed' });
-      engine.getDb().prepare('UPDATE triggers SET paused_at = 1 WHERE id = ?').run(id);
+    // The same plan twice on that workflow, completed and paused: one written in the owner's contained
+    // chat, hidden from the person, and one written in an open chat, read whole.
+    for (const [id, chat] of [['p-paused-done', 'c-owner-closed'], ['p-paused-twin', 'c-open']] as const) {
+      history.insertTrigger({ id, title: `Title of ${id}`, source: 'cron', effect: 'run_workflow', pipelineId: 'wf-w', scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', confirmedAt: '2026-01-01T00:00:00.000Z', contentChat: chat });
+      engine.getDb().prepare("UPDATE triggers SET paused_at = 1, status = 'completed' WHERE id = ?").run(id);
     }
-    engine.getDb().prepare("UPDATE triggers SET status = 'completed' WHERE id = 'p-paused-done'").run();
     const list = await taskListTool.handler({ status: 'paused' }, agent(IDA));
-    // Read without its workflow the case would be the condition (`unknown`), not the workflow's own.
-    expect(lineOf(list, 'p-paused-done')).toContain(`p-paused-done ${UNSHARED}`);
-    expect(lineOf(list, 'p-paused-done')).not.toContain(PAUSED_DONE_WORKFLOW_FIRST);
+    const pausedCase = (line: string): string => line.slice(line.indexOf('PAUSED — ')).split('\n')[0] ?? '';
+    const hidden = lineOf(list, 'p-paused-done');
+    expect(hidden).toContain(`p-paused-done ${UNSHARED}`);
+    expect(pausedCase(hidden)).toContain('completed, and paused');
+    // The case read with the workflow, as the plan read whole reads it; without it, the condition (`unknown`).
+    expect(pausedCase(hidden)).toBe(pausedCase(lineOf(list, 'p-paused-twin')));
+    expect(pausedCase(hidden)).not.toContain(PAUSED_DONE_WORKFLOW_FIRST);
     const refused = await taskUpdateTool.handler({ task_id: 'p-paused-done', title: 'Renamed' }, agent(IDA));
     expect(refused).toContain('completed, and paused');
-    expect(refused).not.toContain(PAUSED_DONE_WORKFLOW_FIRST);
+    expect(refused).toBe(await taskUpdateTool.handler({ task_id: 'p-paused-twin', title: 'Renamed' }, agent(IDA)));
     expect(refused).not.toContain('FX-wim');
     expect(list).not.toContain('FX-wim');
-    expect(list).not.toContain('Title of p-paused');
+    expect(list).not.toContain('Title of p-paused-done');
   });
 
   it('task_update names the patterns an edit matched only to a reader who may read the plan\'s stored words', async () => {
