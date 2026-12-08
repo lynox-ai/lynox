@@ -779,6 +779,7 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
     agent.toolContext.runHistory = { workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
     const changed = await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'continue' }, agent);
     expect(changed).toMatch(/only as its owner stamped it, so what it does after a failed step cannot be changed/);
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'notify' }, agent)).toMatch(/what it does after a failed step cannot be changed/);
     expect(mockRunManifest).not.toHaveBeenCalled();
     // The stored value, named or left out, runs.
     mockRunManifest.mockResolvedValue(makeRunState());
