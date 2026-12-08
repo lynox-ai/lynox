@@ -1132,6 +1132,15 @@ function isStopped(r: { phase: BulkPhase; halt_reason: string | null }): boolean
   return r.phase === 'done' || r.phase === 'aborted' || (r.phase === 'writing' && r.halt_reason !== null);
 }
 
+/** A WooCommerce product's address: `/wp-json/wc/v3/products/<id>`, under a site in a subfolder
+ *  too, with or without a closing slash. The `?rest_route=` form is not named: its address stays. */
+const WOO_PRODUCT_PATH = /\/wp-json\/wc\/v3\/products\/\d+\/?$/;
+
+/** Whether a target's key is a WooCommerce product's address ({@link WOO_PRODUCT_PATH}). */
+export function isWooProductKey(key: string): boolean {
+  try { return WOO_PRODUCT_PATH.test(new URL(key).pathname); } catch { return false; }
+}
+
 /** An external run's target system, `http:<host>`. */
 export function externalHostOf(targetSystem: string): string | null {
   return targetSystem.startsWith('http:') ? targetSystem.slice('http:'.length) : null;
@@ -2121,6 +2130,36 @@ export class BulkLedger {
     if (this.outlierCache.size > 8) this.outlierCache.delete(this.outlierCache.keys().next().value!);
     return result;
   }
+
+  /**
+   * Whether every target of a run that reads no list is a WooCommerce product ({@link isWooProductKey}),
+   * from the targets the run stores, never from what a page has loaded: the page names the rule's
+   * fields by the shop's word only then. All or none: one target that is no product, or whose
+   * key cannot be read, leaves every field raw; a run with no targets is none. A list run says
+   * this by its list form, so the route asks only for a run that reads no list; the targets of such
+   * a run are fixed when it is planned, so the answer is kept for the few runs the page asks about.
+   */
+  wooProductsOnly(runId: string): boolean {
+    const kept = this.wooProductsCache.get(runId);
+    if (kept !== undefined) return kept;
+    let any = false;
+    let all = true;
+    try {
+      const rows = this.engineDb.getDb().prepare('SELECT target_key FROM bulk_targets WHERE run_id = ?').iterate(runId) as Iterable<{ target_key: string }>;
+      for (const r of rows) {
+        any = true;
+        if (!isWooProductKey(this.engineDb.dec(r.target_key))) { all = false; break; }
+      }
+    } catch {
+      return false;
+    }
+    const result = any && all;
+    this.wooProductsCache.set(runId, result);
+    if (this.wooProductsCache.size > 8) this.wooProductsCache.delete(this.wooProductsCache.keys().next().value!);
+    return result;
+  }
+
+  private readonly wooProductsCache = new Map<string, boolean>();
 
   /** The verdicts {@link judgeOutliersOf} last computed, per run, with the key they were computed for. */
   private readonly outlierCache = new Map<string, { key: string; result: Promise<OutlierResult> }>();

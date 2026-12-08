@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkFieldNamesText, bulkIsWooRun, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
+	bulkFieldLabelKey, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -277,6 +277,22 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkIsWooRun('shopify', 'gid://shopify/Product/1')).toBe(false);
 		expect(bulkIsWooRun(null, undefined)).toBe(false);
 		expect(bulkIsWooRun(null, 'not a url')).toBe(false);
+		// Without an address, a run given its targets one by one goes by the engine's word that all are products.
+		expect(bulkIsWooRun(null, undefined, true)).toBe(true);
+		expect(bulkIsWooRun(null, undefined, false)).toBe(false);
+		expect(bulkIsWooRun(null, undefined, undefined)).toBe(false);
+		// An address still decides on its own.
+		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/orders/7', true)).toBe(false);
+	});
+
+	it('reads a price of a WooCommerce product as an amount, never by the field\'s name alone', () => {
+		expect(bulkFieldIsAmount('shop.example.com', 'regular_price', true)).toBe(true);
+		expect(bulkFieldIsAmount('shop.example.com', 'sale_price', true)).toBe(true);
+		expect(bulkFieldIsAmount('shop.example.com', 'price', true)).toBe(false);
+		expect(bulkFieldIsAmount('shop.example.com', 'sku', true)).toBe(false);
+		expect(bulkFieldIsAmount('shop.example.com', 'regular_price', false)).toBe(false);
+		expect(bulkFieldIsAmount('acme.myshopify.com', 'regular_price', true)).toBe(false);
+		expect(bulkFieldIsAmount(null, 'regular_price', true)).toBe(true);
 	});
 
 	it('keeps a field name\'s part whole up to the cap in monospace columns, a wide character counted twice', () => {
@@ -2586,6 +2602,22 @@ describe('bulkSecretInContextKey', () => {
 		expect(bulkSecretInContextKey(true, false)).toBe('bulk.invalid.secret_in_context');
 		expect(bulkSecretInContextKey(false, true)).toBe('bulk.invalid.secret_in_context_column');
 		expect(bulkSecretInContextKey(false, false)).toBe('bulk.invalid.secret_in_context_field');
+	});
+});
+
+describe('bulkFieldShapeText for an amount', () => {
+	const words: BulkI18n = { t: (k) => k, tf: (k, v) => `${k}:${Object.values(v).join('|')}` };
+	it('words a price kept as text as an amount, with the text\'s bounds, and only where it is one', () => {
+		expect(bulkFieldShapeText({ type: 'string' }, words, 'de-CH', true)).toBe('bulk.shape.amount');
+		expect(bulkFieldShapeText({ type: 'string', maxLength: 20 }, words, 'de-CH', true)).toBe('bulk.shape.amount_max:20');
+		expect(bulkFieldShapeText({ type: 'string', minLength: 0, maxLength: 20 }, words, 'de-CH', true)).toBe('bulk.shape.amount_max:20');
+		expect(bulkFieldShapeText({ type: 'string', minLength: 1, maxLength: 20 }, words, 'de-CH', true)).toBe('bulk.shape.amount_range:1|20');
+		expect(bulkFieldShapeText({ type: 'string', minLength: 5, maxLength: 5 }, words, 'de-CH', true)).toBe('bulk.shape.amount_exact:5');
+		// A choice stays a choice, a number a number.
+		expect(bulkFieldShapeText({ type: 'string', enum: ['9.90'] }, words, 'de-CH', true)).toBe('bulk.shape.choice');
+		expect(bulkFieldShapeText({ type: 'number' }, words, 'de-CH', true)).toBe('bulk.shape.number');
+		// Not an amount: the text's words, as before.
+		expect(bulkFieldShapeText({ type: 'string', maxLength: 20 }, words, 'de-CH')).toBe('bulk.shape.text_max:20');
 	});
 });
 

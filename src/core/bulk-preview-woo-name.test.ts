@@ -10,7 +10,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
-import { BulkLedger, BULK_TARGET_TITLE_MAX } from './bulk-ledger.js';
+import { BulkLedger, BULK_TARGET_TITLE_MAX, isWooProductKey } from './bulk-ledger.js';
 import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
 import { decodeNameEntities, runBulkPreview, wooProductNameOf, type BulkPreviewDeps } from './bulk-preview.js';
 import { setPinnedTransportForTests } from './network-guard.js';
@@ -94,6 +94,44 @@ describe('wooProductNameOf', () => {
     expect(wooProductNameOf(WOO(11), ['Teekanne'])).toBeUndefined();
     expect(wooProductNameOf(WOO(11), null)).toBeUndefined();
     expect(wooProductNameOf('not a url', { name: 'Teekanne' })).toBeUndefined();
+  });
+});
+
+describe('wooProductsOnly', () => {
+  it('says yes only when every target the run stores is a WooCommerce product', () => {
+    expect(ledger.wooProductsOnly(planRun([{ target: WOO(11), after: { regular_price: '19.90' } }, { target: `https://${HOST}/shop/wp-json/wc/v3/products/7/`, after: { regular_price: '19.90' } }]))).toBe(true);
+  });
+
+  it('says no for a run whose last target is no product', () => {
+    expect(ledger.wooProductsOnly(planRun([{ target: WOO(11), after: { regular_price: '19.90' } }, { target: OTHER(12), after: { regular_price: '19.90' } }]))).toBe(false);
+  });
+
+  it('says no for a run whose first target is no product', () => {
+    expect(ledger.wooProductsOnly(planRun([{ target: OTHER(12), after: { regular_price: '19.90' } }, { target: WOO(11), after: { regular_price: '19.90' } }]))).toBe(false);
+  });
+
+  it('says no for a run with a product\'s variation among its targets, and for a run it does not know', () => {
+    expect(ledger.wooProductsOnly(planRun([{ target: WOO(11), after: { regular_price: '19.90' } }, { target: `https://${HOST}/wp-json/wc/v3/products/11/variations/3`, after: { regular_price: '19.90' } }]))).toBe(false);
+    expect(ledger.wooProductsOnly('no-such-run')).toBe(false);
+  });
+
+  it('says no where a target key cannot be read, and asks again next time', () => {
+    const id = planRun([{ target: WOO(11), after: { regular_price: '19.90' } }]);
+    const dec = vi.spyOn(engineDb, 'dec').mockImplementation(() => { throw new Error('broken'); });
+    try {
+      expect(ledger.wooProductsOnly(id)).toBe(false);
+    } finally {
+      dec.mockRestore();
+    }
+    expect(ledger.wooProductsOnly(id)).toBe(true);
+  });
+});
+
+describe('isWooProductKey', () => {
+  it('knows a product by its address only, under a subfolder and with a closing slash too', () => {
+    expect([WOO(11), `https://${HOST}/shop/wp-json/wc/v3/products/7`, `${WOO(11)}/`].map(isWooProductKey)).toEqual([true, true, true]);
+    expect([OTHER(11), `https://${HOST}/wp-json/wc/v3/products/categories`, `https://${HOST}/wp-json/wc/v3/products/11/variations/3`, `https://${HOST}/?rest_route=/wc/v3/products/11`, 'not a url'].map(isWooProductKey))
+      .toEqual([false, false, false, false, false]);
   });
 });
 

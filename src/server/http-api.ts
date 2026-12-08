@@ -11763,6 +11763,9 @@ export class LynoxHTTPApi {
         // The form a list run reads, as stored, and whether its judge decides an HTML field: the
         // sentences under a target lynox leaves out and the halt's step are worded on them.
         listForm: status.list === null ? null : ledger.getListRun(params['id']!)?.source.form ?? null,
+        // A run given its targets one by one has no list form: whether every target it stores is a
+        // WooCommerce product, so the page names the rule's fields by the shop's word only then.
+        wooProductsOnly: status.list === null && ledger.wooProductsOnly(params['id']!),
         judgesHtml: ledger.judgesHtml(params['id']!),
         // An unmeasured apply run is approved only with this confirmation. An undo is not: it
         // restores what its source wrote, under the source's confirmation.

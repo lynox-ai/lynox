@@ -15636,6 +15636,8 @@ describe('LynoxHTTPApi', () => {
       expect(await listNoteAfterRead(2)).toBe(BULK_LIST_NOTE);
       bulkDb.getDb().prepare(`UPDATE bulk_runs SET list_state = 'pending', list_page = 0 WHERE id = ?`).run(id);
       expect(shown['listForm']).toBe('woocommerce');
+      // A list run says what it reads by its form: its targets are not asked.
+      expect(shown['wooProductsOnly']).toBe(false);
 
       const resume = (body: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: JSON.stringify(body) });
       expect((await resume({})).status).toBe(400);
@@ -15844,12 +15846,24 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('says whether every target a run given one by one stores is a WooCommerce product, all or none', async () => {
+        const WOO = (n: number): string => `https://shop.example.com/wp-json/wc/v3/products/${String(n)}`;
+        const runOf = (keys: string[]): string => bulkLedger.recordDryRun({
+          createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
+          targets: keys.map((key) => ({ key, before: { absent: false, value: { regular_price: '13.00' } }, after: judgeTemplate(RULE) })),
+          judge: RULE,
+        }).id;
+        const flag = async (id: string): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['wooProductsOnly'];
+        expect(await flag(runOf([WOO(11), WOO(12)]))).toBe(true);
+        expect(await flag(runOf([WOO(11), 'https://shop.example.com/wp-json/wc/v3/orders/7']))).toBe(false);
+      });
+
       it('shows the owner the rule, its hash and the model, and starts only with both', async () => {
         const id = judgedRun();
         const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
         expect(shown['judgeRule']).toEqual({ rule: RULE.rule, schema: RULE.schema, tier: 'fast' });
-        // A data-store run reads no list and has no HTML field.
-        expect([shown['listForm'], shown['judgesHtml']]).toEqual([null, false]);
+        // A data-store run reads no list and has no HTML field, and its targets are no WooCommerce products.
+        expect([shown['listForm'], shown['judgesHtml'], shown['wooProductsOnly']]).toEqual([null, false, false]);
         expect(shown['judgeRuleHash']).toBe(bulkLedger.getJudgeRuleForOwner(id)!.hash);
         expect(typeof shown['judgeModel']).toBe('string');
         // Who judges, as the start names it: the provider whose decided model this is, and the

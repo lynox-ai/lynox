@@ -38,14 +38,10 @@ import { productTitleOf } from './shopify-saved-form.js';
 import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_MEDIA_LIST_PAGE_SIZE, isShopifyStoreHostName, shopifyGraphqlEndpoint } from './shopify-graphql.js';
 import {
   BULK_HALT_REASONS, BULK_TARGET_BUDGET_MS, externalHostOf,
-  type BulkHaltReason, type BulkInvalidReason, type BulkLedger, type BulkListRun, type BulkRunForPreview,
+  isWooProductKey, type BulkHaltReason, type BulkInvalidReason, type BulkLedger, type BulkListRun, type BulkRunForPreview,
 } from './bulk-ledger.js';
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-
-/** A WooCommerce product's address: `/wp-json/wc/v3/products/<id>`, under a site in a subfolder
- *  too, with or without a closing slash. The `?rest_route=` form is not named: its address stays. */
-const WOO_PRODUCT_PATH = /\/wp-json\/wc\/v3\/products\/\d+\/?$/;
 
 /** The named entities a WooCommerce name carries in practice (WordPress encodes `&` and quotes as it
  *  saves); any other name stays as written. */
@@ -81,9 +77,7 @@ export function decodeNameEntities(name: string): string {
  * Undefined for any other target or a read without a name, so nothing is stored for it.
  */
 export function wooProductNameOf(key: string, value: unknown): string | undefined {
-  let path: string;
-  try { path = new URL(key).pathname; } catch { return undefined; }
-  if (!WOO_PRODUCT_PATH.test(path) || !isRecord(value)) return undefined;
+  if (!isWooProductKey(key) || !isRecord(value)) return undefined;
   const raw = value['name'];
   if (typeof raw !== 'string') return undefined;
   const name = decodeNameEntities(raw);
