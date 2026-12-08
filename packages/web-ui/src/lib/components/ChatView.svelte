@@ -746,17 +746,27 @@
 		questionBelow = linesLeftBelow(left, parseFloat(getComputedStyle(el).lineHeight) || 22);
 	}
 	/** Opens the box to its full height. Its first line stays in view: if the prompt stack has to
-	 *  scroll for the taller card, it is brought to the question's start, not to its end. */
+	 *  scroll for the taller card, it is brought to the question's start, not to its end. The button
+	 *  goes once nothing lies below, so focus moves to the card instead of falling to the page. */
 	function readOnQuestion(): void {
 		questionOpen = true;
 		void tick().then(() => {
 			const el = questionBox();
 			const stack = el?.closest<HTMLElement>('[data-chat-stack]');
 			if (!el || !stack) return;
-			const above = el.getBoundingClientRect().top - stack.getBoundingClientRect().top;
+			// The stack's visible top, or the window's when the stack starts above it (keyboard open).
+			const above = el.getBoundingClientRect().top - Math.max(stack.getBoundingClientRect().top, 0);
 			if (above < 0) stack.scrollBy({ top: above, behavior: scrollBehaviorForMotion(prefersReducedMotion()) });
+			el.closest<HTMLElement>('[data-pending-prompt]')?.focus({ preventScroll: true });
 		});
 	}
+	// A new question, or one whose text changed in place, opens closed. Keyed on the text, not the
+	// parsed segments, which a reconnect rebuilds for the same question.
+	$effect(() => {
+		void pendingPermission?.promptId;
+		void pendingPermission?.question;
+		questionOpen = false;
+	});
 	$effect(() => {
 		void pendingPermission?.promptId;
 		void pendingPermission?.question;
@@ -769,7 +779,6 @@
 			frame = requestAnimationFrame(measureQuestion);
 		};
 		questionBelow = 0;
-		questionOpen = false;
 		let ro: ResizeObserver | null = null;
 		let disposed = false;
 		// The box renders after this effect's own pass; it is looked up once the DOM is updated, and

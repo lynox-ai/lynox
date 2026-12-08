@@ -386,6 +386,8 @@ describe('a question longer than its box', () => {
 	const BOX = 256;
 	const CONTENT = 301;
 	let boxTop = 0;
+	let openShift = 0;
+	let stackTop = 0;
 	const restore: [string, PropertyDescriptor | undefined][] = [];
 	const scrolled: { el: string; top: number }[] = [];
 	const isBox = (el: Element): boolean => el.hasAttribute('data-prompt-markdown');
@@ -396,6 +398,8 @@ describe('a question longer than its box', () => {
 
 	beforeEach(() => {
 		boxTop = 0;
+		openShift = 0;
+		stackTop = 0;
 		scrolled.length = 0;
 		const proto = HTMLElement.prototype;
 		for (const prop of ['clientHeight', 'scrollHeight', 'getBoundingClientRect', 'scrollBy']) restore.push([prop, Object.getOwnPropertyDescriptor(proto, prop)]);
@@ -403,9 +407,13 @@ describe('a question longer than its box', () => {
 		Object.defineProperty(proto, 'scrollHeight', { configurable: true, get(this: HTMLElement) { return isBox(this) ? CONTENT : 0; } });
 		Object.defineProperty(proto, 'getBoundingClientRect', { configurable: true, value(this: HTMLElement) {
 			const at = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) });
-			if (isBox(this)) return at(boxTop, this.clientHeight);
+			// Opening moves the box by `openShift` (the stack's layout settles after the update): a
+			// position read before the update would miss it.
+			const top = (el: Element): number => boxTop + (open(el) ? openShift : 0);
+			if (isBox(this)) return at(top(this), this.clientHeight);
 			const owner = this.parentElement;
-			if (owner && isBox(owner)) return at(boxTop, CONTENT);
+			if (owner && isBox(owner)) return at(top(owner), CONTENT);
+			if (this.hasAttribute('data-chat-stack')) return at(stackTop, 0);
 			return at(0, 0);
 		} });
 		Object.defineProperty(proto, 'scrollBy', { configurable: true, value(this: HTMLElement, opts: ScrollToOptions) {
@@ -441,10 +449,31 @@ describe('a question longer than its box', () => {
 		i18n.setLocale('de');
 		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
 		await settle();
-		boxTop = -40;
+		openShift = -40;
 		readMore()!.click();
 		await settle();
 		expect(scrolled).toEqual([{ el: 'stack', top: -40 }]);
+	});
+
+	it('a stack that starts above the window is measured from the window\'s top', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		stackTop = -100;
+		openShift = -30;
+		readMore()!.click();
+		await settle();
+		expect(scrolled).toEqual([{ el: 'stack', top: -30 }]);
+	});
+
+	it('focus moves to the card when the button it was on goes', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		readMore()!.focus();
+		readMore()!.click();
+		await settle();
+		expect(document.activeElement).toBe(target.querySelector('[data-pending-prompt]'));
 	});
 
 	it('control: a start still in view is left where it is', async () => {
@@ -457,7 +486,20 @@ describe('a question longer than its box', () => {
 		expect(scrolled).toEqual([]);
 	});
 
-	it('the next question opens closed again', async () => {
+	it('a question that replaces an open one before it is answered opens closed', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
+		await settle();
+		readMore()!.click();
+		await settle();
+		run.send('prompt', { question: `${LONG}\n\nNoch ein Absatz.`, options: ['confirm', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'google' });
+		await settle();
+		svelte.flushSync();
+		expect(replies).toEqual([]);
+		expect(box().className.split(/\s+/)).toContain('max-h-64');
+	});
+
+		it('the next question opens closed again', async () => {
 		i18n.setLocale('de');
 		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
 		await settle();
