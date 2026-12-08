@@ -2485,7 +2485,7 @@ export function bulkSampleOrder<T extends { seq: number }>(targets: readonly T[]
 
 /** Whether the approval still waits for the page to show verdicts of the sample. */
 export function bulkSampleOpen(sample: BulkSampleBlock | null | undefined): boolean {
-	return sample != null && sample.seen < sample.total;
+	return sample !== null && sample !== undefined && sample.seen < sample.total;
 }
 
 export function bulkOutlierOrder<T extends { seq: number }>(targets: readonly T[], outliers: BulkJudgeOutliers | null | undefined): T[] {
