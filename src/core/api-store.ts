@@ -2941,7 +2941,10 @@ export class ApiStore {
     // a save that brings it back keeps it, or mints for the same reasons a registered one would —
     // and a new consent then ends a provider's erasure still held on it, as it does there.
     const stored = prev ?? this._heldBackGrantKept(heldBefore);
-    profile = withEndpointMark(stored, profile, options?.endpointFromMandate === true);
+    // The endpoint mark compares against the profile itself, registered or held back, whatever
+    // its grant: a held-back mandate's profile whose grant the ledger does not keep still carries
+    // the token endpoint the mandate chose. A mark wrongly kept only ever writes a closing record.
+    profile = withEndpointMark(prev ?? heldBefore, profile, options?.endpointFromMandate === true);
     const ledger = this.grantLedger;
     const exchange = options?.exchange;
     // The grant is the engine's, never the caller's: a save mints when it creates the
