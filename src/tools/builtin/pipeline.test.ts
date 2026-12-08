@@ -2982,6 +2982,38 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     expect(runForeign(retryOpts.runTaint)).toBe(true);
   });
 
+  it('a retry by a caller that read outside content turns a shell-only run\'s question on', async () => {
+    const id = seedStoredPipeline();
+    const shellOnlyCaller = makeAutonomyAgent(undefined);
+    Object.assign(shellOnlyCaller as unknown as Record<string, unknown>, { sawExternalContentTool: true, conversationSawUntrusted: true, conversationSawForeign: false });
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: id }, shellOnlyCaller);
+    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.shellOnly).toBe(true);
+
+    const foreignCaller = makeAutonomyAgent(undefined);
+    Object.assign(foreignCaller as unknown as Record<string, unknown>, { conversationSawUntrusted: true, conversationSawForeign: true });
+    mockRetryManifest.mockResolvedValueOnce(makeRunState());
+    await runWorkflowTool.handler({ workflow_id: id, retry: true }, foreignCaller);
+    const retryOpts = mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint };
+    expect(retryOpts.runTaint.shellOnly).toBeUndefined();
+    expect(runForeign(retryOpts.runTaint)).toBe(true);
+  });
+
+  it('a retry by a clean caller of a run that only a shell armed sets the shell-only mark itself', async () => {
+    const id = seedStoredPipeline();
+    const shellOnlyCaller = makeAutonomyAgent(undefined);
+    Object.assign(shellOnlyCaller as unknown as Record<string, unknown>, { sawExternalContentTool: true, conversationSawUntrusted: true, conversationSawForeign: false });
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: id }, shellOnlyCaller);
+
+    mockRetryManifest.mockResolvedValueOnce(makeRunState());
+    await runWorkflowTool.handler({ workflow_id: id, retry: true }, makeAutonomyAgent(undefined));
+    const retryOpts = mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint };
+    expect(runTaintArmed(retryOpts.runTaint)).toBe(true);
+    expect(retryOpts.runTaint.shellOnly).toBe(true);
+    expect(runForeign(retryOpts.runTaint)).toBe(false);
+  });
+
   it('a retry also carries a SEED-armed original run — and builds a fresh accumulator', async () => {
     // The sibling gap of the earned-carry: a run whose steps were armed by the
     // caller's taint alone leaves earned='none' by construction (noteStepTaint

@@ -2001,6 +2001,24 @@ describe('spawn_agent tool', () => {
     expect(child.restoreConversationTaint).toHaveBeenCalledWith(true);
   });
 
+  it('a parent whose own shell ran this turn hands the child that taint, not outside content', async () => {
+    // The shell this turn makes the parent's cause `external-tool`, so the child is seeded through
+    // the run marker; the value says it is only the shell's own output.
+    const { Agent: MockAgent } = await import('../../core/agent.js');
+    const agent = makeAgent({ sawExternalContentTool: true, conversationSawUntrusted: true, conversationSawForeign: false } as Partial<IAgent>);
+    await spawnAgentTool.handler({ agents: [{ name: 'c1', task: 'do work' }] }, agent);
+    const child = vi.mocked(MockAgent).mock.instances[0] as unknown as MockedAgentShape;
+    expect(child.noteUntrustedData).toHaveBeenCalledWith(false);
+  });
+
+  it('CONTROL: a parent whose turn read outside content through a tool hands the child outside content', async () => {
+    const { Agent: MockAgent } = await import('../../core/agent.js');
+    const agent = makeAgent({ sawExternalContentTool: true, conversationSawUntrusted: true, conversationSawForeign: true } as Partial<IAgent>);
+    await spawnAgentTool.handler({ agents: [{ name: 'c1', task: 'do work' }] }, agent);
+    const child = vi.mocked(MockAgent).mock.instances[0] as unknown as MockedAgentShape;
+    expect(child.noteUntrustedData).toHaveBeenCalledWith(true);
+  });
+
   it('F5/S8: a parent tainted THIS turn does seed the run marker', async () => {
     // The pair: routing everything through restoreConversationTaint would also pass the test
     // above, and would under-report a turn that genuinely handled wrapped external content.
