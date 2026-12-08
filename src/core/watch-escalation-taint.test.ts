@@ -16,10 +16,12 @@ import type { RequestPrincipal } from './request-principal.js';
  */
 
 const mockProcess = vi.fn();
+/** Every request the session sends to the model: what it is given as context. */
+const modelRequests = vi.hoisted(() => vi.fn());
 
 vi.mock('@anthropic-ai/sdk', () => {
   class FakeAnthropic {
-    beta = { messages: { stream: vi.fn() } };
+    beta = { messages: { stream: modelRequests } };
   }
   return { default: FakeAnthropic, Anthropic: FakeAnthropic };
 });
@@ -141,6 +143,23 @@ describe('the owner replies in a watch escalation\'s thread', { timeout: 45_000 
     await owner.run('Remember that invoices go to accounting.', { principal: OWNER });
     expect(owner.agent?.conversationSawUntrusted).toBe(false);
     expect(seen.sourceUntrusted).toBe(false);
+  });
+
+  // The seed is model context: what the owner's session sends the model after a restart is the
+  // seed as written for the owner's language, the lead and the quoted summary, nothing else.
+  it.each(['de', 'en'] as const)('%s: the model is given the watch\'s seed exactly, as lynox\'s turn', async (language) => {
+    const { WORKER_NOTICES, watchChangedSeed } = await import('./worker-notices.js');
+    const seed = watchChangedSeed(WORKER_NOTICES[language], 'https://shop.example/prices', 'Prices went up.\n\nShipping is free now.');
+    const { owner } = await escalateAndResume(true, seed);
+    modelRequests.mockClear();
+    await owner.run('What changed?', { principal: OWNER });
+    expect(modelRequests).toHaveBeenCalled();
+    const sent = (modelRequests.mock.calls[0]![0] as { messages: BetaMessageParam[] }).messages;
+    const turn = sent[1]!;
+    expect(turn.role).toBe('assistant');
+    const text = typeof turn.content === 'string' ? turn.content : turn.content.map((b) => ('text' in b ? b.text : '')).join('');
+    expect(text).toBe(seed);
+    expect(seed.startsWith(WORKER_NOTICES[language].watchSeedLead('https://shop.example/prices'))).toBe(true);
   });
 
   it('a later escalation in lynox\'s own words does not clear the record of an earlier page summary', async () => {
