@@ -968,8 +968,7 @@ describe('WorkerLoop', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(engine.escalateToUser).toHaveBeenCalledTimes(5);
     expect(router.notify).toHaveBeenCalledTimes(2);
-    // The owner took over the last change too: that side is the owner's, so the person who changed
-    // it last hears nothing. Both sides taken over: no one but the owner.
+    // The owner took over both marks, the creator's and the last change's: no one but the owner.
     const editedBy = { mandate_editor: 'mandate:e@x.test', mandate_editor_id: 'TEST-GRANT-E', mandate_edited_at: '2026-12-01 10:00:00' };
     const editTakenOver = { covered_edited_by: 'mandate:e@x.test', covered_edited_id: 'TEST-GRANT-E', covered_edited_at: '2026-12-01 10:00:00' };
     mockFetchPinned.mockResolvedValueOnce(new Response('CONTENT v2', { status: 200 }));
@@ -982,7 +981,8 @@ describe('WorkerLoop', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(engine.escalateToUser).toHaveBeenCalledTimes(6);
     expect(router.notify).toHaveBeenCalledTimes(2);
-    // Only the last change taken over: the watch runs for the person who set it up, so they hear it.
+    // A row whose editor mark alone equals its covered copy (no takeover writes this): the editor
+    // mark is skipped and the creator's stands, so the person who set the watch up hears it.
     mockFetchPinned.mockResolvedValueOnce(new Response('CONTENT v2', { status: 200 }));
     await fire(makeTask({
       id: 't-tc', title: 'Edit taken over, creator not', source: 'watch', effect: 'run_agent', watch_config: config,
