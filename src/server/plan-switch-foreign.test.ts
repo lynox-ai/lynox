@@ -140,6 +140,34 @@ describe('a person with access at the enabled switch of a plan someone else set 
     expect(row('sw-amb-b')).toMatchObject(owners(1));
   });
 
+  it('refuses the owner\'s switch by a short id that names more than one plan, and switches by the full id', async () => {
+    seed('sw-own-amb-a');
+    seed('sw-own-amb-b');
+    const off = await ask('PATCH', '/api/tasks/sw-own-amb', ownerCookie, { enabled: false });
+    expect([off.status, off.json['code']]).toEqual([409, 'ambiguous_id']);
+    expect(row('sw-own-amb-a')).toMatchObject(owners(1));
+    expect(row('sw-own-amb-b')).toMatchObject(owners(1));
+    expect((await ask('PATCH', '/api/tasks/sw-own-amb-a', ownerCookie, { enabled: false })).status).toBe(200);
+    expect(row('sw-own-amb-a')).toMatchObject(owners(0));
+    expect(row('sw-own-amb-b')).toMatchObject(owners(1));
+  });
+
+  it.each([
+    ['a person\'s', 'mandate'],
+    ['the owner\'s', 'owner'],
+  ] as const)('refuses %s field edit by a short id that names more than one plan, and edits by the full id', async (_l, who) => {
+    const createdBy = who === 'mandate' ? 'mandate:ida@example.invalid' : undefined;
+    const cookie = who === 'mandate' ? mandateCookie : ownerCookie;
+    seed(`ed-${who}-amb-a`, createdBy);
+    seed(`ed-${who}-amb-b`, createdBy);
+    const title = (id: string): unknown => (engine.getEngineDb()!.getDb().prepare('SELECT title FROM triggers WHERE id = ?').get(id) as { title: unknown }).title;
+    const edit = await ask('PATCH', `/api/tasks/ed-${who}-amb`, cookie, { title: 'Monthly' });
+    expect([edit.status, edit.json['code']]).toEqual([409, 'ambiguous_id']);
+    expect([title(`ed-${who}-amb-a`), title(`ed-${who}-amb-b`)]).toEqual(['Weekly', 'Weekly']);
+    expect((await ask('PATCH', `/api/tasks/ed-${who}-amb-a`, cookie, { title: 'Monthly' })).status).toBe(200);
+    expect([title(`ed-${who}-amb-a`), title(`ed-${who}-amb-b`)]).toEqual(['Monthly', 'Weekly']);
+  });
+
   it('refuses such a short id as ambiguous before it judges a paused plan among them', async () => {
     const restore = setPlanPauseForTests(true);
     try {
