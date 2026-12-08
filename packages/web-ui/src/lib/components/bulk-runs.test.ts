@@ -380,8 +380,10 @@ describe('the approved unchecked-change texts', () => {
 			'Setz zuerst das Häkchen oben, dann kannst du freigeben.', 'Tick the box above first, then you can approve.'));
 		const page = readFileSync(fileURLToPath(new URL('./BulkRunDetail.svelte', import.meta.url)), 'utf8');
 		// A start check that can never pass names its cause first: ticking the box would not help.
-		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : undefined}`);
+		// Then the sample still to see, which the tick would not open either.
+		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : sampleOpen ? 'bulk-approve-sample-first' : run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : undefined}`);
 		expect(page).toContain(`<p id="bulk-approve-confirm-first" `);
+		expect(page).toContain(`<p id="bulk-approve-sample-first" `);
 	});
 
 	it('holds the sentence and the button for a run of one target to write', () => {
