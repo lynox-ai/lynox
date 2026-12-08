@@ -393,8 +393,12 @@
 				if (refusal !== null) actionError = refusal;
 				else await load();
 				// Refused for its sample: the run is loaded again, whole, with the sample the engine
-				// has now, so every verdict of it is on the page to be seen.
-				if (refusal !== null && sampleRefused) await load({ quiet: true });
+				// has now, so every verdict of it is on the page to be seen. The cap the owner typed
+				// stays (within what the run now allows); the ticks are asked again.
+				if (refusal !== null && sampleRefused) {
+					const typed = maxTargets;
+					if (await load({ quiet: true }) && runId === id && run !== null) maxTargets = Math.max(1, Math.min(typed, bulkApproveMost(run)));
+				}
 			}
 		} catch {
 			if (runId === id) actionError = loadFailedText();

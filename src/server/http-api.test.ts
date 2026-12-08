@@ -16461,11 +16461,13 @@ describe('LynoxHTTPApi', () => {
         const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
         try {
           await bulkLedger.judgeOutliersOf(id);
-          const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [0] }) });
+          // One target of the sample, as the engine draws it.
+          const drawn = bulkLedger.sampleOf(id, bulkLedger.markedVerdictsHeld(id)!).seqs[0]!;
+          const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [drawn] }) });
           expect(seen.status).toBe(200);
           const sample = ((await seen.json()) as { sample: { seqs: number[]; seen: number; total: number } }).sample;
-          expect(sample.total).toBe(30);
-          expect(sample.seen).toBe(sample.seqs.includes(0) ? 1 : 0);
+          expect(sample).toMatchObject({ seen: 1, total: 30 });
+          expect(sample.seqs).toContain(drawn);
         } finally {
           required.mockRestore();
         }

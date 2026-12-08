@@ -3125,6 +3125,23 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 			expect(buttonByText(t('bulk.probe.continue'))!.disabled).toBe(true);
 		});
 
+		it('keeps the cap the owner typed when a sample refusal loads the run again', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'sample_unseen';
+			await render();
+			const cap = target.querySelector<HTMLInputElement>('input[type="number"]')!;
+			cap.value = '2';
+			cap.dispatchEvent(new Event('input', { bubbles: true }));
+			await settle();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 1, total: 2 } };
+			gets.length = 0;
+			approveButton().click();
+			await settle();
+			expect(gets.some((u) => /\/bulk\/runs\/[^/?]+$/.test(u))).toBe(true);
+			expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe('2');
+		});
+
 		it('shows no sample where the engine asks for none', async () => {
 			run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false }, judgeSample: null });
 			await render();

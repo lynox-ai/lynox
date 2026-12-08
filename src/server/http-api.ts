@@ -11762,7 +11762,8 @@ export class LynoxHTTPApi {
       // they are in (asked for here, never waited on), and a refused resume has the page load again.
       const sampleMarks = isOwnerPrincipal(this._principalOf(req)) && ledger.sampleRequired(params['id']!)
         ? status.phase === 'previewed' ? judgeOutliers?.flagged.map((f) => f.seq)
-          // Only where the run halted for the owner (a probe): a run that writes on asks for nothing.
+          // Only where the run halted for the owner (a probe, or any other halt while writing): a run
+          // that writes on asks for nothing.
           : status.phase === 'writing' && status.haltReason !== null ? heldMarksOf(ledger, params['id']!) : undefined
         : undefined;
       jsonResponse(res, 200, {
