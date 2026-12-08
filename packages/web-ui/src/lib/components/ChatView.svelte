@@ -1402,7 +1402,7 @@
 		// to reconsider via the "edit" button below.
 		// A click on one of the engine's confirmations, by its key; typed text is no key.
 		const decided = pendingPermission.consent !== undefined ? consentAnswer(pendingPermission.consent, answer) : undefined;
-		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key.
+		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key, except a skip.
 		const state = answeredState(pendingPermission.consent, answer);
 		answeredPrompts = [{ question: pendingPermission.question, answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
 		// Answers to the engine's confirmations (its keys) hand off to a tool that takes

@@ -204,6 +204,9 @@ describe('the engine\'s own confirmation', () => {
 		dismiss.click();
 		await settle();
 		expect(replies.map((r) => r.answer)).toEqual(['__dismissed__']);
+		// A skip decided nothing: no acknowledgement that something runs or was denied.
+		expect(target.textContent).not.toContain(i18n.t('chat.permission_running'));
+		expect(target.textContent).not.toContain(i18n.t('chat.permission_denied_running'));
 		run.send('prompt', { question: '⚠ Command: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
 		await settle();
 		svelte.flushSync();
