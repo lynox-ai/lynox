@@ -49,9 +49,19 @@ function headerKey(raw: string): string {
   return raw.trim().toLowerCase().replace(/_/g, '-');
 }
 
-/** The values of every header a server may read as the Content-Type ({@link headerKey}), as sent. */
+/**
+ * The values of every header a server may read as the Content-Type ({@link headerKey}), as sent.
+ * One sent under another spelling (`Content_Type`) only adds readings: a server may take it or the
+ * transport's own Content-Type, so where a reading would be left out for a type, it is left out
+ * only when no such spelling is sent ({@link contentTypeAliased}).
+ */
 function contentTypeValues(headers: Readonly<Record<string, string>> | undefined): string[] {
   return Object.entries(headers ?? {}).filter(([name]) => headerKey(name) === 'content-type').map(([, value]) => value);
+}
+
+/** Whether a header a server may read as the Content-Type is sent under another spelling than `content-type`. */
+function contentTypeAliased(headers: Readonly<Record<string, string>> | undefined): boolean {
+  return Object.keys(headers ?? {}).some((name) => headerKey(name) === 'content-type' && name.trim().toLowerCase() !== 'content-type');
 }
 
 /**
@@ -343,7 +353,8 @@ function bodyOverridesRead(body: string, headers: Record<string, string>): BodyO
   } catch {
     json = null;
   }
-  const jsonDeclared = contentType.includes('json');
+  // Declared as JSON leaves the form reading out; a Content-Type under another spelling does not.
+  const jsonDeclared = contentType.includes('json') && !contentTypeAliased(headers);
   const formDeclared = contentType.includes('application/x-www-form-urlencoded');
   const form = jsonDeclared && !formDeclared && json !== null
     ? []
@@ -694,7 +705,7 @@ export function jsonObjectNotGraphql(body: unknown): boolean {
 
 export function graphqlWrite(headers: Readonly<Record<string, string>>, body: unknown): { refusal: string } | { mutates: boolean } {
   const types = contentTypeValues(headers);
-  if (types.length !== 1 || !GRAPHQL_CONTENT_TYPE.test(types[0]!)) {
+  if (types.length !== 1 || contentTypeAliased(headers) || !GRAPHQL_CONTENT_TYPE.test(types[0]!)) {
     return { refusal: 'a write to a GraphQL endpoint must send one Content-Type header, application/json' };
   }
   if (typeof body !== 'string') return { refusal: 'a write to a GraphQL endpoint must send a JSON object body' };
@@ -1067,7 +1078,7 @@ export function isOutboundEffectFieldWrite(
 function declaredJsonAlone(headers: Readonly<Record<string, string>> | undefined): boolean {
   if (headers === undefined) return false;
   const types = contentTypeValues(headers);
-  return types.length > 0 && types.every((t) => /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset[ \t]*=[ \t]*"?utf-8"?[ \t]*)?$/i.test(t));
+  return !contentTypeAliased(headers) && types.length > 0 && types.every((t) => /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset[ \t]*=[ \t]*"?utf-8"?[ \t]*)?$/i.test(t));
 }
 
 /** A write request as the servers that may receive it read it ({@link readWriteRequest}). */
@@ -1139,7 +1150,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   // as one then too.
   const types = contentTypeValues(headers);
   const declaredMultipart = types.some(declaresMultipart);
-  const mayBeMultipart = types.length === 0 || declaredMultipart;
+  const mayBeMultipart = types.length === 0 || declaredMultipart || contentTypeAliased(headers);
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
     // The form and multipart readings cost time in the size of the body; a body over the bound is
     // read only as JSON, and only when it is declared as JSON alone. Otherwise it is not read.

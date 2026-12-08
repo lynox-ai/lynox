@@ -884,6 +884,7 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a part header line over the length bound, its file name holding a colon', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="statusx"; filename="a:b"\r\n\r\ncompleted\r\n--x--`],
     ['a part name holding a colon', ORDER, '--x\r\nContent-Disposition: form-data; name="status:x"\r\n\r\ncompleted\r\n--x--'],
     ['a file name holding a colon', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; filename="a:b"\r\n\r\ncompleted\r\n--x--'],
+    ['two spaces after the colon of a part header naming an ordinary field', ORDER, '--x\r\nContent-Disposition:  form-data; name="customer_note"\r\n\r\nhi\r\n--x--'],
     ['two spaces after the colon of a part header', ORDER, '--x\r\nContent-Disposition:  form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a second name inside the quoted part name', ORDER, '--x\r\nContent-Disposition: form-data; name="a; name=status"\r\n\r\ncompleted\r\n--x--'],
     ['a part name with a character outside the strict set', ORDER, '--x\r\nContent-Disposition: form-data; name="stat-us"\r\n\r\ncompleted\r\n--x--'],
@@ -944,10 +945,20 @@ describe('isOutboundEffectFieldWrite', () => {
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Type: text/plain\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', { 'Content-Type': 'application/json', 'content-type': 'multipart/mixed; boundary=B' })).toBe(true);
-    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--B--\r\n', { Content_Type: 'multipart/form-data; boundary=B' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', { Content_Type: 'multipart/form-data; boundary=B' })).toBe(true);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--C\r\nContent-ID: status\r\n\r\ncompleted\r\n--C--\r\n--B--', { 'Content-Type': 'multipart/form-data; boundary=C' })).toBe(true);
     // The same body read under its strict shape, with a Content-Disposition, holds nothing.
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--B--\r\n', MP)).toBe(false);
+  });
+
+  // A Content-Type sent under another spelling only adds readings, never leaves one out.
+  it('reads every way under a Content-Type sent as Content_Type', () => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    expect(effectiveWriteMethod('POST', { Content_Type: 'application/json' }, U, '{"x":"&_method=DELETE&y=","z":1}')).toBe('DELETE');
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"description":"?a=1&type=pdf"}', { Content_Type: 'application/json' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"description":"?a=1&type=pdf"}', { 'Content-Type': 'application/json', Content_Type: 'application/json' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', 'Content-Disposition', { Content_Type: 'text/plain' })).toBe(true);
+    expect(graphqlWrite({ Content_Type: 'application/json' }, '{"query":"mutation{a}"}')).toHaveProperty('refusal');
   });
 
   it('reads a body as multipart only under a multipart type, or with no Content-Type', () => {
