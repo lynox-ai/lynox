@@ -418,7 +418,13 @@ async function applyRunEffect(
   // run's alike. Not an undo: it restores a before-image, the store's own bytes.
   const sentCanonical = run.kind === 'undo' ? [] : ledger.htmlFieldsOf(runId);
   const pending = ledger.listPending(runId);
-  const deadline = now() + Math.max(MIN_RUN_BUDGET_MS, pending.length * BULK_TARGET_BUDGET_MS);
+  const budgetEnd = now() + Math.max(MIN_RUN_BUDGET_MS, pending.length * BULK_TARGET_BUDGET_MS);
+  // The approval's expiry bounds the pass as well: a pass that begins shortly before it (a late
+  // or re-fired trigger) sends to no further target once it has passed, and the halt names the
+  // expiry rather than the time budget, so the owner reads why.
+  const expiry = Date.parse(run.expiresAt);
+  const deadline = Math.min(budgetEnd, expiry);
+  const endsOnExpiry = expiry < budgetEnd;
   let consecutive = 0;
   // A target passed over because the maximum is reached: the run then ends halted on it.
   let cappedOut = false;
@@ -462,8 +468,9 @@ async function applyRunEffect(
       // has written nothing is not half written — a rollback would only end it for good, so it
       // halts like any run and can be resumed (as `endStopped` does for the owner's stop).
       if (run.atomic && ledger.listAppliedDesc(runId).length > 0) return rollBack(ledger, writer, run, now, say, 'time', lease);
-      if (ledger.halt(runId, BULK_HALT_REASONS.timeBudget, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.timeBudget), say) };
+      const outOfTime = endsOnExpiry ? BULK_HALT_REASONS.expired : BULK_HALT_REASONS.timeBudget;
+      if (ledger.halt(runId, outOfTime, lease) === 'lease') return displaced();
+      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', outOfTime), say) };
     }
     const claimedAt = now();
     const claimed = asFenced(ledger.claimTarget(runId, seq, claimedAt, lease), 'claim');

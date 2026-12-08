@@ -522,6 +522,49 @@ describe('approval checks (§7 g)', () => {
     expect(state.get('k000')).toBe('v0');
   });
 
+  /** A pass that starts 5 s before the approval of a 3-target run expires, on a clock that moves
+   *  3 s with every write: its own budget (60 s) would let it write all three. */
+  function passNearExpiry(atomic: boolean) {
+    const { runId, initial } = recordMemoryRun(3, { atomic });
+    const approvedAt = Date.now();
+    approve(runId, { now: approvedAt });
+    const expiresAt = Date.parse(ledger.getRunForApply(runId)!.expiresAt!);
+    const mem = memory(initial);
+    let wrote = 0;
+    const clock = (): number => expiresAt - 5_000 + wrote * 3_000;
+    const writtenAt: number[] = [];
+    const writer: TargetWriter = {
+      read: (key) => mem.writer.read(key),
+      async write(key, after) {
+        writtenAt.push(clock());
+        wrote++;
+        return mem.writer.write(key, after);
+      },
+    };
+    return { runId, initial, state: mem.state, expiresAt, writtenAt, deps: effectDeps(writer, clock) };
+  }
+
+  it('a pass begun shortly before the approval expires sends nothing after it and halts on the expiry', async () => {
+    const { runId, state, expiresAt, writtenAt, deps } = passNearExpiry(false);
+    const out = await runBulkEffect(runId, 'bulk_apply', deps);
+    expect(out.status).toBe('halted');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
+    // The owner's line names the expiry too, not the time budget.
+    expect(out.summary.startsWith(BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS.expired))).toBe(true);
+    expect(writtenAt).toHaveLength(2);
+    expect(writtenAt.every((at) => at <= expiresAt)).toBe(true);
+    expect(state.get('k002')).toBe('v2');
+  });
+
+  it('an atomic pass reaching the approval expiry rolls back rather than writing on', async () => {
+    const { runId, initial, state, expiresAt, writtenAt, deps } = passNearExpiry(true);
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('aborted');
+    // The forward writes stopped at the expiry; what came after them only took them back.
+    expect(writtenAt.slice(0, 2).every((at) => at <= expiresAt)).toBe(true);
+    expect(writtenAt.slice(2).every((at) => at > expiresAt)).toBe(true);
+    expect([...state.values()]).toEqual(Object.values(initial));
+  });
+
   it('stops at the approved maximum', async () => {
     const { runId, initial } = recordMemoryRun(10);
     approve(runId, { maxTargets: 3 });
