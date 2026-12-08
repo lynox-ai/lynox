@@ -987,10 +987,12 @@ const stoppedOnFailure = new WeakSet<RunState>();
  * `on_failure: 'stop'` or a gate's expiry, neither of them a decision, as executeStep's catch wrote
  * them. A rejection is a decision on consent, and readers of the run's status act on it. The mark
  * goes once a cause that must stand is in force: the rejection that replaced it, and an ended
- * access that arrives after the run ended. A stop, a caller's end and an unanswered question stay
- * in force through their signals, which the catch reads before a rejection; the start check on an
- * ended access cannot run after a failure under `stop` (a held step does not start, the others
- * checked before it), and bounds are checked between phases.
+ * access that a step's run reports after the run ended. A stop, a caller's end and an unanswered
+ * question stay in force through their signals, which the catch reads before a rejection; bounds
+ * are checked between phases. The start check on an ended access cannot run after a failure under
+ * `stop` (a held step does not start, the others checked before it). After an expiry it can: a
+ * capped phase still hands out the steps it holds, and when such a step's start check finds the
+ * access ended, the mark stays and a later rejection replaces the expiry. That case is open.
  */
 const replaceableCause = new WeakSet<RunState>();
 
@@ -1457,8 +1459,8 @@ async function executeStep(
     // a gate: it replaces a cause that is no decision (a step's own failure, a gate's expiry),
     // since a run that names that cause would hide the decision — a nested run would not halt its
     // caller, the model would put the declined gate to the owner again, the escalation would not
-    // name it. It replaces nothing while a stop, a caller's end or an ended access is in force
-    // (whichever came first), and never another rejection.
+    // name it. It replaces nothing while a stop, a caller's end, an unanswered question or an
+    // ended access is in force (whichever came first), and never another rejection.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
       const outranks = err instanceof GateRejectedError && state.status !== 'running' && replaceableCause.has(state);
       if (state.status === 'running' || outranks) {

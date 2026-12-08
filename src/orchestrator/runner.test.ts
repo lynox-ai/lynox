@@ -702,7 +702,7 @@ describe('runManifest — v1.1 parallel execution', () => {
   // The cause a run names when steps of one phase end badly under `stop`: step i ends with the
   // i-th cause after 10 + 15 * i ms. A stop or a caller's end is raised by the step itself just
   // before it ends, so it reaches the run through that step, as a real one would.
-  type Cause = 'fail' | 'reported' | 'reject' | 'expire' | 'access' | 'check' | 'stop' | 'caller';
+  type Cause = 'fail' | 'reported' | 'reject' | 'expire' | 'access' | 'check' | 'stop' | 'caller' | 'question';
   const runCauses = async (causes: readonly Cause[]): Promise<{ state: RunState; account: ReturnType<typeof failureAccount> }> => {
     const dir = mkdtempSync(join(tmpdir(), 'runner-cause-'));
     const h = new RunHistory(join(dir, 'history.db'));
@@ -718,6 +718,7 @@ describe('runManifest — v1.1 parallel execution', () => {
       };
       const stop = new AbortController();
       const end = new AbortController();
+      const wait = { unanswered: false, unansweredBecause: undefined as 'expired' | 'not_asked' | 'thread_deleted' | undefined, paused: 0, pausedMs: () => 0 };
       const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
       const ending = (cause: Cause, id: string, ms: number) => async () => {
         await later(ms);
@@ -730,11 +731,12 @@ describe('runManifest — v1.1 parallel execution', () => {
           case 'check': throw new NestedRunEndedError(WORKFLOW_END_CHECK_FAILED_ERROR, `${id} sub-run check failed`);
           case 'stop': stop.abort(); throw new Error(`${id} aborted`);
           case 'caller': end.abort(); throw new Error(`${id} aborted`);
+          case 'question': wait.unanswered = true; throw new Error(`${id} aborted`);
         }
       };
       causes.forEach((cause, i) => { mockSpawnInline.mockImplementationOnce(ending(cause, ids[i]!, 10 + 15 * i)); });
       const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
-        parentTools: [], runHistory: h, stopSignal: stop.signal, endSignal: end.signal });
+        parentTools: [], runHistory: h, stopSignal: stop.signal, endSignal: end.signal, questionWait: wait });
       expect(state.outputs.has('p')).toBe(false);
       const rows = h.getPipelineStepResults(state.runId).filter((r) => r.error !== null);
       const account = failureAccount({
@@ -762,15 +764,16 @@ describe('runManifest — v1.1 parallel execution', () => {
       case 'check': return { status: 'failed', error: WORKFLOW_END_CHECK_FAILED_ERROR, reportedBy: undefined, runLine: WORKFLOW_END_CHECK_FAILED_ERROR };
       case 'stop': return { status: 'failed', error: WORKFLOW_STOPPED_ERROR, reportedBy: undefined, runLine: WORKFLOW_STOPPED_ERROR };
       case 'caller': return { status: 'failed', error: WORKFLOW_CALLER_ENDED_ERROR, reportedBy: undefined, runLine: WORKFLOW_CALLER_ENDED_ERROR };
+      case 'question': return { status: 'failed', error: WORKFLOW_QUESTION_UNANSWERED_ERROR, reportedBy: undefined, runLine: WORKFLOW_QUESTION_UNANSWERED_ERROR };
     }
   };
 
   // The rule, written down here as a table and not taken from runner.ts. Causes arrive in order;
   // the run names the first. A rejection replaces a cause that is no decision (a failure, a
-  // reported failure, an expiry), unless a stop, a caller's end or an ended access is in force,
-  // whether or not it is the named cause. Nothing else is ever replaced.
+  // reported failure, an expiry), unless a stop, a caller's end, an unanswered question or an
+  // ended access is in force, whether or not it is the named cause. Nothing else is ever replaced.
   const NO_DECISION: ReadonlySet<Cause> = new Set(['fail', 'reported', 'expire']);
-  const IN_FORCE: ReadonlySet<Cause> = new Set(['stop', 'caller', 'access', 'check']);
+  const IN_FORCE: ReadonlySet<Cause> = new Set(['stop', 'caller', 'question', 'access', 'check']);
   const referenceCause = (causes: readonly Cause[]): number => {
     let named = -1;
     let inForce = false;
@@ -788,12 +791,14 @@ describe('runManifest — v1.1 parallel execution', () => {
     ['reject', 'reject'], ['expire', 'fail'], ['fail', 'expire'], ['expire', 'reject'], ['reject', 'expire'],
     ['reported', 'fail'], ['reject', 'access'], ['access', 'reject'], ['reject', 'stop'], ['stop', 'reject'],
     ['reject', 'caller'], ['caller', 'reject'], ['fail', 'stop', 'reject'], ['fail', 'access', 'reject'],
+    ['question', 'reject'], ['fail', 'question', 'reject'],
   ];
   const EXAMPLE_ENDS: ReadonlyArray<readonly [string, number]> = [
     ['fail fail', 0], ['fail reject', 1], ['reported reject', 1], ['reject fail', 0], ['reject reported', 0],
     ['reject reject', 0], ['expire fail', 0], ['fail expire', 0], ['expire reject', 1], ['reject expire', 0],
     ['reported fail', 0], ['reject access', 0], ['access reject', 0], ['reject stop', 0], ['stop reject', 0],
     ['reject caller', 0], ['caller reject', 0], ['fail stop reject', 0], ['fail access reject', 0],
+    ['question reject', 0], ['fail question reject', 0],
   ];
 
   it('the reference table names, for each example, the cause the rule says the run ends with', () => {
@@ -810,11 +815,15 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(account.runError).toBe(want.runLine);
   });
 
-  // Every sequence of one to three causes from the classes the rule speaks of. None is left out:
-  // the runner reaches each through its steps as written above (a stop and a caller's end are
-  // raised by a step, an ended access arrives as a sub-run's end), so there is no sequence it
-  // cannot make. `reported` is a failure like `fail` and stays in the examples.
-  const CLASSES: readonly Cause[] = ['fail', 'expire', 'reject', 'stop', 'caller', 'access', 'check'];
+  // Every sequence of one to three causes from the classes the rule speaks of, in one setting: a
+  // phase without a cap under `stop`, each cause thrown by a step's run (a stop, a caller's end
+  // and an unanswered question are raised by the step just before it ends; an ended access
+  // arrives as a sub-run's end). `reported` is a failure like `fail` and stays in the examples.
+  // Outside this setting the table is not checked: a capped phase (whose held steps start after a
+  // gate ended the run and read the access themselves; that case is open), `continue` and
+  // `notify`, a sequential run, an ended access found by a step's start check, and gates answered
+  // through the gate adapter rather than thrown by the step.
+  const CLASSES: readonly Cause[] = ['fail', 'expire', 'reject', 'stop', 'caller', 'question', 'access', 'check'];
   const sequences: Cause[][] = [];
   for (const a of CLASSES) {
     sequences.push([a]);
@@ -824,16 +833,18 @@ describe('runManifest — v1.1 parallel execution', () => {
     }
   }
 
-  it('enumerates every sequence of one to three causes (7 + 49 + 343)', () => {
-    expect(sequences).toHaveLength(399);
+  it('enumerates every sequence of one to three causes, each once (8 + 64 + 512)', () => {
+    expect(sequences).toHaveLength(584);
+    expect(new Set(sequences.map((c) => c.join(' '))).size).toBe(584);
+    expect(sequences.every((c) => c.length >= 1 && c.length <= 3 && c.every((x) => CLASSES.includes(x)))).toBe(true);
   });
 
   it.each(sequences.map((c) => [c.join(' → '), c] as const))('every sequence: %s ends the run as the reference table says', async (_name, causes) => {
     const { state, account } = await runCauses(causes);
     const i = referenceCause(causes);
     const want = endOf(causes[i]!, `s${i}`);
-    expect({ status: state.status, error: state.error, runLine: account.runError })
-      .toEqual({ status: want.status, error: want.error, runLine: want.runLine });
+    expect({ status: state.status, error: state.error, reportedBy: state.errorReportedBy?.stepId, runLine: account.runError })
+      .toEqual({ status: want.status, error: want.error, reportedBy: want.reportedBy, runLine: want.runLine });
   });
 
   // s0 fails while s1, a gate point, still runs or already waits at its gate.
