@@ -770,9 +770,9 @@ describe('runManifest — v1.1 parallel execution', () => {
 
   // The rule, written down here as a table and not taken from runner.ts. Causes arrive in order;
   // the run names the first. A rejection replaces a cause that is no decision (a failure, a
-  // reported failure, an expiry), unless a stop, a caller's end, an unanswered question or an
-  // ended access a step's run reported is in force, whether or not it is the named cause. Nothing
-  // else is ever replaced.
+  // reported failure, an expiry), unless a stop, a caller's end, an unanswered question or a
+  // sub-run's end for its makers' access (an ended access or a failed check of it) is in force,
+  // whether or not it is the named cause. Nothing else is ever replaced.
   const NO_DECISION: ReadonlySet<Cause> = new Set(['fail', 'reported', 'expire']);
   const IN_FORCE: ReadonlySet<Cause> = new Set(['stop', 'caller', 'question', 'access', 'check']);
   const referenceCause = (causes: readonly Cause[]): number => {
@@ -819,7 +819,8 @@ describe('runManifest — v1.1 parallel execution', () => {
   // Every sequence of one to three causes from the classes the rule speaks of, in one setting: a
   // phase without a cap under `stop`, each cause thrown by a step's run (a stop, a caller's end
   // and an unanswered question are raised by the step just before it ends, the question with no
-  // reason given; an ended access arrives as a sub-run's end). `reported` is a failure like
+  // reason given; an ended access and a failed check of it arrive as a sub-run's end). `reported`
+  // is a failure like
   // `fail` and stays in the examples.
   // Outside this setting the table is not checked: a capped phase (whose held steps start after a
   // gate ended the run and read the access themselves), `continue` and
