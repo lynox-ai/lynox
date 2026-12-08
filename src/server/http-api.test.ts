@@ -24996,9 +24996,12 @@ describe('GET /api/oauth/callback — the half behind the cookie check', () => {
     });
     afterEach(() => { engineRef()['getMandateEnds'] = orig; engineRef()['getSecretReleases'] = origReleases; });
 
-    // Whether a mandate's consent cancels a provider's erasure still held depends on whose grant
-    // was refused: its own, yes; the owner's, no. The store keeps its records on an engine.db.
-    const onRecords = async (grant: import('../core/api-store.js').OAuthGrantRecord | undefined, run: (held: () => string | undefined, cancelRows: () => unknown[]) => Promise<void>): Promise<void> => {
+    // A mandate consents only on a profile it set up, and a refusal on such a profile writes a
+    // closing record, never a provider's erasure: its token endpoint is the mandate's choice. So
+    // whoever's grant was refused, the mandate's consent finds nothing held to cancel. Whose
+    // consent cancels a held erasure is shown on a profile the owner set up, in
+    // provider-erasure-reconnect.test.ts. The store keeps its records on an engine.db.
+    const onRecords = async (grant: import('../core/api-store.js').OAuthGrantRecord | undefined, run: (records: () => ReadonlyArray<{ kind: string; holdUntil: string | null }>, cancelRows: () => unknown[]) => Promise<void>): Promise<void> => {
       const { cookie, store: plain } = await arrange({ by: { tag: TAG, mandateId: MID } });
       const { EngineDb } = await import('../core/engine-db.js');
       const { ConnectionStore } = await import('../core/connection-store.js');
@@ -25016,30 +25019,30 @@ describe('GET /api/oauth/callback — the half behind the cookie check', () => {
         store.setGrantLedger(new GrantLedger(db.getDb()));
         store.setAuditLog(new AuditLog(db.getDb()));
         expect(store.save({ ...plain.get(PROFILE)!, created_by: TAG, ...(grant === undefined ? {} : { oauth_grant: grant }) }).ok).toBe(true);
-        expect(store.markRevokedWithRecord(PROFILE, 'fp-refused', new Date(), true)).toBe('erasure');
+        expect(store.markRevokedWithRecord(PROFILE, 'fp-refused', new Date(), true)).toBe('closing');
         mockGetApiStore.mockReturnValue(store);
-        const held = (): string | undefined => erasure.erasureRecords(db.getDb(), PROFILE).find((r) => r.cause === 'provider_revoked')?.historyState;
+        const records = (): ReadonlyArray<{ kind: string; holdUntil: string | null }> => erasure.erasureRecords(db.getDb(), PROFILE).filter((r) => r.cause === 'provider_revoked');
         const cancelRows = (): unknown[] => db.getDb().prepare("SELECT actor_kind AS a, actor_email AS e, mandate_id AS m FROM audit_log WHERE action = 'connection.erasure.cancel'").all();
-        expect(held()).toBe('pending');
+        expect(records().map((r) => [r.kind, r.holdUntil])).toEqual([['closing', null]]);
         expect((await complete(cookie)).status).toBe(200);
-        await run(held, cancelRows);
+        await run(records, cancelRows);
       } finally {
         restore();
         db.close();
       }
     };
 
-    it('a mandate\'s consent on the owner\'s refused grant leaves the provider\'s erasure held', async () => {
-      await onRecords(undefined, async (held, cancelRows) => {
-        expect(held()).toBe('pending');
+    it('on its own profile, the owner\'s refused grant leaves a closing record, and the mandate\'s consent cancels nothing', async () => {
+      await onRecords(undefined, async (records, cancelRows) => {
+        expect(records().map((r) => r.kind)).toEqual(['closing']);
         expect(cancelRows()).toEqual([]);
       });
     });
 
-    it('a mandate\'s consent on a grant it connected cancels it, and the audit row names the mandate', async () => {
-      await onRecords({ connected_by: TAG, connected_mandate_id: MID }, async (held, cancelRows) => {
-        expect(held()).toBe('cancelled');
-        expect(cancelRows()).toEqual([{ a: 'mandate', e: TAG.slice('mandate:'.length), m: MID }]);
+    it('on its own profile, a grant it connected and the provider refused leaves a closing record, and its new consent writes no cancel row', async () => {
+      await onRecords({ connected_by: TAG, connected_mandate_id: MID }, async (records, cancelRows) => {
+        expect(records().map((r) => r.kind)).toEqual(['closing']);
+        expect(cancelRows()).toEqual([]);
       });
     });
 

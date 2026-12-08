@@ -165,8 +165,9 @@ describe('api_setup answers the reader reads as done', () => {
       'x Do not call fetch_token again ',
       'x Leave output_secret_name out, ',
       'x x',
-      // A template's escapes stay as written: this is `x\\n\\nx` in the source.
-      'x\\n\\nx',
+      // A template's escapes stay as written: this is `xx\\n\\nx` in the source, the provider's
+      // refusal with the sentence of a scheduled erasure, which is empty on a closing record.
+      'xx\\n\\nx',
     ]);
   });
 });
