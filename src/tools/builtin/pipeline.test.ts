@@ -787,6 +787,13 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
     expect(await runWorkflowTool.handler({ workflow_id: pipelineId }, agent)).not.toMatch(/^Error/);
     expect(mockRunManifest).toHaveBeenCalledTimes(2);
     for (const call of mockRunManifest.mock.calls) expect((call[0] as Record<string, unknown>)['on_failure']).toBe('stop');
+    // A workflow stamped with `continue`: that is the value it is held to, unattended too.
+    const stored = getPipeline(pipelineId);
+    if (stored) stored.on_failure = 'continue';
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'continue' }, agent)).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'stop' }, agent)).toMatch(/what it does after a failed step cannot be changed/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(3);
+    expect((mockRunManifest.mock.calls[2]![0] as Record<string, unknown>)['on_failure']).toBe('continue');
   });
 
   it('runs a stored workflow with its own failure handling in a chat, and with a changed one only when the chat asks', async () => {
