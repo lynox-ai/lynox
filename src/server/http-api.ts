@@ -11758,11 +11758,12 @@ export class LynoxHTTPApi {
       // first page is read at, and the checksum over its source and read contract (PRD bulk-loop §3.2).
       const listRun = status.list?.state === 'pending' ? ledger.getListRun(params['id']!) : null;
       const judgeOutliers = status.phase === 'previewed' ? await ledger.judgeOutliersOf(params['id']!) : null;
-      // The marks the sample is shown with: at the approval those of the list; at a later step only
-      // once they are in (asked for here, never waited on), the page loads again while the run halts.
-      const sampleMarks = this._principalOf(req).kind === 'owner' && ledger.sampleRequired(params['id']!)
+      // The marks the sample is shown with: at the approval those of the list; at the probe only once
+      // they are in (asked for here, never waited on), and a refused resume has the page load again.
+      const sampleMarks = isOwnerPrincipal(this._principalOf(req)) && ledger.sampleRequired(params['id']!)
         ? status.phase === 'previewed' ? judgeOutliers?.flagged.map((f) => f.seq)
-          : status.phase === 'approved' || status.phase === 'writing' ? heldMarksOf(ledger, params['id']!) : undefined
+          // Only where the run halted for the owner (a probe): a run that writes on asks for nothing.
+          : status.phase === 'writing' && status.haltReason !== null ? heldMarksOf(ledger, params['id']!) : undefined
         : undefined;
       jsonResponse(res, 200, {
         ...withBinding(status),

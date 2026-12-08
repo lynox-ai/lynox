@@ -4720,6 +4720,36 @@ describe('the first judged run on a host and form', () => {
       expect(fresh.markedVerdictsHeld(later)).toBeUndefined();
       const marks = await fresh.judgeOutliersOf(later);
       expect(fresh.markedVerdictsHeld(later)).toEqual(marks!.flagged.map((f) => f.seq));
+      // Computed for other verdicts than the run holds now: not held.
+      engineDb.getDb().prepare('UPDATE bulk_runs SET judge_rule_hash = ? WHERE id = ?').run('another', later);
+      expect(fresh.markedVerdictsHeld(later)).toBeUndefined();
+    });
+
+    /** A later run of 60 approved for one target before its host was covered, the host covered since. */
+    async function widenable(): Promise<string> {
+      const first = await judgedRun(3, s);
+      expect(approve(first).ok).toBe(true);
+      const later = await judgedRun(60, s);
+      expect(ledger.approve(later, { checksum: ledger.computeChecksum(later)!, maxTargets: 1 }).ok).toBe(true);
+      expect(ledger.markSeen(first, allSeqs(3)).ok).toBe(true);
+      expect(ledger.sampleRequired(later)).toBe(true);
+      return later;
+    }
+
+    it('asks no sample of a resume once the page showed every verdict of the run', async () => {
+      const later = await widenable();
+      expect(ledger.markSeen(later, allSeqs(59)).ok).toBe(true);
+      expect(ledger.sampleRequiredForResume(later, 60)).toBe(true);
+      expect(ledger.markSeen(later, [59]).ok).toBe(true);
+      expect(ledger.sampleRequiredForResume(later, 60)).toBe(false);
+      expect(ledger.resume(later, { checksum: ledger.computeChecksum(later)!, maxTargets: 60 }).ok).toBe(true);
+    });
+
+    it('asks no sample of a resume of a run approved before the first-run rule', async () => {
+      const later = await widenable();
+      approvedBeforeRule(later);
+      expect(ledger.sampleRequiredForResume(later, 60)).toBe(false);
+      expect(ledger.resume(later, { checksum: ledger.computeChecksum(later)!, maxTargets: 60 }).ok).toBe(true);
     });
 
     it('does not ask an undo for a sample', async () => {

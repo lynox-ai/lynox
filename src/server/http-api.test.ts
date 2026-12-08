@@ -16456,6 +16456,43 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
+      it('answers a seen report with the sample once the marks are in', async () => {
+        const id = judgedRun();
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        try {
+          await bulkLedger.judgeOutliersOf(id);
+          const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [0] }) });
+          expect(seen.status).toBe(200);
+          const sample = ((await seen.json()) as { sample: { seqs: number[]; seen: number; total: number } }).sample;
+          expect(sample.total).toBe(30);
+          expect(sample.seen).toBe(sample.seqs.includes(0) ? 1 : 0);
+        } finally {
+          required.mockRestore();
+        }
+      });
+
+      it('shows the sample at a probe once the marks are in, and reads none for a run that writes on', async () => {
+        const id = judgedRun();
+        bulkDb.getDb().prepare("UPDATE bulk_runs SET phase = 'writing', halt_reason = 'probe' WHERE id = ?").run(id);
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+        const sampleOf = async (): Promise<{ total: number } | null> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSample: { total: number } | null }).judgeSample;
+        try {
+          // Not in yet: none shown, and the reading is started for the next load.
+          expect(await sampleOf()).toBeNull();
+          expect(outliers).toHaveBeenCalledWith(id);
+          await outliers.mock.results[0]!.value;
+          expect(await sampleOf()).toMatchObject({ total: 30 });
+          // A run that writes on without a halt asks for no sample, and starts no reading.
+          bulkDb.getDb().prepare('UPDATE bulk_runs SET halt_reason = NULL WHERE id = ?').run(id);
+          outliers.mockClear();
+          expect(await sampleOf()).toBeNull();
+          expect(outliers).not.toHaveBeenCalled();
+        } finally {
+          required.mockRestore(); outliers.mockRestore();
+        }
+      });
+
       it('shows the sample to the owner only, never to a reader with delegated access', async () => {
         const id = judgedRun();
         const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);

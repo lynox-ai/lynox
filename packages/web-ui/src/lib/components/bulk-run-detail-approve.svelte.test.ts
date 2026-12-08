@@ -124,7 +124,7 @@ beforeEach(() => {
 				const code = refuseResume;
 				// The engine names the run a judged start would end once; the start that names it passes.
 				if (code === 'supersede_required') refuseResume = null;
-				return reply({ error: 'engine English', code, ...(refuseTitle !== undefined ? { title: refuseTitle } : {}), ...(code === 'supersede_required' ? { supersedable: { id: 'r0', costUsd: 0.5 } } : {}) }, 409);
+				return reply({ error: 'engine English', code, ...(refuseTitle !== undefined ? { title: refuseTitle } : {}), ...(code === 'supersede_required' ? { supersedable: { id: 'r0', costUsd: 0.5 } } : {}), ...(code === 'sample_unseen' ? { sample: sampleNow } : {}) }, 409);
 			}
 			if (m) {
 				const seq = Number(m[1]);
@@ -3084,7 +3084,8 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 			run = { ...run, phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, maxTargets: 1,
 				probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false } };
 			await render();
-			// The whole run is on the page, its sample first.
+			// The whole run is on the page, its sample first: every target asked for in one page.
+			expect(gets.filter((u) => u.includes('/targets?'))).toEqual([expect.stringMatching(/\/targets\?offset=0&limit=500$/)]);
 			expect([...target.querySelectorAll('[data-testid="bulk-target-row"]')].map((el) => el.getAttribute('data-seq')).slice(0, 2)).toEqual(['1', '4']);
 			expect(sampleLine()).toBe(tf('bulk.probe.sample', { n: '0', m: '2' }));
 			const box = [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].at(-1)!;
@@ -3102,6 +3103,28 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 			expect(goOn.disabled).toBe(false);
 		});
 
+		it('loads a probe again, whole, when the engine refuses it for a sample the page did not have', async () => {
+			later();
+			// The engine had no marks in when the page loaded: no sample, the first page only.
+			run = { ...run, phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, probeConfirmed: false, maxTargets: 1, judgeSample: null,
+				probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false } };
+			await render();
+			expect(gets.filter((u) => u.includes('/targets?')).every((u) => !u.endsWith('limit=500'))).toBe(true);
+			// The resume read the marks and asks for the sample; the run now carries it.
+			refuseResume = 'sample_unseen';
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 0, total: 2 } };
+			[...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].at(-1)!.click();
+			await settle();
+			gets.length = 0;
+			buttonByText(t('bulk.probe.continue'))!.click();
+			await settle();
+			expect(target.textContent).toContain(tf('bulk.approve.refused.sample_unseen', { n: '0', m: '2' }));
+			expect(gets.filter((u) => u.includes('/targets?'))).toEqual([expect.stringMatching(/\/targets\?offset=0&limit=500$/)]);
+			expect([...target.querySelectorAll('[data-testid="bulk-target-row"]')].map((el) => el.getAttribute('data-seq')).slice(0, 2)).toEqual(['1', '4']);
+			expect(sampleLine()).toBe(tf('bulk.probe.sample', { n: '0', m: '2' }));
+			expect(buttonByText(t('bulk.probe.continue'))!.disabled).toBe(true);
+		});
+
 		it('shows no sample where the engine asks for none', async () => {
 			run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false }, judgeSample: null });
 			await render();
@@ -3116,9 +3139,14 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 			refuseApprove = 'sample_unseen';
 			sampleSeen.add(1);
 			await render();
+			// The engine counts one of them; the run it serves after the refusal says so too.
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 1, total: 2 } };
+			gets.length = 0;
 			approveButton().click();
 			await settle();
 			expect(target.textContent).toContain(tf('bulk.approve.refused.sample_unseen', { n: '1', m: '2' }));
+			// The page loaded the run again after the refusal.
+			expect(gets.some((u) => /\/bulk\/runs\/[^/?]+$/.test(u))).toBe(true);
 			expect(sampleLine()).toBe(tf('bulk.approve.sample', { n: '1', m: '2' }));
 			expect(approveButton().disabled).toBe(true);
 		});

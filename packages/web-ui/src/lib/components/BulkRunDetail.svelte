@@ -376,6 +376,8 @@
 		}
 	}
 
+	// The last act was refused for its sample: the page loads the run again after it.
+	let sampleRefused = false;
 	async function act(fn: (id: string) => Promise<string | null>): Promise<void> {
 		// While another run loads, the page still shows the one before: nothing it shows is sent
 		// for the run it opens. Each act is bound to the run it began on: every request names that
@@ -384,11 +386,15 @@
 		const id = runId;
 		busy = true;
 		actionError = '';
+		sampleRefused = false;
 		try {
 			const refusal = await fn(id);
 			if (runId === id) {
 				if (refusal !== null) actionError = refusal;
 				else await load();
+				// Refused for its sample: the run is loaded again, whole, with the sample the engine
+				// has now, so every verdict of it is on the page to be seen.
+				if (refusal !== null && sampleRefused) await load({ quiet: true });
 			}
 		} catch {
 			if (runId === id) actionError = loadFailedText();
@@ -440,6 +446,7 @@
 		if (code === 'sample_unseen') {
 			const sample = bulkSampleOf((r.body as { sample?: unknown }).sample);
 			if (sample !== null && run !== null) run = { ...run, judgeSample: sample };
+			sampleRefused = true;
 			return tf(key, { n: String(sample?.seen ?? 0), m: String(sample?.total ?? 0) });
 		}
 		const way = refusalWayOf(code);
