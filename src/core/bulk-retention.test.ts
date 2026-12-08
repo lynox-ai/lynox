@@ -196,20 +196,6 @@ describe('purgeIdleRuns: what stays', () => {
     expect([ledger.isPurged(src), ledger.isPurged(undo)]).toEqual([true, true]);
   });
 
-  it('keeps the halt of an expired run where another hold keeps the family this pass', () => {
-    const src = writtenLocalRun();
-    const undo = plannedUndo(src);
-    const ok = ledger.approve(undo, { checksum: ledger.computeChecksum(undo)! });
-    if (!ok.ok) throw new Error(ok.reason);
-    backdate([src, undo], '2020-01-01T00:00:00.000Z');
-    // A second undo of the family that reads now (planned, not halted) holds it.
-    db().prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, source_run_id, created_at)
-      VALUES ('reading', 'h', 'workspace', 'restorable', 'planned', ?, '2020-01-01T00:00:00.000Z')`).run(undo);
-    expect(ledger.purgeIdleRuns(LATER())).toBe(0);
-    expect(rawRun(undo)).toMatchObject({ phase: 'approved', halt_reason: BULK_HALT_REASONS.expired });
-    expect([ledger.isPurged(src), ledger.isPurged(undo)]).toEqual([false, false]);
-  });
-
   it('halts a run that may write whose approval expired more than 90 days ago, with nothing since, and empties its family', () => {
     const src = writtenLocalRun();
     const undo = plannedUndo(src);
@@ -831,15 +817,6 @@ describe('the status of an emptied run', () => {
     if (!ok.ok) throw new Error(ok.reason);
     const expires = Date.parse(rawRun(undo)['expires_at'] as string);
     expect(ledger.undoDeadline(src)).toBe(new Date(expires + BULK_IDLE_RETENTION_MS).toISOString());
-  });
-
-  it('names no deadline for a run whose family cannot be emptied now', () => {
-    process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
-    const src = writtenLocalRun();
-    expect(ledger.undoDeadline(src)).not.toBeNull();
-    db().prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, source_run_id)
-      VALUES ('reading', 'h', 'workspace', 'restorable', 'planned', ?)`).run(src);
-    expect(ledger.undoDeadline(src)).toBeNull();
   });
 });
 

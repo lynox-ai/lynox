@@ -4457,9 +4457,9 @@ export class BulkLedger {
       return last !== null && last < cutoff;
     };
     for (const root of new Set(named.map((r) => this.familyRoot(r.id)))) {
-      // Read first without a lock: a family still inside the time is passed over without one.
-      if (!idle(root)) continue;
       try {
+        // Read first without a lock: a family still inside the time is passed over without one.
+        if (!idle(root)) continue;
         db.transaction((): void => {
           if (!idle(root)) return;
           const family = (db.prepare(FAMILY_SQL).all(root) as { id: string }[]).map((r) => r.id);
