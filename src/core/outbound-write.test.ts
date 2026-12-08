@@ -175,6 +175,12 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     // A part header outside the one strict form is not read, whatever it names: the body counts
     // as unreadable, and the write is gated as the strongest method.
     ['multipart name in single quotes', MULTI, "--b\r\nContent-Disposition: form-data; name='file'\r\n\r\nx\r\n--b--", 'DELETE'],
+    // A body declared as multipart is always read in the strict shape: a part a server names
+    // from another header than a Content-Disposition makes it unread.
+    ['multipart part named only by its Content-ID', MULTI, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
+    ['multipart part with only a Content-Type', MULTI, '--B\r\nContent-Type: text/plain\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
+    ['multipart/mixed part named only by its Content-ID', { 'Content-Type': 'multipart/mixed; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
+    ['multipart type with a space before its slash', { 'Content-Type': 'Multipart /form-data; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
     ['multipart part header in a form no list names', MULTI, '--b\r\nContent-Disposition: form-data; name=\u00abfile\u00bb\r\n\r\nx\r\n--b--', 'DELETE'],
     ['NDJSON lines that hold a method value', { 'Content-Type': 'application/x-ndjson' }, '{"http.request.method":"DELETE"}\n{"b":1}', 'POST'],
     ['text in quotes that mentions the word', { 'Content-Type': 'text/plain' }, '"Quote" about the scientific method', 'POST'],
@@ -866,8 +872,8 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a part header behind a preamble', ORDER, 'note\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a multipart body without its closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted'],
     // A reader that cuts a long line, or takes the last `name=` in it, reads the same name.
-    ['a part header padded so a 5 KB line cut falls inside the name', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="status:x"\r\n\r\ncompleted\r\n--x--`],
-    ['a part header padded so the cut falls inside the name, its colon in the file name', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="statusx"; filename="a:b"\r\n\r\ncompleted\r\n--x--`],
+    ['a part header padded with spaces after its colon, which the one-space form does not take', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="status:x"\r\n\r\ncompleted\r\n--x--`],
+    ['a padded part header whose file name holds a colon, which the one-space form does not take', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="statusx"; filename="a:b"\r\n\r\ncompleted\r\n--x--`],
     ['two spaces after the colon of a part header', ORDER, '--x\r\nContent-Disposition:  form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a second name inside the quoted part name', ORDER, '--x\r\nContent-Disposition: form-data; name="a; name=status"\r\n\r\ncompleted\r\n--x--'],
     ['a part name with a character outside the strict set', ORDER, '--x\r\nContent-Disposition: form-data; name="stat-us"\r\n\r\ncompleted\r\n--x--'],
@@ -921,6 +927,15 @@ describe('isOutboundEffectFieldWrite', () => {
   it('holds a part a server cuts at another boundary than the first line names', () => {
     const body = '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\n--y\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--';
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', body, { 'Content-Type': 'multipart/form-data; boundary=y' })).toBe(true);
+  });
+
+  it('holds a body declared as multipart whose part a server names without a Content-Disposition', () => {
+    const MP = { 'Content-Type': 'multipart/form-data; boundary=B' };
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Type: text/plain\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', { 'Content-Type': 'application/json', 'content-type': 'multipart/mixed; boundary=B' })).toBe(true);
+    // The same body read under its strict shape, with a Content-Disposition, holds nothing.
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--B--\r\n', MP)).toBe(false);
   });
 
   it('reads a body as multipart only under a multipart type, or with no Content-Type', () => {

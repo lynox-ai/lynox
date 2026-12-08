@@ -152,13 +152,11 @@ function foreignCharset(contentType: string): boolean {
 }
 
 /**
- * Whether a multipart body has a part whose name a server may read as `_method`. Folded header
- * lines are joined first. Each `name` parameter counts on its own, plain, quoted (with its
- * backslash escapes read) or in its RFC 2231 form (`name*=utf-8''_%6Dethod`), and so do the
- * numbered pieces of one (`name*0`, `name*1`) put together in their order. `filename` is not a name.
+ * Whether a body declared as multipart has a part a server may name `_method`: one read in the
+ * strict shape ({@link multipartParts}) and named so, or a body that shape does not read.
  */
 function multipartNamesMethod(body: string): boolean {
-  const parts = multipartParts(body);
+  const parts = multipartParts(body, true);
   return parts.unread || parts.names.some(isOverrideFieldName);
 }
 
@@ -173,29 +171,44 @@ function multipartNamesMethod(body: string): boolean {
  */
 const STRICT_PART_DISPOSITION = /^content-disposition: form-data; name="([a-z0-9_[\]]{1,128})"(?:; filename="[^;=:"\\\x00-\x1f\x7f]{0,255}")?$/i;
 const STRICT_PART_TYPE = /^content-type: [a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,64}$/i;
-/** The longest header line read: far below the 5 KB a PHP server reads a line in. */
+/**
+ * The longest header line read: far below the 5 KB a PHP server reads a line in. The two strict
+ * forms already keep a line under about 440 characters, so this is a second wall that a line
+ * they accept never reaches.
+ */
 const PART_HEADER_LINE_MAX = 1024;
+
+/**
+ * Whether a Content-Type declares a multipart body, of any subtype (`multipart/form-data`,
+ * `multipart/mixed`, …), in any case and with any space before the slash. A server parses such a
+ * body by its boundary whether or not a part names itself with a Content-Disposition.
+ */
+function declaresMultipart(contentType: string): boolean {
+  return /multipart\s*\//i.test(contentType);
+}
 /** A first line `--<boundary>`, the boundary in RFC 2046's characters. */
 const FIRST_BOUNDARY = /^--([0-9a-z'()+_,./:=?-]{1,70})\r\n/i;
 const PART_DISPOSITION_WORD = /content-disposition/i;
 
 /**
  * The part names of a multipart body. One rule, and no list of the forms servers accept: a body
- * that mentions a Content-Disposition is read only when it is a multipart body in one strict
- * shape, and then every Content-Disposition in it, wherever it stands, is a line of a part's
+ * declared as multipart (`declared`, {@link declaresMultipart}), or one with no Content-Type that
+ * mentions a Content-Disposition, is read only when it is a multipart body in one strict shape, and then every Content-Disposition in it, wherever it stands, is a line of a part's
  * header block that was read. Otherwise it is `unread`, and the caller counts every field (or the
  * strongest method) as set. The strict shape:
  * - the body opens with `--<boundary>` and CRLF, and each part ends at CRLF `--<boundary>`; the
  *   last delimiter is followed by `--`;
  * - each header block ends at the first empty line, its lines are split at CRLF only, none is
  *   longer than {@link PART_HEADER_LINE_MAX}, and each is exactly {@link STRICT_PART_DISPOSITION}
- *   or {@link STRICT_PART_TYPE}: any other line makes the body unread.
+ *   or {@link STRICT_PART_TYPE}: any other line makes the body unread;
+ * - each part has exactly one Content-Disposition line: a part without one is named by some
+ *   servers from another header (Rack: its Content-ID), so it makes the body unread too.
  * The boundary is the body's own first line, not the Content-Type's: a server that cuts the body
  * at another boundary sees no Content-Disposition this has not read as a strict header line.
  */
-function multipartParts(body: string): { names: string[]; unread: boolean } {
+function multipartParts(body: string, declared: boolean): { names: string[]; unread: boolean } {
   const unread = { names: [], unread: true };
-  if (!PART_DISPOSITION_WORD.test(body)) return { names: [], unread: false };
+  if (body === '' || (!declared && !PART_DISPOSITION_WORD.test(body))) return { names: [], unread: false };
   const boundary = FIRST_BOUNDARY.exec(body)?.[1];
   if (boundary === undefined) return unread;
   const delimiter = `\r\n--${boundary}`;
@@ -216,10 +229,12 @@ function multipartParts(body: string): { names: string[]; unread: boolean } {
     // Where the block's first line stands in `body`: the CRLF put in front of it shifts each
     // segment by two, and the segment's own CRLF by two back.
     let lineAt = start + delimiter.length;
+    let dispositions = 0;
     for (const line of segment.slice(2, end).split('\r\n')) {
       if (line.length > PART_HEADER_LINE_MAX) return unread;
       const disposition = STRICT_PART_DISPOSITION.exec(line);
       if (disposition !== null) {
+        dispositions++;
         readAt.add(lineAt);
         names.push(disposition[1]!);
       } else if (!STRICT_PART_TYPE.test(line)) {
@@ -227,6 +242,8 @@ function multipartParts(body: string): { names: string[]; unread: boolean } {
       }
       lineAt += line.length + 2;
     }
+    // A part a server names some other way (a Content-ID, its type), or names twice.
+    if (dispositions !== 1) return unread;
   }
   if (!closed) return unread;
   for (const m of body.matchAll(new RegExp(PART_DISPOSITION_WORD.source, 'gi'))) if (!readAt.has(m.index)) return unread;
@@ -328,7 +345,7 @@ function bodyOverridesRead(body: string, headers: Record<string, string>): BodyO
     // and a server that takes the first one reads the form: the multipart check is added to the
     // two readings, not put in their place.
     unreadable: (looksJson && json === null && namesMethodKey(body)) || duplicateKey ||
-      (contentType.includes('multipart/') && multipartNamesMethod(body)) ||
+      (declaresMultipart(contentType) && multipartNamesMethod(body)) ||
       (body !== '' && (encodedBody(headers) || foreignCharset(contentType))),
   };
 }
@@ -1106,10 +1123,12 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     for (const params of queryReadings(search)) readNamed(params);
   }
   const jsonAlone = declaredJsonAlone(headers);
-  // A server parses a body as multipart only under a multipart type; without a Content-Type it
-  // may guess, so the body is read as one then too.
+  // A server parses a body as multipart only under a multipart type, and then always in the strict
+  // shape here; without a Content-Type it may guess, so a body that mentions a part header is read
+  // as one then too.
   const types = Object.entries(headers ?? {}).filter(([name]) => name.trim().toLowerCase() === 'content-type');
-  const mayBeMultipart = types.length === 0 || types.some(([, value]) => /multipart\//i.test(value));
+  const declaredMultipart = types.some(([, value]) => declaresMultipart(value));
+  const mayBeMultipart = types.length === 0 || declaredMultipart;
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
     // The form and multipart readings cost time in the size of the body; a body over the bound is
     // read only as JSON, and only when it is declared as JSON alone. Otherwise it is not read.
@@ -1122,7 +1141,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     if (jsonAlone && parses) continue;
     if (large) { everyField = true; routeUnread = true; continue; }
     for (const params of queryReadings(text)) readNamed(params);
-    const parts = mayBeMultipart ? multipartParts(text) : { names: [], unread: false };
+    const parts = mayBeMultipart ? multipartParts(text, declaredMultipart) : { names: [], unread: false };
     if (parts.unread) { everyField = true; routeUnread = true; }
     for (const name of parts.names) {
       const names = phpFieldNames(name);
