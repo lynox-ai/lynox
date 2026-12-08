@@ -1815,6 +1815,15 @@ describe('the start of a judged run, in words', () => {
 		expect(checks()).toEqual([['unchecked', t('bulk.start.field_unchecked')], [null, '']]);
 	});
 
+	it('says beside a formatted read field that it is no source for a literal field, and nothing beside a plain one', async () => {
+		const props = { weight: { type: 'number' } };
+		run = judged({ judgeRule: { rule: 'r', schema: { properties: props }, tier: 'standard', context: ['descriptionHtml', 'tags'], literal: ['weight'], formattedContext: ['descriptionHtml'] } });
+		await render();
+		const items = [...target.querySelectorAll('[data-testid="bulk-start-context"] li')];
+		expect(items.map((li) => li.querySelector('[data-testid="bulk-start-context-formatted"]')?.textContent ?? null))
+			.toEqual([t('bulk.start.context_formatted'), null]);
+	});
+
 	it('names each field the judge sets with its shape in words, and shows no schema', async () => {
 		run = judged({ judgeRule: { rule: 'r', tier: 'standard', schema: { properties: {
 			seo_title: { type: 'string', maxLength: 70 },

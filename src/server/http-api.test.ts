@@ -15575,6 +15575,15 @@ describe('LynoxHTTPApi', () => {
       if (!judged.ok) throw new Error('not planned');
       const judgedShown = await (await jsonFetch(`/api/bulk/runs/${judged.status.id}`)).json() as Record<string, unknown>;
       expect([judgedShown['listForm'], judgedShown['judgesHtml']]).toEqual(['shopify_filtered', true]);
+      // A literal rule's formatted read fields, which confirm nothing: named so the page can say so.
+      const literal = normalizeJudgeRule({ rule: 'Read the weight.', schema: { seo_title: { type: 'string', maxLength: 70 } }, context: ['descriptionHtml', 'tags'], literal: ['seo_title'] }, { htmlFields: ['descriptionHtml'], contextFields: ['descriptionHtml', 'tags'] });
+      const literalSource = parseListSource(host, { form: 'shopify', after: judgeTemplate(literal) }, 'PATCH', () => null);
+      bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
+      const literalRun = bulkLedger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, source: literalSource, readContract: listReadContract(host, literalSource), judge: literal });
+      if (!literalRun.ok) throw new Error('not planned');
+      const literalShown = await (await jsonFetch(`/api/bulk/runs/${literalRun.status.id}`)).json() as Record<string, unknown>;
+      expect(literalShown['judgeRule']).toMatchObject({ literal: ['seo_title'], formattedContext: ['descriptionHtml'] });
+      expect(judgedShown['judgeRule']).not.toHaveProperty('formattedContext');
     });
 
     it('says in the runs list which run still reads its list, from the rows it lists, without reading a run on its own', async () => {

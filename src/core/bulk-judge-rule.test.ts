@@ -3,7 +3,7 @@ import { BulkSourceError } from './bulk-plan.js';
 import { validateAgainstSchema } from './llm-helper.js';
 import {
   JUDGE_HTML_OUTPUT_CAP, JUDGE_MAX_AFTER_BYTES, JUDGE_MAX_HTML, JUDGE_MAX_STRING, judgeAfterBound, judgeCallSchema, judgeFields,
-  judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule,
+  judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule, SHOPIFY_CONTEXT_FIELDS,
 } from './bulk-judge-rule.js';
 import { htmlFieldsOfFormName } from './bulk-html.js';
 
@@ -215,5 +215,18 @@ describe('normalizeJudgeRule — an HTML field of the run\'s list form takes up 
     expect(judgeMaxOutputTokens(judgeCallSchema(plan({ title: text(2_000) }, 'shopify')))).toBe(8_000);
     // Below the cap the bound decides, as before.
     expect(judgeMaxOutputTokens(plan({ descriptionHtml: text(100) }, 'shopify').schema)).toBe(Math.max(256, judgeAfterBound(plan({ descriptionHtml: text(100) }, 'shopify').schema) + 128));
+  });
+});
+
+describe('normalizeJudgeRule — literal fields need a plain-text source', () => {
+  const schema = { weight: { type: 'number' }, title: { type: 'string', maxLength: 70 } };
+  const opts = { idField: 'id', htmlFields: htmlFieldsOfFormName('shopify'), contextFields: SHOPIFY_CONTEXT_FIELDS };
+  it('refuses a literal rule whose context holds only formatted fields, naming them', () => {
+    expect(() => normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml'], literal: ['weight'] }, opts))
+      .toThrow(/needs a plain-text field in judge\.context: "descriptionHtml" is formatted/);
+  });
+  it('takes it with one plain field beside them, and a rule without literal with formatted fields alone', () => {
+    expect(normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml', 'tags'], literal: ['weight'] }, opts).literal).toEqual(['weight']);
+    expect(normalizeJudgeRule({ rule: 'r', schema, context: ['descriptionHtml'] }, opts).literal).toBeUndefined();
   });
 });

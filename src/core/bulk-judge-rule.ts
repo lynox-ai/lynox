@@ -373,7 +373,7 @@ export function normalizeJudgeRule(
   const tier = tierRaw === undefined ? 'fast' : normalizeTier(typeof tierRaw === 'string' ? tierRaw : '');
   if (tier === undefined) throw new BulkSourceError('judge.tier must be fast, balanced or deep.');
   const context = normalizeContext(input['context'], names, opts.idField, opts.contextFields);
-  const literal = normalizeLiteral(input['literal'], names, context);
+  const literal = normalizeLiteral(input['literal'], names, context, opts.htmlFields ?? []);
   // Left out, never `undefined`: `canonicalJson` writes an undefined key as null, and the rule's
   // hash would change for every rule planned without a context.
   // The source only as the caller read it (`judgeRuleFromArtifact`), never from the input: a
@@ -388,7 +388,7 @@ export function isEnvelopeRule(rule: Pick<JudgeRule, 'verdict'>): boolean {
 
 /** The literal fields as planned: names of F, each once, only with a context that could hold their
  *  values. Absent when none is planned, never empty. */
-function normalizeLiteral(raw: unknown, fields: readonly string[], context: readonly string[] | undefined): string[] | undefined {
+function normalizeLiteral(raw: unknown, fields: readonly string[], context: readonly string[] | undefined, htmlFields: readonly string[]): string[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || raw.length === 0 || raw.some((n) => typeof n !== 'string')) {
     throw new BulkSourceError('judge.literal must be a list of field names of judge.schema, or left out.');
@@ -399,6 +399,11 @@ function normalizeLiteral(raw: unknown, fields: readonly string[], context: read
   if (new Set(names).size !== names.length) throw new BulkSourceError('judge.literal names a field twice.');
   if (context === undefined || context.length === 0) {
     throw new BulkSourceError('judge.literal needs judge.context: a value is checked against the fields the judge reads, and without a context there is nothing to find it in.');
+  }
+  // Only plain text is a source for a literal field (`bulk-literal.ts`): a context of formatted
+  // fields alone could never confirm a value, and every literal field would stay unwritten.
+  if (context.every((n) => htmlFields.includes(n))) {
+    throw new BulkSourceError(`judge.literal needs a plain-text field in judge.context: ${context.map((n) => JSON.stringify(n)).join(', ')} ${context.length === 1 ? 'is' : 'are'} formatted, and a formatted text is not read for a literal field.`);
   }
   return [...names];
 }

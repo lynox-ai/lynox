@@ -193,7 +193,7 @@ export interface BulkRunDetailData extends BulkRun {
 	/** The engine's note on a list read page by page (English). */
 	listNote: string | null;
 	/** A judged run's rule as the owner starts it (owner only), and its hash the start presents. */
-	judgeRule: { rule: string; schema: { properties: Record<string, unknown> }; tier: string; context?: string[] | undefined; literal?: string[] | undefined } | null;
+	judgeRule: { rule: string; schema: { properties: Record<string, unknown> }; tier: string; context?: string[] | undefined; literal?: string[] | undefined; formattedContext?: string[] | undefined } | null;
 	/** Set when the rule is an artifact's text, taken word for word; `title` is the artifact's title
 	 *  as planned. The owner's only, as the rule is; absent on an older engine. */
 	ruleFromArtifact?: { title?: string | undefined } | null | undefined;

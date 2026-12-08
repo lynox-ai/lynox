@@ -1207,7 +1207,7 @@
 							<h3 class="text-xs font-medium text-text-subtle mb-1">{t('bulk.start.context_fields')}</h3>
 							<ul class="text-sm space-y-0.5">
 								{#each run.judgeRule.context as field (field)}
-									<li>{@render fieldName(field)}</li>
+									<li>{@render fieldName(field)}{#if run.judgeRule.formattedContext?.includes(field) === true}<span class="block text-xs text-text-muted" data-testid="bulk-start-context-formatted">{t('bulk.start.context_formatted')}</span>{/if}</li>
 								{/each}
 							</ul>
 							<p class="text-xs text-text-muted mt-1">{tf('bulk.start.context_explain', { provider: bulkJudgeProviderName(run.judgeServedBy.provider) })}</p>

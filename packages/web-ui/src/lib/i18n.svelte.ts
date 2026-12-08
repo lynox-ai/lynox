@@ -682,6 +682,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.start.fields': { de: 'Felder, die das Modell setzt', en: 'Fields the model sets' },
 	'bulk.start.context_fields': { de: 'Felder, die das Modell nur liest', en: 'Fields the model only reads' },
 	'bulk.start.field_literal': { de: 'nur übernommen, wenn der Wert wörtlich in den gelesenen Feldern unten steht; sonst bleibt der alte', en: 'taken only if the value stands word for word in the read fields below; otherwise the old value stays' },
+	'bulk.start.context_formatted': { de: 'formatierter Text, keine Quelle für wörtlich geprüfte Felder', en: 'formatted text, not a source for word-for-word fields' },
 	'bulk.start.field_free': { de: 'vom Modell bestimmt, nicht nachgeprüft', en: 'decided by the model, not checked' },
 	'bulk.start.field_unchecked': { de: 'vom Modell bestimmt, nicht nachgeprüft', en: 'decided by the model, not checked' },
 	'bulk.start.context_explain': { de: 'Ihre Werte gehen zusammen mit den Feldern oben an {provider}, damit das Modell besser urteilen kann. lynox schreibt sie nie.', en: 'Their values go to {provider} together with the fields above, so the model can judge better. lynox never writes them.' },
