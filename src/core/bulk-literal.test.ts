@@ -164,6 +164,19 @@ describe('standsInContext — only a text, a number or a list of those is a sour
     expect(standsInContext(3, { sizes: [3, 4] })).toBe(true);
   });
 
+  it('reads each element of a list as a source of its own: no value across two elements', () => {
+    expect(standsInContext(15, { tags: ['1', '5'] })).toBe(false);
+    expect(standsInContext(1.5, { tags: ['1', '5'] })).toBe(false);
+    expect(standsInContext('Eiche Stuhl', { tags: ['Eiche', 'Stuhl'] })).toBe(false);
+    expect(standsInContext(5, { tags: ['1', '5'] })).toBe(true);
+  });
+
+  it('reads no element of a list that is sent as JSON', () => {
+    expect(standsInContext('rot', { tags: ['{"colour":"rot"}'] })).toBe(false);
+    expect(standsInContext(1.5, { tags: ['[1,5]'] })).toBe(false);
+    expect(standsInContext('Eiche', { tags: ['[1,5]', 'Eiche'] })).toBe(true);
+  });
+
   it('reads no record, no list holding one, and no text sent as JSON', () => {
     expect(standsInContext(1.5, { specs: '{"sizes":[1,5]}' })).toBe(false);
     expect(standsInContext(1.5, { specs: '[1,5]' })).toBe(false);

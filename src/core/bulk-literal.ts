@@ -53,20 +53,21 @@ function isPlain(text: string): boolean {
  * list of those (tags). A record, a list holding one, and a text sent as JSON (`{…}`, `[…]`) are
  * no source: reading them would be a reading of their own, with its own way of going wrong.
  */
-function scalarsOf(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value.every((v) => typeof v === 'string' || typeof v === 'number') ? value : [];
+function scalarsOf(value: unknown, inList = false): unknown[] {
+  // Each element its own source, through the same check; a list in a list is none.
+  if (Array.isArray(value)) return inList || !value.every((v) => typeof v === 'string' || typeof v === 'number') ? [] : value.flatMap((v) => scalarsOf(v, true));
   if (typeof value === 'string' && /^\s*[[{]/u.test(value)) return [];
   return typeof value === 'string' || typeof value === 'number' ? [value] : [];
 }
 
 /** Every plain text of the context. */
 function textsOf(context: Record<string, unknown>): string[] {
-  return Object.values(context).flatMap(scalarsOf).flatMap((v) => (typeof v === 'string' && isPlain(v) ? [uncut(v)] : []));
+  return Object.values(context).flatMap((v) => scalarsOf(v)).flatMap((v) => (typeof v === 'string' && isPlain(v) ? [uncut(v)] : []));
 }
 
 /** Every number value of the context, as it is. */
 function numberValuesOf(context: Record<string, unknown>): number[] {
-  return Object.values(context).flatMap(scalarsOf).flatMap((v) => (typeof v === 'number' && Number.isFinite(v) ? [v] : []));
+  return Object.values(context).flatMap((v) => scalarsOf(v)).flatMap((v) => (typeof v === 'number' && Number.isFinite(v) ? [v] : []));
 }
 
 /** NFC, format characters removed, case folded, every run of whitespace one space (or one line
