@@ -2106,10 +2106,7 @@ export class BulkLedger {
   judgeOutliersOf(runId: string): Promise<OutlierResult | null> {
     const run = this.runRow(runId);
     if (run === undefined || run.judge_rule === null) return Promise.resolve(null);
-    const decided = (this.engineDb.getDb().prepare(
-      `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL`,
-    ).get(runId) as { n: number }).n;
-    const key = `${String(decided)}:${run.judge_rule_hash ?? ''}`;
+    const key = this.outlierKeyOf(runId, run);
     const held = this.outlierCache.get(runId);
     if (held !== undefined && held.key === key) return held.result;
     const result = this.computeJudgeOutliers(runId, run);
@@ -2120,6 +2117,26 @@ export class BulkLedger {
     // A few runs at most are approved at a time; the oldest goes first.
     if (this.outlierCache.size > 8) this.outlierCache.delete(this.outlierCache.keys().next().value!);
     return result;
+  }
+
+  /**
+   * What {@link judgeOutliersOf} holds for the run's verdicts as they stand, never computed here: a page of
+   * a spread line's hosts is served from the result the view was given, and where that is gone (a restart,
+   * a verdict since) the view loads the run again. Null for a run without a rule or with nothing held.
+   */
+  heldJudgeOutliersOf(runId: string): Promise<OutlierResult> | null {
+    const run = this.runRow(runId);
+    if (run === undefined || run.judge_rule === null) return null;
+    const held = this.outlierCache.get(runId);
+    return held !== undefined && held.key === this.outlierKeyOf(runId, run) ? held.result : null;
+  }
+
+  /** The key a run's outliers are held under: how many verdicts are decided, and the rule they follow. */
+  private outlierKeyOf(runId: string, run: RunRow): string {
+    const decided = (this.engineDb.getDb().prepare(
+      `SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL`,
+    ).get(runId) as { n: number }).n;
+    return `${String(decided)}:${run.judge_rule_hash ?? ''}`;
   }
 
   /** The verdicts {@link judgeOutliersOf} last computed, per run, with the key they were computed for. */

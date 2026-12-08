@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { judgeOutliers, markersOf, OUTLIER_MIN_VERDICTS, targetMarkers, type OutlierFieldKind, type OutlierInput } from './bulk-outliers.js';
+import { judgeOutliers, markersOf, OUTLIER_MIN_VERDICTS, outlierView, SPREAD_LINE_OTHERS, SPREAD_PAGE, spreadDigest, spreadHostPage, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult } from './bulk-outliers.js';
 import { TOP_LEVEL_DOMAINS } from './top-level-domains.js';
 import { checkMarkup } from './bulk-html.js';
 import { MARKUP_MAX_TAGS } from './html-tree.js';
@@ -696,5 +696,88 @@ describe('markersOf beyond the tree it reads', () => {
     for (const tail of ['evil<b></b>.com', 'evil<p-x></p-x>.com', 'evil<p\u3000>.com', 'evil&#46;com']) {
       expect([...markersOf('<p>x</p>'.repeat(MARKUP_MAX_TAGS) + tail).get('link')!], tail).toEqual(['evil.com']);
     }
+  });
+});
+
+describe('the hosts of a spread line as the run view gets them', () => {
+  /** A run of `n` verdicts, each adding its own new link host (marking its row), and `held` hosts the
+   *  verdicts add that a before text of the run holds (the others), each a different number of times. */
+  const spreadRun = (n: number, held = 0): OutlierResult => judgeOutliers(run(n, (t) => {
+    const before = t.before as Record<string, string>;
+    const after = t.after as Record<string, string>;
+    const own = held === 0 ? [] : Array.from({ length: held }, (_, j) => `known${String(j)}.example.org`).filter((_, j) => t.seq % (j + 1) === 0);
+    return {
+      ...t,
+      // One before text holds them all: a verdict whose own before text lacks one adds it, and it marks no row.
+      before: t.seq === 1 ? { ...before, description: `${before['description']} ${Array.from({ length: held }, (_, j) => `known${String(j)}.example.org`).join(' ')}` } : before,
+      after: { ...after, description: `${after['description']} https://h${String(t.seq).padStart(5, '0')}.example.biz/p ${own.join(' ')}` },
+    };
+  }), OWN, KINDS);
+
+  it('sends at most a page of the hosts that mark a row and a few of the others, with the size of each group', () => {
+    expect(SPREAD_PAGE).toBe(200);
+    const result = spreadRun(5000, 30);
+    const full = result.spread.find((s) => s.kind === 'link')!;
+    expect([full.marked, full.hosts.length]).toEqual([5000, 5030]);
+    const view = outlierView(result).spread.find((s) => s.kind === 'link')!;
+    expect([view.marked, view.markedTotal, view.othersTotal]).toEqual([200, 5000, 30]);
+    // The first marking hosts in the engine's order, then the most frequent others.
+    expect(view.hosts).toEqual([...full.hosts.slice(0, 200), ...full.hosts.slice(5000, 5000 + SPREAD_LINE_OTHERS)]);
+    expect(view.hostCounts).toEqual([...full.hostCounts.slice(0, 200), ...full.hostCounts.slice(5000, 5000 + SPREAD_LINE_OTHERS)]);
+    // The others' first page in the list's order: the rarest first.
+    expect(view.othersFirst.total).toBe(30);
+    expect(view.othersFirst.counts).toEqual([...view.othersFirst.counts].sort((a, b) => a - b));
+    expect(view.othersFirst.hosts[0]).toBe('known29.example.org');
+    // The verdicts that add the kind are all named: the table shows them.
+    expect(view.seqs).toHaveLength(5000);
+  });
+
+  it('keeps the answer for 5000 verdicts with a host each bounded, the hosts of the line read whole', () => {
+    const result = spreadRun(5000);
+    expect(JSON.stringify(result.spread).length).toBeGreaterThan(100_000);
+    const sent = JSON.stringify(outlierView(result).spread);
+    // The verdicts' seqs and a page of hosts, not every host.
+    expect(sent.length).toBeLessThan(60_000);
+    expect(outlierView(spreadRun(30)).spread[0]!.hosts).toHaveLength(30);
+  });
+
+  it('serves each group a page at a time from the offset on, every host reachable and none twice', () => {
+    const result = spreadRun(450, 7);
+    const full = result.spread.find((s) => s.kind === 'link')!;
+    const pages: string[] = [];
+    for (let offset = 0; ; offset += SPREAD_PAGE) {
+      const page = spreadHostPage(result, 'link', 'marked', offset, SPREAD_PAGE)!;
+      expect([page.offset, page.total]).toEqual([offset, 450]);
+      pages.push(...page.hosts);
+      if (page.hosts.length < SPREAD_PAGE) break;
+    }
+    expect(pages).toEqual(full.hosts.slice(0, 450));
+    const others = spreadHostPage(result, 'link', 'others', 0, SPREAD_PAGE)!;
+    expect(new Set(others.hosts)).toEqual(new Set(full.hosts.slice(450)));
+    expect(spreadHostPage(result, 'link', 'others', 5, 2)!.hosts).toEqual(others.hosts.slice(5, 7));
+    expect(spreadHostPage(result, 'email', 'marked', 0, SPREAD_PAGE)).toBeNull();
+  });
+
+  it('binds each page to a digest of the hosts the result holds, the same for the same result', () => {
+    const a = spreadRun(40, 2);
+    expect(spreadDigest(a)).toBe(spreadDigest(a));
+    expect(outlierView(a).digest).toBe(spreadDigest(a));
+    expect(spreadDigest(judgeOutliers(run(40, (t) => t), OWN, KINDS))).not.toBe(spreadDigest(a));
+    // One host more, or one count other, is another result.
+    const more = { ...a, spread: a.spread.map((s) => ({ ...s, hosts: [...s.hosts, 'late.example'], hostCounts: [...s.hostCounts, 1] })) };
+    expect(spreadDigest(more)).not.toBe(spreadDigest(a));
+    const counted = { ...a, spread: a.spread.map((s) => ({ ...s, hostCounts: s.hostCounts.map((n, i) => (i === 0 ? n + 1 : n)) })) };
+    expect(spreadDigest(counted)).not.toBe(spreadDigest(a));
+  });
+
+  it('puts no name longer than a host may be in a spread line: 253 characters at most', () => {
+    const long = `${'a.'.repeat(124)}ab.com`;
+    expect(long.length).toBe(254);
+    const longest = `${'b.'.repeat(125)}com`;
+    expect(longest.length).toBe(253);
+    const result = judgeOutliers(run(40, (t) => withAfter(t, { description: `${(t.after as Record<string, string>)['description']} https://${long}/x ${longest}` })), OWN, KINDS);
+    const hosts = result.spread.flatMap((s) => s.hosts);
+    expect(hosts).toEqual([longest]);
+    expect(hosts.every((h) => h.length <= 253)).toBe(true);
   });
 });

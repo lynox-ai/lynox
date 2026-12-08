@@ -13,6 +13,7 @@ import { defaultTreeAdapter, html as p5 } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { readWithinBounds, type HtmlFragment } from './html-tree.js';
 import { TOP_LEVEL_DOMAINS } from './top-level-domains.js';
+import { createHash } from 'node:crypto';
 
 type Node = DefaultTreeAdapterTypes.ChildNode;
 type Element = DefaultTreeAdapterTypes.Element;
@@ -602,4 +603,98 @@ export function judgeOutliers(
     .map(([seq, set]) => ({ seq, reasons: REASON_ORDER.filter((r) => set.has(r)) }))
     .sort((a, b) => REASON_ORDER.indexOf(a.reasons[0]!) - REASON_ORDER.indexOf(b.reasons[0]!) || a.seq - b.seq);
   return { decided, measured: true, flagged, spread };
+}
+
+/** How many hosts of a group the run view gets at once: those its list shows before its button for the
+ *  rest. A source can plant tens of thousands of hosts in a run; the answer stays bounded by this. */
+export const SPREAD_PAGE = 200;
+/** How many hosts that mark no row a line for the run gets, the most frequent first: it names a few
+ *  and counts the rest. */
+export const SPREAD_LINE_OTHERS = 20;
+
+/** The two groups of a spread line's hosts: those that mark a row, then the others. */
+export type SpreadGroup = 'marked' | 'others';
+
+/** A part of a group's hosts, in the order of the list of all hosts (the rarest first), with how many
+ *  verdicts add each, where it starts in the group and how many the group holds. */
+export interface SpreadHostPage {
+  hosts: string[];
+  counts: number[];
+  offset: number;
+  total: number;
+}
+
+/** A {@link SpreadMarker} as the run view gets it: `hosts` (with `hostCounts`) holds at most
+ *  {@link SPREAD_PAGE} that mark a row, then at most {@link SPREAD_LINE_OTHERS} others, in the engine's
+ *  order; `marked` how many of them at its start mark a row. The group sizes stand apart, and the
+ *  others' first page in the list's order: the rest of each group is fetched a page at a time. */
+export interface SpreadLineView extends SpreadMarker {
+  markedTotal: number;
+  othersTotal: number;
+  othersFirst: SpreadHostPage;
+}
+
+/** An {@link OutlierResult} as the run view gets it, with the digest each page of hosts is bound to. */
+export interface OutlierView extends Omit<OutlierResult, 'spread'> {
+  spread: SpreadLineView[];
+  digest: string;
+}
+
+const spreadDigests = new WeakMap<OutlierResult, string>();
+
+/** The digest of a result's hosts: a page fetched later is served only for the result it was computed
+ *  from, and the view drops a page whose digest is not the one it holds. */
+export function spreadDigest(result: OutlierResult): string {
+  const held = spreadDigests.get(result);
+  if (held !== undefined) return held;
+  const hash = createHash('sha256');
+  for (const s of result.spread) {
+    hash.update(JSON.stringify([s.kind, s.count, s.marked]));
+    for (let i = 0; i < s.hosts.length; i++) hash.update(`\n${s.hosts[i]!}\u0000${String(s.hostCounts[i] ?? 0)}`);
+    hash.update('\n\u0001');
+  }
+  const digest = hash.digest('hex');
+  spreadDigests.set(result, digest);
+  return digest;
+}
+
+/** The hosts of one group of a spread line, in the list's order: the rarest first, hosts added as often
+ *  in the engine's order. Those that mark a row come in that order already. */
+function groupOf(s: SpreadMarker, group: SpreadGroup): { hosts: string[]; counts: number[] } {
+  const marked = Math.min(s.marked, s.hosts.length);
+  if (group === 'marked') return { hosts: s.hosts.slice(0, marked), counts: s.hostCounts.slice(0, marked) };
+  const order = s.hosts.slice(marked).map((h, i) => ({ h, n: s.hostCounts[marked + i] ?? 0, i }))
+    .sort((a, b) => a.n - b.n || a.i - b.i);
+  return { hosts: order.map((e) => e.h), counts: order.map((e) => e.n) };
+}
+
+/** A page of one group of a spread line's hosts, or null where the result has no such line. */
+export function spreadHostPage(result: OutlierResult, kind: MarkerKind, group: SpreadGroup, offset: number, limit: number): SpreadHostPage | null {
+  const s = result.spread.find((x) => x.kind === kind);
+  if (s === undefined) return null;
+  const all = groupOf(s, group);
+  return { hosts: all.hosts.slice(offset, offset + limit), counts: all.counts.slice(offset, offset + limit), offset, total: all.hosts.length };
+}
+
+/** The result as the run view gets it: each line's hosts cut to what the view shows before a button. */
+export function outlierView(result: OutlierResult): OutlierView {
+  return {
+    ...result,
+    digest: spreadDigest(result),
+    spread: result.spread.map((s) => {
+      const marked = Math.min(s.marked, s.hosts.length);
+      const markedSent = Math.min(marked, SPREAD_PAGE);
+      const othersSent = Math.min(s.hosts.length - marked, SPREAD_LINE_OTHERS);
+      const keep = <T>(list: readonly T[]): T[] => [...list.slice(0, markedSent), ...list.slice(marked, marked + othersSent)];
+      return {
+        ...s,
+        hosts: keep(s.hosts),
+        hostCounts: keep(s.hostCounts),
+        marked: markedSent,
+        markedTotal: marked,
+        othersTotal: s.hosts.length - marked,
+        othersFirst: spreadHostPage(result, s.kind, 'others', 0, SPREAD_PAGE)!,
+      };
+    }),
+  };
 }

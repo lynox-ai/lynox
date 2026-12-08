@@ -328,6 +328,24 @@ describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
     expect(await ledger.judgeOutliersOf(id)).toMatchObject({ decided: 30 });
   });
 
+  it('holds the marks it computed for a page of hosts, never computes them for one, and drops them once a verdict changes', async () => {
+    seed();
+    const id = await plan(skus);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }));
+    expect((await runBulkJudge(id, h.deps)).status).toBe('done');
+    // Nothing computed yet: a page has nothing to come from, and asking computes nothing.
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+    const computed = ledger.judgeOutliersOf(id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBe(computed);
+    await computed;
+    // One verdict fewer: the held marks are not the run's any more.
+    engineDb.getDb().prepare('UPDATE bulk_targets SET judged_at = NULL WHERE run_id = ? AND seq = (SELECT MIN(seq) FROM bulk_targets WHERE run_id = ?)').run(id, id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf('no-such-run')).toBeNull();
+  });
+
   it('reads a run whose markup costs more than its length in parts by time, letting other work run', async () => {
     const many = Array.from({ length: 30 }, (_, i) => `N${String(i + 1).padStart(3, '0')}`);
     // Short titles of deeply nested markup: far below one part in characters, slow for the parser.

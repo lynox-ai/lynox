@@ -2310,11 +2310,22 @@ describe('verdicts that differ from the rest of the run', () => {
 		expect(target.querySelector('[data-testid="bulk-outlier-spread-all"]')).toBeNull();
 	});
 
-	it('shows the first 200 hosts of a longer group, and its whole rest on the button that names how many (U-580)', async () => {
+	it('shows the first 200 hosts of a longer group, and fetches the next ones on the button that names how many (U-580)', async () => {
 		const decoys = Array.from({ length: 250 }, (_, i) => `a${String(i).padStart(3, '0')}.example`);
-		run = makeRun({ total: 300, changes: changes(300), judgeOutliers: { decided: 300, measured: true, flagged: [],
-			spread: [{ kind: 'link', count: 300, hosts: [...decoys, 'neu.example'], marked: 251, hostCounts: [...decoys.map(() => 2), 1] }] } });
+		// As the engine sends it: the first 200 of the group in the list's order, and how many it holds.
+		const sent = ['neu.example', ...decoys.slice(0, 199)];
+		run = makeRun({ total: 300, changes: changes(300), judgeOutliers: { decided: 300, measured: true, flagged: [], digest: 'd1',
+			spread: [{ kind: 'link', count: 300, hosts: sent, marked: 200, markedTotal: 251, othersTotal: 0, othersFirst: { hosts: [], counts: [] }, hostCounts: [1, ...decoys.slice(0, 199).map(() => 2)] }] } });
 		targets = many(300);
+		const pages: string[] = [];
+		const realFetch = globalThis.fetch;
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			if (!u.includes('/spread-hosts?')) return realFetch(url, init);
+			pages.push(u);
+			const rest = decoys.slice(199);
+			return new Response(JSON.stringify({ digest: 'd1', kind: 'link', group: 'marked', hosts: rest, counts: rest.map(() => 2), offset: 200, total: 251 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+		}));
 		await render();
 		target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-toggle"]')!.click();
 		await tick();
@@ -2325,9 +2336,41 @@ describe('verdicts that differ from the rest of the run', () => {
 		const more = target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-more"]')!;
 		expect(more.textContent).toBe(tf('bulk.outliers.spread.all_more_link', { n: '51' }));
 		more.click();
-		await tick();
+		await settle();
+		expect(pages).toEqual([expect.stringMatching(/\/bulk\/runs\/r1\/spread-hosts\?kind=link&group=marked&offset=200&limit=200&digest=d1$/) as unknown as string]);
 		expect(listed()).toHaveLength(251);
+		expect(listed()[250]).toBe('a249.example');
 		expect(target.querySelector('[data-testid="bulk-outlier-spread-all-more"]')).toBeNull();
+	});
+
+	it('drops a page of hosts bound to another result than the one shown, and loads the run again', async () => {
+		const decoys = Array.from({ length: 250 }, (_, i) => `a${String(i).padStart(3, '0')}.example`);
+		run = makeRun({ total: 300, changes: changes(300), judgeOutliers: { decided: 300, measured: true, flagged: [], digest: 'd1',
+			spread: [{ kind: 'link', count: 300, hosts: decoys.slice(0, 200), marked: 200, markedTotal: 250, othersTotal: 0, othersFirst: { hosts: [], counts: [] }, hostCounts: decoys.slice(0, 200).map(() => 2) }] } });
+		targets = many(300);
+		const realFetch = globalThis.fetch;
+		for (const answer of [
+			{ status: 200, body: { digest: 'd2', hosts: ['planted.example'], counts: [1], offset: 200, total: 250 } },
+			{ status: 409, body: { error: 'The preview changed. Reload the run.' } },
+		]) {
+			if (component) unmount(component);
+			component = undefined;
+			vi.stubGlobal('fetch', realFetch);
+			await render();
+			const reloads = gets.filter((u) => /\/bulk\/runs\/r1$/.test(u)).length;
+			vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+				if (!String(url).includes('/spread-hosts?')) return realFetch(url, init);
+				return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'Content-Type': 'application/json' } });
+			}));
+			target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-toggle"]')!.click();
+			await tick();
+			target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-more"]')!.click();
+			await settle();
+			const listed = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-host"] bdi')].map((h) => h.textContent ?? '');
+			expect(listed).toHaveLength(200);
+			expect(listed).not.toContain('planted.example');
+			expect(gets.filter((u) => /\/bulk\/runs\/r1$/.test(u)).length).toBeGreaterThan(reloads);
+		}
 	});
 
 	it('offers no list where the line names every host already, or the counts of each are missing', async () => {

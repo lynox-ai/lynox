@@ -160,6 +160,7 @@ import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
 import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf } from '../core/bulk-ledger.js';
+import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
 import { judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
 import { shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
@@ -11733,7 +11734,9 @@ export class LynoxHTTPApi {
       // A list still to be read is started against what the owner sees here: the address its
       // first page is read at, and the checksum over its source and read contract (PRD bulk-loop §3.2).
       const listRun = status.list?.state === 'pending' ? ledger.getListRun(params['id']!) : null;
-      const judgeOutliers = status.phase === 'previewed' ? await ledger.judgeOutliersOf(params['id']!) : null;
+      // Each spread line's hosts cut to what the view shows before its button: the rest comes a page at a time.
+      const outliers = status.phase === 'previewed' ? await ledger.judgeOutliersOf(params['id']!) : null;
+      const judgeOutliers = outliers === null ? null : outlierView(outliers);
       jsonResponse(res, 200, {
         ...withBinding(status),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
@@ -11828,6 +11831,41 @@ export class LynoxHTTPApi {
       };
       // `changed=1`: only the targets the plan changes, for a page that names what a run wrote, then what failed in it, first.
       jsonResponse(res, 200, { targets: ledger.getPreview(params['id']!, { offset: num('offset'), limit: num('limit'), changed: url.searchParams.get('changed') === '1' }) });
+    }, READS));
+
+    // A page of the hosts behind a spread line of the run view, past those the answer carries: the same
+    // door and the same phase as the answer, read from the result the view was given and bound to its
+    // digest. Nothing is computed here: where that result is gone or no longer the run's, 409 and the view
+    // loads the run again.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id/spread-hosts', async (req, res, params) => {
+      const ledger = bulkLedger(res);
+      if (!ledger) return;
+      const status = ledger.getStatus(params['id']!);
+      if (!status) { errorResponse(res, 404, 'Bulk run not found.'); return; }
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const q = (name: string): string | null => url.searchParams.get(name);
+      const whole = (name: string, fallback: number): number | null => {
+        const raw = q(name);
+        if (raw === null) return fallback;
+        const v = Number(raw);
+        return /^\d+$/u.test(raw) && Number.isSafeInteger(v) ? v : null;
+      };
+      const kind = q('kind');
+      const group = q('group');
+      const offset = whole('offset', 0);
+      const limit = whole('limit', SPREAD_PAGE);
+      const digest = q('digest');
+      if ((kind !== 'link' && kind !== 'email') || (group !== 'marked' && group !== 'others')
+        || offset === null || limit === null || limit < 1 || limit > SPREAD_PAGE || digest === null || digest === '') {
+        errorResponse(res, 400, 'Invalid request.'); return;
+      }
+      if (status.phase !== 'previewed') { errorResponse(res, 409, 'The run is not awaiting approval.'); return; }
+      const held = ledger.heldJudgeOutliersOf(params['id']!);
+      const result = held === null ? null : await held.catch(() => null);
+      if (result === null || spreadDigest(result) !== digest) { errorResponse(res, 409, 'The preview changed. Reload the run.'); return; }
+      const page = spreadHostPage(result, kind, group, offset, limit);
+      if (page === null) { errorResponse(res, 404, 'No such line.'); return; }
+      jsonResponse(res, 200, { digest, kind, group, ...page });
     }, READS));
 
     // The owner's view of what people with delegated access did on this instance (the actor

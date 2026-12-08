@@ -47,6 +47,7 @@ import { mintBulkContract } from '../core/bulk-external.js';
 import { BULK_LIST_NOTE, listReadContract, parseListSource } from '../core/bulk-list.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../core/bulk-write-forms.js';
 import { judgeTemplate, normalizeJudgeRule } from '../core/bulk-judge-rule.js';
+import { spreadDigest, type OutlierResult } from '../core/bulk-outliers.js';
 import { BulkTriggerLockedError, ForeignTodoError, InvalidDueDateError, TaskManager, TodoHasForeignSubtasksError, TriggerTierUnsupportedError } from '../core/task-manager.js';
 import { TriggerStore, bulkPreviewTriggerId } from '../core/trigger-store.js';
 import { WorkflowStore } from '../core/workflow-store.js';
@@ -15842,6 +15843,114 @@ describe('LynoxHTTPApi', () => {
         } finally {
           spy.mockRestore();
         }
+      });
+
+      describe('the hosts behind a spread line, a page at a time', () => {
+        const hosts = Array.from({ length: 450 }, (_, i) => `h${String(i).padStart(3, '0')}.example.biz`);
+        const others = ['known-a.example.org', 'known-b.example.org', 'known-c.example.org'];
+        const result: OutlierResult = { decided: 450, measured: true, flagged: [], spread: [{
+          kind: 'link', count: 450, hosts: [...hosts, ...others], marked: 450, hostCounts: [...hosts.map(() => 1), 9, 5, 2], seqs: hosts.map((_, i) => i + 1),
+        }] };
+        const digest = spreadDigest(result);
+        const page = (id: string, query: string): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/spread-hosts?${query}`);
+        const previewed = (): string => {
+          const id = judgedRun();
+          bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'previewed' WHERE id = ?`).run(id);
+          return id;
+        };
+        const held = (value: OutlierResult | null) => vi.spyOn(bulkLedger, 'heldJudgeOutliersOf').mockReturnValue(value === null ? null : Promise.resolve(value));
+
+        it('sends the first hosts of each group with the size of each, and the rest from the result the view was given', async () => {
+          const id = previewed();
+          const computed = vi.spyOn(bulkLedger, 'judgeOutliersOf').mockResolvedValue(result);
+          const kept = held(result);
+          try {
+            const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as { judgeOutliers: { digest: string; spread: Record<string, unknown>[] } };
+            expect(shown.judgeOutliers.digest).toBe(digest);
+            const line = shown.judgeOutliers.spread[0]!;
+            expect((line['hosts'] as string[])).toEqual([...hosts.slice(0, 200), ...others]);
+            expect([line['marked'], line['markedTotal'], line['othersTotal']]).toEqual([200, 450, 3]);
+            expect(line['othersFirst']).toEqual({ hosts: ['known-c.example.org', 'known-b.example.org', 'known-a.example.org'], counts: [2, 5, 9], offset: 0, total: 3 });
+            computed.mockClear();
+            const second = await page(id, `kind=link&group=marked&offset=200&limit=200&digest=${digest}`);
+            expect(second.status).toBe(200);
+            expect(await second.json()).toEqual({ digest, kind: 'link', group: 'marked', hosts: hosts.slice(200, 400), counts: hosts.slice(200, 400).map(() => 1), offset: 200, total: 450 });
+            const last = await (await page(id, `kind=link&group=marked&offset=400&digest=${digest}`)).json() as { hosts: string[] };
+            expect(last.hosts).toEqual(hosts.slice(400));
+            // A page computes nothing: it reads what the view was given.
+            expect(computed).not.toHaveBeenCalled();
+            expect(kept).toHaveBeenCalledWith(id);
+          } finally {
+            computed.mockRestore();
+            kept.mockRestore();
+          }
+        });
+
+        it('stands behind the same door as the run view: the same scope and stance', () => {
+          const row = (path: string) => api.routeStancesForTesting().find((r) => r.method === 'GET' && r.path === path);
+          const view = row('/api/bulk/runs/:id');
+          const pages = row('/api/bulk/runs/:id/spread-hosts');
+          expect(view).toBeDefined();
+          expect(pages).toEqual({ ...view!, path: '/api/bulk/runs/:id/spread-hosts' });
+        });
+
+        it('serves a page only while the run view shows the line: a run awaiting approval', async () => {
+          const kept = held(result);
+          try {
+            const id = judgedRun();
+            for (const phase of ['planned', 'approved', 'writing', 'done', 'aborted', 'undone']) {
+              bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = ? WHERE id = ?`).run(phase, id);
+              const refused = await page(id, `kind=link&group=marked&digest=${digest}`);
+              expect(refused.status, phase).toBe(409);
+            }
+            bulkDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'previewed' WHERE id = ?`).run(id);
+            expect((await page(id, `kind=link&group=marked&digest=${digest}`)).status).toBe(200);
+            expect((await page('no-such-run', `kind=link&group=marked&digest=${digest}`)).status).toBe(404);
+          } finally {
+            kept.mockRestore();
+          }
+        });
+
+        it('refuses a kind, group, offset or limit outside its bounds, and a page without a digest', async () => {
+          const kept = held(result);
+          try {
+            const id = previewed();
+            for (const query of [
+              `kind=phone&group=marked&digest=${digest}`, `group=marked&digest=${digest}`, `kind=link&group=all&digest=${digest}`,
+              `kind=link&group=marked&offset=-1&digest=${digest}`, `kind=link&group=marked&offset=1.5&digest=${digest}`, `kind=link&group=marked&offset=1e3&digest=${digest}`,
+              `kind=link&group=marked&limit=0&digest=${digest}`, `kind=link&group=marked&limit=201&digest=${digest}`, `kind=link&group=marked&limit=abc&digest=${digest}`,
+              'kind=link&group=marked', 'kind=link&group=marked&digest=',
+            ]) expect((await page(id, query)).status, query).toBe(400);
+            const most = await page(id, `kind=link&group=marked&limit=200&digest=${digest}`);
+            expect(((await most.json()) as { hosts: string[] }).hosts).toHaveLength(200);
+            expect(((await (await page(id, `kind=link&group=marked&limit=1&digest=${digest}`)).json()) as { hosts: string[] }).hosts).toEqual([hosts[0]]);
+            expect((await page(id, `kind=email&group=marked&digest=${digest}`)).status).toBe(404);
+          } finally {
+            kept.mockRestore();
+          }
+        });
+
+        it('serves no page from another result than the one the view was given, and none where nothing is held', async () => {
+          const id = previewed();
+          const computed = vi.spyOn(bulkLedger, 'judgeOutliersOf').mockResolvedValue(result);
+          try {
+            let kept = held(result);
+            const stale = await page(id, `kind=link&group=marked&digest=${'0'.repeat(64)}`);
+            expect(stale.status).toBe(409);
+            expect(((await stale.json()) as { error: string }).error).toBe('The preview changed. Reload the run.');
+            kept.mockRestore();
+            // After a restart nothing is held: the page says so and computes nothing.
+            kept = held(null);
+            expect((await page(id, `kind=link&group=marked&digest=${digest}`)).status).toBe(409);
+            kept.mockRestore();
+            kept = vi.spyOn(bulkLedger, 'heldJudgeOutliersOf').mockImplementation(() => Promise.reject(new Error('read failed')));
+            expect((await page(id, `kind=link&group=marked&digest=${digest}`)).status).toBe(409);
+            kept.mockRestore();
+            expect(computed).not.toHaveBeenCalled();
+          } finally {
+            computed.mockRestore();
+          }
+        });
       });
 
       it('shows the owner the rule, its hash and the model, and starts only with both', async () => {
