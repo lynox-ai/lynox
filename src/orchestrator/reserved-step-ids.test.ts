@@ -3,6 +3,7 @@ import { runManifest } from './runner.js';
 import { applyModifications } from './workflow-edit.js';
 import { stepIdIssue, isReservedStepId } from './step-id.js';
 import { runStepsIssue } from './template-refs.js';
+import { MAX_STEPS } from './validate.js';
 import { buildStepContext, resolveTaskTemplate } from './context.js';
 import { buildConditionContext, getByPath } from './conditions.js';
 import type { Manifest, ManifestStep, AgentOutput } from '../types/orchestration.js';
@@ -100,6 +101,46 @@ describe('the runner checks the steps of every manifest it runs', () => {
     ]), CONFIG, ADHOC);
     expect(state.status).toBe('failed');
     expect(state.error).toBe('Invalid manifest: in a nested pipeline, step #1 (pipeline[0].id): the run\'s context already holds a value under this step\'s id, and the step\'s output would take its place. Give the step another id, or the value another name.');
+  });
+
+  // The run adds the workflow's name to its context under `_manifestName`; the tool-gate label reads it.
+  it('refuses a direct caller\'s step named _manifestName, which would replace the workflow\'s name', async () => {
+    const m = manifest([{ id: '_manifestName', agent: 'a', runtime: 'mock' }]);
+    await expect(runManifest(m, CONFIG, { ...ADHOC, mockResponses: new Map([['a', 'x']]) }))
+      .rejects.toThrow('Invalid manifest: step #1 (agents[0].id): the run\'s context already holds a value under this step\'s id, and the step\'s output would take its place. Give the step another id, or the value another name.');
+  });
+
+  it('refuses a nested list over the step limit before its steps are read', async () => {
+    // Step #2 reads a step outside its input_from: refused for that if the length were read second.
+    const steps = Array.from({ length: MAX_STEPS + 1 }, (_, i) => ({ id: `step${String(i)}`, task: 'T' }));
+    steps[1] = { id: 'step1', task: 'T {{step0.result}}' };
+    const over: ManifestStep = { id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: steps };
+    const state = await runManifest(manifest([over]), CONFIG, ADHOC);
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe(`Invalid manifest: a nested pipeline has ${String(MAX_STEPS + 1)} steps, more than the limit of ${String(MAX_STEPS)}.`);
+  });
+
+  // At the limit the list is not refused for its length: the refusal that comes is the next check's.
+  it('lets a nested list at the step limit through to the next check', async () => {
+    const steps = Array.from({ length: MAX_STEPS }, (_, i) => ({ id: `step${String(i)}`, task: 'T' }));
+    steps[1] = { id: 'step1', task: 'T {{step0.result}}' };
+    const state = await runManifest(manifest([{ id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: steps }]), CONFIG, ADHOC);
+    expect(state.status).toBe('failed');
+    expect(state.error).toMatch(/^Invalid manifest: in a nested pipeline, step #2 \(pipeline\[1\]\.task\)/);
+  });
+
+  // The tools that start a run check a workflow's own list against the config; the runner leaves it to them.
+  it('leaves a direct caller\'s own list over the step limit to the tools that start a run', async () => {
+    const agents: ManifestStep[] = Array.from({ length: MAX_STEPS + 1 }, (_, i) => ({ id: `step${String(i)}`, agent: 'a', runtime: 'mock' as const }));
+    const state = await runManifest(manifest(agents), CONFIG, { ...ADHOC, mockResponses: new Map([['a', 'x']]) });
+    expect(state.status).toBe('completed');
+  });
+
+  it('takes the nested step limit from the config, as the tools that start a run do', async () => {
+    const three: ManifestStep = { id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [{ id: 'a', task: 'A' }, { id: 'b', task: 'B' }, { id: 'c', task: 'C' }] };
+    const state = await runManifest(manifest([three]), { ...CONFIG, max_workflow_steps: 2 }, ADHOC);
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('Invalid manifest: a nested pipeline has 3 steps, more than the limit of 2.');
   });
 
   it('runStepsIssue reads the reserved ids before the context keys and the references', () => {
