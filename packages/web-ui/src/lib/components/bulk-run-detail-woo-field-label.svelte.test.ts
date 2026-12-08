@@ -164,23 +164,6 @@ describe('a WooCommerce run\'s field names', () => {
 			});
 		});
 
-		it('words a target lynox leaves out as on a WooCommerce list, where the engine says every target is a product', async () => {
-			const leftOut = { ...planned(WOO_KEY(11), 'description'), change: 'invalid', diff: { kind: 'none' }, error: 'html_too_long' } as BulkTarget;
-			const sentence = (): string | undefined => target.querySelector('[data-testid="bulk-invalid-text"]')?.textContent?.trim();
-			await inLocale('de', async () => {
-				run = direct(true);
-				targets = [leftOut];
-				await render();
-				expect(sentence()).toContain('selbst in WordPress unter Produkte');
-				if (component) unmount(component);
-				target.replaceChildren();
-				// Without the engine's word, the generic sentence, as before.
-				run = direct(false);
-				await render();
-				expect(sentence()).not.toContain('WordPress');
-			});
-		});
-
 		it('keeps them raw, a price as text, where one target is no product, though every row the page loaded is one', async () => {
 			await inLocale('de', async () => {
 				run = direct(false);

@@ -2303,7 +2303,7 @@ export function bulkInvalidText(
 	reason: string, shopify: boolean, managed: boolean | null, i18n: BulkI18n,
 	/** With `secret_in_context`: the field that held it, and whether the run is a data-store run's.
 	 *  With `before_has_shop_markup`: the date of the earlier write, already formatted, or null.
-	 *  `listForm`: the stored list form, or `woocommerce` for a run given WooCommerce products one by one; `judgesHtml`: the run's rule decides an HTML field;
+	 *  `listForm`: the stored list form; `judgesHtml`: the run's rule decides an HTML field;
 	 *  `startDomains`: the run takes allowed link domains at the start of judging ({@link bulkTakesStartDomains});
 	 *  `linkDomain`: with `new_link_domain`, the domain the refused link points to;
 	 *  `refusal`: with `verdict_invalid`, the field and rule the answer broke ({@link bulkRefusalText}). */
