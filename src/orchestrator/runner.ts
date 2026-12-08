@@ -988,9 +988,8 @@ const stoppedOnFailure = new WeakSet<RunState>();
  * them. A rejection is a decision on consent, and readers of the run's status act on it. The mark
  * goes once a cause that must stand is in force: the rejection that replaced it, and a sub-run's
  * end for its makers' access (an ended access or a failed check of it) that a step's run reports
- * after the run ended. A stop, a caller's end and an unanswered
- * question stay in force through their signals, which the catch reads before a rejection; bounds
- * are checked between phases.
+ * after the run ended. A stop, a caller's end and an unanswered question stay in force through
+ * their signals, which the catch reads before a rejection; bounds are checked between phases.
  */
 const replaceableCause = new WeakSet<RunState>();
 
