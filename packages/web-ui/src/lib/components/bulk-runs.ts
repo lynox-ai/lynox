@@ -890,25 +890,29 @@ export const BULK_NAME_FIT = '[overflow-wrap:anywhere] sm:max-w-[min(20rem,30vw)
  *  {@link BULK_KEY_PARTS_MAX} characters stays one piece. */
 export function bulkNameParts(name: string): string[] {
 	if (name.length > BULK_KEY_PARTS_MAX) return [name];
-	const sep = /[./_]/;
-	const space = /\s/;
-	const digit = /\p{Nd}/u;
+	// Each tests a reader's character by its first code point: the marks after it do not change it.
+	const sep = /^[./_]/;
+	const space = /^\s/;
+	const digit = /^\p{Nd}/u;
+	// Cut between the characters a reader sees, so a mark that follows a space or a separator (an
+	// accent) stays with it rather than opening the next piece on its own.
+	const g = graphemes(name);
 	const pieces: string[] = [];
 	let start = 0;
-	for (let i = 0; i < name.length - 1; i++) {
-		const c = name[i] ?? '';
-		const next = name[i + 1] ?? '';
+	for (let i = 0; i < g.length - 1; i++) {
+		const c = g[i] ?? '';
+		const next = g[i + 1] ?? '';
 		const cut = space.test(c)
 			? !space.test(next)
 			: sep.test(c) && !sep.test(next) && !space.test(next)
-				&& !(c !== '_' && digit.test(name[i - 1] ?? '') && digit.test(next))
-				&& [...name.slice(start, i + 1)].some((ch) => !sep.test(ch));
+				&& !(c !== '_' && digit.test(g[i - 1] ?? '') && digit.test(next))
+				&& g.slice(start, i + 1).some((ch) => !sep.test(ch));
 		if (cut) {
-			pieces.push(name.slice(start, i + 1));
+			pieces.push(g.slice(start, i + 1).join(''));
 			start = i + 1;
 		}
 	}
-	if (start < name.length) pieces.push(name.slice(start));
+	if (start < g.length) pieces.push(g.slice(start).join(''));
 	return pieces;
 }
 

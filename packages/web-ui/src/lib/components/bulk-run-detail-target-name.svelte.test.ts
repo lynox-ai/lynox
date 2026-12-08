@@ -493,13 +493,19 @@ describe('a target key in the preview', () => {
 		expect(pieces.map((c) => c.textContent).join(' ')).toBe(name.replace(/ +/g, ' ').trim());
 	});
 
-	it('cuts a name after a space, a slash, a dot or an underscore, never at a hyphen, between digits or after a word\'s opening dot, and leaves a name above the bound in one piece', async () => {
+	it('cuts a name after a space, a slash, a dot or an underscore, never at a hyphen, between digits, after a word\'s opening dot or before a mark, and leaves a name above the bound in one piece', async () => {
 		const { bulkNameParts, BULK_KEY_PARTS_MAX } = await import('./bulk-runs.js');
 		expect(bulkNameParts('Grüntee-Mischung Nr. 3')).toEqual(['Grüntee-Mischung ', 'Nr. ', '3']);
 		expect(bulkNameParts('a/b.c_d-e f')).toEqual(['a/', 'b.', 'c_', 'd-e ', 'f']);
 		expect(bulkNameParts('')).toEqual([]);
 		// No cut after a dot or a slash between two digits, nor after separators that open a word.
 		expect(bulkNameParts('Sencha 1.5 kg 3/4 Dose')).toEqual(['Sencha ', '1.5 ', 'kg ', '3/4 ', 'Dose']);
+		// A combining mark right after a separator or a space stays with it, and an accented letter
+		// after a separator opens the next piece whole.
+		expect(bulkNameParts('Tee/e\u0301clair')).toEqual(['Tee/', 'e\u0301clair']);
+		expect(bulkNameParts('Nr.\u0301 3')).toEqual(['Nr.\u0301 ', '3']);
+		expect(bulkNameParts('a.\u0301b')).toEqual(['a.\u0301', 'b']);
+		expect(bulkNameParts('Tee \u0301Dose')).toEqual(['Tee \u0301', 'Dose']);
 		expect(bulkNameParts('.NET Core 2.0/x')).toEqual(['.NET ', 'Core ', '2.0/', 'x']);
 		expect(bulkNameParts('Set ..x und _y')).toEqual(['Set ', '..x ', 'und ', '_y']);
 		expect(bulkNameParts('2026_2027')).toEqual(['2026_', '2027']);
