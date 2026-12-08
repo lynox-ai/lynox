@@ -4378,7 +4378,9 @@ ${draftJson}
       delete grant.connected_mandate_id;
       const next: ApiProfile = { ...current, oauth_grant: grant };
       delete next.created_by;
-      const saved = apiStore.save(next, apisDir);
+      // The token endpoint is still the mandate's choice: the save marks it, so a provider's
+      // refusal through it starts no erasure until the owner saves an endpoint of their own.
+      const saved = apiStore.save(next, apisDir, { endpointFromMandate: isMandateAuthored(current) });
       if (!saved.ok) return `Error: the connection of API profile "${id}" was not adopted: ${saved.reason}`;
       growBindings(agent, adoptGrowth.grow);
       agent.toolContext?.secretReleases?.forgetProfile(id);

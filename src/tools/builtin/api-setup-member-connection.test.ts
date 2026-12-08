@@ -222,7 +222,7 @@ describe('fetch_token on a member\'s connection', () => {
 // erasure nor finds one to cancel. Whose consent cancels a held erasure is shown on a profile the
 // owner set up (provider-erasure-reconnect.test.ts).
 describe('fetch_token in the member\'s run on the member\'s own profile, after a provider\'s refusal', () => {
-  async function onMemberProfile(response: Response, run: (reply: string, records: () => ReadonlyArray<{ kind: string; holdUntil: string | null }>, cancelRows: () => unknown[]) => void, refusedBefore = false): Promise<void> {
+  async function onMemberProfile(response: Response, run: (reply: string, records: () => ReadonlyArray<{ kind: string; holdUntil: string | null; historyState: string }>, cancelRows: () => unknown[]) => void, refusedBefore?: 'closing' | 'erasure', over: Partial<ApiProfile> = {}): Promise<void> {
     const { EngineDb } = await import('../../core/engine-db.js');
     const { ConnectionStore } = await import('../../core/connection-store.js');
     const { GrantLedger } = await import('../../core/grant-ledger.js');
@@ -237,8 +237,8 @@ describe('fetch_token in the member\'s run on the member\'s own profile, after a
       store.setConnectionStore(conn);
       store.setGrantLedger(new GrantLedger(db.getDb()));
       store.setAuditLog(new AuditLog(db.getDb()));
-      expect(store.save(crmProfile()).ok).toBe(true);
-      if (refusedBefore) expect(store.markRevokedWithRecord('crm-api', 'fp-refused', new Date(), true)).toBe('closing');
+      expect(store.save(crmProfile(over)).ok).toBe(true);
+      if (refusedBefore !== undefined) expect(store.markRevokedWithRecord('crm-api', 'fp-refused', new Date(), true)).toBe(refusedBefore);
       const values: Record<string, string> = { CRM_CLIENT_ID: 'client-1', CRM_CLIENT_SECRET: 'secret-1', CRM_API_REFRESH_TOKEN: 'rt-1' };
       const vault = {
         resolve: (n: string) => values[n] ?? null,
@@ -262,8 +262,8 @@ describe('fetch_token in the member\'s run on the member\'s own profile, after a
         requestOf: () => undefined, replaceRequests: () => 0, pendingReleases: () => [], activeReleases: () => [], forgetProfile: () => undefined,
       };
       const reply = await run_(agent);
-      const records = (): ReadonlyArray<{ kind: string; holdUntil: string | null }> => erasure.erasureRecords(db.getDb(), 'crm-api').filter((r) => r.cause === 'provider_revoked');
-      const cancelRows = (): unknown[] => db.getDb().prepare("SELECT actor_kind AS a FROM audit_log WHERE action = 'connection.erasure.cancel'").all();
+      const records = (): ReadonlyArray<{ kind: string; holdUntil: string | null; historyState: string }> => erasure.erasureRecords(db.getDb(), 'crm-api').filter((r) => r.cause === 'provider_revoked');
+      const cancelRows = (): unknown[] => db.getDb().prepare("SELECT actor_kind AS a, actor_email AS e, mandate_id AS m FROM audit_log WHERE action = 'connection.erasure.cancel'").all();
       run(reply, records, cancelRows);
     } finally {
       restore();
@@ -282,9 +282,20 @@ describe('fetch_token in the member\'s run on the member\'s own profile, after a
 
   it('a working exchange after the refusal finds nothing held to cancel, and writes no cancel row', async () => {
     await onMemberProfile(json(200, { access_token: 'at-2', expires_in: 3600 }), (reply, records, cancelRows) => {
+      expect(reply).toContain('Token exchange OK');
       expect(records().map((r) => r.kind), reply).toEqual(['closing']);
       expect(cancelRows()).toEqual([]);
-    }, true);
+    }, 'closing');
+  });
+
+  // The way out that stays: on a profile the owner set up, the member's own grant refused holds an
+  // erasure, and a working exchange in the member's run cancels it, naming the member.
+  it('control: on a profile the owner set up, a working exchange in the member\'s run cancels the held erasure of the member\'s grant, naming the member', async () => {
+    await onMemberProfile(json(200, { access_token: 'at-2', expires_in: 3600 }), (reply, records, cancelRows) => {
+      expect(reply).toContain('Token exchange OK');
+      expect(records().map((r) => [r.kind, r.historyState]), reply).toEqual([['erasure', 'cancelled']]);
+      expect(cancelRows()).toEqual([{ a: 'mandate', e: 'setup@example.org', m: 'M-1' }]);
+    }, 'erasure', { created_by: undefined });
   });
 });
 

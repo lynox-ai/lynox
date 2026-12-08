@@ -5122,7 +5122,7 @@ describe('fetch_token — only a revocation verdict writes a provider record (T2
     expect(records().map((r) => r.kind)).toEqual(['erasure']);
   });
 
-  it('the reply names the scheduled erasure with both dates of its record, and a closing record adds no such sentence', async () => {
+  it('the reply names the scheduled erasure with both dates of its record', async () => {
     const { store, records } = await setup();
     tokenEndpoint(400, JSON.stringify({ error: 'invalid_grant' }));
     const reply = await fetchToken(makeAgent(store, vaultWithRefresh()));

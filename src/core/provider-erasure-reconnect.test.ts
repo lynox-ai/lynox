@@ -103,6 +103,54 @@ describe('a profile a mandate wrote: its token endpoint is no source of a revoca
   });
 });
 
+describe('a profile the owner adopted from a mandate: its token endpoint stays the mandate\'s', () => {
+  // An adoption takes the mandate's name off the profile but leaves the token endpoint it chose.
+  // The adopting save marks it, and the mark holds until the owner saves another endpoint.
+  const oauth = (tokenUrl: string): ApiProfile => ({ ...profile(), auth: { type: 'oauth2', vault_keys: ['SHOP_KEY'], oauth: { token_url: tokenUrl } } });
+  const adopted = (): void => {
+    expect(store.save({ ...oauth('https://shop.example/token'), created_by: 'mandate:helper@example.com' }).ok).toBe(true);
+    reconnectAs(HELPER);
+    const { created_by: _author, ...owners } = store.get('shop')!;
+    expect(store.save(owners, undefined, { endpointFromMandate: true }).ok).toBe(true);
+    expect(store.get('shop')!.created_by).toBeUndefined();
+    expect(store.get('shop')!.endpoint_from_mandate).toBe(true);
+  };
+
+  it('a refusal through the endpoint it kept writes a closing record, and no notice of an erasure', () => {
+    adopted();
+    expect(markRevoked()).toBe('closing');
+    expect(providerRecords().map((r) => r.kind)).toEqual(['closing']);
+    expect(notices(new Date())).toEqual([]);
+  });
+
+  it('a save of another part of the profile keeps the mark, and a refusal still writes a closing record', () => {
+    adopted();
+    expect(store.save({ ...store.get('shop')!, description: 'edited by the owner' }).ok).toBe(true);
+    expect(store.get('shop')!.endpoint_from_mandate).toBe(true);
+    expect(markRevoked()).toBe('closing');
+  });
+
+  it('a save without the mark in its input keeps it while the endpoint is the same', () => {
+    adopted();
+    const { endpoint_from_mandate: _mark, ...input } = store.get('shop')!;
+    expect(store.save(input).ok).toBe(true);
+    expect(store.get('shop')!.endpoint_from_mandate).toBe(true);
+  });
+
+  it('the owner\'s save of another token endpoint drops the mark, and a refusal then writes an erasure', () => {
+    adopted();
+    expect(store.save({ ...store.get('shop')!, auth: oauth('https://login.shop.example/token').auth }).ok).toBe(true);
+    expect(store.get('shop')!.endpoint_from_mandate).toBeUndefined();
+    expect(markRevoked()).toBe('erasure');
+  });
+
+  it('control: on a profile the owner wrote, a mark in the input is not stored, and a refusal writes an erasure', () => {
+    expect(store.save({ ...oauth('https://shop.example/token'), endpoint_from_mandate: true }).ok).toBe(true);
+    expect(store.get('shop')!.endpoint_from_mandate).toBeUndefined();
+    expect(markRevoked()).toBe('erasure');
+  });
+});
+
 describe('who may cancel by a new consent', () => {
   it('the owner on a grant a mandate connected cancels', () => {
     store.save(profile());

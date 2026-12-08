@@ -275,6 +275,20 @@ describe('api_setup adopt_connection', () => {
     expect(reply).toContain('This profile had been set up in a mandate\'s session; it is now yours.');
   });
 
+  it('marks the token endpoint of a profile the mandate wrote as the mandate\'s', async () => {
+    const store = storeWith();
+    expect((await adopt(agentWith(store)))).toContain('Adopted:');
+    const saved = store.get('crm-api')!;
+    expect(saved.created_by).toBeUndefined();
+    expect(saved.endpoint_from_mandate).toBe(true);
+  });
+
+  it('marks nothing on a profile that was already the owner\'s', async () => {
+    const store = storeWith(crmProfile({ created_by: undefined }));
+    expect((await adopt(agentWith(store)))).toContain('Adopted:');
+    expect(store.get('crm-api')?.endpoint_from_mandate).toBeUndefined();
+  });
+
   it('adds no such note for a profile that was already the owner\'s', async () => {
     const store = storeWith(crmProfile({ created_by: undefined }));
     const reply = await adopt(agentWith(store));
