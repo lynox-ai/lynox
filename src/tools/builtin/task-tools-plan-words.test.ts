@@ -13,6 +13,8 @@ import { createToolContext } from '../../core/tool-context.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
 import { WAIT_EXPIRED_RESULT, WORKER_NOTICES } from '../../core/worker-notices.js';
+import { MandateEnds } from '../../core/mandate-ends.js';
+import { PAUSED_DONE_WORKFLOW_FIRST, setPlanPauseForTests } from '../../core/plan-pause.js';
 
 /**
  * What a person with access reads of a plan through the chat tools (`task_list`, `task_update`)
@@ -31,6 +33,7 @@ describe('the chat tools and a plan whose words come from a chat the reader may 
   let tm: TaskManager;
   let threads: ThreadStore;
   let containment: Containment;
+  let restore: () => void;
 
   const agent = (principal: RequestPrincipal): IAgent => {
     const ctx = createToolContext({});
@@ -38,6 +41,7 @@ describe('the chat tools and a plan whose words come from a chat the reader may 
     ctx.runHistory = history;
     ctx.threadStore = threads;
     ctx.containment = containment;
+    ctx.mandateEnds = new MandateEnds(engine.getDb());
     ctx.auditLog = testAuditLog().log;
     return { name: 't', model: 'm', memory: null, tools: [], onStream: null, activeScopes: undefined, toolContext: ctx, principal, noticeLanguage: 'en' } as IAgent;
   };
@@ -51,9 +55,12 @@ describe('the chat tools and a plan whose words come from a chat the reader may 
     });
     history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: `result of ${id}`, lastRunStatus: 'failed', lastRunCause: null });
   };
+  // The lines task_list writes for the plan `id`: its head line and the detail lines under it.
+  const lineOf = (out: string, id: string): string => out.split(/\n(?=\S)/).find((l) => l.startsWith(`${id} `)) ?? '';
   const words = (id: string): string[] => [`Title of ${id}`, `words of ${id}`, `param of ${id}`, `result of ${id}`];
 
   beforeEach(() => {
+    restore = setPlanPauseForTests(true);
     dir = mkdtempSync(join(tmpdir(), 'lynox-task-tools-plan-words-'));
     history = new RunHistory(join(dir, 'h.db'));
     engine = new EngineDb(join(dir, 'engine.db'));
@@ -83,6 +90,7 @@ describe('the chat tools and a plan whose words come from a chat the reader may 
     plan('p-wf', undefined, { effect: 'run_workflow', pipelineId: 'wf-closed' });
   });
   afterEach(() => {
+    restore();
     try { engine.close(); } catch { /* already closed */ }
     history.close();
     rmSync(dir, { recursive: true, force: true });
@@ -100,10 +108,34 @@ describe('the chat tools and a plan whose words come from a chat the reader may 
     plan('p-closed-ended', 'c-owner-closed');
     history.updateTriggerRunResult('p-closed-ended', { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: WAIT_EXPIRED_RESULT, lastRunStatus: 'failed', lastRunCause: null });
     const out = await taskListTool.handler({}, agent(IDA));
-    // Every plan here failed with a result: the hidden ones say there is text, none says there is none.
-    expect(out).toContain('it recorded text that is not shown here');
-    expect(out).not.toContain('no reason was stored');
-    expect(out).toContain(WAIT_EXPIRED_RESULT);
+    expect(lineOf(out, 'p-closed')).toContain(`p-closed ${UNSHARED}`);
+    expect(lineOf(out, 'p-closed')).toContain('it recorded text that is not shown here');
+    expect(lineOf(out, 'p-closed')).not.toContain('no reason was stored');
+    expect(lineOf(out, 'p-closed-ended')).toContain(`p-closed-ended ${UNSHARED}`);
+    expect(lineOf(out, 'p-closed-ended')).toContain(WAIT_EXPIRED_RESULT);
+  });
+
+  it('task_list and task_update read a completed paused plan\'s case for such a plan as for any, without its workflow\'s name', async () => {
+    const W = { kind: 'mandate' as const, email: 'wim@example.invalid', mandateId: 'G-W' };
+    history.insertPlannedPipeline({ id: 'wf-w', name: 'FX-wim', goal: 'g', steps: [{ id: 's1', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-01-01T00:00:00.000Z', template: true }, W);
+    // W's access ended: a record with an end in the past.
+    const nowS = Math.floor(Date.now() / 1000);
+    new MandateEnds(engine.getDb()).record({ ...W, mandateExp: nowS - 3600 }, nowS - 7200);
+    for (const id of ['p-paused-done']) {
+      history.insertTrigger({ id, title: `Title of ${id}`, source: 'cron', effect: 'run_workflow', pipelineId: 'wf-w', scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', confirmedAt: '2026-01-01T00:00:00.000Z', contentChat: 'c-owner-closed' });
+      engine.getDb().prepare('UPDATE triggers SET paused_at = 1 WHERE id = ?').run(id);
+    }
+    engine.getDb().prepare("UPDATE triggers SET status = 'completed' WHERE id = 'p-paused-done'").run();
+    const list = await taskListTool.handler({ status: 'paused' }, agent(IDA));
+    // Read without its workflow the case would be the condition (`unknown`), not the workflow's own.
+    expect(lineOf(list, 'p-paused-done')).toContain(`p-paused-done ${UNSHARED}`);
+    expect(lineOf(list, 'p-paused-done')).not.toContain(PAUSED_DONE_WORKFLOW_FIRST);
+    const refused = await taskUpdateTool.handler({ task_id: 'p-paused-done', title: 'Renamed' }, agent(IDA));
+    expect(refused).toContain('completed, and paused');
+    expect(refused).not.toContain(PAUSED_DONE_WORKFLOW_FIRST);
+    expect(refused).not.toContain('FX-wim');
+    expect(list).not.toContain('FX-wim');
+    expect(list).not.toContain('Title of p-paused');
   });
 
   it('task_update names the patterns an edit matched only to a reader who may read the plan\'s stored words', async () => {
