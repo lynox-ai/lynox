@@ -90,13 +90,14 @@ describe('escalateToUser (the Agent→User escalation primitive, Slice B3)', () 
     expect(pushed.priority).toBe('high');
   });
 
-  it('sends a report for the owner alone to the owner\'s devices, with its thread and without one', () => {
-    escalateToUser(store, router, { key: 'task-o', title: '\u2717 Report', opener: 'What happened?', body: 'Step 3 failed', audience: 'owner' });
-    escalateToUser(null, router, { key: 'task-p', title: '\u2717 Report', opener: 'What happened?', body: 'Step 3 failed', audience: 'owner' });
-    expect(notify.mock.calls.map(([m]) => (m as NotificationMessage).audience)).toEqual(['owner', 'owner']);
-    // Control: without it, every device, as an escalation always went.
+  it('sends every report to the owner\'s devices only: with its thread, without one, and in place of a thread a mandate holds', () => {
+    // An escalation's body is free text (a run's errors, a model's summary of a page): no one the
+    // owner let in reads it, so no push of it reaches their devices.
+    escalateToUser(store, router, { key: 'task-o', title: '\u2717 Report', opener: 'What happened?', body: 'Step 3 failed' });
+    escalateToUser(null, router, { key: 'task-p', title: '\u2717 Report', opener: 'What happened?', body: 'Step 3 failed' });
+    store.createThread('escalation-task-q', { created_by: 'mandate:setup@example.org' });
     escalateToUser(store, router, { key: 'task-q', title: '\u2717 Report', opener: 'What happened?', body: 'Step 3 failed' });
-    expect((notify.mock.calls[2]![0] as NotificationMessage).audience).toBeUndefined();
+    expect(notify.mock.calls.map(([m]) => (m as NotificationMessage).audience)).toEqual(['owner', 'owner', 'owner']);
   });
 
   it('never lands the owner\'s detail in a thread a mandate holds — a bare push instead', () => {

@@ -410,9 +410,9 @@ export interface TriggerRecord {
   last_escalation_outcome?: 'delivered' | 'not_delivered' | 'no_channel' | 'unconfirmed' | undefined;
   /** Why a `not_delivered` escalation reached nobody: no live push subscription of the owner's
    *  (`no_subscription`), or a send that was tried and did not get through (`send_failed`).
-   *  Absent for any other outcome, for a `not_delivered` one whose push reached only someone
-   *  else's device (whether the owner had one is not known), and for an escalation recorded
-   *  before this was kept. */
+   *  Absent for any other outcome, and for an escalation recorded before this was kept or while
+   *  an escalation still went to every device (then its push could reach only someone else's
+   *  device, and whether the owner had one is not known). */
   last_escalation_case?: 'no_subscription' | 'send_failed' | undefined;
   /** The chat where that escalation's question (`question`: the run's own chat) or alert
    *  (`alert`: the escalation's chat) stands. Absent for an alert that had none (no thread store,

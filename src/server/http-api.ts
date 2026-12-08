@@ -122,6 +122,7 @@ import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from '.
 import { costCapState } from '../core/engine-init.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
 import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
+import { questionMandate } from '../core/workflow-questions.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
@@ -13348,18 +13349,17 @@ export class LynoxHTTPApi {
         errorResponse(res, 503, 'Push notifications not available');
         return;
       }
-      // A mandate tests only the subscriptions it added itself.
+      // Each tests only their own devices: the owner the owner's, a mandate the ones it added
+      // itself. The count is of those devices too, so a helper's phone never makes the owner's
+      // test read as delivered. A mandate with no grant to name reaches none.
       const by = this._principalOf(_req);
-      const count = this.pushChannel.subscriptionCount(by);
-      if (count === 0) {
+      const to = isOwnerPrincipal(by) ? { audience: 'owner' as const } : questionMandate(by);
+      const message = to === null ? null : { title: 'lynox', body: 'Push notifications are working.', priority: 'normal' as const, ...to };
+      if (message === null || this.pushChannel.subscriptionCount(by, message) === 0) {
         errorResponse(res, 404, 'No push subscriptions registered');
         return;
       }
-      const result = await this.pushChannel.sendDetailed({
-        title: 'lynox',
-        body: 'Push notifications are working.',
-        priority: 'normal',
-      }, by);
+      const result = await this.pushChannel.sendDetailed(message, by);
       if (result.sent === 0) {
         errorResponse(res, 502, `Delivery failed — ${result.cleaned} subscription(s) expired, ${result.failed} failed`);
         return;

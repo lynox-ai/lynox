@@ -144,19 +144,17 @@ async function failOnce(channels: Channel[], awaitAnswer = true, createdBy?: str
   return { escalation, escalated, seen, ended, sent };
 }
 
-// The failure of a plan the people with access may not read (its workflow ran from a contained
-// chat): the owner's alone. They cannot act on what they cannot read.
-describe('the failure of a workflow plan the people with access may not read', () => {
-  it('escalates to the owner\'s devices only', async () => {
+// The failure of a workflow run: its report carries the run's errors, so its escalation is the
+// owner's alone, whoever may read the plan.
+describe('the failure of a workflow plan', () => {
+  it('escalates to the owner\'s devices only where the people with access may not read the plan', async () => {
     const r = await failOnce(['delivered'], true, undefined, undefined, undefined, false, 'c-closed');
-    expect(r.seen.map((o) => o.audience)).toEqual(['owner']);
     expect(r.sent.map((m) => m.audience)).toEqual(['owner']);
   });
 
-  it('CONTROL: a workflow that ran from no contained chat escalates to every device, as before', async () => {
+  it('escalates to the owner\'s devices only where every grant may read the plan as well', async () => {
     const r = await failOnce(['delivered']);
-    expect(r.seen.map((o) => o.audience)).toEqual([undefined]);
-    expect(r.sent.map((m) => m.audience)).toEqual([undefined]);
+    expect(r.sent.map((m) => m.audience)).toEqual(['owner']);
   });
 });
 

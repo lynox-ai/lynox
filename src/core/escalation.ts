@@ -35,12 +35,6 @@ export interface EscalateOpts {
   /** Channel passthrough merged into the push (`threadId` is always added). */
   data?: Record<string, string> | undefined;
   /**
-   * `owner`: the push goes to the owner's devices only. Without it, to every device, as an
-   * escalation always went. For a report whose subject a person with access may not read: they
-   * cannot act on it either.
-   */
-  audience?: 'owner' | undefined;
-  /**
    * Called once the wakeup's channels have answered, with whether anyone was told. The
    * consumer records it on the case, so "escalated" can be told apart from "escalated and
    * reached nobody". It runs after this function has returned; a throw inside it is logged
@@ -101,7 +95,7 @@ export function escalateToUser(
   grants?: ConversationGrantSink | null,
 ): { threadId: string } | null {
   if (!threadStore) {
-    sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}), ...(opts.audience ? { audience: opts.audience } : {}) }, opts.onReported);
+    sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}), audience: 'owner' }, opts.onReported);
     return null;
   }
   const threadId = escalationThreadId(threadStore, opts.key);
@@ -113,7 +107,7 @@ export function escalateToUser(
   // as without a thread store. `POST /api/sessions` refuses a mandate this id up front; this is
   // the second layer, for a row that got there any other way.
   if (isMandateTag(threadStore.getThread(threadId)?.created_by)) {
-    sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}), ...(opts.audience ? { audience: opts.audience } : {}) }, opts.onReported);
+    sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}), audience: 'owner' }, opts.onReported);
     return null;
   }
   // Seed the agent's detail as an `assistant` turn, fronted by a user-role
@@ -149,7 +143,7 @@ export function escalateToUser(
       grants.insertConversationGrant(threadId, UNKNOWN_GRANT);
     } catch (err: unknown) {
       process.stderr.write(`[escalation] the report's source mark could not be recorded, sent as a push only: ${errorText(err, errorTextReduced(null, {}))}\n`);
-      sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}), ...(opts.audience ? { audience: opts.audience } : {}) }, opts.onReported);
+      sendWakeup(router, { title: opts.title, body: opts.pushBody ?? opts.body, priority: 'high', ...(opts.data ? { data: opts.data } : {}), audience: 'owner' }, opts.onReported);
       return null;
     }
     // Armed before the write: the record goes in the seed's transaction, or the seed is not stored.
@@ -165,7 +159,7 @@ export function escalateToUser(
     body: pushed.length > PUSH_BODY_MAX ? pushed.slice(0, PUSH_BODY_MAX - 3) + '…' : pushed,
     priority: 'high',
     data: { ...(opts.data ?? {}), threadId },
-    ...(opts.audience ? { audience: opts.audience } : {}),
+    audience: 'owner',
   }, opts.onReported, threadId);
   return { threadId };
 }

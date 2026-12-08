@@ -247,6 +247,9 @@ export interface WorkerNotices {
   /** The thread's seed (model context, English) and the push (the owner's, localized). */
   readonly helperWatchChanged: string;
   readonly helperWatchChangedPush: string;
+  /** The push to the person with access who set up a watch, when it reports a change: the page's address and the analysis stay the owner's. */
+  readonly watchChangedForSetterTitle: string;
+  readonly watchChangedForSetter: string;
   /**
    * The `user` turn that opens an escalation thread and a workflow's question thread. The model
    * reads it as the owner's own words, so it names no title: a title may have been written by
@@ -581,6 +584,8 @@ const EN: WorkerNotices = Object.freeze({
     : by.changed ? `🔍 A watch changed by ${by.address} reports a changed page` : `🔍 A page ${by.address} set a watch on has changed`,
   helperWatchChanged: 'A page that someone you let in set a watch on has changed. Its address and the summary are left out here, because that person chose the page. The watch is under Automation → Triggers.',
   helperWatchChangedPush: 'A page that someone you let in set a watch on has changed. Its address and the summary are left out here, because that person chose the page. The watch is under Automation → Triggers.',
+  watchChangedForSetterTitle: '\uD83D\uDD0D Watched page changed',
+  watchChangedForSetter: 'A page you set a watch on has changed. Only the owner of this instance gets its address and the summary.',
   reportOpener: 'What happened with my automation?',
   questionOpener: 'My scheduled workflow has a question.',
   questionFrom: (title: string) => `From your scheduled workflow "${inQuotes(title)}":`,
@@ -789,6 +794,8 @@ const DE: WorkerNotices = Object.freeze({
     : by.changed ? `🔍 Eine Beobachtung, die ${by.address} geändert hat, meldet eine Änderung` : `🔍 Eine Seite, die ${by.address} beobachten lässt, hat sich geändert`,
   helperWatchChanged: 'Eine Seite, die jemand beobachten lässt, dem du Zugang gegeben hast, hat sich geändert. Adresse und Zusammenfassung stehen hier nicht, weil diese Person die Seite gewählt hat. Die Beobachtung findest du unter Automation → Trigger.',
   helperWatchChangedPush: 'Eine Seite, die jemand beobachten lässt, dem du Zugang gegeben hast, hat sich geändert. Adresse und Zusammenfassung stehen hier nicht, weil diese Person die Seite gewählt hat. Die Beobachtung findest du unter Automation → Trigger.',
+  watchChangedForSetterTitle: '\uD83D\uDD0D Beobachtete Seite geändert',
+  watchChangedForSetter: 'Eine Seite, die du beobachten lässt, hat sich geändert. Adresse und Zusammenfassung bekommt nur der Inhaber dieser Instanz.',
   reportOpener: 'Was ist mit meiner Automation passiert?',
   questionOpener: 'Mein geplanter Workflow hat eine Frage.',
   questionFrom: (title: string) => `Aus deinem geplanten Workflow „${inQuotes(title)}“:`,

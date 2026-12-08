@@ -17,6 +17,9 @@
  */
 import type Database from 'better-sqlite3';
 import type { NotificationMessage } from './notification-router.js';
+
+/** A notice for the owner's devices alone: its type says so, so the notification census reads it as addressed. */
+export type OwnerNotice = NotificationMessage & { readonly audience: 'owner' };
 import type { NoticeLanguage } from './notice-language.js';
 import { isErasedMandateEmail, type RequestPrincipal } from './request-principal.js';
 import {
@@ -679,7 +682,7 @@ interface PendingNotice {
  * to `paused_for` and not told again. If that plan was the member's only one, there is no notice
  * about it.
  */
-export function claimPauseNotices(db: Database.Database, nowS: number = nowSeconds(), lang: NoticeLanguage = 'en'): NotificationMessage[] {
+export function claimPauseNotices(db: Database.Database, nowS: number = nowSeconds(), lang: NoticeLanguage = 'en'): OwnerNotice[] {
   if (!planPauseOn()) return [];
   const pending = db.prepare(
     "SELECT id, title, paused_for FROM triggers WHERE paused_at IS NOT NULL AND pause_noticed_at IS NULL AND status != 'completed'",
@@ -724,7 +727,7 @@ function dateIn(s: number, lang: NoticeLanguage): string {
  * named as such ("Eingetragenes Ende"): in the present tense it would read as today's end after an
  * extension (legal, 2026-11-01).
  */
-export function pauseNotice(entry: PausedFor, count: number, warned: 'all' | 'some' | 'none', lang: NoticeLanguage = 'en'): NotificationMessage {
+export function pauseNotice(entry: PausedFor, count: number, warned: 'all' | 'some' | 'none', lang: NoticeLanguage = 'en'): OwnerNotice {
   if (lang === 'de') return pauseNoticeDe(entry, count, warned);
   // An expiry says when no advance warning was delivered for its plans, so the notice never reads
   // as if one had come (legal, POS-069 Nachtrag 5). A revocation never has one, so it is not said there.
@@ -776,7 +779,7 @@ function fitName(name: string, body: (name: string) => string, max: number = PAU
 
 const ownerOnly = { priority: 'high', audience: 'owner' } as const;
 
-function pauseNoticeDe(entry: PausedFor, count: number, warned: 'all' | 'some' | 'none'): NotificationMessage {
+function pauseNoticeDe(entry: PausedFor, count: number, warned: 'all' | 'some' | 'none'): OwnerNotice {
   const noAdvance = warned === 'all' ? '' : warned === 'some' ? ' Nicht alle hatten eine Vorwarnung.' : ' Eine Vorwarnung gab es nicht.';
   const n = String(count);
   const body = entry.reason === 'revoked'
@@ -808,7 +811,7 @@ export interface WarningKey {
 
 /** An advance warning to send, and the rows to mark delivered once a channel accepted it. */
 export interface AdvanceWarning {
-  readonly message: NotificationMessage;
+  readonly message: OwnerNotice;
   readonly keys: readonly WarningKey[];
 }
 
@@ -936,7 +939,7 @@ export function markWarningsDelivered(db: Database.Database, keys: readonly Warn
  * channel is registered then (legal, POS-069 Nachtrag 8). German puts the name in the title, as the
  * pause notice does.
  */
-export function advanceWarning(email: string, endsAt: number, count: number, more: boolean, lang: NoticeLanguage = 'en'): NotificationMessage {
+export function advanceWarning(email: string, endsAt: number, count: number, more: boolean, lang: NoticeLanguage = 'en'): OwnerNotice {
   if (lang === 'de') {
     const n = String(count);
     const plans = count === 1 ? (more ? 'pausiert noch ein Plan, in dem' : 'pausiert ein Plan, in dem') : `pausieren ${n} Pläne, in denen`;

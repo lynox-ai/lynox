@@ -312,9 +312,10 @@ export class WebPushNotificationChannel implements NotificationChannel {
     return row === undefined ? undefined : { created_by: row.created_by };
   }
 
-  /** Number of live subscriptions; for a mandate, of its own. */
-  subscriptionCount(of?: RequestPrincipal): number {
-    return this.liveSubscriptions(of).length;
+  /** Number of live subscriptions; for a mandate, of its own. With `msg`, only those its audience reaches. */
+  subscriptionCount(of?: RequestPrincipal, msg?: NotificationMessage): number {
+    const live = this.liveSubscriptions(of);
+    return msg === undefined ? live.length : forAudience(msg, live).length;
   }
 
   /**

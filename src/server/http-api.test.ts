@@ -21910,8 +21910,24 @@ describe('push routes and a mandate\'s session', () => {
     api.setPrincipalResolverForTesting(() => MANDATE);
     const res = await jsonFetch('/api/push/test', { method: 'POST' });
     expect(res.status).toBe(200);
-    expect(pushMock.subscriptionCount).toHaveBeenCalledWith(MANDATE);
-    expect(pushMock.sendDetailed).toHaveBeenCalledWith(expect.objectContaining({ title: 'lynox' }), MANDATE);
+    const mine = expect.objectContaining({ title: 'lynox', audience: 'mandates', mandateId: 'TEST-MANDATE-1' });
+    expect(pushMock.subscriptionCount).toHaveBeenCalledWith(MANDATE, mine);
+    expect(pushMock.sendDetailed).toHaveBeenCalledWith(mine, MANDATE);
+  });
+
+  it('tests and counts only the owner\'s own devices for the owner, not a helper\'s', async () => {
+    const res = await jsonFetch('/api/push/test', { method: 'POST' });
+    expect(res.status).toBe(200);
+    const owners = expect.objectContaining({ title: 'lynox', audience: 'owner' });
+    expect(pushMock.subscriptionCount).toHaveBeenCalledWith(OWNER_PRINCIPAL, owners);
+    expect(pushMock.sendDetailed).toHaveBeenCalledWith(owners, OWNER_PRINCIPAL);
+  });
+
+  it('says the owner has no device when only a helper\'s device is registered', async () => {
+    pushMock.subscriptionCount.mockImplementationOnce(() => 0);
+    const res = await jsonFetch('/api/push/test', { method: 'POST' });
+    expect(res.status).toBe(404);
+    expect(pushMock.sendDetailed).not.toHaveBeenCalled();
   });
 });
 
