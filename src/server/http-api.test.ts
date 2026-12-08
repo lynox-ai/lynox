@@ -15886,7 +15886,7 @@ describe('LynoxHTTPApi', () => {
           }
         });
 
-        it('serves a page from what the run view computed, and none once a verdict came since', async () => {
+        it('answers a page from what the run view computed (no such line, not 409), and 409 once a verdict came since', async () => {
           const id = previewed();
           const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as { judgeOutliers: { digest: string; spread: unknown[] } };
           expect(shown.judgeOutliers.spread).toEqual([]);

@@ -357,7 +357,7 @@ describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
     const ids: string[] = [];
     for (let i = 0; i < 10; i++) ids.push(await plan(skus));
     for (const id of ids.slice(0, 8)) await ledger.judgeOutliersOf(id);
-    // The first run is looked at again, by the view and by a page: it is not the one that goes.
+    // The first run is looked at again by the view, and below the third by a page read: neither is the one that goes.
     await ledger.judgeOutliersOf(ids[0]!);
     await ledger.judgeOutliersOf(ids[8]!);
     expect(ledger.heldJudgeOutliersOf(ids[0]!)).not.toBeNull();
