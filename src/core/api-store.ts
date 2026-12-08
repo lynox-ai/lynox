@@ -680,13 +680,15 @@ function tokenEndpointOf(profile: ApiProfile): string {
 
 /**
  * The profile as a save stores it: {@link ApiProfile.endpoint_from_mandate} is set by an adopting
- * save, kept while the token endpoint is the stored one, and dropped otherwise. The value in the
- * passed profile is never read, so no input sets or drops it.
+ * save and kept by any later one, both only while the token endpoint is the stored one; a save
+ * with another endpoint stores the owner's choice and drops it. The value in the passed profile
+ * is never read, so no input sets or drops it.
  */
 function withEndpointMark(stored: ApiProfile | undefined, profile: ApiProfile, adopting: boolean): ApiProfile {
   const { endpoint_from_mandate: _input, ...rest } = profile;
-  const kept = stored?.endpoint_from_mandate === true && tokenEndpointOf(stored) === tokenEndpointOf(profile);
-  return adopting || kept ? { ...rest, endpoint_from_mandate: true } : rest;
+  const sameEndpoint = stored !== undefined && tokenEndpointOf(stored) === tokenEndpointOf(profile);
+  const marked = adopting || stored?.endpoint_from_mandate === true;
+  return marked && sameEndpoint ? { ...rest, endpoint_from_mandate: true } : rest;
 }
 
 /**

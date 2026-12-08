@@ -7,7 +7,7 @@ import type { RequestPrincipal } from '../../core/request-principal.js';
 import { apiSetupTool } from './api-setup.js';
 import { runInCallSlot, type CallSlot } from '../../core/call-connection.js';
 import { flattenPrompt } from '../../core/prompt-value.js';
-import { ApiStore, type ApiProfile, type OAuthGrantRecord } from '../../core/api-store.js';
+import { ApiStore, endpointFromMandate, type ApiProfile, type OAuthGrantRecord } from '../../core/api-store.js';
 import { connectionTokenAllowed, connectionWaits } from '../../core/profile-secret-view.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
@@ -281,6 +281,47 @@ describe('api_setup adopt_connection', () => {
     const saved = store.get('crm-api')!;
     expect(saved.created_by).toBeUndefined();
     expect(saved.endpoint_from_mandate).toBe(true);
+  });
+
+  // `update` by the owner adopts a mandate's profile as well (it drops the author), so it marks
+  // the token endpoint the same way; the record reads the mark (`endpointFromMandate`).
+  const ownersUpdate = (over: Partial<ApiProfile> = {}): Record<string, unknown> => {
+    const { created_by: _author, oauth_grant: _grant, ...input } = crmProfile();
+    return {
+      action: 'update',
+      profile: {
+        ...input, description: 'CRM API, edited by the owner',
+        endpoints: [{ method: 'GET', path: '/contacts', description: 'List contacts' }],
+        guidelines: ['Page with the cursor parameter.'], avoid: ['Do not poll faster than once a minute.'],
+        ...over,
+      },
+    };
+  };
+
+  it('the owner\'s update of a mandate\'s profile with the same token endpoint keeps it the mandate\'s', async () => {
+    const store = storeWith();
+    const reply = await run(agentWith(store), ownersUpdate());
+    expect(reply).toContain('This profile had been set up in a mandate\'s session; it is now yours.');
+    const saved = store.get('crm-api')!;
+    expect(saved.created_by).toBeUndefined();
+    expect(saved.description).toBe('CRM API, edited by the owner');
+    expect(saved.endpoint_from_mandate).toBe(true);
+    expect(endpointFromMandate(saved)).toBe(true);
+  });
+
+  it('the owner\'s update of a mandate\'s profile with another token endpoint makes the endpoint the owner\'s', async () => {
+    const store = storeWith();
+    const oauth = { ...crmProfile().auth!.oauth!, token_url: 'https://api.crm.example/oauth/v2/token' };
+    // A new endpoint empties the stored tokens first; this vault has none to keep.
+    const secretStore = { resolve: (): string | null => null, listNames: (): string[] => [], deleteSecret: (): boolean => true };
+    const agent = { ...(agentWith(store) as object), secretStore } as never;
+    const reply = await run(agent, ownersUpdate({ auth: { ...crmProfile().auth!, oauth } }));
+    expect(reply).toContain('This profile had been set up in a mandate\'s session; it is now yours.');
+    const saved = store.get('crm-api')!;
+    expect(saved.created_by).toBeUndefined();
+    expect(saved.auth?.oauth?.token_url).toBe('https://api.crm.example/oauth/v2/token');
+    expect(saved.endpoint_from_mandate).toBeUndefined();
+    expect(endpointFromMandate(saved)).toBe(false);
   });
 
   it('marks nothing on a profile that was already the owner\'s', async () => {

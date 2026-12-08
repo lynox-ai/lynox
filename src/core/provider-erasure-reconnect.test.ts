@@ -144,6 +144,16 @@ describe('a profile the owner adopted from a mandate: its token endpoint stays t
     expect(markRevoked()).toBe('erasure');
   });
 
+  it('an adopting save that brings another token endpoint stores the owner\'s choice: no mark, and a refusal writes an erasure', () => {
+    expect(store.save({ ...oauth('https://shop.example/token'), created_by: 'mandate:helper@example.com' }).ok).toBe(true);
+    reconnectAs(HELPER);
+    const { created_by: _author, ...owners } = store.get('shop')!;
+    expect(store.save({ ...owners, auth: oauth('https://login.shop.example/token').auth }, undefined, { endpointFromMandate: true }).ok).toBe(true);
+    expect(store.get('shop')!.created_by).toBeUndefined();
+    expect(store.get('shop')!.endpoint_from_mandate).toBeUndefined();
+    expect(markRevoked()).toBe('erasure');
+  });
+
   it('control: on a profile the owner wrote, a mark in the input is not stored, and a refusal writes an erasure', () => {
     expect(store.save({ ...oauth('https://shop.example/token'), endpoint_from_mandate: true }).ok).toBe(true);
     expect(store.get('shop')!.endpoint_from_mandate).toBeUndefined();

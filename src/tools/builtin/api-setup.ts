@@ -3099,7 +3099,9 @@ ${draftJson}
             return `Error: this update of profile "${profile.id}" changes where its credentials go, or where the tokens it read from another profile's refresh slot go. The tokens it holds were minted for the old destinations or may belong to that other profile's account, so ${left.join(', ')} must be emptied first, and that was not possible here.${done} Nothing was saved. Ask the user to remove ${left.length === 1 ? 'that secret' : 'those secrets'} first, or to make this change.`;
           }
         }
-        const saved = w.run('save', () => apiStore.save(profile, apisDir, { trailId: freshTrailId }), ifOk);
+        // An owner's save of a mandate's profile adopts it like `adopt_connection`: the token
+        // endpoint the mandate chose stays the mandate's until the owner saves another one.
+        const saved = w.run('save', () => apiStore.save(profile, apisDir, { trailId: freshTrailId, endpointFromMandate: adopted !== undefined }), ifOk);
         // A refusal used to arrive here as `isNew`, so the tool answered "Created
         // … saved and activated immediately" for a profile that was never stored.
         // Fail-closed in effect, false-confident in report — and the only trace was
