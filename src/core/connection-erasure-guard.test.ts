@@ -97,7 +97,7 @@ describe('only the api_setup delete writes an erasure record', () => {
     const callers = (name: string): string[] => files.filter(({ text }) => callsOf(text, name).length > 0).map(({ path }) => path).sort();
     const textOf = (path: string): string => files.find((f) => f.path === path)!.text;
     // The one writer of a record that is no delete: inside `markRevokedWithRecord`, once.
-    expect(callsOf(textOf('core/api-store.ts'), 'writeConnectionRecord')).toEqual([['conn.recordDb()', 'id', "'erasure'", 'revokedAt', '{ revokedGrant, stamped, trustedEndpoint: !isMandateAuthored(prev) }']]);
+    expect(callsOf(textOf('core/api-store.ts'), 'writeConnectionRecord')).toEqual([['conn.recordDb()', 'id', "'erasure'", 'revokedAt', '{ revokedGrant, stamped, trustedEndpoint: !endpointFromMandate(prev) }']]);
     // Reached only from fetch_token's grant-revoked branch: the definition, and one call.
     expect(callers('markRevokedWithRecord')).toEqual(['core/api-store.ts', 'tools/builtin/api-setup.ts']);
     expect(callsOf(textOf('core/api-store.ts'), 'markRevokedWithRecord')).toHaveLength(1);
