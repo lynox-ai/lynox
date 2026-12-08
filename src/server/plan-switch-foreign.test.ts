@@ -184,19 +184,27 @@ describe('a person with access at the enabled switch of a plan someone else set 
     expect(row('ed-own-plans-b')).toMatchObject(owners(1));
   });
 
-  it('refuses such a short id as ambiguous before it judges a paused plan among them', async () => {
+  // Every change the pause check answers: a person's switch and field edit, the owner's field edit
+  // (the owner may switch a paused plan, so the owner's switch never meets it).
+  it.each([
+    ['a person\'s switch', 'pz-ms', 'mandate', { enabled: false }],
+    ['a person\'s field edit', 'pz-me', 'mandate', { title: 'Monthly' }],
+    ['the owner\'s field edit', 'pz-oe', 'owner', { title: 'Monthly' }],
+  ] as const)('refuses %s by such a short id as ambiguous before it judges a paused plan among them', async (_l, id, who, body) => {
     const restore = setPlanPauseForTests(true);
     try {
-      seed('sw-pz-a');
-      seed('sw-pz-b');
+      seed(`${id}-a`);
+      seed(`${id}-b`);
       // Both paused, so whichever row a read takes first, the pause check would answer if it came first.
-      for (const id of ['sw-pz-a', 'sw-pz-b']) {
-        writePause(engine.getEngineDb()!.getDb(), id, [{ mandateId: 'grant-gone', email: 'gone@example.invalid', reason: 'expired', endsAt: 1, roles: ['created'], closedPrompt: false }]);
+      for (const one of [`${id}-a`, `${id}-b`]) {
+        writePause(engine.getEngineDb()!.getDb(), one, [{ mandateId: 'grant-gone', email: 'gone@example.invalid', reason: 'expired', endsAt: 1, roles: ['created'], closedPrompt: false }]);
       }
-      const off = await ask('PATCH', '/api/tasks/sw-pz', mandateCookie, { enabled: false });
-      expect([off.status, off.json['code']]).toEqual([409, 'ambiguous_id']);
-      expect(row('sw-pz-a')).toMatchObject(owners(1));
-      expect(row('sw-pz-b')).toMatchObject(owners(1));
+      const title = (t: string): unknown => (engine.getEngineDb()!.getDb().prepare('SELECT title FROM triggers WHERE id = ?').get(t) as { title: unknown }).title;
+      const change = await ask('PATCH', `/api/tasks/${id}`, who === 'mandate' ? mandateCookie : ownerCookie, body);
+      expect([change.status, change.json['code']]).toEqual([409, 'ambiguous_id']);
+      expect(row(`${id}-a`)).toMatchObject(owners(1));
+      expect(row(`${id}-b`)).toMatchObject(owners(1));
+      expect([title(`${id}-a`), title(`${id}-b`)]).toEqual(['Weekly', 'Weekly']);
     } finally {
       restore();
     }
