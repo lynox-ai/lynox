@@ -143,6 +143,16 @@ describe('the runner checks the steps of every manifest it runs', () => {
     expect(state.error).toBe('Invalid manifest: a nested pipeline has 3 steps, more than the limit of 2.');
   });
 
+  // A raised limit lets a longer nested list through, as it does a workflow's own list: the refusal that
+  // comes is the next check's.
+  it('lets a nested list over the default limit through when the config raises it', async () => {
+    const steps = Array.from({ length: MAX_STEPS + 1 }, (_, i) => ({ id: `step${String(i)}`, task: 'T' }));
+    steps[1] = { id: 'step1', task: 'T {{step0.result}}' };
+    const state = await runManifest(manifest([{ id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: steps }]), { ...CONFIG, max_workflow_steps: MAX_STEPS + 5 }, ADHOC);
+    expect(state.status).toBe('failed');
+    expect(state.error).toMatch(/^Invalid manifest: in a nested pipeline, step #2 \(pipeline\[1\]\.task\)/);
+  });
+
   it('runStepsIssue reads the reserved ids before the context keys and the references', () => {
     expect(runStepsIssue([{ id: 'params' }], { params: {} })).toContain(RESERVED);
     expect(runStepsIssue([{ id: 'b', task: 'B {{a.result}}' }, { id: 'a' }], { b: 1 })).toContain('the run\'s context already holds a value');
