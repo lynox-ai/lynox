@@ -116,8 +116,9 @@ export interface MailSendPayload {
   /** As it will go out (reflowed). */
   bodyText: string;
   /** The follow-up the model asked for with `track_followup`, in that input's shape, registered
-   *  after the send; a filing stores null when it asked for none the send registers
-   *  (`approvalFollowup`). An entry filed before that may hold one the send skips. */
+   *  after the send; a filing stores null when it asked for none the send registers or one
+   *  beyond the queue's day limit (`approvalFollowup`). An entry filed before that may hold one
+   *  the send skips. */
   trackFollowup: ApprovalFollowup | null;
 }
 
