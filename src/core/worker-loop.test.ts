@@ -968,6 +968,36 @@ describe('WorkerLoop', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(engine.escalateToUser).toHaveBeenCalledTimes(5);
     expect(router.notify).toHaveBeenCalledTimes(2);
+    // The owner took over the last change too: that side is the owner's, so the person who changed
+    // it last hears nothing. Both sides taken over: no one but the owner.
+    const editedBy = { mandate_editor: 'mandate:e@x.test', mandate_editor_id: 'TEST-GRANT-E', mandate_edited_at: '2026-12-01 10:00:00' };
+    const editTakenOver = { covered_edited_by: 'mandate:e@x.test', covered_edited_id: 'TEST-GRANT-E', covered_edited_at: '2026-12-01 10:00:00' };
+    mockFetchPinned.mockResolvedValueOnce(new Response('CONTENT v2', { status: 200 }));
+    await fire(makeTask({
+      id: 't-te', title: 'Edit taken over', source: 'watch', effect: 'run_agent', watch_config: config,
+      created_by: 'mandate:h@x.test', created_mandate_id: 'TEST-GRANT-H', created_at: '2026-11-01 10:00:00',
+      covered_created_by: 'mandate:h@x.test', covered_created_id: 'TEST-GRANT-H', covered_created_at: '2026-11-01 10:00:00',
+      ...editedBy, ...editTakenOver,
+    }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(engine.escalateToUser).toHaveBeenCalledTimes(6);
+    expect(router.notify).toHaveBeenCalledTimes(2);
+    // Only the last change taken over: the watch runs for the person who set it up, so they hear it.
+    mockFetchPinned.mockResolvedValueOnce(new Response('CONTENT v2', { status: 200 }));
+    await fire(makeTask({
+      id: 't-tc', title: 'Edit taken over, creator not', source: 'watch', effect: 'run_agent', watch_config: config,
+      created_by: 'mandate:h@x.test', created_mandate_id: 'TEST-GRANT-H', created_at: '2026-11-01 10:00:00',
+      ...editedBy, ...editTakenOver,
+    }));
+    await vi.waitFor(() => { expect(router.notify).toHaveBeenCalledTimes(3); });
+    expect(vi.mocked(router.notify).mock.calls[2]![0]).toEqual({
+      title: WORKER_NOTICES.de.watchChangedForSetterTitle,
+      body: WORKER_NOTICES.de.watchChangedForSetter,
+      taskId: 't-tc',
+      priority: 'normal',
+      audience: 'mandates',
+      mandateId: 'TEST-GRANT-H',
+    });
   });
 
   describe('the escalation record', () => {

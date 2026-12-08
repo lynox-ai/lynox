@@ -21923,6 +21923,15 @@ describe('push routes and a mandate\'s session', () => {
     expect(pushMock.sendDetailed).toHaveBeenCalledWith(owners, OWNER_PRINCIPAL);
   });
 
+  it('refuses a mandate with no grant to name as ended, and neither counts nor sends its test', async () => {
+    api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'eva@example.invalid' }));
+    const res = await jsonFetch('/api/push/test', { method: 'POST' });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'This access has ended.', code: 'mandate_revoked' });
+    expect(pushMock.subscriptionCount).not.toHaveBeenCalled();
+    expect(pushMock.sendDetailed).not.toHaveBeenCalled();
+  });
+
   it('answers 404 and sends nothing when the count for the owner\'s own devices is 0', async () => {
     pushMock.subscriptionCount.mockImplementationOnce(() => 0);
     const res = await jsonFetch('/api/push/test', { method: 'POST' });
