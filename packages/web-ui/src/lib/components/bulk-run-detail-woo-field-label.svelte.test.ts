@@ -1,0 +1,130 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { getLocale, setLocale } from '../i18n.svelte.js';
+import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
+
+// A WooCommerce run's fields carry the names the shop's own German admin gives them (U-597), as a
+// Shopify run's carry the Shopify admin's: `regular_price` reads „Regulärer Preis“, not as a value
+// box with the raw name in it. WooCommerce runs on the shop's own host, so the page knows the run by
+// its list form or its targets' addresses.
+
+const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
+type SvelteClient = {
+	mount: (c: unknown, o: { target: Element; props?: Record<string, unknown> }) => Record<string, unknown>;
+	unmount: (c: Record<string, unknown>) => void;
+	flushSync: () => void;
+	tick: () => Promise<void>;
+};
+const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
+
+const HOST = 'shop.example.com';
+const WOO_KEY = (n: number): string => `https://${HOST}/wp-json/wc/v3/products/${n}`;
+
+function makeRun(o: Partial<BulkRunDetailData> = {}): BulkRunDetailData {
+	return {
+		id: 'r1', createdAt: '2026-12-08T00:00:00Z', targetSystem: `http:${HOST}`, phase: 'done', total: 1,
+		changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, applied: 1, failed: 0, conflicts: 0, sentUnknown: 0, undone: 0,
+		kind: 'apply', atomic: false, sourceRunId: null, writeMethod: 'PATCH', probeConfirmed: true, writeForm: 'measured', haltReason: null, haltKey: null,
+		costUsd: 0, costCapUsd: null, judge: null, maxTargets: 1, failedOnce: 0, failureLimit: 0, resumeOpen: 0, resumeTries: 0, resumeSends: 0, deselected: 0,
+		checksum: null, writeFormNote: null, writeFormConfirmation: null, judgeModel: null, resumesAt: null, probe: null, undoable: 0,
+		listFirstPage: null, listStartChecksum: null, listNote: null, listFilters: null, judgeRule: null, judgeRuleHash: null, judgeServedBy: null, judgeOwnKey: false,
+		...o,
+	};
+}
+const written = (key: string, fields: string[]): BulkTarget =>
+	({ seq: 1, key, change: 'update', diff: { kind: 'fields', fields: fields.map((field) => ({ field, before: '13.00', after: '19.90' })) }, error: null, deselected: false, written: true, undone: false }) as BulkTarget;
+
+let target: HTMLElement;
+let component: Record<string, unknown> | undefined;
+let run: BulkRunDetailData;
+let targets: BulkTarget[];
+
+beforeEach(() => {
+	target = document.createElement('div');
+	document.body.appendChild(target);
+	run = makeRun();
+	targets = [];
+	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+		const u = String(url);
+		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+		if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+		const page = /\/targets\?offset=(\d+)&limit=(\d+)/.exec(u);
+		if (page) return reply({ targets: targets.slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
+		return reply(run);
+	}));
+});
+
+afterEach(() => {
+	if (component) unmount(component);
+	component = undefined;
+	target.remove();
+	vi.unstubAllGlobals();
+});
+
+async function render(): Promise<void> {
+	const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+	component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
+	for (let i = 0; i < 10; i++) {
+		await new Promise((r) => setTimeout(r, 0));
+		await tick();
+		flushSync();
+	}
+}
+
+const fieldNames = (): string[] => [...target.querySelectorAll('[data-testid="bulk-field-name"]')].map((e) => e.textContent?.trim() ?? '');
+const ownNames = (): string[] => [...target.querySelectorAll('[data-testid="bulk-field-own-name"]')].map((e) => e.textContent ?? '');
+
+async function inLocale(locale: 'de' | 'en', body: () => Promise<void>): Promise<void> {
+	const before = getLocale();
+	setLocale(locale);
+	try { await body(); } finally { setLocale(before); }
+}
+
+describe('a WooCommerce run\'s field names', () => {
+	const ALL = ['name', 'description', 'short_description', 'regular_price', 'sale_price', 'sku', 'status', 'slug', 'tags', 'categories'];
+
+	it('names every field a run can write by the shop\'s German admin, as lynox\'s own word without a value box', async () => {
+		await inLocale('de', async () => {
+			targets = [written(WOO_KEY(11), ALL)];
+			await render();
+			expect(fieldNames()).toEqual(['Produktname:', 'Beschreibung:', 'Kurzbeschreibung:', 'Regulärer Preis:', 'Angebotspreis:', 'Artikelnummer:', 'Status:', 'Titelform:', 'Schlagwörter:', 'Kategorien:']);
+			expect(ownNames()).toEqual([]);
+		});
+	});
+
+	it('names them in English as well', async () => {
+		await inLocale('en', async () => {
+			targets = [written(WOO_KEY(11), ALL)];
+			await render();
+			expect(fieldNames()).toEqual(['Product name:', 'Description:', 'Short description:', 'Regular price:', 'Sale price:', 'SKU:', 'Status:', 'Slug:', 'Tags:', 'Categories:']);
+		});
+	});
+
+	it('knows a run by its list form when its target\'s address is not a product\'s', async () => {
+		await inLocale('de', async () => {
+			run = makeRun({ listForm: 'woocommerce' });
+			targets = [written(`https://${HOST}/shop/item-11`, ['regular_price'])];
+			await render();
+			expect(fieldNames()).toEqual(['Regulärer Preis:']);
+		});
+	});
+
+	it('shows a field it has no name for by its own name, in the value box', async () => {
+		await inLocale('de', async () => {
+			targets = [written(WOO_KEY(11), ['meta_data', 'regular_price'])];
+			await render();
+			expect(fieldNames()).toEqual(['meta_data:', 'Regulärer Preis:']);
+			expect(ownNames()).toEqual(['meta_data']);
+		});
+	});
+
+	it('control: a run that is neither WooCommerce\'s nor Shopify\'s keeps the raw name in its box', async () => {
+		await inLocale('de', async () => {
+			targets = [written(`https://${HOST}/api/items/11`, ['regular_price'])];
+			await render();
+			expect(fieldNames()).toEqual(['regular_price:']);
+			expect(ownNames()).toEqual(['regular_price']);
+		});
+	});
+});

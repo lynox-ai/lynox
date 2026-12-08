@@ -214,7 +214,8 @@ describe('a Shopify run\'s page', () => {
 			expect(p.classList.contains('inline-block')).toBe(true);
 			expect(p.classList.contains('max-w-full')).toBe(true);
 			expect(p.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
-			expect(p.classList.contains('break-all')).toBe(true);
+			// Not at any letter: a part that fits a line moves on whole (U-597), it does not fill the line and break.
+			expect(p.classList.contains('break-all')).toBe(false);
 		}
 		// A break opportunity stands after the dot and the underscore, not after the hyphen.
 		const before: string[] = [];

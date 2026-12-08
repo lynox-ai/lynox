@@ -1246,15 +1246,40 @@ const SHOPIFY_FIELD_KEYS: Readonly<Record<string, string>> = {
 	tags: 'bulk.field.shopify.tags',
 };
 
-/** The i18n key of a field's readable name on this host, or null: the field is then shown by its own name. */
-export function bulkFieldLabelKey(host: string | null, field: string): string | null {
-	return bulkIsShopifyHost(host) && Object.hasOwn(SHOPIFY_FIELD_KEYS, field) ? SHOPIFY_FIELD_KEYS[field]! : null;
+/** The WooCommerce product fields a run can write or its judge reads (U-597), each with the i18n key
+ *  of the name the shop's own German admin gives it. The stock fields are not among them: a bulk
+ *  write does not set them. */
+const WOOCOMMERCE_FIELD_KEYS: Readonly<Record<string, string>> = {
+	name: 'bulk.field.woocommerce.name',
+	description: 'bulk.field.woocommerce.description',
+	short_description: 'bulk.field.woocommerce.short_description',
+	regular_price: 'bulk.field.woocommerce.regular_price',
+	sale_price: 'bulk.field.woocommerce.sale_price',
+	sku: 'bulk.field.woocommerce.sku',
+	status: 'bulk.field.woocommerce.status',
+	slug: 'bulk.field.woocommerce.slug',
+	tags: 'bulk.field.woocommerce.tags',
+	categories: 'bulk.field.woocommerce.categories',
+};
+
+/** Whether a run writes WooCommerce products: its list reads WooCommerce, or its target (the first
+ *  the page has) is a WooCommerce product's address. WooCommerce runs on the shop's own host, so the
+ *  host cannot tell. */
+export function bulkIsWooRun(listForm: string | null | undefined, key: string | undefined): boolean {
+	return listForm === 'woocommerce' || (key !== undefined && bulkWooProductId(key) !== null);
+}
+
+/** The i18n key of a field's readable name on this host, or null: the field is then shown by its own
+ *  name. `woo`: the run writes WooCommerce products ({@link bulkIsWooRun}). */
+export function bulkFieldLabelKey(host: string | null, field: string, woo = false): string | null {
+	const keys = bulkIsShopifyHost(host) ? SHOPIFY_FIELD_KEYS : woo ? WOOCOMMERCE_FIELD_KEYS : null;
+	return keys !== null && Object.hasOwn(keys, field) ? keys[field]! : null;
 }
 
 /** Field names as the owner reads them, joined: a readable name where the host has one, else the
  *  field's own name, shown through {@link bulkVisibleText} — a field name is the planner's text. */
-export function bulkFieldNamesText(host: string | null, fields: readonly string[], label: (key: string) => string): string {
-	return fields.map((f) => { const key = bulkFieldLabelKey(host, f); return key === null ? bulkVisibleText(f) : label(key); }).join(', ');
+export function bulkFieldNamesText(host: string | null, fields: readonly string[], label: (key: string) => string, woo = false): string {
+	return fields.map((f) => { const key = bulkFieldLabelKey(host, f, woo); return key === null ? bulkVisibleText(f) : label(key); }).join(', ');
 }
 
 /** One piece of a sentence split at a field-name slot: plain text, or the place where the field
