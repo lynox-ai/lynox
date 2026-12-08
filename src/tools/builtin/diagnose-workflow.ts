@@ -4,7 +4,7 @@ import { chatThreadOf } from './private-thread.js';
 import { stripHidden } from '../../core/hidden-text.js';
 import { WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR } from '../../orchestrator/run-source.js';
 import { WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR } from '../../orchestrator/workflow-stop.js';
-import { GateExpiredError, GateRejectedError } from '../../types/orchestration.js';
+import { GateExpiredError, GateNotAskedError, GateRejectedError } from '../../types/orchestration.js';
 import { shownRunStepId, storedSteps } from '../../orchestrator/step-id.js';
 import { OWNER_PRINCIPAL, setUpByOther, shownMandate, type ShownMandate } from '../../core/request-principal.js';
 import { workflowAuthorshipFor } from '../../core/foreign-marks.js';
@@ -123,6 +123,7 @@ function shownError(error: string, at: { run: boolean; stepIds: readonly string[
   for (const id of at.stepIds) {
     if (at.run && recordedBy.some(by => by !== id)) continue;
     if (error === new GateExpiredError(id).message) return { text: `Gate timed out for step ${step(id)}`, quoted: false };
+    if (error === new GateNotAskedError(id).message) return { text: `Gate not asked for step ${step(id)}: the run had already ended`, quoted: false };
     const rejected = new GateRejectedError(id).message;
     if (error === rejected) return { text: `Gate rejected step ${step(id)}`, quoted: false };
     if (error.startsWith(`${rejected}: `)) {

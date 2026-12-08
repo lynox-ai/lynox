@@ -667,9 +667,9 @@ describe('runManifest — v1.1 parallel execution', () => {
   });
 
   it('under on_failure: stop, a sibling rejected after the failure does not lift the hold', async () => {
-    // s0 fails and s1 is rejected at its gate in the same tick, s0 first. The rejection writes
-    // the run's status after the failure ('rejected'); the steps the pool hands out after that
-    // must still not start, so the hold cannot rest on the status.
+    // s0 fails and s1 is rejected at its gate in the same tick, s0 first. The run keeps the
+    // failure as its cause; the steps the pool hands out after that must still not start, and
+    // the hold does not rest on the status.
     const manifest: Manifest = {
       manifest_version: '1.1', name: 'wide-fail-then-reject', triggered_by: 'test', context: {},
       agents: [
@@ -690,9 +690,91 @@ describe('runManifest — v1.1 parallel execution', () => {
       parentTools: [], limits: { maxParallelSteps: 2 },
       hooks: { onStepStart: (id) => { started.push(id); } },
     });
-    expect(state.status).toBe('rejected');
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('s0 broke');
     expect(started).toEqual(['s0', 's1']);
     expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+  });
+
+  // Two steps of one phase, both end badly: `first` after 10 ms, `second` after 30 ms.
+  const twoBadSiblings = async (first: () => Error, second: () => Error): Promise<RunState> => {
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'two-bad', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        { id: 'p', agent: 'agent-p', runtime: 'mock', input_from: ['s0', 's1'] },
+      ],
+      gate_points: [], on_failure: 'stop',
+    };
+    const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    mockSpawnInline
+      .mockImplementationOnce(async () => { await later(10); throw first(); })
+      .mockImplementationOnce(async () => { await later(30); throw second(); });
+    return runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: [] });
+  };
+
+  it('under on_failure: stop, the run names the first of two failures in a phase, not the last', async () => {
+    const state = await twoBadSiblings(() => new Error('s0 broke'), () => new Error('s1 broke'));
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('s0 broke');
+    expect(state.outputs.has('p')).toBe(false);
+  });
+
+  it('under on_failure: stop, a rejection after a failure leaves the run failed, and a failure after a rejection leaves it rejected', async () => {
+    const failedFirst = await twoBadSiblings(() => new Error('s0 broke'), () => new GateRejectedError('s1', 'no'));
+    expect(failedFirst.status).toBe('failed');
+    expect(failedFirst.error).toBe('s0 broke');
+    const rejectedFirst = await twoBadSiblings(() => new GateRejectedError('s0', 'no'), () => new Error('s1 broke'));
+    expect(rejectedFirst.status).toBe('rejected');
+    expect(rejectedFirst.error).toBe(new GateRejectedError('s0', 'no').message);
+  });
+
+  // s0 fails while s1, a gate point, still runs or already waits at its gate.
+  const gatedSiblingOfFailure = async (s1Delay: number, s0Delay: number): Promise<{ state: RunState; submitted: string[]; errors: Map<string, Error> }> => {
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'gate-after-stop', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        { id: 'p', agent: 'agent-p', runtime: 'mock', input_from: ['s1'] },
+      ],
+      gate_points: ['s1'], on_failure: 'stop',
+    };
+    const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    mockSpawnInline
+      .mockImplementationOnce(async () => { await later(s0Delay); throw new Error('s0 broke'); })
+      .mockImplementationOnce(async () => { await later(s1Delay); return { result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 }; });
+    const submitted: string[] = [];
+    const gateAdapter: GateAdapter = {
+      submit: async (p: GateSubmitParams) => { submitted.push(p.stepId); return 'approval-id'; },
+      // The owner answers after s0 has failed, and says no.
+      waitForDecision: async (): Promise<GateDecision> => { await later(40); return { status: 'rejected', reason: 'no' }; },
+    };
+    const errors = new Map<string, Error>();
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], gateAdapter, hooks: { onError: (id, e) => { errors.set(id, e); } },
+    });
+    return { state, submitted, errors };
+  };
+
+  it('under on_failure: stop, a sibling that reaches its gate after the failure is not put to the owner', async () => {
+    const { state, submitted, errors } = await gatedSiblingOfFailure(30, 5);
+    expect(submitted).toEqual([]);
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('s0 broke');
+    // Its output is not used, and its end is named as a gate the run did not ask.
+    expect(state.outputs.has('s1')).toBe(false);
+    expect(errors.get('s1')?.message).toBe('Gate not asked for step "s1": the run had already ended');
+    expect(state.outputs.has('p')).toBe(false);
+  });
+
+  it('under on_failure: stop, a gate already put to the owner before the failure stays put, and its rejection leaves the run failed', async () => {
+    const { state, submitted } = await gatedSiblingOfFailure(1, 20);
+    expect(submitted).toEqual(['s1']);
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe('s0 broke');
+    expect(state.outputs.has('p')).toBe(false);
   });
 
   it('under on_failure: stop, a retry does not hold back a step it already has an output for', async () => {

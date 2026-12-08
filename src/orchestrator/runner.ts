@@ -20,7 +20,7 @@ import { computePhases } from './graph.js';
 import { channels } from '../core/observability.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
-import { GateRejectedError, GateExpiredError, StepReportedFailureError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError, GateNotAskedError, StepReportedFailureError } from '../types/orchestration.js';
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
@@ -1326,6 +1326,10 @@ async function executeStep(
 
     // Gate point check after step completes (real and mock paths)
     if (manifest.gate_points.includes(step.id) && options.gateAdapter) {
+      // A sibling in the same phase already ended the run (failed under `stop`, or rejected):
+      // nothing after this phase starts, so the owner is not asked to approve an output no step
+      // will use. The catch records what the step cost and leaves the run's cause as it is.
+      if (state.status !== 'running') throw new GateNotAskedError(step.id);
       const gateContext = {
         ...buildStepContext(state.globalContext, step, state.outputs, config.pipeline_context_limit),
         [step.id]: { result: r.result, costUsd },
@@ -1430,20 +1434,31 @@ async function executeStep(
     const overwritesCause = err instanceof GateRejectedError || err instanceof GateExpiredError || manifest.on_failure === 'stop';
     if (overwritesCause && state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
 
+    // The run had already ended when this step reached its gate: its row is recorded above, and
+    // the run keeps the cause it ended with.
+    if (err instanceof GateNotAskedError) return 'halt';
+
+    // The run names the cause it ended with first. Siblings of a phase run to the end, so a second
+    // failure or a rejection after it would otherwise overwrite that cause (and turn `failed` into
+    // `rejected`); only a run that is still running takes this step's cause.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
-      state.status = 'rejected';
-      state.error = error.message;
-      state.completedAt = new Date().toISOString();
+      if (state.status === 'running') {
+        state.status = 'rejected';
+        state.error = error.message;
+        state.completedAt = new Date().toISOString();
+      }
       return 'halt';
     }
 
     const reported = err instanceof StepReportedFailureError;
     if (manifest.on_failure === 'stop') {
       stoppedOnFailure.add(state);
-      state.status = 'failed';
-      state.error = error.message;
-      state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;
-      state.completedAt = new Date().toISOString();
+      if (state.status === 'running') {
+        state.status = 'failed';
+        state.error = error.message;
+        state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;
+        state.completedAt = new Date().toISOString();
+      }
       return 'halt';
     }
 
