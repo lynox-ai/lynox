@@ -1000,15 +1000,16 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
       // passes a scan of the written text alone. A TODO fires nothing and stays unscanned, as on
       // create.
       // Runs before the mandate mark below, so a refused edit changes nothing.
-      if (input.title !== undefined || input.description !== undefined) {
-        const target = managerRef.getTrigger(input.task_id, scopeFilter);
-        if (target) {
-          const scan = detectInjectionAttempt(`${input.title ?? target.title}\n${input.description ?? target.description ?? ''}`);
-          if (scan.detected) {
-            // The patterns are named only to a reader who may read the stored words they matched in.
-            const which = planWordsHidden(agent, target) ? '' : ` (${scan.patterns.join(', ')})`;
-            return `Error: refused to update this trigger — its title and description as they would stand after this edit matched prompt-injection patterns${which}; a stored field this call did not change counts too, because the run prompt joins them. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
-          }
+      // A reader who may not read the plan's stored words (`planWordsHidden`) gets no scan of them:
+      // whether it matched would tell them something about those words. Their edit of the words is
+      // refused below, whatever the words hold.
+      const editsWords = input.title !== undefined || input.description !== undefined;
+      const wordsTarget = editsWords ? managerRef.getTrigger(input.task_id, scopeFilter) : undefined;
+      const wordsHidden = wordsTarget !== undefined && planWordsHidden(agent, wordsTarget);
+      if (wordsTarget !== undefined && !wordsHidden) {
+        const scan = detectInjectionAttempt(`${input.title ?? wordsTarget.title}\n${input.description ?? wordsTarget.description ?? ''}`);
+        if (scan.detected) {
+          return `Error: refused to update this trigger — its title and description as they would stand after this edit matched prompt-injection patterns (${scan.patterns.join(', ')}); a stored field this call did not change counts too, because the run prompt joins them. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
         }
       }
       // A mandate's change of a schedule — any field, the schedule, completion — takes the
@@ -1027,6 +1028,10 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         return pausedTarget.status === 'completed'
           ? pausedDoneUpdateRefusal(pausedDoneWorkflow(pausedTarget, doneReader(agent)))
           : `Error: this plan is ${pausedModelText(pausedTarget)}. It cannot be changed until then.`;
+      }
+      // After the pause, so a paused plan answers this reader as it answers any reader of it.
+      if (wordsHidden) {
+        return 'Error: refused to change the title or description of this plan — its words come from a chat this reader may not read, so an edit of them cannot be checked here. Its schedule and status can still be changed; its words can be changed by the owner.';
       }
       return withInstanceWrite(agent, {
         site: 'task_update#change', kind: 'change', store: 'tasks',
