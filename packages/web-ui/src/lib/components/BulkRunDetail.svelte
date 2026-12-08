@@ -25,7 +25,7 @@
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkHopelessKey } from './bulk-runs.js';
-	import { bulkProbeTarget, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
+	import { bulkProbeTarget, bulkWooProductId, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
 
@@ -859,28 +859,37 @@
      every attribute whole (sec-core M3): set as text, never rendered, and wrapped so a long value
      stays in view. On an undo it says what the undo writes back and takes out. -->
 <!-- A product target by its title where the store's read answered one (as text, never markup),
-     with its admin link below; without a title, the link alone as before. -->
+     with its admin link below; without a title, the link alone as before. A WooCommerce product has
+     no admin link lynox knows: its name stands the same way, with its id below (U-550); without a
+     name, its address. -->
+{#snippet targetTitle(title: string)}
+	<!-- The name is one box (U-387, as WholeValue): it moves to the next line whole while it fits on one.
+	     Only a longer name breaks inside, after a space, a slash, a dot or an underscore, never at a hyphen;
+	     a piece longer than the line, or from `sm` longer than the column's cap, breaks inside it; one that
+	     fits never does (BULK_NAME_FIT). A name above BULK_KEY_PARTS_MAX is plain text that breaks between
+	     its words, without a box per piece, by the same rule. -->
+	{@const visible = bulkVisibleText(title)}
+	{#if visible.length > BULK_KEY_PARTS_MAX}
+		<span class="block text-sm {BULK_NAME_FIT}" data-testid="bulk-target-title">{visible}</span>
+	{:else}
+		{@const pieces = bulkNameParts(visible)}
+		<span class="block text-sm"><span class="inline-block max-w-full sm:max-w-[min(20rem,30vw)]" data-testid="bulk-target-title">{#each pieces as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full {BULK_NAME_FIT}">{word}</span>{/if}{piece.slice(word.length)}{#if i < pieces.length - 1 && word.length === piece.length}<wbr />{/if}{/each}</span></span>
+	{/if}
+{/snippet}
 {#snippet targetName(target: { key: string; title?: string | undefined })}
 	{@const name = bulkTargetName(run?.targetSystem ?? '', target)}
-	{#if name.adminUrl === null}
+	{@const wooId = name.adminUrl === null ? bulkWooProductId(target.key) : null}
+	{#if wooId !== null && target.title !== undefined && target.title.trim() !== ''}
+		{@render targetTitle(target.title)}
+		<span class="block text-xs text-text-muted" data-testid="bulk-target-woo-id">{tf('bulk.target.woo_id', { n: wooId })}</span>
+	{:else if name.adminUrl === null}
 		<!-- A key breaks after a hyphen, a dot or an underscore (U-341); a part longer than the line breaks
 		     inside it, and from `sm` a part longer than the name column's cap (BULK_NAME_FIT, U-387). A key
 		     above BULK_KEY_PARTS_MAX is one part. -->
 		{@const parts = bulkKeyParts(bulkVisibleText(target.key))}
 		<code class="inline-block max-w-full text-xs {BULK_NAME_FIT}" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
 	{:else if target.title}
-		<!-- The name is one box (U-387, as WholeValue): it moves to the next line whole while it fits on one.
-		     Only a longer name breaks inside, after a space, a slash, a dot or an underscore, never at a hyphen;
-		     a piece longer than the line, or from `sm` longer than the column's cap, breaks inside it; one that
-		     fits never does (BULK_NAME_FIT). A name above BULK_KEY_PARTS_MAX is plain text that breaks between
-		     its words, without a box per piece, by the same rule. -->
-		{@const visible = bulkVisibleText(target.title)}
-		{#if visible.length > BULK_KEY_PARTS_MAX}
-			<span class="block text-sm {BULK_NAME_FIT}" data-testid="bulk-target-title">{visible}</span>
-		{:else}
-			{@const pieces = bulkNameParts(visible)}
-			<span class="block text-sm"><span class="inline-block max-w-full sm:max-w-[min(20rem,30vw)]" data-testid="bulk-target-title">{#each pieces as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full {BULK_NAME_FIT}">{word}</span>{/if}{piece.slice(word.length)}{#if i < pieces.length - 1 && word.length === piece.length}<wbr />{/if}{/each}</span></span>
-		{/if}
+		{@render targetTitle(target.title)}
 		<a class="text-xs text-text-muted underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{t('bulk.target.open_in_shop')}<span aria-hidden="true"> ↗</span></a>
 	{:else}
 		<a class="text-sm underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{tf('bulk.target.product', { n: name.number ?? '' })}<span aria-hidden="true"> ↗</span></a>

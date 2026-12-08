@@ -1236,7 +1236,7 @@ export function bulkTargetLabel(targetSystem: string, target: { key: string }, i
 /** A WooCommerce product's id, read from its address only when the address is exactly a product
  *  (`…/wp-json/wc/v3/products/<id>`, a closing slash allowed); null for anything else. */
 const WOO_PRODUCT_ID = /\/wp-json\/wc\/v3\/products\/(\d+)\/?$/;
-function bulkWooProductId(key: string): string | null {
+export function bulkWooProductId(key: string): string | null {
 	let path: string;
 	try { path = new URL(key).pathname; } catch { return null; }
 	// Leading zeros are not part of the id WooCommerce shows and writes (`products/0011` is product 11).
