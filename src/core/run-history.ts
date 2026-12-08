@@ -3796,9 +3796,10 @@ export class RunHistory {
   }
 
 
-  /** Delete a planned pipeline. Returns false if no row matched. */
+  /** Delete a planned pipeline. Returns false if no row matched. The plans on it keep the chats
+   *  their words are judged by (`WorkflowStore` delete). */
   deletePlannedPipeline(id: string): boolean {
-    return this._requireWorkflowStore().remove(id);
+    return this._requireWorkflowStore().remove(id, (workflowId) => this.getWorkflowOriginChats(workflowId));
   }
 
   /** Whether the definition was removed: its run row says so (660b). */
@@ -3806,7 +3807,7 @@ export class RunHistory {
     // A one-shot that executed leaves the DEFINITION set (only non-templates reach
     // markPipelineExecuted). Drop its engine.db def row so the library no longer
     // lists it. The Run itself is a separate pipeline_runs SPINE row (D6).
-    return this._requireWorkflowStore().dropExecuted(id);
+    return this._requireWorkflowStore().dropExecuted(id, (workflowId) => this.getWorkflowOriginChats(workflowId));
   }
 
   insertTask(params: {

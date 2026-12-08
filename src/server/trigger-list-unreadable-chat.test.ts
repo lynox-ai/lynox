@@ -287,6 +287,73 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     shown((await triggers(asMandate())).get('p-reuse-2')!);
   });
 
+  describe('a plan created from no chat whose workflow is gone', () => {
+    const hist = (): NonNullable<ReturnType<Engine['getRunHistory']>> => (api as unknown as Inner).engine.getRunHistory()!;
+    const save = (id: string, template: boolean, chat?: string): void => {
+      hist().insertPlannedPipeline({
+        id, name: `Name of ${id}`, goal: 'g', steps: [{ id: 's1', task: 't' }], reasoning: '', estimatedCost: 0,
+        createdAt: '2026-01-01T00:00:00.000Z', template,
+      }, { kind: 'owner' }, undefined, chat);
+    };
+    const ranFrom = (id: string, workflowId: string, chat: string): void => {
+      hist().insertPipelineRun({ id, manifestName: workflowId, status: 'completed', manifestJson: '{}', workflowId, originThreadId: chat });
+    };
+    const planOn = (id: string, workflowId: string): void => {
+      hist().insertTrigger({
+        id, title: `Name of ${workflowId}`, description: `words of ${id}`, source: 'cron', effect: 'run_workflow',
+        scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', pipelineId: workflowId, createdBy: 'owner',
+      });
+    };
+    const readsWhole = (row: Row, workflowId: string): void => {
+      expect(row['title']).toBe(`Name of ${workflowId}`);
+      expect(row['description']).toBe(`words of ${row.id}`);
+      expect(row).not.toHaveProperty('chat_unreadable');
+    };
+
+    it('keeps its words from a person with access when the workflow, written in another person\'s contained chat, is deleted; the owner reads them', async () => {
+      save('wf-gone-wrote', false, 'c-owner-closed');
+      planOn('p-gone-wrote', 'wf-gone-wrote');
+      expect(hist().deletePlannedPipeline('wf-gone-wrote')).toBe(true);
+      const row = (await triggers(asMandate())).get('p-gone-wrote')!;
+      expect(row).not.toHaveProperty('pipeline_id');
+      hidden(row);
+      expect(JSON.stringify(row)).not.toContain('Name of wf-gone-wrote');
+      readsWhole((await triggers(asOwner())).get('p-gone-wrote')!, 'wf-gone-wrote');
+    });
+
+    it('keeps its words from a person with access when a one-shot drops the workflow, written in such a chat or run from one; the owner reads them', async () => {
+      save('wf-drop-wrote', false, 'c-owner-closed');
+      planOn('p-drop-wrote', 'wf-drop-wrote');
+      save('wf-drop-ran', false);
+      ranFrom('r-drop-ran', 'wf-drop-ran', 'c-owner-closed');
+      planOn('p-drop-ran', 'wf-drop-ran');
+      expect(hist().markPipelineExecuted('wf-drop-wrote')).toBe(true);
+      expect(hist().markPipelineExecuted('wf-drop-ran')).toBe(true);
+      const rows = await triggers(asMandate());
+      for (const id of ['p-drop-wrote', 'p-drop-ran']) {
+        expect(rows.get(id)).not.toHaveProperty('pipeline_id');
+        hidden(rows.get(id)!);
+      }
+      const owner = await triggers(asOwner());
+      readsWhole(owner.get('p-drop-wrote')!, 'wf-drop-wrote');
+      readsWhole(owner.get('p-drop-ran')!, 'wf-drop-ran');
+    });
+
+    it('stays whole for a person with access when the workflow was written in and ran from an open chat, or was saved', async () => {
+      save('wf-gone-open', false, 'c-open');
+      ranFrom('r-gone-open', 'wf-gone-open', 'c-open');
+      planOn('p-gone-open', 'wf-gone-open');
+      save('wf-gone-saved', true, 'c-owner-closed');
+      ranFrom('r-gone-saved', 'wf-gone-saved', 'c-owner-closed');
+      planOn('p-gone-saved', 'wf-gone-saved');
+      expect(hist().deletePlannedPipeline('wf-gone-open')).toBe(true);
+      expect(hist().deletePlannedPipeline('wf-gone-saved')).toBe(true);
+      const rows = await triggers(asMandate());
+      readsWhole(rows.get('p-gone-open')!, 'wf-gone-open');
+      readsWhole(rows.get('p-gone-saved')!, 'wf-gone-saved');
+    });
+  });
+
   it('gives a person with access a plan that is not a workflow\'s whole, though it names a workflow', async () => {
     const row = (await triggers(asMandate())).get('p-agent')!;
     expect(row['title']).toBe('Agent plan');

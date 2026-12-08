@@ -451,17 +451,33 @@ export class WorkflowStore {
     };
   }
 
-  /** Delete one workflow, named by its id or an unambiguous prefix of it ({@link _resolveWriteId}). */
-  remove(id: string): boolean {
+  /** Delete one workflow, named by its id or an unambiguous prefix of it ({@link _resolveWriteId}).
+   *  `ranFrom` as in {@link _delete}. */
+  remove(id: string, ranFrom?: (workflowId: string) => readonly string[]): boolean {
     const target = this._resolveWriteId(id);
     if (target === null) return false;
-    return this._delete(target);
+    return this._delete(target, ranFrom);
   }
 
-  /** Delete the row `id` and the chats recorded for it, in one transaction: a later workflow
-   *  under the same id starts without them. */
-  private _delete(id: string): boolean {
+  /**
+   * Delete the row `id` and the chats recorded for it, in one transaction: a later workflow
+   * under the same id starts without them. The delete clears the link of every plan on the
+   * workflow, and a plan's words are judged by its workflow's chats through that link
+   * (`planChatUnreadable`). So a plan on a workflow that is not saved takes those chats as its
+   * own first: the chats that wrote the workflow, and those its runs started from (`ranFrom`,
+   * read from the run history). A saved workflow's chats never counted for its plans. A read
+   * that fails fails the delete.
+   */
+  private _delete(id: string, ranFrom?: (workflowId: string) => readonly string[]): boolean {
     return this.db.transaction(() => {
+      const row = this.db.prepare('SELECT is_template FROM workflows WHERE id = ?').get(id) as { is_template: number } | undefined;
+      if (row !== undefined && row.is_template !== 1) {
+        const plans = this.db.prepare('SELECT id FROM triggers WHERE target_workflow_id = ?').all(id) as Array<{ id: string }>;
+        if (plans.length > 0) {
+          const chats = new Set([...readContentChats(this.db, 'workflow', id), ...(ranFrom?.(id) ?? [])]);
+          for (const plan of plans) for (const chat of chats) recordContentChat(this.db, 'trigger', plan.id, chat);
+        }
+      }
       dropContentChats(this.db, 'workflow', id);
       return this.db.prepare('DELETE FROM workflows WHERE id = ?').run(id).changes > 0;
     })();
@@ -494,8 +510,8 @@ export class WorkflowStore {
    * history.db). Templates never reach this path (`markPipelineExecuted` fires
    * only for `!isTemplate`), so this never removes a library template.
    */
-  dropExecuted(id: string): boolean {
-    return this._delete(id);
+  dropExecuted(id: string, ranFrom?: (workflowId: string) => readonly string[]): boolean {
+    return this._delete(id, ranFrom);
   }
 
   /**
