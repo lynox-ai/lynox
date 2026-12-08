@@ -579,6 +579,16 @@ describe('approval checks (§7 g)', () => {
     expect([...state.values()]).toEqual(['w0', 'w1', 'w2']);
   });
 
+  it('an expiry that stops reading as a date during the pass halts it on the expiry, no further target written', async () => {
+    const { runId, state, writtenAt, deps } = passNearExpiry(false, (id) => {
+      engineDb.getDb().prepare('UPDATE bulk_runs SET expires_at = ? WHERE id = ?').run('not a date', id);
+    });
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('halted');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
+    expect(writtenAt).toHaveLength(1);
+    expect([...state.values()]).toEqual(['w0', 'v1', 'v2']);
+  });
+
   it('an approval whose expiry does not read as a date is refused as expired, nothing written', async () => {
     const { runId, initial } = recordMemoryRun(3);
     approve(runId);
