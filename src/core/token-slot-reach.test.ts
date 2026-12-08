@@ -127,8 +127,9 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-// Tests here open a database each: on the run's tmpfs root an fsync costs nothing, on the disk a
-// busy one held a single store load for seconds. Every directory is removed after its test.
+// Tests that load through the connection store open a database each: on the run's tmpfs root an
+// fsync costs nothing, on a busy disk one store load took seconds. Every directory is removed after
+// its test.
 const tmp = (prefix: string): string => {
   const d = mkdtempSync(join(process.env[RUN_SHM_ENV] ?? tmpdir(), prefix));
   dirs.push(d);
