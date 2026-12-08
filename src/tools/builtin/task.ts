@@ -425,16 +425,24 @@ function planWordsHidden(agent: IAgent, trigger: Pick<TriggerRecord, 'id' | 'eff
   });
 }
 
+/** What a hidden plan's line says in place of the text its last run recorded (`planForReader`). */
+const UNSHARED_RUN_TEXT = 'it recorded text that is not shown here, as it comes from a chat this reader may not read';
+
 /**
  * A plan's line as `agent`'s reader reads it: where its words come from a chat they may not read
  * (`planWordsHidden`), its title reads as the trigger list names such a plan, and its instruction,
- * parameters and last result leave. What is left: that it exists, its id, its schedule, its status.
+ * parameters and last result leave. What is left: that it exists, its id, its schedule, its status,
+ * and how its last run ended: a sentence lynox itself stores stays, since it carries no one's words
+ * and names the end (`endedLabel`); other text the run recorded is said to be there, not shown.
  */
-function planForReader<T extends { title: string }>(agent: IAgent, trigger: Pick<TriggerRecord, 'id' | 'effect' | 'pipeline_id'>, row: T): { row: T; hidden: boolean } {
-  if (!planWordsHidden(agent, trigger)) return { row, hidden: false };
-  const { description: _d, pipeline_params: _p, last_run_result: _r, last_run_member_notes: _n, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; last_run_member_notes?: unknown };
+function planForReader<T extends { title: string }>(agent: IAgent, trigger: Pick<TriggerRecord, 'id' | 'effect' | 'pipeline_id'>, row: T): T {
+  if (!planWordsHidden(agent, trigger)) return row;
+  const { description: _d, pipeline_params: _p, last_run_result: result, last_run_member_notes: _n, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; last_run_member_notes?: unknown };
   const title = WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].unsharedChatPlan;
-  return { row: { ...rest, title } as T, hidden: true };
+  const kept = typeof result === 'string' && result !== ''
+    ? { last_run_result: engineRunResults().has(result) ? result : UNSHARED_RUN_TEXT }
+    : {};
+  return { ...rest, ...kept, title } as T;
 }
 
 /**
@@ -443,8 +451,8 @@ function planForReader<T extends { title: string }>(agent: IAgent, trigger: Pick
  */
 function taskLineFor(agent: IAgent, t: Parameters<typeof formatTaskLine>[0] & { effect?: string | undefined; pipeline_id?: string | undefined }, suffix: string, workflowReader?: PausedDoneWorkflowReader | null): string {
   if (t.effect === undefined) return formatTaskLine(t, taskReaderOf(agent), suffix, workflowReader);
-  const { row, hidden } = planForReader(agent, { id: t.id, effect: t.effect as TriggerRecord['effect'], pipeline_id: t.pipeline_id }, t);
-  return formatTaskLine(row, taskReaderOf(agent), suffix, hidden ? null : workflowReader);
+  // A completed paused plan's case names no workflow (`pausedDoneWorkflowText`), so it is read as for any plan.
+  return formatTaskLine(planForReader(agent, { id: t.id, effect: t.effect as TriggerRecord['effect'], pipeline_id: t.pipeline_id }, t), taskReaderOf(agent), suffix, workflowReader);
 }
 
 // Accepts both a TODO (TaskRecord: has priority + due_date) and an agent-trigger
@@ -997,7 +1005,9 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         if (target) {
           const scan = detectInjectionAttempt(`${input.title ?? target.title}\n${input.description ?? target.description ?? ''}`);
           if (scan.detected) {
-            return `Error: refused to update this trigger — its title and description as they would stand after this edit matched prompt-injection patterns (${scan.patterns.join(', ')}); a stored field this call did not change counts too, because the run prompt joins them. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
+            // The patterns are named only to a reader who may read the stored words they matched in.
+            const which = planWordsHidden(agent, target) ? '' : ` (${scan.patterns.join(', ')})`;
+            return `Error: refused to update this trigger — its title and description as they would stand after this edit matched prompt-injection patterns${which}; a stored field this call did not change counts too, because the run prompt joins them. A scheduled agent action runs unattended, so it cannot carry instruction-like or exfiltration-like content. If this is legitimate, edit it on the Triggers page (a human-confirmed schedule) or rephrase the text that matched without embedded instructions/addresses.`;
           }
         }
       }
@@ -1173,19 +1183,13 @@ export const taskListTool: ToolEntry<TaskListInput> = {
     // overflowing TODOs are still accounted for by the "... and N more" line.
     // A mandate's chat reads another mandate's schedules as the trigger list does (`withoutForeignMarks`).
     // A plan whose words come from a chat the reader may not read is listed without them (`planForReader`).
-    const hiddenPlans = new Set<object>();
-    const plans = triggers.map((t) => {
-      const { row, hidden } = planForReader(agent, t, withoutForeignMarks(t, agent.principal));
-      if (hidden) hiddenPlans.add(row);
-      return row;
-    });
+    const plans = triggers.map((t) => planForReader(agent, t, withoutForeignMarks(t, agent.principal)));
     const tasks = [...plans, ...todos];
 
     const limited = tasks.slice(0, input.limit ?? 20);
     if (limited.length === 0) return 'No tasks found.';
 
-    // A hidden plan's paused case is told without reading its workflow.
-    const lines = limited.map(t => formatTaskLine(t, taskReaderOf(agent), '', hiddenPlans.has(t) ? null : doneReader(agent)));
+    const lines = limited.map(t => formatTaskLine(t, taskReaderOf(agent), '', doneReader(agent)));
     if (tasks.length > limited.length) {
       lines.push(`... and ${tasks.length - limited.length} more`);
     }
