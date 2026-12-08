@@ -822,9 +822,9 @@ describe('runManifest — v1.1 parallel execution', () => {
   // reason given; an ended access and a failed check of it arrive as a sub-run's end). `reported`
   // is a failure like `fail` and stays in the examples.
   // Outside this setting the table is not checked: a capped phase (whose held steps start after a
-  // gate ended the run and read the access themselves), `continue` and
-  // `notify`, a sequential run, an ended access found by a step's start check, and gates answered
-  // through the gate adapter rather than thrown by the step, and a question with a reason given:
+  // gate ended the run and read the access themselves), `continue` and `notify`, a sequential run,
+  // an ended access found by a step's start check, and gates answered through the gate adapter
+  // rather than thrown by the step, and a question with a reason given:
   // one that expired (it ends the run with the same text as the one here), one that was not asked
   // and one whose thread was deleted (they end the run like the one here, with texts of their own).
   const CLASSES: readonly Cause[] = ['fail', 'expire', 'reject', 'stop', 'caller', 'question', 'access', 'check'];
