@@ -9,7 +9,7 @@
  * was told, so an unknown value shows nothing rather than a default.
  */
 export type EscalationNotice = {
-	key: 'triggers.escalation_delivered' | 'triggers.escalation_delivered_question' | 'triggers.reminder_delivered' | 'triggers.escalation_unconfirmed_question' | 'triggers.escalation_not_delivered' | 'triggers.escalation_not_delivered_no_subscription' | 'triggers.escalation_not_delivered_send_failed' | 'triggers.escalation_no_channel' | 'triggers.escalation_unconfirmed';
+	key: 'triggers.escalation_delivered' | 'triggers.escalation_delivered_question' | 'triggers.reminder_delivered' | 'triggers.reminder_unconfirmed' | 'triggers.escalation_unconfirmed_question' | 'triggers.escalation_not_delivered' | 'triggers.escalation_not_delivered_no_subscription' | 'triggers.escalation_not_delivered_send_failed' | 'triggers.escalation_no_channel' | 'triggers.escalation_unconfirmed';
 	warn: boolean;
 	at: string;
 };
@@ -43,7 +43,7 @@ export function escalationNotice(trigger: {
 		case 'not_delivered': return { key: notDeliveredKey(trigger.last_escalation_case), warn: true, at };
 		case 'no_channel': return { key: 'triggers.escalation_no_channel', warn: true, at };
 		// Started, and no channel has answered: not a delivery the owner can rely on.
-		case 'unconfirmed': return { key: question ? 'triggers.escalation_unconfirmed_question' : 'triggers.escalation_unconfirmed', warn: true, at };
+		case 'unconfirmed': return { key: trigger.effect === 'notify' ? 'triggers.reminder_unconfirmed' : question ? 'triggers.escalation_unconfirmed_question' : 'triggers.escalation_unconfirmed', warn: true, at };
 		default: return null;
 	}
 }

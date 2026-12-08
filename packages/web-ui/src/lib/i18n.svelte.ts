@@ -3200,6 +3200,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.escalation_chat_alert': { de: 'Meldung im Chat öffnen', en: 'Open the alert in the chat' },
 	'triggers.escalation_no_channel': { de: 'Keine Push-Benachrichtigung verschickt: Push-Benachrichtigungen waren auf dieser Instanz nicht verfügbar.', en: 'No push notification sent: push notifications were not available on this instance.' },
 	'triggers.escalation_unconfirmed': { de: 'Meldung ausgelöst, Versand nicht bestätigt', en: 'Alert raised, sending not confirmed' },
+	'triggers.reminder_unconfirmed': { de: 'Erinnerung ausgelöst, Versand nicht bestätigt', en: 'Reminder raised, sending not confirmed' },
 	'triggers.escalation_unconfirmed_question': { de: 'Frage ausgelöst, Versand nicht bestätigt', en: 'Question raised, sending not confirmed' },
 	'triggers.instruction': { de: 'Auftrag (von lynox geschrieben)', en: 'Instruction (written by lynox)' },
 	'triggers.watch_url': { de: 'Beobachtete Seite', en: 'Watched page' },

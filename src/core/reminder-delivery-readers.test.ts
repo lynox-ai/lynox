@@ -51,9 +51,11 @@ describe('whether a reminder reached the owner, by reader', () => {
   /** Everything a reader reads about the trigger on the trigger routes, the task tools and the status filter. */
   const view = async (id: string, reader: RequestPrincipal): Promise<unknown> => {
     const row = history.getTrigger(id)!;
+    // Each read edits the row, which stamps `updated_at` to the second; it says when, not whether.
+    const unstamped = (shaped: object): string => JSON.stringify({ ...shaped, updated_at: undefined });
     return {
-      route: JSON.stringify(triggerForRoute(row, reader)),
-      taskRoute: JSON.stringify(rowForRoute(row, reader)),
+      route: unstamped(triggerForRoute(row, reader)),
+      taskRoute: unstamped(rowForRoute(row, reader)),
       list: await taskListTool.handler({}, agent(reader)),
       // The same edit each time, so only the reminder's arrival differs between two reads.
       update: await taskUpdateTool.handler({ task_id: id, title: `Call back ${id}` }, agent(reader)),
@@ -88,6 +90,7 @@ describe('whether a reminder reached the owner, by reader', () => {
       const owner = await view('r', OWNER_PRINCIPAL) as { route: string; list: string; update: string; filtered: unknown };
       expect(owner.route).not.toBe((ownerSent as { route: string }).route);
       expect(owner.route).toContain(`"last_escalation_outcome":"${outcome}"`);
+      expect(owner.route).not.toContain('updated_at');
       expect(owner.list).toContain('REMINDER NOT DELIVERED');
       expect(owner.update).toContain('REMINDER NOT DELIVERED');
       // The run is done for everyone: the status filter finds it where it found it before.
@@ -108,11 +111,11 @@ describe('whether a reminder reached the owner, by reader', () => {
     const line = (outcome: string, escalationCase?: string): string | undefined =>
       reminderDeliveryLine({ last_escalation_at: at, last_escalation_outcome: outcome, last_escalation_case: escalationCase });
     expect(line('delivered')).toBeUndefined();
-    expect(line('not_delivered', 'no_subscription')).toContain('no device of the owner\'s is set up for push notifications');
+    expect(line('not_delivered', 'no_subscription')).toContain('none of the owner\'s devices is set up for push notifications, or their setup expired');
     expect(line('not_delivered', 'send_failed')).toContain('the push service did not accept it');
     expect(line('not_delivered')).toContain('none of the owner\'s devices received it');
     expect(line('no_channel')).toContain('push notifications were not available on this instance');
-    expect(line('unconfirmed')).toContain('NOT CONFIRMED');
+    expect(line('unconfirmed')).toMatch(/^REMINDER RAISED, SENDING NOT CONFIRMED/);
     expect(reminderDeliveryLine(undefined)).toBeUndefined();
   });
 });

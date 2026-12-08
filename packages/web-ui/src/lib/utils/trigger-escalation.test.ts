@@ -14,6 +14,8 @@ describe('escalationNotice', () => {
 	it('says a sent reminder is sent as a reminder, and why one reached nobody as for an alert', () => {
 		const reminder = (outcome: string, escalationCase?: string) => escalationNotice({ last_escalation_at: AT, last_escalation_outcome: outcome, last_escalation_case: escalationCase, effect: 'notify' });
 		expect(reminder('delivered')).toEqual({ key: 'triggers.reminder_delivered', warn: false, at: AT });
+		// Unconfirmed, it is still named a reminder, with the warning.
+		expect(reminder('unconfirmed')).toEqual({ key: 'triggers.reminder_unconfirmed', warn: true, at: AT });
 		expect([reminder('not_delivered', 'no_subscription'), reminder('not_delivered', 'send_failed'), reminder('not_delivered'), reminder('no_channel')].map((x) => [x?.key, x?.warn])).toEqual([
 			['triggers.escalation_not_delivered_no_subscription', true],
 			['triggers.escalation_not_delivered_send_failed', true],

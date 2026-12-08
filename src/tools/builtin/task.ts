@@ -453,12 +453,12 @@ export function reminderDeliveryLine(record: EscalationRecord | undefined): stri
   switch (record.last_escalation_outcome) {
     case 'not_delivered':
       switch (record.last_escalation_case) {
-        case 'no_subscription': return `REMINDER NOT DELIVERED${when}: no device of the owner's is set up for push notifications, or the setup expired (Settings › Channels › Push notifications)`;
+        case 'no_subscription': return `REMINDER NOT DELIVERED${when}: none of the owner's devices is set up for push notifications, or their setup expired (Settings › Channels › Push notifications)`;
         case 'send_failed': return `REMINDER NOT DELIVERED${when}: the push service did not accept it or could not be reached`;
         default: return `REMINDER NOT DELIVERED${when}: none of the owner's devices received it`;
       }
     case 'no_channel': return `REMINDER NOT DELIVERED${when}: push notifications were not available on this instance`;
-    case 'unconfirmed': return `REMINDER SENT, NOT CONFIRMED${when}: no device answered whether it arrived`;
+    case 'unconfirmed': return `REMINDER RAISED, SENDING NOT CONFIRMED${when}: whether it went out is not known`;
     default: return undefined;
   }
 }
