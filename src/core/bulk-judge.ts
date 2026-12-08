@@ -27,7 +27,8 @@ import {
   type ExtractSchema, type SchemaRefusal,
 } from './llm-helper.js';
 import { getPricing } from './pricing.js';
-import { refuseExternalAfter } from './bulk-external.js';
+import { isScalar, refuseExternalAfter } from './bulk-external.js';
+import { outboundEffectField } from './outbound-write.js';
 import { checkMarkup, htmlFieldsOfListForm, plainTextMarkupOf } from './bulk-html.js';
 import { isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
 import { checkSeoAfter } from './seo-text.js';
@@ -278,6 +279,24 @@ export const JUDGE_ENVELOPE2_TEXT =
  *  bound too: a value that does not stand in the context is not written (`bulk-literal.ts`). */
 export function judgeLiteralText(fields: readonly string[]): string {
   return `The fields ${fields.map((f) => JSON.stringify(f)).join(', ')} take a value only as it stands in the context, word for word or as the same number. If the context does not state it, leave the field out.`;
+}
+
+/**
+ * Why a second-envelope verdict's `after` is refused for a field outside the rule's schema, or
+ * null: the reasons the write itself would give first (a record, a field that sets off an
+ * effect), else `verdict_invalid`, as the call's own schema check refuses it.
+ * `foundOverBefore` reads only the schema's fields, so such a field is never dropped unseen.
+ */
+export function foreignFieldRefusal(
+  key: string,
+  after: Record<string, unknown>,
+  rule: Pick<JudgeRule, 'schema'>,
+): 'field_not_scalar' | 'effect_field' | 'verdict_invalid' | null {
+  const foreign = Object.entries(after).filter(([f]) => !Object.hasOwn(rule.schema.properties, f));
+  if (foreign.length === 0) return null;
+  if (!foreign.every(([, v]) => isScalar(v))) return 'field_not_scalar';
+  if (outboundEffectField(key, Object.fromEntries(foreign)) !== null) return 'effect_field';
+  return 'verdict_invalid';
 }
 
 /**
@@ -936,6 +955,15 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
         if (typeof changed !== 'object' || changed === null || Array.isArray(changed)) {
           record({ invalid: 'verdict_without_after' });
           return;
+        }
+        if (run.rule.verdict === 'envelope2') {
+          // A field outside the schema refuses the target, as the call's own schema check does:
+          // `foundOverBefore` reads only the schema's fields and would drop it unseen.
+          const foreign = foreignFieldRefusal(target.key, changed as Record<string, unknown>, run.rule);
+          if (foreign !== null) {
+            record({ invalid: foreign });
+            return;
+          }
         }
         verdict = run.rule.verdict === 'envelope2'
           ? foundOverBefore(changed as Record<string, unknown>, beforeRow, run.rule, context ?? {})
