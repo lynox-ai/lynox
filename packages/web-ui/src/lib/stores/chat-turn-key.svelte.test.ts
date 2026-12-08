@@ -659,6 +659,28 @@ describe('fixes around the key', () => {
 		expect(users()[0]!.stoppedByUser).toBe(false);
 	});
 
+	it('a tap on a stopped message made offline clears the stop mark, so the next online event sends it', async () => {
+		serve((url, n) => (url.endsWith('/run') && n === 1 ? json({ error: 'A run is already in progress for this session' }, 409) : undefined));
+		void store.sendMessage('go');
+		await wait(500);
+		await settle();
+		await store.abortRun();
+		await settle();
+		expect(users()[0]!.stoppedByUser).toBe(true);
+		vi.stubGlobal('navigator', { onLine: false });
+		await store.retryFailedTurn(users()[0]!, 'go');
+		await settle();
+		expect(runPosts()).toBe(1);
+		expect(users()[0]!.failed).toBe(true);
+		expect(users()[0]!.stoppedByUser).toBe(false);
+		vi.stubGlobal('navigator', { onLine: true });
+		listeners['online']!();
+		await settle();
+		await wait(650);
+		await settle();
+		expect(runPosts()).toBe(2);
+	});
+
 	it('a queued message that still carries a stop mark loses it when its run takes the bubble', async () => {
 		saveThread([{ role: 'user', content: 'later', queued: true, queueId: 'q1', turnKey: KEY_A, stoppedByUser: true, createdAt: '2026-01-01T00:00:00Z' }], [{ id: 'q1', task: 'later', turnKey: KEY_A }]);
 		serve(() => undefined);

@@ -723,9 +723,10 @@ let containedOrigin = $state<{ id: string; removedHidden: boolean } | null>(null
 /** The input text for that chat, until its first run. */
 let containedPrefillText = $state<string | null>(null);
 let retryStatus = $state<{ attempt: number; maxAttempts: number; reason?: 'retry' | 'busy' } | null>(null);
-// Controller for the 409 "busy" poll loop — shared so abortRun() and a
-// thread switch can cut it short without waiting for the 3s tick or the
-// 6 min cap to elapse. Kept at module scope alongside _resumeController.
+// Controller for the 409 "busy" poll loop — shared so abortRun() can cut it
+// short without waiting for the 3s tick or the 6 min cap to elapse. A thread
+// switch does not cut it: the loop sees `sessionId !== sid` and ends.
+// Kept at module scope alongside _resumeController.
 let _queuePollController: AbortController | null = null;
 /** Held for the duration of the reconnect probe so a burst of `online` events
  *  cannot start two probes — and therefore two billed refires — for one turn. */
