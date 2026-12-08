@@ -989,10 +989,7 @@ const stoppedOnFailure = new WeakSet<RunState>();
  * goes once a cause that must stand is in force: the rejection that replaced it, and an ended
  * access that a step's run reports after the run ended. A stop, a caller's end and an unanswered
  * question stay in force through their signals, which the catch reads before a rejection; bounds
- * are checked between phases. The start check on an ended access cannot run after a failure under
- * `stop` (a held step does not start, the others checked before it). After an expiry it can: a
- * capped phase still hands out the steps it holds, and when such a step's start check finds the
- * access ended, the mark stays and a later rejection replaces the expiry. That case is open.
+ * are checked between phases.
  */
 const replaceableCause = new WeakSet<RunState>();
 
