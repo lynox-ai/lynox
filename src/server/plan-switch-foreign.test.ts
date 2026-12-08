@@ -197,7 +197,8 @@ describe('a person with access at the enabled switch of a plan someone else set 
       seed(`${id}-b`);
       // Both paused, so whichever row a read takes first, the pause check would answer if it came first.
       for (const one of [`${id}-a`, `${id}-b`]) {
-        writePause(engine.getEngineDb()!.getDb(), one, [{ mandateId: 'grant-gone', email: 'gone@example.invalid', reason: 'expired', endsAt: 1, roles: ['created'], closedPrompt: false }]);
+        expect(writePause(engine.getEngineDb()!.getDb(), one, [{ mandateId: 'grant-gone', email: 'gone@example.invalid', reason: 'expired', endsAt: 1, roles: ['created'], closedPrompt: false }])).toBe(true);
+        expect((engine.getEngineDb()!.getDb().prepare('SELECT paused_at FROM triggers WHERE id = ?').get(one) as { paused_at: unknown }).paused_at).not.toBeNull();
       }
       const title = (t: string): unknown => (engine.getEngineDb()!.getDb().prepare('SELECT title FROM triggers WHERE id = ?').get(t) as { title: unknown }).title;
       const change = await ask('PATCH', `/api/tasks/${id}`, who === 'mandate' ? mandateCookie : ownerCookie, body);
