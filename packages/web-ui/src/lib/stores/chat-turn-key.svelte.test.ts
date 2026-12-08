@@ -638,6 +638,48 @@ describe('fixes around the key', () => {
 		expect(store.getIsStreaming()).toBe(false);
 	});
 
+	it('a message stopped in the busy poll is not sent again on the next online event, and a tap still sends it', async () => {
+		serve((url, n) => (url.endsWith('/run') && n === 1 ? json({ error: 'A run is already in progress for this session' }, 409) : undefined));
+		void store.sendMessage('go');
+		await wait(500);
+		await settle();
+		expect(runPosts()).toBe(1);
+		await store.abortRun();
+		await settle();
+		expect(users()[0]!.failed).toBe(true);
+		expect(users()[0]!.stoppedByUser).toBe(true);
+		listeners['online']!();
+		await settle();
+		await wait(650);
+		await settle();
+		expect(runPosts()).toBe(1);
+		await store.retryFailedTurn(users()[0]!, 'go');
+		await settle();
+		expect(runPosts()).toBe(2);
+		expect(users()[0]!.stoppedByUser).toBe(false);
+	});
+
+	it('a message stopped in the wait for its key is not sent again on the next online event', async () => {
+		serve((url, n) => {
+			if (!url.endsWith('/run')) return undefined;
+			if (n === 1) return json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 2000 }, 409);
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await wait(300);
+		await settle();
+		expect(runPosts()).toBe(1);
+		await store.abortRun();
+		await settle();
+		expect(users()[0]!.failed).toBe(true);
+		expect(users()[0]!.stoppedByUser).toBe(true);
+		listeners['online']!();
+		await settle();
+		await wait(650);
+		await settle();
+		expect(runPosts()).toBe(1);
+	});
+
 	it('a reopen while the message\'s run is live counts its unanswered last row as arrived: one bubble, the queue entry goes, nothing is sent after the run ends', async () => {
 		saveThread(
 			[{ role: 'user', content: 'one', turnKey: KEY_B }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'go', queued: true, queueId: 'q1', turnKey: KEY_A }],
