@@ -189,7 +189,7 @@ describe('the owner replies in a watch escalation\'s thread', { timeout: 45_000 
       expect(escalated).toBeNull();
       expect(engine.getThreadStore()!.getMessages('escalation-watch-3', { apiOnly: true })).toEqual([]);
       expect(notify).toHaveBeenCalledTimes(1);
-      expect(notify.mock.calls[0]![0]).toMatchObject({ title: '🔍 Prices', priority: 'high' });
+      expect(notify.mock.calls[0]![0]).toMatchObject({ title: '🔍 Prices', priority: 'high', audience: 'owner' });
       expect(notify.mock.calls[0]![0].data?.['threadId']).toBeUndefined();
     });
   });

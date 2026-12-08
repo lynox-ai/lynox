@@ -4615,11 +4615,10 @@ export class WorkerLoop {
     // The plan is the trigger and, for `run_workflow`, its workflow: an owner's schedule of a
     // workflow a mandate wrote runs that mandate's steps, read at dispatch (`planOf`).
     const { othersTrigger, othersPlan } = this.#othersPlan(task);
-    // A test run by hand escalates nothing: the escalation wakes the owner and every device past
+    // A test run by hand escalates nothing: the escalation wakes the owner's devices past
     // `#notify`, bumps the owner's chat and records a delivery (hand-run-door.ts, `inAnyTestRun`).
     // The run's own record holds the failure, for the starter to read.
     if (inAnyTestRun()) return;
-    const hiddenFromGrants = this.#planHiddenFrom(task, undefined);
     this.engine.escalateToUser({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
@@ -4628,18 +4627,16 @@ export class WorkerLoop {
         ? `${notices.helperWorkflowIncomplete(result.status)}\n\n${notices.workflowReply(ref)}`
         : failedRunBody(notices, { title: task.title, status: result.status, run: result, grantLines, ref, positionOf }),
       data: { taskId: task.id, ...(result.runId ? { runId: result.runId } : {}) },
-      // A plan the people with access may not read (`#planNameForGrants`): its failure is the
-      // owner's, and the person the run is for hears it below where they read the plan. The others
-      // cannot act on what they cannot read; a neutral sentence would be noise.
-      ...(hiddenFromGrants ? { audience: 'owner' as const } : {}),
       onReported: this.#recordEscalation(task.id),
     });
-    // The person the run is for (its planner, or who started it), where they may read the plan:
-    // under its title, with no errors and no follow-ups (the escalation's report stays the owner's).
+    // The escalation goes to the owner's devices only (`escalateToUser`): its report carries the
+    // run's errors, free text no one else reads. The person the run is for (its planner, or who
+    // started it) hears it here where they may read the plan: under its title, with no errors and
+    // no follow-ups. Every other person with access hears nothing of a run that is not theirs.
     const slot = this.#runSlotOf(task.id);
     const failedForWho = slot?.planOf ?? slot?.starter;
     const failedFor = failedForWho === undefined ? null : questionMandate(failedForWho);
-    if (hiddenFromGrants && failedForWho !== undefined && failedFor !== null && this.notificationRouter.hasChannels() && !this.#planHiddenFrom(task, failedForWho)) {
+    if (failedForWho !== undefined && failedFor !== null && this.notificationRouter.hasChannels() && !this.#planHiddenFrom(task, failedForWho)) {
       void this.#notify({
         title: `\u2717 ${task.title}`,
         body: notices.workflowIncomplete(task.title, result.status),
@@ -5268,6 +5265,19 @@ export class WorkerLoop {
         data: { taskId: task.id },
         onReported: this.#recordEscalation(task.id),
       });
+      // The escalation is the owner's alone (`escalateToUser`): the address and the analysis are
+      // free text. The person with access the watch is for hears only that it found a change.
+      const setter = othersWatch ? planMandate(planAuthorshipOf(task))?.principal : undefined;
+      const forSetter = setter === undefined ? null : questionMandate(setter);
+      if (forSetter !== null && this.notificationRouter.hasChannels()) {
+        void this.#notify({
+          title: notices.watchChangedForSetterTitle,
+          body: notices.watchChangedForSetter,
+          taskId: task.id,
+          priority: 'normal',
+          ...forSetter,
+        }).catch(() => { /* best effort, as every push */ });
+      }
     }
   }
 }
