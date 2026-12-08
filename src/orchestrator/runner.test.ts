@@ -777,6 +777,31 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(state.outputs.has('p')).toBe(false);
   });
 
+  it('under on_failure: continue, a sibling that reaches its gate after a rejection ended the run is not put to the owner and records no output', async () => {
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'gate-after-reject', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+      ],
+      gate_points: ['s1'], on_failure: 'continue',
+    };
+    const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    mockSpawnInline
+      .mockImplementationOnce(async () => { await later(5); throw new GateRejectedError('s0', 'no'); })
+      .mockImplementationOnce(async () => { await later(30); return { result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 }; });
+    const submitted: string[] = [];
+    const gateAdapter: GateAdapter = {
+      submit: async (p: GateSubmitParams) => { submitted.push(p.stepId); return 'approval-id'; },
+      waitForDecision: async (): Promise<GateDecision> => ({ status: 'approved' }),
+    };
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: [], gateAdapter });
+    expect(submitted).toEqual([]);
+    expect(state.status).toBe('rejected');
+    expect(state.error).toBe(new GateRejectedError('s0', 'no').message);
+    expect(state.outputs.has('s1')).toBe(false);
+  });
+
   it('under on_failure: stop, a retry does not hold back a step it already has an output for', async () => {
     // The held step s2 is cached from the earlier run. The pool hands it out after s0 failed:
     // it runs nothing either way, but it is not held back, so it takes the cache path (the
