@@ -28,7 +28,10 @@ import { WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR, WORKFLOW_QUESTION_
 import { RunHistory } from '../core/run-history.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunHooks, RunState, AgentOutput, GateAdapter, GateDecision, GateSubmitParams } from '../types/orchestration.js';
-import { GateRejectedError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError } from '../types/orchestration.js';
+import { NestedRunEndedError, WORKFLOW_ENDED_MID_RUN_ERROR } from './run-source.js';
+import { failureAccount } from '../core/escalation-failure.js';
+import { WORKER_NOTICES } from '../core/worker-notices.js';
 import type { LynoxUserConfig, ToolEntry, CapabilityContract } from '../types/index.js';
 import { withGrantId, grantIdOf } from '../types/capability-contract.js';
 import type { SessionCounters } from '../types/agent.js';
@@ -667,9 +670,9 @@ describe('runManifest — v1.1 parallel execution', () => {
   });
 
   it('under on_failure: stop, a sibling rejected after the failure does not lift the hold', async () => {
-    // s0 fails and s1 is rejected at its gate in the same tick, s0 first. The run keeps the
-    // failure as its cause; the steps the pool hands out after that must still not start, and
-    // the hold does not rest on the status.
+    // s0 fails and s1 is rejected at its gate in the same tick, s0 first. The owner's no becomes
+    // the run's cause ('rejected'); the steps the pool hands out after that must still not start,
+    // so the hold cannot rest on the status.
     const manifest: Manifest = {
       manifest_version: '1.1', name: 'wide-fail-then-reject', triggered_by: 'test', context: {},
       agents: [
@@ -690,48 +693,90 @@ describe('runManifest — v1.1 parallel execution', () => {
       parentTools: [], limits: { maxParallelSteps: 2 },
       hooks: { onStepStart: (id) => { started.push(id); } },
     });
-    expect(state.status).toBe('failed');
-    expect(state.error).toBe('s0 broke');
+    expect(state.status).toBe('rejected');
+    expect(state.error).toBe(new GateRejectedError('s1', 'no').message);
     expect(started).toEqual(['s0', 's1']);
     expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
   });
 
-  // Two steps of one phase, both end badly: `first` after 10 ms, `second` after 30 ms.
-  const twoBadSiblings = async (first: () => Error, second: () => Error): Promise<RunState> => {
-    const manifest: Manifest = {
-      manifest_version: '1.1', name: 'two-bad', triggered_by: 'test', context: {},
-      agents: [
-        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
-        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
-        { id: 'p', agent: 'agent-p', runtime: 'mock', input_from: ['s0', 's1'] },
-      ],
-      gate_points: [], on_failure: 'stop',
-    };
-    const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-    mockSpawnInline
-      .mockImplementationOnce(async () => { await later(10); throw first(); })
-      .mockImplementationOnce(async () => { await later(30); throw second(); });
-    return runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const }, parentTools: [] });
+  // The cause a run names when two steps of one phase end badly under `stop`: s0 ends with `a`
+  // after 10 ms, s1 with `b` after 30 ms. A stop or a caller's end is raised by the step itself
+  // just before it ends, so it reaches the run through that step, as a real one would.
+  type Cause = 'fail' | 'reported' | 'reject' | 'expire' | 'author' | 'stop' | 'caller';
+  const twoCauses = async (a: Cause, b: Cause): Promise<{ state: RunState; account: ReturnType<typeof failureAccount> }> => {
+    const dir = mkdtempSync(join(tmpdir(), 'runner-cause-'));
+    const h = new RunHistory(join(dir, 'history.db'));
+    try {
+      const manifest: Manifest = {
+        manifest_version: '1.1', name: 'two-causes', triggered_by: 'test', context: {},
+        agents: [
+          { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+          { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+          { id: 'p', agent: 'agent-p', runtime: 'mock', input_from: ['s0', 's1'] },
+        ],
+        gate_points: [], on_failure: 'stop',
+      };
+      const stop = new AbortController();
+      const end = new AbortController();
+      const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+      const ending = (cause: Cause, id: string, ms: number) => async () => {
+        await later(ms);
+        switch (cause) {
+          case 'fail': throw new Error(`${id} broke`);
+          case 'reported': return { result: '', tokensIn: 1, tokensOut: 1, durationMs: 1, reportedFailure: `${id} could not` };
+          case 'reject': throw new GateRejectedError(id, 'no');
+          case 'expire': throw new GateExpiredError(id);
+          case 'author': throw new NestedRunEndedError(WORKFLOW_ENDED_MID_RUN_ERROR, `${id} sub-run ended`);
+          case 'stop': stop.abort(); throw new Error(`${id} aborted`);
+          case 'caller': end.abort(); throw new Error(`${id} aborted`);
+        }
+      };
+      mockSpawnInline.mockImplementationOnce(ending(a, 's0', 10)).mockImplementationOnce(ending(b, 's1', 30));
+      const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+        parentTools: [], runHistory: h, stopSignal: stop.signal, endSignal: end.signal });
+      expect(state.outputs.has('p')).toBe(false);
+      const rows = h.getPipelineStepResults(state.runId).filter((r) => r.error !== null);
+      const account = failureAccount({
+        error: state.error, errorReportedBy: state.errorReportedBy?.stepId,
+        stepErrors: rows.map((r) => ({ stepId: r.step_id, error: r.error ?? undefined })),
+      }, WORKER_NOTICES.en);
+      return { state, account };
+    } finally {
+      h.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   };
+  const REJECTED = (id: string): string => new GateRejectedError(id, 'no').message;
+  const EXPIRED = (id: string): string => new GateExpiredError(id).message;
+  // [a, b, status, error, errorReportedBy step, escalation's run line]
+  const CAUSE_ORDER: ReadonlyArray<readonly [Cause, Cause, RunState['status'], string, string | undefined, string]> = [
+    ['fail', 'fail', 'failed', 's0 broke', undefined, WORKER_NOTICES.en.stepFailed('s0')],
+    ['fail', 'reject', 'rejected', REJECTED('s1'), undefined, WORKER_NOTICES.en.stepDeclined('s1')],
+    ['reported', 'reject', 'rejected', REJECTED('s1'), undefined, WORKER_NOTICES.en.stepDeclined('s1')],
+    ['reject', 'fail', 'rejected', REJECTED('s0'), undefined, WORKER_NOTICES.en.stepDeclined('s0')],
+    ['reject', 'reported', 'rejected', REJECTED('s0'), undefined, WORKER_NOTICES.en.stepDeclined('s0')],
+    ['reject', 'reject', 'rejected', REJECTED('s0'), undefined, WORKER_NOTICES.en.stepDeclined('s0')],
+    ['expire', 'fail', 'rejected', EXPIRED('s0'), undefined, EXPIRED('s0')],
+    ['fail', 'expire', 'rejected', EXPIRED('s1'), undefined, EXPIRED('s1')],
+    ['reported', 'fail', 'failed', 's0 could not', 's0', WORKER_NOTICES.en.stepReported('s0')],
+    ['reject', 'author', 'rejected', REJECTED('s0'), undefined, WORKER_NOTICES.en.stepDeclined('s0')],
+    ['author', 'reject', 'failed', WORKFLOW_ENDED_MID_RUN_ERROR, undefined, WORKFLOW_ENDED_MID_RUN_ERROR],
+    ['reject', 'stop', 'rejected', REJECTED('s0'), undefined, WORKER_NOTICES.en.stepDeclined('s0')],
+    ['stop', 'reject', 'failed', WORKFLOW_STOPPED_ERROR, undefined, WORKFLOW_STOPPED_ERROR],
+    ['reject', 'caller', 'rejected', REJECTED('s0'), undefined, WORKER_NOTICES.en.stepDeclined('s0')],
+    ['caller', 'reject', 'failed', WORKFLOW_CALLER_ENDED_ERROR, undefined, WORKFLOW_CALLER_ENDED_ERROR],
+  ];
 
-  it('under on_failure: stop, the run names the first of two failures in a phase, not the last', async () => {
-    const state = await twoBadSiblings(() => new Error('s0 broke'), () => new Error('s1 broke'));
-    expect(state.status).toBe('failed');
-    expect(state.error).toBe('s0 broke');
-    expect(state.outputs.has('p')).toBe(false);
-  });
-
-  it('under on_failure: stop, a rejection after a failure leaves the run failed, and a failure after a rejection leaves it rejected', async () => {
-    const failedFirst = await twoBadSiblings(() => new Error('s0 broke'), () => new GateRejectedError('s1', 'no'));
-    expect(failedFirst.status).toBe('failed');
-    expect(failedFirst.error).toBe('s0 broke');
-    const rejectedFirst = await twoBadSiblings(() => new GateRejectedError('s0', 'no'), () => new Error('s1 broke'));
-    expect(rejectedFirst.status).toBe('rejected');
-    expect(rejectedFirst.error).toBe(new GateRejectedError('s0', 'no').message);
+  it.each(CAUSE_ORDER)('under on_failure: stop, %s then %s ends the run %s, with its cause, reporter and escalation line', async (a, b, status, error, reportedBy, runLine) => {
+    const { state, account } = await twoCauses(a, b);
+    expect(state.status).toBe(status);
+    expect(state.error).toBe(error);
+    expect(state.errorReportedBy?.stepId).toBe(reportedBy);
+    expect(account.runError).toBe(runLine);
   });
 
   // s0 fails while s1, a gate point, still runs or already waits at its gate.
-  const gatedSiblingOfFailure = async (s1Delay: number, s0Delay: number): Promise<{ state: RunState; submitted: string[]; errors: Map<string, Error> }> => {
+  const gatedSiblingOfFailure = async (s1Delay: number, s0Delay: number): Promise<{ state: RunState; submitted: string[]; errors: Map<string, Error>; s1Row: ReturnType<RunHistory['getPipelineStepResults']>[number] | undefined }> => {
     const manifest: Manifest = {
       manifest_version: '1.1', name: 'gate-after-stop', triggered_by: 'test', context: {},
       agents: [
@@ -752,28 +797,40 @@ describe('runManifest — v1.1 parallel execution', () => {
       waitForDecision: async (): Promise<GateDecision> => { await later(40); return { status: 'rejected', reason: 'no' }; },
     };
     const errors = new Map<string, Error>();
-    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
-      parentTools: [], gateAdapter, hooks: { onError: (id, e) => { errors.set(id, e); } },
-    });
-    return { state, submitted, errors };
+    const dir = mkdtempSync(join(tmpdir(), 'runner-gate-'));
+    const h = new RunHistory(join(dir, 'history.db'));
+    try {
+      const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+        parentTools: [], gateAdapter, runHistory: h, hooks: { onError: (id, e) => { errors.set(id, e); } },
+      });
+      const rows = h.getPipelineStepResults(state.runId);
+      return { state, submitted, errors, s1Row: rows.find((r) => r.step_id === 's1') };
+    } finally {
+      h.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   };
 
-  it('under on_failure: stop, a sibling that reaches its gate after the failure is not put to the owner', async () => {
-    const { state, submitted, errors } = await gatedSiblingOfFailure(30, 5);
+  it('under on_failure: stop, a sibling that reaches its gate after the failure is not put to the owner, and its row keeps its cost', async () => {
+    const { state, submitted, errors, s1Row } = await gatedSiblingOfFailure(30, 5);
     expect(submitted).toEqual([]);
     expect(state.status).toBe('failed');
     expect(state.error).toBe('s0 broke');
-    // Its output is not used, and its end is named as a gate the run did not ask.
+    // Its output is not used, its end is named as a skipped gate, and its row keeps what it cost.
     expect(state.outputs.has('s1')).toBe(false);
-    expect(errors.get('s1')?.message).toBe('Gate not asked for step "s1": the run had already ended');
+    expect(errors.get('s1')?.message).toBe('Gate skipped for step "s1": the run had already ended');
+    expect(s1Row?.status).toBe('failed');
+    expect(s1Row?.error).toBe('Gate skipped for step "s1": the run had already ended');
+    expect(s1Row?.tokens_in).toBe(1);
+    expect(s1Row?.cost_usd).toBeGreaterThan(0);
     expect(state.outputs.has('p')).toBe(false);
   });
 
-  it('under on_failure: stop, a gate already put to the owner before the failure stays put, and its rejection leaves the run failed', async () => {
+  it('under on_failure: stop, a gate already put to the owner before the failure stays put, and its rejection becomes the run\'s cause', async () => {
     const { state, submitted } = await gatedSiblingOfFailure(1, 20);
     expect(submitted).toEqual(['s1']);
-    expect(state.status).toBe('failed');
-    expect(state.error).toBe('s0 broke');
+    expect(state.status).toBe('rejected');
+    expect(state.error).toBe(new GateRejectedError('s1', 'no').message);
     expect(state.outputs.has('p')).toBe(false);
   });
 

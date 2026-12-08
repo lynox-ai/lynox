@@ -20,7 +20,7 @@ import { computePhases } from './graph.js';
 import { channels } from '../core/observability.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
-import { GateRejectedError, GateExpiredError, GateNotAskedError, StepReportedFailureError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError, GateSkippedError, StepReportedFailureError } from '../types/orchestration.js';
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
@@ -982,6 +982,13 @@ async function mapAllSettledWithConcurrency<T, R>(
  */
 const stoppedOnFailure = new WeakSet<RunState>();
 
+/**
+ * The runs whose cause is a step's own failure under `on_failure: 'stop'`, as executeStep's stop
+ * branch wrote it. An owner's no at a gate (a rejection or an expiry) outranks that cause and no
+ * other: it is a decision on consent, and readers of the run's status act on it.
+ */
+const endedOnStepFailure = new WeakSet<RunState>();
+
 async function runParallel(
   manifest: Manifest,
   state: RunState,
@@ -1329,7 +1336,7 @@ async function executeStep(
       // A sibling in the same phase already ended the run (failed under `stop`, or rejected):
       // nothing after this phase starts, so the owner is not asked to approve an output no step
       // will use. The catch records what the step cost and leaves the run's cause as it is.
-      if (state.status !== 'running') throw new GateNotAskedError(step.id);
+      if (state.status !== 'running') throw new GateSkippedError(step.id);
       const gateContext = {
         ...buildStepContext(state.globalContext, step, state.outputs, config.pipeline_context_limit),
         [step.id]: { result: r.result, costUsd },
@@ -1436,15 +1443,20 @@ async function executeStep(
 
     // The run had already ended when this step reached its gate: its row is recorded above, and
     // the run keeps the cause it ended with.
-    if (err instanceof GateNotAskedError) return 'halt';
+    if (err instanceof GateSkippedError) return 'halt';
 
-    // The run names the cause it ended with first. Siblings of a phase run to the end, so a second
-    // failure or a rejection after it would otherwise overwrite that cause (and turn `failed` into
-    // `rejected`); only a run that is still running takes this step's cause.
+    // Siblings of a phase run to the end, so several of them can end badly; the run names one
+    // cause. Among failures the first stays, and so among rejections, stops and ends: a later one
+    // does not overwrite it. The owner's no at a gate is the one cause that outranks another: it
+    // replaces a step's own failure (never a stop, a caller's end, an ended access or another no),
+    // since a run that reads as failed would hide it — a nested run would not halt its caller,
+    // the model would put the declined gate to the owner again, the escalation would not name it.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
-      if (state.status === 'running') {
+      if (state.status === 'running' || (state.status === 'failed' && endedOnStepFailure.has(state))) {
+        endedOnStepFailure.delete(state);
         state.status = 'rejected';
         state.error = error.message;
+        state.errorReportedBy = undefined;
         state.completedAt = new Date().toISOString();
       }
       return 'halt';
@@ -1454,6 +1466,7 @@ async function executeStep(
     if (manifest.on_failure === 'stop') {
       stoppedOnFailure.add(state);
       if (state.status === 'running') {
+        endedOnStepFailure.add(state);
         state.status = 'failed';
         state.error = error.message;
         state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;

@@ -182,9 +182,9 @@ export class GateExpiredError extends Error {
 /** A step reached its gate point after the run had already ended (a sibling in the same phase
  *  failed under `on_failure: 'stop'`, or was rejected): the gate is not put to the owner, and the
  *  step's output is not used. */
-export class GateNotAskedError extends Error {
+export class GateSkippedError extends Error {
   constructor(public readonly stepId: string) {
-    super(`Gate not asked for step "${stepId}": the run had already ended`);
-    this.name = 'GateNotAskedError';
+    super(`Gate skipped for step "${stepId}": the run had already ended`);
+    this.name = 'GateSkippedError';
   }
 }

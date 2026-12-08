@@ -9,7 +9,7 @@ import { EngineDb } from '../../core/engine-db.js';
 import type { IAgent, LynoxUserConfig } from '../../types/index.js';
 import { WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR } from '../../orchestrator/run-source.js';
 import { WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR } from '../../orchestrator/workflow-stop.js';
-import { GateExpiredError, GateNotAskedError, GateRejectedError } from '../../types/orchestration.js';
+import { GateExpiredError, GateSkippedError, GateRejectedError } from '../../types/orchestration.js';
 import type { RequestPrincipal } from '../../core/request-principal.js';
 
 const mockConfig = { api_key: 'test-key' } as LynoxUserConfig;
@@ -197,15 +197,15 @@ describe('diagnose_workflow_run (Slice C2)', () => {
     expect(lines).toContain(`  [failed] other ($0.0000) · error as the step recorded it, not checked: ${JSON.stringify(expired)}`);
   });
 
-  it('a gate the run did not ask because it had already ended is plain for its own step, quoted for another', async () => {
-    const notAsked = new GateNotAskedError('approve').message;
+  it('a gate skipped because the run had already ended is plain for its own step, quoted for another', async () => {
+    const skipped = new GateSkippedError('approve').message;
     history.insertPipelineRun({ id: 'run-n', manifestName: 'N', status: 'failed', manifestJson: '{}', error: 'fetch broke' });
     history.insertPipelineStepResult({ pipelineRunId: 'run-n', stepId: 'fetch', status: 'failed', error: 'fetch broke', costUsd: 0 });
-    history.insertPipelineStepResult({ pipelineRunId: 'run-n', stepId: 'approve', status: 'failed', error: notAsked, costUsd: 0 });
-    history.insertPipelineStepResult({ pipelineRunId: 'run-n', stepId: 'other', status: 'failed', error: notAsked, costUsd: 0 });
+    history.insertPipelineStepResult({ pipelineRunId: 'run-n', stepId: 'approve', status: 'failed', error: skipped, costUsd: 0 });
+    history.insertPipelineStepResult({ pipelineRunId: 'run-n', stepId: 'other', status: 'failed', error: skipped, costUsd: 0 });
     const lines = (await diagnoseWorkflowTool.handler({ run_id: 'run-n' }, makeAgent(history))).split('\n');
-    expect(lines).toContain('  [failed] approve ($0.0000) · error: Gate not asked for step "approve": the run had already ended');
-    expect(lines).toContain(`  [failed] other ($0.0000) · error as the step recorded it, not checked: ${JSON.stringify(notAsked)}`);
+    expect(lines).toContain('  [failed] approve ($0.0000) · error: Gate skipped for step "approve": the run had already ended');
+    expect(lines).toContain(`  [failed] other ($0.0000) · error as the step recorded it, not checked: ${JSON.stringify(skipped)}`);
   });
 
   it('a step\'s reported reason that copies a gate text for ANOTHER step stays quoted as the run error', async () => {
