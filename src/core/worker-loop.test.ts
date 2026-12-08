@@ -5351,9 +5351,10 @@ describe('WorkerLoop', () => {
     expect([changed?.body, changed?.audience, changed?.mandateId]).toEqual(['Anna wegen der Offerte antworten', 'owner', undefined]);
   });
 
-  // A reminder is done only when it reached a device of the owner's; whether it did is recorded on
-  // the trigger as an escalation's is, so the view says "sent" or why it reached nobody.
-  it('records a reminder as done and sent only when a device of the owner\'s took it', async () => {
+  // Whether a reminder reached a device of the owner's is recorded on the trigger as an
+  // escalation's is, for the owner to read; the run itself is done either way, since its status
+  // and result are read by everyone the owner let in.
+  it('records whether a reminder reached the owner apart from its run, which is done either way', async () => {
     const fire = async (report: NotifyReport) => {
       const task = makeTask({ id: 'rem-1', effect: 'notify', title: 'Roland anrufen' });
       const tm = recording(task);
@@ -5364,29 +5365,28 @@ describe('WorkerLoop', () => {
         outcome: vi.mocked(tm.recordEscalationOutcome).mock.calls.map((c) => [c[0], c[1], c[2] === startedAt, c[3]]),
       };
     };
-    expect(await fire(DELIVERED)).toEqual({
-      run: [['reminder fired', 'success']],
-      outcome: [['rem-1', 'delivered', true, { case: undefined }]],
-    });
-    // No device of the owner's set up for push: the reminder reached nobody and is not done.
-    expect(await fire([{ channel: 'push', outcome: 'no_recipient' }])).toEqual({
-      run: [['reminder not delivered: no_subscription', 'failed']],
-      outcome: [['rem-1', 'not_delivered', true, { case: 'no_subscription' }]],
-    });
-    // A mandate's device took it, the owner's did not: not sent to the owner either.
-    expect(await fire([{ channel: 'push', outcome: 'reached_others' }])).toEqual({
-      run: [['reminder not delivered: not_delivered', 'failed']],
-      outcome: [['rem-1', 'not_delivered', true, { case: undefined }]],
-    });
-    expect(await fire([{ channel: 'push', outcome: 'failed' }])).toEqual({
-      run: [['reminder not delivered: send_failed', 'failed']],
-      outcome: [['rem-1', 'not_delivered', true, { case: 'send_failed' }]],
-    });
+    const done = [['reminder fired', 'success']];
+    expect(await fire(DELIVERED)).toEqual({ run: done, outcome: [['rem-1', 'delivered', true, { case: undefined }]] });
+    // No device of the owner's set up for push: the reminder reached nobody.
+    expect(await fire([{ channel: 'push', outcome: 'no_recipient' }])).toEqual({ run: done, outcome: [['rem-1', 'not_delivered', true, { case: 'no_subscription' }]] });
+    expect(await fire([{ channel: 'push', outcome: 'failed' }])).toEqual({ run: done, outcome: [['rem-1', 'not_delivered', true, { case: 'send_failed' }]] });
     // No channel at all: nothing was sent.
-    expect(await fire([])).toEqual({
-      run: [['reminder not delivered: no_channel', 'failed']],
-      outcome: [['rem-1', 'no_channel', true, { case: undefined }]],
-    });
+    expect(await fire([])).toEqual({ run: done, outcome: [['rem-1', 'no_channel', true, { case: undefined }]] });
+  });
+
+  // A record that cannot be written must not turn a reminder that was sent into a failed run.
+  it('records a sent reminder as done when writing whether it arrived fails', async () => {
+    const task = makeTask({ id: 'rem-2', effect: 'notify', title: 'Roland anrufen' });
+    const tm = recording(task);
+    tm.recordEscalationOutcome.mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const router = answering(DELIVERED);
+    await (new WorkerLoop(makeEngine({ taskManager: tm, session: makeSession() }), router, 60_000) as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+    stderr.mockRestore();
+    expect(tm.recordEscalationOutcome, 'positive control: the write was tried').toHaveBeenCalled();
+    expect(vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[1], c[2]])).toEqual([['reminder fired', 'success']]);
+    // Only the reminder went out, no failure push.
+    expect(router.notify).toHaveBeenCalledTimes(1);
   });
 
   // ---- fail-closed dispatch (RU2): an unknown effect must NOT reach a money run ----

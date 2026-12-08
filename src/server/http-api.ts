@@ -125,6 +125,7 @@ import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandate
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
+import { escalationRecordFor } from '../core/escalation-reader.js';
 import { noticeLanguage } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
@@ -548,10 +549,11 @@ export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: 
   // subscription) and the chat it points to are the owner's: a mandate reading them would be
   // told about the owner's devices as if they were its own, and could act on neither. An absent
   // value leaves the JSON.
-  const chat = escalationChat !== undefined && chatExists?.(escalationChat.threadId) === true ? escalationChat : undefined;
-  const rest = isOwnerPrincipal(principal)
+  const record = escalationRecordFor({ last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat }, principal);
+  const chat = record?.last_escalation_chat !== undefined && chatExists?.(record.last_escalation_chat.threadId) === true ? record.last_escalation_chat : undefined;
+  const rest = record !== undefined
     // Whether it was a question or an alert stays with the notice when its chat is gone.
-    ? { ...stored, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: chat, last_escalation_kind: escalationChat?.kind }
+    ? { ...stored, last_escalation_at: record.last_escalation_at, last_escalation_outcome: record.last_escalation_outcome, last_escalation_case: record.last_escalation_case, last_escalation_chat: chat, last_escalation_kind: record.last_escalation_chat?.kind }
     : { ...withoutForeignMarks(stored, principal), last_escalation_at: undefined, last_escalation_outcome: undefined, last_escalation_case: undefined, last_escalation_chat: undefined, last_escalation_kind: undefined };
   if (!planPauseOn()) return rest;
   const paused = isPaused(trigger);

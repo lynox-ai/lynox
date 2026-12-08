@@ -1,3 +1,4 @@
+import { escalationRecordFor, type EscalationRecord } from '../../core/escalation-reader.js';
 import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerStatus, MemoryScopeRef } from '../../types/index.js';
 import { newPlanRefusalKind, workflowStampState } from '../../core/workflow-stamp.js';
 import { parseScopeString } from '../../core/scope-resolver.js';
@@ -144,6 +145,8 @@ export function triggerDetailLine(t: {
   status?: string | undefined;
   paused_at?: number | undefined;
   paused_for?: string | null | undefined;
+  /** The owner's own line on a reminder that reached none of their devices (`reminderDeliveryLine`). */
+  reminder_delivery?: string | undefined;
 },
 // Reads the workflow of a completed plan that keeps its pause, to say whether its takeover comes
 // first (`pausedDoneWorkflow`). Without it the sentence names the condition instead.
@@ -159,6 +162,9 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefin
   // A paused plan says so first; it has no next run while it is paused (`plan-pause.ts`).
   const paused = isPaused(t);
   if (paused) parts.push(`PAUSED — ${pausedModelText(t, reader)}`);
+  // A reminder's run is recorded done whether or not it reached a device; the owner reads here,
+  // ahead of everything else, that it did not.
+  if (t.reminder_delivery !== undefined) parts.push(t.reminder_delivery);
   // `enabled` is a 0/1 column and ABSENT means enabled — the column defaults to
   // 1, so `=== 0` is the test, not falsiness. A todo has no such field at all.
   if (t.enabled === 0) parts.push('SCHEDULE OFF — it will not fire');
@@ -412,7 +418,7 @@ function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
 // (TriggerRecord: neither) since v42 split them — priority/due_date are optional
 // so a trigger renders without them.
 function formatTaskLine(
-  t: { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined },
+  t: EscalationRecord & { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined },
   // Callers used to append their own suffix to the RESULT of this function.
   // That was harmless while the result was one line; with a detail line it put
   // "— next run: …" underneath "workflow <id>", where it reads as a property of
@@ -432,7 +438,29 @@ function formatTaskLine(
   const prio = t.priority ? `[${t.priority.toUpperCase()}] ` : '';
   // Whose plan the run's text comes from is read only for a run whose result the line shows.
   const ended = t.last_run_status !== undefined && t.last_run_status !== 'success';
-  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, last_run_result: (t.last_run_member_notes ?? []).length === 0 ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t.last_run_status)) }, workflowReader, otherRunFor(t, reader, ended))}`;
+  const delivery = t.effect === 'notify' ? reminderDeliveryLine(reader.escalation(t)) : undefined;
+  return `${prio}${t.id} ${stripHidden(t.title)}${assign}${scope}${due} [${t.status}]${suffix}${triggerDetailLine({ ...t, ...(delivery !== undefined ? { reminder_delivery: delivery } : {}), last_run_result: (t.last_run_member_notes ?? []).length === 0 ? t.last_run_result : lastRunResultFor(t, reader.owner(), reader.forMandates(t.last_run_status)) }, workflowReader, otherRunFor(t, reader, ended))}`;
+}
+
+/**
+ * What the owner reads on a reminder whose push reached none of their devices, from the record
+ * {@link escalationRecordFor} hands them (anyone else gets none, so reads nothing here).
+ * `undefined` for a reminder that was sent, or that has no record.
+ */
+export function reminderDeliveryLine(record: EscalationRecord | undefined): string | undefined {
+  if (record?.last_escalation_at === undefined) return undefined;
+  const when = ` (${clean(record.last_escalation_at).slice(0, 16)})`;
+  switch (record.last_escalation_outcome) {
+    case 'not_delivered':
+      switch (record.last_escalation_case) {
+        case 'no_subscription': return `REMINDER NOT DELIVERED${when}: no device of the owner's is set up for push notifications, or the setup expired (Settings › Channels › Push notifications)`;
+        case 'send_failed': return `REMINDER NOT DELIVERED${when}: the push service did not accept it or could not be reached`;
+        default: return `REMINDER NOT DELIVERED${when}: none of the owner's devices received it`;
+      }
+    case 'no_channel': return `REMINDER NOT DELIVERED${when}: push notifications were not available on this instance`;
+    case 'unconfirmed': return `REMINDER SENT, NOT CONFIRMED${when}: no device answered whether it arrived`;
+    default: return undefined;
+  }
 }
 
 function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_notes?: readonly string[] | undefined }, reader: TaskReader, ended: boolean): { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefined {
@@ -446,6 +474,8 @@ function otherRunFor(t: Parameters<typeof otherRunOf>[0] & { last_run_member_not
  */
 interface TaskReader {
   readonly owner: () => boolean;
+  /** A trigger's last wakeup as this reader may read it (`escalationRecordFor`). */
+  readonly escalation: (t: EscalationRecord) => EscalationRecord | undefined;
   /** The sentence for the last run's end, by its stored status (`memberEndOfStatus`). */
   readonly forMandates: (status: string | null | undefined) => string;
   /** The language of lynox's own sentences in the listing (`withheldRunTextNote`). */
@@ -460,6 +490,7 @@ interface TaskReader {
 function taskReaderOf(agent: IAgent): TaskReader {
   return {
     owner: () => isOwnerPrincipal(agent.principal),
+    escalation: (t) => escalationRecordFor(t, agent.principal),
     forMandates: (status) => WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].memberEndForMandates(memberEndOfStatus(status)),
     language: agent.noticeLanguage ?? noticeLanguage(undefined),
     workflowAuthorship: workflowAuthorshipOf(agent),
