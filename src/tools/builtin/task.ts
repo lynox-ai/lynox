@@ -1,4 +1,4 @@
-import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerStatus, MemoryScopeRef } from '../../types/index.js';
+import type { ToolEntry, IAgent, TaskPriority, TaskStatus, TriggerStatus, MemoryScopeRef, TriggerRecord } from '../../types/index.js';
 import { newPlanRefusalKind, workflowStampState } from '../../core/workflow-stamp.js';
 import { parseScopeString } from '../../core/scope-resolver.js';
 import { detectInjectionAttempt } from '../../core/data-boundary.js';
@@ -25,6 +25,7 @@ import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
 import { chatThreadOf } from './private-thread.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from '../../core/plan-chat-words.js';
 
 // TaskManager accessed via agent.toolContext.taskManager
 
@@ -407,6 +408,43 @@ function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
       return planned === undefined ? null : newPlanRefusalKind(planned, () => history.workflowStampState(planned), true);
     },
     owner);
+}
+
+/**
+ * Whether `agent`'s reader may not read the words of `trigger` (its title, its instruction, its
+ * parameters, its last result): the rule the trigger routes and the pushes follow
+ * (`planChatUnreadable`), for a reader who is not the owner. Fail-closed as that rule is.
+ */
+function planWordsHidden(agent: IAgent, trigger: Pick<TriggerRecord, 'id' | 'effect' | 'pipeline_id'>): boolean {
+  const principal = agent.principal;
+  if (isOwnerPrincipal(principal)) return false;
+  const ctx = agent.toolContext;
+  return planChatUnreadable(trigger, ctx.runHistory, {
+    unreadable: (chats) => chatsReaderCannotRead(principal, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
+    gone: (chats) => chatsGone(ctx.threadStore, chats),
+  });
+}
+
+/**
+ * A plan's line as `agent`'s reader reads it: where its words come from a chat they may not read
+ * (`planWordsHidden`), its title reads as the trigger list names such a plan, and its instruction,
+ * parameters and last result leave. What is left: that it exists, its id, its schedule, its status.
+ */
+function planForReader<T extends { title: string }>(agent: IAgent, trigger: Pick<TriggerRecord, 'id' | 'effect' | 'pipeline_id'>, row: T): { row: T; hidden: boolean } {
+  if (!planWordsHidden(agent, trigger)) return { row, hidden: false };
+  const { description: _d, pipeline_params: _p, last_run_result: _r, last_run_member_notes: _n, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; last_run_member_notes?: unknown };
+  const title = WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].unsharedChatPlan;
+  return { row: { ...rest, title } as T, hidden: true };
+}
+
+/**
+ * The line `task_update` answers with: a plan as `agent`'s reader reads it (`planForReader`); a
+ * to-do as stored.
+ */
+function taskLineFor(agent: IAgent, t: Parameters<typeof formatTaskLine>[0] & { effect?: string | undefined; pipeline_id?: string | undefined }, suffix: string, workflowReader?: PausedDoneWorkflowReader | null): string {
+  if (t.effect === undefined) return formatTaskLine(t, taskReaderOf(agent), suffix, workflowReader);
+  const { row, hidden } = planForReader(agent, { id: t.id, effect: t.effect as TriggerRecord['effect'], pipeline_id: t.pipeline_id }, t);
+  return formatTaskLine(row, taskReaderOf(agent), suffix, hidden ? null : workflowReader);
 }
 
 // Accepts both a TODO (TaskRecord: has priority + due_date) and an agent-trigger
@@ -1000,7 +1038,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         if (input.status === 'completed') {
           const task = w.run('apply', () => managerRef.complete(input.task_id, scopeFilter, agent.principal, mark), ifNonNull);
           if (!task) return `Task not found: ${input.task_id}`;
-          return `Task completed: ${formatTaskLine(withoutForeignMarks(task, agent.principal), taskReaderOf(agent), '', doneReader(agent))}`;
+          return `Task completed: ${taskLineFor(agent, withoutForeignMarks(task, agent.principal), '', doneReader(agent))}`;
         }
 
         const task = w.run('apply', () => managerRef.update(input.task_id, {
@@ -1038,7 +1076,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         // (`trigger-store.ts`), so the row just edited may be held back again — and
         // this report is the only place that says so.
         // A mandate may change another mandate's schedule; the report reads it as the trigger list does.
-        return `Task updated: ${formatTaskLine(withoutForeignMarks(task, agent.principal), taskReaderOf(agent), `${scheduleNote}${pendingConsent(task, isOwnerPrincipal(agent.principal))}`)}`;
+        return `Task updated: ${taskLineFor(agent, withoutForeignMarks(task, agent.principal), `${scheduleNote}${pendingConsent(task, isOwnerPrincipal(agent.principal))}`)}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_update', e);
@@ -1134,12 +1172,20 @@ export const taskListTool: ToolEntry<TaskListInput> = {
     // putting them first guarantees they're never starved by the limit. Any
     // overflowing TODOs are still accounted for by the "... and N more" line.
     // A mandate's chat reads another mandate's schedules as the trigger list does (`withoutForeignMarks`).
-    const tasks = [...triggers.map((t) => withoutForeignMarks(t, agent.principal)), ...todos];
+    // A plan whose words come from a chat the reader may not read is listed without them (`planForReader`).
+    const hiddenPlans = new Set<object>();
+    const plans = triggers.map((t) => {
+      const { row, hidden } = planForReader(agent, t, withoutForeignMarks(t, agent.principal));
+      if (hidden) hiddenPlans.add(row);
+      return row;
+    });
+    const tasks = [...plans, ...todos];
 
     const limited = tasks.slice(0, input.limit ?? 20);
     if (limited.length === 0) return 'No tasks found.';
 
-    const lines = limited.map(t => formatTaskLine(t, taskReaderOf(agent), '', doneReader(agent)));
+    // A hidden plan's paused case is told without reading its workflow.
+    const lines = limited.map(t => formatTaskLine(t, taskReaderOf(agent), '', hiddenPlans.has(t) ? null : doneReader(agent)));
     if (tasks.length > limited.length) {
       lines.push(`... and ${tasks.length - limited.length} more`);
     }
