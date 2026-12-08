@@ -163,6 +163,38 @@ describe('the engine\'s own confirmation', () => {
 		expect(target.textContent).toContain(i18n.t('chat.permission_denied_running'));
 	});
 
+	for (const locale of ['de', 'en'] as const) {
+		for (const [key, state] of [['allow', 'y'], ['deny', 'n']] as const) {
+			it(`${locale}: a ${key} answered before the next question shows its state, not the button's label`, async () => {
+				i18n.setLocale(locale);
+				const bar = await renderPrompt(['allow', 'deny'], 'guard');
+				await click(bar, i18n.t(key === 'allow' ? 'chat.allow' : 'chat.deny'));
+				run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+				await settle();
+				svelte.flushSync();
+				const answered = target.querySelector<HTMLElement>('[data-answered]');
+				expect(answered?.dataset['answeredState']).toBe(state);
+				expect(answered?.textContent).toBe(i18n.t(state === 'y' ? 'chat.answered_allowed' : 'chat.answered_denied'));
+				expect(answered?.className).not.toContain('accent');
+				// The open card below still asks with its buttons.
+				expect(buttons(target.querySelector<HTMLElement>('[data-prompt-kind="permission"]')!)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.deny')]));
+			});
+		}
+	}
+
+	it('an answer to a question the model wrote stays the answer given, in plain text', async () => {
+		i18n.setLocale('de');
+		const bar = await renderPrompt(['Liste A', 'Liste B']);
+		await click(bar, 'Liste A');
+		run.send('prompt', { question: 'Und welches Datum?', options: ['Heute', 'Morgen'], promptId: 'p2', agent: 'lynox' });
+		await settle();
+		svelte.flushSync();
+		const answered = target.querySelector<HTMLElement>('[data-answered]');
+		expect(answered?.dataset['answeredState']).toBeUndefined();
+		expect(answered?.textContent).toBe('Liste A');
+		expect(answered?.className).not.toContain('accent');
+	});
+
 	it('an answer the engine reads as none of the keys is said, not a silent no', async () => {
 		i18n.setLocale('de');
 		await renderPrompt(['allow', 'deny'], 'guard');

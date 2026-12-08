@@ -2048,6 +2048,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.consent_unrecognised': { de: 'Diese Antwort zählt nicht als Freigabe, darum hat lynox nichts erlaubt. Bitte lynox im Chat, dich noch einmal zu fragen, und antworte dann mit den Knöpfen.', en: 'This answer does not count as approval, so lynox allowed nothing. Ask lynox in the chat to ask you again, then answer with the buttons.' },
 	'chat.permission_running': { de: 'Erlaubt — wird ausgeführt…', en: 'Allowed — running…' },
 	'chat.permission_denied_running': { de: 'Abgelehnt — wird beendet…', en: 'Denied — finishing up…' },
+	'chat.answered_allowed': { de: 'Erlaubt', en: 'Allowed' },
+	'chat.answered_denied': { de: 'Abgelehnt', en: 'Denied' },
 	'chat.skip': { de: 'Überspringen', en: 'Skip' },
 	'chat.skipped': { de: 'Übersprungen', en: 'Skipped' },
 	'chat.dismiss': { de: 'Abbrechen', en: 'Cancel' },
