@@ -124,6 +124,8 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
       const bcc = parseAddressList(input.bcc);
 
       const coreInput: SendCoreInput = { to, cc, bcc, subject: input.subject, body: input.body };
+      // Whether the mail, and with it its follow-up, was filed: a queue's refusal files neither.
+      let filed = false;
       if (input.account !== undefined) coreInput.account = input.account;
 
       const opts: SendCoreOptions = {
@@ -134,7 +136,7 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
             // show, the body as it will go out (`commitSend` reflows after this hook).
             const stored = (list: ReadonlyArray<MailAddress>): StoredAddress[] =>
               list.map(a => (a.name !== undefined ? { name: a.name, address: a.address } : { address: a.address }));
-            const filed = agent.fileApproval({
+            const outcome = agent.fileApproval({
               kind: 'mail_send',
               payload: {
                 accountId: sendCtx.provider.accountId,
@@ -147,7 +149,8 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
                 trackFollowup: approvalFollowup(input.track_followup),
               },
             });
-            return { queued: filed.message };
+            filed = outcome.ok;
+            return { queued: outcome.message };
           }
           if (!promptUser) return false;
           const preview = buildSendPreview(sendCtx, agent.dialogLanguage ?? 'en');
@@ -191,7 +194,7 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
           case 'queued':
             // Filed for the owner's approval, or refused by the queue: the text says which,
             // and that nothing was sent.
-            return `${result.message}${followupToOwnerOnly}`;
+            return `${result.message}${filed ? followupToOwnerOnly : ''}`;
           case 'cancelled':
             // beforeSend returned false — user clicked No (or the answer
             // wasn't a positive token). Mass-send vs single-send is implicit

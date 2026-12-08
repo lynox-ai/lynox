@@ -563,18 +563,39 @@ function pendingConsent(task: object, byOwner: boolean): string {
  * (`GET /api/triggers`) and to-dos under Tasks (`GET /api/tasks`).
  */
 function createdNote(task: object, byOwner: boolean, lang: 'de' | 'en'): string {
-  // A trigger a mandate's session set up: its result is pushed to the owner's devices alone, and
-  // that person hears only that it ran, so the session says so. A to-do pushes nothing.
-  const ownerOnly = !byOwner && 'effect' in task ? ` Tell the person in this chat: ${RESULT_TO_OWNER_ONLY[lang]}` : '';
+  // A trigger a mandate's session set up: who gets its result as a push, said to the person it
+  // works for. A workflow's or a watch's, run on its own, only the owner; an agent run's the owner
+  // and the mandate it runs for. A to-do pushes nothing and says nothing.
+  const pushedTo = byOwner ? undefined : resultPushedTo(task);
+  const ownerOnly = pushedTo === undefined ? '' : ` Tell the person in this chat: ${RESULT_PUSHED_TO[pushedTo][lang]}`;
   const consent = pendingConsent(task, byOwner);
   if (consent !== '') return `${consent}${ownerOnly}`;
   return `. It is listed under Automation › ${'effect' in task ? 'Triggers' : 'Tasks'}.${ownerOnly}`;
 }
 
+/**
+ * Whose devices get a created trigger's result as a push: the owner's alone for a workflow's or a
+ * watch's (`recordAndNotify`, `executeWatch`), the owner's and the mandate's it runs for for an
+ * agent run (`executeStandard`). None for a to-do, or any other effect.
+ */
+function resultPushedTo(task: object): 'owner' | 'ownerAndYou' | undefined {
+  // The worker runs a `watch` source by its change check (`executeWatch`), any other agent run as is.
+  const row = task as { effect?: unknown; source?: unknown };
+  if (!('effect' in row)) return undefined;
+  if (row.effect === 'run_workflow' || row.source === 'watch') return 'owner';
+  return row.effect === 'run_agent' ? 'ownerAndYou' : undefined;
+}
+
 /** Who a trigger's result reaches as a push, as a mandate's session tells the person it works for. */
-const RESULT_TO_OWNER_ONLY: Readonly<Record<'de' | 'en', string>> = Object.freeze({
-  en: "Only the owner of this instance gets this task's result as a push. You only get a notice that it ran.",
-  de: 'Das Ergebnis dieser Aufgabe bekommt nur der Inhaber dieser Instanz als Push. Du bekommst nur die Nachricht, dass sie gelaufen ist.',
+const RESULT_PUSHED_TO: Readonly<Record<'owner' | 'ownerAndYou', Readonly<Record<'de' | 'en', string>>>> = Object.freeze({
+  owner: Object.freeze({
+    en: 'When this task runs on its own, only the owner of this instance gets the result as a push. You only get a notice that it ran.',
+    de: 'Wenn diese Aufgabe von selbst läuft, bekommt das Ergebnis nur der Inhaber dieser Instanz als Push. Du bekommst nur die Nachricht, dass sie gelaufen ist.',
+  }),
+  ownerAndYou: Object.freeze({
+    en: "You get this task's result as a push, and so does the owner of this instance.",
+    de: 'Das Ergebnis dieser Aufgabe bekommst du als Push, und der Inhaber dieser Instanz bekommt es auch.',
+  }),
 });
 
 /**

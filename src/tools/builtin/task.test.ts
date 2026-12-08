@@ -464,19 +464,34 @@ describe('Task Tools', () => {
       expect(own).not.toContain('delegated access');
     });
 
-    // A trigger's result is pushed to the owner's devices alone: a mandate's session tells the
-    // person it works for, in that person's language; the owner's session and a to-do say nothing.
+    // Who gets a trigger's result as a push, as a mandate's session tells the person it works for, in
+    // that person's language: a watch's or a workflow's run on its own the owner alone, an agent run's
+    // the owner and the mandate it runs for. A to-do pushes nothing; the owner's session is told nothing.
     it.each([
-      ['en', 'Only the owner of this instance gets this task\'s result as a push. You only get a notice that it ran.'],
-      ['de', 'Das Ergebnis dieser Aufgabe bekommt nur der Inhaber dieser Instanz als Push. Du bekommst nur die Nachricht, dass sie gelaufen ist.'],
-    ] as const)('tells a mandate\'s session in %s that only the owner gets a trigger\'s result as a push', async (language, sentence) => {
+      ['en', 'When this task runs on its own, only the owner of this instance gets the result as a push. You only get a notice that it ran.', 'You get this task\'s result as a push, and so does the owner of this instance.'],
+      ['de', 'Wenn diese Aufgabe von selbst läuft, bekommt das Ergebnis nur der Inhaber dieser Instanz als Push. Du bekommst nur die Nachricht, dass sie gelaufen ist.', 'Das Ergebnis dieser Aufgabe bekommst du als Push, und der Inhaber dieser Instanz bekommt es auch.'],
+    ] as const)('tells a mandate\'s session in %s who gets a trigger\'s result as a push: the owner alone for a watch or a workflow, both for an agent run', async (language, sentence, both) => {
+      const told = `Tell the person in this chat: ${sentence}`;
       const mandate: RequestPrincipal = { kind: 'mandate', email: 'helper@example.org', mandateId: 'grant-1' };
       const agent = { ...makeAgent(undefined, mandate), dialogLanguage: language } as IAgent;
-      const report = await taskCreateTool.handler({ title: 'Wochenbericht', schedule: '0 7 * * 1' }, agent);
-      expect(report.endsWith(`tell them the owner has to. Tell the person in this chat: ${sentence}`)).toBe(true);
+      const watch = await taskCreateTool.handler({ title: 'Preise', watch_url: 'https://example.com/prices' }, agent);
+      expect(watch).toContain('Watch task created');
+      expect(watch.endsWith(told)).toBe(true);
+      history.insertPlannedPipeline({
+        id: `wf-told-${language}`, name: 'Bericht', goal: 'report', steps: [],
+        reasoning: '', estimatedCost: 0, createdAt: '2026-07-01T00:00:00.000Z', template: true,
+      }, null);
+      history.setWorkflowConfirmedAt(`wf-told-${language}`, '2026-07-01T00:00:00.000Z');
+      const workflow = await taskCreateTool.handler({ title: 'Bericht', assignee: 'lynox', workflow_id: `wf-told-${language}`, schedule: '0 9 * * 1' }, agent);
+      expect(workflow).toContain('Workflow task created');
+      expect(workflow).toContain(`tell them the owner has to. ${told}\n`);
+      const agentRun = await taskCreateTool.handler({ title: 'Wochenbericht', schedule: '0 7 * * 1' }, agent);
+      expect(agentRun).toContain('Scheduled task created');
+      expect(agentRun.endsWith(`tell them the owner has to. Tell the person in this chat: ${both}`)).toBe(true);
       const todo = await taskCreateTool.handler({ title: 'Anrufen' }, agent);
       expect(todo).not.toContain('Tell the person in this chat');
-      const own = await taskCreateTool.handler({ title: 'Wochenbericht', schedule: '0 7 * * 1' }, { ...makeAgent(), dialogLanguage: language } as IAgent);
+      const own = await taskCreateTool.handler({ title: 'Preise', watch_url: 'https://example.com/prices' }, { ...makeAgent(), dialogLanguage: language } as IAgent);
+      expect(own).toContain('Watch task created');
       expect(own).not.toContain('Tell the person in this chat');
     });
 

@@ -74,6 +74,14 @@ describe('mail_send in a marked call', () => {
     expect(String(out).endsWith('\nTell the person in this chat: Only the owner of this instance gets this follow-up as a push.')).toBe(told);
   });
 
+  it('says nothing of the follow-up to a mandate\'s session when the queue refused the mail', async () => {
+    const { agent } = filingAgent({ ok: false, message: 'Not queued: the owner discarded this mail (entry e-0). Nothing was sent.' }, { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' });
+    const out = await marked(() => createMailSendTool(registry).handler({
+      to: 'bob@example.com', subject: 's', body: 'b', track_followup: { reminder_in_days: 1, reason: 'r' },
+    }, agent));
+    expect(out).toBe('Not queued: the owner discarded this mail (entry e-0). Nothing was sent.');
+  });
+
   it('files the mail as it would go out, and sends nothing', async () => {
     const { agent, filed } = filingAgent();
     const body = 'Guten Tag,\nhier der Bericht\nfür die Woche.';
