@@ -352,6 +352,19 @@ describe('ApiStore — grant record projections', () => {
     expect(cs.get('crm-api')?.vaultKeys).toEqual(['CRM_USER', 'CRM_PASS']);
   });
 
+  it.each([
+    ['basic-auth key field', { type: 'basic', username_key: '', password_key: 'CRM_PASS' }],
+    ['oauth key field', { type: 'oauth2', oauth: { token_url: 'https://api.crm.example/oauth/token', grant_type: 'refresh_token', client_id_key: '', client_secret_key: 'CRM_CLIENT_SECRET' } }],
+  ])('lists no empty name from an empty %s in the trail', (_label, auth) => {
+    const cs = makeCs();
+    const store = new ApiStore();
+    store.setConnectionStore(cs);
+    store.save({ ...oauthProfile(), auth: auth as ApiProfile['auth'] });
+    const listed = cs.get('crm-api')?.vaultKeys;
+    expect(listed).toContain(auth.type === 'basic' ? 'CRM_PASS' : 'CRM_CLIENT_SECRET');
+    expect(listed).not.toContain('');
+  });
+
   it('lists the derived token names in the trail only for an oauth2 profile', () => {
     const cs = makeCs();
     const store = new ApiStore();

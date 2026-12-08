@@ -231,7 +231,9 @@ describe('a migration import drops store connections', () => {
     writeFileSync(join(src, 'apis', 'crm.json'), JSON.stringify(crm));
     writeFileSync(join(src, 'apis', 'shop-acme.json'), JSON.stringify(storeProfile('shop-acme')));
     seedVault(src, SRC_KEY, SECRETS);
-    expect(migrate(src, dst).reconnectStores).toEqual(['shop-acme']);
+    let result: ImportVerification | undefined;
+    expect(() => { result = migrate(src, dst); }).not.toThrow();
+    expect(result?.reconnectStores).toEqual(['shop-acme']);
     // The restore ran to its end: the vault landed and the store beside the profile was stripped.
     const names = vaultNames(dst);
     expect(names, 'the vault landed').toContain('S_CID');
