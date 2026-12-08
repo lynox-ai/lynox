@@ -741,9 +741,11 @@ let _offlineProbeInFlight = false;
 // new run bumps streamEpoch, so a stale stop can never suppress a later
 // run's recovery.
 let _userStopEpoch = -1;
-/** The busy poll's (or a key wait's) controller the user's stop cut last. Only that cut marks the
- *  waiting message `stoppedByUser`: the same controller is also cut by a review or a thread switch. */
-let _userStoppedPoll: AbortController | null = null;
+/** The busy polls' (and key waits') controllers the user's stop cut. Only such a cut marks the
+ *  waiting message `stoppedByUser`: the same controller is also cut by a review, or by a new send
+ *  that finds a question open. A thread switch leaves the loop without cutting it. A set, not the
+ *  last one: a second stop before the loop has read the first must not unmark it. */
+const _userStoppedPolls = new WeakSet<AbortController>();
 let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
 
 /** The queued message the server last held for a review the fetch after it did not show. Held a
@@ -2128,6 +2130,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		messages[queuedIdx]!.queued = false;
 		messages[queuedIdx]!.failed = false;
 		messages[queuedIdx]!.noResponse = false;
+		messages[queuedIdx]!.stoppedByUser = false;
 		// A bubble saved before messages had keys takes the one its queue entry got on loading.
 		if (!isChatRunClientKey(messages[queuedIdx]!.turnKey) && runOptions?.turnKey !== undefined) messages[queuedIdx]!.turnKey = runOptions.turnKey;
 		userMsgIdx = queuedIdx;
@@ -2355,7 +2358,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 				});
 				if (controller.signal.aborted || sessionId !== sid) {
-					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPoll === controller);
+					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller));
 					return true;
 				}
 				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
@@ -2366,7 +2369,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				});
 			} catch (err) {
 				// Cut on its way: it may have reached the server.
-				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPoll === controller); return true; }
+				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller)); return true; }
 				throw err;
 			} finally {
 				if (!shared && _queuePollController === controller) _queuePollController = null;
@@ -2572,7 +2575,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				if (messages[userMsgIdx]) {
 					messages[userMsgIdx]!.queued = false;
 					messages[userMsgIdx]!.failed = true;
-					if (_userStoppedPoll === pollController) messages[userMsgIdx]!.stoppedByUser = true;
+					if (_userStoppedPolls.has(pollController)) messages[userMsgIdx]!.stoppedByUser = true;
 				}
 				if (messages[assistantIdx] && !messages[assistantIdx]!.content) {
 					messages.splice(assistantIdx, 1);
@@ -4159,8 +4162,9 @@ export async function abortRun(): Promise<boolean> {
 	if (!sessionId) return false;
 	// Cancel the 409 "busy" poll first (synchronous) so the loop stops
 	// re-POSTing /run before the server /abort round-trip even begins. The poll it cuts is
-	// named, so the message it held is marked as stopped by the user, not as failed alone.
-	_userStoppedPoll = _queuePollController;
+	// named, so the message it held is marked as stopped by the user when the loop ends on it. A stop
+	// while no poll is open cuts nothing and marks nothing.
+	if (_queuePollController) _userStoppedPolls.add(_queuePollController);
 	_queuePollController?.abort();
 	_queuePollController = null;
 	// Stamp the stop BEFORE the round-trip — see _userStopEpoch. The server

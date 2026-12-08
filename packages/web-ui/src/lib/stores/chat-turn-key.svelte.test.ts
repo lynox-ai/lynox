@@ -659,6 +659,17 @@ describe('fixes around the key', () => {
 		expect(users()[0]!.stoppedByUser).toBe(false);
 	});
 
+	it('a queued message that still carries a stop mark loses it when its run takes the bubble', async () => {
+		saveThread([{ role: 'user', content: 'later', queued: true, queueId: 'q1', turnKey: KEY_A, stoppedByUser: true, createdAt: '2026-01-01T00:00:00Z' }], [{ id: 'q1', task: 'later', turnKey: KEY_A }]);
+		serve(() => undefined);
+		await store.resumeThread('t1');
+		await settle();
+		await wait(150);
+		await settle();
+		expect(runPosts()).toBe(1);
+		expect(users().find((m) => m.content === 'later')!.stoppedByUser).toBe(false);
+	});
+
 	it('a message stopped in the wait for its key is not sent again on the next online event', async () => {
 		serve((url, n) => {
 			if (!url.endsWith('/run')) return undefined;
