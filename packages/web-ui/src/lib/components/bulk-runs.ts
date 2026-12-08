@@ -2485,17 +2485,19 @@ export function bulkSampleOrder<T extends { seq: number }>(targets: readonly T[]
 
 /**
  * The line over the list while a sample is due (U-591): how many of the first rows differ and how many
- * lynox drew, and that they are read before the approval. At a probe the marks' reasons are not served,
- * so the line does not split them. Null without a sample: the line on the marks alone stands.
+ * lynox drew, and that they are read before the approval. Once the run is approved it is read before
+ * the run writes on, at a probe or any other halt; the marks' reasons are not served then, so the line
+ * does not split them. Null without a sample: the line on the marks alone stands.
  */
-export function bulkSampleLeadText(sample: BulkSampleBlock | null | undefined, outliers: BulkJudgeOutliers | null | undefined, atProbe: boolean, i18n: BulkI18n): string | null {
+export function bulkSampleLeadText(sample: BulkSampleBlock | null | undefined, outliers: BulkJudgeOutliers | null | undefined, phase: string, i18n: BulkI18n): string | null {
 	if (!sample || sample.total === 0) return null;
 	const m = String(sample.total);
-	if (atProbe) return i18n.tf('bulk.sample.lead_probe', { m });
+	if (phase !== 'previewed') return i18n.tf('bulk.sample.lead_probe', { m });
 	const due = new Set(sample.seqs);
 	const k = (outliers?.flagged ?? []).filter((f) => due.has(f.seq)).length;
 	const s = sample.total - k;
 	if (k === 0) return i18n.tf('bulk.sample.lead_none', { m });
+	if (s === 0) return i18n.tf('bulk.sample.lead_all_marked', { m });
 	if (k === 1) return i18n.tf(s === 1 ? 'bulk.sample.lead_one_one' : 'bulk.sample.lead_one', { m, s: String(s) });
 	if (s === 1) return i18n.tf('bulk.sample.lead_one_drawn', { m, k: String(k) });
 	return i18n.tf('bulk.sample.lead', { m, k: String(k), s: String(s) });

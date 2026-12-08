@@ -3155,6 +3155,13 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 			expect(rows[rest + 1]?.getAttribute('data-seq')).toBe('3');
 		});
 
+		it('words the line over the list for writing on at a halt that is not the probe', async () => {
+			later();
+			run = { ...run, phase: 'writing', haltKey: 'maxTargets', haltReason: 'x', applied: 1, probeConfirmed: true, maxTargets: 1, resumeOpen: 2, resumeTries: 2 };
+			await render();
+			expect(target.querySelector('[data-testid="bulk-outlier-count"]')?.textContent).toBe(tf('bulk.sample.lead_probe', { m: '2' }));
+		});
+
 		it('draws no line after a sample nothing follows', async () => {
 			later();
 			run = { ...run, judgeSeen: { seen: 0, judged: 2, firstRunMax: 50, capped: false } };

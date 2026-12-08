@@ -2931,23 +2931,24 @@ describe('the line over a list whose sample is due, and the row where the sample
 	const marks = (...seqs: number[]) => ({ decided: 40, measured: true, spread: [], flagged: seqs.map((seq) => ({ seq, reasons: ['changed_fields' as const] })) });
 	const sample = (seqs: number[]) => ({ seqs, seen: 0, total: seqs.length });
 
-	it('names how many of the first rows differ and how many lynox drew', () => {
-		expect(bulkSampleLeadText(sample([1, 2, 3, 4]), marks(1, 2), false, t)).toBe('bulk.sample.lead{"m":"4","k":"2","s":"2"}');
-		// A mark outside the sample is not counted among its rows.
-		expect(bulkSampleLeadText(sample([1, 2, 3, 4]), marks(1, 2, 9), false, t)).toBe('bulk.sample.lead{"m":"4","k":"2","s":"2"}');
-	});
-
-	it('words one mark, one drawn, both, and none', () => {
-		expect(bulkSampleLeadText(sample([1, 2, 3]), marks(1), false, t)).toBe('bulk.sample.lead_one{"m":"3","s":"2"}');
-		expect(bulkSampleLeadText(sample([1, 2, 3]), marks(1, 2), false, t)).toBe('bulk.sample.lead_one_drawn{"m":"3","k":"2"}');
-		expect(bulkSampleLeadText(sample([1, 2]), marks(1), false, t)).toBe('bulk.sample.lead_one_one{"m":"2","s":"1"}');
-		expect(bulkSampleLeadText(sample([1, 2]), marks(), false, t)).toBe('bulk.sample.lead_none{"m":"2"}');
-	});
-
-	it('does not split the rows at a probe, and says nothing without a sample', () => {
-		expect(bulkSampleLeadText(sample([1, 2, 3]), marks(1), true, t)).toBe('bulk.sample.lead_probe{"m":"3"}');
-		expect(bulkSampleLeadText(null, marks(1), false, t)).toBeNull();
-		expect(bulkSampleLeadText(sample([]), marks(), false, t)).toBeNull();
+	// Every phase and halt the engine serves a sample in, and the cases of the split (U-591).
+	const ROWS: [string, string, ReturnType<typeof sample> | null, ReturnType<typeof marks>, string | null][] = [
+		['previewed, marked and drawn', 'previewed', sample([1, 2, 3, 4]), marks(1, 2), 'bulk.sample.lead{"m":"4","k":"2","s":"2"}'],
+		['previewed, a mark outside the sample not counted', 'previewed', sample([1, 2, 3, 4]), marks(1, 2, 9), 'bulk.sample.lead{"m":"4","k":"2","s":"2"}'],
+		['previewed, one marked', 'previewed', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_one{"m":"3","s":"2"}'],
+		['previewed, one drawn', 'previewed', sample([1, 2, 3]), marks(1, 2), 'bulk.sample.lead_one_drawn{"m":"3","k":"2"}'],
+		['previewed, one of each', 'previewed', sample([1, 2]), marks(1), 'bulk.sample.lead_one_one{"m":"2","s":"1"}'],
+		['previewed, none marked (k=0)', 'previewed', sample([1, 2]), marks(), 'bulk.sample.lead_none{"m":"2"}'],
+		['previewed, every row marked (s=0)', 'previewed', sample([1, 2]), marks(1, 2), 'bulk.sample.lead_all_marked{"m":"2"}'],
+		['approved, before it writes', 'approved', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_probe{"m":"3"}'],
+		['writing, at the probe', 'writing', sample([1, 2, 3]), marks(1), 'bulk.sample.lead_probe{"m":"3"}'],
+		['writing, at another halt', 'writing', sample([1, 2, 3]), marks(), 'bulk.sample.lead_probe{"m":"3"}'],
+		['previewed, no sample', 'previewed', null, marks(1), null],
+		['writing, no sample', 'writing', null, marks(), null],
+		['previewed, an empty sample', 'previewed', sample([]), marks(), null],
+	];
+	it.each(ROWS)('words the line over the list for %s', (_name, phase, due, flagged, expected) => {
+		expect(bulkSampleLeadText(due, flagged, phase, t)).toBe(expected);
 	});
 
 	it('counts the verdicts after the sample, one alone, and none', () => {

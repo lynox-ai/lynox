@@ -890,7 +890,7 @@
 	const orderedTargets = $derived(bulkSampleOrder(bulkOutlierOrder(shownTargets, outliers), sample));
 	const outlierReasons = $derived(bulkOutlierReasonMap(outliers));
 	// While a sample is due the line over the list names it; otherwise the line on the marks alone.
-	const sampleLead = $derived(run !== null ? bulkSampleLeadText(sample, outliers, bulkAtProbe(run), view) : null);
+	const sampleLead = $derived(run !== null ? bulkSampleLeadText(sample, outliers, run.phase, view) : null);
 	const outlierCount = $derived(sampleLead ?? bulkOutlierCountText(outliers, view));
 	// Where the sample ends: the first row after it, and how many verdicts follow.
 	const sampleRest = $derived(sample !== null && sample.total > 0 ? bulkSampleRestText((run?.judgeSeen?.judged ?? 0) - sample.total, view) : null);
