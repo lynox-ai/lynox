@@ -178,7 +178,7 @@ describe('the engine\'s own confirmation', () => {
 				expect(answered?.className).not.toContain('accent');
 				expect(answered?.classList.contains('text-text-muted')).toBe(true);
 				// The way back is named for a screen reader too, not only by its tooltip.
-				expect(answered?.parentElement?.querySelector(`button[aria-label="${i18n.t('chat.edit_answer')}"]`)).not.toBeNull();
+				expect(answered?.parentElement?.querySelector('button')?.getAttribute('aria-label')).toBe(i18n.t('chat.edit_answer'));
 				// The open card below still asks with its buttons.
 				expect(buttons(target.querySelector<HTMLElement>('[data-prompt-kind="permission"]')!)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.deny')]));
 			});
