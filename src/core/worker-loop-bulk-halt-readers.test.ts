@@ -184,13 +184,14 @@ describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
     }
   });
 
-  it('keeps every other halt one push to every device, with its sentence recorded as it is', () => {
+  it('tells every other halt to the owner as it is and every grant in the fixed sentence, with its sentence recorded as it is', () => {
     const h = harness({ reason: R.listTooLarge, plannedBy: 'mandate' });
     const summary = BULK_NOTICES.de.halted('apply', R.listTooLarge);
     h.end(summary);
     expect(h.recorded).toEqual([summary]);
-    expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]!.body).toBe(summary);
-    expect(h.sent[0]!.audience).toBeUndefined();
+    expect(h.sent.map((m) => [m.audience, m.mandateId, m.body])).toEqual([
+      ['owner', undefined, summary],
+      ['all_mandates', undefined, WORKER_NOTICES.de.runEndForMandates('failed')],
+    ]);
   });
 });

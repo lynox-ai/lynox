@@ -116,7 +116,9 @@ export interface MailSendPayload {
   /** As it will go out (reflowed). */
   bodyText: string;
   /** The follow-up the model asked for with `track_followup`, in that input's shape, registered
-   *  after the send; null when it asked for none. */
+   *  after the send; a filing stores null when it asked for none the send registers or one
+   *  beyond the queue's day limit (`approvalFollowup`). An entry filed before that may hold one
+   *  the send skips. */
   trackFollowup: ApprovalFollowup | null;
 }
 
@@ -388,10 +390,17 @@ function isFollowup(v: unknown): v is ApprovalFollowup | null {
     && (f['type'] === undefined || FOLLOWUP_TYPES.has(f['type']));
 }
 
+/** The most days ahead a filed follow-up reminds: its reminder falls on a date whenever the owner approves. */
+const FOLLOWUP_MAX_DAYS = 36_500;
+
 /**
  * The follow-up a filing stores for a `track_followup` the model wrote: the fields the reader
  * accepts, or null. A value the reader would refuse is dropped here rather than stored, so it
- * cannot make the whole entry unsendable; the send would have skipped such a follow-up too.
+ * cannot make the whole entry unsendable (an endless number is stored as `null`, which the reader
+ * refuses). So is one the send registers nothing for (`sendMail`: no days ahead, or no reason),
+ * and one more than `FOLLOWUP_MAX_DAYS` ahead, the queue's own limit. What this returns is a
+ * follow-up the approved send registers; the reader (`isFollowup`) does not check that, so an
+ * entry filed before may hold one the send skips.
  */
 export function approvalFollowup(v: unknown): ApprovalFollowup | null {
   if (typeof v !== 'object' || v === null) return null;
@@ -399,6 +408,7 @@ export function approvalFollowup(v: unknown): ApprovalFollowup | null {
   const days = f['reminder_in_days'];
   const reason = f['reason'];
   if (typeof days !== 'number' || !isString(reason)) return null;
+  if (!(days > 0 && days <= FOLLOWUP_MAX_DAYS) || reason === '') return null;
   const type = f['type'];
   return FOLLOWUP_TYPES.has(type)
     ? { reminder_in_days: days, reason, type: type as NonNullable<ApprovalFollowup['type']> }

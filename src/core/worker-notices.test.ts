@@ -45,7 +45,7 @@ function workerSamples(n: WorkerNotices): Record<string, string> {
   return {
     consentManyTitle: n.consentManyTitle(4), consentManyBody: n.consentManyBody, consentOneTitle: n.consentOneTitle,
     consentOneBody: n.consentOneBody('Wochenbericht', true), failed: n.failed('E'), stoppedWith: n.stoppedWith('E'),
-    stopped: n.stopped, ...Object.fromEntries(MEMBER_ENDS.map((e) => [`memberEndForMandates.${e}`, n.memberEndForMandates(e)])), titleWithNote: n.titleWithNote('Wochenbericht'), chipRunAgain: n.chipRunAgain, chipRetry: n.chipRetry, chipExplain: n.chipExplain,
+    stopped: n.stopped, ...Object.fromEntries(MEMBER_ENDS.map((e) => [`memberEndForMandates.${e}`, n.memberEndForMandates(e)])), ...Object.fromEntries(MEMBER_ENDS.map((e) => [`runEndForMandates.${e}`, n.runEndForMandates(e)])), titleWithNote: n.titleWithNote('Wochenbericht'), chipRunAgain: n.chipRunAgain, chipRetry: n.chipRetry, chipExplain: n.chipExplain,
     containedResult: n.containedResult, containedQuestion: n.containedQuestion, containedQuestionInquiry: n.containedQuestionInquiry,
     workflowIncomplete: n.workflowIncomplete('Wochenbericht', 'failed'), errorLabel: n.errorLabel,
     affectedStepsLabel: n.affectedStepsLabel, writesLabel: n.writesLabel, workflowRef: n.workflowRef('r-1', 'w-1'),
@@ -236,6 +236,17 @@ describe('a grant\'s sentence for a run that noted the owner\'s member-connectio
       `The run was interrupted. ${rest.en}`,
       `The run ended. ${rest.en}`,
     ]);
+  });
+  // A run's end without member-connection lines: the same beginning, and that the owner alone gets the result.
+  it('words every grant\'s end of a run without lines with the same beginning, in both languages', () => {
+    for (const language of ['de', 'en'] as const) {
+      const tail = language === 'de' ? 'Das Ergebnis bekommt nur der Inhaber dieser Instanz.' : 'Only the owner of this instance gets the result.';
+      expect(MEMBER_ENDS.map((e) => WORKER_NOTICES[language].runEndForMandates(e))).toEqual(
+        MEMBER_ENDS.map((e) => `${WORKER_NOTICES[language].memberEndForMandates(e).slice(0, -rest[language].length)}${tail}`),
+      );
+    }
+    expect(WORKER_NOTICES.de.runEndForMandates('finished')).toBe('Der Lauf ist fertig. Das Ergebnis bekommt nur der Inhaber dieser Instanz.');
+    expect(WORKER_NOTICES.en.runEndForMandates('failed')).toBe('The run failed. Only the owner of this instance gets the result.');
   });
   it('reads only a named stored status as its reason, and any other, a halt too, as ended, never as finished', () => {
     expect(['success', 'stopped', 'failed', 'timeout', 'interrupted', 'halted', 'paused', '', null, undefined].map(memberEndOfStatus))

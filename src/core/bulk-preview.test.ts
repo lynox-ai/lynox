@@ -13,6 +13,7 @@ import { EngineDb } from './engine-db.js';
 import { BulkLedger, BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, canonicalJson, delegatedPlannerOf, type PlannedTarget } from './bulk-ledger.js';
 import { SHOPIFY_PAGES, type StoreAttachRefusal } from './shopify-host.js';
 import { BULK_NOTICES } from './bulk-notices.js';
+import { WORKER_NOTICES } from './worker-notices.js';
 import {
   BULK_RETRY_AFTER_CAP_MS, BulkHostBudget, beforeOverFields, canonicalHost, externalClient, externalTargetKey,
   mintBulkContract, parseBulkContract, planExternal, retryAfterMs, type ExternalClient, type ExternalRead,
@@ -1287,9 +1288,12 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         if (title === null) {
           expect([name, w.notify.mock.calls.length]).toEqual([name, 0]);
         } else {
-          expect(w.notify).toHaveBeenCalledTimes(1);
+          // The owner reads the stop; every grant only that the run failed.
+          expect(w.notify).toHaveBeenCalledTimes(2);
           expect([name, (w.notify.mock.calls[0] as unknown as [{ title: string; body: string }])[0]])
-            .toEqual([name, { title, body: expect.stringMatching(STOPPED), taskId: expect.any(String), priority: 'high' }]);
+            .toEqual([name, { title, body: expect.stringMatching(STOPPED), taskId: expect.any(String), priority: 'high', audience: 'owner' }]);
+          expect([name, (w.notify.mock.calls[1] as unknown as [{ title: string; body: string }])[0]])
+            .toEqual([name, { title, body: WORKER_NOTICES.en.runEndForMandates('failed'), taskId: expect.any(String), priority: 'high', audience: 'all_mandates' }]);
         }
       } finally {
         undo();
@@ -1322,9 +1326,10 @@ describe('bulk_plan → trigger → worker tick → previewed', () => {
         await w.tick();
         expect(w.recordTaskRun.mock.calls[0]![1]).toBe(sentence);
         expect(w.recordTaskRun.mock.calls[0]![2]).toBe(status);
-        expect(w.notify).toHaveBeenCalledTimes(1);
+        expect(w.notify).toHaveBeenCalledTimes(2);
         const note = (w.notify.mock.calls[0] as unknown as [{ title: string; body: string }])[0];
-        expect(note).toMatchObject({ title, body: sentence });
+        expect(note).toMatchObject({ title, body: sentence, audience: 'owner' });
+        expect((w.notify.mock.calls[1] as unknown as [{ title: string; body: string }])[0]).toMatchObject({ title, audience: 'all_mandates' });
       } finally {
         restore();
       }

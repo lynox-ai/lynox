@@ -356,6 +356,27 @@ export function planMandate(a: PlanAuthorship): PlanMandate | undefined {
 }
 
 /**
+ * The one person with access an event's report goes to beside the owner: the mandate that created
+ * the trigger, by its grant id, while the owner has not taken that mark over. Only the owner hears
+ * it when another mandate changed the trigger since (a different grant id, not taken over), and
+ * whenever a mark cannot be read whole: a creator or editor tag without its grant id, a grant id
+ * without its tag, or an owner's copy of the creator mark that does not match it. Ids are compared,
+ * never tags: a tag names an address, which a new grant can carry again.
+ */
+export function eventMandate(a: PlanAuthorship): Extract<RequestPrincipal, { kind: 'mandate' }> | undefined {
+  const creatorId = a.created_mandate_id;
+  if (!isMandateTag(a.created_by) || typeof creatorId !== 'string' || creatorId === '') return undefined;
+  if (creatorCovered(a)) return undefined;
+  if ((a.covered_created_by ?? null) !== null || (a.covered_created_id ?? null) !== null || (a.covered_created_at ?? null) !== null) return undefined;
+  if ((a.mandate_editor ?? null) !== null || (a.mandate_editor_id ?? null) !== null) {
+    const editorId = a.mandate_editor_id;
+    if (!isMandateTag(a.mandate_editor) || typeof editorId !== 'string' || editorId === '') return undefined;
+    if (!editorCovered(a) && editorId !== creatorId) return undefined;
+  }
+  return mandateOfTag(a.created_by!, creatorId);
+}
+
+/**
  * Which mandates a plan's run depends on, and which of them it runs for. A schedule names one
  * mandate, the workflow it runs may name another; the run goes ahead only while EVERY one of them
  * is live, so a mandate whose access ended cannot keep acting through a plan someone else touched

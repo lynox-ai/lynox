@@ -208,6 +208,12 @@ export interface WorkerNotices {
    */
   memberEndForMandates(end: MemberEnd): string;
   /**
+   * Every grant's push of a run's end without member-connection lines: the same fixed beginning
+   * (`MemberEnd`) in place of the run's result, which the model words after what the run read, and
+   * that only the owner's devices read.
+   */
+  runEndForMandates(end: MemberEnd): string;
+  /**
    * The push title of a run that finished and noted member-connection lines, after its ⚠: the run
    * is over and nothing waits, so the title must not say it is paused (U-420). The note leads: it
    * alone tells this end from an interrupted one, and a phone cuts a title at its end. The note
@@ -541,6 +547,30 @@ const DE_WORKFLOW_STATUS: Readonly<Record<string, string>> = Object.freeze({
 const EN_LOG_NAMES_REASON = 'The lynox server log names the reason.';
 const DE_LOG_NAMES_REASON = 'Den Grund nennt das lynox-Server-Log.';
 
+/** How a run ended, as its class only (`MemberEnd`): the start of every grant's fixed run-end sentence. */
+const EN_RUN_ENDS: Readonly<Record<MemberEnd, string>> = Object.freeze({
+  finished: 'The run finished.',
+  stopped: 'The run was stopped.',
+  cost: 'The run reached its cost ceiling and stopped.',
+  turns: 'The run reached its turn limit and stopped.',
+  unanswered: 'A question of the run went unanswered, so it ended.',
+  failed: 'The run failed.',
+  timeout: 'The run exceeded its time limit and was cut off.',
+  interrupted: 'The run was interrupted.',
+  ended: 'The run ended.',
+});
+const DE_RUN_ENDS: Readonly<Record<MemberEnd, string>> = Object.freeze({
+  finished: 'Der Lauf ist fertig.',
+  stopped: 'Der Lauf wurde gestoppt.',
+  cost: 'Der Lauf hat seine Kostengrenze erreicht und ist angehalten.',
+  turns: 'Der Lauf hat sein Rundenlimit erreicht und ist angehalten.',
+  unanswered: 'Eine Frage des Laufs blieb unbeantwortet, darum ist er beendet.',
+  failed: 'Der Lauf ist fehlgeschlagen.',
+  timeout: 'Der Lauf hat sein Zeitlimit überschritten und wurde abgebrochen.',
+  interrupted: 'Der Lauf wurde unterbrochen.',
+  ended: 'Der Lauf ist beendet.',
+});
+
 const EN: WorkerNotices = Object.freeze({
   consentManyTitle: (count: number) => `⏸ ${String(count)} scheduled actions are waiting for your confirmation`,
   consentManyBody: 'They came due and have not run. Review each one under Automation › Triggers before you confirm it.',
@@ -552,17 +582,8 @@ const EN: WorkerNotices = Object.freeze({
   workflowStepIdReserved: (step: number) => `Step ${String(step)} of this workflow has a name lynox uses for something else, so the workflow did not run, and it will not run until that step is renamed or removed. Ask lynox in a chat to rename that step.`,
   stoppedWith: (message: string) => `Stopped on your instruction: ${message}`,
   stopped: 'Stopped on your instruction.',
-  memberEndForMandates: (end: MemberEnd) => `${({
-    finished: 'The run finished.',
-    stopped: 'The run was stopped.',
-    cost: 'The run reached its cost ceiling and stopped.',
-    turns: 'The run reached its turn limit and stopped.',
-    unanswered: 'A question of the run went unanswered, so it ended.',
-    failed: 'The run failed.',
-    timeout: 'The run exceeded its time limit and was cut off.',
-    interrupted: 'The run was interrupted.',
-    ended: 'The run ended.',
-  } satisfies Record<MemberEnd, string>)[end]} It was not allowed to use one of the connections, so its result may be incomplete. Contact the owner of this instance.`,
+  memberEndForMandates: (end: MemberEnd) => `${EN_RUN_ENDS[end]} It was not allowed to use one of the connections, so its result may be incomplete. Contact the owner of this instance.`,
+  runEndForMandates: (end: MemberEnd) => `${EN_RUN_ENDS[end]} Only the owner of this instance gets the result.`,
   titleWithNote: (name: string) => `With a note: ${name}`,
   unsharedChatPlan: 'Plan from an unshared chat',
   chipRunAgain: 'Run again',
@@ -758,17 +779,8 @@ const DE: WorkerNotices = Object.freeze({
   workflowStepIdReserved: (step: number) => `Schritt ${String(step)} dieses Workflows trägt einen Namen, den lynox für etwas anderes braucht. Darum lief der Workflow nicht, und er läuft erst wieder, wenn der Schritt anders heisst oder entfernt ist. Bitte lynox im Chat, diesen Schritt umzubenennen.`,
   stoppedWith: (message: string) => `Auf deine Anweisung gestoppt: ${message}`,
   stopped: 'Auf deine Anweisung gestoppt.',
-  memberEndForMandates: (end: MemberEnd) => `${({
-    finished: 'Der Lauf ist fertig.',
-    stopped: 'Der Lauf wurde gestoppt.',
-    cost: 'Der Lauf hat seine Kostengrenze erreicht und ist angehalten.',
-    turns: 'Der Lauf hat sein Rundenlimit erreicht und ist angehalten.',
-    unanswered: 'Eine Frage des Laufs blieb unbeantwortet, darum ist er beendet.',
-    failed: 'Der Lauf ist fehlgeschlagen.',
-    timeout: 'Der Lauf hat sein Zeitlimit überschritten und wurde abgebrochen.',
-    interrupted: 'Der Lauf wurde unterbrochen.',
-    ended: 'Der Lauf ist beendet.',
-  } satisfies Record<MemberEnd, string>)[end]} Eine Verbindung durfte er nicht nutzen, darum kann sein Ergebnis unvollständig sein. Wende dich an den Inhaber dieser Instanz.`,
+  memberEndForMandates: (end: MemberEnd) => `${DE_RUN_ENDS[end]} Eine Verbindung durfte er nicht nutzen, darum kann sein Ergebnis unvollständig sein. Wende dich an den Inhaber dieser Instanz.`,
+  runEndForMandates: (end: MemberEnd) => `${DE_RUN_ENDS[end]} Das Ergebnis bekommt nur der Inhaber dieser Instanz.`,
   titleWithNote: (name: string) => `Mit Hinweis: ${name}`,
   unsharedChatPlan: 'Plan aus einem nicht geteilten Chat',
   chipRunAgain: 'Erneut ausführen',

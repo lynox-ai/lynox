@@ -1401,8 +1401,11 @@ describe('WorkerLoop', () => {
       await (loop as unknown as { executeTask: (t: TriggerRecord, c: number | null, m?: HandRunMarker) => Promise<void> })
         .executeTask(task, null, loop.claimHandRunMinter()('po-1', ARNO));
       await vi.advanceTimersByTimeAsync(0);
-      const told = vi.mocked(router.notify).mock.calls.map(([m]) => m).filter((m) => m.body.includes(WORKER_NOTICES.en.planOfAnother));
-      expect(told.map((m) => m.audience)).toEqual([undefined]);
+      const sent = vi.mocked(router.notify).mock.calls.map(([m]) => m);
+      const told = sent.filter((m) => m.body.includes(WORKER_NOTICES.en.planOfAnother));
+      expect(told.map((m) => m.audience)).toEqual(['owner']);
+      // Every grant reads only that the run failed, in the fixed sentence.
+      expect(sent.filter((m) => m.audience === 'all_mandates').map((m) => m.body)).toEqual([WORKER_NOTICES.en.runEndForMandates('failed')]);
     });
 
     it('records an unwritable start as a member\'s start by hand without touching the schedule, and the schedule\'s own as before', async () => {
@@ -4390,8 +4393,10 @@ describe('WorkerLoop', () => {
       .executePipeline(task, ...NO_STOP())).resolves.toBeUndefined();
     // The record keeps the full refusal with its repair; no retry, which would meet the same refusal.
     expect(tm.recordTaskRun).toHaveBeenCalledWith('pipe-task-ref', expect.stringContaining('step #2 (steps[1].task): it refers to the output of step "s1"'), 'failed', { noRetry: true });
-    expect(router.notify).toHaveBeenCalledTimes(1);
-    expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ body: WORKER_NOTICES.de.workflowRefUnresolved(2) }));
+    // The owner reads the repair; every grant only that the run failed.
+    expect(router.notify).toHaveBeenCalledTimes(2);
+    expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ body: WORKER_NOTICES.de.workflowRefUnresolved(2), audience: 'owner' }));
+    expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ body: WORKER_NOTICES.de.runEndForMandates('failed'), audience: 'all_mandates' }));
     expect(WORKER_NOTICES.de.workflowRefUnresolved(2)).toBe('Schritt 2 dieses Workflows nutzt das Ergebnis eines Schritts, den er nicht liest. Darum lief der Workflow nicht. Bitte lynox im Chat, diesen Schritt zu reparieren.');
     expect(WORKER_NOTICES.en.workflowRefUnresolved(2)).toBe('Step 2 of this workflow uses the result of a step it does not read, so the workflow did not run. Ask lynox in a chat to fix that step.');
 
@@ -4486,8 +4491,9 @@ describe('WorkerLoop', () => {
       .executePipeline(task, ...NO_STOP())).resolves.toBeUndefined();
     // The record keeps the full refusal with its repair; no retry, which would meet the same refusal.
     expect(tm.recordTaskRun).toHaveBeenCalledWith('pipe-task-reserved', expect.stringContaining('step #1 (steps[0].id): "params", "__proto__" and "constructor" cannot be step ids'), 'failed', { noRetry: true });
-    expect(router.notify).toHaveBeenCalledTimes(1);
-    expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ body: WORKER_NOTICES.de.workflowStepIdReserved(1) }));
+    expect(router.notify).toHaveBeenCalledTimes(2);
+    expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ body: WORKER_NOTICES.de.workflowStepIdReserved(1), audience: 'owner' }));
+    expect(router.notify).toHaveBeenCalledWith(expect.objectContaining({ body: WORKER_NOTICES.de.runEndForMandates('failed'), audience: 'all_mandates' }));
     // No retry offer: the cause stays until the step changes.
     expect((router.notify as ReturnType<typeof vi.fn>).mock.calls[0]![0]).not.toHaveProperty('followUps');
     expect(WORKER_NOTICES.de.workflowStepIdReserved(1)).toBe('Schritt 1 dieses Workflows trägt einen Namen, den lynox für etwas anderes braucht. Darum lief der Workflow nicht, und er läuft erst wieder, wenn der Schritt anders heisst oder entfernt ist. Bitte lynox im Chat, diesen Schritt umzubenennen.');
@@ -7929,7 +7935,11 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     const loop = new WorkerLoop(engine, router, 60_000);
     await (loop as unknown as Exec).executeTask(task, null);
     expect(recorded(engine)).toEqual([['p-push', expect.stringContaining('whose access has ended'), 'stopped']]);
-    expect((router.notify as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBe(pushed ? 1 : 0);
+    const sent = (router.notify as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as { audience?: string; body: string });
+    // The owner reads the end; every grant only that the run was stopped.
+    expect(sent.filter((m) => m.audience === 'owner').length).toBe(pushed ? 1 : 0);
+    expect(sent.filter((m) => m.audience === 'all_mandates').map((m) => m.body)).toEqual(pushed ? [WORKER_NOTICES.en.runEndForMandates('stopped')] : []);
+    expect(sent.length).toBe(pushed ? 2 : 0);
   });
 
   it('a mandate\'s plan from before grant ids were recorded cannot be told live, so it does not run even while the mandate is', async () => {
@@ -7942,23 +7952,25 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     expect(recorded(engine)[0]?.[2]).toBe('stopped');
   });
   // ux Rest-P: what the worker pushes is said in the owner's language; what it compares stays stored as it is.
-  async function germanLoopFor(task: TriggerRecord, isLive: (id: string) => boolean, workflow?: unknown): Promise<{ loop: WorkerLoop; engine: Engine; bodies: () => string[] }> {
+  // `bodies`: what the owner reads; `grantBodies`: what every grant reads of the same end.
+  async function germanLoopFor(task: TriggerRecord, isLive: (id: string) => boolean, workflow?: unknown): Promise<{ loop: WorkerLoop; engine: Engine; bodies: () => string[]; grantBodies: () => string[] }> {
     const { engine } = await loopFor(task, isLive, workflow);
     const router = makeNotificationRouter();
     Object.assign(engine as unknown as Record<string, unknown>, { config: { language: 'de' }, getBulkLedger: () => null });
-    const bodies = (): string[] => vi.mocked(router.notify).mock.calls.map((c) => c[0].body);
-    return { loop: new WorkerLoop(engine, router, 60_000), engine, bodies };
+    const sent = (audience: string): string[] => vi.mocked(router.notify).mock.calls.map((c) => c[0]).filter((m) => m.audience === audience).map((m) => m.body);
+    return { loop: new WorkerLoop(engine, router, 60_000), engine, bodies: () => sent('owner'), grantBodies: () => sent('all_mandates') };
   }
 
   it('records a plan whose mandate ended as the stored sentence, and tells a German owner in German', async () => {
     vi.useRealTimers();
     const task = makeTask({ id: 'p-plan', effect: 'notify', created_by: EVA_TAG, ...STAMPED });
-    const { loop, engine, bodies } = await germanLoopFor(task, () => false);
+    const { loop, engine, bodies, grantBodies } = await germanLoopFor(task, () => false);
     vi.spyOn(loop as unknown as Spyable, 'executeReminder').mockResolvedValue(undefined);
     await (loop as unknown as Exec).executeTask(task, null);
     // Stored in English: the takeover and the next due time compare it (`plan-takeover.ts`).
     expect(recorded(engine)).toEqual([['p-plan', PLAN_ENDED_RESULT, 'stopped']]);
     expect(bodies()).toEqual(['Diesen Zeitplan oder seinen Workflow hat jemand eingerichtet oder geändert, dessen Zugang beendet ist; darum läuft er nicht.']);
+    expect(grantBodies()).toEqual(['Der Lauf wurde gestoppt. Das Ergebnis bekommt nur der Inhaber dieser Instanz.']);
   });
 
   it('tells a German owner of a workflow whose authorship cannot be read in German', async () => {

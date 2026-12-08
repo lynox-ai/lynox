@@ -85,6 +85,9 @@ function startedRun(targets = 1): string {
 // The loop the current tick runs, so a model stub can stop its task as the owner would.
 let liveLoop: WorkerLoop | undefined;
 
+/** The pushes {@link tick} saw addressed to `audience`, in their order. */
+const notesTo = (r: { notes: string[]; audiences: Array<string | undefined> }, audience: string): string[] => r.notes.filter((_, i) => r.audiences[i] === audience);
+
 async function tick(runId: string, hooks: unknown[] = [], language?: string, waitMs = 5_000, opts: { switchedOff?: boolean; byOperator?: boolean } = {}): Promise<{ records: string[]; notes: string[]; audiences: Array<string | undefined>; reArms: number }> {
   const records: string[] = [];
   const notes: string[] = [];
@@ -162,7 +165,11 @@ describe('bulk_judge through the worker: the language of its outcome (966)', () 
       content: [{ type: 'tool_use', id: 't', name: 'extract', input: { title: 'Kurzer Titel' } }],
       usage: { input_tokens: 100, output_tokens: 20 },
     });
-    const { records, notes } = await tick(startedRun(), [], 'de');
+    const r = await tick(startedRun(), [], 'de');
+    const { records } = r;
+    const notes = notesTo(r, 'owner');
+    // Every grant reads only that the run finished, under the same title.
+    expect(notesTo(r, 'all_mandates')).toEqual(['\u2713 Beurteilung fertig\nDer Lauf ist fertig. Das Ergebnis bekommt nur der Inhaber dieser Instanz.']);
     // The stub's verdict does not meet the run's schema, so the target counts as invalid; the
     // sentence around the counts is what this test is about.
     expect(records).toEqual(['Beurteilung fertig. Der Massenlauf wartet auf deine Prüfung. Beurteilt 0, ungültig 1, ohne Urteil 0 von 1 Zielen.']);
@@ -183,7 +190,9 @@ describe('bulk_judge through the worker: a run that is no longer its own', () =>
         usage: { input_tokens: 100, output_tokens: 20 },
       };
     };
-    const { records, notes } = await tick(id, [], 'de');
+    const r = await tick(id, [], 'de');
+    const { records } = r;
+    const notes = notesTo(r, 'owner');
     const de = 'An seiner Stelle wurde ein anderer Lauf mit Beurteilung gestartet. Dieser hat nichts geschrieben.';
     expect(records).toEqual([de]);
     expect(notes).toEqual([`\u23F9 Beurteilung gestoppt\n${de}`]);
@@ -287,7 +296,9 @@ describe('bulk_judge through the worker: a halt that did not take', () => {
       ledger.discardRun(id);
       throw Object.assign(new Error('400 invalid_request'), { status: 400 });
     };
-    const { records, notes } = await tick(id, [], 'de');
+    const r = await tick(id, [], 'de');
+    const { records } = r;
+    const notes = notesTo(r, 'owner');
     const de = 'Du hast diesen Lauf verworfen. lynox hat nichts geschrieben.';
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.discarded);
     expect(records).toEqual([de]);
@@ -415,7 +426,9 @@ describe('bulk_judge through the worker: what leaves as an error', () => {
     const id = startedRun();
     vi.spyOn(ledger, 'getRunForPreview').mockImplementation(() => { throw new Error(`SQLITE_CORRUPT near ${MARK}`); });
     vi.spyOn(ledger, 'haltPreview').mockImplementation(() => { throw new Error('SQLITE_BUSY'); });
-    const { records, notes } = await tick(id);
+    const r = await tick(id);
+    const { records } = r;
+    const notes = notesTo(r, 'owner');
     expect(records).toEqual(['Bulk judge stopped.']);
     await vi.waitFor(() => { if (notes.length === 0) throw new Error('not yet'); }, { timeout: 2_000, interval: 10 });
     expect(notes.map((n) => n.slice(n.indexOf('\n') + 1))).toEqual(['Bulk judge stopped.']);

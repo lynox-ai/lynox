@@ -945,11 +945,15 @@ describe('a mail_send follow-up is kept as the tool takes it', () => {
     expect(store.get(bad)!.executable).toBe(false);
   });
 
-  it('approvalFollowup keeps the fields the reader accepts and drops what it would refuse', () => {
+  it('approvalFollowup keeps the fields the reader accepts and drops what it would refuse or the send would not register', () => {
     expect(approvalFollowup({ reminder_in_days: 2, reason: 'r', type: 'custom' })).toEqual({ reminder_in_days: 2, reason: 'r', type: 'custom' });
     expect(approvalFollowup({ reminder_in_days: 2, reason: 'r', type: 'other' })).toEqual({ reminder_in_days: 2, reason: 'r' });
     expect(approvalFollowup({ reminder_in_days: '2', reason: 'r' })).toBeNull();
     expect(approvalFollowup({ reminder_in_days: 2 })).toBeNull();
+    // Nor one the approved send would register nothing for: no days ahead, endless or too many, no reason.
+    for (const days of [0, -1, Number.NaN, Infinity, 36_501, 1e9]) expect(approvalFollowup({ reminder_in_days: days, reason: 'r' }), String(days)).toBeNull();
+    expect(approvalFollowup({ reminder_in_days: 36_500, reason: 'r' })).toEqual({ reminder_in_days: 36_500, reason: 'r' });
+    expect(approvalFollowup({ reminder_in_days: 2, reason: '' })).toBeNull();
     expect(approvalFollowup(undefined)).toBeNull();
     expect(approvalFollowup(true)).toBeNull();
   });
