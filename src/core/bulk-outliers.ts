@@ -658,22 +658,32 @@ export function spreadDigest(result: OutlierResult): string {
   return digest;
 }
 
+/** The others of each spread line in the list's order, sorted once per result: a page reads them. */
+const sortedOthers = new WeakMap<SpreadMarker, { hosts: string[]; counts: number[] }>();
+
 /** The hosts of one group of a spread line, in the list's order: the rarest first, hosts added as often
- *  in the engine's order. Those that mark a row come in that order already. */
-function groupOf(s: SpreadMarker, group: SpreadGroup): { hosts: string[]; counts: number[] } {
+ *  in the engine's order. Those that mark a row come in that order already; the others are sorted once. */
+function groupOf(s: SpreadMarker, group: SpreadGroup): { hosts: readonly string[]; counts: readonly number[]; from: number; to: number } {
   const marked = Math.min(s.marked, s.hosts.length);
-  if (group === 'marked') return { hosts: s.hosts.slice(0, marked), counts: s.hostCounts.slice(0, marked) };
-  const order = s.hosts.slice(marked).map((h, i) => ({ h, n: s.hostCounts[marked + i] ?? 0, i }))
-    .sort((a, b) => a.n - b.n || a.i - b.i);
-  return { hosts: order.map((e) => e.h), counts: order.map((e) => e.n) };
+  if (group === 'marked') return { hosts: s.hosts, counts: s.hostCounts, from: 0, to: marked };
+  let others = sortedOthers.get(s);
+  if (others === undefined) {
+    const order = s.hosts.slice(marked).map((h, i) => ({ h, n: s.hostCounts[marked + i] ?? 0, i }))
+      .sort((a, b) => a.n - b.n || a.i - b.i);
+    others = { hosts: order.map((e) => e.h), counts: order.map((e) => e.n) };
+    sortedOthers.set(s, others);
+  }
+  return { ...others, from: 0, to: others.hosts.length };
 }
 
 /** A page of one group of a spread line's hosts, or null where the result has no such line. */
 export function spreadHostPage(result: OutlierResult, kind: MarkerKind, group: SpreadGroup, offset: number, limit: number): SpreadHostPage | null {
   const s = result.spread.find((x) => x.kind === kind);
   if (s === undefined) return null;
-  const all = groupOf(s, group);
-  return { hosts: all.hosts.slice(offset, offset + limit), counts: all.counts.slice(offset, offset + limit), offset, total: all.hosts.length };
+  const g = groupOf(s, group);
+  const start = Math.min(g.from + offset, g.to);
+  const end = Math.min(start + limit, g.to);
+  return { hosts: g.hosts.slice(start, end), counts: g.counts.slice(start, end), offset, total: g.to - g.from };
 }
 
 /** The result as the run view gets it: each line's hosts cut to what the view shows before a button. */

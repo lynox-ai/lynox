@@ -344,6 +344,28 @@ describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
     engineDb.getDb().prepare('UPDATE bulk_targets SET judged_at = NULL WHERE run_id = ? AND seq = (SELECT MIN(seq) FROM bulk_targets WHERE run_id = ?)').run(id, id);
     expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
     expect(ledger.heldJudgeOutliersOf('no-such-run')).toBeNull();
+    // Another rule since: the held marks are not the run's either.
+    const again = ledger.judgeOutliersOf(id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBe(again);
+    await again;
+    engineDb.getDb().prepare('UPDATE bulk_runs SET judge_rule_hash = ? WHERE id = ?').run('another-rule', id);
+    expect(ledger.heldJudgeOutliersOf(id)).toBeNull();
+  });
+
+  it('holds the marks of the eight runs looked at last, a page read counting as a look', async () => {
+    seed();
+    const ids: string[] = [];
+    for (let i = 0; i < 10; i++) ids.push(await plan(skus));
+    for (const id of ids.slice(0, 8)) await ledger.judgeOutliersOf(id);
+    // The first run is looked at again, by the view and by a page: it is not the one that goes.
+    await ledger.judgeOutliersOf(ids[0]!);
+    await ledger.judgeOutliersOf(ids[8]!);
+    expect(ledger.heldJudgeOutliersOf(ids[0]!)).not.toBeNull();
+    expect(ledger.heldJudgeOutliersOf(ids[1]!)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf(ids[2]!)).not.toBeNull();
+    await ledger.judgeOutliersOf(ids[9]!);
+    expect(ledger.heldJudgeOutliersOf(ids[3]!)).toBeNull();
+    expect(ledger.heldJudgeOutliersOf(ids[0]!)).not.toBeNull();
   });
 
   it('reads a run whose markup costs more than its length in parts by time, letting other work run', async () => {

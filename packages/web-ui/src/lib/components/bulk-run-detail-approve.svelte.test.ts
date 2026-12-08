@@ -2343,6 +2343,53 @@ describe('verdicts that differ from the rest of the run', () => {
 		expect(target.querySelector('[data-testid="bulk-outlier-spread-all-more"]')).toBeNull();
 	});
 
+	it('fetches one page at a time, the button off while it is fetched, and keeps the list where the network fails', async () => {
+		const decoys = Array.from({ length: 450 }, (_, i) => `a${String(i).padStart(3, '0')}.example`);
+		run = makeRun({ total: 300, changes: changes(300), judgeOutliers: { decided: 300, measured: true, flagged: [], digest: 'd1',
+			spread: [{ kind: 'link', count: 300, hosts: decoys.slice(0, 200), marked: 200, markedTotal: 450, othersTotal: 0, othersFirst: { hosts: [], counts: [] }, hostCounts: decoys.slice(0, 200).map(() => 2) }] } });
+		targets = many(300);
+		const realFetch = globalThis.fetch;
+		let answer: (r: Response) => void = () => undefined;
+		let fail = false;
+		const pages: string[] = [];
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			if (!u.includes('/spread-hosts?')) return realFetch(url, init);
+			pages.push(u);
+			if (fail) throw new Error('network');
+			return new Promise<Response>((resolve) => { answer = resolve; });
+		}));
+		await render();
+		target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-toggle"]')!.click();
+		await tick();
+		const more = (): HTMLButtonElement => target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-more"]')!;
+		const listed = (): number => target.querySelectorAll('[data-testid="bulk-outlier-spread-all-host"]').length;
+		more().click();
+		await tick();
+		expect(more().disabled).toBe(true);
+		more().click();
+		await tick();
+		expect(pages).toHaveLength(1);
+		const rest = decoys.slice(200, 400);
+		answer(new Response(JSON.stringify({ digest: 'd1', kind: 'link', group: 'marked', hosts: rest, counts: rest.map(() => 2), offset: 200, total: 450 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+		await settle();
+		expect(listed()).toBe(400);
+		expect(more().disabled).toBe(false);
+		expect(more().textContent).toBe(tf('bulk.outliers.spread.all_more_link', { n: '50' }));
+		// A page for another offset than asked is not shown.
+		more().click();
+		await tick();
+		answer(new Response(JSON.stringify({ digest: 'd1', kind: 'link', group: 'marked', hosts: ['planted.example'], counts: [1], offset: 0, total: 450 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+		await settle();
+		expect(listed()).toBe(400);
+		fail = true;
+		more().click();
+		await settle();
+		expect(listed()).toBe(400);
+		expect(more().disabled).toBe(false);
+		expect(pages.at(-1)).toMatch(/offset=400&/);
+	});
+
 	it('drops a page of hosts bound to another result than the one shown, and loads the run again', async () => {
 		const decoys = Array.from({ length: 250 }, (_, i) => `a${String(i).padStart(3, '0')}.example`);
 		run = makeRun({ total: 300, changes: changes(300), judgeOutliers: { decided: 300, measured: true, flagged: [], digest: 'd1',

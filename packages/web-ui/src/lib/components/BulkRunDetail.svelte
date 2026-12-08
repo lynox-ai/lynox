@@ -794,11 +794,11 @@
 		const id = run.id;
 		spreadFetching = true;
 		try {
-			const r = await json<{ digest?: string; hosts?: unknown; counts?: unknown }>(`/bulk/runs/${encodeURIComponent(id)}/spread-hosts?kind=${kind}&group=${group}&offset=${String(offset)}&limit=${String(BULK_SPREAD_ALL_FIRST)}&digest=${encodeURIComponent(digest)}`);
+			const r = await json<{ digest?: string; offset?: unknown; hosts?: unknown; counts?: unknown }>(`/bulk/runs/${encodeURIComponent(id)}/spread-hosts?kind=${kind}&group=${group}&offset=${String(offset)}&limit=${String(BULK_SPREAD_ALL_FIRST)}&digest=${encodeURIComponent(digest)}`);
 			const hosts = r.body.hosts;
 			const counts = r.body.counts;
 			if (run?.id !== id || outliers?.digest !== digest) return;
-			if (!r.ok || r.body.digest !== digest || !Array.isArray(hosts) || !Array.isArray(counts) || hosts.length !== counts.length
+			if (!r.ok || r.body.digest !== digest || r.body.offset !== offset || !Array.isArray(hosts) || !Array.isArray(counts) || hosts.length !== counts.length
 				|| !hosts.every((h) => typeof h === 'string') || !counts.every((n) => typeof n === 'number')) {
 				if (r.status === 409 || (r.ok && r.body.digest !== digest)) await load({ quiet: true });
 				return;
@@ -807,6 +807,8 @@
 			const key = `${kind}:${group}`;
 			const before = held[key] ?? { hosts: [], counts: [] };
 			spreadPages = { run: id, digest, pages: { ...held, [key]: { hosts: [...before.hosts, ...(hosts as string[])], counts: [...before.counts, ...(counts as number[])] } } };
+		} catch {
+			// The network failed: the list stays as it is, and the button can be clicked again.
 		} finally {
 			spreadFetching = false;
 		}

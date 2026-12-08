@@ -15886,6 +15886,17 @@ describe('LynoxHTTPApi', () => {
           }
         });
 
+        it('serves a page from what the run view computed, and none once a verdict came since', async () => {
+          const id = previewed();
+          const shown = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as { judgeOutliers: { digest: string; spread: unknown[] } };
+          expect(shown.judgeOutliers.spread).toEqual([]);
+          // Held from the view: the run has no link line, so the page names none (not 409).
+          const none = await page(id, `kind=link&group=marked&digest=${shown.judgeOutliers.digest}`);
+          expect(none.status).toBe(404);
+          bulkDb.getDb().prepare('UPDATE bulk_targets SET judged_at = ? WHERE run_id = ?').run(new Date().toISOString(), id);
+          expect((await page(id, `kind=link&group=marked&digest=${shown.judgeOutliers.digest}`)).status).toBe(409);
+        });
+
         it('stands behind the same door as the run view: the same scope and stance', () => {
           const row = (path: string) => api.routeStancesForTesting().find((r) => r.method === 'GET' && r.path === path);
           const view = row('/api/bulk/runs/:id');

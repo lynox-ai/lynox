@@ -2108,13 +2108,17 @@ export class BulkLedger {
     if (run === undefined || run.judge_rule === null) return Promise.resolve(null);
     const key = this.outlierKeyOf(runId, run);
     const held = this.outlierCache.get(runId);
-    if (held !== undefined && held.key === key) return held.result;
-    const result = this.computeJudgeOutliers(runId, run);
+    // A run looked at again moves to the back: the one nobody looked at longest goes first.
     this.outlierCache.delete(runId);
+    if (held !== undefined && held.key === key) {
+      this.outlierCache.set(runId, held);
+      return held.result;
+    }
+    const result = this.computeJudgeOutliers(runId, run);
     this.outlierCache.set(runId, { key, result });
     // A failed reading is not held: the next caller tries again.
     result.catch(() => { if (this.outlierCache.get(runId)?.result === result) this.outlierCache.delete(runId); });
-    // A few runs at most are approved at a time; the oldest goes first.
+    // A few runs at most are approved at a time; the one looked at longest ago goes first.
     if (this.outlierCache.size > 8) this.outlierCache.delete(this.outlierCache.keys().next().value!);
     return result;
   }
@@ -2128,7 +2132,11 @@ export class BulkLedger {
     const run = this.runRow(runId);
     if (run === undefined || run.judge_rule === null) return null;
     const held = this.outlierCache.get(runId);
-    return held !== undefined && held.key === this.outlierKeyOf(runId, run) ? held.result : null;
+    if (held === undefined || held.key !== this.outlierKeyOf(runId, run)) return null;
+    // A page read is a look at the run too: it moves to the back.
+    this.outlierCache.delete(runId);
+    this.outlierCache.set(runId, held);
+    return held.result;
   }
 
   /** The key a run's outliers are held under: how many verdicts are decided, and the rule they follow. */
