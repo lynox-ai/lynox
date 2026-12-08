@@ -50,7 +50,7 @@ import { OWNER_PRINCIPAL, isOwnerPrincipal, principalTag, type RequestPrincipal,
 import { ownersCleanBatch } from '../../core/owner-clean-batch.js';
 import { OAUTH_CONNECT_PATH } from '../../core/oauth-connect-path.js';
 import { noteMemberRefusal, refuseMemberConnection, refuseSharedRefresh } from '../../core/member-connection-notes.js';
-import { ERASURE_DEADLINE_MS, PROVIDER_HOLD_MS, erasureOnDeleteEnabled } from '../../core/connection-erasure.js';
+import { ERASURE_DEADLINE_MS, PROVIDER_HOLD_MS, erasureOnDeleteEnabled, mayCancelProviderErasure } from '../../core/connection-erasure.js';
 import { connectionWaits, ownerSaveHeldByMemberConnection, credentialEndpoints, credentialHosts, hiddenFromProfile, lapsedSlot, sharesAnotherGrant, sharedGrantOwner, releaseBoundFields, releaseSettingsLines, mandateMayConnect, mayServeAsClientId, occupiedTokenSlots, releaseBinding, releaseObstacle, releaseState, secretBearingNames, secretsForProfile, sendRole, sendSlots, slotMayReach, slotsToClearBeforeSave, unboundName, unboundNameText, withheldFrom, withheldText, type BindingCtx, type ReadCtx, type ReleaseObstacle, settingsVersion, bindingOf, clientIdCredentialReader } from '../../core/profile-secret-view.js';
 import { bindingQuestion, hasInvisibleCharacters } from '../../core/vault-name-bindings.js';
 import type { ReleaseAsk } from '../../core/secret-releases.js';
@@ -4025,8 +4025,11 @@ ${draftJson}
             return `Token exchange failed with HTTP ${exchanged.status}: the provider refused the refresh token read from "${refreshKey}" as revoked, but storing that verdict failed (${reason}), so nothing was recorded. Do not call fetch_token again unchanged: check the profile with api_setup first. ${responseBody}`;
           }
           // An erasure the refusal started is named with its dates, so a chat that never opens the
-          // API page still learns of it.
-          const scheduled = recordKind === 'erasure' ? ` ${scheduledErasureText(refusedAt)}` : '';
+          // API page still learns of it. Who may stop it is the cancel rule itself, asked of this
+          // run's principal and the grant the refusal was recorded on (the one the profile holds).
+          const scheduled = recordKind === 'erasure'
+            ? ` ${scheduledErasureText(refusedAt, mayCancelProviderErasure(agent.principal, apiStore?.get(input.id)?.oauth_grant))}`
+            : '';
           return `${revokedGrantMessage(input.id, refreshKey, refreshTokenKey(input.id), undefined, tokenPreset !== undefined)}${scheduled}\n\n${responseBody}`;
         }
         if (kind === 'client-misconfigured') {
@@ -4560,10 +4563,16 @@ export function connectOpensLine(host: string, pageWrites: readonly string[], he
 }
 
 /**
- * The sentence `fetch_token` adds when a provider's refusal started an erasure: the two dates of
- * the record, as `YYYY-MM-DD`, and that a new consent before the first one cancels it.
+ * The sentences `fetch_token` adds when a provider's refusal started an erasure: the two dates of
+ * the record, as `YYYY-MM-DD`, in the API page's terms, and who can stop it before the first one.
+ * `readerMayCancel` is `mayCancelProviderErasure` for the run's principal and the refused grant,
+ * the rule a new consent is held to: a reply may reach the run of a mandate on the owner's grant,
+ * whose new sign-in cancels nothing, and that run is told so.
  */
-export function scheduledErasureText(refusedAt: Date): string {
+export function scheduledErasureText(refusedAt: Date, readerMayCancel: boolean): string {
   const day = (ms: number): string => new Date(refusedAt.getTime() + ms).toISOString().slice(0, 10);
-  return `The provider rejected the stored grant, so an erasure of the calls recorded over this connection is scheduled: no earlier than ${day(PROVIDER_HOLD_MS)} and no later than ${day(ERASURE_DEADLINE_MS)}. A new consent by the owner before ${day(PROVIDER_HOLD_MS)} cancels it.`;
+  const stop = readerMayCancel
+    ? `The user can stop this before ${day(PROVIDER_HOLD_MS)} by connecting the profile again and signing in to the provider.`
+    : `The owner of this instance can stop this before ${day(PROVIDER_HOLD_MS)} by connecting the profile again and signing in to the provider. A new sign-in by the user does not stop it.`;
+  return `The provider rejected the stored grant, so lynox will delete part of what it exchanged with the provider over this connection from the history of the runs: no earlier than ${day(PROVIDER_HOLD_MS)} and no later than ${day(ERASURE_DEADLINE_MS)}. ${stop}`;
 }
