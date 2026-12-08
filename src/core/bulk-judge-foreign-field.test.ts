@@ -75,6 +75,8 @@ describe('a second-envelope verdict with a field outside the schema refuses the 
     expect(foreignFieldRefusal(order, { customer_note: 'neu', status: 'completed' }, rule)).toBe('effect_field');
     expect(foreignFieldRefusal(order, { customer_note: 'neu', status: { a: 1 } }, rule)).toBe('field_not_scalar');
     expect(foreignFieldRefusal(order, { customer_note: 'neu', note: 'x' }, rule)).toBe('verdict_invalid');
+    expect(foreignFieldRefusal(order, { customer_note: 'neu', constructor: 'x' }, rule), 'a prototype name is no field of the schema').toBe('verdict_invalid');
+    expect(foreignFieldRefusal(order, { customer_note: 'neu', Customer_Note: 'x' }, rule), 'a field name in other casing is another field').toBe('verdict_invalid');
     expect(foreignFieldRefusal(order, { customer_note: 'neu' }, rule)).toBeNull();
     expect(foreignFieldRefusal(order, {}, rule)).toBeNull();
   });
