@@ -4272,11 +4272,12 @@ describe('an external run never creates', () => {
 describe('the first judged run on a host and form', () => {
   /** A judged run over `n` products of the shop, read and judged (by hand, without a model call),
    *  standing previewed. With `host`, a run planned for that host instead. */
-  async function judgedRun(n: number, s: Shop, opts: { kind?: string } = {}): Promise<string> {
+  async function judgedRun(n: number, s: Shop, opts: { kind?: string; reversed?: boolean } = {}): Promise<string> {
     const kind = opts.kind ?? 'products';
     for (let i = 0; i < n; i++) s.items.set(`/${kind}/${String(i)}`, { id: i, title: `Item ${String(i)}`, price: '12.00', updated_at: 't0' });
     const at = (i: number): string => `https://${HOST}/${kind}/${String(i)}`;
     const keys = Array.from({ length: n }, (_, i) => at(i));
+    if (opts.reversed === true) keys.reverse();
     const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
     const targets = planExternal(keys.map((target) => ({ target, after: judgeTemplate(rule) })), HOST, detectSecretInContent);
     const contract = mintBulkContract(HOST, keys);
@@ -4578,10 +4579,12 @@ describe('the first judged run on a host and form', () => {
       expect(sampled(small)).toEqual(allSeqs(10));
     });
 
-    it('ranks by the keyed hash over the verdicts the judging ended with, not by the run', async () => {
+    it('ranks each target by the keyed hash over the verdicts the judging ended with, not by the run', async () => {
       const later = await judgedRun(60, s);
+      const keyOf = new Map((engineDb.getDb().prepare('SELECT seq, target_key FROM bulk_targets WHERE run_id = ?').all(later) as { seq: number; target_key: string }[])
+        .map((r) => [r.seq, engineDb.dec(r.target_key)]));
       const rank = (hash: string): number[] => allSeqs(60)
-        .map((seq) => ({ seq, r: engineDb.keyedHash(['bulk-sample', hash, String(seq)]) }))
+        .map((seq) => ({ seq, r: engineDb.keyedHash(['bulk-sample', hash, keyOf.get(seq)!]) }))
         .sort((x, y) => (x.r < y.r ? -1 : 1)).slice(0, 30).map((x) => x.seq).sort((x, y) => x - y);
       const judged = ruleHashOf(later);
       const before = sampled(later);
@@ -4659,6 +4662,64 @@ describe('the first judged run on a host and form', () => {
       const marks = await restarted.judgeOutliersOf(later);
       expect(marks).not.toBeNull();
       expect(restarted.approve(later, { checksum: restarted.computeChecksum(later)!, marked: marks!.flagged.map((f) => f.seq) }).ok).toBe(true);
+    });
+
+    it('draws the same targets for the same run planned again in another order', async () => {
+      const keysOf = (runId: string): string[] => {
+        const seqs = new Set(sampled(runId));
+        return (engineDb.getDb().prepare('SELECT seq, target_key FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(runId) as { seq: number; target_key: string }[])
+          .filter((r) => seqs.has(r.seq)).map((r) => engineDb.dec(r.target_key)).sort();
+      };
+      const first = await judgedRun(60, s);
+      const drawn = keysOf(first);
+      expect(drawn).toHaveLength(30);
+      expect(ledger.discardRun(first)).toBe(true);
+      const again = await judgedRun(60, s, { reversed: true });
+      expect(ruleHashOf(again)).toBe(ruleHashOf(first));
+      // The order moved every target to another seq; the sample stays on the same targets.
+      expect(keysOf(again)).toEqual(drawn);
+    });
+
+    it('asks a resume that writes past the approval for the sample, when the host was covered since', async () => {
+      // The host's first run, approved within 50 and not yet seen in full: the next run is not covered.
+      const first = await judgedRun(3, s);
+      expect(approve(first).ok).toBe(true);
+      const later = await judgedRun(60, s);
+      expect(ledger.sampleRequired(later)).toBe(false);
+      expect(ledger.approve(later, { checksum: ledger.computeChecksum(later)!, maxTargets: 1 }).ok).toBe(true);
+      // The first run is seen in full now: the host is covered, and the later run needs its sample.
+      expect(ledger.markSeen(first, allSeqs(3)).ok).toBe(true);
+      expect(ledger.sampleRequired(later)).toBe(true);
+      expect(ledger.sampleRequiredForResume(later, 60)).toBe(true);
+      expect(ledger.sampleRequiredForResume(later, 1)).toBe(false);
+      const checksum = ledger.computeChecksum(later)!;
+      expect(ledger.resume(later, { checksum, maxTargets: 60 })).toEqual({ ok: false, reason: 'outliers_unknown' });
+      const drawn = sampled(later);
+      expect(ledger.resume(later, { checksum, maxTargets: 60, marked: [] })).toEqual({ ok: false, reason: 'sample_unseen', sample: { seqs: drawn, seen: 0, total: 30 } });
+      // A resume that keeps the cap asks for nothing.
+      expect(ledger.resume(later, { checksum, maxTargets: 1 }).ok).toBe(true);
+      expect(ledger.markSeen(later, drawn).ok).toBe(true);
+      expect(ledger.resume(later, { checksum, maxTargets: 60, marked: [] }).ok).toBe(true);
+    });
+
+    it('asks every run whose write form the engine cannot name for its sample, first run or not', async () => {
+      const run = await judgedRun(5, s);
+      engineDb.getDb().prepare('UPDATE bulk_runs SET contract_json = NULL WHERE id = ?').run(run);
+      expect(ledger.writeKeysOfRun(run)).toMatchObject({ method: null });
+      expect(ledger.sampleRequired(run)).toBe(true);
+      // For its probe: one target, as a run of an unnamed form is approved.
+      const asIs = () => ledger.approve(run, { checksum: ledger.computeChecksum(run)!, marked: [], unmeasuredConfirmed: true, maxTargets: 1 });
+      expect(asIs()).toMatchObject({ ok: false, reason: 'sample_unseen', sample: { seen: 0, total: 5 } });
+      expect(ledger.markSeen(run, allSeqs(5)).ok).toBe(true);
+      expect(asIs().ok).toBe(true);
+    });
+
+    it('holds the marks for an answer that cannot wait only once they are computed', async () => {
+      const later = await judgedRun(5, s);
+      const fresh = new BulkLedger(engineDb, null);
+      expect(fresh.markedVerdictsHeld(later)).toBeUndefined();
+      const marks = await fresh.judgeOutliersOf(later);
+      expect(fresh.markedVerdictsHeld(later)).toEqual(marks!.flagged.map((f) => f.seq));
     });
 
     it('does not ask an undo for a sample', async () => {

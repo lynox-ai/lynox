@@ -306,6 +306,8 @@
 				|| (r.body.hiddenAddsTargets ?? 0) > 0
 				// So does one with a field that could not be checked for them: its sentence stands under it.
 				|| (r.body.hiddenUncheckedTargets ?? 0) > 0
+				// So does one whose sample is still to be seen, at the probe too: it stands first in the list.
+				|| bulkSampleOpen(r.body.judgeSample)
 				// So does one halted on its failures while the page may still offer the step to check the
 				// targets with an error: it stands only where one is marked, and a marked one may lie past
 				// the first page. A run that ended keeps its halt but offers no step, and opens on the
@@ -868,8 +870,9 @@
 	// A judged run's verdicts that differ from the rest of it: listed first, each with its reasons, and
 	// a line over the list that says this is a reading order, not a check (U-387).
 	const outliers = $derived(approving ? run?.judgeOutliers ?? null : null);
-	// The sample the approval waits for, only while the run can be approved.
-	const sample = $derived(approving ? run?.judgeSample ?? null : null);
+	// The sample the approval waits for, and a probe's continuation past it: the engine serves it
+	// only to the owner and only while the run can be approved or written on.
+	const sample = $derived(run !== null && run.kind === 'apply' && (run.phase === 'previewed' || run.phase === 'approved' || run.phase === 'writing') ? run.judgeSample ?? null : null);
 	const sampleSeqs = $derived(new Set(sample?.seqs ?? []));
 	const sampleOpen = $derived(bulkSampleOpen(sample));
 	// The verdicts the approval waits for first (marked ones first among them), then the rest.
@@ -1191,7 +1194,8 @@
 												{@const n = sameValue.get(target.seq) ?? 0}
 												<span class="ml-1 inline-block rounded-full bg-warning/15 border border-warning/40 px-1.5 text-[11px] text-warning" data-testid="bulk-same-value">{n === 1 ? t('bulk.target.same_value_one') : tf('bulk.target.same_value', { n: String(n) })}</span>
 											{/if}
-											{#if sampleSeqs.has(target.seq)}
+											<!-- A marked verdict carries its own reason; the others of the sample say they were drawn. -->
+											{#if sampleSeqs.has(target.seq) && !outlierReasons.has(target.seq)}
 												<span class="ml-1 inline-block whitespace-nowrap rounded-full bg-bg-muted border border-border px-1.5 text-[11px] text-text-subtle" data-testid="bulk-sampled">{t('bulk.target.sampled')}</span>
 											{/if}
 											{#each outlierReasons.get(target.seq) ?? [] as reason (reason)}
@@ -1553,7 +1557,7 @@
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btnPrimary} bind:this={approveButton}
 							disabled={busy || hopelessReason !== null || sampleOpen || (run.writeForm === 'unmeasured' && !unmeasuredOk)}
-							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : sampleOpen ? 'bulk-approve-sample-first' : run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : undefined}
+							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}
 							onclick={() => approve(host !== null && !run!.probeConfirmed)}>
 							{host !== null && !run.probeConfirmed ? t(bulkWriting(run) === 1 ? 'bulk.approve.write_only' : 'bulk.approve.write_one') : t('bulk.approve.approve')}
 						</button>
@@ -1561,10 +1565,13 @@
 					</div>
 					{#if hopelessReason !== null}
 						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}</p>
-					{:else if sampleOpen && sample !== null}
-						<p id="bulk-approve-sample-first" class="text-xs text-text-subtle" data-testid="bulk-approve-sample-first">{tf('bulk.approve.sample_first', { m: String(sample.total) })}</p>
-					{:else if run.writeForm === 'unmeasured' && !unmeasuredOk}
-						<p id="bulk-approve-confirm-first" class="text-xs text-text-subtle">{t('bulk.approve.confirm_first')}</p>
+					{:else}
+						{#if sampleOpen && sample !== null}
+							<p id="bulk-approve-sample-first" class="text-xs text-text-subtle" data-testid="bulk-approve-sample-first">{tf('bulk.approve.sample_first', { m: String(sample.total) })}</p>
+						{/if}
+						{#if run.writeForm === 'unmeasured' && !unmeasuredOk}
+							<p id="bulk-approve-confirm-first" class="text-xs text-text-subtle">{t('bulk.approve.confirm_first')}</p>
+						{/if}
 					{/if}
 					{/if}
 				</div>
@@ -1586,16 +1593,22 @@
 						<span data-testid="bulk-probe-confirm">{@render placed(run.probe.fields.length > 0 ? 'bulk.probe.confirm' : 'bulk.probe.confirm_whole')}{#if run.probe.widens === true}{SENTENCE_GAP}{@render placed('bulk.probe.confirm_measured')}{/if}</span>
 					</label>
 					{@render judgeSeenLine()}
+					{#if sample !== null && sample.total > 0}
+						<p class="text-sm rounded-[var(--radius-sm)] {sampleOpen ? 'bg-warning/10 border border-warning/30' : 'bg-bg-muted border border-border'} px-3 py-2" data-testid="bulk-sample">{tf('bulk.probe.sample', { n: String(sample.seen), m: String(sample.total) })}</p>
+					{/if}
 					<label class="flex items-center gap-2 text-sm">
 						{t('bulk.probe.in_total')}
 						<input type="number" class={inputClass} min="1" max={bulkApproveMost(run)} bind:value={maxTargets} />
 						{t('bulk.probe.targets')}
 					</label>
 					<div class="flex flex-wrap gap-2">
-						<button type="button" class={btnPrimary} disabled={busy || !probeOk || hopelessReason !== null}
-							aria-describedby={hopelessReason !== null ? 'bulk-probe-hopeless' : undefined} onclick={confirmProbeAndResume}>{t('bulk.probe.continue')}</button>
+						<button type="button" class={btnPrimary} disabled={busy || !probeOk || hopelessReason !== null || sampleOpen}
+							aria-describedby={hopelessReason !== null ? 'bulk-probe-hopeless' : sampleOpen ? 'bulk-probe-sample-first' : undefined} onclick={confirmProbeAndResume}>{t('bulk.probe.continue')}</button>
 						<button type="button" class={btnPlain} disabled={busy} onclick={planUndo}>{t('bulk.probe.undo_one')}</button>
 					</div>
+					{#if hopelessReason === null && sampleOpen && sample !== null}
+						<p id="bulk-probe-sample-first" class="text-xs text-text-subtle" data-testid="bulk-probe-sample-first">{tf('bulk.probe.sample_first', { m: String(sample.total) })}</p>
+					{/if}
 					{#if hopelessReason !== null}
 						<p id="bulk-probe-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-probe-hopeless">{hopelessReason}</p>
 					{/if}

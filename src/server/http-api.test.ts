@@ -16368,6 +16368,108 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    it('reads the marks after the wait for them, so a planner whose access ended meanwhile is refused', async () => {
+      const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+      let release!: () => void;
+      const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf').mockReturnValue(new Promise((resolve) => {
+        release = () => { resolve({ decided: 3, measured: true, flagged: [], spread: [] }); };
+      }));
+      let ended = false;
+      const planner = vi.spyOn(bulkLedger, 'endIfPlannerEnded').mockImplementation(() => ended);
+      const approve = vi.spyOn(bulkLedger, 'approve');
+      try {
+        const answer = jsonFetch('/api/bulk/runs/no-such-run/approve', { method: 'POST', body: JSON.stringify({ checksum: 'c' }) });
+        await vi.waitFor(() => { expect(outliers).toHaveBeenCalled(); });
+        // The access ends while the marks are read.
+        ended = true;
+        release();
+        const refused = await answer;
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'mandate_ended' });
+        expect(approve).not.toHaveBeenCalled();
+      } finally {
+        required.mockRestore(); outliers.mockRestore(); planner.mockRestore(); approve.mockRestore();
+      }
+    });
+
+    it('resumes a run past its approval against the marks the engine computed, and refuses without them', async () => {
+      const required = vi.spyOn(bulkLedger, 'sampleRequiredForResume').mockReturnValue(true);
+      const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+      const resume = vi.spyOn(bulkLedger, 'resume').mockImplementation((_id, p) =>
+        p.marked === undefined ? { ok: false, reason: 'outliers_unknown' } : { ok: false, reason: 'sample_unseen', sample: { seqs: [7], seen: 0, total: 1 } });
+      const send = (): Promise<Response> => jsonFetch('/api/bulk/runs/no-such-run/resume', { method: 'POST', body: JSON.stringify({ checksum: 'c', maxTargets: 60, marked: [99] }) });
+      try {
+        outliers.mockResolvedValue({ decided: 40, measured: true, flagged: [{ seq: 7, reasons: [] }], spread: [] });
+        const refused = await send();
+        expect(resume.mock.calls.at(-1)![1].marked).toEqual([7]);
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'sample_unseen', sample: { seqs: [7], seen: 0, total: 1 } });
+        outliers.mockRejectedValue(new Error('reading failed'));
+        const unknown = await send();
+        expect(resume.mock.calls.at(-1)![1].marked).toBeUndefined();
+        expect(unknown.status).toBe(503);
+        // A resume that keeps the cap reads no marks.
+        required.mockReturnValue(false);
+        outliers.mockClear();
+        await send();
+        expect(outliers).not.toHaveBeenCalled();
+      } finally {
+        required.mockRestore(); outliers.mockRestore(); resume.mockRestore();
+      }
+    });
+
+    describe('the sample of a run with marks not yet in, and for a reader with delegated access', () => {
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      let cookieResolver: Resolver;
+      beforeEach(() => { cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver; });
+      afterEach(() => { api.setPrincipalResolverForTesting(cookieResolver); });
+      /** A judged run of 40 on a host, every target judged, standing previewed. */
+      function judgedRun(): string {
+        const host = 'shop.example.com';
+        const keys = Array.from({ length: 40 }, (_, i) => `https://${host}/products/${String(i)}`);
+        const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
+        const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, judge: rule, targets: keys.map((key) => ({ key, after: judgeTemplate(rule) })), contract: mintBulkContract(host, keys) });
+        if (!planned.ok) throw new Error('not planned');
+        const id = planned.status.id;
+        expect(bulkLedger.resumePreview(id, Date.now(), { judgeRuleHash: bulkLedger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+        for (let seq = 0; seq < keys.length; seq++) {
+          bulkLedger.recordRead(id, seq, { before: { price: '2' } });
+          expect(bulkLedger.claimJudge(id, seq, 't', Date.now(), 60_000)).toBe(true);
+          expect(bulkLedger.recordJudgement(id, seq, 't', { after: { price: '3' } })).toBe(true);
+        }
+        expect(bulkLedger.finishJudge(id)).toBe(true);
+        return id;
+      }
+
+      it('answers a seen report at once, without the sample, while the marks are not in', async () => {
+        const id = judgedRun();
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+        try {
+          const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: [0] }) });
+          expect(seen.status).toBe(200);
+          expect(await seen.json()).toMatchObject({ marked: 1, sample: null });
+          // Nothing was started for it, nor waited on.
+          expect(outliers).not.toHaveBeenCalled();
+        } finally {
+          required.mockRestore(); outliers.mockRestore();
+        }
+      });
+
+      it('shows the sample to the owner only, never to a reader with delegated access', async () => {
+        const id = judgedRun();
+        const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+        const sampleOf = async (): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSample: unknown }).judgeSample;
+        try {
+          expect(await sampleOf()).toMatchObject({ seen: 0, total: 30 });
+          api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' }));
+          expect(await sampleOf()).toBeNull();
+        } finally {
+          required.mockRestore();
+        }
+      });
+    });
+
     it('waits for a judged run\'s marks only so long, and reads none from a run without a rule', async () => {
       expect(BULK_OUTLIERS_WAIT_MS).toBe(60_000);
       expect(await markedVerdictsWithin(new Promise(() => { /* never */ }), 20)).toBeUndefined();

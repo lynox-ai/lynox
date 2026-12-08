@@ -11700,6 +11700,12 @@ export class LynoxHTTPApi {
      *  where the run stands, from the same check that refused it. */
     const markedVerdictsOf = (ledger: import('../core/bulk-ledger.js').BulkLedger, runId: string): Promise<number[] | undefined> =>
       markedVerdictsWithin(ledger.judgeOutliersOf(runId), BULK_OUTLIERS_WAIT_MS);
+    // The marks where they are in; otherwise their reading is started for the next ask, and none now.
+    const heldMarksOf = (ledger: import('../core/bulk-ledger.js').BulkLedger, runId: string): number[] | undefined => {
+      const held = ledger.markedVerdictsHeld(runId);
+      if (held === undefined) ledger.judgeOutliersOf(runId).catch(() => undefined);
+      return held;
+    };
 
     const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock; sample?: import('../core/bulk-ledger.js').BulkSampleBlock }): void => {
       if (out.reason === 'sample_unseen' && out.sample !== undefined) {
@@ -11752,6 +11758,12 @@ export class LynoxHTTPApi {
       // first page is read at, and the checksum over its source and read contract (PRD bulk-loop §3.2).
       const listRun = status.list?.state === 'pending' ? ledger.getListRun(params['id']!) : null;
       const judgeOutliers = status.phase === 'previewed' ? await ledger.judgeOutliersOf(params['id']!) : null;
+      // The marks the sample is shown with: at the approval those of the list; at a later step only
+      // once they are in (asked for here, never waited on), the page loads again while the run halts.
+      const sampleMarks = this._principalOf(req).kind === 'owner' && ledger.sampleRequired(params['id']!)
+        ? status.phase === 'previewed' ? judgeOutliers?.flagged.map((f) => f.seq)
+          : status.phase === 'approved' || status.phase === 'writing' ? heldMarksOf(ledger, params['id']!) : undefined
+        : undefined;
       jsonResponse(res, 200, {
         ...withBinding(status),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
@@ -11772,10 +11784,10 @@ export class LynoxHTTPApi {
           ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ledger.seenCapped(params['id']!), counts: ledger.firstRunCounts(params['id']!) }
           : null,
         // The verdicts the page must show before the approval, where the run needs them: the drawn
-        // sample and the marked ones, with how many it showed. Only while the run can be approved.
-        judgeSample: status.phase === 'previewed' && judgeOutliers !== null && ledger.sampleRequired(params['id']!)
-          ? ledger.sampleOf(params['id']!, judgeOutliers.flagged.map((f) => f.seq))
-          : null,
+        // sample and the marked ones, with how many it showed. While the run can be approved or resumed.
+        // Also at the probe, whose confirmation writes on past it. Only to the owner: the sample is
+        // the owner's to read before their act, and a reader who knows it could plan around it.
+        judgeSample: sampleMarks === undefined ? null : ledger.sampleOf(params['id']!, sampleMarks),
         // A Shopify list has no page address: what is read is the store's GraphQL endpoint, with
         // the engine's own documents. It stands here so the owner sees where the read goes. A stored
         // source with no address to build (a form without a spec, a filter holding a list) shows its
@@ -12046,12 +12058,13 @@ export class LynoxHTTPApi {
       // start a run that only collects refusals (build plan B §4 F5).
       const reach = await bulkExternalReach(params['id']!, ledger, 'approve');
       if (reach !== null) { errorResponse(res, 409, reach.message, reach.code); return; }
-      if (refuseEndedPlanner(res, ledger, params['id']!)) return;
-      // Only the literal `true` confirms; the approval records that it was given.
-      const unmeasuredConfirmed = (body as Record<string, unknown>)['unmeasuredConfirmed'] === true;
       // The verdicts marked as different, as the engine computes them (never from the request): a
       // run past its host's first is approved only once its page showed them with its sample.
       const marked = ledger.sampleRequired(params['id']!) ? await markedVerdictsOf(ledger, params['id']!) : undefined;
+      // After every wait: a planner whose mandate ended while the marks were read is seen here.
+      if (refuseEndedPlanner(res, ledger, params['id']!)) return;
+      // Only the literal `true` confirms; the approval records that it was given.
+      const unmeasuredConfirmed = (body as Record<string, unknown>)['unmeasuredConfirmed'] === true;
       const out = ledger.approve(params['id']!, {
         checksum, maxTargets, unmeasuredConfirmed, marked,
         approvedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown', ...(unmeasuredConfirmed ? { unmeasuredConfirmed: true } : {}) }),
@@ -12073,10 +12086,12 @@ export class LynoxHTTPApi {
       const out = ledger.markSeen(params['id']!, raw as number[]);
       if (!out.ok) { refuse(res, out.reason); return; }
       // With whether the run is still held: the page lifts its cap once the last verdict is in. And,
-      // where the approval needs it, how much of its sample the page showed (null when the marks
-      // could not be read in time; the page keeps what it had).
-      const sampleMarks = ledger.getStatus(params['id']!)?.phase === 'previewed' && ledger.sampleRequired(params['id']!)
-        ? await markedVerdictsOf(ledger, params['id']!) : undefined;
+      // where the approval needs it, how much of its sample the page showed (null while the marks are
+      // not in; the page keeps what it had).
+      // Never waited for: the report answers at once, with the sample only where the marks are in.
+      const seenPhase = ledger.getStatus(params['id']!)?.phase;
+      const sampleMarks = (seenPhase === 'previewed' || seenPhase === 'approved' || seenPhase === 'writing') && ledger.sampleRequired(params['id']!)
+        ? ledger.markedVerdictsHeld(params['id']!) : undefined;
       jsonResponse(res, 200, {
         marked: out.marked, ...ledger.seenOf(params['id']!), capped: ledger.seenCapped(params['id']!),
         sample: sampleMarks === undefined ? null : ledger.sampleOf(params['id']!, sampleMarks),
@@ -12212,6 +12227,9 @@ export class LynoxHTTPApi {
       // not reach its host would only halt again on its first target.
       const reach = await bulkExternalReach(params['id']!, ledger, 'resume');
       if (reach !== null) { errorResponse(res, 409, reach.message, reach.code); return; }
+      // As at the approval: a resume that writes further than the approval did, on a run that needs
+      // its sample seen, goes on the engine's marks, read before the last checks.
+      const marked = ledger.sampleRequiredForResume(params['id']!, resumeMax) ? await markedVerdictsOf(ledger, params['id']!) : undefined;
       // A run no one can be shown to have planned would write without a row in the instance's
       // trail: it is not resumed (660b). It stays as it is; its approval was the owner's act.
       // The text is ux's. No await between this and the resume.
@@ -12219,7 +12237,7 @@ export class LynoxHTTPApi {
         errorResponse(res, 409, 'lynox cannot show who planned this run, so it does not continue it. Have it planned again in a chat.', 'planner_unknown');
         return;
       }
-      const out = ledger.resume(params['id']!, { checksum, maxTargets: resumeMax });
+      const out = ledger.resume(params['id']!, { checksum, maxTargets: resumeMax, marked });
       if (!out.ok) { refuseOut(res, out); return; }
       jsonResponse(res, 200, withBinding(out.status));
     }, ownerOnly('resume a bulk run')));
