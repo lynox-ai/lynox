@@ -321,8 +321,7 @@ export class ArtifactStore {
       if (existsSync(this.indexPath)) {
         const raw = JSON.parse(this.readRel('index.json').toString('utf-8')) as Array<ArtifactMeta & { runId?: unknown }>;
         // Normalize legacy entries that predate the `version` field. A `runId` an older version
-        // wrote here is dropped: which run saved a version is kept in run history, not in this
-        // file the file tools can edit.
+        // wrote here is dropped: which run saved a version is kept in run history.
         this.index = raw.map(({ runId: _legacyRunId, ...m }) => ({ ...m, version: m.version ?? 1 }));
       }
     } catch {

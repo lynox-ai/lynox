@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { ArtifactStore } from '../../core/artifact-store.js';
 import { AllowedTargets } from '../../core/allowed-targets.js';
 import { RunHistory } from '../../core/run-history.js';
-import { artifactHistoryTool, artifactRestoreTool, artifactSaveTool } from './artifact.js';
+import { artifactDeleteTool, artifactHistoryTool, artifactRestoreTool, artifactSaveTool } from './artifact.js';
 import { readFileTool } from './fs.js';
 import { clearTenantWorkspace, setTenantWorkspace } from '../../core/workspace.js';
 import type { IAgent } from '../../types/index.js';
@@ -408,6 +408,25 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
       await artifactSaveTool.handler({ id: 'deadbeef', title: 'Report', content: 'same text' }, withHistory(makeAgent(store)));
       expect(store.get('deadbeef')?.version).toBe(1);
       expect(runOf('deadbeef')).toBeUndefined();
+    });
+
+    it('a restore makes a version no run saved, and clears a note left for its number', async () => {
+      const id = idOf(await artifactSaveTool.handler({ title: 'Report', content: 'the run wrote this' }, inRun(RUN)));
+      await artifactSaveTool.handler({ id, title: 'Report', content: 'then this' }, inRun(RUN));
+      // A note for v3 with the text of v1, left from an earlier artifact under the same id.
+      history.recordArtifactRun(id, 3, RUN, 'the run wrote this');
+      await artifactRestoreTool.handler({ id, version: 1 }, withHistory(makeAgent(store)));
+      expect(store.get(id)?.version).toBe(3);
+      expect(store.get(id)?.content).toBe('the run wrote this');
+      expect(runOf(id)).toBeUndefined();
+    });
+
+    it('deleting the artifact removes the notes of every version', async () => {
+      const id = idOf(await artifactSaveTool.handler({ title: 'Report', content: 'the run wrote this' }, inRun(RUN)));
+      await artifactSaveTool.handler({ id, title: 'Report', content: 'then this' }, inRun(RUN));
+      await artifactDeleteTool.handler({ id }, withHistory(makeAgent(store)));
+      expect(history.getArtifactRun(id, 1, 'the run wrote this')).toBeUndefined();
+      expect(history.getArtifactRun(id, 2, 'then this')).toBeUndefined();
     });
   });
 });

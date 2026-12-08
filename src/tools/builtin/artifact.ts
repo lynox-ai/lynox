@@ -117,8 +117,8 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
         ...(threadId ? { threadId } : {}),
       }), ifReturned);
       // A run with no chat names its own set of link targets instead (`AllowedTargets.runId`). Which
-      // run saved this version is noted in run history, not in the artifact index the file tools can
-      // edit; any other save clears the note for its version. Best-effort: the save already holds,
+      // run saved this version is noted in run history; any other save clears the note for its
+      // version. Best-effort: the save already holds,
       // and a version with no note shows every address as text.
       try {
         agent.toolContext.runHistory?.recordArtifactRun(artifact.id, artifact.version, !threadId ? agent.allowedTargets?.runId : undefined, input.content);
@@ -212,6 +212,10 @@ export const artifactDeleteTool: ToolEntry<ArtifactDeleteInput> = {
 
     return withInstanceWrite(agent, { site: 'artifact_delete#delete', kind: 'delete', store: 'artifacts', target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined]], main: ['delete'] }, (w) => {
       const deleted = w.run('delete', () => store.delete(input.id), ifTrue);
+      // The notes of which run saved which version go with the artifact.
+      if (deleted) {
+        try { agent.toolContext.runHistory?.forgetArtifactRuns(input.id); } catch { /* a leftover note binds only the text its run saved */ }
+      }
       return deleted ? `Deleted artifact ${input.id}.` : `Artifact ${input.id} not found.`;
     });
   },
@@ -294,6 +298,10 @@ export const artifactRestoreTool: ToolEntry<ArtifactRestoreInput> = {
     if (!restored) {
       return `Could not restore — artifact ${input.id} or version ${String(input.version)} not found. Use artifact_history to see available versions.`;
     }
+    // The restored text is a new version no run saved: clear any note for that version number.
+    try {
+      agent.toolContext.runHistory?.recordArtifactRun(restored.id, restored.version, undefined, restored.content);
+    } catch { /* the hash still binds an old note to the text that run saved */ }
     return (
       `Restored "${restored.title}" to the content of v${input.version} ` +
       `(now saved as v${restored.version}, id: ${restored.id}). The previous content is kept in history, so this is reversible.`

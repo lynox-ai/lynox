@@ -11120,6 +11120,8 @@ describe('LynoxHTTPApi', () => {
           ...orig(),
           getPipelineRunOrigin: (id: string) => ORIGINS[id],
           getArtifactRun: (id: string, version: number, content: string) => refs.getArtifactRun(id, version, content),
+          recordArtifactRun: (id: string, version: number, runId: string | undefined, content: string) => { refs.recordArtifactRun(id, version, runId, content); },
+          forgetArtifactRuns: (id: string) => { refs.forgetArtifactRuns(id); },
         });
         try { await test(); } finally { engineRef.getRunHistory = orig; }
       }
@@ -11164,7 +11166,7 @@ describe('LynoxHTTPApi', () => {
       });
 
       it('a run named in the artifact index gives no links: only the run history note counts', async () => {
-        // The index is a file the file tools can write: an entry that names a run is ignored.
+        // Only the run history note counts: a run named in an index entry is ignored.
         await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
           expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
         })));
@@ -11204,6 +11206,30 @@ describe('LynoxHTTPApi', () => {
             expect(((await res.json()) as { allowedTargets?: unknown[] }).allowedTargets).toEqual([]);
           })));
         }
+      });
+
+      it('a save over the API is a version no run saved: it clears a note left for its number', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        const engineRef = (api as unknown as { engine: { getArtifactStore: () => { save: ReturnType<typeof vi.fn> } } }).engine;
+        engineRef.getArtifactStore().save.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: LINKED, threadId: '' });
+        await withOrigins(async () => {
+          const res = await jsonFetch('/api/artifacts', { method: 'POST', body: JSON.stringify({ title: 'Report', content: LINKED, type: 'markdown' }) });
+          expect(res.status).toBe(201);
+        });
+        expect(refs.getArtifactRun('a1b2c3d4', 1, LINKED)).toBeUndefined();
+      });
+
+      it('deleting an artifact over the API removes the notes of every version', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        refs.recordArtifactRun('a1b2c3d4', 2, RUN, 'second');
+        const engineRef = (api as unknown as { engine: { getArtifactStore: () => { delete: ReturnType<typeof vi.fn> } } }).engine;
+        engineRef.getArtifactStore().delete.mockReturnValueOnce(true);
+        await withOrigins(async () => {
+          const res = await jsonFetch('/api/artifacts/a1b2c3d4', { method: 'DELETE' });
+          expect(res.status).toBe(200);
+        });
+        expect(refs.getArtifactRun('a1b2c3d4', 1, LINKED)).toBeUndefined();
+        expect(refs.getArtifactRun('a1b2c3d4', 2, 'second')).toBeUndefined();
       });
 
       it('a chat\'s artifact is served as before, with no set of its own (the chat\'s thread serves it)', async () => {

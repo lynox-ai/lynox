@@ -1733,8 +1733,8 @@ const MIGRATIONS: string[] = [
      PRIMARY KEY (key, address)
    );`,
   // v79: which run with no chat saved a version of an artifact (`recordArtifactRun`), so the
-  // artifact route serves that run's link targets. Kept here rather than in the artifact index,
-  // which the agent's file tools can edit. `content_sha256` is the hash of the text the run saved:
+  // artifact route serves that run's link targets. Recorded on the server side at save time.
+  // `content_sha256` is the hash of the text the run saved:
   // the reference holds only for that text. Deleted with the run's content
   // (`blankRunHistoryRows`, `deleteRun`). No backfill: an artifact saved before has no row, and
   // shows every address as text.
@@ -3551,6 +3551,11 @@ export class RunHistory {
     this.db.prepare(`INSERT INTO artifact_run_refs (artifact_id, version, run_id, content_sha256) VALUES (?, ?, ?, ?)
       ON CONFLICT (artifact_id, version) DO UPDATE SET run_id = excluded.run_id, content_sha256 = excluded.content_sha256, at = datetime('now')`)
       .run(artifactId, version, runId, artifactContentHash(content));
+  }
+
+  /** Remove every note for artifact `artifactId`, when the artifact itself is deleted. Throws what the write throws. */
+  forgetArtifactRuns(artifactId: string): void {
+    this.db.prepare('DELETE FROM artifact_run_refs WHERE artifact_id = ?').run(artifactId);
   }
 
   /**
