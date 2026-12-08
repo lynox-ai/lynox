@@ -63,8 +63,9 @@ export const THINKING_ONLY_CONTINUATION_PROMPT =
  * scheduled run's question (`workflow-questions.ts`) and a report on a run or a watch
  * (`escalation.ts`). A resumable conversation starts with a user turn, so the engine writes one;
  * the owner never wrote it, and the first line below it already says where it comes from, so
- * `projectMessages` suppresses it. Matched by exact content: if the wording ever changes, keep
- * today's strings as a legacy match, or stored threads show it again in the owner's bubble.
+ * `projectMessages` suppresses it in the chat's view (the debug export's raw view keeps it).
+ * Matched by exact content: if the wording ever changes, keep today's strings as a legacy match,
+ * or stored threads show it again in the owner's bubble.
  */
 export const RUN_QUESTION_OPENER = {
   en: 'My scheduled workflow has a question.',
@@ -75,7 +76,7 @@ export const RUN_REPORT_OPENER = {
   de: 'Was ist mit meiner Automation passiert?',
 } as const;
 
-/** The engine's openers that never render. */
+/** The engine's openers that never render in the chat. */
 const ENGINE_OPENERS: ReadonlySet<string> = new Set<string>([...Object.values(RUN_QUESTION_OPENER), ...Object.values(RUN_REPORT_OPENER)]);
 
 /**
