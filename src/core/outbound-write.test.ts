@@ -878,6 +878,8 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a part header block split at a bare LF', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a part header in the content of another part', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\n--x\nContent-Disposition: form-data; name="status"\n\ncompleted\r\n--x--'],
     ['a part header behind a preamble', ORDER, 'note\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart body of ordinary fields without its closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi'],
+    ['a delimiter followed by other characters than a line break', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--xzzContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x--'],
     ['a multipart body without its closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted'],
     // A reader that cuts a long line, or takes the last `name=` in it, reads the same name.
     ['a part header line over the length bound, padded after its colon', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="status:x"\r\n\r\ncompleted\r\n--x--`],

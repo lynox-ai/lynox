@@ -10671,6 +10671,17 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
+    it('a grant sends a JSON description whose link names a field in its query; CONTROL: it sends no such body as a form', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/products/*'));
+      const body = '{"description":"<a href=\\"https://x.example/?id=1&type=pdf\\">sheet</a>"}';
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body }, agent)).not.toContain('Blocked');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
     it('a grant follows no redirect onto a status change; CONTROL: it follows one onto an ordinary write', async () => {
       const redirectTo = (location: string) => {
         const fetchMock = vi.fn()
