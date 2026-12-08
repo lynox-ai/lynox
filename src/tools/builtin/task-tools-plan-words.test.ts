@@ -159,7 +159,7 @@ describe('the chat tools and a plan whose words come from a chat the reader may 
     const injected = await taskUpdateTool.handler({ task_id: 'p-closed-inject', title: 'New title' }, agent(IDA));
     const clean = await taskUpdateTool.handler({ task_id: 'p-closed-clean', title: 'New title' }, agent(IDA));
     expect(injected).toBe(clean);
-    expect(injected).toBe("Error: refused to change the title or description of this plan. Its words come from a chat the person in this chat may not read, so they cannot change them; only the owner of this instance can. They can still change the plan's schedule.");
+    expect(injected).toBe("Error: refused to change the title or description of this plan. Its words come from a chat the person in this chat may not read, so they cannot change them; only the owner of this instance can.");
     expect(injected).not.toContain('prompt-injection');
     // A description the person sends is refused the same way, and neither plan's words changed.
     expect(await taskUpdateTool.handler({ task_id: 'p-closed-clean', description: 'Other words.' }, agent(IDA))).toBe(clean);

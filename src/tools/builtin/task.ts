@@ -1031,7 +1031,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
       }
       // After the pause, so a paused plan answers this reader as it answers any reader of it.
       if (wordsHidden) {
-        return "Error: refused to change the title or description of this plan. Its words come from a chat the person in this chat may not read, so they cannot change them; only the owner of this instance can. They can still change the plan's schedule.";
+        return "Error: refused to change the title or description of this plan. Its words come from a chat the person in this chat may not read, so they cannot change them; only the owner of this instance can.";
       }
       return withInstanceWrite(agent, {
         site: 'task_update#change', kind: 'change', store: 'tasks',
