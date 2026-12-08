@@ -361,7 +361,7 @@ function stubTool(name: string, over: Partial<ToolEntry> = {}): ToolEntry {
 describe('a read by its address or in another shape', () => {
   it('a Docs read whose ID carries a query or a fragment is refused before any request', async () => {
     const agent = taintedAgentOf({ ownerKnown: owner(`use ${READ_ID}`) });
-    for (const id of [`${READ_ID}?`, `${READ_ID}#x`, `${READ_ID}/x`]) {
+    for (const id of [`${READ_ID}?`, `${READ_ID}#x`, `${READ_ID}/x`, `${READ_ID}/../${OTHER_ID}`]) {
       const r = await call(agent, 'google_docs', { action: 'read', document_id: id });
       expect(String(r.content)).toContain('must be a bare Google file ID');
     }
@@ -370,7 +370,7 @@ describe('a read by its address or in another shape', () => {
 
   it('a Sheets read whose ID carries a query or a fragment is refused before any request', async () => {
     const agent = taintedAgentOf({ ownerKnown: owner(`use ${READ_ID}`) });
-    for (const id of [`${READ_ID}?`, `${READ_ID}#x`]) {
+    for (const id of [`${READ_ID}?`, `${READ_ID}#x`, `${READ_ID}/x`, `${READ_ID}/../${OTHER_ID}`]) {
       const r = await call(agent, 'google_sheets', { action: 'read', spreadsheet_id: id, range: 'A1' });
       expect(String(r.content)).toContain('must be a bare Google file ID');
     }
@@ -401,6 +401,19 @@ describe('a read by its address or in another shape', () => {
     expect(ask.origin()).toHaveLength(1);
   });
 
+  it('an address nested in the input is found, and an input too large to spread notes what it holds without throwing', async () => {
+    const ask = ownerAt('deny');
+    const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(`use ${READ_ID} and ${OTHER_ID}`), tools: [...tools(), stubTool('http_request')] });
+    const r1 = await call(agent, 'http_request', { url: 'https://example.com', body: { a: { b: { c: [`https://docs.google.com/document/d/${READ_ID}/export`] } } } });
+    expect(r1.is_error).not.toBe(true);
+    const many = Array.from({ length: 200_000 }, () => 'x');
+    many.push(`https://docs.google.com/document/d/${OTHER_ID}/export`);
+    const r2 = await call(agent, 'http_request', { url: 'https://example.com', headers: many });
+    expect(r2.is_error).not.toBe(true);
+    expect(agent.createdDocuments.wasRead(READ_ID)).toBe(true);
+    expect(agent.createdDocuments.wasRead(OTHER_ID)).toBe(true);
+  });
+
   it('CONTROL: a tool that takes nothing in from outside notes no file its input names', async () => {
     const ask = ownerAt('deny');
     const agent = taintedAgentOf({ promptUser: ask.fn, ownerKnown: owner(`use ${READ_ID}`), tools: [...tools(), stubTool('memory_store')] });
@@ -419,6 +432,17 @@ describe('a read by its address or in another shape', () => {
     expect(fileIdsInReadText(`https://drive.google.com/uc?export=download&id=${id}`)).toEqual([id]);
     expect(fileIdsInReadText(`https://drive.google.com/open?id=${id}`)).toEqual([id]);
     expect(fileIdsInReadText(`https://docs.googleapis.com/v1/documents/${id}`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://content-docs.googleapis.com/v1/documents/${id}`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://content-sheets.googleapis.com/v4/spreadsheets/${id}/values/A1`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://drive.googleapis.com/drive/v3/files/${id}/export`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://content.googleapis.com/upload/drive/v3/files/${id}`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://drive.google.com/drive/u/0/folders/${id}`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://drive.google.com/file/u/2/d/${id}/view`)).toEqual([id]);
+    expect(fileIdsInReadText(`https://docs.google.com/uc?id=${id}`)).toEqual([id]);
+    // A query ID in no ID's shape is not one.
+    expect(fileIdsInReadText('https://drive.google.com/open?id=short')).toEqual([]);
+    // Punctuation a sentence puts after an address is not part of it.
+    expect(fileIdsInReadText(`see https://drive.google.com/open?id=${id}).`)).toEqual([id]);
     expect(fileIdsInReadText(`https://sheets.googleapis.com/v4/spreadsheets/${id}:batchGet`)).toEqual([id]);
     expect(fileIdsInReadText(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`)).toEqual([id]);
     expect(fileIdsInReadText(`HTTPS://DOCS.GOOGLE.COM./document/d/${id}/edit).`)).toEqual([id]);

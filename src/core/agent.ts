@@ -518,12 +518,12 @@ export function providerSearchAdmitted(ctx: ToolContext | undefined): boolean {
  *  tool of the turn that ran it ({@link holdsProviderSearch}). */
 const PROVIDER_SEARCH_TOOL = 'web_search' as const;
 
-/** Every string in a tool's input, at any depth (bounded), for the addresses it names. */
-function stringsOf(value: unknown, depth = 0): string[] {
-  if (typeof value === 'string') return [value];
-  if (depth > 6 || value === null || typeof value !== 'object') return [];
-  const out: string[] = [];
-  for (const v of Array.isArray(value) ? value : Object.values(value)) out.push(...stringsOf(v, depth + 1));
+/** Every string in a tool's input, to a depth of six, for the addresses it names. */
+function stringsOf(value: unknown, out: string[] = [], depth = 0): string[] {
+  if (typeof value === 'string') out.push(value);
+  else if (depth <= 6 && value !== null && typeof value === 'object') {
+    for (const v of Array.isArray(value) ? value : Object.values(value)) stringsOf(v, out, depth + 1);
+  }
   return out;
 }
 
@@ -5223,7 +5223,11 @@ export class Agent implements IAgent {
     // Any other tool that takes content in from outside (a fetch, the shell, a page read): every
     // Google file an address in its input fetches (`fileIdsInReadText`).
     if (!Agent.DIRECT_INGEST_TOOLS.has(tool.definition.name)) return;
-    for (const text of stringsOf(input)) for (const id of fileIdsInReadText(text)) this.createdDocuments.noteRead(id);
+    try {
+      for (const text of stringsOf(input)) for (const id of fileIdsInReadText(text)) this.createdDocuments.noteRead(id);
+    } catch {
+      // An input that cannot be read through names nothing more.
+    }
   }
 
   /**

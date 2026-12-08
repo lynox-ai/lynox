@@ -84,9 +84,9 @@ const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+/giu;
 const READ_PATHS: ReadonlyArray<readonly [host: string, path: RegExp]> = [
   ['docs.google.com', /^\/(?:a\/[^/]+\/)?(?:document|spreadsheets|presentation)\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,})(?:\/|$)/],
   ['drive.google.com', /^\/(?:file\/(?:u\/\d+\/)?d|drive\/(?:u\/\d+\/)?folders)\/([A-Za-z0-9_-]{10,})(?:\/|$)/],
-  ['docs.googleapis.com', /^\/v\d+\/documents\/([A-Za-z0-9_-]{10,})(?:[/:]|$)/],
-  ['sheets.googleapis.com', /^\/v\d+\/spreadsheets\/([A-Za-z0-9_-]{10,})(?:[/:]|$)/],
-  ['www.googleapis.com', /^\/(?:upload\/)?drive\/v\d+\/files\/([A-Za-z0-9_-]{10,})(?:[/:]|$)/],
+  ...['docs.googleapis.com', 'content-docs.googleapis.com'].map((h) => [h, /^\/v\d+\/documents\/([A-Za-z0-9_-]{10,})(?:[/:]|$)/] as const),
+  ...['sheets.googleapis.com', 'content-sheets.googleapis.com'].map((h) => [h, /^\/v\d+\/spreadsheets\/([A-Za-z0-9_-]{10,})(?:[/:]|$)/] as const),
+  ...['www.googleapis.com', 'content.googleapis.com', 'drive.googleapis.com'].map((h) => [h, /^\/(?:upload\/)?drive\/v\d+\/files\/([A-Za-z0-9_-]{10,})(?:[/:]|$)/] as const),
 ];
 
 /**
@@ -104,7 +104,8 @@ export function fileIdsInReadText(text: string): string[] {
     } catch {
       continue;
     }
-    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    // `URL` gives the host in lower case already; a trailing dot names the same host.
+    const host = url.hostname.replace(/\.$/, '');
     for (const [h, path] of READ_PATHS) {
       const id = h === host ? path.exec(url.pathname)?.[1] : undefined;
       if (id !== undefined) ids.push(id);
