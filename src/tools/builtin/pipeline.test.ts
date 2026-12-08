@@ -765,6 +765,41 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
     expect(mockRunManifest).toHaveBeenCalledTimes(1);
   });
 
+  // What the run does after a failed step is stamped with the steps: an unattended caller cannot
+  // change it for a run, and a run without a value takes the stored one, as the headless run does.
+  it('refuses an autonomous run that changes the stamped failure handling, and runs with the stored one', async () => {
+    const agent = makePipelineAgent();
+    (agent as Record<string, unknown>)['autonomy'] = 'autonomous';
+    const pipelineId = 'stored-stamped-on-failure';
+    storePipeline(pipelineId, {
+      id: pipelineId, name: 'p', goal: 'g', steps: [{ id: 's1', task: 'x' }], reasoning: 'r', estimatedCost: 0.01,
+      createdAt: new Date().toISOString(), executed: false, executionMode: 'tracked', template: true,
+      mode: 'autonomous', confirmedAt: '2026-01-01T00:00:00.000Z', on_failure: 'stop',
+    } as never);
+    agent.toolContext.runHistory = { workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+    const changed = await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'continue' }, agent);
+    expect(changed).toMatch(/only as its owner stamped it, so what it does after a failed step cannot be changed/);
+    expect(mockRunManifest).not.toHaveBeenCalled();
+    // The stored value, named or left out, runs.
+    mockRunManifest.mockResolvedValue(makeRunState());
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'stop' }, agent)).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId }, agent)).not.toMatch(/^Error/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(2);
+    for (const call of mockRunManifest.mock.calls) expect((call[0] as Record<string, unknown>)['on_failure']).toBe('stop');
+  });
+
+  it('runs a stored workflow with its own failure handling in a chat, and with a changed one only when the chat asks', async () => {
+    const { agent } = makeBillableAgent();
+    const pipelineId = seedStoredPipeline([{ id: 's1', task: 'x' }]);
+    const stored = getPipeline(pipelineId);
+    if (stored) { stored.template = true; stored.on_failure = 'continue'; }
+    mockRunManifest.mockResolvedValue(makeRunState());
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId }, agent)).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'stop' }, agent)).not.toMatch(/^Error/);
+    const ran = mockRunManifest.mock.calls.map(c => (c[0] as Record<string, unknown>)['on_failure']);
+    expect(ran).toEqual(['continue', 'stop']);
+  });
+
   it('ALLOWS an unconfirmed workflow from an INTERACTIVE session (each step still prompts)', async () => {
     // autonomy undefined = interactive chat: the per-step approver is present, so
     // run_workflow stays the safe way to trial an imported workflow. Not gated.

@@ -1528,6 +1528,12 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   if (deps.autonomy === 'autonomous' && input.modifications?.length) {
     return `Error: Workflow "${planned.id}" runs unattended only as its owner stamped it, so its steps cannot be changed for this run. Run it from an interactive chat to try a change.`;
   }
+  // What the run does after a failed step is stamped with the steps, and the headless run takes the
+  // stored value: so does this one, and an unattended caller cannot change it for a run either.
+  const storedOnFailure = planned.on_failure ?? 'stop';
+  if (deps.autonomy === 'autonomous' && input.on_failure !== undefined && input.on_failure !== storedOnFailure) {
+    return `Error: Workflow "${planned.id}" runs unattended only as its owner stamped it, so what it does after a failed step cannot be changed for this run. Run it from an interactive chat to try a change.`;
+  }
   if (input.modifications?.length) {
     // One run's changes: drop a step or change its task. Ids and the step list change only in the
     // stored workflow (`update_workflow_steps`), where they are saved and checked.
@@ -1561,7 +1567,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     const manifest = buildManifest(
       planned.name,
       runSteps,
-      input.on_failure ?? 'stop',
+      input.on_failure ?? storedOnFailure,
       { params: bound.params },
     );
 
@@ -1699,7 +1705,7 @@ export const runWorkflowTool: ToolEntry<RunPipelineInput> = {
         on_failure: {
           type: 'string',
           enum: ['stop', 'continue', 'notify'],
-          description: 'Failure strategy (default: stop)',
+          description: 'Failure strategy (default: stop; a stored workflow runs with its own)',
         },
         context: {
           type: 'object',
