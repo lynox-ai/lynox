@@ -9,7 +9,10 @@
  *   the same way, occurs bounded by a non-letter, non-digit character (or an end) on both sides.
  *   "Holz" does not stand in "Holzkiste". The value itself must be plain text: it is written as
  *   the judge gave it, so a value with markup in it is never found, and nor is one without a
- *   letter or a digit. A text the context was cut in ends before its last, cut word.
+ *   letter or a digit, nor one with a format character. The context is read twice, every element
+ *   joining its neighbours and every element a word apart, and the value must stand in both
+ *   readings; struck-through text is not read. A text the context was cut in ends before its
+ *   last, cut word. A value starting with a digit does not stand after a minus.
  * - A number: a number token of the context denotes the same value; a number value of the context
  *   is compared as it is. A token is digits, optionally joined by single `.`, `,`, `'`, `’` or a
  *   space-like grouping. Without a separator it is an integer; with one `.` or `,` followed by other
@@ -31,16 +34,18 @@ type Node = DefaultTreeAdapterTypes.Node;
 /** The mark a context text cut to its limit ends with, as sent to the judge. */
 export const CONTEXT_CUT = '[…]';
 
-/** Elements whose content is not text the reader sees. */
-const NOT_TEXT = new Set(['script', 'style', 'template', 'noscript']);
+/** Elements whose content is not text the reader sees, or not as valid: struck-through text is not. */
+const NOT_TEXT = new Set(['script', 'style', 'template', 'noscript', 's', 'strike', 'del']);
 
-/** Elements that run inside a line: their text joins the text around them without a break. */
-const INLINE = new Set([
-  'a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'code', 'data', 'dfn', 'em', 'font', 'i', 'kbd', 'mark',
-  'q', 's', 'samp', 'small', 'span', 'strike', 'strong', 'sub', 'sup', 'time', 'tt', 'u', 'var',
-]);
+/**
+ * How an element's text meets the text around it: `join` reads every element as inside a line,
+ * `split` every element as a word apart. Neither is right for every element ("12<sup>1</sup>" is
+ * not 121, "Mitternachts<wbr>blau" is one word), so a value counts only if it stands in the
+ * context read both ways: a wrong reading can only leave a value unwritten.
+ */
+type Reading = 'join' | 'split';
 
-function textOfMarkup(value: string): string {
+function textOfMarkup(value: string, reading: Reading): string {
   if (!value.includes('<') && !value.includes('&')) return value;
   try {
     const div = defaultTreeAdapter.createElement('div', p5.NS.HTML, []);
@@ -53,8 +58,7 @@ function textOfMarkup(value: string): string {
       }
       if (NOT_TEXT.has(n.nodeName)) return;
       if (!('childNodes' in n)) return;
-      // A block's text is a word apart from the next block's; an inline element's is not.
-      const apart = !INLINE.has(n.nodeName);
+      const apart = reading === 'split' && n.nodeName !== '#document-fragment';
       if (apart) out.push(' ');
       for (const c of n.childNodes) walk(c);
       if (apart) out.push(' ');
@@ -74,11 +78,11 @@ function uncut(text: string): string {
 }
 
 /** Every text of a context value: a text, or the texts in a list or record, recursively. */
-function textsOf(value: unknown, depth = 0): string[] {
+function textsOf(value: unknown, reading: Reading, depth = 0): string[] {
   if (depth > 8) return [];
-  if (typeof value === 'string') return [textOfMarkup(uncut(value))];
-  if (Array.isArray(value)) return value.flatMap((v) => textsOf(v, depth + 1));
-  if (typeof value === 'object' && value !== null) return Object.values(value).flatMap((v) => textsOf(v, depth + 1));
+  if (typeof value === 'string') return [textOfMarkup(uncut(value), reading)];
+  if (Array.isArray(value)) return value.flatMap((v) => textsOf(v, reading, depth + 1));
+  if (typeof value === 'object' && value !== null) return Object.values(value).flatMap((v) => textsOf(v, reading, depth + 1));
   return [];
 }
 
@@ -101,8 +105,11 @@ const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
 /** Whether `needle` occurs in `hay` bounded on both sides by a character that is not part of a word. */
 function occursAsWords(hay: string, needle: string): boolean {
   if (needle === '') return false;
+  const digitFirst = /^\d/u.test(needle);
   for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
     const before = at === 0 ? '' : hay[at - 1]!;
+    // "5 °C" does not stand in "-5 °C": a minus belongs to the number after it.
+    if (digitFirst && (before === '-' || before === '\u2212')) continue;
     const after = hay.slice(at + needle.length, at + needle.length + 1);
     const opensBound = before === '' || !WORD_CHAR.test(before) || !WORD_CHAR.test(needle[0]!);
     const closesBound = after === '' || !WORD_CHAR.test(after) || !WORD_CHAR.test(needle[needle.length - 1]!);
@@ -145,15 +152,18 @@ function numbersIn(text: string): number[] {
 
 /** Whether `value`, written by the judge into a literal field, stands in `context` as the judge read it. */
 export function standsInContext(value: unknown, context: Record<string, unknown>): boolean {
+  const both = (found: (texts: string[]) => boolean): boolean =>
+    (['join', 'split'] as const).every((reading) => found(Object.values(context).flatMap((v) => textsOf(v, reading))));
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return false;
     if (numberValuesOf(context).some((n) => n === value)) return true;
-    return Object.values(context).flatMap((v) => textsOf(v)).some((t) => numbersIn(t).some((n) => n === value));
+    return both((texts) => texts.some((t) => numbersIn(t).some((n) => n === value)));
   }
   if (typeof value !== 'string') return false;
-  // The value is written as given: it must be the plain text that is checked.
-  if (value.includes('<') || textOfMarkup(value) !== value) return false;
+  // The value is written as given: it must be the plain text that is checked, without a hidden
+  // character the check would remove.
+  if (value.includes('<') || /\p{Cf}/u.test(value) || textOfMarkup(value, 'join') !== value) return false;
   const needle = normalizedText(value);
   if (!WORD_CHAR.test(needle)) return false;
-  return Object.values(context).flatMap((v) => textsOf(v)).some((t) => occursAsWords(normalizedText(t), needle));
+  return both((texts) => texts.some((t) => occursAsWords(normalizedText(t), needle)));
 }

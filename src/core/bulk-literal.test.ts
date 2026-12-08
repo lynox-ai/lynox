@@ -80,12 +80,37 @@ describe('standsInContext — what does not pass as found', () => {
     expect(standsInContext('Eschen&shy;holz', c)).toBe(false);
   });
 
-  it('reads an inline element as part of its word, and a block as a word apart', () => {
+  it('finds a value only where it stands both with every element joining its neighbours and with every element a word apart', () => {
+    expect(standsInContext('Eschenholz', { descriptionHtml: '<p>Kern aus <strong>Eschenholz</strong>, leicht</p>' })).toBe(true);
     expect(standsInContext('Eschen', { descriptionHtml: '<strong>Eschen</strong>holz' })).toBe(false);
-    expect(standsInContext('Eschenholz', { descriptionHtml: '<strong>Eschen</strong>holz' })).toBe(true);
+    expect(standsInContext('Mitternachts', { descriptionHtml: 'Mitternachts<wbr>blau' })).toBe(false);
+    expect(standsInContext('Mitternachts', { descriptionHtml: 'Mitternachts<x-word>blau</x-word>' })).toBe(false);
+    expect(standsInContext(121, { descriptionHtml: 'Gewicht 12<sup>1</sup> kg' })).toBe(false);
+    expect(standsInContext(12, { descriptionHtml: 'Gewicht 12<sup>1</sup> kg' })).toBe(false);
     expect(standsInContext(2, { descriptionHtml: 'Gewicht 2<span>,5</span> kg' })).toBe(false);
-    expect(standsInContext(2.5, { descriptionHtml: 'Gewicht 2<span>,5</span> kg' })).toBe(true);
-    expect(standsInContext('Eschen', { descriptionHtml: '<p>Eschen</p><p>holz</p>' })).toBe(true);
+    expect(standsInContext('Eschen', { descriptionHtml: '<p>Eschen</p><p>holz</p>' })).toBe(false);
+    expect(standsInContext('Eschen', { descriptionHtml: '<p>Eschen</p>\n<p>holz</p>' })).toBe(true);
+  });
+
+  it('does not read struck-through text', () => {
+    expect(standsInContext(25, { descriptionHtml: 'Preis <s>2</s>5' })).toBe(false);
+    expect(standsInContext(20, { descriptionHtml: 'Preis <del>20</del> 15' })).toBe(false);
+    expect(standsInContext(15, { descriptionHtml: 'Preis <del>20</del> 15' })).toBe(true);
+  });
+
+  it('never finds a value with a format character in it, which would be written as given', () => {
+    expect(standsInContext('Eschen\u200Bholz', { descriptionHtml: 'Eschenholz' })).toBe(false);
+    expect(standsInContext('Eschenholz\u202E', { descriptionHtml: 'Eschenholz' })).toBe(false);
+  });
+
+  it('finds a plain value with an ampersand', () => {
+    expect(standsInContext('Schwarz & Weiss', { descriptionHtml: 'Farbe Schwarz &amp; Weiss' })).toBe(true);
+    expect(standsInContext('Schwarz & Weiss', { descriptionHtml: 'Farbe Schwarz & Weiss' })).toBe(true);
+  });
+
+  it('does not find a text that starts with a digit right after a minus', () => {
+    expect(standsInContext('5 °C', { descriptionHtml: 'Einsatz bis -5 °C' })).toBe(false);
+    expect(standsInContext('-5 °C', { descriptionHtml: 'Einsatz bis -5 °C' })).toBe(true);
   });
 
   it('does not take the last word of a cut text, nor its cut mark, as a word of the source', () => {
