@@ -264,10 +264,12 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldNamesText('shop.example.com', ['name', 'meta_data'], label, true)).toBe('<bulk.field.woocommerce.name>, meta_data');
 	});
 
-	it('knows a WooCommerce product by the list form or its own address, not by its host', () => {
+	it('knows a WooCommerce product by its own address, a list without one by the list form, not by its host', () => {
 		const P = (n: number): string => `https://shop.example.com/wp-json/wc/v3/products/${String(n)}`;
 		expect(bulkIsWooRun('woocommerce', undefined)).toBe(true);
-		expect(bulkIsWooRun('woocommerce', 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(true);
+		// With an address, the address alone decides: a list run stored before its form read products only can hold an order.
+		expect(bulkIsWooRun('woocommerce', 'https://shop.example.com/wp-json/wc/v3/orders/7')).toBe(false);
+		expect(bulkIsWooRun('woocommerce', 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
 		expect(bulkIsWooRun(null, P(11))).toBe(true);
 		expect(bulkIsWooRun(undefined, 'https://shop.example.com/sub/wp-json/wc/v3/products/12/')).toBe(true);
 		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);

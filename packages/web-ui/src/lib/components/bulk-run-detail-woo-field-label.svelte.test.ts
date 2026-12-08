@@ -102,11 +102,28 @@ describe('a WooCommerce run\'s field names', () => {
 		});
 	});
 
-	it('knows a run by its list form when its target\'s address is not a product\'s', async () => {
+	it('names the rule\'s fields by the list form, and a row by its own address only', async () => {
 		await inLocale('de', async () => {
-			run = makeRun({ listForm: 'woocommerce' });
-			targets = [written(`https://${HOST}/shop/item-11`, ['regular_price'])];
+			const judged = (listForm: string | null): BulkRunDetailData => makeRun({
+				phase: 'planned', haltKey: 'listed', haltReason: 'engine English', checksum: null, listForm,
+				judge: { tier: 'standard', unjudged: 1 }, judgeRuleHash: 'h1', judgeServedBy: { provider: 'anthropic', label: 'Modell' },
+				judgeRule: { rule: 'r', tier: 'standard', schema: { properties: { regular_price: { type: 'string' } } } },
+				list: { state: 'done' }, startDomains: null,
+			} as Partial<BulkRunDetailData>);
+			const startFields = (): string[] => [...target.querySelectorAll('[data-testid="bulk-start-field"]')].map((li) => li.textContent?.trim() ?? '');
+			run = judged('woocommerce');
+			// A list run stored before its form read products only can hold an order: its row stays raw.
+			targets = [written(`https://${HOST}/wp-json/wc/v3/orders/7`, ['status'])];
 			await render();
+			expect(startFields()).toEqual(['Regulärer Preis: Text']);
+			expect(fieldNames()).toEqual(['status:']);
+			if (component) unmount(component);
+			target.replaceChildren();
+			// Products given one by one: the rows by the shop's word, the rule's list (without an address) raw.
+			run = judged(null);
+			targets = [written(WOO_KEY(11), ['regular_price'])];
+			await render();
+			expect(startFields()).toEqual(['regular_price: Text']);
 			expect(fieldNames()).toEqual(['Regulärer Preis:']);
 		});
 	});
@@ -136,29 +153,54 @@ describe('a WooCommerce run\'s field names', () => {
 		});
 	});
 
-	it('names the probe\'s fields by the probe\'s own address, not by the targets the page has', async () => {
+	it('names the probe\'s fields by the probe\'s own address, the rows each by its own', async () => {
 		await inLocale('de', async () => {
-			const probe = (key: string): BulkRunDetailData => makeRun({ phase: 'writing', probeConfirmed: false, haltReason: 'probeRequired', haltKey: 'probeRequired', probe: { key, fields: ['regular_price'] } });
+			const category = `https://${HOST}/wp-json/wc/v3/products/categories/3`;
+			const probe = (key: string): BulkRunDetailData => makeRun({ phase: 'writing', total: 2, probeConfirmed: false, haltReason: 'The run waits until its first write is confirmed.', haltKey: 'probeRequired', probe: { key, fields: ['name'] } });
 			const explain = (): string => target.querySelector('[data-testid="bulk-probe-explain"]')?.textContent ?? '';
+			const both = (): BulkTarget[] => [written(WOO_KEY(11), ['name']), { ...written(category, ['name']), seq: 2 }];
 			run = probe(WOO_KEY(11));
-			targets = [written(`https://${HOST}/wp-json/wc/v3/products/categories/3`, ['regular_price'])];
+			targets = both();
 			await render();
-			expect(explain()).toContain('Regulärer Preis');
-			expect(fieldNames()).toEqual(['regular_price:']);
+			expect(explain()).toContain('Produktname');
+			expect(fieldNames()).toEqual(['Produktname:', 'name:']);
 			if (component) unmount(component);
 			target.replaceChildren();
-			run = probe(`https://${HOST}/wp-json/wc/v3/products/categories/3`);
-			targets = [written(WOO_KEY(11), ['regular_price'])];
+			run = probe(category);
+			targets = both();
 			await render();
-			expect(explain()).toContain('regular_price');
-			expect(explain()).not.toContain('Regulärer Preis');
-			expect(fieldNames()).toEqual(['Regulärer Preis:']);
+			expect(explain()).not.toContain('Produktname');
+			expect(fieldNames()).toEqual(['Produktname:', 'name:']);
+		});
+	});
+
+	it('names a product\'s fields by the shop\'s word in every sentence of its row, without a list form', async () => {
+		await inLocale('de', async () => {
+			const invalid = (o: Record<string, unknown>, seq: number): BulkTarget =>
+				({ seq, key: WOO_KEY(10 + seq), change: 'invalid', diff: { kind: 'none' }, deselected: false, ...o }) as unknown as BulkTarget;
+			targets = [
+				invalid({ error: 'secret_in_context', contextField: 'regular_price' }, 1),
+				invalid({ error: 'verdict_invalid', refusalDetail: { field: 'short_description', kind: 'maxLength', limit: 60 } }, 2),
+				invalid({ error: 'shortcode_changed', refusedValues: [{ field: 'description', value: '[gallery]' }, { field: 'short_description', value: '[gallery]' }] }, 3),
+				{ ...written(WOO_KEY(14), ['name']), seq: 4, sentUnchanged: ['sku', 'slug'] } as BulkTarget,
+			];
+			await render();
+			const texts = (id: string): string[] => [...target.querySelectorAll(`[data-testid="${id}"]`)].map((e) => e.textContent ?? '');
+			const invalidTexts = texts('bulk-invalid-text');
+			expect(invalidTexts.some((x) => x.includes('Regulärer Preis') && !x.includes('regular_price'))).toBe(true);
+			expect(invalidTexts.some((x) => x.includes('Kurzbeschreibung') && !x.includes('short_description'))).toBe(true);
+			expect(texts('bulk-refused-field').map((x) => x.trim())).toEqual(['Beschreibung:', 'Kurzbeschreibung:']);
+			const unchanged = texts('bulk-sent-unchanged').join(' ');
+			expect(unchanged).toContain('Artikelnummer');
+			expect(unchanged).toContain('Titelform');
+			expect(unchanged).not.toContain('sku');
 		});
 	});
 
 	it('keeps a field name\'s wide part from holding its box whole, so the table stays on the screen', async () => {
 		await inLocale('de', async () => {
-			const wide = '\u5024'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1);
+			// A character of a block the width rule counts twice only since it covers every emoji block.
+			const wide = '\u{1F680}'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1);
 			targets = [written(`https://${HOST}/api/items/11`, [wide])];
 			await render();
 			const part = target.querySelector('[data-testid="bulk-field-own-name"] span');

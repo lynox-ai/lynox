@@ -1280,14 +1280,15 @@ const WOOCOMMERCE_FIELD_KEYS: Readonly<Record<string, string>> = {
 	categories: 'bulk.field.woocommerce.categories',
 };
 
-/** Whether a field belongs to a WooCommerce product, decided for each address on its own: the run's
- *  list reads WooCommerce (it lists products only), or the address is exactly a product's. Without an
- *  address (a list of the run's fields as a whole), only the list form says so. A run that writes a
- *  product and a category labels the product's fields and keeps the category's raw, and nothing the
- *  page has loaded changes how a field already shown reads. WooCommerce runs on the shop's own host,
- *  so the host cannot tell. */
+/** Whether a field belongs to a WooCommerce product, decided for each address on its own: the address
+ *  is exactly a product's. A run that writes a product and a category labels the product's fields and
+ *  keeps the category's raw, and nothing the page has loaded changes how a field already shown reads.
+ *  Without an address (the lists of the run's fields as a whole: the rule's fields, its context) only
+ *  the run's list form says so; a run given its products one by one keeps them raw there, the safe
+ *  side, as no list without an address may depend on the targets a page has loaded. WooCommerce runs
+ *  on the shop's own host, so the host cannot tell. */
 export function bulkIsWooRun(listForm: string | null | undefined, key: string | undefined): boolean {
-	return listForm === 'woocommerce' || (key !== undefined && bulkWooProductId(key) !== null);
+	return key !== undefined ? bulkWooProductId(key) !== null : listForm === 'woocommerce';
 }
 
 /** The i18n key of a field's readable name on this host, or null: the field is then shown by its own
