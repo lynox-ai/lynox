@@ -142,7 +142,7 @@ export interface RunTaint {
 /** A live step agent the run can arm mid-flight — the one capability the
  *  cross-sibling push needs. */
 export interface TaintPeer {
-  restoreConversationTaint(foreign?: boolean): void;
+  restoreConversationTaint(fromOutside?: boolean): void;
 }
 
 /** Build a run's taint accumulator, seeded from the calling agent (or clean when headless). */

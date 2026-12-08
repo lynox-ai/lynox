@@ -126,7 +126,7 @@ describe('the word a confirmation dialog names a tool by', () => {
       expect(text.includes('pv`Tool "${tc.name}"'), `${path} asks naming a tool by its raw name`).toBe(false);
       for (const tool of reach) expect(text.includes(`⚠ ${tool}`), `${path} opens a dialog with ${tool}`).toBe(false);
     }
-    expect(read('tools/permission-guard.ts').match(/⚠ \$\{tool\(toolName\)\}/g)?.length).toBe(30);
+    expect(read('tools/permission-guard.ts').match(/⚠ \$\{tool\(toolName\)\}/g)?.length).toBe(31);
     // The tools' own questions open with the word they are handed, in both languages.
     const dialogs = read('tools/dialog-text.ts');
     expect(dialogs.match(/pv`⚠ \$\{word\}: /g)?.length).toBe(2 * 7);
