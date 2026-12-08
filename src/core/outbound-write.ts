@@ -1004,6 +1004,10 @@ interface OutboundEffectField {
 // the same effect as a changed one. A new product's stock sends no back-in-stock notice.
 const WOO = (resource: string, collection = false): RegExp =>
   new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}(?:/(?:\\d+|batch))${collection ? '?' : ''}$`);
+/** A WordPress user, by id or as `me`, and the route that creates one (WordPress core, `wp/v2`). */
+const WP_USERS = /\/wp\/v2\/users(?:\/(?:\d+|me))?$/;
+/** A user's application passwords, every route under them. */
+const WP_APPLICATION_PASSWORDS = /\/wp\/v2\/users\/(?:\d+|me)\/application-passwords(?:\/.*)?$/;
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -1028,6 +1032,21 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   // grouped products. A variation is saved the same way and runs its own hook.
   { path: WOO('products'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
   { path: WOO('products/\\d+/variations'), fields: WOO_STOCK_FIELDS, effect: 'third_party_mail', says: WOO_STOCK_SAYS },
+  // Routes next to the ones above that set off the same effects. A refund pays the amount back,
+  // by default through the payment gateway; an order action emails the order to the customer; a
+  // note marked for the customer is emailed to them. A WordPress user is the customer's sign-in:
+  // their email, password and role decide access, and an application password is a credential
+  // of its own.
+  { path: WOO('orders/\\d+/refunds', true), fields: 'any', effect: 'money', says: 'WooCommerce pays this refund back, by default through the payment gateway' },
+  { path: WOO('orders/\\d+/actions/[a-z_]+', true), fields: 'any', effect: 'third_party_mail', says: 'WooCommerce emails the order to the customer' },
+  { path: WOO('orders/\\d+/notes', true), fields: ['customer_note'], effect: 'third_party_mail', says: 'WooCommerce emails a note marked for the customer to the customer' },
+  { path: WP_USERS, fields: ['email', 'password', 'roles'], effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
+  { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
+  // The legacy API (`/wc-api/`) and WordPress's batch route take what the entries above read at
+  // the top level of the body one level further in (`{"order":{"status":…}}`, `requests[].body`
+  // under `requests[].path`), which this reading does not follow: every write there counts.
+  { path: /\/wc-api\/v\d+\/(?:orders|customers|webhooks|products)(?:\/.*)?$/, fields: 'any', effect: 'money', says: 'the legacy WooCommerce API takes order, payment, customer and stock fields nested in the body' },
+  { path: /\/batch\/v\d+$/, fields: 'any', effect: 'data_to_third_party', says: 'WordPress runs each request of a batch against the route it names' },
   { host: 'api.bexio.com', path: /^\/4\.0\/banking\/payments\/[^/]+$/, fields: 'any', effect: 'money', says: 'bexio pays this amount out on this date' },
   { host: 'api.bexio.com', path: /^\/2\.0\/kb_order\/\d+\/repetition$/, fields: 'any', effect: 'money', says: 'bexio invoices this order again on this schedule' },
   // The specification does not say whether a bill's payment runs when the bill is created or

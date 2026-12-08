@@ -930,6 +930,42 @@ describe('isOutboundEffectFieldWrite', () => {
     expect(isOutboundEffectFieldWrite(url, method, body)).toBe(false);
   });
 
+  // Routes next to the table's that set off the same effects: a refund, an order email, a note
+  // for the customer, a WordPress user's sign-in, and two routes that nest the fields further in.
+  describe('a route next to the table', () => {
+    const WP = 'https://shop.example.com/wp-json';
+    const JSON_CT = { 'Content-Type': 'application/json' };
+    it.each([
+      ['a refund', `${WP}/wc/v3/orders/5/refunds`, 'POST', '{"amount":"10.00"}'],
+      ['a refund under an unversioned namespace', `${WP}/wc-analytics/orders/5/refunds`, 'POST', '{"amount":"10.00"}'],
+      ['an order email action', `${WP}/wc/v3/orders/5/actions/send_email`, 'POST', '{}'],
+      ['an order details action', `${WP}/wc/v3/orders/5/actions/send_order_details`, 'POST', '{}'],
+      ['a note marked for the customer', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"x","customer_note":true}'],
+      ['a user email', `${WP}/wp/v2/users/7`, 'POST', '{"email":"a@example.test"}'],
+      ['a user password on the current user', `${WP}/wp/v2/users/me`, 'PUT', '{"password":"x"}'],
+      ['a user role', `${WP}/wp/v2/users/7`, 'POST', '{"roles":["administrator"]}'],
+      ['a new user', `${WP}/wp/v2/users`, 'POST', '{"username":"a","email":"a@example.test","password":"x"}'],
+      ['an application password', `${WP}/wp/v2/users/7/application-passwords`, 'POST', '{"name":"x"}'],
+      ['an application password on the current user', `${WP}/wp/v2/users/me/application-passwords/0f7e`, 'POST', '{"name":"x"}'],
+      ['an order status nested in the legacy API', 'https://shop.example.com/wc-api/v3/orders/5', 'PUT', '{"order":{"status":"completed"}}'],
+      ['a customer nested in the legacy API', 'https://shop.example.com/wc-api/v2/customers/5', 'PUT', '{"customer":{"email":"a@example.test"}}'],
+      ['a WordPress batch', `${WP}/batch/v1`, 'POST', '{"requests":[{"method":"PUT","path":"/wc/v3/orders/5","body":{"status":"completed"}}]}'],
+      ['a WordPress batch behind a rest_route', 'https://shop.example.com/?rest_route=/batch/v1', 'POST', '{"requests":[]}'],
+    ] as const)('holds %s', (_how, url, method, body) => {
+      expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(true);
+    });
+    it.each([
+      ['a note for the shop only', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"called the customer"}'],
+      ['a user name', `${WP}/wp/v2/users/7`, 'POST', '{"name":"Ada"}'],
+      ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
+      ['a refund read', `${WP}/wc/v3/orders/5/refunds`, 'GET', undefined],
+      ['a user posts route', `${WP}/wp/v2/users/7/posts`, 'POST', '{"email":"a@example.test"}'],
+      ['a batch route of another version segment', `${WP}/batch/v1/x`, 'POST', '{}'],
+    ] as const)('holds nothing for %s', (_how, url, method, body) => {
+      expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(false);
+    });
+  });
+
   it('holds nothing for a multipart part in the strict form that names an ordinary field, nor on another API for any part header', () => {
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nx\r\n--x--')).toBe(false);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\nx\r\n--x--')).toBe(false);

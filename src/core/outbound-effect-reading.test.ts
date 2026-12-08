@@ -82,6 +82,11 @@ describe('the http tool and a bulk run judge a write request alike', () => {
     ['an order status behind a rest_route over another route', `${SHOP}/wp-json/wc/v3/products/5?rest_route=/wc/v3/orders/5`, STATUS, 'PUT', 'no target'],
     ['an order status on a path a query parser splits', `${ORDER}&x`, STATUS, 'PUT', 'no target'],
     ['an order status on a path with a line break', `${ORDER}%0A`, STATUS, 'PUT', 'no target'],
+    ['a refund', `${ORDER}/refunds`, { amount: '10.00' }, 'POST', 'effect_field'],
+    ['an order email action', `${ORDER}/actions/send_email`, { email: 'a@example.test' }, 'POST', 'effect_field'],
+    ['a note marked for the customer', `${ORDER}/notes`, { note: 'x', customer_note: true }, 'POST', 'effect_field'],
+    ['a WordPress user email', `${SHOP}/wp-json/wp/v2/users/7`, { email: 'a@example.test' }, 'POST', 'effect_field'],
+    ['an order status nested in the legacy API', `${SHOP}/wc-api/v3/orders/5`, { order: STATUS }, 'PUT', 'field_not_scalar'],
   ] as const)('both hold %s', async (_form, url, after, method, plan) => {
     expect(httpHolds(url, after, method)).toBe(true);
     expect(await bulkJudges(url, after, method)).toEqual({ plan, send: true });
