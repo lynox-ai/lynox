@@ -30,6 +30,14 @@ describe('standsInContext — a literal field\'s value against the plain text th
     expect(standsInContext(25, ctx)).toBe(false);
   });
 
+  it('takes a token with more than one separator for nothing: "1.5.7" covers neither 1.5 nor 5.7', () => {
+    const c = { body: 'Version 1.5.7' };
+    expect(standsInContext(1.5, c)).toBe(false);
+    expect(standsInContext(5.7, c)).toBe(false);
+    expect(standsInContext(1.57, { body: 'Mass 1,57.5' })).toBe(false);
+    expect(standsInContext(1.5, { body: 'Version 1.5' })).toBe(true);
+  });
+
   it('takes a thousands group for nothing: "1.000" or "1,000" in the context covers neither 1, 1.0 nor 1000', () => {
     for (const written of ['Länge 1.000 mm', 'length 1,000 mm']) {
       const c = { body: written };
