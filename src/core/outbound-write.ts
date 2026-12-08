@@ -49,6 +49,11 @@ function headerKey(raw: string): string {
   return raw.trim().toLowerCase().replace(/_/g, '-');
 }
 
+/** The values of every header a server may read as the Content-Type ({@link headerKey}), as sent. */
+function contentTypeValues(headers: Readonly<Record<string, string>> | undefined): string[] {
+  return Object.entries(headers ?? {}).filter(([name]) => headerKey(name) === 'content-type').map(([, value]) => value);
+}
+
 /**
  * What an override may say: a method name from the registered set (RFC 9110 and the WebDAV
  * family). A shape check is not enough — `my-secret-value` is a valid token — and a value
@@ -155,8 +160,8 @@ function foreignCharset(contentType: string): boolean {
  * Whether a body declared as multipart has a part a server may name `_method`: one read in the
  * strict shape ({@link multipartParts}) and named so, or a body that shape does not read.
  */
-function multipartNamesMethod(body: string): boolean {
-  const parts = multipartParts(body, true);
+function multipartNamesMethod(body: string, types: readonly string[]): boolean {
+  const parts = multipartParts(body, types);
   return parts.unread || parts.names.some(isOverrideFieldName);
 }
 
@@ -192,8 +197,9 @@ const PART_DISPOSITION_WORD = /content-disposition/i;
 
 /**
  * The part names of a multipart body. One rule, and no list of the forms servers accept: a body
- * declared as multipart (`declared`, {@link declaresMultipart}), or one with no Content-Type that
- * mentions a Content-Disposition, is read only when it is a multipart body in one strict shape, and then every Content-Disposition in it, wherever it stands, is a line of a part's
+ * declared as multipart (`declared` holds its Content-Types, {@link declaresMultipart}), or one with
+ * no Content-Type that mentions a Content-Disposition, is read only when it is a multipart body in
+ * one strict shape, and then every Content-Disposition in it, wherever it stands, is a line of a part's
  * header block that was read. Otherwise it is `unread`, and the caller counts every field (or the
  * strongest method) as set. The strict shape:
  * - the body opens with `--<boundary>` and CRLF, and each part ends at CRLF `--<boundary>`; the
@@ -203,14 +209,20 @@ const PART_DISPOSITION_WORD = /content-disposition/i;
  *   or {@link STRICT_PART_TYPE}: any other line makes the body unread;
  * - each part has exactly one Content-Disposition line: a part without one is named by some
  *   servers from another header (Rack: its Content-ID), so it makes the body unread too.
- * The boundary is the body's own first line, not the Content-Type's: a server that cuts the body
- * at another boundary sees no Content-Disposition this has not read as a strict header line.
+ * The boundary is the body's own first line; under a Content-Type each boundary it names must be
+ * that line's, so a server cuts the body where this reads it.
  */
-function multipartParts(body: string, declared: boolean): { names: string[]; unread: boolean } {
+function multipartParts(body: string, declared: readonly string[] | null): { names: string[]; unread: boolean } {
   const unread = { names: [], unread: true };
-  if (body === '' || (!declared && !PART_DISPOSITION_WORD.test(body))) return { names: [], unread: false };
+  if (body === '' || (declared === null && !PART_DISPOSITION_WORD.test(body))) return { names: [], unread: false };
   const boundary = FIRST_BOUNDARY.exec(body)?.[1];
   if (boundary === undefined) return unread;
+  // A server cuts the body at the boundary its Content-Type names. Every boundary parameter of
+  // every Content-Type, read loosely, is the first line's, or the body is not read here.
+  if (declared !== null) {
+    const named = declared.flatMap((type) => [...type.matchAll(/boundary\s*(?:\*\d*)?\*?\s*=\s*"?([^";,\s]*)/gi)].map((m) => m[1]));
+    if (named.length === 0 || named.some((b) => b !== boundary)) return unread;
+  }
   const delimiter = `\r\n--${boundary}`;
   const names: string[] = [];
   const readAt = new Set<number>();
@@ -314,9 +326,8 @@ function bodyOverrides(body: string, headers: Record<string, string>): BodyOverr
 }
 
 function bodyOverridesRead(body: string, headers: Record<string, string>): BodyOverrideReading {
-  const contentType = Object.entries(headers)
-    .filter(([name]) => name.trim().toLowerCase() === 'content-type')
-    .map(([, value]) => value).join(', ').toLowerCase();
+  const types = contentTypeValues(headers);
+  const contentType = types.join(', ').toLowerCase();
   let json: string[] | null;
   // A key JSON names twice: `JSON.parse` keeps the last one, and a parser that keeps the first
   // one reads another method. The parsed value holds fewer `_method` keys than the text writes.
@@ -345,7 +356,7 @@ function bodyOverridesRead(body: string, headers: Record<string, string>): BodyO
     // and a server that takes the first one reads the form: the multipart check is added to the
     // two readings, not put in their place.
     unreadable: (looksJson && json === null && namesMethodKey(body)) || duplicateKey ||
-      (declaresMultipart(contentType) && multipartNamesMethod(body)) ||
+      (declaresMultipart(contentType) && multipartNamesMethod(body, types)) ||
       (body !== '' && (encodedBody(headers) || foreignCharset(contentType))),
   };
 }
@@ -682,8 +693,8 @@ export function jsonObjectNotGraphql(body: unknown): boolean {
 }
 
 export function graphqlWrite(headers: Readonly<Record<string, string>>, body: unknown): { refusal: string } | { mutates: boolean } {
-  const types = Object.entries(headers).filter(([name]) => name.trim().toLowerCase() === 'content-type');
-  if (types.length !== 1 || !GRAPHQL_CONTENT_TYPE.test(types[0]![1])) {
+  const types = contentTypeValues(headers);
+  if (types.length !== 1 || !GRAPHQL_CONTENT_TYPE.test(types[0]!)) {
     return { refusal: 'a write to a GraphQL endpoint must send one Content-Type header, application/json' };
   }
   if (typeof body !== 'string') return { refusal: 'a write to a GraphQL endpoint must send a JSON object body' };
@@ -809,7 +820,7 @@ export function bodyMayWriteGraphql(body: unknown, headers: Readonly<Record<stri
   if (typeof body !== 'string') return true;
   if (body.length > GATE_READ_MAX_BYTES || sentBytes(body) > GATE_READ_MAX_BYTES) return true;
   try {
-    const contentType = Object.entries(headers ?? {}).filter(([name]) => name.trim().toLowerCase() === 'content-type').map(([, value]) => value).join(',');
+    const contentType = contentTypeValues(headers).join(',');
     if (/multipart/i.test(contentType) && /\boperations\b/i.test(body)) return true;
     for (const params of queryReadings(body)) {
       for (const [key, value] of params) {
@@ -1055,7 +1066,7 @@ export function isOutboundEffectFieldWrite(
  */
 function declaredJsonAlone(headers: Readonly<Record<string, string>> | undefined): boolean {
   if (headers === undefined) return false;
-  const types = Object.entries(headers).filter(([name]) => name.trim().toLowerCase() === 'content-type').map(([, value]) => value);
+  const types = contentTypeValues(headers);
   return types.length > 0 && types.every((t) => /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset[ \t]*=[ \t]*"?utf-8"?[ \t]*)?$/i.test(t));
 }
 
@@ -1126,8 +1137,8 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   // A server parses a body as multipart only under a multipart type, and then always in the strict
   // shape here; without a Content-Type it may guess, so a body that mentions a part header is read
   // as one then too.
-  const types = Object.entries(headers ?? {}).filter(([name]) => name.trim().toLowerCase() === 'content-type');
-  const declaredMultipart = types.some(([, value]) => declaresMultipart(value));
+  const types = contentTypeValues(headers);
+  const declaredMultipart = types.some(declaresMultipart);
   const mayBeMultipart = types.length === 0 || declaredMultipart;
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
     // The form and multipart readings cost time in the size of the body; a body over the bound is
@@ -1141,7 +1152,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     if (jsonAlone && parses) continue;
     if (large) { everyField = true; routeUnread = true; continue; }
     for (const params of queryReadings(text)) readNamed(params);
-    const parts = mayBeMultipart ? multipartParts(text, declaredMultipart) : { names: [], unread: false };
+    const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
     if (parts.unread) { everyField = true; routeUnread = true; }
     for (const name of parts.names) {
       const names = phpFieldNames(name);

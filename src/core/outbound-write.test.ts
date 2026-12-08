@@ -177,8 +177,16 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     ['multipart name in single quotes', MULTI, "--b\r\nContent-Disposition: form-data; name='file'\r\n\r\nx\r\n--b--", 'DELETE'],
     // A body declared as multipart is always read in the strict shape: a part a server names
     // from another header than a Content-Disposition makes it unread.
-    ['multipart part named only by its Content-ID', MULTI, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
-    ['multipart part with only a Content-Type', MULTI, '--B\r\nContent-Type: text/plain\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
+    ['multipart part named only by its Content-ID', MULTI, '--b\r\nContent-ID: _method\r\n\r\nDELETE\r\n--b--\r\n', 'DELETE'],
+    ['multipart part with only a Content-Type', MULTI, '--b\r\nContent-Type: text/plain\r\n\r\nDELETE\r\n--b--\r\n', 'DELETE'],
+    ['multipart part with two strict Content-Disposition lines', MULTI, '--b\r\nContent-Disposition: form-data; name="a"\r\nContent-Disposition: form-data; name="b"\r\n\r\nx\r\n--b--', 'DELETE'],
+    // A server cuts the body at the boundary its Content-Type names.
+    ['multipart part at the Content-Type boundary inside a part at the first line', { 'Content-Type': 'multipart/form-data; boundary=C' }, '--B\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--C\r\nContent-ID: _method\r\n\r\nDELETE\r\n--C--\r\n--B--', 'DELETE'],
+    ['multipart boundary differing only in case', { 'Content-Type': 'multipart/form-data; boundary=B' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
+    ['multipart type without a boundary', { 'Content-Type': 'multipart/form-data' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
+    ['multipart boundary named twice, differently', { 'Content-Type': 'multipart/form-data; boundary=b; boundary=c' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'DELETE'],
+    ['multipart type sent under a Content_Type header', { Content_Type: 'multipart/form-data; boundary=b' }, '--b\r\nContent-Disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
+    ['multipart quoted boundary matching the first line', { 'Content-Type': 'multipart/form-data; boundary="b"' }, '--b\r\nContent-Disposition: form-data; name="note"\r\n\r\nx\r\n--b--', 'POST'],
     ['multipart/mixed part named only by its Content-ID', { 'Content-Type': 'multipart/mixed; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
     ['multipart type with a space before its slash', { 'Content-Type': 'Multipart /form-data; boundary=B' }, '--B\r\nContent-ID: _method\r\n\r\nDELETE\r\n--B--\r\n', 'DELETE'],
     ['multipart part header in a form no list names', MULTI, '--b\r\nContent-Disposition: form-data; name=\u00abfile\u00bb\r\n\r\nx\r\n--b--', 'DELETE'],
@@ -872,8 +880,10 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a part header behind a preamble', ORDER, 'note\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a multipart body without its closing delimiter', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted'],
     // A reader that cuts a long line, or takes the last `name=` in it, reads the same name.
-    ['a part header padded with spaces after its colon, which the one-space form does not take', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="status:x"\r\n\r\ncompleted\r\n--x--`],
-    ['a padded part header whose file name holds a colon, which the one-space form does not take', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="statusx"; filename="a:b"\r\n\r\ncompleted\r\n--x--`],
+    ['a part header line over the length bound, padded after its colon', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="status:x"\r\n\r\ncompleted\r\n--x--`],
+    ['a part header line over the length bound, its file name holding a colon', ORDER, `--x\r\nContent-Disposition:${' '.repeat(5077)}form-data; name="statusx"; filename="a:b"\r\n\r\ncompleted\r\n--x--`],
+    ['a part name holding a colon', ORDER, '--x\r\nContent-Disposition: form-data; name="status:x"\r\n\r\ncompleted\r\n--x--'],
+    ['a file name holding a colon', ORDER, '--x\r\nContent-Disposition: form-data; name="customer_note"; filename="a:b"\r\n\r\ncompleted\r\n--x--'],
     ['two spaces after the colon of a part header', ORDER, '--x\r\nContent-Disposition:  form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a second name inside the quoted part name', ORDER, '--x\r\nContent-Disposition: form-data; name="a; name=status"\r\n\r\ncompleted\r\n--x--'],
     ['a part name with a character outside the strict set', ORDER, '--x\r\nContent-Disposition: form-data; name="stat-us"\r\n\r\ncompleted\r\n--x--'],
@@ -934,6 +944,8 @@ describe('isOutboundEffectFieldWrite', () => {
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Type: text/plain\r\n\r\ncompleted\r\n--B--\r\n', MP)).toBe(true);
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-ID: status\r\n\r\ncompleted\r\n--B--\r\n', { 'Content-Type': 'application/json', 'content-type': 'multipart/mixed; boundary=B' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--B--\r\n', { Content_Type: 'multipart/form-data; boundary=B' })).toBe(true);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--C\r\nContent-ID: status\r\n\r\ncompleted\r\n--C--\r\n--B--', { 'Content-Type': 'multipart/form-data; boundary=C' })).toBe(true);
     // The same body read under its strict shape, with a Content-Disposition, holds nothing.
     expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--B\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nhi\r\n--B--\r\n', MP)).toBe(false);
   });
