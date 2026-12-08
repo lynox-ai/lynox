@@ -2974,7 +2974,7 @@ describe('the line over a list whose sample is due, and the row where the sample
 		expect(bulkSampleFirstText(one, true, t)).toBe('<bulk.approve.sample_first_single>');
 		expect(bulkSampleFirstText(one, false, t)).toBe('<bulk.probe.sample_first_single>');
 		expect(bulkSampleRefusedText(many, t)).toBe('bulk.approve.refused.sample_unseen{"n":"1","m":"2"}');
-		expect(bulkSampleRefusedText(one, t)).toBe('bulk.approve.refused.sample_unseen_single{"n":"0"}');
+		expect(bulkSampleRefusedText(one, t)).toBe('<bulk.approve.refused.sample_unseen_single>');
 		expect(bulkSampleRefusedText(null, t)).toBe('bulk.approve.refused.sample_unseen{"n":"0","m":"0"}');
 	});
 });

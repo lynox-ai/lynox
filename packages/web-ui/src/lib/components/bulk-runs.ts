@@ -2525,7 +2525,8 @@ export function bulkSampleFirstText(sample: BulkSampleBlock, approval: boolean, 
 /** The refusal of an act for its sample, with the engine's count. One verdict alone in the singular. */
 export function bulkSampleRefusedText(sample: BulkSampleBlock | null, i18n: BulkI18n): string {
 	const n = String(sample?.seen ?? 0);
-	return sample?.total === 1 ? i18n.tf('bulk.approve.refused.sample_unseen_single', { n }) : i18n.tf('bulk.approve.refused.sample_unseen', { n, m: String(sample?.total ?? 0) });
+	// One verdict alone is unseen whenever this is refused: no count to give.
+	return sample?.total === 1 ? i18n.t('bulk.approve.refused.sample_unseen_single') : i18n.tf('bulk.approve.refused.sample_unseen', { n, m: String(sample?.total ?? 0) });
 }
 
 /** The thin row after the sample: how many verdicts follow it. Null when none do. */

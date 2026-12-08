@@ -3252,6 +3252,18 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 			expect(approveButton().getAttribute('aria-describedby')).toBe('bulk-approve-sample-first');
 		});
 
+		it('words the refusal of a sample of one without a count, under the approval', async () => {
+			later();
+			sampleOf = [1];
+			run = { ...run, judgeSample: { seqs: [1], seen: 1, total: 1 } };
+			refuseApprove = 'sample_unseen';
+			await render();
+			approveButton().click();
+			await settle();
+			const said = [...target.querySelectorAll('[data-testid="bulk-action-error"]')];
+			expect(said.map((el) => [el.id, el.textContent])).toEqual([['bulk-approve-sample-first', t('bulk.approve.refused.sample_unseen_single')]]);
+		});
+
 		it('counts the verdicts seen in the singular when the run judged one', async () => {
 			later();
 			sampleOf = [1];
