@@ -1457,7 +1457,8 @@ async function executeStep(
     // since a run that names that cause would hide the decision — a nested run would not halt its
     // caller, the model would put the declined gate to the owner again, the escalation would not
     // name it. It replaces nothing while a stop, a caller's end, an unanswered question or an
-    // ended access is in force (whichever came first), and never another rejection.
+    // ended access a step's run reported is in force (whichever came first), and never another
+    // rejection.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
       const outranks = err instanceof GateRejectedError && state.status !== 'running' && replaceableCause.has(state);
       if (state.status === 'running' || outranks) {
