@@ -161,6 +161,10 @@ export interface BulkRunDetailData extends BulkRun {
 	 *  every verdict seen. Null for a run without a judge. */
 	/** `counts`: the run was first approved within `firstRunMax`, so seeing all its verdicts lifts its own cap. */
 	judgeSeen?: { seen: number; judged: number; firstRunMax: number; capped: boolean; counts?: boolean } | null | undefined;
+	/** The verdicts the page must show before a later judged run on its host is approved: the sample
+	 *  the engine drew and the ones it marked as different, with how many the page showed. Null where
+	 *  the run needs none, and on an engine without it. */
+	judgeSample?: BulkSampleBlock | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
 	judgeModel: string | null;
@@ -2461,6 +2465,29 @@ export const BULK_OUTLIERS_FIRST = 50;
 
 /** The targets in the order the approval view lists them: the first {@link BULK_OUTLIERS_FIRST}
  *  flagged ones in their own order, then every other in its own order (U-387). */
+/** A judged run's sample as the engine serves it ({@link BulkRunDetailData} `judgeSample`). */
+export interface BulkSampleBlock { seqs: number[]; seen: number; total: number }
+
+/** The sample block of an engine answer, where it is one; anything else is none. */
+export function bulkSampleOf(raw: unknown): BulkSampleBlock | null {
+	if (typeof raw !== 'object' || raw === null) return null;
+	const { seqs, seen, total } = raw as { seqs?: unknown; seen?: unknown; total?: unknown };
+	if (!Array.isArray(seqs) || !seqs.every((x) => Number.isSafeInteger(x)) || !Number.isSafeInteger(seen) || !Number.isSafeInteger(total)) return null;
+	return { seqs: seqs as number[], seen: seen as number, total: total as number };
+}
+
+/** The verdicts the approval waits for first, in the order the list had them, then the rest. */
+export function bulkSampleOrder<T extends { seq: number }>(targets: readonly T[], sample: BulkSampleBlock | null | undefined): T[] {
+	if (!sample || sample.seqs.length === 0) return [...targets];
+	const due = new Set(sample.seqs);
+	return [...targets.filter((t) => due.has(t.seq)), ...targets.filter((t) => !due.has(t.seq))];
+}
+
+/** Whether the approval still waits for the page to show verdicts of the sample. */
+export function bulkSampleOpen(sample: BulkSampleBlock | null | undefined): boolean {
+	return sample != null && sample.seen < sample.total;
+}
+
 export function bulkOutlierOrder<T extends { seq: number }>(targets: readonly T[], outliers: BulkJudgeOutliers | null | undefined): T[] {
 	if (!outliers || outliers.flagged.length === 0) return [...targets];
 	const first = new Set(outliers.flagged.slice(0, BULK_OUTLIERS_FIRST).map((f) => f.seq));

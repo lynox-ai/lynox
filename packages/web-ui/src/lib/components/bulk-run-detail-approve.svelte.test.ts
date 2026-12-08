@@ -68,6 +68,9 @@ let seenCappedReply: boolean | null;
 let seenRefuse: number[];
 // The server's answer to who reads the page, held back until the test lets it through.
 let configHold: Promise<void> | null;
+// The sample the engine counts the seen reports against, and the verdicts of it seen so far; null: none.
+let sampleOf: number[] | null;
+const sampleSeen = new Set<number>();
 
 beforeEach(() => {
 	target = document.createElement('div');
@@ -89,6 +92,8 @@ beforeEach(() => {
 	seenCappedReply = null;
 	seenRefuse = [];
 	configHold = null;
+	sampleOf = null;
+	sampleSeen.clear();
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -100,14 +105,20 @@ beforeEach(() => {
 			if (act && holds[`${act[1]}/${act[2]}`] !== undefined) await holds[`${act[1]}/${act[2]}`];
 			const m = /\/targets\/(\d+)\/deselect$/.exec(u);
 			if (m && refuseDeselect !== null) return reply({ error: 'engine English', code: refuseDeselect }, 409);
-			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove, ...(refuseApprove === 'first_judged_run' ? { firstRun: { max: 40, missing: ['/products/'] } } : {}) }, 409);
+			const sampleNow = sampleOf === null ? null : { seqs: sampleOf, seen: sampleOf.filter((x) => sampleSeen.has(x)).length, total: sampleOf.length };
+			if (u.endsWith('/approve') && refuseApprove !== null) {
+				const extra = refuseApprove === 'first_judged_run' ? { firstRun: { max: 40, missing: ['/products/'] } } : refuseApprove === 'sample_unseen' ? { sample: sampleNow } : {};
+				return reply({ error: 'engine English', code: refuseApprove, ...extra }, refuseApprove === 'outliers_unknown' ? 503 : 409);
+			}
 			if (u.endsWith('/seen') && seenFails > 0) { seenFails--; return reply({ error: 'engine English' }, 500); }
 			if (u.endsWith('/seen') && seenRefuse.length > 0) return reply({ error: 'engine English', code: 'wrong_phase' }, seenRefuse.shift()!);
 			if (u.endsWith('/seen')) {
 				const seqs = (body as { seqs: number[] }).seqs;
 				seenCount += seqs.length;
+				for (const x of seqs) sampleSeen.add(x);
 				const judgedAll = run.judgeSeen?.judged ?? 0;
-				return reply({ marked: seqs.length, seen: seenCount, judged: judgedAll, capped: seenCappedReply ?? seenCount < judgedAll });
+				const sample = sampleOf === null ? null : { seqs: sampleOf, seen: sampleOf.filter((x) => sampleSeen.has(x)).length, total: sampleOf.length };
+				return reply({ marked: seqs.length, seen: seenCount, judged: judgedAll, capped: seenCappedReply ?? seenCount < judgedAll, sample });
 			}
 			if (u.endsWith('/resume') && refuseResume !== null) {
 				const code = refuseResume;
@@ -3013,6 +3024,84 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		const most = target.querySelector<HTMLInputElement>('input[type="number"]')!;
 		expect(most.max).toBe('60');
 		expect(most.value).toBe('60');
+	});
+
+	describe('the sample a later judged run is approved after', () => {
+		const sampleLine = (): string | null | undefined => target.querySelector('[data-testid="bulk-sample"]')?.textContent;
+		const approveButton = (): HTMLButtonElement => buttonByText(t('bulk.approve.approve'))!;
+		/** A later run on the host: four targets, of which the engine drew 4 and 1 (4 also marked). */
+		function later(): void {
+			targets = [...TARGETS.map((x) => ({ ...x })), { seq: 4, key: 'gid://shopify/Product/4', change: 'update', diff: fieldsDiff('Alt', 'Neu'), error: null, deselected: false }];
+			sampleOf = [1, 4];
+			run = judged({ total: 4, judgeSeen: { seen: 0, judged: 3, firstRunMax: 50, capped: false }, judgeSample: { seqs: [1, 4], seen: 0, total: 2 } });
+		}
+
+		it('puts the sample first, marks its rows, and keeps the approval closed until every one was on screen', async () => {
+			later();
+			await render();
+			const rows = [...target.querySelectorAll('[data-testid="bulk-target-row"]')];
+			expect(rows.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '4', '3']);
+			expect(rows.map((el) => el.querySelector('[data-testid="bulk-sampled"]')?.textContent ?? null)).toEqual([t('bulk.target.sampled'), t('bulk.target.sampled'), null]);
+			expect(sampleLine()).toBe(tf('bulk.approve.sample', { n: '0', m: '2' }));
+			expect(approveButton().disabled).toBe(true);
+			expect(approveButton().getAttribute('aria-describedby')).toBe('bulk-approve-sample-first');
+			expect(target.querySelector('#bulk-approve-sample-first')?.textContent).toBe(tf('bulk.approve.sample_first', { m: '2' }));
+			const watched = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+			report!([{ target: watched.find((el) => el.getAttribute('data-seq') === '1')!, isIntersecting: true }]);
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			expect(sampleLine()).toBe(tf('bulk.approve.sample', { n: '1', m: '2' }));
+			expect(approveButton().disabled).toBe(true);
+			report!([{ target: watched.find((el) => el.getAttribute('data-seq') === '4')!, isIntersecting: true }]);
+			await new Promise((r) => setTimeout(r, 450));
+			await settle();
+			expect(sampleLine()).toBe(tf('bulk.approve.sample', { n: '2', m: '2' }));
+			expect(approveButton().disabled).toBe(false);
+			expect(target.querySelector('#bulk-approve-sample-first')).toBeNull();
+		});
+
+		it('shows no sample where the engine asks for none', async () => {
+			run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false }, judgeSample: null });
+			await render();
+			expect(sampleLine()).toBeUndefined();
+			expect(target.querySelector('[data-testid="bulk-sampled"]')).toBeNull();
+			expect(approveButton().disabled).toBe(false);
+		});
+
+		it('words the engine\'s sample refusal with its count, and shows that count from then on', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'sample_unseen';
+			sampleSeen.add(1);
+			await render();
+			approveButton().click();
+			await settle();
+			expect(target.textContent).toContain(tf('bulk.approve.refused.sample_unseen', { n: '1', m: '2' }));
+			expect(sampleLine()).toBe(tf('bulk.approve.sample', { n: '1', m: '2' }));
+			expect(approveButton().disabled).toBe(true);
+		});
+
+		it('says to try again when the engine could not work out the marked verdicts', async () => {
+			later();
+			run = { ...run, judgeSample: { seqs: [1, 4], seen: 2, total: 2 } };
+			refuseApprove = 'outliers_unknown';
+			await render();
+			approveButton().click();
+			await settle();
+			expect(target.textContent).toContain(t('bulk.approve.refused.outliers_unknown'));
+		});
+
+		it('has every sentence in both languages', () => {
+			const before = getLocale();
+			onTestFinished(() => setLocale(before));
+			for (const key of ['bulk.approve.sample', 'bulk.approve.sample_first', 'bulk.approve.refused.sample_unseen', 'bulk.approve.refused.outliers_unknown', 'bulk.target.sampled']) {
+				setLocale('en');
+				const en = t(key);
+				setLocale('de');
+				expect(t(key)).not.toBe(en);
+				expect(t(key)).not.toBe(key);
+			}
+		});
 	});
 
 	it('words the engine\'s first-run refusal in the page\'s language', async () => {

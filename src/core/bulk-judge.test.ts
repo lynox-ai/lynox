@@ -432,7 +432,10 @@ describe('runBulkJudge over data-store rows', () => {
     const s = ledger.getStatus(id)!;
     expect(s.phase).toBe('previewed');
     const checksum = ledger.computeChecksum(id)!;
-    expect(ledger.approve(id, { checksum, approvedBy: 'test' }).ok).toBe(true);
+    // Off any host, a judged run is approved once its page showed its sample.
+    expect(ledger.approve(id, { checksum, approvedBy: 'test', marked: [] })).toMatchObject({ ok: false, reason: 'sample_unseen' });
+    expect(ledger.markSeen(id, ledger.sampleOf(id, []).seqs).ok).toBe(true);
+    expect(ledger.approve(id, { checksum, approvedBy: 'test', marked: [] }).ok).toBe(true);
   });
 
   it('calls the resolved judge model, with a budget a thinking-only model answers within', async () => {
@@ -1236,7 +1239,8 @@ describe('keeping and ending judged runs', () => {
     expect(ledger.resumePreview(id, started, { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
     const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }));
     expect((await runBulkJudge(id, h.deps)).status).toBe('done');
-    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, approvedBy: 'test' }).ok).toBe(true);
+    expect(ledger.markSeen(id, ledger.sampleOf(id, []).seqs).ok).toBe(true);
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, approvedBy: 'test', marked: [] }).ok).toBe(true);
     expect(ledger.expireStaleJudgedRuns()).toBe(0);
     expect(ledger.getStatus(id)!.phase).toBe('approved');
   });

@@ -157,7 +157,7 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
-import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX } from '../core/bulk-ledger.js';
+import { BULK_PHASE_NOT_KEPT, BULK_HALT_REASONS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
 import { judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
 import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource, listPageUrl, shopifyListFiltersOf } from '../core/bulk-list.js';
 import { shopifyGraphqlEndpoint } from '../core/shopify-graphql.js';
@@ -1705,6 +1705,36 @@ function requestIsTls(req: IncomingMessage, trustProxy: boolean): boolean {
 /** Why a judged run is not approved or resumed past the first judged run's size on its host and form. */
 export const BULK_FIRST_JUDGED_RUN =
   `A judged run writes to at most ${String(FIRST_JUDGED_RUN_MAX)} targets of a kind on a host until an earlier judged run there was approved for at most ${String(FIRST_JUDGED_RUN_MAX)}, and every one of its verdicts was shown on the run's page. Approve this one for at most ${String(FIRST_JUDGED_RUN_MAX)}, or look through such a run first.`;
+/** Why a judged run is not approved yet: its page has not shown the verdicts drawn for the owner to read. */
+export const BULK_SAMPLE_UNSEEN =
+  `A judged run is approved once its page has shown ${String(JUDGED_SAMPLE_SIZE)} of its verdicts that lynox drew at random (all of them in a smaller run) and every verdict marked as different from the rest. Open the run and read them, then approve it.`;
+/** Why a judged run is not approved now: the marks of the verdicts that differ could not be read in time. */
+export const BULK_OUTLIERS_UNKNOWN =
+  'lynox could not finish comparing this run\'s verdicts in time, so it cannot tell which ones you have to read. Try the approval again in a minute.';
+/** How long an approval waits for a judged run's marks ({@link BulkLedger.judgeOutliersOf}) before it is refused. The reading goes on, so the next try finds it done. */
+export const BULK_OUTLIERS_WAIT_MS = 60_000;
+/**
+ * The verdicts a judged run's marks name ({@link BulkLedger.judgeOutliersOf}), waited for at most `ms`:
+ * computed when the cache does not hold them (after a restart), and held for the next try when they
+ * take longer. Undefined on a failure or past the time limit, which an approval refuses; none for a
+ * run without a rule.
+ */
+export async function markedVerdictsWithin(result: Promise<import('../core/bulk-outliers.js').OutlierResult | null>, ms: number): Promise<number[] | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const late = new Promise<'late'>((resolve) => {
+      // run-group-starter: a time limit on one request's wait, cleared in `finally`; it reports no spend.
+      timer = setTimeout(() => resolve('late'), ms);
+    });
+    const out = await Promise.race([result, late]);
+    if (out === 'late') return undefined;
+    return out === null ? [] : out.flagged.map((f) => f.seq);
+  } catch {
+    return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 /**
  * Why an external run is not approved or resumed for more than one target, and what to do
  * next. The model reads refusals and takes a rule from them, so the sentence says exactly
@@ -11548,6 +11578,8 @@ export class LynoxHTTPApi {
       mail_api: [403, 'A bulk run does not write to a mail provider\'s API — not a change, and not the undo of one. Send mail from the chat, where lynox asks before each email, and change a mail setting at the provider itself.'],
       probe_required: [409, BULK_PROBE_REQUIRED],
       first_judged_run: [409, BULK_FIRST_JUDGED_RUN],
+      sample_unseen: [409, BULK_SAMPLE_UNSEEN],
+      outliers_unknown: [503, BULK_OUTLIERS_UNKNOWN],
       not_a_probe: [409, 'A probe is an external run that wrote exactly one target and has stopped.'],
       shopify_off: [409, 'Bulk runs on a Shopify store are switched off on this instance, so this run cannot be approved or resumed.'],
       unmeasured_unconfirmed: [409, `lynox has not checked this kind of change with this provider. Approve it with "unmeasuredConfirmed": true — the statement "${BULK_UNMEASURED_CONFIRMATION}"`],
@@ -11666,7 +11698,15 @@ export class LynoxHTTPApi {
     };
     /** A refusal for want of a probe, with the engine's reason: what each kind of entry lacks and
      *  where the run stands, from the same check that refused it. */
-    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock }): void => {
+    const markedVerdictsOf = (ledger: import('../core/bulk-ledger.js').BulkLedger, runId: string): Promise<number[] | undefined> =>
+      markedVerdictsWithin(ledger.judgeOutliersOf(runId), BULK_OUTLIERS_WAIT_MS);
+
+    const refuseOut = (res: import('node:http').ServerResponse, out: { reason: string; probe?: import('../core/bulk-ledger.js').BulkProbeBlock; firstRun?: import('../core/bulk-ledger.js').BulkFirstRunBlock; sample?: import('../core/bulk-ledger.js').BulkSampleBlock }): void => {
+      if (out.reason === 'sample_unseen' && out.sample !== undefined) {
+        const [code, msg] = BULK_REFUSALS['sample_unseen']!;
+        errorResponse(res, code, msg, 'sample_unseen', { sample: out.sample });
+        return;
+      }
       if (out.reason === 'probe_required' && out.probe !== undefined) {
         const [code, msg] = BULK_REFUSALS['probe_required']!;
         errorResponse(res, code, msg, 'probe_required', { probe: out.probe });
@@ -11730,6 +11770,11 @@ export class LynoxHTTPApi {
         // size on a host and form needs an earlier one there whose verdicts were all seen.
         judgeSeen: status.judge !== null
           ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ledger.seenCapped(params['id']!), counts: ledger.firstRunCounts(params['id']!) }
+          : null,
+        // The verdicts the page must show before the approval, where the run needs them: the drawn
+        // sample and the marked ones, with how many it showed. Only while the run can be approved.
+        judgeSample: status.phase === 'previewed' && judgeOutliers !== null && ledger.sampleRequired(params['id']!)
+          ? ledger.sampleOf(params['id']!, judgeOutliers.flagged.map((f) => f.seq))
           : null,
         // A Shopify list has no page address: what is read is the store's GraphQL endpoint, with
         // the engine's own documents. It stands here so the owner sees where the read goes. A stored
@@ -12004,8 +12049,11 @@ export class LynoxHTTPApi {
       if (refuseEndedPlanner(res, ledger, params['id']!)) return;
       // Only the literal `true` confirms; the approval records that it was given.
       const unmeasuredConfirmed = (body as Record<string, unknown>)['unmeasuredConfirmed'] === true;
+      // The verdicts marked as different, as the engine computes them (never from the request): a
+      // run past its host's first is approved only once its page showed them with its sample.
+      const marked = ledger.sampleRequired(params['id']!) ? await markedVerdictsOf(ledger, params['id']!) : undefined;
       const out = ledger.approve(params['id']!, {
-        checksum, maxTargets, unmeasuredConfirmed,
+        checksum, maxTargets, unmeasuredConfirmed, marked,
         approvedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown', ...(unmeasuredConfirmed ? { unmeasuredConfirmed: true } : {}) }),
       });
       if (!out.ok) { refuseOut(res, out); return; }
@@ -12024,8 +12072,15 @@ export class LynoxHTTPApi {
       }
       const out = ledger.markSeen(params['id']!, raw as number[]);
       if (!out.ok) { refuse(res, out.reason); return; }
-      // With whether the run is still held: the page lifts its cap once the last verdict is in.
-      jsonResponse(res, 200, { marked: out.marked, ...ledger.seenOf(params['id']!), capped: ledger.seenCapped(params['id']!) });
+      // With whether the run is still held: the page lifts its cap once the last verdict is in. And,
+      // where the approval needs it, how much of its sample the page showed (null when the marks
+      // could not be read in time; the page keeps what it had).
+      const sampleMarks = ledger.getStatus(params['id']!)?.phase === 'previewed' && ledger.sampleRequired(params['id']!)
+        ? await markedVerdictsOf(ledger, params['id']!) : undefined;
+      jsonResponse(res, 200, {
+        marked: out.marked, ...ledger.seenOf(params['id']!), capped: ledger.seenCapped(params['id']!),
+        sample: sampleMarks === undefined ? null : ledger.sampleOf(params['id']!, sampleMarks),
+      });
     }, ownerOnly('mark verdicts of a bulk run as seen')));
 
     // Discarding a run before its approval: the owner's act, like the approval it forgoes. A

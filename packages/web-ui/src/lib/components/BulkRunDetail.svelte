@@ -24,7 +24,7 @@
 		BULK_STEPS, bulkHostSplit, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkFieldShapeText, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkListReadPaged, bulkWhen,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
-	import { bulkHopelessKey, bulkApproveMost } from './bulk-runs.js';
+	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
@@ -110,7 +110,7 @@
 		if (id === null || seqs.length === 0) return;
 		for (const seq of seqs) { seenQueued.delete(seq); seenSent.add(seq); }
 		const asked = ++seenAsked;
-		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean } } | null = null;
+		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; sample?: unknown } } | null = null;
 		try {
 			r = await json(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
 				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
@@ -130,7 +130,9 @@
 			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
 			const lifted = run.judgeSeen.capped && !capped;
 			const judgeSeen = { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped };
-			run = { ...run, judgeSeen };
+			// And how much of the sample the approval waits for: none in the answer keeps what the page had.
+			const sample = bulkSampleOf(r.body.sample);
+			run = { ...run, judgeSeen, ...(sample !== null && run.judgeSample ? { judgeSample: sample } : {}) };
 			if (lifted && maxTargets === judgeSeen.firstRunMax) maxTargets = bulkApproveMost(run);
 		}
 		// Rows that came on screen while this report was out.
@@ -401,6 +403,8 @@
 		shopify_off: 'bulk.resume.refused.shopify_off',
 		undo_stale: 'bulk.resume.refused.undo_stale',
 		first_judged_run: 'bulk.approve.refused.first_judged_run',
+		sample_unseen: 'bulk.approve.refused.sample_unseen',
+		outliers_unknown: 'bulk.approve.refused.outliers_unknown',
 	};
 	/** After the refusal of a run while Shopify bulk changes are off, the way to turn them on —
 	 *  unless the run halted on that switch, whose halt already says it above. A preview is
@@ -429,6 +433,12 @@
 		if (code === 'first_judged_run') {
 			const max = (r.body as { firstRun?: { max?: unknown } }).firstRun?.max;
 			return tf(key, { max: String(typeof max === 'number' ? max : run?.judgeSeen?.firstRunMax ?? 50) });
+		}
+		// The engine's count of the sample, and the page shows it from here on.
+		if (code === 'sample_unseen') {
+			const sample = bulkSampleOf((r.body as { sample?: unknown }).sample);
+			if (sample !== null && run !== null) run = { ...run, judgeSample: sample };
+			return tf(key, { n: String(sample?.seen ?? 0), m: String(sample?.total ?? 0) });
 		}
 		const way = refusalWayOf(code);
 		return way !== null ? `${t(key)} ${way}` : t(key);
@@ -858,7 +868,12 @@
 	// A judged run's verdicts that differ from the rest of it: listed first, each with its reasons, and
 	// a line over the list that says this is a reading order, not a check (U-387).
 	const outliers = $derived(approving ? run?.judgeOutliers ?? null : null);
-	const orderedTargets = $derived(bulkOutlierOrder(shownTargets, outliers));
+	// The sample the approval waits for, only while the run can be approved.
+	const sample = $derived(approving ? run?.judgeSample ?? null : null);
+	const sampleSeqs = $derived(new Set(sample?.seqs ?? []));
+	const sampleOpen = $derived(bulkSampleOpen(sample));
+	// The verdicts the approval waits for first (marked ones first among them), then the rest.
+	const orderedTargets = $derived(bulkSampleOrder(bulkOutlierOrder(shownTargets, outliers), sample));
 	const outlierReasons = $derived(bulkOutlierReasonMap(outliers));
 	const outlierCount = $derived(bulkOutlierCountText(outliers, view));
 	const outlierSpread = $derived(bulkOutlierSpreadParts(outliers, view));
@@ -1175,6 +1190,9 @@
 											{#if (sameValue.get(target.seq) ?? 0) > 0}
 												{@const n = sameValue.get(target.seq) ?? 0}
 												<span class="ml-1 inline-block rounded-full bg-warning/15 border border-warning/40 px-1.5 text-[11px] text-warning" data-testid="bulk-same-value">{n === 1 ? t('bulk.target.same_value_one') : tf('bulk.target.same_value', { n: String(n) })}</span>
+											{/if}
+											{#if sampleSeqs.has(target.seq)}
+												<span class="ml-1 inline-block whitespace-nowrap rounded-full bg-bg-muted border border-border px-1.5 text-[11px] text-text-subtle" data-testid="bulk-sampled">{t('bulk.target.sampled')}</span>
 											{/if}
 											{#each outlierReasons.get(target.seq) ?? [] as reason (reason)}
 												<span class="ml-1 inline-block whitespace-nowrap rounded-full bg-warning/15 border border-warning/40 px-1.5 text-[11px] text-warning" data-testid="bulk-outlier">{t(`bulk.outlier.${reason}`)}</span>
@@ -1509,6 +1527,10 @@
 						     and form had every one seen, the approval goes to at most the first run's size. -->
 						{@render judgeSeenLine()}
 					{/if}
+					{#if sample !== null && sample.total > 0}
+						<!-- Past the host's first judged run: the sample and the marked verdicts, read before the approval. -->
+						<p class="text-sm rounded-[var(--radius-sm)] {sampleOpen ? 'bg-warning/10 border border-warning/30' : 'bg-bg-muted border border-border'} px-3 py-2" data-testid="bulk-sample">{tf('bulk.approve.sample', { n: String(sample.seen), m: String(sample.total) })}</p>
+					{/if}
 					{#if host !== null && !run.probeConfirmed}
 						<!-- With one target to write, the first is the whole run: nothing is left to approve after it. -->
 						<p class="text-sm">{t(bulkWriting(run) === 1 ? 'bulk.approve.only_one' : 'bulk.approve.one_first')}</p>
@@ -1530,8 +1552,8 @@
 					{/if}
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btnPrimary} bind:this={approveButton}
-							disabled={busy || hopelessReason !== null || (run.writeForm === 'unmeasured' && !unmeasuredOk)}
-							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : undefined}
+							disabled={busy || hopelessReason !== null || sampleOpen || (run.writeForm === 'unmeasured' && !unmeasuredOk)}
+							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : sampleOpen ? 'bulk-approve-sample-first' : run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : undefined}
 							onclick={() => approve(host !== null && !run!.probeConfirmed)}>
 							{host !== null && !run.probeConfirmed ? t(bulkWriting(run) === 1 ? 'bulk.approve.write_only' : 'bulk.approve.write_one') : t('bulk.approve.approve')}
 						</button>
@@ -1539,6 +1561,8 @@
 					</div>
 					{#if hopelessReason !== null}
 						<p id="bulk-approve-hopeless" class="text-sm text-danger" tabindex="-1" bind:this={hopelessLine} data-testid="bulk-approve-hopeless">{hopelessReason}</p>
+					{:else if sampleOpen && sample !== null}
+						<p id="bulk-approve-sample-first" class="text-xs text-text-subtle" data-testid="bulk-approve-sample-first">{tf('bulk.approve.sample_first', { m: String(sample.total) })}</p>
 					{:else if run.writeForm === 'unmeasured' && !unmeasuredOk}
 						<p id="bulk-approve-confirm-first" class="text-xs text-text-subtle">{t('bulk.approve.confirm_first')}</p>
 					{/if}

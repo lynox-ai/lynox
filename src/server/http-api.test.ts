@@ -27,7 +27,7 @@ import { noticeLanguage } from '../core/notice-language.js';
 import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
 import { MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { containsUntrustedMarker } from '../core/data-boundary.js';
-import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
+import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs, markedVerdictsWithin, BULK_OUTLIERS_WAIT_MS } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
 import { ApprovalStore, type ApprovalFiling } from '../core/approval-store.js';
@@ -16283,7 +16283,7 @@ describe('LynoxHTTPApi', () => {
       const mark = (seqs: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs }) });
       const marked = await mark([0, 2]);
       expect(marked.status).toBe(200);
-      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, capped: true });
+      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, capped: true, sample: null });
       expect(await seenOf()).toEqual({ seen: 2, judged: 51, firstRunMax: 50, capped: true, counts: false });
       for (const bad of [[], [-1], ['0'], [0.5], 'x', Array.from({ length: 501 }, (_, i) => i)]) expect((await mark(bad)).status).toBe(400);
       // Approved for its probe, the run still takes the verdicts its page shows, and stays held.
@@ -16292,7 +16292,7 @@ describe('LynoxHTTPApi', () => {
       expect(await seenOf()).toEqual({ seen: 3, judged: 51, firstRunMax: 50, capped: true, counts: true });
       // The last verdict on screen: the answer says the run is no longer held, and so does the run.
       const last = await mark(Array.from({ length: 51 }, (_, i) => i));
-      expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, capped: false });
+      expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, capped: false, sample: null });
       expect(await seenOf()).toEqual({ seen: 51, judged: 51, firstRunMax: 50, capped: false, counts: true });
       // Once the run is over, nothing is stamped.
       bulkLedger.setPhase(id, ['approved'], 'writing');
@@ -16311,6 +16311,69 @@ describe('LynoxHTTPApi', () => {
       } finally {
         spy.mockRestore();
       }
+    });
+
+    it('approves a later judged run against the marks the engine computed, never ones the request names, and refuses without them', async () => {
+      const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+      const outliers = vi.spyOn(bulkLedger, 'judgeOutliersOf');
+      const sample = { seqs: [3, 7], seen: 1, total: 2 };
+      const approve = vi.spyOn(bulkLedger, 'approve').mockImplementation((_id, p) =>
+        p.marked === undefined ? { ok: false, reason: 'outliers_unknown' } : { ok: false, reason: 'sample_unseen', sample });
+      const send = (): Promise<Response> => jsonFetch('/api/bulk/runs/no-such-run/approve', { method: 'POST', body: JSON.stringify({ checksum: 'c', marked: [99] }) });
+      try {
+        outliers.mockResolvedValue({ decided: 40, measured: true, flagged: [{ seq: 7, reasons: [] }], spread: [] });
+        const refused = await send();
+        expect(approve.mock.calls.at(-1)![1].marked).toEqual([7]);
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'sample_unseen', sample });
+        // Marks that cannot be read: nothing goes to the ledger, and the approval is refused.
+        outliers.mockRejectedValue(new Error('reading failed'));
+        const unknown = await send();
+        expect(approve.mock.calls.at(-1)![1].marked).toBeUndefined();
+        expect(unknown.status).toBe(503);
+        expect(await unknown.json()).toMatchObject({ code: 'outliers_unknown' });
+      } finally {
+        required.mockRestore(); outliers.mockRestore(); approve.mockRestore();
+      }
+    });
+
+    it('shows the page the sample a run needs seen, and counts it as the page reports verdicts', async () => {
+      const host = 'shop.example.com';
+      const keys = Array.from({ length: 40 }, (_, i) => `https://${host}/products/${String(i)}`);
+      const rule = normalizeJudgeRule({ rule: 'Set the price.', schema: { price: { type: 'string', maxLength: 10 } } });
+      const planned = bulkLedger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, judge: rule, targets: keys.map((key) => ({ key, after: judgeTemplate(rule) })), contract: mintBulkContract(host, keys) });
+      if (!planned.ok) throw new Error('not planned');
+      const id = planned.status.id;
+      expect(bulkLedger.resumePreview(id, Date.now(), { judgeRuleHash: bulkLedger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+      for (let seq = 0; seq < keys.length; seq++) {
+        bulkLedger.recordRead(id, seq, { before: { price: '2' } });
+        expect(bulkLedger.claimJudge(id, seq, 't', Date.now(), 60_000)).toBe(true);
+        expect(bulkLedger.recordJudgement(id, seq, 't', { after: { price: '3' } })).toBe(true);
+      }
+      expect(bulkLedger.finishJudge(id)).toBe(true);
+      const sampleOf = async (): Promise<{ seqs: number[]; seen: number; total: number } | null> =>
+        ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSample: { seqs: number[]; seen: number; total: number } | null }).judgeSample;
+      // The host's first run needs no sample.
+      expect(await sampleOf()).toBeNull();
+      const required = vi.spyOn(bulkLedger, 'sampleRequired').mockReturnValue(true);
+      try {
+        const shown = await sampleOf();
+        expect(shown).toMatchObject({ seen: 0, total: 30 });
+        expect(shown!.seqs).toHaveLength(30);
+        const seen = await jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs: shown!.seqs.slice(0, 4) }) });
+        expect(await seen.json()).toMatchObject({ marked: 4, sample: { seqs: shown!.seqs, seen: 4, total: 30 } });
+        expect(await sampleOf()).toEqual({ seqs: shown!.seqs, seen: 4, total: 30 });
+      } finally {
+        required.mockRestore();
+      }
+    });
+
+    it('waits for a judged run\'s marks only so long, and reads none from a run without a rule', async () => {
+      expect(BULK_OUTLIERS_WAIT_MS).toBe(60_000);
+      expect(await markedVerdictsWithin(new Promise(() => { /* never */ }), 20)).toBeUndefined();
+      expect(await markedVerdictsWithin(Promise.reject(new Error('x')), 20)).toBeUndefined();
+      expect(await markedVerdictsWithin(Promise.resolve(null), 20)).toEqual([]);
+      expect(await markedVerdictsWithin(Promise.resolve({ decided: 30, measured: true, flagged: [{ seq: 2, reasons: [] }, { seq: 5, reasons: [] }], spread: [] }), 20)).toEqual([2, 5]);
     });
 
     it("the page's way on after a run's one unprobed send was answered is the engine's, served at the maximum's halt", async () => {

@@ -27,7 +27,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
-import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, FIRST_JUDGED_RUN_MAX, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
+import { BulkLedger, BULK_CLAIM_STALE_MS, BULK_HALT_REASONS, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE, resourceKindOf, type BulkRunForApply } from './bulk-ledger.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import type { AttachedConnection } from './bulk-connection.js';
 import {
@@ -4295,7 +4295,9 @@ describe('the first judged run on a host and form', () => {
     return runId;
   }
   const allSeqs = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
-  const approve = (runId: string, maxTargets?: number) => ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, ...(maxTargets === undefined ? {} : { maxTargets }) });
+  const approve = (runId: string, maxTargets?: number) => ledger.approve(runId, { checksum: ledger.computeChecksum(runId)!, marked: [], ...(maxTargets === undefined ? {} : { maxTargets }) });
+  /** A later judged run is approved once its page showed its sample; these runs mark nothing. */
+  const seeSample = (runId: string): void => { expect(ledger.markSeen(runId, ledger.sampleOf(runId, []).seqs).ok).toBe(true); };
 
   let restore: () => void;
   let s: Shop;
@@ -4321,6 +4323,7 @@ describe('the first judged run on a host and form', () => {
     expect(ledger.seenOf(first)).toEqual({ seen: 50, judged: 50 });
     expect(approve(first).ok).toBe(true);
     const second = await judgedRun(60, s);
+    seeSample(second);
     expect(approve(second).ok).toBe(true);
   });
 
@@ -4423,6 +4426,7 @@ describe('the first judged run on a host and form', () => {
     expect(approve(fresh)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
     // Control: the same run approved under the rule opens the host and form.
     engineDb.getDb().prepare('UPDATE bulk_runs SET first_approved_max = 50 WHERE id = ?').run(part);
+    seeSample(fresh);
     expect(approve(fresh).ok).toBe(true);
   });
 
@@ -4469,6 +4473,7 @@ describe('the first judged run on a host and form', () => {
     expect(approve(first).ok).toBe(true);
     engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone' WHERE id = ?`).run(first);
     const second = await judgedRun(60, s);
+    seeSample(second);
     expect(approve(second).ok).toBe(true);
   });
 
@@ -4545,5 +4550,137 @@ describe('the first judged run on a host and form', () => {
     const filed = engineDb.getDb().prepare('SELECT host, method, kind FROM bulk_host_probes WHERE run_id = ?').all(runId);
     expect(filed).toEqual(keys.kinds.map((kind) => ({ host: keys.host, method: keys.method, kind })));
     expect(keys).toEqual({ host: HOST, form: null, method: 'PATCH', kinds: ['/products/'] });
+  });
+  describe('the sample a later judged run is approved after', () => {
+    /** A first judged run of three on the host, every verdict seen and approved: what opens it. */
+    async function opened(): Promise<void> {
+      const first = await judgedRun(3, s);
+      expect(ledger.sampleRequired(first)).toBe(false);
+      expect(ledger.markSeen(first, allSeqs(3)).ok).toBe(true);
+      expect(approve(first).ok).toBe(true);
+    }
+    const sampled = (runId: string): number[] => ledger.sampleOf(runId, []).seqs;
+    const ruleHashOf = (runId: string): string =>
+      (engineDb.getDb().prepare('SELECT rule_hash FROM bulk_runs WHERE id = ?').get(runId) as { rule_hash: string }).rule_hash;
+
+    it('takes 30 verdicts, or all of a smaller run, and the same ones each time', async () => {
+      expect(JUDGED_SAMPLE_SIZE).toBe(30);
+      const big = await judgedRun(60, s);
+      const drawn = sampled(big);
+      expect(drawn).toHaveLength(30);
+      expect(new Set(drawn).size).toBe(30);
+      expect(drawn.every((seq) => seq >= 0 && seq < 60)).toBe(true);
+      expect(sampled(big)).toEqual(drawn);
+      expect(new BulkLedger(engineDb, null).sampleOf(big, []).seqs).toEqual(drawn);
+      // One external read at a time: this run is set aside before the next is read.
+      expect(ledger.discardRun(big)).toBe(true);
+      const small = await judgedRun(10, s);
+      expect(sampled(small)).toEqual(allSeqs(10));
+    });
+
+    it('ranks by the keyed hash over the verdicts the judging ended with, not by the run', async () => {
+      const later = await judgedRun(60, s);
+      const rank = (hash: string): number[] => allSeqs(60)
+        .map((seq) => ({ seq, r: engineDb.keyedHash(['bulk-sample', hash, String(seq)]) }))
+        .sort((x, y) => (x.r < y.r ? -1 : 1)).slice(0, 30).map((x) => x.seq).sort((x, y) => x - y);
+      const judged = ruleHashOf(later);
+      const before = sampled(later);
+      expect(before).toEqual(rank(judged));
+      // The same run with other verdicts (another rule_hash) has another sample.
+      const other = 'f'.repeat(64);
+      engineDb.getDb().prepare('UPDATE bulk_runs SET rule_hash = ? WHERE id = ?').run(other, later);
+      expect(sampled(later)).toEqual(rank(other));
+      expect(sampled(later)).not.toEqual(before);
+    });
+
+    it('fills a sample target the owner took out with the next in rank, and holds the approval until that one is seen', async () => {
+      await opened();
+      const later = await judgedRun(60, s);
+      const drawn = sampled(later);
+      expect(ledger.markSeen(later, drawn).ok).toBe(true);
+      const out = drawn[0]!;
+      expect(ledger.deselectTarget(later, out, { checksum: ledger.computeChecksum(later)! })).toMatchObject({ ok: true });
+      const after = sampled(later);
+      expect(after).toHaveLength(30);
+      expect(after).not.toContain(out);
+      const added = after.filter((seq) => !drawn.includes(seq));
+      expect(added).toHaveLength(1);
+      // The 29 already seen still count; the one that moved in is not seen yet.
+      expect(approve(later)).toEqual({ ok: false, reason: 'sample_unseen', sample: { seqs: after, seen: 29, total: 30 } });
+      expect(ledger.markSeen(later, added).ok).toBe(true);
+      expect(approve(later).ok).toBe(true);
+    });
+
+    it('refuses a later judged run until its page showed every verdict of the sample', async () => {
+      await opened();
+      const later = await judgedRun(60, s);
+      expect(ledger.sampleRequired(later)).toBe(true);
+      const drawn = sampled(later);
+      expect(approve(later)).toEqual({ ok: false, reason: 'sample_unseen', sample: { seqs: drawn, seen: 0, total: 30 } });
+      expect(ledger.markSeen(later, drawn.slice(1)).ok).toBe(true);
+      expect(approve(later)).toEqual({ ok: false, reason: 'sample_unseen', sample: { seqs: drawn, seen: 29, total: 30 } });
+      // Verdicts outside the sample do not stand in for it.
+      expect(ledger.markSeen(later, allSeqs(60).filter((seq) => seq !== drawn[0])).ok).toBe(true);
+      expect(approve(later)).toMatchObject({ ok: false, reason: 'sample_unseen' });
+      expect(ledger.markSeen(later, [drawn[0]!]).ok).toBe(true);
+      expect(approve(later).ok).toBe(true);
+    });
+
+    it('holds a later run, also within 50, to the verdicts marked as different on top of its sample', async () => {
+      await opened();
+      const later = await judgedRun(40, s);
+      const drawn = sampled(later);
+      const outside = allSeqs(40).find((seq) => !drawn.includes(seq))!;
+      expect(ledger.markSeen(later, drawn).ok).toBe(true);
+      const withMark = (marked: number[]) => ledger.approve(later, { checksum: ledger.computeChecksum(later)!, marked });
+      expect(withMark([outside])).toEqual({ ok: false, reason: 'sample_unseen', sample: { seqs: [...drawn, outside].sort((a, b) => a - b), seen: 30, total: 31 } });
+      // A marked verdict the owner took out writes nothing, so it is not asked for.
+      const out = ledger.deselectTarget(later, outside, { checksum: ledger.computeChecksum(later)! });
+      expect(out).toMatchObject({ ok: true });
+      expect(withMark([outside]).ok).toBe(true);
+    });
+
+    it('refuses a later run without the marks, and the first run on the host needs neither', async () => {
+      const first = await judgedRun(3, s);
+      expect(ledger.approve(first, { checksum: ledger.computeChecksum(first)! }).ok).toBe(true);
+      ledger.markSeen(first, allSeqs(3));
+      const later = await judgedRun(5, s);
+      expect(ledger.markSeen(later, sampled(later)).ok).toBe(true);
+      expect(ledger.approve(later, { checksum: ledger.computeChecksum(later)! })).toEqual({ ok: false, reason: 'outliers_unknown' });
+      expect(ledger.approve(later, { checksum: ledger.computeChecksum(later)!, marked: [] }).ok).toBe(true);
+    });
+
+    it('reads the marks anew after a restart, from nothing held, and approves on them', async () => {
+      await opened();
+      const later = await judgedRun(5, s);
+      expect(ledger.markSeen(later, sampled(later)).ok).toBe(true);
+      // A new ledger over the same database holds no marks: they are computed, not refused.
+      const restarted = new BulkLedger(engineDb, null);
+      const marks = await restarted.judgeOutliersOf(later);
+      expect(marks).not.toBeNull();
+      expect(restarted.approve(later, { checksum: restarted.computeChecksum(later)!, marked: marks!.flagged.map((f) => f.seq) }).ok).toBe(true);
+    });
+
+    it('does not ask an undo for a sample', async () => {
+      await opened();
+      const later = await judgedRun(5, s);
+      expect(ledger.markSeen(later, sampled(later)).ok).toBe(true);
+      expect(approve(later).ok).toBe(true);
+      engineDb.getDb().prepare(`UPDATE bulk_targets SET applied_at = datetime('now'), result = 'ok' WHERE run_id = ?`).run(later);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done', targets_applied = 5 WHERE id = ?`).run(later);
+      const undo = ledger.planUndo(later);
+      expect(undo.ok).toBe(true);
+      if (undo.ok) expect(ledger.sampleRequired(undo.status.id)).toBe(false);
+    });
+
+    it('takes the sample from nothing the page sends: seen verdicts never draw it', async () => {
+      await opened();
+      const later = await judgedRun(60, s);
+      const drawn = sampled(later);
+      const others = allSeqs(60).filter((seq) => !drawn.includes(seq));
+      expect(ledger.markSeen(later, others).ok).toBe(true);
+      expect(sampled(later)).toEqual(drawn);
+      expect(approve(later)).toMatchObject({ ok: false, reason: 'sample_unseen', sample: { seen: 0, total: 30 } });
+    });
   });
 });
