@@ -983,14 +983,16 @@ async function mapAllSettledWithConcurrency<T, R>(
 const stoppedOnFailure = new WeakSet<RunState>();
 
 /**
- * The runs whose cause is a step's own failure under `on_failure: 'stop'`, as executeStep's stop
- * branch wrote it. An owner's rejection at a gate outranks that cause and no other: it is a
- * decision on consent, and readers of the run's status act on it. Today every other cause a run
- * ends with inside a phase is caught before the rejection is read (the stop, the caller's end, an
- * unanswered question, an ended access), and bounds are checked between phases; the set keeps the
- * rule from resting on that order.
+ * The runs whose cause an owner's rejection at a gate may still replace: a step's own failure under
+ * `on_failure: 'stop'` or a gate's expiry, neither of them a decision, as executeStep's catch wrote
+ * them. A rejection is a decision on consent, and readers of the run's status act on it. The mark
+ * goes once a cause that must stand is in force: the rejection that replaced it, and an ended
+ * access that arrives after the run ended. A stop, a caller's end and an unanswered question stay
+ * in force through their signals, which the catch reads before a rejection; the start check on an
+ * ended access cannot run after a failure under `stop` (a held step does not start, the others
+ * checked before it), and bounds are checked between phases.
  */
-const endedOnStepFailure = new WeakSet<RunState>();
+const replaceableCause = new WeakSet<RunState>();
 
 async function runParallel(
   manifest: Manifest,
@@ -1434,6 +1436,8 @@ async function executeStep(
         state.error = err.runError;
         state.completedAt = new Date().toISOString();
       }
+      // An ended access is in force from now on, whatever cause the run named first.
+      replaceableCause.delete(state);
       return 'halt';
     }
     // A sibling in the same phase already ended the run for its makers' access: the two branches
@@ -1449,17 +1453,17 @@ async function executeStep(
     if (err instanceof GateSkippedError) return 'halt';
 
     // Siblings of a phase run to the end, so several of them can end badly; the run names one
-    // cause. Among failures the first stays, and so among rejections, expiries, stops and ends: a
-    // later one does not overwrite it. The owner's rejection at a gate is the one cause that
-    // outranks another: it replaces a step's own failure, since a run that reads as failed would
-    // hide the decision — a nested run would not halt its caller, the model would put the declined
-    // gate to the owner again, the escalation would not name it. It does not when a stop, a
-    // caller's end or an ended access is in force (those end the run above, whichever came first),
-    // and it never replaces another cause. An expiry is no decision and does not outrank either.
+    // cause, and a later one does not overwrite it. The one exception is the owner's rejection at
+    // a gate: it replaces a cause that is no decision (a step's own failure, a gate's expiry),
+    // since a run that names that cause would hide the decision — a nested run would not halt its
+    // caller, the model would put the declined gate to the owner again, the escalation would not
+    // name it. It replaces nothing while a stop, a caller's end or an ended access is in force
+    // (whichever came first), and never another rejection.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
-      const outranks = err instanceof GateRejectedError && state.status === 'failed' && endedOnStepFailure.has(state);
+      const outranks = err instanceof GateRejectedError && state.status !== 'running' && replaceableCause.has(state);
       if (state.status === 'running' || outranks) {
-        endedOnStepFailure.delete(state);
+        if (err instanceof GateExpiredError) replaceableCause.add(state);
+        else replaceableCause.delete(state);
         state.status = 'rejected';
         state.error = error.message;
         state.errorReportedBy = undefined;
@@ -1472,7 +1476,7 @@ async function executeStep(
     if (manifest.on_failure === 'stop') {
       stoppedOnFailure.add(state);
       if (state.status === 'running') {
-        endedOnStepFailure.add(state);
+        replaceableCause.add(state);
         state.status = 'failed';
         state.error = error.message;
         state.errorReportedBy = reported ? { stepId: step.id, reason: error.message } : undefined;
