@@ -82,6 +82,25 @@ describe('the shell\'s own output does not count as outside content for its ques
     });
   }
 
+  it('through the batch path a run uses: a shell batch after a shell batch is not asked about, one after a file batch is', async () => {
+    type Dispatch = { _dispatchTools(content: unknown[]): Promise<unknown[]> };
+    const batch = (agent: Agent, name: string, input: Record<string, unknown>): Promise<unknown[]> =>
+      (agent as unknown as Dispatch)._dispatchTools([{ type: 'tool_use', id: `t${Math.random()}`, name, input }]);
+    const ask = asker('deny');
+    const bash = stub('bash');
+    const agent = agentOf({ tools: [bash, stub('read_file')], promptUser: ask.fn });
+    await batch(agent, 'bash', { command: 'ls' });
+    await batch(agent, 'bash', { command: GET_WITH_DATA });
+    expect(agent.conversationSawUntrusted, 'the latch is armed').toBe(true);
+    expect(ask.asked).toEqual([]);
+    expect(bash.calls).toHaveLength(2);
+    await batch(agent, 'read_file', { path: 'upload.csv' });
+    await batch(agent, 'bash', { command: 'ls' });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]!.question).toContain(LABEL);
+    expect(bash.calls).toHaveLength(2);
+  });
+
   it('bash, then a file, then bash: the file arms the question', async () => {
     const ask = asker('deny');
     const agent = agentOf({ tools: [stub('bash'), stub('read_file')], promptUser: ask.fn });
