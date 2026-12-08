@@ -206,14 +206,15 @@ describe('a Shopify run\'s page', () => {
 		await render();
 		const box = target.querySelector('[data-testid="bulk-field-name"] [data-testid="bulk-field-own-name"]');
 		expect(box?.textContent).toBe('meta.regular-price_net');
-		// Each part is a box of its own, whole while it fits on a line; only a part longer than a line
-		// breaks inside, so a long name neither runs past its box nor widens its column.
+		// Each part is a box of its own, whole while it fits on a line; only a part longer than the whole
+		// line breaks inside (U-597): the column is at least as wide as the longest part.
 		const parts = [...(box?.children ?? [])].filter((e) => e.nodeName === 'SPAN');
 		expect(parts.map((p) => p.textContent)).toEqual(['meta.', 'regular-price_', 'net']);
 		for (const p of parts) {
 			expect(p.classList.contains('inline-block')).toBe(true);
 			expect(p.classList.contains('max-w-full')).toBe(true);
-			expect(p.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+			expect(p.classList.contains('[overflow-wrap:break-word]')).toBe(true);
+			expect(p.classList.contains('[overflow-wrap:anywhere]')).toBe(false);
 			// Not at any letter: a part that fits a line moves on whole (U-597), it does not fill the line and break.
 			expect(p.classList.contains('break-all')).toBe(false);
 		}

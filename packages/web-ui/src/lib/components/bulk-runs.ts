@@ -851,6 +851,12 @@ export function bulkVisibleName(name: string): string {
 /** Above this length a key is not cut: a part per separator would cost a node each, without bound. */
 export const BULK_KEY_PARTS_MAX = 256;
 
+/** The longest part of a field's own name, in characters, that stays whole in its box (U-597): a column
+ *  is at least as wide as such a part, so it never breaks inside. A longer part breaks where the line
+ *  ends; held whole it would push the table past the screen. About the width a 390 px screen leaves the
+ *  value column when the target's column gives up its room. */
+export const BULK_FIELD_PART_WHOLE_MAX = 24;
+
 /** A target key cut after each hyphen, dot and underscore, where it may break (U-341). A key longer
  *  than {@link BULK_KEY_PARTS_MAX} stays whole: in the table its column grows, in the list of what an
  *  undo deletes it wraps where it would leave its box. */

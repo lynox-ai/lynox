@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { getLocale, setLocale } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
+import { BULK_FIELD_PART_WHOLE_MAX } from './bulk-runs.js';
 
 // A WooCommerce run's fields carry the names the shop's own German admin gives them (U-597), as a
 // Shopify run's carry the Shopify admin's: `regular_price` reads „Regulärer Preis“, not as a value
@@ -126,5 +127,26 @@ describe('a WooCommerce run\'s field names', () => {
 			expect(fieldNames()).toEqual(['regular_price:']);
 			expect(ownNames()).toEqual(['regular_price']);
 		});
+	});
+});
+
+describe('a field name without a readable name, in its box', () => {
+	const parts = (): Element[] => [...(target.querySelector('[data-testid="bulk-field-own-name"]')?.children ?? [])].filter((e) => e.nodeName === 'SPAN');
+	const wrapOf = (e: Element): string => (e.classList.contains('[overflow-wrap:break-word]') ? 'whole' : '') + (e.classList.contains('[overflow-wrap:anywhere]') ? 'anywhere' : '');
+
+	it('keeps each part up to the cap whole, so the column is at least as wide as it', async () => {
+		const name = `${'a'.repeat(BULK_FIELD_PART_WHOLE_MAX - 1)}_net`;
+		targets = [written(WOO_KEY(11), [name])];
+		await render();
+		expect(parts().map((p) => p.textContent)).toEqual([`${'a'.repeat(BULK_FIELD_PART_WHOLE_MAX - 1)}_`, 'net']);
+		expect(parts().map(wrapOf)).toEqual(['whole', 'whole']);
+	});
+
+	it('lets a part longer than the cap break where its line ends, so it does not push the table past the screen', async () => {
+		const name = `${'a'.repeat(BULK_FIELD_PART_WHOLE_MAX + 1)}_net`;
+		targets = [written(WOO_KEY(11), [name])];
+		await render();
+		expect(parts().map((p) => p.textContent)).toEqual([`${'a'.repeat(BULK_FIELD_PART_WHOLE_MAX)}a_`, 'net']);
+		expect(parts().map(wrapOf)).toEqual(['anywhere', 'whole']);
 	});
 });
