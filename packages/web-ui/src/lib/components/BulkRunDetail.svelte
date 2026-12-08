@@ -331,7 +331,7 @@
 			if (left()) return false;
 			// Another run's domains are never sent with this one, and its wrong line never holds
 			// this one's start.
-			if (r.body.id !== run?.id) { startDomains = []; startDomainsValid = true; actionError = ''; sampleRefusal = false; showUnchanged = false; hopeless = null; }
+			if (r.body.id !== run?.id) { startDomains = []; startDomainsValid = true; actionError = ''; sampleRefusalText = ''; showUnchanged = false; hopeless = null; }
 			run = r.body;
 			targets = shown;
 			changedOnly = firstChanged;
@@ -372,15 +372,16 @@
 		} catch (e) {
 			if (left()) return false;
 			actionError = t(bulkLoadErrorKey([e instanceof BulkLoadFailed ? e.status : null]));
-			sampleRefusal = false;
 			return false;
 		}
 	}
 
 	// The last act was refused for its sample: the page loads the run again after it.
 	let sampleRefused = false;
-	// And the refusal stands under the button the sample holds, in place of the hint (U-591).
-	let sampleRefusal = $state(false);
+	// And the refusal stands under the button the sample holds, in place of the hint (U-591), for as
+	// long as it is what the page says: any other error that replaces it stands where errors stand.
+	let sampleRefusalText = $state('');
+	const sampleRefusal = $derived(sampleRefusalText !== '' && actionError === sampleRefusalText);
 	async function act(fn: (id: string) => Promise<string | null>): Promise<void> {
 		// While another run loads, the page still shows the one before: nothing it shows is sent
 		// for the run it opens. Each act is bound to the run it began on: every request names that
@@ -390,11 +391,11 @@
 		busy = true;
 		actionError = '';
 		sampleRefused = false;
-		sampleRefusal = false;
+		sampleRefusalText = '';
 		try {
 			const refusal = await fn(id);
 			if (runId === id) {
-				sampleRefusal = refusal !== null && sampleRefused;
+				sampleRefusalText = refusal !== null && sampleRefused ? refusal : '';
 				if (refusal !== null) actionError = refusal;
 				else await load();
 				// Refused for its sample: the run is loaded again, whole, with the sample the engine
@@ -508,8 +509,6 @@
 		const id = runId;
 		busy = true;
 		actionError = '';
-		// Its own refusal, if any, is not the sample's: it stands where refusals stand.
-		sampleRefusal = false;
 		try {
 			if (!run.checksum) {
 				actionError = loadFailedText();
