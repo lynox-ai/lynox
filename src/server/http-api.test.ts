@@ -11108,10 +11108,19 @@ describe('LynoxHTTPApi', () => {
         'thread:t-own': [{ address: 'https://own.example/', source: 'read' }],
       };
       const threadStore = { getThread: (id: string) => ({ id }), getMessages: () => [], ownerTypedTexts: () => [], allowedTargets: (key: string) => RECORDED[key] ?? [] };
+      // Which run saved which artifact version: a real run history, as the artifact tool writes it.
+      let refsDir: string;
+      let refs: RunHistory;
+      beforeEach(() => { refsDir = mkdtempSync(join(tmpdir(), 'artifact-run-refs-')); refs = new RunHistory(join(refsDir, 'history.db')); });
+      afterEach(() => { refs.close(); rmSync(refsDir, { recursive: true, force: true }); });
       async function withOrigins(test: () => Promise<void>): Promise<void> {
         const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
         const orig = engineRef.getRunHistory;
-        engineRef.getRunHistory = () => ({ ...orig(), getPipelineRunOrigin: (id: string) => ORIGINS[id] });
+        engineRef.getRunHistory = () => ({
+          ...orig(),
+          getPipelineRunOrigin: (id: string) => ORIGINS[id],
+          getArtifactRun: (id: string, version: number, content: string) => refs.getArtifactRun(id, version, content),
+        });
         try { await test(); } finally { engineRef.getRunHistory = orig; }
       }
       const servedFor = async (path: string): Promise<string[]> => {
@@ -11140,37 +11149,66 @@ describe('LynoxHTTPApi', () => {
         });
       });
 
+      const LINKED = '[Goldpreis](https://www.gold.de/kurse/goldpreis/)';
       async function withArtifact(meta: Record<string, unknown>, test: () => Promise<void>): Promise<void> {
         const engineRef = (api as unknown as { engine: { getArtifactStore: () => { get: ReturnType<typeof vi.fn> } } }).engine;
-        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: '[Goldpreis](https://www.gold.de/kurse/goldpreis/)', ...meta });
+        engineRef.getArtifactStore().get.mockReturnValueOnce({ id: 'a1b2c3d4', title: 'Report', description: '', type: 'markdown', createdAt: '', updatedAt: '', version: 1, content: LINKED, ...meta });
         await test();
       }
 
-      it('an artifact a run with no chat saved arrives with that run\'s links', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
+      it('an artifact version a run with no chat saved arrives with that run\'s links', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '' }, async () => {
           expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual(['https://www.gold.de/kurse/goldpreis/']);
         })));
       });
 
-      it('an artifact gets only the addresses of its run that its own text names', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN, content: 'A report that links nothing.' }, async () => {
+      it('a run named in the artifact index gives no links: only the run history note counts', async () => {
+        // The index is a file the file tools can write: an entry that names a run is ignored.
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: RUN }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+        // Nor does it move a note to another run.
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', runId: CHAT_RUN }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual(['https://www.gold.de/kurse/goldpreis/']);
+        })));
+      });
+
+      it('a later version no run saved, or text other than the run saved, arrives with none', async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        // v2 with the same text, saved with no run (the save clears any note for v2): the note of v1 is not read.
+        refs.recordArtifactRun('a1b2c3d4', 2, undefined, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', version: 2 }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+        // v1 whose text was changed outside a save while the index was set back to v1.
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', content: `${LINKED} and more` }, async () => {
           expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
         })));
       });
 
-      it('an artifact naming no run, an unknown run or a chat\'s run arrives with none', async () => {
-        await withThreadStore(threadStore, () => withOrigins(async () => {
-          for (const meta of [{ threadId: '' }, { threadId: '', runId: '' }, { threadId: '', runId: 'f00dbabe-0000-4000-8000-000000000000' }, { threadId: '', runId: CHAT_RUN }]) {
-            await withArtifact(meta, async () => {
-              const res = await jsonFetch('/api/artifacts/a1b2c3d4');
-              expect(((await res.json()) as { allowedTargets?: unknown[] }).allowedTargets).toEqual([]);
-            });
-          }
-        }));
+      it('an artifact gets only the addresses of its run that its own text names', async () => {
+        const text = 'A report that links nothing.';
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, text);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '', content: text }, async () => {
+          expect(await servedFor('/api/artifacts/a1b2c3d4')).toEqual([]);
+        })));
+      });
+
+      it('an artifact noted for no run, an unknown run or a chat\'s run arrives with none', async () => {
+        for (const runId of [undefined, 'f00dbabe-0000-4000-8000-000000000000', CHAT_RUN]) {
+          refs.recordArtifactRun('a1b2c3d4', 1, runId, LINKED);
+          await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: '' }, async () => {
+            const res = await jsonFetch('/api/artifacts/a1b2c3d4');
+            expect(((await res.json()) as { allowedTargets?: unknown[] }).allowedTargets).toEqual([]);
+          })));
+        }
       });
 
       it('a chat\'s artifact is served as before, with no set of its own (the chat\'s thread serves it)', async () => {
-        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: 't-own', runId: RUN }, async () => {
+        refs.recordArtifactRun('a1b2c3d4', 1, RUN, LINKED);
+        await withThreadStore(threadStore, () => withOrigins(() => withArtifact({ threadId: 't-own' }, async () => {
           const res = await jsonFetch('/api/artifacts/a1b2c3d4');
           expect('allowedTargets' in ((await res.json()) as object)).toBe(false);
         })));

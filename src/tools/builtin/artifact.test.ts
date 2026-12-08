@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ArtifactStore } from '../../core/artifact-store.js';
 import { AllowedTargets } from '../../core/allowed-targets.js';
+import { RunHistory } from '../../core/run-history.js';
 import { artifactHistoryTool, artifactRestoreTool, artifactSaveTool } from './artifact.js';
 import { readFileTool } from './fs.js';
 import { clearTenantWorkspace, setTenantWorkspace } from '../../core/workspace.js';
@@ -348,40 +349,66 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
     expect(store.list().find(a => a.id === id)?.threadId).toBe('');
   });
 
-  // A step of a run with no chat holds the run's set of link targets (`runTargetSink`).
-  const RUN = '6c1d3f0e-8a2b-4c5d-9e7f-0a1b2c3d4e5f';
-  const inRun = (runId: string, threadId?: string): IAgent => ({ ...makeAgent(store, threadId), allowedTargets: new AllowedTargets(undefined, runId) }) as unknown as IAgent;
+  describe('the run with no chat that saved a version is noted in run history, not in the index', () => {
+    // A step of a run with no chat holds the run's set of link targets (`runTargetSink`).
+    const RUN = '6c1d3f0e-8a2b-4c5d-9e7f-0a1b2c3d4e5f';
+    let historyDir: string;
+    let history: RunHistory;
+    beforeEach(() => { historyDir = mkdtempSync(join(tmpdir(), 'artifact-run-ref-')); history = new RunHistory(join(historyDir, 'history.db')); });
+    afterEach(() => { history.close(); rmSync(historyDir, { recursive: true, force: true }); });
 
-  it('a step of a run with no chat names its run, so the artifact reads that run\'s links', async () => {
-    const id = idOf(await artifactSaveTool.handler({ title: 'Report', content: 'gold price report' }, inRun(RUN)));
-    const meta = store.list().find(a => a.id === id);
-    expect(meta?.threadId).toBe('');
-    expect(meta?.runId).toBe(RUN);
-  });
+    const withHistory = (agent: IAgent): IAgent => ({ ...agent, toolContext: { ...agent.toolContext, runHistory: history } }) as unknown as IAgent;
+    const inRun = (runId: string, threadId?: string): IAgent => withHistory({ ...makeAgent(store, threadId), allowedTargets: new AllowedTargets(undefined, runId) } as unknown as IAgent);
+    /** The run noted for the artifact's current version and text, as the artifact route reads it. */
+    const runOf = (id: string): string | undefined => {
+      const a = store.get(id)!;
+      return history.getArtifactRun(a.id, a.version, a.content);
+    };
+    const indexEntry = (id: string): Record<string, unknown> | undefined =>
+      (JSON.parse(readFileSync(join(dir, 'index.json'), 'utf-8')) as Array<Record<string, unknown>>).find(e => e['id'] === id);
 
-  it('a chat\'s artifact names no run, even when its holder knows one', async () => {
-    const id = idOf(await artifactSaveTool.handler({ title: 'Chat', content: 'made in a chat' }, inRun(RUN, 'thread-a')));
-    expect(store.list().find(a => a.id === id)?.runId).toBeUndefined();
-  });
+    it('a step of a run with no chat notes its run for the version it saved, and writes none into the index', async () => {
+      const id = idOf(await artifactSaveTool.handler({ title: 'Report', content: 'gold price report' }, inRun(RUN)));
+      expect(store.list().find(a => a.id === id)?.threadId).toBe('');
+      expect(runOf(id)).toBe(RUN);
+      expect(indexEntry(id)).toBeDefined();
+      expect('runId' in indexEntry(id)!).toBe(false);
+    });
 
-  it('an edit through the file tools drops the run: no run wrote that text', async () => {
-    const id = idOf(await artifactSaveTool.handler({ title: 'Report', content: 'the run wrote this' }, inRun(RUN)));
-    const path = join(dir, `${id}.html`);
-    writeFileSync(path, 'edited with a file tool');
-    const later = new Date(Date.now() + 60_000);
-    utimesSync(path, later, later);
-    const meta = store.list().find(a => a.id === id);
-    expect(meta?.version).toBe(2);
-    expect(meta?.runId).toBeUndefined();
-  });
+    it('a chat\'s artifact notes no run, even when its holder knows one', async () => {
+      const id = idOf(await artifactSaveTool.handler({ title: 'Chat', content: 'made in a chat' }, inRun(RUN, 'thread-a')));
+      expect(runOf(id)).toBeUndefined();
+    });
 
-  it('the run belongs to whoever saved last: another run moves it, a save with none drops it', async () => {
-    const other = '0b6f9a52-1c1e-4d43-9b7e-2f0b1c9d8e11';
-    const id = idOf(await artifactSaveTool.handler({ title: 'Report', content: 'first run wrote this' }, inRun(RUN)));
-    await artifactSaveTool.handler({ id, title: 'Report', content: 'second run wrote this' }, inRun(other));
-    expect(store.list().find(a => a.id === id)?.runId).toBe(other);
-    await artifactSaveTool.handler({ id, title: 'Report', content: 'an edit with no run' }, makeAgent(store));
-    expect(store.list().find(a => a.id === id)?.runId).toBeUndefined();
+    it('an edit through the file tools makes a version no run saved', async () => {
+      const id = idOf(await artifactSaveTool.handler({ title: 'Report', content: 'the run wrote this' }, inRun(RUN)));
+      const path = join(dir, `${id}.html`);
+      writeFileSync(path, 'edited with a file tool');
+      const later = new Date(Date.now() + 60_000);
+      utimesSync(path, later, later);
+      expect(store.get(id)?.version).toBe(2);
+      expect(runOf(id)).toBeUndefined();
+    });
+
+    it('the run belongs to whoever saved last: another run moves it, a save with none leaves none', async () => {
+      const other = '0b6f9a52-1c1e-4d43-9b7e-2f0b1c9d8e11';
+      const id = idOf(await artifactSaveTool.handler({ title: 'Report', content: 'first run wrote this' }, inRun(RUN)));
+      await artifactSaveTool.handler({ id, title: 'Report', content: 'second run wrote this' }, inRun(other));
+      expect(runOf(id)).toBe(other);
+      // The same text again, saved with no run: the new version has no note, and the earlier
+      // version's note does not carry over to it.
+      await artifactSaveTool.handler({ id, title: 'Report', content: 'second run wrote this' }, withHistory(makeAgent(store)));
+      expect(store.get(id)?.version).toBe(3);
+      expect(runOf(id)).toBeUndefined();
+    });
+
+    it('a save with no run clears a note left for the same version number', async () => {
+      // An earlier artifact under this id, version 1, saved by the run, then deleted outside the store.
+      history.recordArtifactRun('deadbeef', 1, RUN, 'same text');
+      await artifactSaveTool.handler({ id: 'deadbeef', title: 'Report', content: 'same text' }, withHistory(makeAgent(store)));
+      expect(store.get('deadbeef')?.version).toBe(1);
+      expect(runOf('deadbeef')).toBeUndefined();
+    });
   });
 });
 

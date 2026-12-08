@@ -12351,15 +12351,19 @@ export class LynoxHTTPApi {
       if (!requireService(res, store, 'Artifact store')) return;
       const artifact = store.get(params['id']!);
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
-      // An artifact no chat made reads its links from the run with no chat that saved it
-      // (`ArtifactMeta.runId`), only those its text names; one a chat made reads them from that
-      // chat's thread, as before.
+      // An artifact no chat made reads its links from the run with no chat that saved its current
+      // version with its current text, as run history noted it (`recordArtifactRun`; never from the
+      // artifact index, which the file tools can edit), only those its text names; one a chat made
+      // reads them from that chat's thread, as before.
       if (artifact.threadId !== '') { jsonResponse(res, 200, artifact); return; }
       let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
       try {
         const history = engine.getRunHistory();
         const threads = engine.getThreadStore();
-        if (history && threads) allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(artifact.runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        if (history && threads) {
+          const runId = history.getArtifactRun(artifact.id, artifact.version, artifact.content);
+          allowedTargets = targetsNamedIn(artifact.content, allowedTargetsOf([], headlessRunTargets(runId, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
+        }
       } catch {
         allowedTargets = [];
       }

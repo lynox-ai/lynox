@@ -184,6 +184,22 @@ describe('ArtifactStore', () => {
     expect(reloaded.get(a.id)?.version).toBe(1);
   });
 
+  it('reads an index entry that names a run, written by an older version or by hand, without the run', () => {
+    const a = store.save({ title: 'Doc', content: 'x' });
+    const indexPath = join(dir, 'index.json');
+    const named = (JSON.parse(readFileSync(indexPath, 'utf-8')) as Array<Record<string, unknown>>)
+      .map((e) => ({ ...e, runId: '0b6f9a52-1c1e-4d43-9b7e-2f0b1c9d8e11' }));
+    writeFileSync(indexPath, JSON.stringify(named), 'utf-8');
+
+    const reloaded = new ArtifactStore(dir);
+    expect(reloaded.get(a.id)?.title).toBe('Doc');
+    expect('runId' in reloaded.get(a.id)!).toBe(false);
+    expect('runId' in reloaded.list()[0]!).toBe(false);
+    // The next write of the index leaves it out too.
+    reloaded.save({ id: a.id, title: 'Doc', content: 'y' });
+    expect(readFileSync(indexPath, 'utf-8')).not.toContain('runId');
+  });
+
   it('honors a well-formed supplied id when the artifact is not yet in the index', () => {
     // An intended UPDATE to an id the store has never seen must NOT silently
     // fork a divergent random-id duplicate — it creates AT that id, so a retry

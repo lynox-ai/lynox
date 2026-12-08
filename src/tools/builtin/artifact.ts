@@ -115,9 +115,14 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
         // or for a spawn_agent child or a workflow step the chat it runs for. The store keeps it on
         // later saves: an edit from another chat does not move where the artifact came from.
         ...(threadId ? { threadId } : {}),
-        // A run with no chat names its own set of link targets instead (`AllowedTargets.runId`).
-        ...(!threadId && agent.allowedTargets?.runId !== undefined ? { runId: agent.allowedTargets.runId } : {}),
       }), ifReturned);
+      // A run with no chat names its own set of link targets instead (`AllowedTargets.runId`). Which
+      // run saved this version is noted in run history, not in the artifact index the file tools can
+      // edit; any other save clears the note for its version. Best-effort: the save already holds,
+      // and a version with no note shows every address as text.
+      try {
+        agent.toolContext.runHistory?.recordArtifactRun(artifact.id, artifact.version, !threadId ? agent.allowedTargets?.runId : undefined, input.content);
+      } catch { /* the version shows no run's links */ }
       // Only an id the store chose: one passed in is the model's.
       if (!input.id && !artifact.overwrite) w.created('save', artifact.id);
 

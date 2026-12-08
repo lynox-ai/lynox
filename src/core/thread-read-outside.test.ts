@@ -100,7 +100,7 @@ describe('migration v75: escalation threads from before the record', () => {
 
     const upgraded = new RunHistory(path);
     histories.push(upgraded);
-    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(78);
+    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(79);
     const marked = (): string[] => (upgraded.getDb().prepare('SELECT thread_id FROM thread_read_outside ORDER BY thread_id').all() as Array<{ thread_id: string }>).map((r) => r.thread_id);
     expect(marked()).toEqual(['escalation-run-7', 'escalation-watch-1', 'escalation-watch-1-2']);
     const reopened = new ThreadStore(upgraded.getDb());
@@ -138,7 +138,7 @@ describe('migration v76: escalation threads seeded before their grant set kept u
 
     const upgraded = new RunHistory(path);
     histories.push(upgraded);
-    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(78);
+    expect((upgraded.getDb().prepare('SELECT MAX(version) v FROM schema_version').get() as { v: number }).v).toBe(79);
     const rows = (): Array<{ thread_id: string; grant_id: string }> =>
       upgraded.getDb().prepare('SELECT thread_id, grant_id FROM conversation_grants ORDER BY thread_id, grant_id').all() as Array<{ thread_id: string; grant_id: string }>;
     expect(rows()).toEqual([

@@ -40,11 +40,6 @@ export interface ArtifactMeta {
   createdAt: string;
   updatedAt: string;
   threadId: string;
-  /** The run with no chat whose save made this version (`AllowedTargets.runId`): the artifact may
-   *  show as links what that run opened. Set by every save from such a run, and dropped by any
-   *  other save and by an edit through the file tools, so the set belongs to whoever wrote the
-   *  content last. Absent otherwise. */
-  runId?: string;
   /** Bumped on every save AND on every external edit (file tools / bash)
    *  detected by reconcile(). Legacy entries without it normalize to 1. */
   version: number;
@@ -324,9 +319,11 @@ export class ArtifactStore {
   private loadIndex(): void {
     try {
       if (existsSync(this.indexPath)) {
-        const raw = JSON.parse(this.readRel('index.json').toString('utf-8')) as ArtifactMeta[];
-        // Normalize legacy entries that predate the `version` field.
-        this.index = raw.map(m => ({ ...m, version: m.version ?? 1 }));
+        const raw = JSON.parse(this.readRel('index.json').toString('utf-8')) as Array<ArtifactMeta & { runId?: unknown }>;
+        // Normalize legacy entries that predate the `version` field. A `runId` an older version
+        // wrote here is dropped: which run saved a version is kept in run history, not in this
+        // file the file tools can edit.
+        this.index = raw.map(({ runId: _legacyRunId, ...m }) => ({ ...m, version: m.version ?? 1 }));
       }
     } catch {
       this.index = [];
@@ -353,9 +350,9 @@ export class ArtifactStore {
       // 1s tolerance: our own writeFileSync sets mtime ~= updatedAt.
       if (Number.isFinite(indexedMs) && mtimeMs > indexedMs + 1000) {
         meta.updatedAt = new Date(mtimeMs).toISOString();
+        // A new version: which run saved a version is noted per version (`RunHistory.recordArtifactRun`),
+        // so text edited outside a save reads no run's links.
         meta.version += 1;
-        // Edited outside a save: no run wrote this text, so it reads no run's links.
-        delete meta.runId;
         changed = true;
       }
     }
@@ -499,7 +496,7 @@ export class ArtifactStore {
     return p;
   }
 
-  save(opts: { title: string; content: string; type?: ArtifactType; description?: string; threadId?: string; runId?: string; id?: string }): Artifact {
+  save(opts: { title: string; content: string; type?: ArtifactType; description?: string; threadId?: string; id?: string }): Artifact {
     // In the store, so every way that saves (the gallery route, a restore, a later caller) is
     // held to it, before anything is written: an update cannot replace a real document with it.
     // The same test as the "lost on save" mark: content no larger than the placeholder leaves.
@@ -536,8 +533,6 @@ export class ArtifactStore {
       existing.title = opts.title || existing.title;
       existing.description = opts.description ?? existing.description;
       existing.type = opts.type ?? existing.type;
-      if (opts.runId !== undefined) existing.runId = opts.runId;
-      else delete existing.runId;
       existing.updatedAt = now;
       existing.version += 1;
       this.saveIndex();
@@ -568,7 +563,6 @@ export class ArtifactStore {
       createdAt: now,
       updatedAt: now,
       threadId: opts.threadId ?? '',
-      ...(opts.runId !== undefined ? { runId: opts.runId } : {}),
       version: 1,
     };
     this.contentPath(id); // validates the id
