@@ -124,7 +124,8 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
       const bcc = parseAddressList(input.bcc);
 
       const coreInput: SendCoreInput = { to, cc, bcc, subject: input.subject, body: input.body };
-      // Whether the mail, and with it its follow-up, was filed: a queue's refusal files neither.
+      // Whether the mail was filed with a follow-up the send will register: a queue's refusal files
+      // neither, and a follow-up it could not read or would skip is not one.
       let filed = false;
       if (input.account !== undefined) coreInput.account = input.account;
 
@@ -136,6 +137,7 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
             // show, the body as it will go out (`commitSend` reflows after this hook).
             const stored = (list: ReadonlyArray<MailAddress>): StoredAddress[] =>
               list.map(a => (a.name !== undefined ? { name: a.name, address: a.address } : { address: a.address }));
+            const followup = approvalFollowup(input.track_followup);
             const outcome = agent.fileApproval({
               kind: 'mail_send',
               payload: {
@@ -146,10 +148,11 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
                 bcc: stored(sendCtx.bcc),
                 subject: sendCtx.subject,
                 bodyText: reflowMailBody(sendCtx.body),
-                trackFollowup: approvalFollowup(input.track_followup),
+                trackFollowup: followup,
               },
             });
-            filed = outcome.ok;
+            // The send registers a follow-up only for a whole one (`sendMail`): the same test here.
+            filed = outcome.ok && followup !== null && followup.reminder_in_days > 0 && followup.reason !== '';
             return { queued: outcome.message };
           }
           if (!promptUser) return false;

@@ -562,41 +562,11 @@ function pendingConsent(task: object, byOwner: boolean): string {
  * only a trigger carries `effect`. The Automation hub lists triggers under Triggers
  * (`GET /api/triggers`) and to-dos under Tasks (`GET /api/tasks`).
  */
-function createdNote(task: object, byOwner: boolean, lang: 'de' | 'en'): string {
-  // A trigger a mandate's session set up: who gets its result as a push, said to the person it
-  // works for. A workflow's or a watch's, run on its own, only the owner; an agent run's the owner
-  // and the mandate it runs for. A to-do pushes nothing and says nothing.
-  const pushedTo = byOwner ? undefined : resultPushedTo(task);
-  const ownerOnly = pushedTo === undefined ? '' : ` Tell the person in this chat: ${RESULT_PUSHED_TO[pushedTo][lang]}`;
+function createdNote(task: object, byOwner: boolean): string {
   const consent = pendingConsent(task, byOwner);
-  if (consent !== '') return `${consent}${ownerOnly}`;
-  return `. It is listed under Automation › ${'effect' in task ? 'Triggers' : 'Tasks'}.${ownerOnly}`;
+  if (consent !== '') return consent;
+  return `. It is listed under Automation › ${'effect' in task ? 'Triggers' : 'Tasks'}.`;
 }
-
-/**
- * Whose devices get a created trigger's result as a push: the owner's alone for a workflow's or a
- * watch's (`recordAndNotify`, `executeWatch`), the owner's and the mandate's it runs for for an
- * agent run (`executeStandard`). None for a to-do, or any other effect.
- */
-function resultPushedTo(task: object): 'owner' | 'ownerAndYou' | undefined {
-  // The worker runs a `watch` source by its change check (`executeWatch`), any other agent run as is.
-  const row = task as { effect?: unknown; source?: unknown };
-  if (!('effect' in row)) return undefined;
-  if (row.effect === 'run_workflow' || row.source === 'watch') return 'owner';
-  return row.effect === 'run_agent' ? 'ownerAndYou' : undefined;
-}
-
-/** Who a trigger's result reaches as a push, as a mandate's session tells the person it works for. */
-const RESULT_PUSHED_TO: Readonly<Record<'owner' | 'ownerAndYou', Readonly<Record<'de' | 'en', string>>>> = Object.freeze({
-  owner: Object.freeze({
-    en: 'When this task runs on its own, only the owner of this instance gets the result as a push. You only get a notice that it ran.',
-    de: 'Wenn diese Aufgabe von selbst läuft, bekommt das Ergebnis nur der Inhaber dieser Instanz als Push. Du bekommst nur die Nachricht, dass sie gelaufen ist.',
-  }),
-  ownerAndYou: Object.freeze({
-    en: "You get this task's result as a push, and so does the owner of this instance.",
-    de: 'Das Ergebnis dieser Aufgabe bekommst du als Push, und der Inhaber dieser Instanz bekommt es auch.',
-  }),
-});
 
 /**
  * The page a `task_create` call sets up a watch on, or `null`: the handler takes `workflow_id`
@@ -772,7 +742,6 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       };
       // Whose session reads the report: only the owner confirms a held-back row.
       const byOwner = isOwnerPrincipal(agent.principal);
-      const lang = agent.dialogLanguage ?? 'en';
 
       if (input.workflow_id) {
         // The tool param is `workflow_id`; the TaskManager + DB column remain
@@ -869,7 +838,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           w.created('create', task.id);
           const nextRun = task.next_run_at ? ` — next run: ${task.next_run_at}` : '';
           const scheduleInfo = input.schedule ? ` (schedule: ${input.schedule})` : '';
-          return `Workflow task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${scheduleInfo}${createdNote(task, byOwner, lang)}`)}`;
+          return `Workflow task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${scheduleInfo}${createdNote(task, byOwner)}`)}`;
         });
       }
 
@@ -882,7 +851,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           }), ifReturned);
           w.created('create', task.id);
           const nextRun = task.next_run_at ? ` — next run: ${task.next_run_at}` : '';
-          return `Scheduled task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${createdNote(task, byOwner, lang)}`)}`;
+          return `Scheduled task created: ${formatTaskLine(task, taskReaderOf(agent), `${nextRun}${createdNote(task, byOwner)}`)}`;
         });
       }
 
@@ -902,7 +871,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
             watchIntervalMinutes: intervalMinutes,
           }), ifReturned);
           w.created('create', task.id);
-          return `Watch task created: ${formatTaskLine(task, taskReaderOf(agent), ` — it checks ${input.watch_url} every ${String(intervalMinutes)}min${createdNote(task, byOwner, lang)}`)}`;
+          return `Watch task created: ${formatTaskLine(task, taskReaderOf(agent), ` — it checks ${input.watch_url} every ${String(intervalMinutes)}min${createdNote(task, byOwner)}`)}`;
         });
       }
 
@@ -913,7 +882,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         return withInstanceWrite(agent, { site: 'task_create#one-shot', kind: 'create', store: 'tasks', target: () => [['type', 'one-shot']], main: ['create'] }, (w) => {
           const task = w.run('create', () => managerRef.create({ ...baseParams, nextRunAt: input.run_at }), ifReturned);
           w.created('create', task.id);
-          return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner, lang))}`;
+          return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}`;
         });
       }
 
@@ -922,7 +891,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       return withInstanceWrite(agent, { site: 'task_create#todo', kind: 'create', store: 'tasks', target: () => [['type', 'todo']], main: ['create'] }, (w) => {
         const task = w.run('create', () => managerRef.create(baseParams), ifReturned);
         w.created('create', task.id);
-        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner, lang))}`;
+        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_create', e);
