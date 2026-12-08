@@ -324,6 +324,16 @@ describe('api_setup adopt_connection', () => {
     expect(endpointFromMandate(saved)).toBe(false);
   });
 
+  it('the owner\'s update of a profile that was already the owner\'s marks nothing', async () => {
+    const store = storeWith(crmProfile({ created_by: undefined, oauth_grant: { ...MANDATE_GRANT, connected_by: 'owner', connected_mandate_id: undefined } as OAuthGrantRecord }));
+    const reply = await run(agentWith(store), ownersUpdate());
+    expect(reply).not.toContain('had been set up in a mandate\'s session');
+    const saved = store.get('crm-api')!;
+    expect(saved.description).toBe('CRM API, edited by the owner');
+    expect(saved.endpoint_from_mandate).toBeUndefined();
+    expect(endpointFromMandate(saved)).toBe(false);
+  });
+
   it('marks nothing on a profile that was already the owner\'s', async () => {
     const store = storeWith(crmProfile({ created_by: undefined }));
     expect((await adopt(agentWith(store)))).toContain('Adopted:');
