@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { projectMessages, stripSafetyMarkers, buildDisplayNoteContent, buildApprovalNoteContent, sanitizeNoteDetail, parseBudgetRef, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT } from './render-projection.js';
+import { projectMessages, stripSafetyMarkers, buildDisplayNoteContent, buildApprovalNoteContent, sanitizeNoteDetail, parseBudgetRef, TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MAX_TOKENS_CONTINUATION_PROMPT, THINKING_ONLY_CONTINUATION_PROMPT, RUN_QUESTION_OPENER, RUN_REPORT_OPENER } from './render-projection.js';
+import { WORKER_NOTICES } from './worker-notices.js';
 import type { ThreadMessageRecord } from './thread-store.js';
 
 function rec(seq: number, role: string, content: unknown): ThreadMessageRecord {
@@ -802,5 +803,65 @@ describe('a blocked run\'s budget on its note', () => {
     expect(kept[0]?.note).toEqual({ code: 'run_blocked', detail: 'x', budget: { cap: 'daily', limitUSD: 5, spentUSD: 5.12 } });
     const dropped = projectMessages([noteRec(0, note({ cap: 'all' }))]);
     expect(dropped[0]?.note).toEqual({ code: 'run_blocked', detail: 'x' });
+  });
+});
+
+describe('the opener of a thread the engine starts', () => {
+  // The wording stored threads hold: rows written before a change keep it, so it is matched as is.
+  const STORED = [
+    'My scheduled workflow has a question.',
+    'Mein geplanter Workflow hat eine Frage.',
+    'What happened with my automation?',
+    'Was ist mit meiner Automation passiert?',
+  ];
+
+  it('the engine writes exactly the stored wording, in both languages', () => {
+    expect([RUN_QUESTION_OPENER.en, RUN_QUESTION_OPENER.de, RUN_REPORT_OPENER.en, RUN_REPORT_OPENER.de]).toEqual(STORED);
+    expect([WORKER_NOTICES.en.questionOpener, WORKER_NOTICES.de.questionOpener, WORKER_NOTICES.en.reportOpener, WORKER_NOTICES.de.reportOpener]).toEqual(STORED);
+  });
+
+  it('does not render in the owner\'s bubble, and the line below it stays', () => {
+    for (const opener of STORED) {
+      const out = projectMessages([
+        rec(0, 'user', [{ type: 'text', text: opener }]),
+        rec(1, 'assistant', [{ type: 'text', text: 'From your scheduled workflow "Invoices":\n\nWhich account?' }]),
+        rec(2, 'user', 'The second one.'),
+      ]);
+      expect(out.map((m) => [m.role, m.content])).toEqual([
+        ['assistant', 'From your scheduled workflow "Invoices":\n\nWhich account?'],
+        ['user', 'The second one.'],
+      ]);
+    }
+  });
+
+  it('a report after another one stays a message of its own, with no bubble between them', () => {
+    const out = projectMessages([
+      rec(0, 'user', [{ type: 'text', text: STORED[2] }]),
+      rec(1, 'assistant', [{ type: 'text', text: 'It failed.' }]),
+      rec(2, 'user', [{ type: 'text', text: STORED[2] }]),
+      rec(3, 'assistant', [{ type: 'text', text: 'It failed again.' }]),
+    ]);
+    expect(out.map((m) => [m.role, m.content])).toEqual([['assistant', 'It failed.'], ['assistant', 'It failed again.']]);
+  });
+
+  it('the iterations of one answer still merge into one message', () => {
+    const out = projectMessages([
+      rec(0, 'user', [{ type: 'text', text: STORED[0] }]),
+      rec(1, 'assistant', [{ type: 'text', text: 'Which list?' }]),
+      rec(2, 'user', 'A.'),
+      rec(3, 'assistant', [{ type: 'text', text: 'Taking A. ' }]),
+      rec(4, 'assistant', [{ type: 'text', text: 'Done.' }]),
+    ]);
+    expect(out.map((m) => [m.role, m.content])).toEqual([['assistant', 'Which list?'], ['user', 'A.'], ['assistant', 'Taking A. Done.']]);
+  });
+
+  it('the same words the owner sent from a chat still render', () => {
+    const typed = { ...rec(0, 'user', [{ type: 'text', text: STORED[0] }]), client_key: 'k-1' };
+    expect(projectMessages([typed]).map((m) => m.content)).toEqual([STORED[0]]);
+  });
+
+  it('a message that only starts with an opener still renders', () => {
+    const similar = [`${STORED[1]} Was soll ich tun?`, 'my scheduled workflow has a question.'];
+    expect(projectMessages(similar.map((t, i) => rec(i, 'user', t))).map((m) => m.content)).toEqual(similar);
   });
 });

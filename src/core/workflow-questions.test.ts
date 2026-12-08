@@ -7,6 +7,7 @@ import { RunHistory } from './run-history.js';
 import { PromptStore, UNATTENDED_BLOCK_ANSWER, consentOfPayload, consentActionOfPayload } from './prompt-store.js';
 import { principalFromTag } from './request-principal.js';
 import { ThreadStore } from './thread-store.js';
+import { projectMessages } from './render-projection.js';
 import type { NotificationMessage, NotifyReport, DeliverySummary } from './notification-router.js';
 import { WorkflowQuestions, type WorkflowQuestionDeps } from './workflow-questions.js';
 
@@ -105,6 +106,11 @@ describe('a question of a scheduled workflow run', () => {
     // above the question, in the assistant's turn.
     expect(JSON.parse(msgs[0]!.content_json)).toEqual([{ type: 'text', text: 'My scheduled workflow has a question.' }]);
     expect(JSON.parse(msgs[1]!.content_json)).toEqual([{ type: 'text', text: 'From your scheduled workflow "Weekly offer":\n\nWhich list, A or B?' }]);
+    // The chat shows no message in the owner's bubble: the opener is the model's, the question
+    // below it says where it comes from.
+    expect(projectMessages(h.threads.getMessages(RUN_ID)).map((m) => [m.role, m.content])).toEqual([
+      ['assistant', 'From your scheduled workflow "Weekly offer":\n\nWhich list, A or B?'],
+    ]);
 
     expect(h.notified).toHaveLength(1);
     expect(h.notified[0]).toMatchObject({

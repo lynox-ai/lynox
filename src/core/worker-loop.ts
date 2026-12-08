@@ -5260,7 +5260,7 @@ export class WorkerLoop {
         title: othersWatch ? notices.helperWatchTitle(shownMandate(task)) : `\uD83D\uDD0D ${task.title}`,
         opener: notices.reportOpener,
         // The helper's case is lynox's own bubble to the owner, so in the owner's language.
-        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(config.url, truncatedAnalysis),
+        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(notices, config.url, truncatedAnalysis),
         pushBody: othersWatch ? notices.helperWatchChangedPush : notices.watchChanged(config.url, truncatedAnalysis),
         // The analysis is a model's summary of a page someone else controls: the owner's reply in
         // this thread has read outside content. The helper's body is lynox's fixed sentence.
