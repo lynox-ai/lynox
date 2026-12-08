@@ -285,6 +285,14 @@ describe('the targets table', () => {
 		expect(title?.textContent).not.toMatch(/[\u202E\u202C]/);
 	});
 
+	it('names a Shopify product with a blank title by its number, as the probe sentence does, without an empty box', async () => {
+		run = makeRun({ targetSystem: `http:${SHOP}`, probe: { key: 'gid://shopify/Product/42', fields: ['regular_price'] } });
+		targets = [wooTarget('   ', 'gid://shopify/Product/42', 1)];
+		await render();
+		expect(row(1)?.querySelector('[data-testid="bulk-target-title"]')).toBeNull();
+		expect(row(1)?.querySelector('[data-testid="bulk-target-admin"]')?.textContent).toContain(tf('bulk.target.product', { n: '42' }));
+	});
+
 	it('control: a Shopify product keeps its admin link and shows no id line', async () => {
 		run = makeRun({ targetSystem: `http:${SHOP}`, probe: { key: 'gid://shopify/Product/42', fields: ['regular_price'] } });
 		targets = [wooTarget('Kanne Gusseisen', 'gid://shopify/Product/42', 1)];

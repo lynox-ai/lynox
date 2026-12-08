@@ -888,7 +888,7 @@
 		     above BULK_KEY_PARTS_MAX is one part. -->
 		{@const parts = bulkKeyParts(bulkVisibleText(target.key))}
 		<code class="inline-block max-w-full text-xs {BULK_NAME_FIT}" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
-	{:else if target.title}
+	{:else if target.title !== undefined && target.title.trim() !== ''}
 		{@render targetTitle(target.title)}
 		<a class="text-xs text-text-muted underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{t('bulk.target.open_in_shop')}<span aria-hidden="true"> ↗</span></a>
 	{:else}
