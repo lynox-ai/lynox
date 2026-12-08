@@ -1705,7 +1705,7 @@ export const runWorkflowTool: ToolEntry<RunPipelineInput> = {
         on_failure: {
           type: 'string',
           enum: ['stop', 'continue', 'notify'],
-          description: 'Failure strategy (omit for default)',
+          description: 'Omit: stop; saved workflow: its own',
         },
         context: {
           type: 'object',
