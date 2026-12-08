@@ -189,6 +189,7 @@ describe('the chat tools and a plan whose words come from a chat the reader may 
 
   it('task_update lets the person change such a plan\'s schedule and the owner its words', async () => {
     expect(await taskUpdateTool.handler({ task_id: 'p-closed', schedule: '0 10 * * 1' }, agent(IDA))).toContain('Task updated: p-closed');
+    expect(tm.getTrigger('p-closed')?.schedule_cron).toBe('0 10 * * 1');
     expect(await taskUpdateTool.handler({ task_id: 'p-closed', title: 'Renamed by the owner' }, agent(OWNER_PRINCIPAL))).toContain('Task updated: p-closed Renamed by the owner');
     expect(tm.getTrigger('p-closed')?.title).toBe('Renamed by the owner');
   });
