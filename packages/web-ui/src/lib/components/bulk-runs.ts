@@ -2618,9 +2618,9 @@ export function bulkHiddenUnchecked(target: Pick<BulkTarget, 'hiddenUnchecked'>,
 
 /**
  * How a judged field is checked against the product's data, as the start view says it beside the
- * field: `literal` when its value must stand in the context word for word; `free` when the rule
- * names literal fields and this is not one (the judge words it); `unchecked` for a number field of a
- * rule without literal fields, whose value nothing checks against a source; null otherwise.
+ * field: `literal` when its value must stand in the context word for word; `unchecked` for any
+ * other number field, whose value nothing checks against a source; `free` for any other field of a
+ * rule that names literal fields (the judge words it); null otherwise.
  */
 export function bulkFieldSourceCheck(
 	rule: Pick<NonNullable<BulkRunDetailData['judgeRule']>, 'literal'>,
@@ -2629,7 +2629,7 @@ export function bulkFieldSourceCheck(
 ): 'literal' | 'free' | 'unchecked' | null {
 	const literal = rule.literal ?? [];
 	if (literal.includes(field)) return 'literal';
-	if (literal.length > 0) return 'free';
 	const type = typeof shape === 'object' && shape !== null ? (shape as { type?: unknown }).type : undefined;
-	return type === 'number' || type === 'integer' ? 'unchecked' : null;
+	if (type === 'number' || type === 'integer') return 'unchecked';
+	return literal.length > 0 ? 'free' : null;
 }

@@ -1043,7 +1043,7 @@ describe('the verdict envelope { keep, after } (PRD shopify-preset §20.2 item 3
     });
   });
 
-  it('a rule stored with the first envelope keeps F required in its call, its hash, and the first envelope\'s words', async () => {
+  it('a rule stored with the first envelope keeps F required in its call and the first envelope\'s words', async () => {
     const id = await plan(['A']);
     const [text, hash] = (ledger as unknown as { judgeColumns(j: unknown): [string, string] })
       .judgeColumns({ rule: RULE.rule, schema: normalizeJudgeRule(RULE).schema, tier: 'fast', verdict: 'envelope' });

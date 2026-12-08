@@ -4,15 +4,20 @@
  * such as a weight, a material or a colour is taken from the product's own data or not at all.
  *
  * What counts as standing there:
- * - Text: the context's texts with their markup removed, Unicode NFC, case folded and whitespace
- *   collapsed; the value, normalised the same way, occurs bounded by a non-letter, non-digit
- *   character (or an end) on both sides. "Holz" does not stand in "Holzkiste".
- * - A number: a number token of the context denotes the same value. A token is digits, optionally
- *   joined by single `.` or `,`. Without a separator it is an integer; with one separator followed
- *   by other than three digits it is a decimal, the separator read as the decimal point. One
- *   separator followed by exactly three digits ("1.000", "1,000") is a thousands group as often as a
- *   decimal, so it denotes nothing, and so does a token with more than one separator: an unclear
- *   number in the source writes nothing.
+ * - Text: the context's texts with their markup removed, Unicode NFC, format characters (soft
+ *   hyphen, zero-width space) removed, case folded and whitespace collapsed; the value, normalised
+ *   the same way, occurs bounded by a non-letter, non-digit character (or an end) on both sides.
+ *   "Holz" does not stand in "Holzkiste". The value itself must be plain text: it is written as
+ *   the judge gave it, so a value with markup in it is never found, and nor is one without a
+ *   letter or a digit. A text the context was cut in ends before its last, cut word.
+ * - A number: a number token of the context denotes the same value; a number value of the context
+ *   is compared as it is. A token is digits, optionally joined by single `.`, `,`, `'`, `’` or a
+ *   space-like grouping. Without a separator it is an integer; with one `.` or `,` followed by other
+ *   than three digits it is a decimal, the separator read as the decimal point. One separator
+ *   followed by exactly three digits ("1.000", "1,000"), any apostrophe or space grouping
+ *   ("1'250", "1 000") and a token with more than one separator denote nothing: an unclear number
+ *   in the source writes nothing. A minus directly before a token makes it negative; an exponent
+ *   ("1.25e-7") denotes nothing.
  * - A boolean never stands anywhere: it is not a word of the source.
  *
  * It never throws: the check runs after a paid call, and a value it cannot read is not found.
@@ -23,8 +28,17 @@ import type { DefaultTreeAdapterTypes } from 'parse5';
 
 type Node = DefaultTreeAdapterTypes.Node;
 
+/** The mark a context text cut to its limit ends with, as sent to the judge. */
+export const CONTEXT_CUT = '[…]';
+
 /** Elements whose content is not text the reader sees. */
 const NOT_TEXT = new Set(['script', 'style', 'template', 'noscript']);
+
+/** Elements that run inside a line: their text joins the text around them without a break. */
+const INLINE = new Set([
+  'a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'code', 'data', 'dfn', 'em', 'font', 'i', 'kbd', 'mark',
+  'q', 's', 'samp', 'small', 'span', 'strike', 'strong', 'sub', 'sup', 'time', 'tt', 'u', 'var',
+]);
 
 function textOfMarkup(value: string): string {
   if (!value.includes('<') && !value.includes('&')) return value;
@@ -38,11 +52,12 @@ function textOfMarkup(value: string): string {
         return;
       }
       if (NOT_TEXT.has(n.nodeName)) return;
-      // A block's text is a word apart from the next block's.
-      if ('childNodes' in n) {
-        for (const c of n.childNodes) walk(c);
-        out.push(' ');
-      }
+      if (!('childNodes' in n)) return;
+      // A block's text is a word apart from the next block's; an inline element's is not.
+      const apart = !INLINE.has(n.nodeName);
+      if (apart) out.push(' ');
+      for (const c of n.childNodes) walk(c);
+      if (apart) out.push(' ');
     };
     walk(root);
     return out.join('');
@@ -51,19 +66,34 @@ function textOfMarkup(value: string): string {
   }
 }
 
+/** A context text as far as it was read whole: a cut text loses its mark and its last, cut word. */
+function uncut(text: string): string {
+  if (!text.endsWith(CONTEXT_CUT)) return text;
+  const kept = text.slice(0, -CONTEXT_CUT.length);
+  return kept.replace(/\S*$/u, '');
+}
+
 /** Every text of a context value: a text, or the texts in a list or record, recursively. */
 function textsOf(value: unknown, depth = 0): string[] {
   if (depth > 8) return [];
-  if (typeof value === 'string') return [textOfMarkup(value)];
-  if (typeof value === 'number' && Number.isFinite(value)) return [String(value)];
+  if (typeof value === 'string') return [textOfMarkup(uncut(value))];
   if (Array.isArray(value)) return value.flatMap((v) => textsOf(v, depth + 1));
   if (typeof value === 'object' && value !== null) return Object.values(value).flatMap((v) => textsOf(v, depth + 1));
   return [];
 }
 
-/** NFC, case folded, every run of whitespace one space, trimmed. */
+/** Every number value of a context value, as it is. */
+function numberValuesOf(value: unknown, depth = 0): number[] {
+  if (depth > 8) return [];
+  if (typeof value === 'number' && Number.isFinite(value)) return [value];
+  if (Array.isArray(value)) return value.flatMap((v) => numberValuesOf(v, depth + 1));
+  if (typeof value === 'object' && value !== null) return Object.values(value).flatMap((v) => numberValuesOf(v, depth + 1));
+  return [];
+}
+
+/** NFC, format characters removed, case folded, every run of whitespace one space, trimmed. */
 export function normalizedText(value: string): string {
-  return value.normalize('NFC').toLocaleLowerCase('und').replace(/\s+/gu, ' ').trim();
+  return value.normalize('NFC').replace(/\p{Cf}/gu, '').toLocaleLowerCase('und').replace(/\s+/gu, ' ').trim();
 }
 
 const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
@@ -95,26 +125,35 @@ export function numberOfToken(token: string): number | null {
   return Number(`${parts[0]!}.${fraction}`);
 }
 
-/** The values the number tokens of `text` clearly denote. A sign is never read: a weight has none. */
+/**
+ * A run of digits and separators, never cut out of a longer one: "1.000,5", "1'250" and "1 000"
+ * are one token each. A space joins digits only before a group of exactly three. An exponent
+ * after the run is part of it, so the run denotes nothing.
+ */
+const NUMBER_RUN = /(?<![\d.,'\u2019\u00A0\u2009\u202F])([-\u2212]?)(\d+(?:(?:[.,'\u2019\u00A0\u2009\u202F]| (?=\d{3}(?!\d)))\d+)*)(?![\d]|[.,'\u2019\u00A0\u2009\u202F]\d| \d{3}(?!\d))([eE][-+]?\d)?/gu;
+
+/** The values the number tokens of `text` clearly denote. */
 function numbersIn(text: string): number[] {
   const out: number[] = [];
-  // A token is not cut out of a longer run of digits and separators: "1.000,5" is one token.
-  for (const m of text.matchAll(/(?<![\d.,])\d+(?:[.,]\d+)*(?![\d]|[.,]\d)/gu)) {
-    const n = numberOfToken(m[0]);
-    if (n !== null) out.push(n);
+  for (const m of text.matchAll(NUMBER_RUN)) {
+    if (m[3] !== undefined) continue;
+    const n = numberOfToken(m[2]!);
+    if (n !== null) out.push(m[1] === '' ? n : -n);
   }
   return out;
 }
 
 /** Whether `value`, written by the judge into a literal field, stands in `context` as the judge read it. */
 export function standsInContext(value: unknown, context: Record<string, unknown>): boolean {
-  const texts = Object.values(context).flatMap((v) => textsOf(v));
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return false;
-    return texts.some((t) => numbersIn(t).some((n) => n === value));
+    if (numberValuesOf(context).some((n) => n === value)) return true;
+    return Object.values(context).flatMap((v) => textsOf(v)).some((t) => numbersIn(t).some((n) => n === value));
   }
   if (typeof value !== 'string') return false;
-  const needle = normalizedText(textOfMarkup(value));
-  if (needle === '') return false;
-  return texts.some((t) => occursAsWords(normalizedText(t), needle));
+  // The value is written as given: it must be the plain text that is checked.
+  if (value.includes('<') || textOfMarkup(value) !== value) return false;
+  const needle = normalizedText(value);
+  if (!WORD_CHAR.test(needle)) return false;
+  return Object.values(context).flatMap((v) => textsOf(v)).some((t) => occursAsWords(normalizedText(t), needle));
 }

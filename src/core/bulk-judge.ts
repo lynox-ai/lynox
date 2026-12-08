@@ -35,7 +35,7 @@ import { hiddenCharIndexes } from './hidden-chars.js';
 import { parseHtmlFragment, walkHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_MAX_TARGET_BYTES, mapToColumns, type dataStoreColumns } from './bulk-plan.js';
 import { isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgedTargets, type JudgeRule } from './bulk-judge-rule.js';
-import { standsInContext } from './bulk-literal.js';
+import { CONTEXT_CUT, standsInContext } from './bulk-literal.js';
 import {
   BULK_HALT_REASONS, canonicalJson, externalHostOf,
   type BulkHaltReason, type BulkInvalidReason, type BulkJudgeRun, type BulkLedger, type BulkRefusalDetail,
@@ -335,7 +335,7 @@ export const JUDGE_CONTEXT_MAX_CHARS = 4_000;
  *  with up to 20 fields it could otherwise reach 80,000 per target. */
 export const JUDGE_CONTEXT_MAX_TOTAL = 8_000;
 /** What marks a text the context sends shorter than it is. */
-export const JUDGE_CONTEXT_CUT = '[…]';
+export const JUDGE_CONTEXT_CUT = CONTEXT_CUT;
 
 /**
  * What a text that may hold markup reads as, for the credential check only: its text nodes joined

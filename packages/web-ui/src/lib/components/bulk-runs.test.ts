@@ -2927,11 +2927,12 @@ describe('bulkFieldSourceCheck — how the start view says a judged field is che
 	const num = { type: 'number' };
 	const int = { type: 'integer' };
 	const str = { type: 'string', maxLength: 40 };
-	it('marks a literal field literal and every other field of that rule free', () => {
+	it('marks a literal field literal, every other number field unchecked, and every other field of that rule free', () => {
 		const rule = { literal: ['weight'] };
 		expect(bulkFieldSourceCheck(rule, 'weight', num)).toBe('literal');
 		expect(bulkFieldSourceCheck(rule, 'title', str)).toBe('free');
-		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('free');
+		expect(bulkFieldSourceCheck(rule, 'price', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('unchecked');
 	});
 	it('marks a number field of a rule without literal fields unchecked, and says nothing of its text fields', () => {
 		const rule = {};
