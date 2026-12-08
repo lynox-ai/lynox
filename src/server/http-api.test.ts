@@ -21923,7 +21923,7 @@ describe('push routes and a mandate\'s session', () => {
     expect(pushMock.sendDetailed).toHaveBeenCalledWith(owners, OWNER_PRINCIPAL);
   });
 
-  it('says the owner has no device when only a helper\'s device is registered', async () => {
+  it('answers 404 and sends nothing when the count for the owner\'s own devices is 0', async () => {
     pushMock.subscriptionCount.mockImplementationOnce(() => 0);
     const res = await jsonFetch('/api/push/test', { method: 'POST' });
     expect(res.status).toBe(404);

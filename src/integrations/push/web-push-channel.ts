@@ -343,8 +343,8 @@ export class WebPushNotificationChannel implements NotificationChannel {
   /**
    * `delivered` only when one of the owner's devices took the message. A send reaches the
    * devices of live mandates too, but a notice the owner did not get was not delivered to the
-   * person the router reports for: an escalation that reached only a mandate's phone must still
-   * fall back to mail, so that is `reached_others`. When nobody was reached: `failed` if a send
+   * person the router reports for, so a message for every device that reached only a mandate's
+   * phone is `reached_others` (an escalation is for the owner's devices alone, so it never is). When nobody was reached: `failed` if a send
    * to a device of the side the message is for was tried and did not get through (the push
    * service refused or could not be reached), `no_recipient` if that side had no live
    * subscription to try, counting one the push service answered as gone (404/410) — then

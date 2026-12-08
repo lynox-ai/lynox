@@ -17,9 +17,6 @@
  */
 import type Database from 'better-sqlite3';
 import type { NotificationMessage } from './notification-router.js';
-
-/** A notice for the owner's devices alone: its type says so, so the notification census reads it as addressed. */
-export type OwnerNotice = NotificationMessage & { readonly audience: 'owner' };
 import type { NoticeLanguage } from './notice-language.js';
 import { isErasedMandateEmail, type RequestPrincipal } from './request-principal.js';
 import {
@@ -28,6 +25,9 @@ import {
 import { processErrorText } from './error-egress.js';
 import { liveIn } from './mandate-ends.js';
 import type { NewPlanRefusalKind } from './workflow-stamp.js';
+
+/** A notice for the owner's devices alone: its type says so, so the notification census reads it as addressed. */
+export type OwnerNotice = NotificationMessage & { readonly audience: 'owner' };
 
 /**
  * On since the owner can take a plan over from the view (641c-2): a pause without a way out would
