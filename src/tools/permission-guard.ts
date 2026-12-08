@@ -1660,7 +1660,7 @@ const CURL_UNREADABLE = 'HTTP request with an option the guard cannot read (shel
  * to ask refuses it. It asks; it never blocks, and a capability contract does not lift it
  * (`contractGrants` grants only `http_request`).
  */
-const AFTER_FOREIGN_BASH = { label: 'shell command after the conversation read outside content' } as const;
+const AFTER_FOREIGN_BASH = { label: 'this conversation read outside content' } as const;
 
 /** The text of a word the shell takes as written, or null when an expansion is part of it. */
 function plainText(word: WordPart[]): string | null {
