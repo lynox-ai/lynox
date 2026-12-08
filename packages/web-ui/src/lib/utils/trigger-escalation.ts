@@ -1,14 +1,15 @@
 /**
  * What the view says about a trigger's last escalation — a failed scheduled workflow, a watch
  * finding or a scheduled run's question sends a wakeup, and the engine records whether that
- * wakeup reached anyone (`triggers.last_escalation_outcome`, `summarizeDelivery`).
+ * wakeup reached anyone (`triggers.last_escalation_outcome`, `summarizeDelivery`). A reminder's
+ * push is recorded the same way.
  *
  * `null` when there is nothing to say: the trigger never escalated, or the payload carries a
  * value the engine does not write. A guess here would read as a fact about whether the owner
  * was told, so an unknown value shows nothing rather than a default.
  */
 export type EscalationNotice = {
-	key: 'triggers.escalation_delivered' | 'triggers.escalation_delivered_question' | 'triggers.escalation_unconfirmed_question' | 'triggers.escalation_not_delivered' | 'triggers.escalation_not_delivered_no_subscription' | 'triggers.escalation_not_delivered_send_failed' | 'triggers.escalation_no_channel' | 'triggers.escalation_unconfirmed';
+	key: 'triggers.escalation_delivered' | 'triggers.escalation_delivered_question' | 'triggers.reminder_delivered' | 'triggers.escalation_unconfirmed_question' | 'triggers.escalation_not_delivered' | 'triggers.escalation_not_delivered_no_subscription' | 'triggers.escalation_not_delivered_send_failed' | 'triggers.escalation_no_channel' | 'triggers.escalation_unconfirmed';
 	warn: boolean;
 	at: string;
 };
@@ -30,13 +31,15 @@ export function escalationNotice(trigger: {
 	last_escalation_outcome?: string | null | undefined;
 	last_escalation_case?: string | null | undefined;
 	last_escalation_kind?: string | null | undefined;
+	effect?: string | null | undefined;
 }): EscalationNotice | null {
 	const at = trigger.last_escalation_at;
 	if (!at) return null;
 	// A run's question says "question"; an alert, or one recorded before the kind was kept, "alert".
 	const question = trigger.last_escalation_kind === 'question';
 	switch (trigger.last_escalation_outcome) {
-		case 'delivered': return { key: question ? 'triggers.escalation_delivered_question' : 'triggers.escalation_delivered', warn: false, at };
+		// A reminder records its push the same way; sent, it says so as a reminder.
+		case 'delivered': return { key: trigger.effect === 'notify' ? 'triggers.reminder_delivered' : question ? 'triggers.escalation_delivered_question' : 'triggers.escalation_delivered', warn: false, at };
 		case 'not_delivered': return { key: notDeliveredKey(trigger.last_escalation_case), warn: true, at };
 		case 'no_channel': return { key: 'triggers.escalation_no_channel', warn: true, at };
 		// Started, and no channel has answered: not a delivery the owner can rely on.

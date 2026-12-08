@@ -9,6 +9,21 @@ describe('escalationNotice', () => {
 			.toEqual({ key: 'triggers.escalation_delivered', warn: false, at: AT });
 	});
 
+	// A reminder records its push as an escalation does: sent, it says so as a reminder; not sent,
+	// it gets the same reason sentences, with the warning.
+	it('says a sent reminder is sent as a reminder, and why one reached nobody as for an alert', () => {
+		const reminder = (outcome: string, escalationCase?: string) => escalationNotice({ last_escalation_at: AT, last_escalation_outcome: outcome, last_escalation_case: escalationCase, effect: 'notify' });
+		expect(reminder('delivered')).toEqual({ key: 'triggers.reminder_delivered', warn: false, at: AT });
+		expect([reminder('not_delivered', 'no_subscription'), reminder('not_delivered', 'send_failed'), reminder('not_delivered'), reminder('no_channel')].map((x) => [x?.key, x?.warn])).toEqual([
+			['triggers.escalation_not_delivered_no_subscription', true],
+			['triggers.escalation_not_delivered_send_failed', true],
+			['triggers.escalation_not_delivered', true],
+			['triggers.escalation_no_channel', true],
+		]);
+		// Another effect's delivered push stays an alert.
+		expect(escalationNotice({ last_escalation_at: AT, last_escalation_outcome: 'delivered', effect: 'run_agent' })?.key).toBe('triggers.escalation_delivered');
+	});
+
 	it('warns when nobody was reached, and names a missing channel apart from a failed one', () => {
 		expect(escalationNotice({ last_escalation_at: AT, last_escalation_outcome: 'not_delivered' }))
 			.toEqual({ key: 'triggers.escalation_not_delivered', warn: true, at: AT });

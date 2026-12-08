@@ -65,7 +65,7 @@ import { encodeStamp } from './plan-stamp.js';
 import { isHandRunOf, type HandRunMarker } from './hand-run-door.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
-import type { DeliverySummary, NotificationMessage } from './notification-router.js';
+import type { DeliverySummary, NotificationMessage, NotifyReport } from './notification-router.js';
 import type { TriggerRecord, TriggerEffect, PlannedPipeline, PromptMeta } from '../types/index.js';
 import type { TaskManager } from './task-manager.js';
 import type { Session } from './session.js';
@@ -5278,6 +5278,17 @@ describe('WorkerLoop', () => {
 
   // ---- effect: 'notify' branch (Phase-4 standalone reminders) ----
 
+  /** A router whose one push channel answers a reminder with `report`. */
+  const answering = (report: NotifyReport): NotificationRouter => {
+    const router = makeNotificationRouter();
+    vi.mocked(router.notify).mockResolvedValue(report as never);
+    return router;
+  };
+  const DELIVERED: NotifyReport = [{ channel: 'push', outcome: 'delivered' }];
+  /** A task manager that also records an escalation's start and outcome, as the real one does. */
+  const recording = (task: TriggerRecord): TaskManager & { startEscalation: ReturnType<typeof vi.fn>; recordEscalationOutcome: ReturnType<typeof vi.fn> } =>
+    Object.assign(makeTaskManager([task]), { startEscalation: vi.fn(() => true), recordEscalationOutcome: vi.fn(() => true) });
+
   // 966: the reminder's title follows the instance's notice language — the configured one, else
   // German on an instance the control plane provisioned and English on a self-hosted one.
   it('titles a reminder in the instance\'s notice language, read per notice', async () => {
@@ -5292,7 +5303,7 @@ describe('WorkerLoop', () => {
       vi.stubEnv('LYNOX_MANAGED_MODE', '');
       const task = makeTask({ effect: 'notify', title: 'Roland anrufen' });
       const engine = Object.assign(makeEngine({ taskManager: makeTaskManager([task]), session: makeSession() }), { config: { language } });
-      const router = makeNotificationRouter();
+      const router = answering(DELIVERED);
       await (new WorkerLoop(engine, router, 60_000) as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
       const msg = (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls[0]?.[0];
       expect([language, marker, msg?.title]).toEqual([language, marker, title]);
@@ -5305,7 +5316,7 @@ describe('WorkerLoop', () => {
     const tm = makeTaskManager([task]);
     const session = makeSession();
     const engine = makeEngine({ taskManager: tm, session });
-    const router = makeNotificationRouter();
+    const router = answering(DELIVERED);
     const loop = new WorkerLoop(engine, router, 60_000);
     await (loop as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
     // Reminder fired → notify called once, recordTaskRun stamped success.
@@ -5326,7 +5337,7 @@ describe('WorkerLoop', () => {
     const fire = async (marks: Partial<TriggerRecord>): Promise<NotificationMessage | undefined> => {
       const task = makeTask({ effect: 'notify', title: 'Anna wegen der Offerte antworten', ...marks });
       const engine = makeEngine({ taskManager: makeTaskManager([task]), session: makeSession() });
-      const router = makeNotificationRouter();
+      const router = answering(DELIVERED);
       await (new WorkerLoop(engine, router, 60_000) as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
       expect(router.notify).toHaveBeenCalledTimes(1);
       return (router.notify as unknown as { mock: { calls: Array<[NotificationMessage]> } }).mock.calls[0]?.[0];
@@ -5338,6 +5349,44 @@ describe('WorkerLoop', () => {
       mandate_editor: 'mandate:otto@kanzlei.example', mandate_editor_id: 'TEST-GRANT-OTTO',
     });
     expect([changed?.body, changed?.audience, changed?.mandateId]).toEqual(['Anna wegen der Offerte antworten', 'owner', undefined]);
+  });
+
+  // A reminder is done only when it reached a device of the owner's; whether it did is recorded on
+  // the trigger as an escalation's is, so the view says "sent" or why it reached nobody.
+  it('records a reminder as done and sent only when a device of the owner\'s took it', async () => {
+    const fire = async (report: NotifyReport) => {
+      const task = makeTask({ id: 'rem-1', effect: 'notify', title: 'Roland anrufen' });
+      const tm = recording(task);
+      await (new WorkerLoop(makeEngine({ taskManager: tm, session: makeSession() }), answering(report), 60_000) as unknown as { executeTask: (t: TriggerRecord) => Promise<void> }).executeTask(task);
+      const startedAt = vi.mocked(tm.startEscalation).mock.calls[0]?.[1];
+      return {
+        run: vi.mocked(tm.recordTaskRun).mock.calls.map((c) => [c[1], c[2]]),
+        outcome: vi.mocked(tm.recordEscalationOutcome).mock.calls.map((c) => [c[0], c[1], c[2] === startedAt, c[3]]),
+      };
+    };
+    expect(await fire(DELIVERED)).toEqual({
+      run: [['reminder fired', 'success']],
+      outcome: [['rem-1', 'delivered', true, { case: undefined }]],
+    });
+    // No device of the owner's set up for push: the reminder reached nobody and is not done.
+    expect(await fire([{ channel: 'push', outcome: 'no_recipient' }])).toEqual({
+      run: [['reminder not delivered: no_subscription', 'failed']],
+      outcome: [['rem-1', 'not_delivered', true, { case: 'no_subscription' }]],
+    });
+    // A mandate's device took it, the owner's did not: not sent to the owner either.
+    expect(await fire([{ channel: 'push', outcome: 'reached_others' }])).toEqual({
+      run: [['reminder not delivered: not_delivered', 'failed']],
+      outcome: [['rem-1', 'not_delivered', true, { case: undefined }]],
+    });
+    expect(await fire([{ channel: 'push', outcome: 'failed' }])).toEqual({
+      run: [['reminder not delivered: send_failed', 'failed']],
+      outcome: [['rem-1', 'not_delivered', true, { case: 'send_failed' }]],
+    });
+    // No channel at all: nothing was sent.
+    expect(await fire([])).toEqual({
+      run: [['reminder not delivered: no_channel', 'failed']],
+      outcome: [['rem-1', 'no_channel', true, { case: undefined }]],
+    });
   });
 
   // ---- fail-closed dispatch (RU2): an unknown effect must NOT reach a money run ----

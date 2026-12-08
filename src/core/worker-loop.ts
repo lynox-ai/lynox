@@ -3459,16 +3459,24 @@ export class WorkerLoop {
     // The title can name a correspondent and a subject: the owner's devices only, as the inbox's
     // pushes. A push skips the access trail and lands on a lock screen. A mandate's mark on the
     // trigger does not say who wrote the title, so it chooses no other reader.
-    await this.#notify({
+    // Whether it reached the owner is recorded as an escalation's is, so the view says "sent" or
+    // why it reached nobody (`deliveryCase`), and the run counts as done only when it was sent:
+    // a reminder that reached no device of the owner's is not done.
+    const reported = this.#recordEscalation(task.id);
+    const report = await this.#notify({
       title: this.#notices().reminderTitle,
       body: task.title,
       taskId: task.id,
       priority: 'normal',
       audience: 'owner',
     });
+    const delivery = summarizeDelivery(report);
+    const why = deliveryCase(report);
+    reported(delivery, { case: why });
     const taskManager = this.engine.getTaskManager();
     if (taskManager) {
-      this.#recordRun(taskManager, task.id, 'reminder fired', 'success');
+      if (delivery === 'delivered') this.#recordRun(taskManager, task.id, 'reminder fired', 'success');
+      else this.#recordRun(taskManager, task.id, `reminder not delivered: ${why ?? delivery}`, 'failed');
     }
   }
 
