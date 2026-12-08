@@ -43,6 +43,9 @@ const PREVIEW = {
 	notCovered: [...PERSON_ERASURE_NOT_COVERED],
 };
 
+/** What the preview call answers; a test that needs another preview sets it before mounting. */
+let previewBody: Record<string, unknown> = PREVIEW;
+
 let svelte: SvelteClient;
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
@@ -54,7 +57,7 @@ let closed = 0;
 async function mountPanel(answer: Response): Promise<void> {
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
 		const path = String(input).split('?')[0]!;
-		if (path.endsWith('/privacy/person-erasure/preview')) return json(PREVIEW);
+		if (path.endsWith('/privacy/person-erasure/preview')) return json(previewBody);
 		if (path.endsWith('/privacy/person-erasure')) return answer;
 		return json({});
 	}));
@@ -98,6 +101,7 @@ afterEach(() => {
 	component = undefined;
 	target.remove();
 	vi.unstubAllGlobals();
+	previewBody = PREVIEW;
 });
 
 describe('PersonErasurePanel once the erasure has answered', () => {
@@ -128,5 +132,28 @@ describe('PersonErasurePanel once the erasure has answered', () => {
 		expect([heading(), region(), topButton()], 'before').toEqual(['Erase this person from memory', 'Erase this person from memory', 'Cancel']);
 		await confirmErasure();
 		expect([heading(), region(), topButton()]).toEqual(['Erasure finished', 'Erasure finished', 'Close']);
+	});
+});
+
+describe('PersonErasurePanel before the erasure, on plans of a person with access', () => {
+	const plans = (): string | null | undefined => target.querySelector('[data-testid="erasure-plans"]')?.textContent;
+
+	it('says the person\'s access ends when the erasure ends a grant of theirs', async () => {
+		previewBody = { ...PREVIEW, plans: 2, accessEnds: 1 };
+		await mountPanel(json(RESULT));
+		expect(plans()).toBe('2 Pläne nennen die Person, weil sie daran etwas angelegt oder geändert hat. Dort steht danach „gelöschte Person“ statt ihrer Adresse. Die Zugänge, über die sie an diesen Plänen gearbeitet hat, enden damit, auch für einen späteren Login. Hat sie noch einen anderen Zugang, findet die Löschung ihn nicht: Beende ihn vorher in deinem lynox-Konto unter „Access to your instances“ mit „Revoke“.');
+	});
+
+	it('says in English too that the access they worked through ends', async () => {
+		(await import('../i18n.svelte.js')).setLocale('en');
+		previewBody = { ...PREVIEW, plans: 1, accessEnds: 1 };
+		await mountPanel(json(RESULT));
+		expect(plans()).toBe('One plan names the person because they created or changed something in it. It will then show “deleted person” instead of their address. The access they used to work on these plans ends with it, also for a later sign-in. If they have any other access, the erasure does not find it: end it first in your lynox account under “Access to your instances” with “Revoke”.');
+	});
+
+	it('says nothing of access when no grant of theirs ends', async () => {
+		previewBody = { ...PREVIEW, plans: 1, accessEnds: 0 };
+		await mountPanel(json(RESULT));
+		expect(plans()).toBe('Ein Plan nennt die Person, weil sie daran etwas angelegt oder geändert hat. Dort steht danach „gelöschte Person“ statt ihrer Adresse.');
 	});
 });

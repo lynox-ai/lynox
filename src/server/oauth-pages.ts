@@ -189,24 +189,24 @@ export const OAUTH_RESULT_TEXTS = {
   // A store's exchange that got no pass (`storeExchangePassFor`), one text per cause. Only the
   // one the control plane did not answer says to try again: for the others, it changes nothing.
   shopifySwitchedOff: {
-    en: 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only lynox can switch them on.',
-    de: 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur lynox.',
+    en: 'Shopify connections are switched off on this instance. Nothing was stored. Trying again does not change that; only the lynox team can switch them on.',
+    de: 'Shopify-Verbindungen sind auf dieser Instanz ausgeschaltet. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; einschalten kann sie nur das lynox-Team.',
   },
   shopifySelfHosted: {
-    en: 'lynox reaches Shopify stores only on an instance run by lynox. You run this instance yourself. Nothing was stored.',
-    de: 'Shopify-Shops erreicht lynox nur auf einer Instanz, die lynox betreibt. Diese Instanz betreibst du selbst. Es wurde nichts gespeichert.',
+    en: 'lynox reaches Shopify stores only on instances run by lynox, and this one is not among them. Nothing was stored.',
+    de: 'Shopify-Shops erreicht lynox nur auf Instanzen, die lynox betreibt, und diese gehört nicht dazu. Es wurde nichts gespeichert.',
   },
   shopifyNotSetUp: {
-    en: 'Shopify is not set up on this instance. Nothing was stored. lynox has to fix this, not you; until then, trying again changes nothing.',
-    de: 'Shopify ist auf dieser Instanz nicht eingerichtet. Es wurde nichts gespeichert. Das behebt lynox, nicht du; bis dahin ändert ein neuer Versuch nichts.',
+    en: 'Shopify is not set up on this instance. Nothing was stored. The lynox team has to fix this, not you; until then, trying again changes nothing.',
+    de: 'Shopify ist auf dieser Instanz nicht eingerichtet. Es wurde nichts gespeichert. Das behebt das lynox-Team, nicht du; bis dahin ändert ein neuer Versuch nichts.',
   },
   shopifyUnconfirmed: {
     en: 'lynox could not confirm just now that this instance may reach Shopify. Nothing was stored. Try again in a few minutes.',
     de: 'lynox konnte gerade nicht bestätigen, dass diese Instanz Shopify erreichen darf. Es wurde nichts gespeichert. Versuch es in ein paar Minuten noch einmal.',
   },
   shopifyNotCleared: {
-    en: 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only lynox can clear it.',
-    de: 'Shopify ist für diese Instanz zurzeit nicht freigegeben. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; freigeben kann nur lynox.',
+    en: 'Shopify is not cleared for this instance right now. Nothing was stored. Trying again does not change that; only the lynox team can clear it.',
+    de: 'Shopify ist für diese Instanz zurzeit nicht freigegeben. Es wurde nichts gespeichert. Ein neuer Versuch ändert daran nichts; freigeben kann nur das lynox-Team.',
   },
   unreadableAnswer: {
     en: 'The provider answered with something lynox could not read. Nothing was stored.',
@@ -253,6 +253,48 @@ export const OAUTH_RESULT_TEXTS = {
     de: 'Der Hinweis zu dieser Verbindung hat sich geändert, seit du die Seite bestätigt hast. Öffne den Link noch einmal und lies die Seite. An den Anbieter wurde nichts gesendet.',
   },
 } as const satisfies Record<string, OAuthText>;
+
+/**
+ * The version a session under a mandate reads instead, for the texts above whose way on is
+ * storing a value. In a mandate's session nothing stores one: the client pair is the owner's,
+ * and a key asked for in a mandate's turn is not stored. So the helper is told who can, as on
+ * the engine-less page ({@link ENGINE_LESS_PAGE_CLOSE}).
+ */
+export const OAUTH_HELPER_TEXTS = {
+  clientIdBesideCredential: {
+    en: 'The client id of this profile is stored in a way that lynox may not put into the link. Only the owner of this instance can change that. Let the owner know, then ask for a new link. Nothing was sent to the provider.',
+    de: 'Die Client-ID dieses Profils ist so gespeichert, dass lynox sie nicht in den Link setzen darf. Ändern kann das nur der Inhaber dieser Instanz. Sag dem Inhaber Bescheid und fordere danach einen neuen Link an. An den Anbieter wurde nichts gesendet.',
+  },
+  clientIdMissing: {
+    en: 'The client id for this profile is no longer in the vault. Only the owner of this instance can store it again. Let the owner know, then ask for a new link.',
+    de: 'Die Client-ID für dieses Profil liegt nicht mehr im Tresor. Erneut speichern kann sie nur der Inhaber dieser Instanz. Sag dem Inhaber Bescheid und fordere danach einen neuen Link an.',
+  },
+  credentialsMissing: {
+    en: 'The credentials for this connection are no longer in the vault. Only the owner of this instance can store them again. Let the owner know, then ask for a new link.',
+    de: 'Die Zugangsdaten für diese Verbindung liegen nicht mehr im Tresor. Erneut speichern kann sie nur der Inhaber dieser Instanz. Sag dem Inhaber Bescheid und fordere danach einen neuen Link an.',
+  },
+} as const satisfies Partial<Record<keyof typeof OAUTH_RESULT_TEXTS, OAuthText>>;
+
+/** A result text in the version for this session: the helper's where it has one, else the one text. */
+export function oauthResultText(key: keyof typeof OAUTH_RESULT_TEXTS, owner: boolean): OAuthText {
+  if (!owner && Object.hasOwn(OAUTH_HELPER_TEXTS, key)) return OAUTH_HELPER_TEXTS[key as keyof typeof OAUTH_HELPER_TEXTS];
+  return OAUTH_RESULT_TEXTS[key];
+}
+
+/**
+ * The owner's page when the client id's name is another profile's credential, on a built-in
+ * provider. There the name is fixed (the save path allows no other), so storing the client id
+ * under a name of its own is not a way on; changing the other profile is. `other` is that
+ * profile's name where the route found it; the page is the owner's, so it may name it.
+ */
+export function clientIdOnFixedNameText(other: string | undefined): OAuthText {
+  const en = other === undefined ? '' : ` "${other}"`;
+  const de = other === undefined ? '' : ` „${other}“`;
+  return {
+    en: `The client id of this profile is stored under a name that another profile${en} reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.`,
+    de: `Die Client-ID dieses Profils liegt unter einem Namen, den ein anderes Profil${de} als Zugangsschlüssel liest. Bei diesem Anbieter ist der Name fest; ändere darum beim anderen Profil den Namen, unter dem es seinen Schlüssel liest, und fordere dann einen neuen Link an. An den Anbieter wurde nichts gesendet.`,
+  };
+}
 
 /**
  * The page's text for an exchange that was not sent: the cause a store's exchange got no pass for,

@@ -248,6 +248,8 @@
 		<div class="rounded-[var(--radius-md)] border border-accent/30 bg-accent/5">
 			<div class="border-b border-accent/20 px-4 py-3">
 				<h2 class="text-sm font-medium text-text">{t('migration.transferring')}</h2>
+				<!-- The engine stops once this page's stream closes, and after a reload no card says so: the hint comes first. -->
+				<p class="mt-1 text-xs text-text-muted">{t('migration.keep_open')}</p>
 			</div>
 
 			<div class="space-y-4 px-4 py-6">

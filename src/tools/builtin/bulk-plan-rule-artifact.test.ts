@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bulkPlanTool, bulkStatusTool } from './bulk.js';
+import { bulkPlanAnswer, bulkPlanTool, bulkStatusTool } from './bulk.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
 import { ArtifactStore } from '../../core/artifact-store.js';
@@ -39,7 +39,7 @@ function agent(principal: RequestPrincipal = OWNER_PRINCIPAL, store: Pick<Artifa
   return { toolContext: { bulkLedger: ledger, artifactStore: store, dataStore: data }, currentThreadId: 'thread-1', principal } as unknown as IAgent;
 }
 
-const plan = (judge: Record<string, unknown>, principal?: RequestPrincipal, store?: Pick<ArtifactStore, 'get'> | null): Promise<string> => bulkPlanTool.handler({
+const plan = (judge: Record<string, unknown>, principal?: RequestPrincipal, store?: Pick<ArtifactStore, 'get'> | null): Promise<string> => bulkPlanAnswer({
   target_system: 'http', target_host: 'shop.example.com',
   source_list: { path: '/wp-json/wc/v3/products' },
   judge: { schema: { description: { type: 'string', maxLength: 2000 } }, ...judge },
@@ -92,14 +92,14 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
     data.insertRecords({ collection: 'products', records: [{ sku: 'A', title: 'old' }], stamp: TEST_STAMP });
     data.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }], uniqueKey: ['target'] });
     data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: TEST_STAMP });
-    const toStore = await bulkPlanTool.handler({
+    const toStore = await bulkPlanAnswer({
       target_system: 'data_store', target_collection: 'products', source_collection: 'staged',
       judge: { rule_artifact: saved.id, schema: { title: { type: 'string', maxLength: 70 } } },
     } as unknown as Parameters<typeof bulkPlanTool.handler>[0], agent());
     const a = ledger.getJudgeRuleForOwner(runId(toStore))!;
     expect([a.rule, a.source]).toEqual([RULE_TEXT, source]);
     data.insertRecords({ collection: 'staged', records: [{ target: '/products/1' }], stamp: TEST_STAMP });
-    const toHost = await bulkPlanTool.handler({
+    const toHost = await bulkPlanAnswer({
       target_system: 'http', target_host: 'api.example.com', source_collection: 'staged',
       judge: { rule_artifact: saved.id, schema: { title: { type: 'string', maxLength: 70 } } },
     } as unknown as Parameters<typeof bulkPlanTool.handler>[0], agent());
@@ -114,7 +114,7 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
     data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: { ...TEST_STAMP, grants: ['gS'] } });
     const withGrants = { ...agent(), conversationGrants: { members: () => ['gA'] } } as unknown as IAgent;
     const planWith = async (judge: Record<string, unknown>): Promise<unknown> => {
-      const out = await bulkPlanTool.handler({
+      const out = await bulkPlanAnswer({
         target_system: 'data_store', target_collection: 'products', source_collection: 'staged',
         judge: { ...judge, schema: { title: { type: 'string', maxLength: 70 } } },
       } as unknown as Parameters<typeof bulkPlanTool.handler>[0], withGrants);
@@ -130,7 +130,7 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
     data.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }], uniqueKey: ['target'] });
     data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: TEST_STAMP });
     const planWith = async (judge: Record<string, unknown>): Promise<number | null> => {
-      const out = await bulkPlanTool.handler({
+      const out = await bulkPlanAnswer({
         target_system: 'data_store', target_collection: 'products', source_collection: 'staged',
         judge: { ...judge, schema: { title: { type: 'string', maxLength: 70 } } },
       } as unknown as Parameters<typeof bulkPlanTool.handler>[0], agent());

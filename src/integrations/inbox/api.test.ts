@@ -150,15 +150,15 @@ describe('ruleWithheld on the item payloads (as sent: JSON)', () => {
     const withheldId = state.insertItem({
       accountId: ACCOUNT.id, channel: 'email', threadKey: 'w', bucket: 'requires_user', confidence: 0, reasonDe: 'r',
       classifiedAt: new Date('2026-05-11'), classifierVersion: 'v',
-      ruleWithheld: { id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier' },
+      ruleWithheld: { id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier', matcherKind: 'matches_description' },
     }).id;
     const plainId = insertItem('p');
     const full = wire(handleGetItemFull(deps, withheldId).body);
-    expect((full['item'] as Record<string, unknown>)['ruleWithheld']).toEqual({ id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier' });
+    expect((full['item'] as Record<string, unknown>)['ruleWithheld']).toEqual({ id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier', matcherKind: 'matches_description' });
     const plain = wire(handleGetItemFull(deps, plainId).body);
     expect((plain['item'] as Record<string, unknown>)['ruleWithheld']).toBeNull();
     const list = wire(handleListItems(deps, {}).body)['items'] as Array<Record<string, unknown>>;
-    expect(list.find((i) => i['id'] === withheldId)?.['ruleWithheld']).toEqual({ id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier' });
+    expect(list.find((i) => i['id'] === withheldId)?.['ruleWithheld']).toEqual({ id: 'rul_a', name: 'Newsletter', reason: 'rule_withheld_classifier', matcherKind: 'matches_description' });
     expect(list.find((i) => i['id'] === plainId)?.['ruleWithheld']).toBeNull();
   });
 
@@ -167,11 +167,11 @@ describe('ruleWithheld on the item payloads (as sent: JSON)', () => {
     const id = state.insertItem({
       accountId: ACCOUNT.id, channel: 'email', threadKey: 'w', bucket: 'requires_user', confidence: 0, reasonDe: 'r',
       classifiedAt: new Date('2026-05-11'), classifierVersion: 'v',
-      ruleWithheld: { id: ruleId, name: 'Alt', reason: 'rule_withheld_sensitive' },
+      ruleWithheld: { id: ruleId, name: 'Alt', reason: 'rule_withheld_sensitive', matcherKind: 'from' },
     }).id;
     expect(handleDeleteRule(deps, ruleId).status).toBe(204);
     const full = wire(handleGetItemFull(deps, id).body);
-    expect((full['item'] as Record<string, unknown>)['ruleWithheld']).toEqual({ id: null, name: 'Alt', reason: 'rule_withheld_sensitive' });
+    expect((full['item'] as Record<string, unknown>)['ruleWithheld']).toEqual({ id: null, name: 'Alt', reason: 'rule_withheld_sensitive', matcherKind: 'from' });
   });
 });
 

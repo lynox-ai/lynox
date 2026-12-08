@@ -14,6 +14,7 @@ import {
 } from './plan-pause.js';
 import { foreignWorkflowScheduleRefusalKind } from './plan-stamp.js';
 import type { RequestPrincipal } from './request-principal.js';
+import type { NewPlanRefusalKind } from './workflow-stamp.js';
 
 /**
  * The plan pause (`plan-pause.ts`) on a real engine.db: the store's terms, the sweep, the login
@@ -165,8 +166,9 @@ describe('who pauses: a member whose end is proven', () => {
     expect(c.paused_due_at).toBe(DUE);
     expect(c.pause_noticed_at).toBeNull();
     expect(pausedForOf(c.paused_for).entries).toEqual([
-      // No warning was delivered for this end, so the entry says so (641c-2b).
-      { mandateId: 'g-h@x.ch', email: 'h@x.ch', reason: 'expired', endsAt: NOW - H, roles: ['created'], closedPrompt: false, warned: false },
+      // No warning was delivered for this end, so the entry says so (641c-2b). It carries the
+      // pause's time: a takeover after it covers the roles it recorded (plan-takeover.ts).
+      { mandateId: 'g-h@x.ch', email: 'h@x.ch', reason: 'expired', endsAt: NOW - H, roles: ['created'], closedPrompt: false, warned: false, recordedAt: NOW },
     ]);
   });
 
@@ -689,6 +691,14 @@ describe("the owner's advance warning (641c-2b)", () => {
   };
   const iso = (s: number): string => new Date(s * 1000).toISOString();
 
+  it('names no person a person erasure took the address of: no warning goes out for them', () => {
+    const b = box();
+    plan(b, 'p', { by: 'h@x.ch' });
+    b.db.prepare("UPDATE triggers SET created_by = 'mandate:~g1' WHERE id = 'p'").run();
+    ending(b, NOW + ADVANCE_WARNING_S);
+    expect(claimAdvanceWarnings(b.db, NOW)).toEqual([]);
+  });
+
   it('goes out once the end is less than a day away, not before, not once it has passed, never for a revoke', () => {
     expect(ADVANCE_WARNING_S).toBe(24 * 60 * 60);
     const b = box();
@@ -1013,7 +1023,7 @@ describe('the advance warning\'s claiming transaction', () => {
 describe('the migration', () => {
   it('v57 adds the four pause columns, NULL on every existing row', () => {
     const b = box();
-    expect((b.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(83);
+    expect((b.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(85);
     const cols = (b.db.prepare('PRAGMA table_info(triggers)').all() as Array<{ name: string; dflt_value: unknown }>)
       .filter((c) => c.name.startsWith('pause'));
     // `paused_db_at` is v60's (the takeover's clock), not v57's.
@@ -1213,6 +1223,35 @@ describe('whether a completed, paused plan needs its workflow taken over first (
     expect(pausedDoneWorkflow(t, { ...base, isLive: () => { throw new Error('locked'); } })).toEqual({ kind: 'unknown' });
     // The name is read after the decision: a definition read that fails keeps the case.
     expect(pausedDoneWorkflow(t, { ...base, getWorkflowExact: () => { throw new Error('locked'); } })).toEqual({ kind: 'workflow', workflowId: 'wf', name: null });
+  });
+
+  it('asks what the workflow is after an ended mark and after the refusals of a person with access, keeps it where the marks cannot be read, and leaves the case where it cannot be read itself (U-522)', () => {
+    const b = box();
+    ended(b, 'h@x.ch');
+    named(b, 'wf-end', { email: 'h@x.ch', grant: 'g-h@x.ch' });
+    live(b, 'o@x.ch');
+    named(b, 'wf-live', { email: 'o@x.ch', grant: 'g-o@x.ch' });
+    named(b, 'wf-own');
+    const refusing = (kind: NewPlanRefusalKind | null): NonNullable<ReturnType<typeof pausedDoneReaderOf>> => pausedDoneReaderOf(b.history, b.ends, undefined, () => kind, true)!;
+    // A mark that has ended comes first: the owner takes the workflow over before anything else.
+    expect(pausedDoneWorkflow(donePlan(b, 'p-end', 'wf-end')!, refusing('asks_more')).kind).toBe('workflow');
+    // Then a person with access's own refusal of another person's workflow.
+    const helper = pausedDoneReaderOf(b.history, b.ends, () => 'foreign', () => 'asks_more', false);
+    expect(pausedDoneWorkflow(donePlan(b, 'p-live', 'wf-live')!, helper)).toEqual({ kind: 'foreign', workflowId: 'wf-live', name: 'Monatsbericht' });
+    // Then what the workflow is, named, with who reads it.
+    const own = donePlan(b, 'p-own', 'wf-own')!;
+    expect(pausedDoneWorkflow(own, refusing('not_saved'))).toEqual({ kind: 'not_saved', workflowId: 'wf-own', name: 'Monatsbericht', owner: true });
+    expect(pausedDoneWorkflow(own, pausedDoneReaderOf(b.history, b.ends, () => null, () => 'asks_more', false))).toEqual({ kind: 'asks_more', workflowId: 'wf-own', name: 'Monatsbericht', owner: false });
+    // Marks that cannot be read: what the workflow is still decides.
+    const unread = { ...refusing('awaits_stamp'), getWorkflowAuthorship: (): never => { throw new Error('locked'); } };
+    expect(pausedDoneWorkflow(own, unread).kind).toBe('awaits_stamp');
+    // A refusal that cannot be read leaves the case as it was: none where nothing is to be taken over,
+    // unknown where the marks are not there to read.
+    const broken = pausedDoneReaderOf(b.history, b.ends, undefined, () => { throw new Error('locked'); }, true)!;
+    expect(pausedDoneWorkflow(own, broken)).toEqual({ kind: 'none' });
+    expect(pausedDoneWorkflow(own, { ...broken, getWorkflowAuthorship: () => undefined })).toEqual({ kind: 'unknown' });
+    // CONTROL: no refusal, the new plan.
+    expect(pausedDoneWorkflow(own, refusing(null))).toEqual({ kind: 'none' });
   });
 });
 

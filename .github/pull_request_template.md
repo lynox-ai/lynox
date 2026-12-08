@@ -80,7 +80,10 @@ gates the diff OWES, derived from the real file list, so leaving out a required
   the commit before the first one the round read. CI checks only that the range ends at the
   head; that a round ran over it stays your word. Short ids are fine (`e91555e4..35644af2`).
 - `mutations` — mutations of the CHANGED LINES, killed vs survived. A survivor
-  means no test covers that line and fails the check.
+  means no test covers that line and fails the check. A mutant that cannot change
+  behaviour (equivalent) is written `<n> killed, <n> survived, <n> equivalent (<name>: <reason>; …)`:
+  each one needs its own entry, and the reason names the structure the equivalence follows
+  from (what makes the line unreachable or its result identical), not a result ("no test kills it").
 
 A documentation-only diff needs none of this — delete the block. (A binding text is
 NOT documentation for this purpose: `SUBPROCESSORS.md` is markdown, but it is a legal

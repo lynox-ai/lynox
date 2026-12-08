@@ -33,8 +33,27 @@ describe('a key typed by a mandate\'s helper (real engine)', () => {
   const SECRET = `t-${randomBytes(12).toString('hex')}`;
   const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
   const randomKey = (n: number): string => [...randomBytes(n)].map((b) => ALNUM[b % ALNUM.length]).join('');
-  /** No vendor prefix: the run route's mask for every principal does not know it. */
-  const KEY = `Xq7${randomKey(29)}`;
+  /** `n` different characters of `from`, in random order. */
+  const distinct = (from: string, n: number): string[] => {
+    const chars = [...from];
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = randomBytes(1)[0]! % (i + 1);
+      [chars[i], chars[j]] = [chars[j]!, chars[i]!];
+    }
+    return chars.slice(0, n);
+  };
+  /**
+   * A key the detector is sure to know, still drawn anew each run: 32 different characters, upper
+   * case, lower case and a digit in turn. Every character differs, so its spread is the highest a
+   * 32-character word can have, and its class changes at every step; half of it, as the split case
+   * sends it, holds all three classes too. The premise test below pins that. No vendor prefix:
+   * the run route's mask for every principal does not know it.
+   */
+  const sureKey = (): string => {
+    const classes = [distinct('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 11), distinct('abcdefghijklmnopqrstuvwxyz', 11), distinct('0123456789', 10)];
+    return Array.from({ length: 32 }, (_, i) => classes[i % 3]!.shift()!).join('');
+  };
+  const KEY = sureKey();
   const TYPED = `Hier ist der Token: ${KEY}`;
   const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'ANTHROPIC_API_KEY', 'LYNOX_WORKSPACE', 'LYNOX_WORKSPACE_ROOT'];
   const saved: Record<string, string | undefined> = {};
@@ -152,6 +171,14 @@ describe('a key typed by a mandate\'s helper (real engine)', () => {
   function spyRun(): ReturnType<typeof vi.spyOn> {
     return vi.spyOn(Session.prototype, 'run').mockResolvedValue('ok');
   }
+
+  // The cases below that expect a refusal send KEY in these forms.
+  it('premise: the detector knows the key in every form these cases send it', () => {
+    expect(mandateCredentialInput(KEY), 'on its own (an answer, a tab, a task field)').toBe('credential on its own');
+    expect(mandateCredentialInput(TYPED), 'after a cue word').toBe('credential after a cue word');
+    expect(mandateCredentialInput(`${KEY.slice(0, 16)}\u0001${KEY.slice(16)}`), 'split by a control character').not.toBeNull();
+    expect(mandateCredentialInput(`Token ${KEY}.txt`), 'as a file name').not.toBeNull();
+  });
 
   it('control: the helper\'s ordinary message reaches the model\'s input', async () => {
     const sid = await helperSession();

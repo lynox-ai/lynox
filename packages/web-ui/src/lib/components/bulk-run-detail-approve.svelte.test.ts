@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
 import { bulkStartButtonKey, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { VALUE_BOX } from './MarkedLine.svelte';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 
 // The approval of a preview: the owner sees every target, why lynox leaves one out, can take one
@@ -47,6 +48,7 @@ let posts: { url: string; body: unknown }[];
 let gets: string[];
 let refuseDeselect: string | null;
 let refuseResume: string | null;
+let refuseApprove: string | null;
 // The title a refused start names, as the engine sends it.
 let refuseTitle: string | undefined;
 // A run's own answer, by id, and an answer held back until the test lets it through.
@@ -66,6 +68,7 @@ beforeEach(() => {
 	gets = [];
 	refuseDeselect = null;
 	refuseResume = null;
+	refuseApprove = null;
 	refuseTitle = undefined;
 	runsById = {};
 	holds = {};
@@ -82,6 +85,7 @@ beforeEach(() => {
 			if (act && holds[`${act[1]}/${act[2]}`] !== undefined) await holds[`${act[1]}/${act[2]}`];
 			const m = /\/targets\/(\d+)\/deselect$/.exec(u);
 			if (m && refuseDeselect !== null) return reply({ error: 'engine English', code: refuseDeselect }, 409);
+			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove }, 409);
 			if (u.endsWith('/resume') && refuseResume !== null) {
 				const code = refuseResume;
 				// The engine names the run a judged start would end once; the start that names it passes.
@@ -451,6 +455,33 @@ describe('writing on a halted run', () => {
 	const halted = (): BulkRunDetailData => makeRun({
 		targetSystem: 'workspace', phase: 'writing', total: 1, haltKey: 'runUnrecorded', haltReason: 'engine reason',
 		changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 }, probeConfirmed: true,
+	});
+
+	// An undo whose run has changed since it was planned: refused at its approval
+	// and at a resume, and both say in the page's language what there is to do.
+	it.each([
+		['de', 'resume', 'Der Lauf, den diese Rücknahme zurücknimmt, hat sich seit ihrer Planung geändert. Darum führt lynox sie nicht aus. Zeigt lynox ihn als zurückgenommen, kann diese Rücknahme nichts mehr tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
+		['en', 'resume', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+		['de', 'approve', 'Der Lauf, den diese Rücknahme zurücknimmt, hat sich seit ihrer Planung geändert. Darum führt lynox sie nicht aus. Zeigt lynox ihn als zurückgenommen, kann diese Rücknahme nichts mehr tun. Sonst plane sie neu: Eine neue Rücknahme umfasst, was lynox vom Lauf noch nicht zurückgenommen hat.'],
+		['en', 'approve', 'The run this undo takes back has changed since the undo was planned. So lynox does not carry it out. If lynox shows that run as undone, this undo can do nothing more. Otherwise plan it again: a new undo covers what lynox has not yet taken back of the run.'],
+	] as const)('words a stale undo in %s by its code where its %s is refused, never by the engine\'s English', async (lang, act, sentence) => {
+		const before = getLocale();
+		setLocale(lang);
+		try {
+			run = act === 'resume' ? { ...halted(), kind: 'undo', sourceRunId: 'src1' }
+				: makeRun({ kind: 'undo', sourceRunId: 'src1', probeConfirmed: true, total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+			if (act === 'approve') targets = [{ seq: 0, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Neu', 'Alt'), error: null, deselected: false }];
+			if (act === 'resume') refuseResume = 'undo_stale'; else refuseApprove = 'undo_stale';
+			await render();
+			buttonByText(t(act === 'resume' ? 'bulk.resume.write_undo' : 'bulk.undo.approve'))!.click();
+			await settle();
+			expect(posts.map((x) => x.url)).toEqual([expect.stringMatching(new RegExp(`/bulk/runs/r1/${act}$`))]);
+			expect(t('bulk.resume.refused.undo_stale')).toBe(sentence);
+			expect(target.textContent).toContain(sentence);
+			expect(target.textContent).not.toContain('engine English');
+		} finally {
+			setLocale(before);
+		}
 	});
 
 	it('words a refusal for want of a planner by its code, not by the engine\'s English', async () => {
@@ -2236,6 +2267,134 @@ describe('verdicts that differ from the rest of the run', () => {
 			tf('bulk.outliers.spread.phone_one', { n: '1', hosts: '' }),
 		]);
 		expect(target.querySelector('[data-testid="bulk-outlier-spread"] a')).toBeNull();
+	});
+
+	// U-580: sixty throwaway hosts, each added once and marking its row, push a new one out of the
+	// twenty the line names. A click lists every host, each group the rarest first, with its count.
+	it('lists every host behind a line that counts some, on a click, so a new one past the line\'s twenty is found without the table', async () => {
+		const decoys = Array.from({ length: 60 }, (_, i) => `a${String(i).padStart(2, '0')}.example`);
+		const held = ['oft.example', 'selten.example'];
+		const hosts = [...decoys, 'neu-lieferant.example', ...held];
+		const hostCounts = [...decoys.map(() => 1), 1, 40, 3];
+		run = makeRun({ total: 100, changes: changes(100), judgeOutliers: { decided: 100, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 100, hosts, marked: 61, hostCounts }] } });
+		targets = many(100);
+		await render();
+		// The line names twenty of the marking hosts, the new one not among them.
+		expect(spread()[0]).not.toContain('neu-lieferant.example');
+		expect(target.querySelector('[data-testid="bulk-outlier-spread-all"]')).toBeNull();
+		const toggle = target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-toggle"]')!;
+		expect(toggle.textContent).toBe(tf('bulk.outliers.spread.all_show_link', { total: '63' }));
+		expect(toggle.getAttribute('aria-expanded')).toBe('false');
+		toggle.click();
+		await tick();
+		expect(toggle.textContent).toBe(t('bulk.outliers.spread.all_hide_link'));
+		expect(toggle.getAttribute('aria-expanded')).toBe('true');
+		const groups = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-group"]')].map((g) => g.textContent);
+		expect(groups).toEqual([tf('bulk.outliers.spread.all_marked', { m: '61' }), tf('bulk.outliers.spread.all_others', { k: '2' })]);
+		const listed = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-host"]')].map((h) => h.textContent);
+		expect(listed).toHaveLength(63);
+		expect(listed).toContain(`neu-lieferant.example ${t('bulk.outliers.spread.all_in_one')}`);
+		// The others, too, the rarest first.
+		expect(listed.slice(-2)).toEqual([`selten.example ${tf('bulk.outliers.spread.all_in', { n: '3' })}`, `oft.example ${tf('bulk.outliers.spread.all_in', { n: '40' })}`]);
+		// Each host as a value someone else wrote, never a link.
+		const boxes = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-host"] bdi')];
+		expect(boxes).toHaveLength(63);
+		expect(boxes.every((b) => b.hasAttribute('data-foreign-value') && b.querySelector('a') === null)).toBe(true);
+		// The count after a host never breaks inside itself: it moves to the next line as a whole (U-580).
+		const counts = [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-count"]')];
+		expect(counts).toHaveLength(63);
+		expect(counts.every((c) => c.classList.contains('whitespace-nowrap'))).toBe(true);
+		toggle.click();
+		await tick();
+		expect(target.querySelector('[data-testid="bulk-outlier-spread-all"]')).toBeNull();
+	});
+
+	it('shows the first 200 hosts of a longer group, and its whole rest on the button that names how many (U-580)', async () => {
+		const decoys = Array.from({ length: 250 }, (_, i) => `a${String(i).padStart(3, '0')}.example`);
+		run = makeRun({ total: 300, changes: changes(300), judgeOutliers: { decided: 300, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 300, hosts: [...decoys, 'neu.example'], marked: 251, hostCounts: [...decoys.map(() => 2), 1] }] } });
+		targets = many(300);
+		await render();
+		target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-toggle"]')!.click();
+		await tick();
+		const listed = (): string[] => [...target.querySelectorAll('[data-testid="bulk-outlier-spread-all-host"] bdi')].map((h) => h.textContent ?? '');
+		expect(listed()).toHaveLength(200);
+		// The host one verdict adds stands first, ahead of the button.
+		expect(listed()[0]).toBe('neu.example');
+		const more = target.querySelector<HTMLButtonElement>('[data-testid="bulk-outlier-spread-all-more"]')!;
+		expect(more.textContent).toBe(tf('bulk.outliers.spread.all_more_link', { n: '51' }));
+		more.click();
+		await tick();
+		expect(listed()).toHaveLength(251);
+		expect(target.querySelector('[data-testid="bulk-outlier-spread-all-more"]')).toBeNull();
+	});
+
+	it('offers no list where the line names every host already, or the counts of each are missing', async () => {
+		const hosts = ['a.example', 'b.example', 'c.example', 'd.example', 'e.example', 'f.example', 'g.example'];
+		run = makeRun({ total: 25, changes: changes(25), judgeOutliers: { decided: 25, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 25, hosts: hosts.slice(0, 5), hostCounts: [5, 5, 5, 5, 5] }, { kind: 'email', count: 25, hosts }] } });
+		targets = many(25);
+		await render();
+		expect(target.querySelector('[data-testid="bulk-outlier-spread-all-toggle"]')).toBeNull();
+	});
+
+	// U-387, U-401: each host stands apart as a value someone else wrote, in the box of the question
+	// card, as text, and breaks only after a dot, never at a hyphen.
+	it('sets each host apart in its own box for a value someone else wrote, as text, breaking only after a dot', async () => {
+		const hosts = ['matcha-direktimport.muster.example', 'b.example', 'x\u200bshop.example'];
+		run = makeRun({ total: 25, changes: changes(25), judgeOutliers: { decided: 25, measured: true, flagged: [],
+			spread: [{ kind: 'link', count: 25, hosts }] } });
+		targets = many(25);
+		await render();
+		const boxes = [...target.querySelectorAll('[data-testid="bulk-outlier-spread"] [data-testid="bulk-outlier-spread-host"]')];
+		expect(boxes.map((b) => b.textContent)).toEqual(['matcha-direktimport.muster.example', 'b.example', 'x\u27e8U+200B\u27e9shop.example']);
+		for (const box of boxes) {
+			expect(box.tagName).toBe('BDI');
+			expect(box.hasAttribute('data-foreign-value')).toBe(true);
+			expect(box.getAttribute('dir')).toBe('ltr');
+			expect(box.querySelector('a')).toBeNull();
+		}
+		// Pieces end after a dot, so the hyphen stays inside one: `matcha-direktimport.` / `muster.` / `example`.
+		expect([...boxes[0]!.querySelectorAll('span.inline-block > span.inline-block')].map((e) => e.textContent)).toEqual(['matcha-direktimport.', 'muster.', 'example']);
+		// The box of a value someone else wrote, as MarkedLine draws it.
+		for (const cls of VALUE_BOX.split(' ')) expect(boxes[0]!.classList.contains(cls), cls).toBe(true);
+		expect(boxes[0]!.classList.contains('font-mono')).toBe(true);
+		// The comma or full stop right after a host stays with its box, on the box's last line; the box
+		// leaves room for it. The page's own words stay outside the boxes.
+		expect(boxes.map((b) => b.parentElement!.textContent)).toEqual(['matcha-direktimport.muster.example,', 'b.example,', 'x' + String.fromCodePoint(0x27e8) + 'U+200B' + String.fromCodePoint(0x27e9) + 'shop.example.']);
+		for (const box of boxes) {
+			expect(box.parentElement!.classList.contains('whitespace-nowrap')).toBe(true);
+			expect(box.classList.contains('max-w-[calc(100%-1ch)]')).toBe(true);
+		}
+		const words = [...target.querySelector('[data-testid="bulk-outlier-spread"]')!.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('');
+		const full = tf('bulk.outliers.spread.link', { n: '25', hosts: tf('bulk.outliers.spread.link_hosts', { hosts: ['#', '#', '#'].join(', ') }) });
+		expect(words).toBe(full.replace(/#[,.]?/g, ''));
+	});
+
+	it('sets the hosts of an address line apart the same way, and a box with nothing after it keeps the full width', async () => {
+		const hosts = ['a.example', 'b.example', 'c.example', 'd.example', 'e.example', 'f.example'];
+		run = makeRun({ total: 25, changes: changes(25), judgeOutliers: { decided: 25, measured: true, flagged: [],
+			spread: [{ kind: 'email', count: 25, hosts }] } });
+		targets = many(25);
+		await render();
+		const boxes = [...target.querySelectorAll('[data-testid="bulk-outlier-spread"] [data-testid="bulk-outlier-spread-host"]')];
+		expect(boxes.map((b) => b.textContent)).toEqual(hosts.slice(0, 5));
+		for (const box of boxes) {
+			expect(box.tagName).toBe('BDI');
+			expect(box.hasAttribute('data-foreign-value')).toBe(true);
+			expect(box.getAttribute('dir')).toBe('ltr');
+			expect(box.querySelector('a')).toBeNull();
+			expect([...box.querySelectorAll('span.inline-block > span')].map((e) => e.textContent)).toEqual([box.textContent!.split('.')[0] + '.', 'example']);
+			for (const cls of [...VALUE_BOX.split(' '), 'font-mono']) expect(box.classList.contains(cls), cls).toBe(true);
+			expect(box.parentElement!.classList.contains('whitespace-nowrap')).toBe(true);
+		}
+		expect(boxes.slice(0, 4).map((b) => b.parentElement!.textContent)).toEqual(hosts.slice(0, 4).map((h) => `${h},`));
+		expect(boxes.slice(0, 4).every((b) => b.classList.contains('max-w-[calc(100%-1ch)]'))).toBe(true);
+		// The last shown host stands before the words for how many more, with no comma of its own.
+		expect(boxes[4]!.parentElement!.textContent).toBe('e.example');
+		expect(boxes[4]!.classList.contains('max-w-full')).toBe(true);
+		expect(spread()).toEqual([tf('bulk.outliers.spread.email', { n: '25', hosts: tf('bulk.outliers.spread.email_hosts_more', { hosts: hosts.slice(0, 5).join(', '), k: '1' }) })]);
 	});
 
 	it('names seven hosts that mark a row, all of them first, and of the others five and how many more, for links and for addresses', async () => {

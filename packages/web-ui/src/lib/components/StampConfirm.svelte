@@ -4,17 +4,19 @@
 	// what the owner reads is what the engine stamps, or it answers 409 `changed` and this shows the
 	// new state for a second look. `mode`: `held` for a schedule waiting for its stamp, `check` for a
 	// confirmed one whose connections the owner opened ("Check connections").
+	import { untrack } from 'svelte';
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf } from '../i18n.svelte.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { instructionOf, markHidden, watchOf } from '../utils/trigger-consent.js';
+	import { markedInstruction, markHidden, watchOf } from '../utils/trigger-consent.js';
 	import MarkedLine from './MarkedLine.svelte';
 	import { tierName } from '../utils/tier-words.js';
 	import { isCustomSchedule } from '../utils/cron-human.js';
 	import WatchAddress from './WatchAddress.svelte';
 	import WholeValue from './WholeValue.svelte';
-	import { setApart, shownWhole } from '../utils/plan-takeover.js';
-	import { confirmable, connectionsParts, hiddenIn, hiddenNote, hidesText, paramsOf, readPreview, shownAs, type StampPreview } from '../utils/stamp-confirm.js';
+	import { personName, setApart, shownWhole } from '../utils/plan-takeover.js';
+	import { backupDoesKey, confirmable, connectionsParts, hiddenIn, hiddenNote, hidesText, paramsOf, readPreview, shownAs, type StampPreview } from '../utils/stamp-confirm.js';
+	import { loadManagedStatus, managedWayOut } from '../stores/integrations/managed.svelte.js';
 
 	interface Props {
 		id: string;
@@ -81,6 +83,11 @@
 			busy = false;
 		}
 	}
+
+	// Whether this is a managed instance decides the backup sentence (`backupDoesKey`). Asked only
+	// for a backup: the schedules page mounts one block per waiting plan, and no other kind needs it.
+	const isBackup = $derived(preview !== null && shownAs(preview) === 'backup');
+	$effect(() => { if (isBackup) untrack(() => { void loadManagedStatus(); /* never rejects; until it answers the self-host sentence shows */ }); });
 
 	$effect(() => {
 		void id;
@@ -156,19 +163,36 @@
 		{:else if as === 'instruction'}
 			<div data-stamp-instruction>
 				<span class="font-medium">{t('triggers.instruction')}:</span>
-				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{markHidden(instructionOf({ title: s.title, description: s.description ?? undefined }))}</p>
+				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{markedInstruction({ title: s.title, description: s.description ?? undefined })}</p>
+			</div>
+		{:else if as === 'reminder'}
+			<!-- A reminder sends its title to the owner's devices and runs nothing: the title is what
+			     arrives, the description is never sent, so only the title is shown. -->
+			<div data-stamp-reminder>
+				<span class="font-medium">{t('stamp.reminder')}:</span>
+				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5">{markHidden(s.title)}</p>
+				<p class="mt-0.5">{t('stamp.reminder_does')}</p>
+			</div>
+		{:else if as === 'backup'}
+			<!-- A backup runs no text: what it does is lynox's own sentence. Its title is the plan's
+			     name, which a failure or an ended plan pushes to the owner, so it is shown too. -->
+			<div data-stamp-backup>
+				<span class="font-medium">{t('stamp.backup_name')}:</span>
+				<p class="mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1.5" data-stamp-backup-name>{markHidden(s.title)}</p>
+				<p class="mt-0.5" data-stamp-backup-does>{t(backupDoesKey(managedWayOut()))}</p>
 			</div>
 		{/if}
 		{#if s.schedule_cron}
 			<!-- A schedule of its own is decided on as it is: the expression, set apart. -->
 			<p data-stamp-schedule><span class="font-medium">{t('stamp.schedule')}:</span> {#if isCustomSchedule(s.schedule_cron)}<bdi class="font-mono" data-stamp-schedule-expr>{markHidden(s.schedule_cron)}</bdi>{:else}{markHidden(cronText(s.schedule_cron))}{/if}</p>
 		{/if}
-		{#if s.model_tier}
+		{#if s.model_tier && as !== 'reminder' && as !== 'backup'}
+			<!-- No model runs for a reminder or a backup, so a tier there would describe nothing. -->
 			<p data-stamp-model><span class="font-medium">{t('stamp.model')}:</span> {tierName(s.model_tier) ?? markHidden(s.model_tier)}</p>
 		{/if}
-		{#if preview.asks}
+		{#if preview.asks !== null && preview.asks !== undefined}
 			<!-- Whom the plan's questions reach besides the owner once stamped, as the run reads it. -->
-			<p class="break-words" data-stamp-asks><MarkedLine text={tf('stamp.asks', { name: shownWhole(preview.asks) })} /></p>
+			<p class="break-words" data-stamp-asks><MarkedLine text={tf('stamp.asks', { name: shownWhole(personName(preview.asks)) })} /></p>
 		{/if}
 		{#if sentence}
 			<!-- One connection per line: in a run of boxes, where one ends and the next begins is lost. -->

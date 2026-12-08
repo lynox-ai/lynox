@@ -10,14 +10,22 @@ import type { CapabilityContract } from '../types/capability-contract.js';
 import { contractGrants, isReviewedHeaderName } from '../tools/permission-guard.js';
 import { effectiveWriteMethod, isOutboundEffectWrite, isReadMethod, writeMethodsNamed } from './outbound-write.js';
 import { maskSecretPatterns } from './secret-store.js';
+import { currentCallMask } from './call-connection.js';
 
 /** Start of the line that names a write an unattended run was not granted. */
 export const UNGRANTED_WRITE_PREFIX = 'Not granted for an unattended run:';
 /** Start of the message for a write that was sent and then redirected off its grant. */
 export const WRITE_POSSIBLY_LANDED_PREFIX = 'Write possibly landed:';
 
-/** Scheme, host (with port) and path — never the query, which may carry values. */
+/**
+ * Scheme, host (with port) and path — never the query, which may carry values. Inside a call,
+ * the host or the path is left out where it holds a stored value in any form the parser gives it
+ * (`urlWithHidden`): the URL a note names may carry values filled in, and the mask the result
+ * passes later finds a value only in its stored form.
+ */
 export function urlForNote(raw: string): string {
+  const mask = currentCallMask();
+  if (mask !== undefined) return mask(urlWithHidden(raw, false, mask));
   try {
     const u = new URL(raw);
     return `${u.protocol}//${u.host}${u.pathname}`;

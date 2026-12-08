@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { PromptSegment, TabQuestion, SecretOutcome, PromptMeta, PromptOrigin } from '../types/index.js';
 import { isConsentKind, type ConsentKind, isConsentAction, type ConsentAction } from '../contract/prompt.js';
-import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, principalFromTag, principalTag, type RequestPrincipal } from './request-principal.js';
+import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, principalFromTag, principalTag, type RequestPrincipal, grantHasEnded } from './request-principal.js';
 import { MandateKeyInputError, mandateCredentialInput, maskCredentialInput, withoutTypedCredentials } from './secret-store.js';
 
 /**
@@ -297,6 +297,25 @@ export function principalOfPrompt(row: Pick<PendingPromptRow, 'created_by' | 'ma
   if (!isMandateTag(row.created_by)) return OWNER_PRINCIPAL;
   const p = principalFromTag(row.created_by);
   return p.kind === 'mandate' && row.mandate_id !== null ? { ...p, mandateId: row.mandate_id } : p;
+}
+
+/**
+ * Whether a mandate's test run by hand asked this question: the run that asked was a test of a
+ * proposal the owner has not confirmed (`hand_run`, set only for such a test), and the mandate is
+ * the one who started it. Only that mandate answers it.
+ */
+export function isHandTestQuestion(row: Pick<PendingPromptRow, 'hand_run' | 'created_by'>): boolean {
+  return row.hand_run === 1 && isMandateTag(row.created_by);
+}
+
+/**
+ * The address of the mandate whose test run by hand asked this question, for the line that names
+ * the question's source; undefined for any other question.
+ */
+export function handTestOf(row: Pick<PendingPromptRow, 'hand_run' | 'created_by'>): string | undefined {
+  if (!isHandTestQuestion(row)) return undefined;
+  const p = principalFromTag(row.created_by);
+  return p.kind === 'mandate' ? p.email : undefined;
 }
 
 /**
@@ -704,11 +723,11 @@ export class PromptStore {
    * onboarding card is left out, as `/pending-prompt` hides it. Read by `GET /api/runs/active`,
    * which marks the threads a scheduled run's question waits in.
    */
-  listPendingSessions(): Array<{ id: string; session_id: string; created_at: string }> {
-    const rows = this._getListPendingStmt().all() as Array<{ id: string; session_id: string; created_at: string; payload_json: string | null }>;
+  listPendingSessions(): Array<{ id: string; session_id: string; created_at: string; hand_test_of?: string | undefined }> {
+    const rows = this._getListPendingStmt().all() as Array<{ id: string; session_id: string; created_at: string; payload_json: string | null; hand_run: number; created_by: string | null }>;
     return rows
       .filter((row) => !isOnboardingBasicsPayload(row.payload_json))
-      .map((row) => ({ id: row.id, session_id: row.session_id, created_at: row.created_at }));
+      .map((row) => ({ id: row.id, session_id: row.session_id, created_at: row.created_at, hand_test_of: handTestOf(row) }));
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────────────
@@ -833,7 +852,7 @@ export class PromptStore {
     let closed = 0;
     for (const row of rows) {
       if (!isMandateTag(row.created_by)) continue;
-      if (row.mandate_id !== null && isLive(row.mandate_id)) continue;
+      if (!grantHasEnded(row.mandate_id, isLive)) continue;
       if (close.run(row.id).changes > 0) {
         closed += 1;
         this._emitSettled(row.id);
@@ -1020,12 +1039,28 @@ export class PromptStore {
         if (row.status === 'expired') return settle({ status: 'expired' });
         if (new Date(row.expires_at).getTime() <= Date.now()) {
           this._getExpireOldStmt().run();
+          // This wait ends before it tells the others, so it does not hear its own notice: a read
+          // on that notice could only fail and refuse the wait that closed the row.
+          settle({ status: 'expired' });
           this._emitSettled(promptId);
-          return settle({ status: 'expired' });
+          return;
         }
       };
 
-      const onSettled = (): void => evaluate();
+      // A read that fails ends THIS wait as refused, and like any end it leaves nothing behind.
+      // Every read goes through here, the first, the timer's and the one on another wait's notice:
+      // a wait that expires the row notifies the others synchronously, and a failure in one of
+      // their reads would otherwise land in the notifier's catch, refuse the notifier and leave
+      // the failing wait reading on.
+      const read = (): void => {
+        try {
+          evaluate();
+        } catch (err) {
+          if (stop()) reject(err);
+        }
+      };
+
+      const onSettled = (): void => read();
       const onAbort = (): void => settle({ status: 'aborted' });
 
       // Subscribe BEFORE the initial check so we never miss an answer that
@@ -1035,16 +1070,11 @@ export class PromptStore {
         if (signal.aborted) return settle({ status: 'aborted' });
         signal.addEventListener('abort', onAbort, { once: true });
       }
-      timer = setInterval(evaluate, EXPIRY_CHECK_MS);
+      // run-group-starter: the timer reads and expires prompt rows, never spends, and stops with the wait
+      timer = setInterval(read, EXPIRY_CHECK_MS);
 
-      // Fast path: prompt already settled. A first read that fails ends the wait as refused,
-      // and like any end it leaves nothing behind: otherwise the timer would keep reading, in a
-      // callback whose failure nobody catches.
-      try {
-        evaluate();
-      } catch (err) {
-        if (stop()) reject(err instanceof Error ? err : new Error(String(err)));
-      }
+      // Fast path: prompt already settled.
+      read();
     });
   }
 
@@ -1098,7 +1128,7 @@ export class PromptStore {
 
   private _getListPendingStmt(): Database.Statement {
     return (this._stmtListPending ??= this.db.prepare(`
-      SELECT id, session_id, created_at, payload_json FROM pending_prompts
+      SELECT id, session_id, created_at, payload_json, hand_run, created_by FROM pending_prompts
       WHERE status = 'pending' AND ${NOT_EXPIRED}
       ORDER BY created_at DESC
     `));

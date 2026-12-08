@@ -17,7 +17,7 @@
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import BulkHost from './BulkHost.svelte';
-	import { bulkHaltSuffixKey, bulkHostOf, bulkLabelParts, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkUsd, bulkVisibleText, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
+	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkWhen, bulkUsd, bulkVisibleText, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
 
 	let runs = $state<BulkRun[]>([]);
 	let merges = $state<BulkMerge[]>([]);
@@ -38,6 +38,26 @@
 	const ownerActs = $derived(isOwnerSession());
 	const mandate = $derived(isMandateSession());
 	void loadSettingsViewer();
+
+	/** How far a run is, as „applied/total“, „–“ while it reads its list, and nothing for a list not read yet;
+	 *  the same in the column and in the narrow date line. */
+	function countText(run: BulkRun): string {
+		return bulkReadsList(run) ? t('bulk.head.counts_pending') : bulkListUnread(run) !== null ? '' : `${run.applied}/${run.total}`;
+	}
+
+	/** The narrow line's separator. An expression keeps its spaces on the client and in server output alike;
+	 *  edge whitespace in markup, entities included, is trimmed in server output. */
+	const NARROW_SEP = ' · ';
+
+	/** The status chip in its two unbreakable parts: the phase with the suffix's „·“, and the suffix's word.
+	 *  „schreibt · gestoppt“ → „schreibt ·“ + „gestoppt“; without a suffix the phase alone. */
+	function chipParts(run: BulkRun): { head: string; tail: string | null } {
+		const phase = t(bulkPhaseKey(run));
+		if (!bulkPhaseHasSuffix(run) || bulkWaitsForStart(run)) return { head: phase, tail: null };
+		const suffix = t(bulkHaltSuffixKey(run));
+		const dot = /^·\s*/.exec(suffix);
+		return dot === null ? { head: phase, tail: suffix } : { head: `${phase} ·`, tail: suffix.slice(dot[0].length) };
+	}
 
 	function openRun(id: string | null): void {
 		const url = new URL($page.url);
@@ -105,9 +125,7 @@
 	}
 
 	function when(iso: string): string {
-		const d = new Date(iso);
-		if (Number.isNaN(d.getTime())) return iso;
-		return d.toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+		return bulkWhen(iso, getLocale(), true);
 	}
 
 	$effect(() => {
@@ -117,8 +135,6 @@
 
 	const i18n = { t, tf };
 	const chipClass = 'inline-block rounded-full px-2 py-0.5 text-[11px]';
-	// Between a run's date and where it writes, on a narrow list.
-	const SYSTEM_SEP = ' · ';
 </script>
 
 <!-- Where a run writes: the host of an external run boxed as code, a system lynox names as text. -->
@@ -144,34 +160,49 @@
 			{:else if runs.length === 0}
 				<!-- The list could not be read: the error above stands alone. -->
 			{:else}
-				<div class="overflow-x-auto">
+				<div class="overflow-x-auto @container">
 					<table class="w-full text-sm">
 						<thead>
 							<tr class="text-left text-xs text-text-subtle border-b border-border">
 								<th class="py-2 pr-3 font-medium">{t('bulk.col.run')}</th>
 								<th class="py-2 pr-3 font-medium hidden sm:table-cell">{t('bulk.col.target')}</th>
-								<th class="py-2 pr-3 font-medium">{t('bulk.col.status')}</th>
+								<!-- w-px below sm: the status column takes only its longest unbreakable part, the run column the rest (U-352). -->
+								<th class="py-2 pr-3 font-medium w-px sm:w-auto" data-testid="bulk-col-status">{t('bulk.col.status')}</th>
 								<th class="py-2 pr-3 font-medium hidden sm:table-cell">{t('bulk.col.targets')}</th>
 								<th class="py-2 font-medium hidden sm:table-cell">{t('bulk.col.cost')}</th>
 							</tr>
 						</thead>
 						<tbody>
 							{#each runs as run (run.id)}
+								{@const chip = chipParts(run)}
 								<tr class="border-b border-border hover:bg-bg-muted cursor-pointer" onclick={() => openRun(run.id)}>
 									<td class="py-2 pr-3">
-										<button type="button" class="text-left hover:underline" onclick={(e) => { e.stopPropagation(); openRun(run.id); }}>{#each bulkLabelParts(run, i18n, bulkReadsList(run), bulkListUnread(run)) as part, i (i)}{#if 'slot' in part}{@render system(run)}{:else}{part.text}{/if}{/each}</button>
-										<div class="text-xs text-text-subtle">{when(run.createdAt)}<span class="sm:hidden">{SYSTEM_SEP}{@render system(run)}</span></div>
+										<button type="button" class="text-left hover:underline" onclick={(e) => { e.stopPropagation(); openRun(run.id); }}>{bulkListLabel(run, i18n, bulkReadsList(run), bulkListUnread(run))}</button>
+										<!-- Below sm the count and target columns are hidden: the count leads the date line, and the
+										     host stands on a line of its own, broken only where it is wider than the line alone (U-352).
+										     The column's header is hidden too, so a screen reader hears the count with its name. While
+										     the run reads its list the title already says „– Ziele“: the line is the date alone. -->
+										<div class="text-xs text-text-subtle">{#if countText(run) !== '' && !bulkReadsList(run)}<span class="sr-only sm:hidden" data-testid="bulk-run-count-narrow-label">{`${t('bulk.col.targets')}: `}</span><span class="sm:hidden font-mono" data-testid="bulk-run-count-narrow">{countText(run)}</span><span class="sm:hidden">{NARROW_SEP}</span>{/if}{when(run.createdAt)}<span class="block sm:hidden [overflow-wrap:anywhere]" data-testid="bulk-run-host-narrow">{@render system(run)}</span></div>
 									</td>
-									<td class="py-2 pr-3 hidden sm:table-cell">{@render system(run)}</td>
+									<!-- From md the target column comes before the status column (U-338): the host box is as wide as the
+									     host while the list leaves the other columns their least width, and breaks after a dot as below md
+									     where it does not. 28rem with this cell's padding: measured in Chrome, the four other columns need
+									     at most 410px (DE, an undo's title, every status chip, „1500/1500“, „1234.56 USD“); the rest is room
+									     for a longer count or amount. Only on a list of 40rem or more, so the host keeps at least 12rem: with the
+									     side bar pinned at md the list is narrower, and the host column shares as below md (the chip still
+									     breaks after its „·“ there, which only eases the column). On the box, not the
+									     cell: a browser ignores a cell's max-width. -->
+									<td class="py-2 pr-3 hidden sm:table-cell md:@min-[40rem]:[&_code]:w-max md:@min-[40rem]:[&_code]:max-w-[calc(100cqw-28rem)]" data-testid="bulk-run-host">{@render system(run)}</td>
 									<td class="py-2 pr-3">
-										<span class="{chipClass} whitespace-nowrap {run.phase === 'done' ? 'bg-success/15 text-success' : run.haltReason && !bulkWaitsForStart(run) ? 'bg-warning/15 text-warning' : 'bg-bg-muted text-text-muted'}">
-											{t(bulkPhaseKey(run))}{bulkPhaseHasSuffix(run) && !bulkWaitsForStart(run) ? ` ${t(bulkHaltSuffixKey(run))}` : ''}
-										</span>
+										<!-- The chip may break after its „·“ and nowhere else: below sm the status column is as wide as
+										     its longest part and the run column gets the rest (U-352); from sm to md it stays on one line;
+										     from md the chip gives way, so the host can keep its width (U-338). -->
+										<span class="{chipClass} sm:whitespace-nowrap md:whitespace-normal {run.phase === 'done' ? 'bg-success/15 text-success' : run.haltReason && !bulkWaitsForStart(run) ? 'bg-warning/15 text-warning' : 'bg-bg-muted text-text-muted'}" data-testid="bulk-run-phase"><span class="whitespace-nowrap">{chip.head}</span>{chip.tail !== null ? ' ' : ''}{#if chip.tail !== null}<span class="whitespace-nowrap">{chip.tail}</span>{/if}</span>
 										{#if run.writeForm === 'unmeasured'}
 											<span class="{chipClass} whitespace-nowrap bg-warning/15 text-warning">{t('bulk.unmeasured_chip')}</span>
 										{/if}
 									</td>
-									<td class="py-2 pr-3 hidden sm:table-cell font-mono text-xs" data-testid="bulk-run-count">{bulkReadsList(run) ? t('bulk.head.counts_pending') : bulkListUnread(run) !== null ? '' : `${run.applied}/${run.total}`}</td>
+									<td class="py-2 pr-3 hidden sm:table-cell font-mono text-xs" data-testid="bulk-run-count">{countText(run)}</td>
 									<!-- Amounts read as on the run's own page, „0.25 USD“; nothing spent reads as a dash (U-339). -->
 									<td class="py-2 hidden sm:table-cell font-mono text-xs whitespace-nowrap" data-testid="bulk-run-cost">{run.costUsd > 0 ? `${bulkUsd(run.costUsd)}\u00a0USD` : '–'}</td>
 								</tr>

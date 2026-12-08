@@ -14,8 +14,7 @@ import { nextOccurrence } from './cron-parser.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, pausedForOf, workflowAuthorOf, type WorkflowAuthorRow } from './plan-pause.js';
 import {
   OWNER_PRINCIPAL, editorCovered, isMandateTag, planAuthorshipOf, planMandate, planMembers, principalHasEnded, principalTag,
-  type PlanAuthorship, type PlanMandate, type RequestPrincipal,
-} from './request-principal.js';
+  type PlanAuthorship, type PlanMandate, type RequestPrincipal, shownMandateEmail } from './request-principal.js';
 import type { TriggerStore } from './trigger-store.js';
 import type { TriggerRecord } from '../types/index.js';
 
@@ -256,7 +255,7 @@ export function workflowOfPreview(wf: WorkflowRow | undefined, coverWorkflow: bo
   if (mark === undefined) return null;
   // `planMandate` reads the editor's mark first, when it is not covered; else the creator's.
   const role = isMandateTag(a.mandate_editor) && !editorCovered(a) ? 'workflow-edited' : 'workflow-created';
-  const from = mark.principal.kind === 'mandate' ? { name: mark.principal.email, role } as const : null;
+  const from = mark.principal.kind === 'mandate' ? { name: shownMandateEmail(mark.principal.email), role } as const : null;
   return { id: wf.id, name: wf.name, takenOver: coverWorkflow, from };
 }
 

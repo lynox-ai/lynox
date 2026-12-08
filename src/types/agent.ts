@@ -434,6 +434,14 @@ export interface IAgent {
    *  a read after foreign content (`ToolEntry.readAddress`). A sub-agent and a workflow step share their
    *  conversation's, by reference. Absent: none. */
   readonly searchResultAddresses?: import('../core/search-result-addresses.js').SearchResultAddresses | undefined;
+  /** The Google files create calls in this agent's conversation made, by ID (a create handler adds
+   *  to it, nothing else does). The origin check reads it for a write after foreign content
+   *  (`ToolEntry.writeTargetsWhenLatched`). A sub-agent and a workflow step share their
+   *  conversation's, by reference. Absent: none. */
+  readonly createdDocuments?: import('../core/created-documents.js').CreatedDocuments | undefined;
+  /** The link targets an answer of this agent's conversation may show as links (`AllowedTargets`).
+   *  A sub-agent and a workflow step share their conversation's, by reference. Absent: none. */
+  readonly allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
   /** See `Agent.batchStartedTainted`. */
   batchStartedTainted?(): boolean;
   /** See `Agent.heldProviderSearch`. */

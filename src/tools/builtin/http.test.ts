@@ -55,6 +55,7 @@ import { flattenPrompt, offBoxPrompt } from '../../core/prompt-value.js';
 import type { PromptText } from '../../types/index.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
 import { holdsValueAsHost } from '../../core/secret-store.js';
+import { AllowedTargets } from '../../core/allowed-targets.js';
 
 /** ux U-010, written out here so the test does not take the text from the code it checks. */
 const U010_REQUEST_LIMIT = 'Blocked: this conversation or run has reached its limit of 100 HTTP requests (http_request); no further one goes out from it. Do not try to continue this work yourself. If a user is in this conversation, tell them in one sentence: for many changes of the same kind they can plan a bulk run, which they approve before it writes; for the rest of the work they can start a new chat.';
@@ -11365,4 +11366,46 @@ describe('a JSON response near and past the read ceiling', () => {
     collectWriteNotes(notes)({ toolName: 'http_request', outputJson: `${WRITE_POSSIBLY_LANDED_PREFIX} POST https://api.example.com/x\n\n${result}` });
     expect(notes.size).toBe(1);
   }, 60_000);
+});
+
+describe('http_request and the link targets of its conversation', () => {
+  const handler = httpRequestTool.handler as (input: Record<string, unknown>, agent: never) => Promise<string>;
+  function withTargets(targets: AllowedTargets, promptUser?: ReturnType<typeof vi.fn>): never {
+    return { ...(makeAgent(promptUser !== undefined ? { promptUser } : {}) as object), allowedTargets: targets } as never;
+  }
+
+  it('a read answered with 2xx adds the address it was answered from', async () => {
+    mockDnsPublic();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } })));
+    const targets = new AllowedTargets();
+    await handler({ url: 'https://api.example.com/a?b=1' }, withTargets(targets));
+    expect(targets.entries()).toEqual([{ address: 'https://api.example.com/a?b=1', source: 'read' }]);
+  });
+
+  it('a read answered with an error adds nothing', async () => {
+    mockDnsPublic();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('no', { status: 404, headers: { 'content-type': 'text/plain' } })));
+    const targets = new AllowedTargets();
+    await handler({ url: 'https://api.example.com/missing' }, withTargets(targets)).catch(() => '');
+    expect(targets.entries()).toEqual([]);
+  });
+
+  it('a write adds nothing, even answered with 2xx', async () => {
+    mockDnsPublic();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })));
+    const targets = new AllowedTargets();
+    await handler({ url: 'https://api.example.com/w', method: 'POST', body: '{}' }, withTargets(targets, vi.fn().mockResolvedValue('allow'))).catch(() => '');
+    expect(targets.entries()).toEqual([]);
+  });
+
+  it('a read whose address carries a vault value adds nothing; the same read without one does', async () => {
+    mockDnsPublic();
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Promise.resolve(new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } }))));
+    const targets = new AllowedTargets();
+    const agent = { ...(withTargets(targets) as object), secretStore: { containsSecret: (v: string) => v.includes('s3cr3tvalue') } } as never;
+    await handler({ url: 'https://api.example.com/items?key=s3cr3tvalue' }, agent);
+    expect(targets.entries()).toEqual([]);
+    await handler({ url: 'https://api.example.com/items?key=public' }, agent);
+    expect(targets.entries()).toEqual([{ address: 'https://api.example.com/items?key=public', source: 'read' }]);
+  });
 });

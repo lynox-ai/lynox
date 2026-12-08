@@ -1,4 +1,5 @@
 import type { ToolEntry, IAgent, PromptText } from '../../types/index.js';
+import { isFileId } from '../../core/created-documents.js';
 import { currentCallSignal } from '../../core/call-connection.js';
 import type { GoogleAuth } from './google-auth.js';
 import { SCOPES } from './google-auth.js';
@@ -13,7 +14,7 @@ import { GOOGLE_DIALOG } from '../../tools/dialog-text.js';
 import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
-import { mailTargets } from '../../core/send-target.js';
+import { documentTargets, mailTargets, type SendTarget } from '../../core/send-target.js';
 
 // === Types ===
 
@@ -124,6 +125,38 @@ function formatFileSize(bytes: string | undefined): string {
 
 // === Tool Creation ===
 
+/**
+ * The files and folders a write action goes to, as the handler writes to them: the folder an upload
+ * or a new document lands in (none or `root`: My Drive), the file a move takes and the folder it puts it in
+ * (`root`: My Drive, never a target), and the file a share gives away. `null` for a read. A missing
+ * or malformed ID cannot be read (`documentTargets` throws), and unknown counts as foreign.
+ */
+function driveWriteTargets(input: DriveInput): SendTarget[] | null {
+  const as = (role: 'file' | 'folder', id: unknown): SendTarget[] => documentTargets(id).map((t) => ({ ...t, role }));
+  switch (input.action) {
+    case 'upload': case 'create_doc':
+      // `root` is My Drive, as for a move: never a target.
+      return input.folder_id === undefined || input.folder_id === 'root' ? [] : as('folder', input.folder_id);
+    case 'move':
+      return [...as('file', input.file_id), ...(input.target_folder_id === 'root' ? [] : as('folder', input.target_folder_id))];
+    case 'share':
+      return as('file', input.file_id);
+    default:
+      return null;
+  }
+}
+
+/** What a write's trail row names as its target: the file and the folder, by ID. */
+function driveWriteTargetRow(input: DriveInput): string | null {
+  const id = (v: string | undefined): string | undefined => (v === undefined ? undefined : withoutAddresses(v));
+  switch (input.action) {
+    case 'upload': case 'create_doc': return namedTarget([['folder', id(input.folder_id)]]) || null;
+    case 'move': return namedTarget([['file', id(input.file_id)], ['folder', id(input.target_folder_id)]]) || null;
+    case 'share': return namedTarget([['file', id(input.file_id)]]) || null;
+    default: return null;
+  }
+}
+
 const DRIVE_WRITE_ACTIONS = new Set<DriveInput['action']>(['upload', 'create_doc', 'move', 'share']);
 
 export function createDriveTool(getAuth: () => GoogleAuth | null): ToolEntry<DriveInput> {
@@ -132,6 +165,12 @@ export function createDriveTool(getAuth: () => GoogleAuth | null): ToolEntry<Dri
     // A share sends the file to the address it names. No other action names a recipient.
     // A share without an address is unreadable: nobody can see whom it would go to.
     sendTargets: (input) => (input.action !== 'share' ? null : mailTargets([typeof input.email === 'string' ? input.email : ''])),
+    // The file and the folder a write goes to, once the conversation read something from outside:
+    // one the owner did not name, and this conversation did not create, is asked about. A share's
+    // file is read in a pass of its own after its address (`Agent._checkSendOrigin`).
+    writeTargetsWhenLatched: (input) => driveWriteTargets(input),
+    // The file and the folder a write lands in, as the read row names them; never content.
+    outwardWriteTarget: (input) => driveWriteTargetRow(input),
     // A search names only that it searched: its query can name a customer. `move` reads the
     // file's folders before it moves it.
     outwardRead: (input) => {
@@ -259,10 +298,10 @@ export function createDriveTool(getAuth: () => GoogleAuth | null): ToolEntry<Dri
         switch (input.action) {
           case 'search': return withScopeNote(auth, await handleSearch(auth, input));
           case 'read': return await handleRead(auth, input);
-          case 'upload': return await handleUpload(auth, input);
-          case 'create_doc': return await handleCreateDoc(auth, input);
+          case 'upload': return await handleUpload(auth, input, agent);
+          case 'create_doc': return await handleCreateDoc(auth, input, agent);
           case 'list': return withScopeNote(auth, await handleList(auth, input));
-          case 'move': return await handleMove(auth, input);
+          case 'move': return await handleMove(auth, input, agent);
           case 'share': return await handleShare(auth, input);
           default: return `Error: Unknown action "${input.action}".`;
         }
@@ -330,6 +369,8 @@ async function handleSearch(auth: GoogleAuth, input: DriveInput): Promise<string
 
 async function handleRead(auth: GoogleAuth, input: DriveInput): Promise<string> {
   if (!input.file_id) return 'Error: "file_id" is required for action "read".';
+  // Put into the address as given: a path, a dot segment or a query in it would reach another file or request.
+  if (!isFileId(input.file_id)) return 'Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.';
 
   // First get file metadata
   const metaResponse = await driveFetch(auth, `${DRIVE_BASE}/files/${input.file_id}?fields=id,name,mimeType,size`, {
@@ -376,7 +417,7 @@ async function handleRead(auth: GoogleAuth, input: DriveInput): Promise<string> 
   return `**${meta.name}** is a binary file (${meta.mimeType}, ${formatFileSize(meta.size)}). Use the Google Drive web UI to download.`;
 }
 
-async function handleUpload(auth: GoogleAuth, input: DriveInput): Promise<string> {
+async function handleUpload(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.content) return 'Error: "content" is required for action "upload".';
   // `upload` writes files. A folder made through it would be a folder lynox created, and
   // disconnecting Google deletes the user's lynox-created files in every lynox-created
@@ -435,10 +476,15 @@ async function handleUpload(auth: GoogleAuth, input: DriveInput): Promise<string
   }
 
   const result = await response.json() as DriveFile;
+  // A write to this file later in the conversation (a converted document) is to a file lynox made
+  // here, unless it went into a folder: the model can choose the folder, and a folder someone else
+  // shared makes the file readable to them, so a write to it is asked about like any other.
+  // My Drive (no folder, or `root`): no outside text chose where it is.
+  if (!input.folder_id || input.folder_id === 'root') agent.createdDocuments?.note(result.id);
   return `File uploaded.\nName: ${result.name}\nID: ${result.id}\nMIME: ${result.mimeType}`;
 }
 
-async function handleCreateDoc(auth: GoogleAuth, input: DriveInput): Promise<string> {
+async function handleCreateDoc(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.content) return 'Error: "content" is required for action "create_doc".';
 
   // Create the doc via Drive API with conversion
@@ -476,6 +522,11 @@ async function handleCreateDoc(auth: GoogleAuth, input: DriveInput): Promise<str
   }
 
   const result = await response.json() as DriveFile;
+  // A write to this document later in the conversation is to a file lynox made here, unless it
+  // went into a folder: the model can choose the folder, and a folder someone else shared makes
+  // the file readable to them, so a write to it is asked about like any other.
+  // My Drive (no folder, or `root`): no outside text chose where it is.
+  if (!input.folder_id || input.folder_id === 'root') agent.createdDocuments?.note(result.id);
   return `Google Doc created.\nName: ${result.name}\nID: ${result.id}\nURL: https://docs.google.com/document/d/${result.id}/edit`;
 }
 
@@ -483,6 +534,8 @@ async function handleList(auth: GoogleAuth, input: DriveInput): Promise<string> 
   const maxResults = Math.min(input.max_results ?? 20, 100);
   let query = 'trashed = false';
   if (input.folder_id) {
+    // Put into the query between quotes as given: a quote in it would end the folder and widen the query.
+    if (input.folder_id !== 'root' && !isFileId(input.folder_id)) return 'Error: "folder_id" must be a bare Google folder ID (letters, digits, _ and -) or "root". Nothing was listed.';
     query += ` and '${input.folder_id}' in parents`;
   }
 
@@ -512,9 +565,16 @@ async function handleList(auth: GoogleAuth, input: DriveInput): Promise<string> 
   return `Files (${data.files.length}):\n\n${lines.join('\n\n')}`;
 }
 
-async function handleMove(auth: GoogleAuth, input: DriveInput): Promise<string> {
+async function handleMove(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.file_id) return 'Error: "file_id" is required for action "move".';
   if (!input.target_folder_id) return 'Error: "target_folder_id" is required for action "move".';
+  // Both go into the address as written: a path in one (`./<id>`) reaches the file under a value
+  // no record of this conversation matches, and a `?` adds parameters to the request. So only a
+  // bare ID is sent, before any request and before the file is forgotten. The target may also be
+  // `root`, Drive's name for the top of My Drive: it goes only into the query (`addParents`), never
+  // into a path, and it is never a file ID of this conversation.
+  if (!isFileId(input.file_id)) return 'Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.';
+  if (input.target_folder_id !== 'root' && !isFileId(input.target_folder_id)) return 'Error: "target_folder_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was moved.';
 
   // Get current parents. A read before the write: it ends with the call, and a stopped read
   // sends no move.
@@ -543,6 +603,10 @@ async function handleMove(auth: GoogleAuth, input: DriveInput): Promise<string> 
     fields: 'id,name,parents',
   });
 
+  // A file lynox moved lies where the model put it: a folder someone else shared makes it readable
+  // to them. So it no longer counts as a file this conversation made, before the move is sent: a
+  // move that fails is forgotten too, which asks more, not less (`CreatedDocuments`).
+  agent.createdDocuments?.forget(input.file_id);
   const response = await driveFetch(auth, `${DRIVE_BASE}/files/${input.file_id}?${params}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -556,6 +620,7 @@ async function handleMove(auth: GoogleAuth, input: DriveInput): Promise<string> 
 async function handleShare(auth: GoogleAuth, input: DriveInput): Promise<string> {
   if (!input.file_id) return 'Error: "file_id" is required for action "share".';
   if (!input.email) return 'Error: "email" is required for action "share".';
+  if (!isFileId(input.file_id)) return 'Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was shared.';
 
   const response = await driveFetch(auth, `${DRIVE_BASE}/files/${input.file_id}/permissions`, {
     method: 'POST',

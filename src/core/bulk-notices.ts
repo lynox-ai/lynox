@@ -21,6 +21,10 @@ export interface BulkApplyCounts {
 
 export type BulkPhase = 'apply' | 'preview' | 'judge';
 
+/** Why an atomic run rolled back: a target that could not be written, the owner's stop, its time
+ *  budget, or bulk runs turned off by the lynox team (`operator`). */
+export type BulkAtomicCause = 'failed' | 'stopped' | 'time' | 'operator';
+
 /** Which filters a Shopify list names, for its sentences: its group (`both` = type and vendor), a
  *  status alone, or a group read among one status (`group_status`). */
 export type ShopifyFilterKind = 'product_type' | 'vendor' | 'both' | 'status' | 'group_status';
@@ -70,6 +74,12 @@ export interface BulkNotices {
    */
   productWriteNotAsked(access: 'not_asked' | 'not_granted', nothingYet: boolean): string;
   /**
+   * A Shopify product run halted because the markup check now refuses a value of it, and the run
+   * was previewed under an older check (`markupRuleChanged`, U-516), the way on included. It cannot
+   * be continued, only planned again. `nothingYet` as above.
+   */
+  markupRuleChanged(nothingYet: boolean): string;
+  /**
    * The same halt as it is pushed: lead and cause without the way, which the run page shows, so
    * that with the counts it fits the web-push cut (`REMINDER_BODY_MAX`). It goes to the owner's
    * devices; every live grant reads the owner in place of the pointer (`recordAndNotify`).
@@ -89,10 +99,14 @@ export interface BulkNotices {
   readonly noExternalTargets: string;
   /** A run not ready to be read, by phase and whether it is halted (B15). */
   notReadyToRead(phase: string, halted: boolean): string;
-  /** How an atomic run ended, by cause and whether its rollback completed (A1–A6). */
-  atomicEnded(cause: 'failed' | 'stopped' | 'time', complete: boolean): string;
+  /** How an atomic run ended, by cause and whether its rollback completed (A1–A6). `undo`: the run
+   *  is an undo; only the lynox team's off words it apart (the undo restored what it took back). */
+  atomicEnded(cause: BulkAtomicCause, complete: boolean, undo?: boolean): string;
   /** An instance without bulk runs (E10). */
   readonly bulkOff: string;
+  /** The push to the owner when the lynox team turned bulk runs off and a run ended on it: the
+   *  fact and the way, since the run page cannot be opened while they are off. */
+  readonly bulkRunsOffPush: string;
   /** A preview or judging pass that threw, with no halt reason to name (E12, E14). */
   readonly previewEnded: string;
   readonly judgeEnded: string;
@@ -197,6 +211,8 @@ const EN: BulkNotices = Object.freeze({
     `${nothingYet ? 'lynox wrote nothing.' : 'lynox writes nothing more in this run; what it already wrote stays.'} ${access === 'not_asked'
       ? 'When this Shopify connection was set up, lynox did not ask for permission to change products. Ask lynox in the chat to connect Shopify again with permission to change products, then to plan the run again.'
       : 'Shopify did not give this connection permission to change products. Allow it in the app settings in Shopify, then ask lynox in the chat to connect Shopify again and plan the run again.'}`,
+  markupRuleChanged: (nothingYet: boolean) =>
+    `${nothingYet ? 'lynox wrote nothing.' : 'lynox writes nothing more in this run; what it already wrote stays.'} lynox now checks the HTML in product descriptions more strictly than at this run's preview, and a value of the run no longer passes. Ask lynox in the chat to plan the run again.`,
   productWriteNotAskedPush: (access: 'not_asked' | 'not_granted', nothingYet: boolean) =>
     `${nothingYet ? 'lynox wrote nothing.' : 'lynox writes nothing more; what it wrote stays.'} ${access === 'not_asked'
       ? 'When connecting, lynox did not ask Shopify for permission to change products.'
@@ -208,12 +224,17 @@ const EN: BulkNotices = Object.freeze({
   notReadyToJudge: (phase: string, halted: boolean) => `Bulk run is ${phase}${halted ? ' and halted' : ''} — nothing judged.`,
   noExternalTargets: 'The bulk run has no external targets to read.',
   notReadyToRead: (phase: string, halted: boolean) => `Bulk run is ${phase}${halted ? ' and halted' : ''} — nothing read.`,
-  atomicEnded: (cause: 'failed' | 'stopped' | 'time', complete: boolean) => cause === 'stopped'
+  atomicEnded: (cause: BulkAtomicCause, complete: boolean, undo = false) => cause === 'operator'
+    ? (!complete ? 'Bulk runs turned off by the lynox team. lynox could not take everything back; check the marked targets once bulk runs work again.'
+      : undo ? 'Bulk runs turned off by the lynox team. The undo applied completely or not at all, so nothing is changed.'
+      : 'Bulk runs turned off by the lynox team. The run applied completely or not at all, so lynox took everything back.')
+    : cause === 'stopped'
     ? (complete ? 'Atomic bulk run stopped and rolled back.' : 'Atomic bulk run stopped; the rollback did not complete.')
     : cause === 'time'
       ? (complete ? 'Atomic bulk run out of time and rolled back.' : 'Atomic bulk run out of time; the rollback did not complete.')
       : (complete ? 'Atomic bulk run aborted and rolled back.' : 'Atomic bulk run aborted; the rollback did not complete.'),
   bulkOff: 'Bulk runs are not available on this instance — skipped.',
+  bulkRunsOffPush: 'Bulk runs turned off by the lynox team. If they should work here again, write to support@lynox.ai.',
   previewEnded: 'Bulk preview stopped.',
   judgeEnded: 'Bulk judge stopped.',
   writeError: 'The bulk write stopped on an error inside lynox.',
@@ -230,6 +251,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   failureRate: 'More than 5% of the targets failed.',
   consecutiveFailures: 'Three targets in a row failed.',
   stoppedByOwner: 'Stopped manually.',
+  bulkRunsOff: 'Bulk runs turned off by the lynox team.',
   maxTargets: 'Reached the approved maximum.',
   awaitingStart: 'Waiting for you to start reading.',
   expired: 'Approval expired.',
@@ -238,6 +260,8 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   unauthorized: 'The target system refused the stored access. Once it is reconnected under Settings → API connections, the run can be continued.',
   blocked: 'This instance is not allowed to reach this target system.',
   contract: 'A target is outside what the run may write.',
+  // U-516, short form for the push cut: the cause and the way; the summary (`markupRuleChanged`) says what was written.
+  markupRuleChanged: 'lynox now checks HTML in descriptions more strictly than at the preview, and a value of the run no longer passes. Ask lynox in the chat to plan the run again.',
   costCap: 'The run reached its AI spend limit.',
   spendLimit: 'The daily or monthly AI budget has been reached.',
   creditRefused: 'AI call refused: no credit, or the connection to lynox was interrupted.',
@@ -251,6 +275,8 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   atomicStoppedRollbackIncomplete: 'Stopped manually, and undoing did not fully succeed. Check the targets marked “not taken back” under Bulk runs yourself.',
   atomicTimeRolledBack: 'Time budget used up; every target written before is undone. Nothing has changed.',
   atomicTimeRollbackIncomplete: 'Time budget used up, and undoing did not fully succeed. Check the targets marked “not taken back” under Bulk runs yourself.',
+  atomicOffRolledBack: 'Bulk runs turned off by the lynox team. The run applied completely or not at all, so lynox took everything back.',
+  atomicOffRollbackIncomplete: 'Bulk runs turned off by the lynox team. lynox could not take everything back; check the marked targets once bulk runs work again.',
   unrecorded: 'A read could not be recorded in the instance\'s log and was therefore not sent.',
   runUnrecorded: 'The run could not be recorded in the instance\'s log; nothing read, nothing written.',
   listed: 'List read. Waiting for the targets to be reviewed and reading to be started.',
@@ -304,6 +330,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.failureRate]: 'Über 5 % der Ziele fehlgeschlagen.',
     [BULK_HALT_REASONS.consecutiveFailures]: 'Drei Ziele in Folge fehlgeschlagen.',
     [BULK_HALT_REASONS.stoppedByOwner]: 'Von Hand gestoppt.',
+    [BULK_HALT_REASONS.bulkRunsOff]: 'Massenläufe vom lynox-Team ausgeschaltet.',
     [BULK_HALT_REASONS.maxTargets]: 'Freigegebene Höchstzahl erreicht.',
     [BULK_HALT_REASONS.awaitingStart]: 'Wartet, bis du das Lesen startest.',
     [BULK_HALT_REASONS.expired]: 'Freigabe abgelaufen.',
@@ -314,6 +341,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.unauthorized]: 'Das Zielsystem hat den gespeicherten Zugang abgelehnt. Ist er unter Einstellungen → API-Verbindungen neu verbunden, lässt sich der Lauf fortsetzen.',
     [BULK_HALT_REASONS.blocked]: 'Die Instanz darf dieses Zielsystem nicht erreichen.',
     [BULK_HALT_REASONS.contract]: 'Ein Ziel liegt ausserhalb dessen, was der Lauf schreiben darf.',
+    [BULK_HALT_REASONS.markupRuleChanged]: 'lynox prüft HTML in Beschreibungen jetzt strenger als bei der Vorschau; ein Wert des Laufs fällt dabei durch. Bitte lynox im Chat, den Lauf neu zu planen.',
     [BULK_HALT_REASONS.costCap]: 'Der Lauf hat seine KI-Kostengrenze erreicht.',
     [BULK_HALT_REASONS.spendLimit]: 'Das tägliche oder monatliche KI-Budget ist erreicht.',
     [BULK_HALT_REASONS.creditRefused]: 'KI-Aufruf abgelehnt: kein Guthaben, oder die Verbindung zu lynox war unterbrochen.',
@@ -328,6 +356,8 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.atomicStoppedRollbackIncomplete]: 'Von Hand gestoppt, und das Zurücknehmen gelang nicht ganz. Ziele mit der Marke „nicht zurückgenommen“ unter Massenläufe von Hand prüfen.',
     [BULK_HALT_REASONS.atomicTimeRolledBack]: 'Zeitbudget aufgebraucht; alle zuvor geschriebenen Ziele sind zurückgenommen. Geändert ist nichts.',
     [BULK_HALT_REASONS.atomicTimeRollbackIncomplete]: 'Zeitbudget aufgebraucht, und das Zurücknehmen gelang nicht ganz. Ziele mit der Marke „nicht zurückgenommen“ unter Massenläufe von Hand prüfen.',
+    [BULK_HALT_REASONS.atomicOffRolledBack]: 'Massenläufe vom lynox-Team ausgeschaltet. Der Lauf galt nur ganz oder gar nicht, darum hat lynox alles zurückgenommen.',
+    [BULK_HALT_REASONS.atomicOffRollbackIncomplete]: 'Massenläufe vom lynox-Team ausgeschaltet. lynox konnte nicht alles zurücknehmen; prüf die markierten Ziele, sobald Massenläufe wieder laufen.',
     [BULK_HALT_REASONS.unrecorded]: 'Ein Lesezugriff liess sich nicht im Protokoll der Instanz festhalten und wurde deshalb nicht gesendet.',
     [BULK_HALT_REASONS.runUnrecorded]: 'Der Lauf liess sich nicht im Protokoll der Instanz festhalten; nichts gelesen, nichts geschrieben.',
     [BULK_HALT_REASONS.listed]: 'Liste gelesen. Wartet, bis die Ziele geprüft sind und das Lesen gestartet wird.',
@@ -426,6 +456,8 @@ const DE: BulkNotices = Object.freeze({
     `${nothingYet ? 'lynox hat nichts geschrieben.' : 'lynox schreibt in diesem Lauf nichts mehr; was schon geschrieben ist, bleibt.'} ${access === 'not_asked'
       ? 'Beim Einrichten dieser Shopify-Verbindung hat lynox nicht um die Erlaubnis gebeten, Produkte zu ändern. Bitte lynox im Chat, Shopify mit dieser Erlaubnis neu zu verbinden und den Lauf dann neu zu planen.'
       : 'Shopify hat dieser Verbindung nicht erlaubt, Produkte zu ändern. Erlaube es in den App-Einstellungen in Shopify und bitte lynox dann im Chat, Shopify neu zu verbinden und den Lauf neu zu planen.'}`,
+  markupRuleChanged: (nothingYet: boolean) =>
+    `${nothingYet ? 'lynox hat nichts geschrieben.' : 'lynox schreibt in diesem Lauf nichts mehr; was schon geschrieben ist, bleibt.'} lynox prüft das HTML in Produktbeschreibungen inzwischen strenger als bei der Vorschau dieses Laufs, und ein Wert des Laufs besteht diese Prüfung nicht mehr. Bitte lynox im Chat, den Lauf neu zu planen.`,
   productWriteNotAskedPush: (access: 'not_asked' | 'not_granted', nothingYet: boolean) =>
     `${nothingYet ? 'lynox hat nichts geschrieben.' : 'lynox schreibt nichts mehr; Geschriebenes bleibt.'} ${access === 'not_asked'
       ? 'Beim Verbinden hat lynox Shopify nicht um das Recht gebeten, Produkte zu ändern.'
@@ -437,12 +469,17 @@ const DE: BulkNotices = Object.freeze({
   notReadyToJudge: (_phase: string, halted: boolean) => `Massenlauf nicht bereit zum Beurteilen${halted ? ' und angehalten' : ''}; nichts beurteilt.`,
   noExternalTargets: 'Der Massenlauf hat keine externen Ziele zum Lesen.',
   notReadyToRead: (_phase: string, halted: boolean) => `Massenlauf nicht bereit zum Lesen${halted ? ' und angehalten' : ''}; nichts gelesen.`,
-  atomicEnded: (cause: 'failed' | 'stopped' | 'time', complete: boolean) => cause === 'stopped'
+  atomicEnded: (cause: BulkAtomicCause, complete: boolean, undo = false) => cause === 'operator'
+    ? (!complete ? 'Massenläufe vom lynox-Team ausgeschaltet. lynox konnte nicht alles zurücknehmen; prüf die markierten Ziele, sobald Massenläufe wieder laufen.'
+      : undo ? 'Massenläufe vom lynox-Team ausgeschaltet. Die Rücknahme galt nur ganz oder gar nicht, darum ist nichts geändert.'
+      : 'Massenläufe vom lynox-Team ausgeschaltet. Der Lauf galt nur ganz oder gar nicht, darum hat lynox alles zurückgenommen.')
+    : cause === 'stopped'
     ? (complete ? 'Massenlauf (ganz oder gar nicht) gestoppt und zurückgenommen.' : 'Massenlauf (ganz oder gar nicht) gestoppt; das Zurücknehmen gelang nicht ganz. Markierte Ziele unter Massenläufe prüfen.')
     : cause === 'time'
       ? (complete ? 'Massenlauf (ganz oder gar nicht): Zeit abgelaufen, alles zurückgenommen.' : 'Massenlauf (ganz oder gar nicht): Zeit abgelaufen; das Zurücknehmen gelang nicht ganz. Markierte Ziele unter Massenläufe prüfen.')
       : (complete ? 'Massenlauf (ganz oder gar nicht) abgebrochen und zurückgenommen.' : 'Massenlauf (ganz oder gar nicht) abgebrochen; das Zurücknehmen gelang nicht ganz. Markierte Ziele unter Massenläufe prüfen.'),
   bulkOff: 'Massenläufe sind auf dieser Instanz nicht verfügbar; übersprungen.',
+  bulkRunsOffPush: 'Massenläufe vom lynox-Team ausgeschaltet. Sollen sie hier wieder laufen, schreib an support@lynox.ai.',
   previewEnded: 'Vorschau beendet.',
   judgeEnded: 'Beurteilung beendet.',
   writeError: 'Das Schreiben des Massenlaufs hat wegen eines Fehlers in lynox angehalten.',

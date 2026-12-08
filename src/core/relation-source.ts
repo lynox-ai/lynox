@@ -11,7 +11,7 @@
  * or replaced because it was contradicted, and the relation belongs to that outdated
  * fact. Either way it is hidden, and the GC removes it before the memory itself.
  *
- * A relation whose source is NULL (CRM, backfill) or no longer present stays readable.
+ * A relation whose source is NULL (CRM, a backfill without the memory pass) or no longer present stays readable.
  * That relies on the GC removing a retired source's relations before the memory;
  * otherwise a reaped source would read as missing and its relations would show again.
  *
