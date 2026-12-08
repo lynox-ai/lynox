@@ -78,6 +78,8 @@ describe('mail_send in a marked call', () => {
     ['one it cannot read', { reminder_in_days: '3', reason: 'r' }],
     ['one the send would skip', { reminder_in_days: 0, reason: 'r' }],
     ['one without a reason', { reminder_in_days: 1, reason: '' }],
+    ['one with endless days', { reminder_in_days: Infinity, reason: 'r' }],
+    ['one whose reminder falls on no date', { reminder_in_days: 1e9, reason: 'r' }],
   ])('says nothing of the follow-up to a mandate\'s session when it filed %s', async (_case, track_followup) => {
     const { agent, filed } = filingAgent({ ok: true, id: 'a-1', message: 'Filed.' }, { kind: 'mandate', email: 'eva@kanzlei.example', mandateId: 'TEST-GRANT-EVA' });
     const out = await marked(() => createMailSendTool(registry).handler({
