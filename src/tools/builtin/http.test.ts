@@ -10659,6 +10659,18 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
+    it('a grant sends no status change routed by rest_route, named with a dot, or sent as multipart', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/products/*'));
+      expect(await visible({ url: `${SHOP}/products/5?rest_route=/wc/v3/orders/5`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'stock.status=outofstock' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: { 'Content-Type': 'multipart/form-data; boundary=x' }, body: '--x\r\nContent-Disposition: form-data; name="stock_status"\r\n\r\noutofstock\r\n--x--' }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await visible({ url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' }, agent)).not.toContain('Blocked');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
     it('a grant follows no redirect onto a status change; CONTROL: it follows one onto an ordinary write', async () => {
       const redirectTo = (location: string) => {
         const fetchMock = vi.fn()

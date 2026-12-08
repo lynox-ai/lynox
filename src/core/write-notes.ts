@@ -11,6 +11,7 @@ import { contractGrants, isReviewedHeaderName } from '../tools/permission-guard.
 import { effectiveWriteMethod, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, writeMethodsNamed } from './outbound-write.js';
 import { maskSecretPatterns } from './secret-store.js';
 import { currentCallMask } from './call-connection.js';
+import { repairStrayCloseTag } from '../tools/builtin/model-json-body.js';
 
 /** Start of the line that names a write an unattended run was not granted. */
 export const UNGRANTED_WRITE_PREFIX = 'Not granted for an unattended run:';
@@ -115,7 +116,10 @@ export function refusedReviewedHeaders(input: unknown, contract: CapabilityContr
   if (typeof rest.url === 'string') {
     const method = typeof rest.method === 'string' ? rest.method : 'GET';
     if (isOutboundEffectWrite(rest.url, method)) return undefined;
-    if (isOutboundEffectFieldWrite(rest.url, method, typeof body === 'string' ? body : undefined)) return undefined;
+    // The body as given and as the tool sends it, as the gate reads it (`gateBodyReadings` in http.ts).
+    const repaired = typeof body === 'string' ? repairStrayCloseTag(body, headers as Readonly<Record<string, string>>) : null;
+    const readings = typeof body !== 'string' ? undefined : repaired === null ? body : [body, repaired.body];
+    if (isOutboundEffectFieldWrite(rest.url, method, readings)) return undefined;
   }
   return refused;
 }

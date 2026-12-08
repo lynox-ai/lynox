@@ -163,23 +163,31 @@ function foreignCharset(contentType: string): boolean {
  * numbered pieces of one (`name*0`, `name*1`) put together in their order. `filename` is not a name.
  */
 function multipartNamesMethod(body: string): boolean {
+  return multipartFieldNames(body).some(isOverrideFieldName);
+}
+
+/**
+ * The names of a multipart body's parts, as {@link multipartNamesMethod} describes them: folded
+ * header lines joined, each `name` parameter plain, quoted or in its RFC 2231 form, and numbered
+ * pieces put together. `filename` is not a name.
+ */
+function multipartFieldNames(body: string): string[] {
+  const all: string[] = [];
   const unfolded = body.replace(/\r?\n[ \t]+/g, ' ');
   for (const line of unfolded.split(/\r?\n/)) {
     if (!/^\s*content-disposition\s*:/i.test(line)) continue;
-    const names: string[] = [];
     const pieces: [number, string][] = [];
     for (const match of line.matchAll(/;\s*name(\*(\d+)?\*?)?\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)/gi)) {
       let value = match[3]!.trim();
       if (value.startsWith('"')) value = value.slice(1, -1).replace(/\\(.)/g, '$1');
       if (match[1]?.endsWith('*')) value = value.replace(/^[^']*'[^']*'/, '');
       value = percentDecoded(value);
-      if (match[2] === undefined) names.push(value);
+      if (match[2] === undefined) all.push(value);
       else pieces.push([Number(match[2]), value]);
     }
-    if (pieces.length > 0) names.push(pieces.sort(([a], [b]) => a - b).map(([, piece]) => piece).join(''));
-    if (names.some(isOverrideFieldName)) return true;
+    if (pieces.length > 0) all.push(pieces.sort(([a], [b]) => a - b).map(([, piece]) => piece).join(''));
   }
-  return false;
+  return all;
 }
 
 /**
@@ -909,10 +917,11 @@ interface OutboundEffectField {
 // A path WordPress may decode once more than this does, or read up to a trailing newline, does
 // not normalize cleanly; a bulk run never plans one (`externalTargetKey`).
 // The batch route of a resource (`<resource>/batch`) writes many items in one call, each item an
-// element of the body's `create` or `update` list (`isBatchPath`), so it matches here too.
-const WOO = (resource: string): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}/(?:\\d+|batch)$`);
-/** Whether `path` is a batch route, whose items are the elements of the body's lists. */
-const isBatchPath = (path: string): boolean => path.endsWith('/batch');
+// element of a list in the body (`jsonFieldNames`), so it matches here too. `collection` matches
+// the route that creates one as well (`POST orders`): a new order, customer or webhook sets off
+// the same effect as a changed one. A new product's stock sends no back-in-stock notice.
+const WOO = (resource: string, collection = false): RegExp =>
+  new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}(?:/(?:\\d+|batch))${collection ? '?' : ''}$`);
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -925,11 +934,11 @@ const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this f
  * says so. A bulk run never writes one; there is no one to ask.
  */
 export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
-  { path: WOO('orders'), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
-  { path: WOO('orders'), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
-  { path: WOO('orders'), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
-  { path: WOO('customers'), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
-  { path: WOO('webhooks'), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
+  { path: WOO('orders', true), fields: ['status'], effect: 'third_party_mail', says: 'WooCommerce emails the customer and the shop when an order changes status' },
+  { path: WOO('orders', true), fields: ['set_paid'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
+  { path: WOO('orders', true), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
+  { path: WOO('customers', true), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
+  { path: WOO('webhooks', true), fields: 'any', effect: 'data_to_third_party', says: 'a WooCommerce webhook decides where the shop sends its order and customer data' },
   // On save WooCommerce derives a product's stock status from its quantity, its backorders and
   // whether it manages stock, and a change of status runs the hook its back-in-stock notices
   // (and plugins) send customer mail from. `inventory_delta` changes the quantity under another
@@ -946,94 +955,172 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { host: 'api.bexio.com', path: /^\/4\.0\/payroll\/employees(?:\/[^/]+)?$/, fields: ['email'], effect: 'data_to_third_party', says: 'bexio payroll reaches this employee at this address' },
 ];
 
+/** What {@link OUTBOUND_EFFECT_FIELDS} says a write sets off: the table's field (null where every
+ *  write to the route counts), the class and the fixed text, never the caller's words. */
+export type OutboundEffectHit = { field: string | null; effect: OutboundEffectClass; says: string };
+
 /**
- * What a write of `body` to `url` would set off ({@link OUTBOUND_EFFECT_FIELDS}), or null.
- * Field names are compared in lower case, and `field` is the table's name for it (null where
- * every write to the path counts), never the caller's text. A path that does not normalize
- * cleanly counts as a hit for the entries bound to its host, as in {@link isOutboundEffectWrite}.
+ * What a write of `body` to `url` would set off ({@link OUTBOUND_EFFECT_FIELDS}), or null. The
+ * bulk run's reading of a planned after-state: the same reading the http tool takes
+ * ({@link readWriteRequest}), of the body as the run sends it, so the two never judge a request
+ * apart.
  */
-export function outboundEffectField(url: string, body: unknown): { field: string | null; effect: OutboundEffectClass; says: string } | null {
-  let parsed: URL;
-  try { parsed = new URL(url); } catch { return null; }
-  const { path } = normalizeWritePath(parsed.pathname);
-  return effectFieldIn(url, bodyKeys(body, isBatchPath(path)));
+export function outboundEffectField(url: string, body: unknown): OutboundEffectHit | null {
+  return effectOfReading(readWriteRequest(url, body === undefined ? undefined : JSON.stringify(body)));
 }
 
 /**
- * The field names a body sets: its own keys, and on a batch route the keys of each item in its
- * lists as well. Not lower-cased here; {@link effectFieldIn} compares without case.
- */
-function bodyKeys(body: unknown, batch: boolean): string[] {
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) return [];
-  const keys = Object.keys(body);
-  if (!batch) return keys;
-  for (const value of Object.values(body as Record<string, unknown>)) {
-    if (!Array.isArray(value)) continue;
-    for (const item of value) {
-      if (item !== null && typeof item === 'object' && !Array.isArray(item)) keys.push(...Object.keys(item));
-    }
-  }
-  return keys;
-}
-
-/** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a write to `url` setting `keys` meets, or null. */
-function effectFieldIn(url: string, keys: readonly string[]): { field: string | null; effect: OutboundEffectClass; says: string } | null {
-  let parsed: URL;
-  try { parsed = new URL(url); } catch { return null; }
-  const host = normalizeApprovalHost(parsed.hostname);
-  const { path, ambiguous } = normalizeWritePath(parsed.pathname);
-  for (const entry of OUTBOUND_EFFECT_FIELDS) {
-    if (entry.host !== undefined && entry.host !== host) continue;
-    if (!entry.path.test(path) && !(ambiguous && entry.host !== undefined)) continue;
-    const fields = entry.fields;
-    if (fields === 'any') return { field: null, effect: entry.effect, says: entry.says };
-    const field = fields.find((f) => keys.some((k) => k.toLowerCase() === f));
-    if (field !== undefined) return { field, effect: entry.effect, says: entry.says };
-  }
-  return null;
-}
-
-/**
- * The field names a form-encoded key sets, as PHP reads it: the name before its brackets
- * ({@link queryKeyName}) and each name inside them, so `update[0][status]` sets `update` and
- * `status`. Over-reads on purpose: a bracket name that is only an index names nothing in the table.
- */
-function formKeyNames(key: string): string[] {
-  const names = [queryKeyName(key)];
-  for (const m of key.split('\0')[0]!.matchAll(/\[([^\]]*)\]/g)) names.push(m[1]!.trim().toLowerCase());
-  return names;
-}
-
-/**
- * Whether a write of `body` to `url` with `method`, as the http tool sends it, sets a field of
- * {@link OUTBOUND_EFFECT_FIELDS}. The single-call counterpart of what a bulk run holds back, for
- * a host with or without a connected account. A server such as WordPress reads a request's
- * parameters from its query string, its JSON body and its form body alike, so every reading
- * counts: each query string a server may read ({@link urlQueryStrings}, {@link queryReadings}),
- * each body reading as JSON, and each as a form. A body that is neither a JSON object nor a form
- * is read for its form keys only, which over-reads and never hides a JSON field. A read never is.
+ * Whether a write of `body` to `url` with `method` sets a field of {@link OUTBOUND_EFFECT_FIELDS},
+ * on a host with or without a connected account. The http tool and a bulk run's send both ask
+ * this, on the body as it goes out. A read never does.
  */
 export function isOutboundEffectFieldWrite(url: string, method: string, body: BodyReadings | undefined): boolean {
   if (isReadMethod(method.toUpperCase())) return false;
+  return effectOfReading(readWriteRequest(url, body)) !== null;
+}
+
+/** A write request as the servers that may receive it read it ({@link readWriteRequest}). */
+interface WriteRequestReading {
+  readonly host: string;
+  /** The routes it may reach: its path, normalized, and each `rest_route` it carries. */
+  readonly routes: readonly string[];
+  /** The path does not normalize cleanly ({@link normalizeWritePath}). */
+  readonly ambiguous: boolean;
+  /**
+   * Its route cannot be named here, and the request may reach WordPress: a path a server decodes
+   * once more or hands to a query parser, or a `rest_route` whose value is not read.
+   */
+  readonly unclear: boolean;
+  /** The field names it may set, lower case. */
+  readonly fields: ReadonlySet<string>;
+  /** A part of it was not read (too large, or too costly): every field of the table counts. */
+  readonly everyField: boolean;
+}
+
+/** WordPress's own path segments, or a WooCommerce namespace: a path a WordPress site serves. */
+const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9]+)?(?:\/|$)/i;
+
+/**
+ * Read a write request the way a server that receives it may: one reading, shared by every
+ * caller of {@link OUTBOUND_EFFECT_FIELDS}, so the http tool and a bulk run cannot read the same
+ * request two ways. Over-reads on purpose, never under-reads:
+ * - routes: the path, and the value of every `rest_route` parameter in the query, a form body or
+ *   a JSON body (WordPress dispatches by that parameter over the path, `?rest_route=/wc/v3/…`);
+ * - fields: every query string a server may read ({@link urlQueryStrings}, {@link queryReadings}),
+ *   each body reading as JSON (on a batch route the items of each list or object in it too), as a
+ *   form and as multipart; a form, query or part name as PHP names it ({@link phpFieldNames});
+ * - unclear: a path that does not normalize cleanly, or holds a character a query parser splits
+ *   on once WordPress rewrites the path into `rest_route=` (`&`, `=`, `+`, `;`, a line break),
+ *   and a `rest_route` whose value is not read (a multipart part, a query or body not read).
+ */
+export function readWriteRequest(url: string, body: BodyReadings | undefined): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return false; }
-  const batch = isBatchPath(normalizeWritePath(parsed.pathname).path);
-  const keys: string[] = [];
-  for (const search of urlQueryStrings(url)) {
-    // A path too costly to read every way may carry any field in a query string of its own.
-    if (search === UNREAD_QUERY) {
-      for (const entry of OUTBOUND_EFFECT_FIELDS) if (entry.fields !== 'any') keys.push(...entry.fields);
-      continue;
+  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, fields: new Set(), everyField: true }; }
+  const { path, ambiguous } = normalizeWritePath(parsed.pathname);
+  let decoded: string;
+  try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
+  let unclear = ambiguous || /[&=+;\r\n]/.test(decoded);
+  let everyField = false;
+  // A part not read may name a `rest_route`; it counts where the request may reach WordPress.
+  let routeUnread = false;
+  const routes = [path];
+  const fields = new Set<string>();
+  const jsonBodies: unknown[] = [];
+  const addRoute = (value: string): void => {
+    const route = normalizeWritePath(value.startsWith('/') ? value : `/${value}`);
+    routes.push(route.path);
+    if (route.ambiguous || /[&=+;\r\n]/.test(value)) unclear = true;
+  };
+  const readNamed = (params: URLSearchParams): void => {
+    for (const [key, value] of params) {
+      const names = phpFieldNames(key);
+      for (const name of names) fields.add(name);
+      if (names.includes('rest_route')) addRoute(value);
     }
-    for (const params of queryReadings(search)) for (const key of params.keys()) keys.push(...formKeyNames(key));
+  };
+  for (const search of urlQueryStrings(url)) {
+    if (search === UNREAD_QUERY) { everyField = true; routeUnread = true; continue; }
+    for (const params of queryReadings(search)) readNamed(params);
   }
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
-    let json: unknown;
-    try { json = JSON.parse(text) as unknown; } catch { json = undefined; }
-    keys.push(...bodyKeys(json, batch));
-    for (const params of queryReadings(text)) for (const key of params.keys()) keys.push(...formKeyNames(key));
+    if (text.length > GATE_READ_MAX_BYTES || sentBytes(text) > GATE_READ_MAX_BYTES) { everyField = true; routeUnread = true; continue; }
+    try { jsonBodies.push(JSON.parse(text) as unknown); } catch { /* not JSON: read as a form below */ }
+    for (const params of queryReadings(text)) readNamed(params);
+    for (const name of multipartFieldNames(text)) {
+      const names = phpFieldNames(name);
+      for (const n of names) fields.add(n);
+      if (names.includes('rest_route')) routeUnread = true;
+    }
   }
-  return effectFieldIn(url, keys) !== null;
+  for (const json of jsonBodies) {
+    if (!isObjectValue(json)) continue;
+    for (const [key, value] of Object.entries(json)) {
+      if (key.toLowerCase() === 'rest_route' && typeof value === 'string') addRoute(value);
+    }
+  }
+  const batch = routes.some((r) => r.endsWith('/batch'));
+  for (const json of jsonBodies) for (const name of jsonFieldNames(json, batch)) fields.add(name);
+  // Only a request that may reach WordPress is unclear for these reasons: elsewhere a `+` or `;`
+  // in a path is plain data, and a write there keeps its grant.
+  const wordpress = path === '/' || WORDPRESS_SHAPED.test(decoded) || fields.has('rest_route') || routes.slice(1).some((r) => WORDPRESS_SHAPED.test(r));
+  unclear = (unclear || routeUnread) && wordpress;
+  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear, fields, everyField };
+}
+
+const isObjectValue = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * The field names a parsed JSON body sets, lower case: its own keys, and on a batch route the
+ * keys of each item of its lists. PHP decodes a JSON object into the same array a JSON list
+ * becomes, and WooCommerce walks `create` and `update` without asking which it was, so an object
+ * of items counts like a list of them.
+ */
+function jsonFieldNames(body: unknown, batch: boolean): string[] {
+  if (!isObjectValue(body)) return [];
+  const names = Object.keys(body);
+  if (batch) {
+    for (const value of Object.values(body)) {
+      if (value === null || typeof value !== 'object') continue;
+      for (const item of Object.values(value as Record<string, unknown>)) if (isObjectValue(item)) names.push(...Object.keys(item));
+    }
+  }
+  return names.map((n) => n.toLowerCase());
+}
+
+/**
+ * The field names a form, query or multipart name sets, lower case, as PHP reads it into a request:
+ * the name ends at a NUL and drops leading whitespace; in the top-level name `.`, whitespace and a
+ * `[` that is never closed read as `_` (`set.paid`, `set paid` and `set[paid` are `set_paid`); and
+ * each name inside brackets counts as well (`update[0][status]` sets `status`). The name as written
+ * and {@link queryKeyName}'s reading count too: more names than PHP reads, never fewer.
+ */
+function phpFieldNames(key: string): string[] {
+  const name = key.split('\0', 1)[0]!.replace(/^\s+/, '');
+  const open = name.indexOf('[');
+  const closed = open !== -1 && name.indexOf(']', open) !== -1;
+  const top = closed ? name.slice(0, open) : name;
+  const names = [top, top.replace(/[.\s[]/g, '_'), queryKeyName(key)];
+  if (closed) for (const m of name.slice(open).matchAll(/\[([^\]]*)\]/g)) names.push(m[1]!);
+  return names.map((n) => n.trim().toLowerCase());
+}
+
+/** The text a request whose route cannot be named gets: fixed, it reaches the model. */
+const UNCLEAR_ROUTE_SAYS = 'WordPress may route this request to another resource than its address names';
+
+/** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a reading meets, or null. */
+function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null {
+  for (const entry of OUTBOUND_EFFECT_FIELDS) {
+    if (entry.host !== undefined && entry.host !== reading.host) continue;
+    // A path that does not normalize cleanly counts for the entries bound to its host, as in
+    // `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear` below.
+    if (!reading.routes.some((route) => entry.path.test(route)) && !(reading.ambiguous && entry.host !== undefined)) continue;
+    const fields = entry.fields;
+    if (fields === 'any') return { field: null, effect: entry.effect, says: entry.says };
+    const field = reading.everyField ? fields[0] : fields.find((f) => reading.fields.has(f));
+    if (field !== undefined) return { field, effect: entry.effect, says: entry.says };
+  }
+  if (reading.unclear) return { field: null, effect: 'data_to_third_party', says: UNCLEAR_ROUTE_SAYS };
+  return null;
 }
 
 /** Percent-decode every `%XX` run the way a WHATWG server reads it: the bytes as UTF-8, a byte

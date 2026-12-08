@@ -61,7 +61,7 @@ describe('measured write forms', () => {
   // block; `DRIVEN` names the overlaps that have one.
   /** The overlaps of a measured form and the field-effect table a test drives through approval into the block. */
   const DRIVEN = new Set([
-    '^\\/wp-json\\/wc\\/v3\\/products\\/[0-9]+$ \\/wc(?:-[a-z0-9]+)?(?:\\/v\\d+)?\\/products\\/(?:\\d+|batch)$',
+    '^\\/wp-json\\/wc\\/v3\\/products\\/[0-9]+$ \\/wc(?:-[a-z0-9]+)?(?:\\/v\\d+)?\\/products(?:\\/(?:\\d+|batch))$',
   ]);
 
   it('lists no form that also lies on the field-effect table, unless a test drives it through approval into the block', () => {

@@ -779,7 +779,7 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wc/v3/products/5/reviews/2`, { stock_status: 'instock' }],
     [`${SHOP}/wp-json/wc/v3/orders/5`, { stock_quantity: 3 }],
     [`${SHOP}/wp-json/wc/v3/orders/5`, { transaction_id: 'x' }],
-    [`${SHOP}/wp-json/wc/v3/orders`, { status: 'completed' }],
+    [`${SHOP}/wp-json/wc/v3/products`, { stock_status: 'instock' }],
     [`${SHOP}/wp-json/wc/v3/orders/5/notes`, { status: 'completed' }],
     [`${SHOP}/wp-json/wc/v3/customers/9`, { first_name: 'x' }],
     ['https://api.bexio.com/2.0/contact/4', { name_1: 'x' }],
@@ -801,6 +801,12 @@ describe('outboundEffectField', () => {
     [`${SHOP}/wp-json/wc/v3/products/5/variations/batch`, { create: [{ manage_stock: true }] }, 'manage_stock', 'third_party_mail'],
     [`${SHOP}/wp-json/wc/v3/customers/batch`, { update: [{ id: 9, email: 'a@example.test' }] }, 'email', 'credential'],
     [`${SHOP}/wp-json/wc/v3/webhooks/batch`, { delete: [3] }, null, 'data_to_third_party'],
+    // PHP decodes a JSON object into the array a list becomes, and the batch walks either.
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { update: { a: { id: 5, status: 'completed' } } }, 'status', 'third_party_mail'],
+    // The route that creates one sets off the same as a change: a new order, customer or webhook.
+    [`${SHOP}/wp-json/wc/v3/orders`, { status: 'completed' }, 'status', 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/customers`, { email: 'a@example.test' }, 'email', 'credential'],
+    [`${SHOP}/wp-json/wc/v3/webhooks`, { delivery_url: 'https://x.example' }, null, 'data_to_third_party'],
   ] as const)('the batch route %s with %j sets off %s (%s)', (url, body, field, effect) => {
     expect(outboundEffectField(url, body)).toMatchObject({ field, effect });
   });
@@ -826,6 +832,23 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a form body with an item in brackets', 'https://shop.example.com/wp-json/wc/v3/orders/batch', 'update[0][id]=5&update[0][status]=completed'],
     ['a JSON batch body', 'https://shop.example.com/wp-json/wc/v3/products/batch', '{"update":[{"id":1,"backorders":"yes"}]}'],
     ['the second of two body readings', ORDER, ['{"note":"x"}', '{"note":"x","customer_id":3}']],
+    // PHP names a form or query field with `.`, whitespace or an unclosed `[` in it with `_`.
+    ['a query name with a dot', `${ORDER}?set.paid=1`, undefined],
+    ['a form name with a space', ORDER, 'set+paid=1'],
+    ['a form name with an unclosed bracket', 'https://shop.example.com/wp-json/wc/v3/products/5', 'manage[stock=1'],
+    ['a multipart part', ORDER, '--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part named in pieces', ORDER, '--x\r\nContent-Disposition: form-data; name*0="sta"; name*1="tus"\r\n\r\ncompleted\r\n--x--'],
+    // WordPress dispatches by `rest_route` over the path.
+    ['a rest_route in the query', 'https://shop.example.com/?rest_route=/wc/v3/orders/5', '{"status":"completed"}'],
+    ['a rest_route over another route', 'https://shop.example.com/wp-json/wc/v3/products/5?rest_route=/wc/v3/orders/5', '{"status":"completed"}'],
+    ['a rest_route with a dot in its name', 'https://shop.example.com/?rest.route=/wc/v3/orders/5', '{"status":"completed"}'],
+    ['a rest_route in a form body', 'https://shop.example.com/', 'rest_route=/wc/v3/orders/5&status=completed'],
+    ['a rest_route in a JSON body', 'https://shop.example.com/', '{"rest_route":"/wc/v3/orders/5","status":"completed"}'],
+    // A route this reading cannot name, on a request that may reach WordPress, counts whatever it sets.
+    ['a rest_route in a multipart part', 'https://shop.example.com/', '--x\r\nContent-Disposition: form-data; name="rest_route"\r\n\r\n/wc/v3/orders/5\r\n--x--'],
+    ['a path a query parser splits', `${ORDER}&x`, '{"note":"x"}'],
+    ['a path with a line break', `${ORDER}%0A`, '{"note":"x"}'],
+    ['a rest_route a query parser splits', 'https://shop.example.com/?rest_route=/wc/v3/orders/5%26x', '{"note":"x"}'],
   ] as const)('holds a field set in %s', (_how, url, body) => {
     expect(isOutboundEffectFieldWrite(url, 'PUT', body)).toBe(true);
   });
@@ -836,8 +859,23 @@ describe('isOutboundEffectFieldWrite', () => {
     ['another host and path', 'https://api.example.com/v1/orders/5', 'PUT', '{"status":"completed"}'],
     ['a body that is no JSON and names no field', ORDER, 'PUT', 'status is completed'],
     ['a field named only as a value', ORDER, 'PUT', '{"note":"status"}'],
+    // PHP renames form and query names only; a JSON key reaches WordPress as written.
+    ['a JSON key with a dot', ORDER, 'PUT', '{"set.paid":true}'],
+    ['a rest_route to a route outside the table', 'https://shop.example.com/?rest_route=/wp/v2/posts/5', 'PUT', '{"status":"publish"}'],
+    // Off WordPress, a `+` or `;` in a path is plain data.
+    ['a path with a plus on another API', 'https://api.example.com/v1/tags/a+b', 'PUT', '{"status":"x"}'],
+    ['a path with a semicolon on another API', 'https://api.example.com/v1/items;v=2/5', 'PUT', '{"status":"x"}'],
   ] as const)('holds nothing for %s', (_how, url, method, body) => {
     expect(isOutboundEffectFieldWrite(url, method, body)).toBe(false);
+  });
+
+  it('counts a body too large to read as setting every field, where the route is in the table or may be routed', () => {
+    const large = `{"note":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}`;
+    expect(isOutboundEffectFieldWrite(ORDER, 'PUT', large)).toBe(true);
+    // At the shop's root a large form body may carry a rest_route of its own.
+    expect(isOutboundEffectFieldWrite('https://shop.example.com/', 'POST', large)).toBe(true);
+    // CONTROL: on another API a large body keeps its grant.
+    expect(isOutboundEffectFieldWrite('https://api.example.com/v1/items/5', 'PUT', large)).toBe(false);
   });
 });
 

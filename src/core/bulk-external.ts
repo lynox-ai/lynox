@@ -18,7 +18,7 @@
  * probe before a wider approval is for (`BulkLedger.confirmProbe`).
  */
 import type { StoreRefreshOutcome } from './store-token-refresh.js';
-import { effectiveWriteMethod, gateReading, isGraphqlEndpoint, isOutboundEffectWrite, isReadMethod, normalizeWritePath, outboundEffectField } from './outbound-write.js';
+import { effectiveWriteMethod, gateReading, isGraphqlEndpoint, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, normalizeWritePath, outboundEffectField } from './outbound-write.js';
 import { shopifyReadRequest, shopifyWriteRequest, type ShopifyRead, type ShopifyWrite } from './shopify-graphql.js';
 import { TARGET_MAX, httpTarget } from './audit-log.js';
 import { isMeasuredWriteForm } from './bulk-write-forms.js';
@@ -481,9 +481,8 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
     // The same for a field whose value sets off such an effect on an ordinary resource path
     // (`OUTBOUND_EFFECT_FIELDS`). Checked here as well as when the run is planned: this is
     // the one place every body leaves, whichever source the run was planned from, and an undo's.
-    // A GraphQL read's body is one of the engine's JSON documents — the contract above admitted
-    // nothing else — so it parses; checked after the contract for that reason.
-    if (!isReadMethod(gated) && outboundEffectField(url, graphql !== undefined ? JSON.parse(graphql.body) as unknown : body) !== null) return { kind: 'not_granted' };
+    // Read from the body as it goes out, the way the http tool reads one (`isOutboundEffectFieldWrite`).
+    if (isOutboundEffectFieldWrite(url, gated, payload)) return { kind: 'not_granted' };
     const hostname = new URL(url).hostname;
     // On a connected account a run writes only in a measured form; any other write is not
     // granted, whatever the run's approval said. A GraphQL read is no write. A write of the

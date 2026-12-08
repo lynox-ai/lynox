@@ -334,6 +334,8 @@ describe('the note when a reviewed grant refuses a write for its header', () => 
     expect(contractGrants('http_request', { ...order('{"status":"completed"}'), headers: {} }, shop)).toBe(true);
     expect(refusedReviewedHeaders(order('{"status":"completed"}'), shop)).toBeUndefined();
     expect(refusedReviewedHeaders(order('{"customer_note":"x"}'), shop)).toEqual(['Prefer']);
+    // The body as the tool sends it counts too: a stray closing tag it strips before sending.
+    expect(refusedReviewedHeaders({ ...order('{"status":"completed"}</x>'), headers: { Prefer: 'x', 'Content-Type': 'application/json' } }, shop)).toBeUndefined();
   });
 
   it('names no header when the call carries no header object', () => {
