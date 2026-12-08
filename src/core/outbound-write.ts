@@ -163,31 +163,36 @@ function foreignCharset(contentType: string): boolean {
  * numbered pieces of one (`name*0`, `name*1`) put together in their order. `filename` is not a name.
  */
 function multipartNamesMethod(body: string): boolean {
-  return multipartFieldNames(body).some(isOverrideFieldName);
+  const parts = multipartParts(body);
+  return parts.unread || parts.names.some(isOverrideFieldName);
 }
 
 /**
- * The names of a multipart body's parts, as {@link multipartNamesMethod} describes them: folded
- * header lines joined, each `name` parameter plain, quoted or in its RFC 2231 form, and numbered
- * pieces put together. `filename` is not a name.
+ * The one form of a part header read here: `Content-Disposition: form-data; name="…"`, with an
+ * optional `; filename="…"`, on one line, the name without a quote, backslash or line break.
  */
-function multipartFieldNames(body: string): string[] {
-  const all: string[] = [];
-  const unfolded = body.replace(/\r?\n[ \t]+/g, ' ');
-  for (const line of unfolded.split(/\r?\n/)) {
-    if (!/^\s*content-disposition\s*:/i.test(line)) continue;
-    const pieces: [number, string][] = [];
-    for (const match of line.matchAll(/;\s*name(\*(\d+)?\*?)?\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)/gi)) {
-      let value = match[3]!.trim();
-      if (value.startsWith('"')) value = value.slice(1, -1).replace(/\\(.)/g, '$1');
-      if (match[1]?.endsWith('*')) value = value.replace(/^[^']*'[^']*'/, '');
-      value = percentDecoded(value);
-      if (match[2] === undefined) all.push(value);
-      else pieces.push([Number(match[2]), value]);
-    }
-    if (pieces.length > 0) all.push(pieces.sort(([a], [b]) => a - b).map(([, piece]) => piece).join(''));
-  }
-  return all;
+const STRICT_PART_HEADER = /^content-disposition:[ \t]*form-data[ \t]*;[ \t]*name="([^"\\\r\n]*)"(?:[ \t]*;[ \t]*filename="[^"\\\r\n]*")?[ \t]*$/i;
+
+/**
+ * The part names of a multipart body, read in one strict form only ({@link STRICT_PART_HEADER}).
+ * Servers read part headers in more forms than any list here names (single quotes, no quotes, a
+ * name before `form-data`, RFC 2231 pieces, a header folded onto the next line), so this does not
+ * try to: any line that starts like a part header and is not in the strict form, or is folded,
+ * makes the body `unread`, and the caller then counts every field (or the strongest method) as set.
+ * The wall is that fallback, not a list of forms.
+ */
+function multipartParts(body: string): { names: string[]; unread: boolean } {
+  const names: string[] = [];
+  let unread = false;
+  const lines = body.split(/\r?\n/);
+  lines.forEach((line, i) => {
+    if (!/^\s*content-disposition/i.test(line)) return;
+    const strict = STRICT_PART_HEADER.exec(line);
+    if (strict === null || /^[ \t]/.test(lines[i + 1] ?? '')) unread = true;
+    // As written and with its escapes read: more names than a parser reads, never fewer.
+    else names.push(strict[1]!, percentDecoded(strict[1]!));
+  });
+  return { names, unread };
 }
 
 /**
@@ -966,17 +971,34 @@ export type OutboundEffectHit = { field: string | null; effect: OutboundEffectCl
  * apart.
  */
 export function outboundEffectField(url: string, body: unknown): OutboundEffectHit | null {
-  return effectOfReading(readWriteRequest(url, body === undefined ? undefined : JSON.stringify(body)));
+  return effectOfReading(readWriteRequest(url, body === undefined ? undefined : JSON.stringify(body), BULK_SENT_HEADERS));
 }
+
+/** The headers a bulk run sends a write's body with (`bulk-external.ts`). */
+export const BULK_SENT_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'content-type': 'application/json' });
 
 /**
  * Whether a write of `body` to `url` with `method` sets a field of {@link OUTBOUND_EFFECT_FIELDS},
  * on a host with or without a connected account. The http tool and a bulk run's send both ask
  * this, on the body as it goes out. A read never does.
  */
-export function isOutboundEffectFieldWrite(url: string, method: string, body: BodyReadings | undefined): boolean {
+export function isOutboundEffectFieldWrite(
+  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
+): boolean {
   if (isReadMethod(method.toUpperCase())) return false;
-  return effectOfReading(readWriteRequest(url, body)) !== null;
+  return effectOfReading(readWriteRequest(url, body, headers)) !== null;
+}
+
+/**
+ * Whether the headers declare the body as JSON and nothing else: exactly one Content-Type, and it
+ * is `application/json`, with at most a UTF-8 charset. PHP fills its form fields only for a form or
+ * multipart type, so such a body that parses as JSON is read as JSON alone. Two Content-Types, a
+ * list of types, any other parameter or no header at all: read every way.
+ */
+function declaredJsonAlone(headers: Readonly<Record<string, string>> | undefined): boolean {
+  if (headers === undefined) return false;
+  const types = Object.entries(headers).filter(([name]) => name.trim().toLowerCase() === 'content-type').map(([, value]) => value);
+  return types.length === 1 && /^[ \t]*application\/json[ \t]*(?:;[ \t]*charset[ \t]*=[ \t]*"?utf-8"?[ \t]*)?$/i.test(types[0]!);
 }
 
 /** A write request as the servers that may receive it read it ({@link readWriteRequest}). */
@@ -1013,7 +1035,7 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9
  *   on once WordPress rewrites the path into `rest_route=` (`&`, `=`, `+`, `;`, a line break),
  *   and a `rest_route` whose value is not read (a multipart part, a query or body not read).
  */
-export function readWriteRequest(url: string, body: BodyReadings | undefined): WriteRequestReading {
+export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
   let parsed: URL;
   try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, fields: new Set(), everyField: true }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
@@ -1042,11 +1064,22 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined): W
     if (search === UNREAD_QUERY) { everyField = true; routeUnread = true; continue; }
     for (const params of queryReadings(search)) readNamed(params);
   }
+  const jsonAlone = declaredJsonAlone(headers);
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
-    if (text.length > GATE_READ_MAX_BYTES || sentBytes(text) > GATE_READ_MAX_BYTES) { everyField = true; routeUnread = true; continue; }
-    try { jsonBodies.push(JSON.parse(text) as unknown); } catch { /* not JSON: read as a form below */ }
+    // The form and multipart readings cost time in the size of the body; a body over the bound is
+    // read only as JSON, and only when it is declared as JSON alone. Otherwise it is not read.
+    const large = text.length > GATE_READ_MAX_BYTES || sentBytes(text) > GATE_READ_MAX_BYTES;
+    let parses = false;
+    if (!large || jsonAlone) {
+      try { jsonBodies.push(JSON.parse(text) as unknown); parses = true; } catch { /* not JSON: read as a form below */ }
+    }
+    // Declared as JSON alone and parsing as JSON: no server here reads it as a form.
+    if (jsonAlone && parses) continue;
+    if (large) { everyField = true; routeUnread = true; continue; }
     for (const params of queryReadings(text)) readNamed(params);
-    for (const name of multipartFieldNames(text)) {
+    const parts = multipartParts(text);
+    if (parts.unread) { everyField = true; routeUnread = true; }
+    for (const name of parts.names) {
       const names = phpFieldNames(name);
       for (const n of names) fields.add(n);
       if (names.includes('rest_route')) routeUnread = true;
@@ -1062,7 +1095,11 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined): W
   for (const json of jsonBodies) for (const name of jsonFieldNames(json, batch)) fields.add(name);
   // Only a request that may reach WordPress is unclear for these reasons: elsewhere a `+` or `;`
   // in a path is plain data, and a write there keeps its grant.
-  const wordpress = path === '/' || WORDPRESS_SHAPED.test(decoded) || fields.has('rest_route') || routes.slice(1).some((r) => WORDPRESS_SHAPED.test(r));
+  // A path that does not normalize cleanly is read every way a server may decode it: WordPress
+  // decodes its path once more when its rewrite does not match the path as sent.
+  const wordpress = path === '/' || WORDPRESS_SHAPED.test(decoded) || fields.has('rest_route') ||
+    routes.slice(1).some((r) => WORDPRESS_SHAPED.test(r)) ||
+    (ambiguous && withinReadingBudget(() => [...serverReadings(parsed.pathname)].some((r) => WORDPRESS_SHAPED.test(r)), () => true));
   unclear = (unclear || routeUnread) && wordpress;
   return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear, fields, everyField };
 }

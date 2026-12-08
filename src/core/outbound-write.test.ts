@@ -172,6 +172,10 @@ describe('effectiveWriteMethod reads a top-level `_method` field of the body', (
     ['multipart name pieces out of order', MULTI, '--b\r\nContent-Disposition: form-data; name*1="thod"; name*0="_me"\r\n\r\nDELETE\r\n--b--', 'DELETE'],
     ['form type listed before a multipart type', { 'Content-Type': 'application/x-www-form-urlencoded, multipart/form-data; boundary=b' }, '_method=DELETE', 'DELETE'],
     ['multipart file whose name mentions it', MULTI, '--b\r\nContent-Disposition: form-data; name="file"; filename="methodology.pdf"\r\n\r\nx\r\n--b--', 'POST'],
+    // A part header outside the one strict form is not read, whatever it names: the body counts
+    // as unreadable, and the write is gated as the strongest method.
+    ['multipart name in single quotes', MULTI, "--b\r\nContent-Disposition: form-data; name='file'\r\n\r\nx\r\n--b--", 'DELETE'],
+    ['multipart part header in a form no list names', MULTI, '--b\r\nContent-Disposition: form-data; name=\u00abfile\u00bb\r\n\r\nx\r\n--b--', 'DELETE'],
     ['NDJSON lines that hold a method value', { 'Content-Type': 'application/x-ndjson' }, '{"http.request.method":"DELETE"}\n{"b":1}', 'POST'],
     ['text in quotes that mentions the word', { 'Content-Type': 'text/plain' }, '"Quote" about the scientific method', 'POST'],
     ['JSON object whose string holds a form override', JSON_T, '{"note":"a&_method=DELETE&b"}', 'POST'],
@@ -270,14 +274,17 @@ describe('a body the gate cannot read is gated as a DELETE', () => {
 // ten times per call. Past the bound it is not read at all, and counts as unreadable.
 describe('a body larger than the gate reads', () => {
   const MULTIPART = { 'content-type': 'multipart/form-data; boundary=b' };
-  /** The form that costs the gate most to read (a part header with many `; `), `bytes` long. */
+  /** A part in the strict form whose content costs the form readings most (many `; `), `bytes` long. */
   const slowMultipart = (bytes: number): string => {
-    const head = 'content-disposition: form-data';
-    const tail = 'name="note"\r\n\r\nhello';
-    const filler = '; '.repeat(Math.floor((bytes - head.length - tail.length) / 2));
-    const body = head + filler + tail;
+    const head = 'content-disposition: form-data; name="note"\r\n\r\n';
+    const filler = '; '.repeat(Math.floor((bytes - head.length) / 2));
+    const body = head + filler;
     return body + 'x'.repeat(bytes - body.length);
   };
+
+  it('gates a part header outside the strict form as a DELETE, however short', () => {
+    expect(effectiveWriteMethod('POST', MULTIPART, U, 'content-disposition: form-data; ; ; name="note"\r\n\r\nhello')).toBe('DELETE');
+  });
   /** A JSON body `bytes` long whose `_method` is not a method: read, the request is refused (null). */
   const notAMethod = (bytes: number, pad = 'x'): string => {
     const open = '{"_method":"NOPE","pad":"';
@@ -838,6 +845,15 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a form name with an unclosed bracket', 'https://shop.example.com/wp-json/wc/v3/products/5', 'manage[stock=1'],
     ['a multipart part', ORDER, '--x\r\nContent-Disposition: form-data; name="status"\r\n\r\ncompleted\r\n--x--'],
     ['a multipart part named in pieces', ORDER, '--x\r\nContent-Disposition: form-data; name*0="sta"; name*1="tus"\r\n\r\ncompleted\r\n--x--'],
+    // Only `form-data; name="…"` is read; any other part header makes every field count.
+    ['a multipart part named in single quotes', ORDER, "--x\r\nContent-Disposition: form-data; name='status'\r\n\r\ncompleted\r\n--x--"],
+    ['a multipart part named without quotes', ORDER, '--x\r\nContent-Disposition: form-data; name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part named without form-data', ORDER, '--x\r\nContent-Disposition: name=status\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part header folded onto a second line', ORDER, '--x\r\nContent-Disposition: form-data; name="note"\r\n ; name="status"\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart part header in a form no list names', ORDER, '--x\r\nContent-Disposition: form-data; name=\u00abstatus\u00bb\r\n\r\ncompleted\r\n--x--'],
+    ['a multipart rest_route in single quotes', 'https://shop.example.com/', "--x\r\nContent-Disposition: form-data; name='rest_route'\r\n\r\n/wc/v3/orders/5\r\n--x--"],
+    // WordPress decodes a path once more when its rewrite does not match it as sent.
+    ['a doubly encoded route under another prefix', 'https://shop.example.com/ap%69/wc%252Fv3%252Forders%252F5', '{"status":"completed"}'],
     // WordPress dispatches by `rest_route` over the path.
     ['a rest_route in the query', 'https://shop.example.com/?rest_route=/wc/v3/orders/5', '{"status":"completed"}'],
     ['a rest_route over another route', 'https://shop.example.com/wp-json/wc/v3/products/5?rest_route=/wc/v3/orders/5', '{"status":"completed"}'],
@@ -867,6 +883,50 @@ describe('isOutboundEffectFieldWrite', () => {
     ['a path with a semicolon on another API', 'https://api.example.com/v1/items;v=2/5', 'PUT', '{"status":"x"}'],
   ] as const)('holds nothing for %s', (_how, url, method, body) => {
     expect(isOutboundEffectFieldWrite(url, method, body)).toBe(false);
+  });
+
+  it('holds nothing for a multipart part in the strict form that names an ordinary field, nor on another API for any part header', () => {
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="customer_note"\r\n\r\nx\r\n--x--')).toBe(false);
+    expect(isOutboundEffectFieldWrite(ORDER, 'POST', '--x\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\nx\r\n--x--')).toBe(false);
+    expect(isOutboundEffectFieldWrite('https://api.example.com/v1/files', 'POST', "--x\r\nContent-Disposition: form-data; name='status'\r\n\r\nx\r\n--x--")).toBe(false);
+  });
+
+  it('holds nothing for a doubly encoded path off WordPress', () => {
+    expect(isOutboundEffectFieldWrite('https://git.example.com/api/v4/projects/group%252Fname/issues', 'PUT', '{"status":"completed"}')).toBe(false);
+  });
+
+  // PHP fills its form fields only for a form or multipart type: a body declared as JSON alone that
+  // parses as JSON is read as JSON alone, and a JSON value that looks like a form names no field.
+  describe('a body declared as JSON alone', () => {
+    const PRODUCT = 'https://shop.example.com/wp-json/wc/v3/products/5';
+    const LINK = '{"description":"<a href=\\"https://x.example/?id=1&type=pdf\\">sheet</a>"}';
+    it.each([
+      ['application/json', { 'Content-Type': 'application/json' }],
+      ['application/json with a UTF-8 charset', { 'content-type': 'application/json; charset=UTF-8' }],
+    ] as const)('is read as JSON alone under %s', (_how, headers) => {
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', LINK, headers)).toBe(false);
+    });
+    it.each([
+      ['no Content-Type', {}],
+      ['two Content-Type headers', { 'Content-Type': 'application/json', 'content-type': 'application/x-www-form-urlencoded' }],
+      ['a list of types', { 'Content-Type': 'application/json, application/x-www-form-urlencoded' }],
+      ['another parameter', { 'Content-Type': 'application/json; boundary=x' }],
+      ['a form type', { 'Content-Type': 'application/x-www-form-urlencoded' }],
+    ] as const)('is read every way under %s', (_how, headers) => {
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', LINK, headers)).toBe(true);
+    });
+    it('is read every way when it does not parse as JSON', () => {
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', '{"x":1,&type=pdf', { 'Content-Type': 'application/json' })).toBe(true);
+    });
+    it('a bulk run plans a product whose description holds a link with such a query', () => {
+      expect(outboundEffectField(PRODUCT, { description: '<a href="https://x.example/?id=1&type=pdf">sheet</a>' })).toBeNull();
+    });
+    it('is read as JSON even when it is too large for the other readings, and still names its fields', () => {
+      const large = `{"note":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}`;
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', large, { 'Content-Type': 'application/json' })).toBe(false);
+      expect(outboundEffectField(PRODUCT, { description: 'x'.repeat(GATE_READ_MAX_BYTES) })).toBeNull();
+      expect(isOutboundEffectFieldWrite(PRODUCT, 'PUT', `{"stock_status":"instock","note":"${'x'.repeat(GATE_READ_MAX_BYTES)}"}`, { 'Content-Type': 'application/json' })).toBe(true);
+    });
   });
 
   it('counts a body too large to read as setting every field, where the route is in the table or may be routed', () => {

@@ -3909,7 +3909,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // counts the same, on a host with or without a connected account: the same table a bulk run
     // holds back from (`OUTBOUND_EFFECT_FIELDS`), read from the query and from the body as sent.
     const outboundEffect = isOutboundEffectWrite(input.url, gatedMethod) ||
-      isOutboundEffectFieldWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers));
+      isOutboundEffectFieldWrite(input.url, gatedMethod, gateBodyReadings(input.body, headers), headers);
     // A write to an account connected through a built-in provider (a profile with `preset_id`)
     // is asked every time, and no contract grants one: one scope of such a provider can cover
     // creating, changing, cancelling, booking a payment, issuing and sending, and a provider
@@ -4272,7 +4272,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               contractGrants('http_request', { url: nextUrl, method: hop }, contract) &&
               writeMethodsNamed(redirectMethod, headers, nextUrl, hopBody).every((m) => contractGrants('http_request', { url: nextUrl, method: m }, contract)) &&
               !isOutboundEffectWrite(nextUrl, hop) &&
-              !isOutboundEffectFieldWrite(nextUrl, hop, hopBody) &&
+              !isOutboundEffectFieldWrite(nextUrl, hop, hopBody, headers) &&
               // No contract grants a write to a connected account, on a hop either.
               (!isWriteMethod(hop) || (presetProfilesOnHost(nextUrl, toolContext).length === 0 && hostClaimant(nextUrl) === undefined));
           }

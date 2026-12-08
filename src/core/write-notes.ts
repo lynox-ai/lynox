@@ -119,7 +119,7 @@ export function refusedReviewedHeaders(input: unknown, contract: CapabilityContr
     // The body as given and as the tool sends it, as the gate reads it (`gateBodyReadings` in http.ts).
     const repaired = typeof body === 'string' ? repairStrayCloseTag(body, headers as Readonly<Record<string, string>>) : null;
     const readings = typeof body !== 'string' ? undefined : repaired === null ? body : [body, repaired.body];
-    if (isOutboundEffectFieldWrite(rest.url, method, readings)) return undefined;
+    if (isOutboundEffectFieldWrite(rest.url, method, readings, headers as Readonly<Record<string, string>>)) return undefined;
   }
   return refused;
 }
