@@ -11772,7 +11772,7 @@ export class LynoxHTTPApi {
         probeOwn: ledger.probeOwn(params['id']!),
         // The context C goes to the judge's provider with the record (PRD shopify-preset §20.2 item 7):
         // the owner sees it before the start the hash binds, never only the fields it decides.
-        judgeRule: judgeRule ? { rule: judgeRule.rule, schema: judgeRule.schema, tier: judgeRule.tier, ...(judgeRule.context !== undefined ? { context: judgeRule.context } : {}) } : null,
+        judgeRule: judgeRule ? { rule: judgeRule.rule, schema: judgeRule.schema, tier: judgeRule.tier, ...(judgeRule.context !== undefined ? { context: judgeRule.context } : {}), ...(judgeRule.literal !== undefined ? { literal: judgeRule.literal } : {}) } : null,
         judgeRuleHash: judgeRule?.hash ?? null,
         // A rule taken word for word from a saved artifact is not lynox's wording: the page says
         // where it came from, by the title it had when the run was planned. Read from the stored

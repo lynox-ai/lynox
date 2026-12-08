@@ -193,7 +193,7 @@ export interface BulkRunDetailData extends BulkRun {
 	/** The engine's note on a list read page by page (English). */
 	listNote: string | null;
 	/** A judged run's rule as the owner starts it (owner only), and its hash the start presents. */
-	judgeRule: { rule: string; schema: { properties: Record<string, unknown> }; tier: string; context?: string[] | undefined } | null;
+	judgeRule: { rule: string; schema: { properties: Record<string, unknown> }; tier: string; context?: string[] | undefined; literal?: string[] | undefined } | null;
 	/** Set when the rule is an artifact's text, taken word for word; `title` is the artifact's title
 	 *  as planned. The owner's only, as the rule is; absent on an older engine. */
 	ruleFromArtifact?: { title?: string | undefined } | null | undefined;
@@ -2614,4 +2614,22 @@ export function bulkUncheckedCountText(n: number | null | undefined, shopify: bo
 /** Whether the engine could not check this field of a target for hidden characters. */
 export function bulkHiddenUnchecked(target: Pick<BulkTarget, 'hiddenUnchecked'>, field: string): boolean {
 	return target.hiddenUnchecked?.includes(field) === true;
+}
+
+/**
+ * How a judged field is checked against the product's data, as the start view says it beside the
+ * field: `literal` when its value must stand in the context word for word; `free` when the rule
+ * names literal fields and this is not one (the judge words it); `unchecked` for a number field of a
+ * rule without literal fields, whose value nothing checks against a source; null otherwise.
+ */
+export function bulkFieldSourceCheck(
+	rule: Pick<NonNullable<BulkRunDetailData['judgeRule']>, 'literal'>,
+	field: string,
+	shape: unknown,
+): 'literal' | 'free' | 'unchecked' | null {
+	const literal = rule.literal ?? [];
+	if (literal.includes(field)) return 'literal';
+	if (literal.length > 0) return 'free';
+	const type = typeof shape === 'object' && shape !== null ? (shape as { type?: unknown }).type : undefined;
+	return type === 'number' || type === 'integer' ? 'unchecked' : null;
 }

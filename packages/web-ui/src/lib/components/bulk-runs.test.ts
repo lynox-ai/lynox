@@ -11,7 +11,7 @@ import {
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
 } from './bulk-runs.js';
-import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName, bulkFieldSourceCheck } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
@@ -2920,5 +2920,24 @@ describe('the list of every host behind a spread line', () => {
 		const hosts = [...Array.from({ length: 6 }, (_, i) => `h${String(i)}.example`), 'x\u200bshop.example'];
 		const [all] = bulkOutlierSpreadAll(outliers([{ kind: 'link', count: 9, hosts, marked: 0, hostCounts: [1, 1, 1, 1, 1, 1, 1] }]), DE, ['link']);
 		expect(all!.groups[0]!.hosts.map((h) => h.host)).toContain('x\u27e8U+200B\u27e9shop.example');
+	});
+});
+
+describe('bulkFieldSourceCheck — how the start view says a judged field is checked', () => {
+	const num = { type: 'number' };
+	const int = { type: 'integer' };
+	const str = { type: 'string', maxLength: 40 };
+	it('marks a literal field literal and every other field of that rule free', () => {
+		const rule = { literal: ['weight'] };
+		expect(bulkFieldSourceCheck(rule, 'weight', num)).toBe('literal');
+		expect(bulkFieldSourceCheck(rule, 'title', str)).toBe('free');
+		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('free');
+	});
+	it('marks a number field of a rule without literal fields unchecked, and says nothing of its text fields', () => {
+		const rule = {};
+		expect(bulkFieldSourceCheck(rule, 'weight', num)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'count', int)).toBe('unchecked');
+		expect(bulkFieldSourceCheck(rule, 'title', str)).toBeNull();
+		expect(bulkFieldSourceCheck(rule, 'odd', null)).toBeNull();
 	});
 });

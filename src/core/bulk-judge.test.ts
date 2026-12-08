@@ -17,7 +17,7 @@ import { judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRul
 import {
   BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, type callForStructuredJson,
 } from './llm-helper.js';
-import { JUDGE_ENVELOPE_TEXT, JUDGE_MODELS, runBulkJudge, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
+import { JUDGE_ENVELOPE_TEXT, JUDGE_ENVELOPE2_TEXT, JUDGE_MODELS, runBulkJudge, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
 import { isEmptyShopifyDescription } from './bulk-list.js';
 import { MARKUP_MAX_DEPTH } from './html-tree.js';
 import { getPricing } from './pricing.js';
@@ -1023,23 +1023,41 @@ describe('the verdict envelope { keep, after } (PRD shopify-preset §20.2 item 3
     expect(again.calls).toHaveLength(0);
   });
 
-  it('the call is bound by the envelope: keep required, after with F required and nothing else', async () => {
+  it('the call of a rule planned today is bound by the second envelope: keep required, after with no field required and nothing outside F', async () => {
     const id = await plan(['A']);
     const rule = ledger.getJudgeRuleForOwner(id)!;
+    expect(rule.verdict).toBe('envelope2');
     // What the bound refuses first, then its exact shape.
     expect(() => validateAgainstSchema({ keep: false, after: { title: 'x', note: 'y' } }, judgeCallSchema(rule))).toThrow(ExtractShapeError);
-    expect(() => validateAgainstSchema({ keep: false, after: {} }, judgeCallSchema(rule))).toThrow(ExtractShapeError);
+    expect(() => validateAgainstSchema({ keep: false, after: {} }, judgeCallSchema(rule))).not.toThrow();
     expect(() => validateAgainstSchema({ keep: false, after: { title: 'x' } }, judgeCallSchema(rule))).not.toThrow();
     expect(() => validateAgainstSchema({ keep: true }, judgeCallSchema(rule))).not.toThrow();
     expect(judgeCallSchema(rule)).toEqual({
       type: 'object',
       properties: {
         keep: { type: 'boolean' },
-        after: { type: 'object', properties: { title: { type: 'string', maxLength: 40 } }, required: ['title'], additionalProperties: false },
+        after: { type: 'object', properties: { title: { type: 'string', maxLength: 40 } }, required: [], additionalProperties: false },
       },
       required: ['keep'],
       additionalProperties: false,
     });
+  });
+
+  it('a rule stored with the first envelope keeps F required in its call, its hash, and the first envelope\'s words', async () => {
+    const id = await plan(['A']);
+    const [text, hash] = (ledger as unknown as { judgeColumns(j: unknown): [string, string] })
+      .judgeColumns({ rule: RULE.rule, schema: normalizeJudgeRule(RULE).schema, tier: 'fast', verdict: 'envelope' });
+    engineDb.getDb().prepare('UPDATE bulk_runs SET judge_rule = ?, judge_rule_hash = ? WHERE id = ?').run(text, hash, id);
+    const rule = ledger.getJudgeRuleForOwner(id)!;
+    expect(rule.hash).toBe(hash);
+    expect(() => validateAgainstSchema({ keep: false, after: {} }, judgeCallSchema(rule))).toThrow(ExtractShapeError);
+    expect((judgeCallSchema(rule).properties['after'] as { required: string[] }).required).toEqual(['title']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({ title: 'first' }), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(stored(id)).toEqual([{ sku: 'A', title: 'first', note: `${MARK}-a` }]);
+    expect(h.calls[0]!.system).toContain(JUDGE_ENVELOPE_TEXT);
+    expect(h.calls[0]!.system).not.toContain(JUDGE_ENVELOPE2_TEXT);
   });
 
   it('a rule stored before the envelope is judged with the flat verdict, and keeps its hash', async () => {
@@ -1060,7 +1078,48 @@ describe('the verdict envelope { keep, after } (PRD shopify-preset §20.2 item 3
     expect(start(id).ok).toBe(true);
     const h = harness(() => ({ data: change({ title: 'x' }), costUsd: 0.01 }));
     await runBulkJudge(id, h.deps);
-    expect(h.calls[0]!.system).toContain(JUDGE_ENVELOPE_TEXT);
+    expect(h.calls[0]!.system).toContain(JUDGE_ENVELOPE2_TEXT);
+    expect(h.calls[0]!.system).not.toContain(JUDGE_ENVELOPE_TEXT);
+  });
+});
+
+describe('the second envelope: a field left out, a literal field (PRD shopify-preset §20.2, S20-3 as revised)', () => {
+  it('a field left out of after keeps its value and is not written: the target is unchanged', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({}), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getPreview(id).map((t) => t.change)).toEqual(['unchanged']);
+    expect(stored(id)).toEqual([{ sku: 'A', title: 'old a', note: `${MARK}-a` }]);
+  });
+
+  it('writes a literal field\'s value only where it stands in the context, word for word', async () => {
+    const id = await plan(['A', 'B', 'C'], { ...RULE, context: ['note'], literal: ['title'] });
+    expect(start(id).ok).toBe(true);
+    // A: the note's own words. B: words not in its note. C: a part of a word of its note.
+    const answers: Record<string, string> = { 'old a': `${MARK}-a`, 'old b': 'oak wood', 'old c': MARK.slice(0, 8) };
+    const h = harness((user) => ({ data: change({ title: answers[Object.keys(answers).find((k) => user.includes(k))!]! }), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getPreview(id).map((t) => t.change)).toEqual(['update', 'unchanged', 'unchanged']);
+    expect(stored(id)).toEqual([
+      { sku: 'A', title: `${MARK}-a`, note: `${MARK}-a` },
+      { sku: 'B', title: 'old b', note: `${MARK}-b` },
+      { sku: 'C', title: 'old c', note: `${MARK}-c` },
+    ]);
+    expect(h.calls[0]!.system).toContain('"title" take a value only as it stands in the context');
+  });
+
+  it('checks no field the rule does not name literal', async () => {
+    const id = await plan(['B'], { ...RULE, context: ['note'] });
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: change({ title: 'oak wood' }), costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(stored(id)).toEqual([{ sku: 'B', title: 'oak wood', note: `${MARK}-b` }]);
+  });
+
+  it('refuses a literal field at planning that the schema does not decide, or without a context', async () => {
+    await expect(plan(['A'], { ...RULE, context: ['note'], literal: ['note'] })).rejects.toThrow(/judge\.literal names "note"/);
+    await expect(plan(['A'], { ...RULE, literal: ['title'] })).rejects.toThrow(/judge\.literal needs judge\.context/);
   });
 });
 

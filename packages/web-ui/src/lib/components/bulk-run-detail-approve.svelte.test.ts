@@ -1785,7 +1785,12 @@ describe('the start of a judged run, in words', () => {
 		list: { state: 'done' }, startDomains: null,
 		...o,
 	});
-	const fieldLines = (): string[] => [...target.querySelectorAll('[data-testid="bulk-start-field"]')].map((li) => li.textContent?.trim() ?? '');
+	// The field and its shape; how its value is checked has its own test below.
+	const fieldLines = (): string[] => [...target.querySelectorAll('[data-testid="bulk-start-field"]')].map((li) => {
+		const own = li.cloneNode(true) as HTMLElement;
+		own.querySelector('[data-testid="bulk-start-field-check"]')?.remove();
+		return own.textContent?.trim() ?? '';
+	});
 	const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string): void => {
 		el.value = value;
 		el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1795,6 +1800,20 @@ describe('the start of a judged run, in words', () => {
 	const domainField = (): HTMLTextAreaElement => target.querySelector('[data-testid="bulk-start-domains"] textarea')!;
 	const startButton = (): HTMLButtonElement => buttonByText(t(bulkStartButtonKey(run, 'judge', false) ?? 'bulk.start.judge'))!;
 	const hint = (): string | null => target.querySelector('[data-testid="bulk-start-hint"]')?.textContent ?? null;
+
+	it('says beside each field how its value is checked against the product data', async () => {
+		const checks = (): [string | null, string][] => [...target.querySelectorAll('[data-testid="bulk-start-field"]')]
+			.map((li) => [li.querySelector('[data-testid="bulk-start-field-check"]')?.getAttribute('data-check') ?? null, li.querySelector('[data-testid="bulk-start-field-check"]')?.textContent ?? '']);
+		const props = { weight: { type: 'number' }, title: { type: 'string', maxLength: 80 } };
+		run = judged({ judgeRule: { rule: 'r', schema: { properties: props }, tier: 'standard', context: ['body_html'], literal: ['weight'] } });
+		await render();
+		expect(checks()).toEqual([['literal', t('bulk.start.field_literal')], ['free', t('bulk.start.field_free')]]);
+		if (component) unmount(component);
+		component = undefined;
+		run = judged({ judgeRule: { rule: 'r', schema: { properties: props }, tier: 'standard' } });
+		await render();
+		expect(checks()).toEqual([['unchecked', t('bulk.start.field_unchecked')], [null, '']]);
+	});
 
 	it('names each field the judge sets with its shape in words, and shows no schema', async () => {
 		run = judged({ judgeRule: { rule: 'r', tier: 'standard', schema: { properties: {
