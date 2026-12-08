@@ -169,6 +169,9 @@ export function createDriveTool(getAuth: () => GoogleAuth | null): ToolEntry<Dri
     // one the owner did not name, and this conversation did not create, is asked about. A share's
     // file is read in a pass of its own after its address (`Agent._checkSendOrigin`).
     writeTargetsWhenLatched: (input) => driveWriteTargets(input),
+    // The file a read takes in (a document or a spreadsheet among them): a later write to it after
+    // foreign content is asked about.
+    documentRead: (input) => (input.action === 'read' && typeof input.file_id === 'string' ? input.file_id : null),
     // The file and the folder a write lands in, as the read row names them; never content.
     outwardWriteTarget: (input) => driveWriteTargetRow(input),
     // A search names only that it searched: its query can name a customer. `move` reads the
@@ -297,7 +300,7 @@ export function createDriveTool(getAuth: () => GoogleAuth | null): ToolEntry<Dri
 
         switch (input.action) {
           case 'search': return withScopeNote(auth, await handleSearch(auth, input));
-          case 'read': return await handleRead(auth, input);
+          case 'read': return await handleRead(auth, input, agent);
           case 'upload': return await handleUpload(auth, input, agent);
           case 'create_doc': return await handleCreateDoc(auth, input, agent);
           case 'list': return withScopeNote(auth, await handleList(auth, input));
@@ -367,7 +370,7 @@ async function handleSearch(auth: GoogleAuth, input: DriveInput): Promise<string
   return `Found ${data.files.length} files:\n\n${lines.join('\n\n')}`;
 }
 
-async function handleRead(auth: GoogleAuth, input: DriveInput): Promise<string> {
+async function handleRead(auth: GoogleAuth, input: DriveInput, agent: IAgent): Promise<string> {
   if (!input.file_id) return 'Error: "file_id" is required for action "read".';
   // Put into the address as given: a path, a dot segment or a query in it would reach another file or request.
   if (!isFileId(input.file_id)) return 'Error: "file_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.';
@@ -380,6 +383,8 @@ async function handleRead(auth: GoogleAuth, input: DriveInput): Promise<string> 
 
   if (!metaResponse.ok) return `Error: Failed to get file metadata (${metaResponse.status}).`;
   const meta = await metaResponse.json() as DriveFile;
+  // Its name, for the question before a write to it (`CreatedDocuments.noteRead`).
+  agent.createdDocuments?.noteRead(input.file_id, meta.name);
 
   // Google Docs format → export
   const exportMime = EXPORT_MIME_MAP[meta.mimeType];

@@ -91,6 +91,8 @@ export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<Docs
     // asked about). Read from `document_id` as the handler writes to it; an ID in any other shape
     // is unknown. Before the handler runs, so the read before an append waits for the answer too.
     writeTargetsWhenLatched: (input) => (input.action === 'append' || input.action === 'replace' ? documentTargets(input.document_id) : null),
+    // The document a read takes in: a later write to it after foreign content is asked about.
+    documentRead: (input) => (input.action === 'read' && typeof input.document_id === 'string' ? input.document_id : null),
     // The document a write lands in, as the read row names it; a create names none yet.
     outwardWriteTarget: (input) => (input.action === 'append' || input.action === 'replace'
       ? namedTarget([['document', input.document_id === undefined ? undefined : withoutAddresses(input.document_id)]]) || null
@@ -166,7 +168,7 @@ export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<Docs
         // with no second prompt rendered).
 
         switch (input.action) {
-          case 'read': return await handleRead(auth, input);
+          case 'read': return await handleRead(auth, input, agent);
           case 'create': return await handleCreate(auth, input, agent);
           case 'append': return await handleAppend(auth, input);
           case 'replace': return await handleReplace(auth, input);
@@ -181,7 +183,7 @@ export function createDocsTool(getAuth: () => GoogleAuth | null): ToolEntry<Docs
 
 // === Action Handlers ===
 
-async function handleRead(auth: GoogleAuth, input: DocsInput): Promise<string> {
+async function handleRead(auth: GoogleAuth, input: DocsInput, agent: IAgent): Promise<string> {
   if (!input.document_id) return 'Error: "document_id" is required for action "read".';
 
   const response = await docsFetch(auth, `${DOCS_BASE}/${input.document_id}`, { signal: currentCallSignal() ?? null });
@@ -191,6 +193,8 @@ async function handleRead(auth: GoogleAuth, input: DocsInput): Promise<string> {
 
   const doc = await response.json() as DocsDocument;
   const markdown = docsToMarkdown(doc);
+  // Its title, for the question before a write to it (`CreatedDocuments.noteRead`).
+  agent.createdDocuments?.noteRead(input.document_id, doc.title);
 
   // Wrap as untrusted — both the title and body are attacker-controlled
   // when the doc is shared with edit access. Title used to live OUTSIDE

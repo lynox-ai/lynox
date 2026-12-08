@@ -44,4 +44,35 @@ export class CreatedDocuments {
   has(id: string): boolean {
     return this._ids.has(id);
   }
+
+  // The files a call in this conversation read (`ToolEntry.documentRead`), with the title the read
+  // gave where it gave one. Once foreign content is in the conversation, a write to such a file is
+  // asked about even when the owner typed its ID: what it says may have chosen itself as the place
+  // the write goes, and whoever can open it reads what lands there. Nothing a call does removes an
+  // ID; a reloaded thread notes again the reads its history still holds (`Agent.loadMessages`).
+  private readonly _read = new Map<string, string | undefined>();
+
+  /**
+   * Notes a file a call read, by the ID the call named. A value in another shape is left out. A
+   * title replaces none it is given with, and is kept to {@link READ_TITLE_MAX} characters: it is
+   * the file's own text, chosen by whoever owns the file.
+   */
+  noteRead(id: unknown, title?: unknown): void {
+    if (!isFileId(id)) return;
+    const named = typeof title === 'string' && title.trim() !== '' ? title.trim().slice(0, READ_TITLE_MAX) : undefined;
+    this._read.set(id, named ?? this._read.get(id));
+  }
+
+  /** Whether a call in this conversation read the file with exactly this ID. */
+  wasRead(id: string): boolean {
+    return this._read.has(id);
+  }
+
+  /** The title the read of this file gave, if one did. */
+  readTitle(id: string): string | undefined {
+    return this._read.get(id);
+  }
 }
+
+/** The longest title {@link CreatedDocuments.noteRead} keeps. */
+export const READ_TITLE_MAX = 120;

@@ -90,7 +90,7 @@ import type { NoticeLanguage } from './notice-language.js';
 import { noticeLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
 import {
-  originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
+  originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
   writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import type { CallTargetOrigin } from './call-connection.js';
@@ -517,6 +517,12 @@ export function providerSearchAdmitted(ctx: ToolContext | undefined): boolean {
 /** The name the provider's web search is offered under, and counted under as an external-content
  *  tool of the turn that ran it ({@link holdsProviderSearch}). */
 const PROVIDER_SEARCH_TOOL = 'web_search' as const;
+
+/** The tools whose write puts text into a document or a spreadsheet: a write to one this
+ *  conversation read is asked about although the owner named its ID (`Agent._checkReadBackWrite`).
+ *  Drive's writes are not among them: a move, an upload into a folder and a share put no text into
+ *  a file the conversation read. */
+const READ_BACK_TOOLS: ReadonlySet<string> = new Set(['google_docs', 'google_sheets']);
 
 /** A tool's `refusesUnasked` threw: the call is refused, and the text names no detail of the throw. */
 export const REFUSES_UNASKED_UNREADABLE = 'Error: not run: lynox could not check this call before running it, so nothing was done. Trying it again may work.';
@@ -2038,6 +2044,15 @@ export class Agent implements IAgent {
     }
     // Likewise a provider server tool in a thread written before such a tool added to the set.
     if (this.conversationRoot && this._providerSearchSeen) this.conversationGrants?.add(UNKNOWN_GRANT);
+    // The files the loaded history read, so a reloaded thread asks before writing to them as the
+    // live one did (`CreatedDocuments.noteRead`); without the title the live read had.
+    for (const m of this.messages) {
+      if (m.role !== 'assistant' || typeof m.content === 'string') continue;
+      for (const block of m.content) {
+        if (block.type !== 'tool_use') continue;
+        this._noteDocumentRead(this.tools.find((t) => t.definition.name === block.name), block.input);
+      }
+    }
   }
 
   abort(): void {
@@ -5182,6 +5197,20 @@ export class Agent implements IAgent {
   }
 
   /**
+   * Note the Google file a finished call read (`ToolEntry.documentRead`) for the conversation, so a
+   * write to it after foreign content is asked about even when the owner named its ID. A failed
+   * call too: it may have taken in part of the file. A declaration that throws notes nothing.
+   */
+  private _noteDocumentRead(tool: ToolEntry | undefined, input: unknown): void {
+    if (tool?.documentRead === undefined) return;
+    try {
+      this.createdDocuments.noteRead(tool.documentRead(input as never));
+    } catch {
+      // The declaration names nothing.
+    }
+  }
+
+  /**
    * Hand one finished tool call to the injected sink, stamped with the run this
    * agent is working under.
    *
@@ -5541,6 +5570,15 @@ export class Agent implements IAgent {
     const verdicts = targets.map((t) => ({ target: t, verdict: carried ? 'foreign' as const : this._ownerKnownVerdict(t, asRead) }));
     const foreign = verdicts.filter((v) => v.verdict !== 'known');
     const known = verdicts.filter((v) => v.verdict === 'known').map((v) => v.target.value);
+    // A document or a spreadsheet this conversation read, written to after foreign content
+    // (`CreatedDocuments.noteRead`): asked about although the owner named its ID. One this
+    // conversation created stays known (`_ownerKnownVerdict`); one the owner did not name is asked
+    // about as such, below.
+    const only = targets.length === 1 ? targets[0] : undefined;
+    if (writing && foreign.length === 0 && only !== undefined && only.kind === 'document' && READ_BACK_TOOLS.has(tc.name)
+      && !this.createdDocuments.has(only.value) && this.createdDocuments.wasRead(only.value)) {
+      return this._checkReadBackWrite(tc, only.value, filingCall, guardRefuses);
+    }
     if (foreign.length === 0) return { origin: { known, allKnown: true } };
 
     const lookupFailed = foreign.some((v) => v.verdict === 'unreadable');
@@ -5600,6 +5638,41 @@ export class Agent implements IAgent {
         : carried ? originCarriedDenied(shown, false) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false)}` : originDenied(shown, origin, noun, false);
       const held = heldTargets(shown, saving ? 'tokenUrl' : carried ? 'page' : noun);
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(consentRefusal(outcome, denied)) + held, is_error: true } };
+    }
+    return { origin: passed };
+  }
+
+  /**
+   * The check before a write to a document or a spreadsheet this conversation read, after foreign
+   * content, whose ID the owner named (`_checkSendOrigin`). The same answers as for a target the
+   * owner did not name, with the texts of this case: the guard and a filed call as there; a session
+   * of someone other than the owner, and a run with no one to ask, refused; the owner asked, a yes
+   * for this call only.
+   */
+  private async _checkReadBackWrite(tc: BetaToolUseBlock, id: string, filingCall: boolean, guardRefuses: boolean): Promise<{ refusal: BetaToolResultBlockParam } | { origin?: CallTargetOrigin | undefined }> {
+    const noun = writeTargetNoun(tc.name, tc.input) === 'spreadsheet' ? 'spreadsheet' : 'document';
+    const shown: OriginTargets = { values: [id], unreadable: false };
+    const origin = this.originOfTargets();
+    const passed: CallTargetOrigin = { known: [], allKnown: false, unnamed: { targets: [id], origin } };
+    const notify = (): void => {
+      try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
+    };
+    if (guardRefuses) { notify(); return {}; }
+    if (filingCall) return { origin: passed };
+    const refuse = async (text: string): Promise<{ refusal: BetaToolResultBlockParam }> => {
+      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: text, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+      return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
+    };
+    const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => { notify(); return refuse(originReadBackUnattended(shown, noun)); };
+    if (this.principal.kind !== 'owner') return refuse(originReadBackMandate(shown, noun));
+    if (!this.promptUser) return refuseUnattended();
+    const question = originReadBackAsk(tc.name, tc.input, noun, id, this.createdDocuments.readTitle(id), this._noticeLanguage());
+    const answer = await this.promptUser(question, consentOptions('guard'), consentMeta('guard', { blocked: true }));
+    if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
+    const outcome = decideConsent('guard', answer);
+    if (outcome !== 'allow') {
+      const content = annotateNonRetryable(consentRefusal(outcome, originReadBackDenied(shown, noun, false))) + heldTargets(shown, noun);
+      return { refusal: { type: 'tool_result', tool_use_id: tc.id, content, is_error: true } };
     }
     return { origin: passed };
   }
@@ -6165,6 +6238,7 @@ export class Agent implements IAgent {
       if (containsUntrustedMarker(scanned)) this._armConversationLatch();
       // Before the result is appended: a member is recorded before the message that carries it.
       this._noteConversationGrant(tc.name, callSlot, containsUntrustedMarker(scanned));
+      this._noteDocumentRead(tool, tc.input);
 
       // Shadow mode: observe tool-call sequences for anomaly patterns.
       // Channel publishes happen inside checkAnomaly; we intentionally discard
@@ -6306,6 +6380,7 @@ export class Agent implements IAgent {
       const ledgerMessage = this._ledgerReason(message);
       // A failed call can still have taken data in (an error's text, a partial read).
       this._noteConversationGrant(tc.name, callSlot, false);
+      this._noteDocumentRead(tool, tc.input);
       const errAuditInput = tool.redactInputForAudit ? tool.redactInputForAudit(tc.input as never) : tc.input;
       const safeErrInput = auditInputText(errAuditInput, (t) => (this.secretStore ? this.secretStore.maskSecrets(t) : maskEngineEnvSecrets(t)));
       // A failed call is recorded like a successful one — it consumed the same
