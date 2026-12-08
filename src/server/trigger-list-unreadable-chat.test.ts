@@ -371,8 +371,9 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     try {
       reads.one = 0; readOne.clear();
       const after = await triggers(asMandate());
-      // Every workflow the list's plans run that is not saved is read on its own.
+      // Each workflow of the fixtures above that is not saved is read on its own; a saved one is not.
       for (const wf of ['wf-mixed', 'wf-own', 'wf-open', 'wf-scheduled', 'wf-scheduled-open', 'wf-rewritten', 'wf-rewritten-own', 'wf-fails']) expect(readOne).toContain(wf);
+      for (const wf of ['wf-saved', 'wf-saved-wrote']) expect(readOne).not.toContain(wf);
       expect([...after.entries()]).toEqual([...before.entries()]);
       hidden(after.get('p-mixed')!);
       shown(after.get('p-open')!);
