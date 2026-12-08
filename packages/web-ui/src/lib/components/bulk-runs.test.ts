@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkFieldNamesText, bulkIsWooRun, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
+	bulkFieldLabelKey, bulkFieldNamesText, bulkIsWooRun, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -264,14 +264,26 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldNamesText('shop.example.com', ['name', 'meta_data'], label, true)).toBe('<bulk.field.woocommerce.name>, meta_data');
 	});
 
-	it('knows a WooCommerce run by its list form or a product\'s address, not by its host', () => {
-		expect(bulkIsWooRun('woocommerce', undefined)).toBe(true);
-		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/products/11')).toBe(true);
-		expect(bulkIsWooRun(undefined, 'https://shop.example.com/sub/wp-json/wc/v3/products/11/')).toBe(true);
-		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/products/11/variations/3')).toBe(false);
-		expect(bulkIsWooRun('shopify', 'gid://shopify/Product/1')).toBe(false);
-		expect(bulkIsWooRun(null, undefined)).toBe(false);
-		expect(bulkIsWooRun(null, 'not a url')).toBe(false);
+	it('knows a WooCommerce run by its list form, its probe, or every target being a product, not by its host', () => {
+		const P = (n: number): string => `https://shop.example.com/wp-json/wc/v3/products/${String(n)}`;
+		expect(bulkIsWooRun('woocommerce', undefined, [])).toBe(true);
+		expect(bulkIsWooRun(null, P(11), [])).toBe(true);
+		expect(bulkIsWooRun(null, undefined, [P(11), 'https://shop.example.com/sub/wp-json/wc/v3/products/12/'])).toBe(true);
+		// A run that also writes something that is not a product keeps the raw names, whichever target comes first.
+		expect(bulkIsWooRun(null, undefined, [P(11), 'https://shop.example.com/wp-json/wc/v3/products/categories/3'])).toBe(false);
+		expect(bulkIsWooRun(null, undefined, ['https://shop.example.com/wp-json/wp/v2/users/1', P(11)])).toBe(false);
+		expect(bulkIsWooRun(null, P(11) + '/variations/3', [])).toBe(false);
+		expect(bulkIsWooRun('shopify', 'gid://shopify/Product/1', ['gid://shopify/Product/1'])).toBe(false);
+		expect(bulkIsWooRun(null, undefined, [])).toBe(false);
+		expect(bulkIsWooRun(null, 'not a url', ['not a url'])).toBe(false);
+	});
+
+	it('keeps a field name\'s part whole up to the cap in monospace columns, a wide character counted twice', () => {
+		expect(bulkFieldPartWhole('a'.repeat(BULK_FIELD_PART_WHOLE_MAX))).toBe(true);
+		expect(bulkFieldPartWhole('a'.repeat(BULK_FIELD_PART_WHOLE_MAX + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\u5024'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2))).toBe(true);
+		expect(bulkFieldPartWhole('\u5024'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
+		expect(bulkFieldPartWhole('\uFF21'.repeat(BULK_FIELD_PART_WHOLE_MAX / 2 + 1))).toBe(false);
 	});
 
 	it('joins readable names, and shows a field of its own name with its hidden characters', () => {

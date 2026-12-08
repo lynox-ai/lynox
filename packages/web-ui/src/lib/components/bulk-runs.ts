@@ -851,11 +851,22 @@ export function bulkVisibleName(name: string): string {
 /** Above this length a key is not cut: a part per separator would cost a node each, without bound. */
 export const BULK_KEY_PARTS_MAX = 256;
 
-/** The longest part of a field's own name, in characters, that stays whole in its box (U-597): a column
- *  is at least as wide as such a part, so it never breaks inside. A longer part breaks where the line
- *  ends; held whole it would push the table past the screen. About the width a 390 px screen leaves the
- *  value column when the target's column gives up its room. */
+/** The widest part of a field's own name, in columns of the monospace font, that stays whole in its
+ *  box (U-597): a column is at least as wide as such a part, so it never breaks inside. A wider part
+ *  breaks where the line ends; held whole it would push the table past the screen. About the width a
+ *  390 px screen leaves the value column when the target's column gives up its room. */
 export const BULK_FIELD_PART_WHOLE_MAX = 24;
+
+/** Characters a monospace font draws two columns wide: East Asian wide and fullwidth forms, and emoji. */
+const WIDE_CHAR = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F300}-\u{1F64F}\u{1F900}-\u{1F9FF}\u{20000}-\u{3FFFD}]/u;
+
+/** Whether a part of a field's own name stays whole in its box: its width in monospace columns, a wide
+ *  character counted twice, is at most {@link BULK_FIELD_PART_WHOLE_MAX}. */
+export function bulkFieldPartWhole(part: string): boolean {
+	let width = 0;
+	for (const ch of part) width += WIDE_CHAR.test(ch) ? 2 : 1;
+	return width <= BULK_FIELD_PART_WHOLE_MAX;
+}
 
 /** A target key cut after each hyphen, dot and underscore, where it may break (U-341). A key longer
  *  than {@link BULK_KEY_PARTS_MAX} stays whole: in the table its column grows, in the list of what an
@@ -1268,11 +1279,14 @@ const WOOCOMMERCE_FIELD_KEYS: Readonly<Record<string, string>> = {
 	categories: 'bulk.field.woocommerce.categories',
 };
 
-/** Whether a run writes WooCommerce products: its list reads WooCommerce, or its target (the first
- *  the page has) is a WooCommerce product's address. WooCommerce runs on the shop's own host, so the
- *  host cannot tell. */
-export function bulkIsWooRun(listForm: string | null | undefined, key: string | undefined): boolean {
-	return listForm === 'woocommerce' || (key !== undefined && bulkWooProductId(key) !== null);
+/** Whether a run writes WooCommerce products: its list reads WooCommerce, or its probe is a WooCommerce
+ *  product's address, or every target the page has is one. A run that mixes products with other
+ *  resources of the shop keeps the raw names, so a label never stands for a field of something that is
+ *  not a product. WooCommerce runs on the shop's own host, so the host cannot tell. */
+export function bulkIsWooRun(listForm: string | null | undefined, probeKey: string | undefined, keys: readonly string[]): boolean {
+	if (listForm === 'woocommerce') return true;
+	if (probeKey !== undefined && bulkWooProductId(probeKey) !== null) return true;
+	return keys.length > 0 && keys.every((k) => bulkWooProductId(k) !== null);
 }
 
 /** The i18n key of a field's readable name on this host, or null: the field is then shown by its own
@@ -2221,7 +2235,9 @@ export function bulkRefusalSentence(
 	return { template: i18n.t(shopify ? 'bulk.invalid.verdict_refused' : 'bulk.invalid.verdict_refused_target'), rule };
 }
 
-/** {@link bulkRefusalSentence} as text: the field by its readable name, or the rule's own name. */
+/** {@link bulkRefusalSentence} as text: the field by its readable name, or the rule's own name. It
+ *  knows a Shopify store's names only; the run page names a WooCommerce run's fields through its own
+ *  field-name box. */
 export function bulkRefusalText(
 	detail: BulkRefusalDetail | undefined, shopify: boolean, host: string | null, i18n: BulkI18n,
 ): string | null {

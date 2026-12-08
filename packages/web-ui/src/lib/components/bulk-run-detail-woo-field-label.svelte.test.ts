@@ -120,6 +120,34 @@ describe('a WooCommerce run\'s field names', () => {
 		});
 	});
 
+	it('keeps the raw names on a run that writes a product and something else of the shop', async () => {
+		await inLocale('de', async () => {
+			targets = [written(WOO_KEY(11), ['name']), { ...written(`https://${HOST}/wp-json/wc/v3/products/categories/3`, ['name']), seq: 2 }];
+			await render();
+			expect(fieldNames()).toEqual(['name:', 'name:']);
+			expect(ownNames()).toEqual(['name', 'name']);
+		});
+	});
+
+	it('knows a run by its probe when the target the page has first is not a product', async () => {
+		await inLocale('de', async () => {
+			run = makeRun({ probe: { key: WOO_KEY(11), fields: ['regular_price'] } });
+			targets = [written(`https://${HOST}/wp-json/wc/v3/products/categories/3`, ['regular_price'])];
+			await render();
+			expect(fieldNames()).toEqual(['Regulärer Preis:']);
+		});
+	});
+
+	it('names the field in the list of markup a new value adds by the shop\'s name too', async () => {
+		await inLocale('de', async () => {
+			targets = [{ ...written(WOO_KEY(11), ['description']), markupChanges: [{ field: 'description', added: [{ kind: 'element', namespace: 'html', element: 'b', attributes: [], text: null, inTemplate: false }], removed: [] }] } as BulkTarget];
+			await render();
+			const markup = target.querySelector('[data-testid="bulk-markup"]');
+			expect(markup?.textContent).toContain('Beschreibung');
+			expect(markup?.textContent).not.toContain('description');
+		});
+	});
+
 	it('control: a run that is neither WooCommerce\'s nor Shopify\'s keeps the raw name in its box', async () => {
 		await inLocale('de', async () => {
 			targets = [written(`https://${HOST}/api/items/11`, ['regular_price'])];
