@@ -838,6 +838,24 @@ class PerApiRateLimiter {
     }
     return null;
   }
+
+  /**
+   * How long until a request to this hostname may go again: the time until every spent bucket
+   * refills, 0 when none is spent, null when no limit is registered. Each bucket is a fixed
+   * window that refills whole at `lastRefill + intervalMs` (see `check`), so that time is known.
+   * Reads only: it consumes no token and refills nothing.
+   */
+  freesInMs(hostname: string): number | null {
+    const buckets = this.buckets.get(hostname);
+    if (!buckets) return null;
+    const now = Date.now();
+    let wait = 0;
+    for (const bucket of buckets) {
+      if (bucket.tokens > 0) continue;
+      wait = Math.max(wait, bucket.lastRefill + bucket.intervalMs - now);
+    }
+    return Math.max(0, wait);
+  }
 }
 
 // ── Store ──
@@ -3430,6 +3448,12 @@ export class ApiStore {
   /** Check per-API rate limit for a hostname. Returns null if OK, or reason string. */
   checkRateLimit(hostname: string): string | null {
     return this.rateLimiter.check(hostname);
+  }
+
+  /** How long until the per-API rate limit for a hostname lets a request go: 0 when it does now,
+   *  null when the hostname has no limit. */
+  rateLimitFreesInMs(hostname: string): number | null {
+    return this.rateLimiter.freesInMs(hostname);
   }
 
   /** How many profiles are loaded. */

@@ -12,7 +12,7 @@ import {
 	PROMPT_ALLOWED_ATTR,
 	VALUE_SLOT,
 } from './prompt-markdown.js';
-import { VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS } from './value-box.js';
+import { VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS } from './value-box.js';
 
 /**
  * Two measurements, because the vectors split into two kinds and neither check
@@ -539,30 +539,38 @@ describe('ChatView wiring', () => {
 		const field = parse(fieldSource, { modern: true });
 		const inField = svelteNodes(field);
 		expect(inField.filter((n) => /^(HtmlTag|Component|Svelte|UseDirective|AttachTag|ImportExpression)/.test(n.type))).toEqual([]);
-		// One way to reuse markup, and only this: the field's own snippet for a segment, rendered in
-		// the head and in each line. Inside it, no way to markup either.
-		expect(inField.filter((n) => n.type === 'RenderTag').map((n) => code(fieldSource, n))).toEqual(['{@renderpart(seg)}', '{@renderpart(seg)}']);
+		// Two ways to reuse markup, and only these: the field's own snippet for a segment, rendered in
+		// the head and in each line, and inside it the snippet for a value's box, rendered with the
+		// frame's mark after it or alone. Inside the box's snippet, no way to markup; inside the
+		// segment's, none but the box.
+		expect(inField.filter((n) => n.type === 'RenderTag').map((n) => code(fieldSource, n))).toEqual(['{@renderbox(b.seg)}', '{@renderbox(b.seg)}', '{@renderpart(b)}', '{@renderpart(b)}']);
 		const snippets = inField.filter((n) => n.type === 'SnippetBlock');
-		expect(snippets.map((n) => code(fieldSource, n['expression']))).toEqual(['part']);
+		expect(snippets.map((n) => code(fieldSource, n['expression']))).toEqual(['box', 'part']);
 		expect(svelteNodes(snippets[0]!['body']).filter((n) => /^(HtmlTag|RenderTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
+		expect(svelteNodes(snippets[1]!['body']).filter((n) => /^(HtmlTag|Component|Svelte|UseDirective|AttachTag)/.test(n.type))).toEqual([]);
+		expect(svelteNodes(snippets[1]!['body']).filter((n) => n.type === 'RenderTag').map((n) => code(fieldSource, n))).toEqual(['{@renderbox(b.seg)}', '{@renderbox(b.seg)}']);
 		// Its markup as a whole, classes included: every line and the head shown as text, none
 		// clipped or left out, none hidden but a pair of the frame's marks a value's box holds and a
 		// quoted value's escapes, both for a screen reader and a copy (`VALUE_MARK_CLASS`), no further
 		// element or attribute, no stylesheet of its own. White space takes room and wraps
 		// (`break-spaces`): a run of it cannot hang unseen at a line's end and push the rest of a
 		// value onto a line that reads as its own.
+		// Inside a piece a hyphen stands with the character after it in an element that does not wrap,
+		// as text, so no line of a value ends right after a hyphen. A mark of the frame right after a
+		// box stands with it in one row (`VALUE_TAIL_CLASS`), as text.
 		// A change here is a change to the boundary and is made on purpose, by updating this line.
 		const markup = (field.fragment.nodes as unknown as SvelteNode[])
 			.filter((n) => n.type !== 'Comment' && !(n.type === 'Text' && !String(n['data']).trim()))
 			.map((n) => code(fieldSource, n)).join('');
-		expect(markup).toBe("{#snippetpart(seg:BoxedSegment)}{#ifseg.kind==='value'}<bdidata-prompt-valuedata-foreign-valuedir='ltr'class={VALUE_BOX_CLASS}>{#ifseg.marks?.open}<spanclass={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#eachvalueBoxRuns(seg.text)asrun,r(r)}{#ifrun.kind==='space'}{run.text}{:else}{#eachrun.piecesaspiece,p(p)}{#ifp>0}<wbr/>{/if}<spanclass={VALUE_PIECE_CLASS}>{#eachpieceParts(piece,seg.quoted===true)aspp,k(k)}{#ifpp.hidden}<spanclass={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{pp.text}{/if}{/each}</span>{/each}{/if}{/each}{#ifseg.marks?.close}<spanclass={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{:else}{seg.text}{/if}{/snippet}<divdata-prompt-questionclass='relativeflexmin-h-0min-w-0flex-1flex-coltext-smtext-text-mutedfont-sansleading-relaxed'>{#ifhead.length>0}<divdata-prompt-headclass='shrink-0[white-space:break-spaces][overflow-wrap:anywhere]'>{#eachheadasseg,i(i)}{@renderpart(seg)}{/each}</div>{/if}<divclass='relativeflexmin-h-0flex-1flex-col'><predata-prompt-fieldbind:this={field}onscroll={schedule}class='relativemin-h-0flex-1max-h-64overflow-y-autoscrollbar-thin[white-space:break-spaces]font-sans[overflow-wrap:anywhere]'>{#eachlinesasline,i(i)}<spandata-prompt-lineclass='block'>{#ifline.length===0}<br/>{:else}{#eachlineasseg,j(j)}{@renderpart(seg)}{/each}{/if}</span>{/each}</pre>{#ifbelow>0}<divdata-prompt-fadebind:this={fade}class='pointer-events-noneabsoluteinset-x-0bottom-0h-8bg-gradient-to-tfrom-bg-subtleto-transparent'></div>{/if}</div>{#ifbelow>0}<divclass='flexshrink-0justify-endpt-1'><buttondata-prompt-read-moretype='button'onclick={readOn}class='whitespace-nowraprounded-[var(--radius-sm)]borderborder-borderbg-bgpx-2py-0.5text-xstext-text-mutedhover:text-text'>{label}<spanaria-hidden='true'>↓</span></button></div>{/if}</div>");
+		expect(markup).toBe("{#snippetbox(seg:BoxedSegment)}<bdidata-prompt-valuedata-foreign-valuedir='ltr'class={VALUE_BOX_CLASS}>{#ifseg.marks?.open}<spanclass={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#eachvalueBoxRuns(seg.text)asrun,r(r)}{#ifrun.kind==='space'}{run.text}{:else}{#eachrun.piecesaspiece,p(p)}{#ifp>0}<wbr/>{/if}<spanclass={VALUE_PIECE_CLASS}>{#eachpieceParts(piece,seg.quoted===true)aspp,k(k)}{#ifpp.hidden}<spanclass={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#eachhyphenGlued(pp.text)asg,h(h)}{#ifg.glued}<spandata-hyphen-gluedclass='whitespace-nowrap'>{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#ifseg.marks?.close}<spanclass={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippetpart(b:TailedSegment)}{#ifb.seg.kind==='value'}{#ifb.tail!==''}<spandata-value-tailclass={VALUE_TAIL_CLASS}>{@renderbox(b.seg)}{b.tail}</span>{:else}{@renderbox(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}<divdata-prompt-questionclass='relativeflexmin-h-0min-w-0flex-1flex-coltext-smtext-text-mutedfont-sansleading-relaxed'>{#ifhead.length>0}<divdata-prompt-headclass='shrink-0[white-space:break-spaces][overflow-wrap:anywhere]'>{#eachboxedTails(head)asb,i(i)}{@renderpart(b)}{/each}</div>{/if}<divclass='relativeflexmin-h-0flex-1flex-col'><predata-prompt-fieldbind:this={field}onscroll={schedule}class='relativemin-h-0flex-1max-h-64overflow-y-autoscrollbar-thin[white-space:break-spaces]font-sans[overflow-wrap:anywhere]'>{#eachlinesasline,i(i)}<spandata-prompt-lineclass='block'>{#ifline.length===0}<br/>{:else}{#eachboxedTails(line)asb,j(j)}{@renderpart(b)}{/each}{/if}</span>{/each}</pre>{#ifbelow>0}<divdata-prompt-fadebind:this={fade}class='pointer-events-noneabsoluteinset-x-0bottom-0h-8bg-gradient-to-tfrom-bg-subtleto-transparent'></div>{/if}</div>{#ifbelow>0}<divclass='flexshrink-0justify-endpt-1'><buttondata-prompt-read-moretype='button'onclick={readOn}class='whitespace-nowraprounded-[var(--radius-sm)]borderborder-borderbg-bgpx-2py-0.5text-xstext-text-mutedhover:text-text'>{label}<spanaria-hidden='true'>↓</span></button></div>{/if}</div>");
 		expect(field.css).toBeNull();
 		// The head's value box takes its classes from the module every question's box shares; they are
 		// pinned here too, so the boundary cannot change through that module unseen.
-		expect([VALUE_BOX_CLASS, VALUE_PIECE_CLASS, VALUE_MARK_CLASS]).toEqual([
+		expect([VALUE_BOX_CLASS, VALUE_PIECE_CLASS, VALUE_MARK_CLASS, VALUE_TAIL_CLASS]).toEqual([
 			'rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 box-decoration-clone font-mono inline-block max-w-full [overflow-wrap:anywhere]',
 			'inline-block max-w-full break-all',
 			'sr-only',
+			'text-nowrap *:text-wrap *:max-w-[calc(100%-1.5em)]!',
 		]);
 		// What it shows are the props as given: nothing in the script derives or reassigns them.
 		expect(inField.filter((n) => n.type === 'VariableDeclarator' && code(fieldSource, n).includes('$props(')).map((n) => code(fieldSource, n)))
@@ -571,7 +579,7 @@ describe('ChatView wiring', () => {
 		expect(inField.filter((n) => (n.type === 'VariableDeclarator' && !code(fieldSource, n).includes('$props(') && names(n['id'] as SvelteNode).some((x) => x === 'head' || x === 'lines'))
 			|| (n.type === 'AssignmentExpression' && names(n['left'] as SvelteNode).some((x) => x === 'head' || x === 'lines')))).toEqual([]);
 		expect(inField.filter((n) => n.type === 'ImportDeclaration').map((n) => (n['source'] as SvelteNode)['value']).sort())
-			.toEqual(['../i18n.svelte.js', '../utils/pipeline-status.js', '../utils/prompt-head.js', '../utils/value-box.js', 'svelte']);
+			.toEqual(['../i18n.svelte.js', '../utils/pipeline-status.js', '../utils/prompt-head.js', '../utils/value-box.js', '../utils/value-breaks.js', 'svelte']);
 		// Every DOM call is named, none is computed, and no property is written: a
 		// way to markup (innerHTML, setHTMLUnsafe, a parser) cannot slip in under a known name.
 		const members = inField.filter((n) => n.type === 'MemberExpression');

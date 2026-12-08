@@ -159,6 +159,25 @@ describe('Engine — bulk runs switched live', () => {
     expect(engine.getBulkLedger(), 'and back on').not.toBeNull();
   });
 
+  it('after a boot without the flag on a pool tier, bulk runs read as off by the lynox team; the owner\'s false reads as the owner\'s', async () => {
+    const dir = dataDir({});
+    managedTier();
+    const engine = await boot();
+    expect(engine.getBulkLedger()).toBeNull();
+    expect(engine.getBulkLedgerSwitchedOff()).not.toBeNull();
+    expect(engine.bulkOffByOperator()).toBe(true);
+    writeConfig(dir, { bulk_runs_enabled: false });
+    await engine.reloadUserConfig();
+    expect(engine.bulkOffByOperator()).toBe(false);
+  });
+
+  it('a self-hosted instance with bulk runs off never reads as off by the lynox team', async () => {
+    dataDir({ bulk_runs_enabled: false });
+    const engine = await boot();
+    expect(engine.getBulkLedger()).toBeNull();
+    expect(engine.bulkOffByOperator()).toBe(false);
+  });
+
   it('on a managed pool tier without the flag the owner\'s true opens nothing', async () => {
     dataDir({ bulk_runs_enabled: true });
     managedTier();

@@ -137,6 +137,9 @@ export interface BudgetNoteRef {
   cap: 'daily' | 'monthly' | 'unknown';
   limitUSD?: number;
   spentUSD?: number;
+  /** The cap that stopped the run is the owner's own value, below the ceiling the environment
+   *  sets: the chat names it as the owner's own and where to change it. */
+  own?: boolean;
 }
 
 export interface RenderedMessage {
@@ -186,6 +189,7 @@ export function parseBudgetRef(v: unknown): BudgetNoteRef | null {
   const spentUSD = amount(r['spentUSD']);
   if (limitUSD !== undefined) ref.limitUSD = limitUSD;
   if (spentUSD !== undefined) ref.spentUSD = spentUSD;
+  if (r['own'] === true) ref.own = true;
   return ref;
 }
 
@@ -468,8 +472,10 @@ export function projectMessages(
     // role === 'assistant'
     // B-full failure note: a display-only assistant row whose content is a
     // structured marker. Emit it as `note` (localized client-side) rather than
-    // running it through the normal text/block projection.
-    const note = parseDisplayNote(r.content_json);
+    // running it through the normal text/block projection. Only a display-only row is read as a
+    // note: the engine writes every note that way (`appendDisplayNotes`), and an ordinary
+    // answer row is never read as a note, whatever its content looks like.
+    const note = r.display_only === 1 ? parseDisplayNote(r.content_json) : null;
     if (note) {
       out.push({ seq: r.seq, role: 'assistant', content: '', note, created_at: r.created_at });
       continue;

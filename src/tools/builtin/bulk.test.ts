@@ -12,6 +12,7 @@ import { BULK_MAX_TARGETS, readBulkImage } from '../../core/bulk-plan.js';
 import { setTenantWorkspace, clearTenantWorkspace } from '../../core/workspace.js';
 import type { IAgent, MemoryScopeRef } from '../../types/index.js';
 import { TEST_STAMP } from '../../../tests/helpers/row-stamp.js';
+import { RUN_SHM_ENV } from '../../../scripts/test-run-tmpdir.js';
 
 /**
  * Acceptance for the dry-run slice of PRD bulk-changes-reversible (§7 a, §3.2):
@@ -62,8 +63,18 @@ function runIdOf(result: string): string {
   return m[1]!;
 }
 
+/**
+ * Each test's directory goes on the run's tmpfs root when the suite made one (`RUN_SHM_ENV`,
+ * scripts/test-run-tmpdir.ts), otherwise under `tmpdir()` as before. Opening and closing the two
+ * SQLite files fsyncs them, and on a busy disk one such call took over 10 s, past the hook limit;
+ * on tmpfs it costs nothing. The tests here are about planning, not about what survives on a disk.
+ */
+function testDir(): string {
+  return mkdtempSync(join(process.env[RUN_SHM_ENV] ?? tmpdir(), 'lynox-bulk-'));
+}
+
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), 'lynox-bulk-')));
+  dir = realpathSync(testDir());
   ws = join(dir, 'workspace');
   mkdirSync(ws);
   setTenantWorkspace(ws);
@@ -73,10 +84,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearTenantWorkspace();
-  engineDb.close();
-  store.close();
-  rmSync(dir, { recursive: true, force: true });
+  try {
+    clearTenantWorkspace();
+    engineDb.close();
+    store.close();
+  } finally {
+    // Even when a close throws: on tmpfs a directory left behind holds memory until the run ends.
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe('bulk_plan over workspace files', () => {

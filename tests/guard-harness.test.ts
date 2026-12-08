@@ -508,7 +508,10 @@ function ciGateNames(): { names: Set<string>; paths: string[] } {
 // jobs run, it does not judge the change, and it cannot fail a pull request on its own.
 // `canary-version.sh` computes the semver a canary image is named with (canary-build.yml); it builds
 // a tag, it does not judge the change. Its own tests are in tests/canary-version.test.ts.
-const NON_GATE = new Set(['scripts/smoke-local.sh', 'scripts/ci-docs-only.sh', 'scripts/canary-version.sh']);
+// `main-version-watch.sh` runs once a day on main (main-version-watch.yml) and reports to an issue;
+// it never runs on a pull request and cannot fail one. Its own tests are in
+// tests/main-version-watch.test.ts.
+const NON_GATE = new Set(['scripts/smoke-local.sh', 'scripts/ci-docs-only.sh', 'scripts/canary-version.sh', 'scripts/main-version-watch.sh']);
 
 describe('gate coverage', () => {
   it('every gate step in lefthook.yml has an entry — whatever it is written in', () => {

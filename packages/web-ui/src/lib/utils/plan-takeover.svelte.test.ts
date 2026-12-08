@@ -534,3 +534,17 @@ describe('Run now\'s toast: whose access ended, where no box can be drawn', () =
 		expect(pausedWhoText(['ida@example.invalid'])).toBe('ida@example.invalid');
 	});
 });
+
+describe('a person a person erasure took the address of (engine sends no address)', () => {
+	it('is named "gelöschte Person" in the box where the address stood, in the notice, the dialog and the toast', () => {
+		const notice = markedNotices([{ title: 'Wochenreport', paused_ended: [{ email: '', reason: 'revoked', ends_at: '2026-01-01T00:00:00.000Z', warned: false }] }], fmt)[0]!;
+		expect(notice).toContain(shownValue('gelöschte Person'));
+		const lines = markedLines(preview({ members: [{ name: '', roles: ['created'], ended: true, reason: 'revoked' }], connections: [{ id: 'c', profile: 'CRM', provider: 'crm.example', account: 'x', by: '' }] }), fmt);
+		const text = lines.map((l) => l.text).join('\n');
+		expect(text).toContain(shownValue('gelöschte Person'));
+		expect(text).not.toContain('~');
+		expect(pausedWhoText([''])).toBe('gelöschte Person');
+		setLocale('en');
+		expect(pausedWhoText(['', 'ida@x.ch'])).toBe('deleted person, ida@x.ch');
+	});
+});

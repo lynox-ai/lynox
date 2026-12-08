@@ -112,7 +112,7 @@
 	import { scheduledTaskTurn } from '../utils/scheduled-task-turn.js';
 	import { getToolIcon } from '../utils/tool-icons.js';
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
-	import { formatCountdown } from '../utils/time.js';
+	import { promptExpiry } from '../utils/time.js';
 	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS } from '../utils/tool-call-label.js';
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
 	import { isPipelineRunning, prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
@@ -802,13 +802,17 @@
 		if (!p?.timeoutMs || !p.receivedAt) { promptSecondsLeft = null; return; }
 		const update = () => {
 			const elapsed = Date.now() - p.receivedAt!;
-			const left = Math.max(0, Math.ceil((p.timeoutMs! - elapsed) / 1000));
+			// Rounded down: the card never says more time than there is.
+			const left = Math.max(0, Math.floor((p.timeoutMs! - elapsed) / 1000));
 			promptSecondsLeft = left;
 		};
 		update();
 		const timer = setInterval(update, 1000);
 		return () => clearInterval(timer);
 	});
+
+	/** What the card says about that time: nothing with an hour or more left. */
+	const promptExpiryShown = $derived(promptSecondsLeft !== null ? promptExpiry(promptSecondsLeft) : null);
 
 	// Secret prompt state
 	let secretValue = $state('');
@@ -2544,15 +2548,15 @@
 			{/if}
 			<!-- A hold_exhausted note's code carries the whole sentence; its detail is the engine's English copy of it. -->
 			{#if note.detail && note.code !== 'hold_exhausted' && refusedSentence === undefined && budgetLines}
-				<!-- A capped message's note says it in the reader's words; the engine's English
-				     sentence is for debugging and waits behind Details. -->
+				<!-- A capped message's note says it in the reader's words; the engine's sentence
+				     names the amounts again and waits behind Details. -->
 				<details class="mt-1" data-budget-details>
 					<summary class="cursor-pointer text-[11px] text-text-subtle/80">{t('chat.note.budget.details')}</summary>
-					<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words" lang="en">{note.detail}</div>
+					<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{note.detail}</div>
 				</details>
 			{:else if note.detail && note.code !== 'hold_exhausted' && refusedSentence === undefined}
-				<!-- A blocked run's reason is the engine's English sentence. -->
-				<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words" lang={note.code === 'run_blocked' ? 'en' : undefined}>{note.detail}</div>
+				<!-- A blocked run's reason is the engine's sentence, in the instance's language. -->
+				<div class="mt-1 font-mono text-[11px] text-text-subtle/60 break-words">{note.detail}</div>
 			{/if}
 		</div>
 	</div>
@@ -3050,7 +3054,7 @@
 								{userText}
 							{/if}
 							{#if msg.failed}
-								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-danger/70 mt-1">{t(msg.noResponse ? 'chat.send_no_response' : 'chat.send_failed')}</span>
+								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-danger/70 mt-1">{t(msg.noResponse || msg.sendUnconfirmed ? 'chat.send_no_response' : 'chat.send_failed')}</span>
 							{:else if msg.held}
 								<span class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-widest text-text-subtle mt-1">{t('chat.send_held')}</span>
 							{:else if msg.queued}
@@ -3748,8 +3752,10 @@
 					</div>
 					{/if}
 					<div class="flex items-center gap-1.5 shrink-0 self-start">
-						{#if promptSecondsLeft !== null && promptSecondsLeft !== undefined}
-							<span class="text-[11px] font-mono tabular-nums {promptSecondsLeft < 60 ? 'text-warning' : 'text-text-subtle'}" title={t('chat.prompt_timeout_left')}>{formatCountdown(promptSecondsLeft)}</span>
+						<!-- Only when it matters (under an hour), in words; no aria-live, so a screen reader is
+						     not told every tick. -->
+						{#if promptExpiryShown}
+							<span class="text-[11px] tabular-nums {promptExpiryShown.key === 'chat.prompt_expires_s' ? 'text-warning' : 'text-text-subtle'}" data-prompt-expiry>{tf(promptExpiryShown.key, { n: String(promptExpiryShown.n) })}</span>
 						{/if}
 						{#if !isPermissionGuard && !isDeepConsent && !toolConsent}
 							<button onclick={() => answerPrompt('__dismissed__')} class="p-1.5 rounded text-text-subtle hover:text-text hover:bg-bg-muted transition-colors" aria-label={t('chat.dismiss')}>
@@ -4337,6 +4343,26 @@
 {/if}
 
 <style>
+	/* A link in the permission prompt must read as one at a glance, beside an address shown as text
+	   with its "not checked" note: the accent colour and an opaque underline (the colour alone sits
+	   too close to the text), two pixels on hover. Bold words inside it keep the link's colour. The
+	   same look as a link in a chat answer (MarkdownRenderer). */
+	div[data-prompt-markdown] :global(a[href]) {
+		color: var(--color-accent-text);
+		text-decoration-line: underline;
+		text-decoration-thickness: 1px;
+		text-decoration-color: currentColor;
+		text-underline-offset: 2px;
+	}
+
+	div[data-prompt-markdown] :global(a[href]:hover) {
+		text-decoration-thickness: 2px;
+	}
+
+	div[data-prompt-markdown] :global(a[href] strong) {
+		color: inherit;
+	}
+
 	/* On touch devices (no hover capability), reveal hover-only action buttons
 	   like the per-message copy + speak controls. Without this, the
 	   `opacity-0 group-hover/copy:opacity-100` Tailwind pattern leaves them

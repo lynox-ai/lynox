@@ -265,7 +265,7 @@ describe('a tool\'s own confirmation', () => {
 		field.value = 'ja';
 		field.dispatchEvent(new Event('input', { bubbles: true }));
 		await settle();
-		expect(target.querySelector('[data-consent-typed]')?.textContent).toBe('Diese Frage beantwortest du mit ihren Knöpfen. Dein Text bleibt hier, bis du geantwortet hast.');
+		expect(target.querySelector('[data-consent-typed]')?.textContent).toBe('Antworte mit den Knöpfen. Dein Text bleibt hier.');
 		expect(replies).toEqual([]);
 	});
 
@@ -311,7 +311,7 @@ describe('a tool\'s own confirmation', () => {
 			await settle();
 			expect(replies, 'nothing was answered').toEqual([]);
 			expect(target.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(typed);
-			expect(target.querySelector('[data-consent-typed]')?.textContent).toBe('Diese Frage beantwortest du mit ihren Knöpfen. Dein Text bleibt hier, bis du geantwortet hast.');
+			expect(target.querySelector('[data-consent-typed]')?.textContent).toBe('Antworte mit den Knöpfen. Dein Text bleibt hier.');
 			expect(target.querySelector('[data-prompt-kind="permission"]')).not.toBeNull();
 		});
 	}

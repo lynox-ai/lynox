@@ -53,6 +53,7 @@ import ts from 'typescript';
 import { BULK_MAX_TARGETS } from './bulk-plan.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
+import { EXPORT_TABLES } from './export-tables.js';
 
 /** A connection that asked for and was granted `write_products`, confirmed under the current
  *  customer text: every field of a Shopify run is covered. */
@@ -262,6 +263,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
       return { id: 'fixture', grantId: 'grant-1' };
     },
     rateLimit: () => null,
+    rateLimitFreesInMs: () => null,
     scan,
     connectedAccount: () => true,
     recordRead: null,
@@ -385,6 +387,24 @@ describe('reading a store\'s product list narrowed by a filter', () => {
     const started = ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! });
     if (!started.ok) throw new Error(started.reason);
   }
+
+  it('a loop that no longer holds its trigger\'s run lease does not close the store\'s list it read, and says it was displaced', async () => {
+    groups();
+    const id = startedList(filtered({ vendor: 'Acme', product_type: 'Tee' }));
+    const out = await runBulkPreview(id, deps({ underLease: () => false }));
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)).toMatchObject({ phase: 'planned', haltReason: null });
+    expect(ledger.getListRun(id)!.state).toBe('pending');
+  });
+
+  it('a loop that holds the lease closes the store\'s list with the write it handed the lease', async () => {
+    groups();
+    const id = startedList(filtered({ vendor: 'Acme', product_type: 'Tee' }));
+    const seen: Array<string | null> = [];
+    const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; } }));
+    expect(out.status).toBe('done');
+    expect(seen).toEqual([null, BULK_HALT_REASONS.listed]);
+  });
 
   it('is stored under the filtered form, and sends the filter in $q of every page and every grant', async () => {
     groups();
@@ -745,6 +765,30 @@ describe('reading a store\'s product list narrowed by a filter', () => {
     expect(s.requests).toEqual([]);
   });
 
+  it('a loop that no longer holds its trigger\'s run lease writes no halt on a withdrawn source and says it was displaced', async () => {
+    groups();
+    const id = planned(filtered({ vendor: 'Acme' }));
+    storedAs(id, { ...filtered({ vendor: 'Acme' }), filters: { tag: 'Acme' } });
+    start(id);
+    const out = await runBulkPreview(id, deps({ underLease: () => false }));
+    expect(out).toMatchObject({ status: 'halted', displaced: true });
+    expect(ledger.getStatus(id)!.haltReason).toBeNull();
+    expect(minted).toEqual([]);
+    expect(s.requests).toEqual([]);
+  });
+
+  it('a loop that holds the lease halts a withdrawn source with the write it handed the lease', async () => {
+    groups();
+    const id = planned(filtered({ vendor: 'Acme' }));
+    storedAs(id, { ...filtered({ vendor: 'Acme' }), filters: { tag: 'Acme' } });
+    start(id);
+    const seen: Array<string | null> = [];
+    const out = await runBulkPreview(id, deps({ underLease: (write) => { seen.push(ledger.getStatus(id)!.haltReason); write(); seen.push(ledger.getStatus(id)!.haltReason); return true; } }));
+    expect(out.status).toBe('halted');
+    expect(out.displaced).toBeUndefined();
+    expect(seen).toEqual([null, BULK_HALT_REASONS.listFilterWithdrawn]);
+  });
+
   it('is refused by an engine from before the filter, which read a shopify source as every product', () => {
     // isOfferedListSource as it stood before the filtered form, verbatim but for the import names:
     // the filtered form is neither `shopify` nor a list form of its own, so the old engine halts.
@@ -836,6 +880,20 @@ describe('reading a listed store\'s before-images', () => {
     expect((await runBulkPreview(id, deps())).status).toBe('halted');
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.shopInactive);
     expect(s.requests).toHaveLength(1);
+  });
+
+  // An external run never creates (see bulk-external-apply.test.ts, „an external run never
+  // creates“): a listed product the store no longer has when it is read is refused, not planned
+  // as a product to add, so no undo of the run can remove one.
+  it('refuses a listed product the store no longer has when it is read, rather than planning a create', async () => {
+    const id = await listed(3);
+    s.productAnswer = (g) => (g === gid(20) ? { data: { product: null } } : undefined);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    const rows = engineDb.getDb().prepare('SELECT seq, change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id);
+    expect(rows).toEqual([
+      { seq: 0, change: 'update', error: null }, { seq: 1, change: 'invalid', error: 'not_found' }, { seq: 2, change: 'update', error: null },
+    ]);
+    expect(ledger.getStatus(id)!.changes.create).toBe(0);
   });
 });
 
@@ -2753,6 +2811,21 @@ describe('a judged Shopify run', () => {
     }
   });
 
+  it('passes on that its read found its loop no longer holding the trigger\'s run lease, and writes no halt', async () => {
+    fill(2);
+    vi.stubEnv(FLAG, '1');
+    try {
+      const id = await judgedRun();
+      expect(ledger.listUnread(id).length).toBeGreaterThan(0);
+      const read = { status: 'halted' as const, displaced: true as const, summary: 'Bulk preview stopped.' };
+      const out = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => read });
+      expect(out).toMatchObject({ status: 'halted', displaced: true });
+      expect(ledger.getStatus(id)!.haltReason).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // PRD shopify-preset §21.2 item 5 (N6): the canonical form re-escapes text and can be longer than
   // the raw verdict the schema bounded; it is what is stored and sent, so it is bounded again.
   it('leaves out a description whose canonical form is longer than the rule\'s bound, and keeps one that fits', async () => {
@@ -3376,6 +3449,7 @@ describe('shopifyProductWriteAccess', () => {
 // People know a product by its title. The preview keeps the title the store answered its read
 // with, encrypted like the before-image, and the targets route shows it; nothing else writes it.
 describe('a product target\'s title', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
   async function previewed(src: BulkListSource = source()): Promise<string> {
     const id = startedList(src);
     await runBulkPreview(id, deps());
@@ -3402,6 +3476,26 @@ describe('a product target\'s title', () => {
     const id = await previewed(source({ title: 'Neuer Name' }));
     expect(ledger.getPreview(id).map((t) => t.title)).toEqual(['T1', 'T2']);
     expect(ledger.getPreview(id).map((t) => (t.after as Record<string, unknown>)['title'])).toEqual(['Neuer Name', 'Neuer Name']);
+  });
+
+  it('is in a column the export map lists as encrypted, as is every column the run encrypts', async () => {
+    fill(2);
+    await previewed();
+    const listed = EXPORT_TABLES['engine.db'].include;
+    const db = engineDb.getDb();
+    // Every column of the ledger's tables that holds a value as the store encrypts it, as written by
+    // the run above: the map is what migration and the keyless check read, so none may be missing.
+    const holding: string[] = [];
+    for (const table of ['bulk_runs', 'bulk_targets']) {
+      const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+      for (const col of cols) {
+        const n = (db.prepare(`SELECT count(*) AS n FROM ${table} WHERE typeof("${col}") = 'text' AND "${col}" GLOB 'enc:*'`).get() as { n: number }).n;
+        if (n > 0) holding.push(`${table}.${col}`);
+      }
+    }
+    expect(holding).toContain('bulk_targets.target_title');
+    const unlisted = holding.filter((tc) => { const [t, c] = tc.split('.') as [string, string]; return !(listed[t]?.encrypted ?? []).includes(c); });
+    expect(unlisted).toEqual([]);
   });
 
   it('stays NULL where the store answered none, and an empty title is not stored either', async () => {

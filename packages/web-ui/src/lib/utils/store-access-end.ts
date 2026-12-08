@@ -20,6 +20,8 @@ export interface StoreAccessProfile {
 	store_access_ends?: StoreAccessEnd | undefined;
 	oauth_grant?: { state?: unknown } | undefined;
 	reader_may_connect?: boolean | undefined;
+	/** Why the engine would refuse a reconnect after the sign-in, whatever it carries (`storeConnectOff`). */
+	connect_off?: 'self_hosted' | 'switched_off' | undefined;
 }
 
 export type StoreAccessShown = { kind: 'soon' | 'ended'; profileId: string; host: string; date: string; mayConnect: boolean };

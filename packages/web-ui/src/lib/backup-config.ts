@@ -1,3 +1,5 @@
+import type { LoadFailureSink } from './load-failed.js';
+
 /**
  * The two backup keys this view actually controls, and the projection that
  * keeps a save from touching anything else.
@@ -66,16 +68,17 @@ export function retentionChangeFromNever(input: unknown, badInput = false): Rete
 }
 
 /**
- * Read the backup settings, or `null` when they could not be read. Never rejects. A view must not
- * fall back to defaults on `null`: an editable form showing defaults would let a save overwrite the
- * real settings with values the user never saw.
+ * Read the backup settings, or `null` when they could not be read, with why handed to `failed`.
+ * Never rejects. A view must not fall back to defaults on `null`: an editable form showing defaults
+ * would let a save overwrite the real settings with values the user never saw.
  */
-export async function fetchBackupConfig(apiBase: string): Promise<BackupConfigFields | null> {
+export async function fetchBackupConfig(apiBase: string, failed?: LoadFailureSink): Promise<BackupConfigFields | null> {
 	try {
 		const res = await fetch(`${apiBase}/config`);
-		if (!res.ok) return null;
+		if (!res.ok) { failed?.(res.status); return null; }
 		return pickBackupConfig((await res.json()) as BackupConfigFields);
-	} catch {
+	} catch (e) {
+		failed?.(e);
 		return null;
 	}
 }
@@ -93,6 +96,8 @@ export type RestoreOutcome =
 	| { kind: 'running' }
 	/** A migration import is running on the engine (`import_in_progress`): this restore was not started. */
 	| { kind: 'import_running' }
+	/** The restore lock is held by a process the engine cannot check (`restore_lock_unchecked`): waiting does not end it. */
+	| { kind: 'lock_unchecked' }
 	| { kind: 'failed'; error: string | undefined };
 
 /**
@@ -113,6 +118,7 @@ export async function requestRestore(apiBase: string, backupId: string, allowUnv
 	if (data.code === 'unverified_backup' && !allowUnverified) return { kind: 'ask', reason: data.error ?? '', mismatch: data.provenance === 'mismatch' };
 	if (data.code === 'restore_in_progress') return { kind: 'running' };
 	if (data.code === 'import_in_progress') return { kind: 'import_running' };
+	if (data.code === 'restore_lock_unchecked') return { kind: 'lock_unchecked' };
 	return { kind: 'failed', error: data.error };
 }
 

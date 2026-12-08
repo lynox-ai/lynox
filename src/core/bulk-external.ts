@@ -31,7 +31,7 @@ import { assertHostPolicy, fetchPinned, StoreRequestRefusedError, type HostPolic
 import type { StorePass } from './store-pass.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
 import { urlScanForms } from './url-scan-forms.js';
-import { BulkRedirectError, BulkSecretError, BulkWriterHalt, type TargetWriter } from './bulk-apply.js';
+import { BulkRedirectError, BulkSecretError, BulkWriterHalt, BulkWriterStopped, type TargetWriter } from './bulk-apply.js';
 import { isMailProviderTarget } from './bulk-mail-targets.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { BULK_HALT_REASONS, BULK_REQUEST_TIMEOUT_MS } from './bulk-ledger.js';
@@ -57,8 +57,9 @@ export type ExternalRead =
   | { kind: 'refused' }
   /** A 5xx, a timeout or a network error. */
   | { kind: 'failed' }
-  /** 401/403: the host did not accept the credential the engine attached. */
-  | { kind: 'unauthorized' }
+  /** 401/403: the host did not accept the credential the engine attached — or, for a 403, did
+   *  not let it at this target; the answer does not say which. `status` marks the 403. */
+  | { kind: 'unauthorized'; status?: 403 }
   /** A store connection whose token expires has to be connected again (`store-token-refresh.ts`). */
   | { kind: 'reconnect'; why: 'ended' | 'client-misnamed' }
   /**
@@ -78,8 +79,9 @@ export type ExternalRead =
   | { kind: 'not_granted' }
   /** The address or the body looked like it carries a secret; nothing was sent. */
   | { kind: 'secret' }
-  /** The profile's own rate limit is spent; nothing was sent. */
-  | { kind: 'rate_limited' }
+  /** The profile's own rate limit is spent; nothing was sent. `ms`: how long until the limit lets
+   *  a request go again, where the limit can tell. */
+  | { kind: 'rate_limited'; ms?: number }
   /** 429: wait this long (capped) before the next request to the host. */
   | { kind: 'retry_after'; ms: number }
   /** A read of a run a delegated session planned whose trail row could not be written: not sent. */
@@ -93,8 +95,13 @@ export type ExternalRead =
 
 /** Longest a `Retry-After` is honoured for within one tick (plan §6 Q3(c)). */
 export const BULK_RETRY_AFTER_CAP_MS = 60_000;
-/** How long an external write waits on a spent profile rate limit before failing the target. */
+/** How long an external write waits on a spent profile rate limit that cannot say when it frees
+ *  up, or frees up later than {@link BULK_RETRY_AFTER_CAP_MS}, before failing the target. */
 const PROFILE_LIMIT_WAIT_MS = 1_000;
+/** How often a writer's pause reads the owner's stop: the longest a stop waits on a pause. */
+export const BULK_PAUSE_STOP_CHECK_MS = 1_000;
+/** Added to a profile limit's own refill time, so the request after the wait finds it refilled. */
+const PROFILE_REFILL_MARGIN_MS = 50;
 /** One request's own deadline; defined with the claim bound derived from it. */
 export { BULK_REQUEST_TIMEOUT_MS };
 
@@ -331,6 +338,9 @@ export interface ExternalClientDeps {
   attach: (url: string, headers: Record<string, string>, method: string, out?: { pass?: StorePass | undefined; renew?: (() => Promise<StoreRefreshOutcome>) | undefined; reconnect?: 'ended' | 'client-misnamed' | undefined; refusal?: StoreAttachRefusal | undefined }) => Promise<AttachedConnection | null>;
   /** The profile's own rate limit: null when a request may go, else it may not. */
   rateLimit: (hostname: string) => string | null;
+  /** How long until that limit lets a request go again: 0 when it does now, null when the host has
+   *  none. Required, so no writer is built that fails a target on a limit about to refill. */
+  rateLimitFreesInMs: (hostname: string) => number | null;
 
   /**
    * The secret-pattern scan `http_request` runs on what it sends (`detectSecretInContent`):
@@ -517,7 +527,10 @@ export function externalClient(deps: ExternalClientDeps): ExternalClient {
     }
     status.renew = attached.renew;
     if (gateReading(method, headers, url, payload) !== readBeforeAttach) return { kind: 'no_credential' };
-    if (deps.rateLimit(hostname) !== null) return { kind: 'rate_limited' };
+    if (deps.rateLimit(hostname) !== null) {
+      const ms = deps.rateLimitFreesInMs(hostname);
+      return ms === null ? { kind: 'rate_limited' } : { kind: 'rate_limited', ms };
+    }
     // Last before it leaves, so the row stands for a request that is sent.
     if ((isReadMethod(method) || (graphql !== undefined && graphql.writes !== true)) && deps.recordRead !== null && !deps.recordRead(url, graphql?.detail)) return { kind: 'unrecorded' };
     const timeout = AbortSignal.timeout(BULK_REQUEST_TIMEOUT_MS);
@@ -652,7 +665,8 @@ async function readResponse(res: Response, now: number, parse: boolean, maxBytes
   const status = res.status;
   const answer = ((): ExternalRead | null => {
     if (status >= 300 && status < 400) return { kind: 'redirect' };
-    if (status === 401 || status === 403) return { kind: 'unauthorized' };
+    if (status === 401) return { kind: 'unauthorized' };
+    if (status === 403) return { kind: 'unauthorized', status: 403 };
     if (status === 404 || status === 410) return { kind: 'not_found' };
     if (status === 429) return { kind: 'retry_after', ms: retryAfterMs(res.headers.get('retry-after'), now) };
     // A write that timed out at a proxy (408) or whose client went away there (499) may have
@@ -705,10 +719,12 @@ async function readCapped(res: Response, max: number): Promise<string | null> {
  * kept is what an undo must expect. Never a DELETE: an external target this run did not create is not removed.
  *
  * A missing credential, a refused one, a blocked host or a call outside the contract halts
- * the run (`BulkWriterHalt`); a redirect fails the target (`BulkRedirectError`), and so does a
+ * the run (`BulkWriterHalt`) — except a 403 to a write after a write of the same pass was
+ * accepted, which fails only its target; a redirect fails the target (`BulkRedirectError`), and so does a
  * request that looks like it carries a secret (`BulkSecretError`). One wait
- * per request: a 429 for its `Retry-After` (capped), a spent profile rate limit for a
- * second. Anything else that is not a success fails the target.
+ * per request: a 429 for its `Retry-After` (capped), a spent profile rate limit until it
+ * refills when that is within the same cap, else for a second. Anything else that is not a
+ * success fails the target.
  */
 /**
  * How a writer reaches a target: one read of its current value, one write of its after-state.
@@ -718,6 +734,15 @@ async function readCapped(res: Response, max: number): Promise<string | null> {
 export interface TargetIo {
   read(key: string): Promise<ExternalRead>;
   write(key: string, value: ExternalImage, onSend?: () => void, onRefused?: () => void): Promise<ExternalRead>;
+}
+
+/** How long a writer waits on a spent profile rate limit: until it refills (and a margin), when that
+ *  is known and within {@link BULK_RETRY_AFTER_CAP_MS}; else {@link PROFILE_LIMIT_WAIT_MS}. A
+ *  per-minute window spent at its start refills a full cap later, so the cap bounds the refill,
+ *  not the refill and its margin. */
+export function profileLimitWaitMs(freesInMs: number | undefined): number {
+  if (freesInMs === undefined || freesInMs > BULK_RETRY_AFTER_CAP_MS) return PROFILE_LIMIT_WAIT_MS;
+  return freesInMs + PROFILE_REFILL_MARGIN_MS;
 }
 
 export function externalWriter(client: ExternalClient, opts: {
@@ -732,6 +757,10 @@ export function externalWriter(client: ExternalClient, opts: {
    *  own way (`shopifySavedForm`). Taken from the same answer as the image, never from a read of
    *  its own; null where the answer holds none. */
   titleOf?: (value: unknown) => string | null;
+  /** Whether the owner stopped the run: read while the writer pauses on a rate limit, which then
+   *  ends at once and sends nothing more to the target ({@link BulkWriterStopped}). A read that
+   *  fails is no stop; the loop reads the stop again between targets. */
+  stopped?: () => boolean;
 } = {}): TargetWriter {
   const method = opts.method ?? 'PATCH';
   const io: TargetIo = opts.io ?? {
@@ -739,18 +768,56 @@ export function externalWriter(client: ExternalClient, opts: {
     write: (key, value, onSend, onRefused) => client.write(key, method, value, undefined, onSend, onRefused),
   };
   const sleep = opts.sleep ?? (async (ms: number): Promise<void> => { await new Promise((r) => setTimeout(r, ms)); });
-  const call = async (once: () => Promise<ExternalRead>): Promise<ExternalRead> => {
+  const stopped = (): boolean => {
+    try {
+      return opts.stopped?.() === true;
+    } catch {
+      return false;
+    }
+  };
+  // The pause in slices, the owner's stop read before each and once more before the next request.
+  const pause = async (ms: number): Promise<void> => {
+    if (opts.stopped === undefined) { await sleep(ms); return; }
+    let left = ms;
+    // run-group-starter: bounded by `ms` (at most the Retry-After cap); each slice awaits, and the
+    // loop ends at once on the owner's stop.
+    for (;;) {
+      if (stopped()) throw new BulkWriterStopped();
+      if (left <= 0) return;
+      const slice = Math.min(left, BULK_PAUSE_STOP_CHECK_MS);
+      await sleep(slice);
+      left -= slice;
+    }
+  };
+  // Whether a write of this pass was accepted. Then the access may write, and a 403 to a later
+  // write is about that target: the target fails and the run's failure rules decide, so an
+  // access withdrawn mid-run still halts the run after a few targets. Without one, a 403 may be
+  // an access that may not write at all, and the run halts as on a 401. Counted in this pass
+  // only: between passes the access may have been connected again, with other permissions.
+  let accepted = false;
+  const call = async (once: () => Promise<ExternalRead>, targetOnly403 = false): Promise<ExternalRead> => {
     let got = await once();
     if (got.kind === 'retry_after' || got.kind === 'rate_limited') {
-      // A profile limit says nothing about when it frees up: a short wait, then the target
-      // fails and the run's failure rules decide, rather than a minute per request.
-      await sleep(got.kind === 'retry_after' ? got.ms : PROFILE_LIMIT_WAIT_MS);
+      // A profile limit refills whole at a known time (`PerApiRateLimiter`). One that refills
+      // within the cap a `Retry-After` gets is waited for, so a per-minute limit slows the run
+      // instead of failing three targets in a row. The waits count against the pass's time
+      // budget as any request does, which they do not stretch: a limit too slow for it ends the
+      // pass on that budget, between two targets, with a halt a resume carries on.
+      // One that refills later (an hourly or daily limit), or cannot say when, keeps the short
+      // wait: the target then fails and the run's failure rules decide, rather than an hour per
+      // request. The owner's stop, once the ledger holds it, ends the wait at the next slice, and
+      // the request is not sent again (a stop whose mark the ledger refused is read between
+      // targets). A stop in the pause before a read-back leaves the target written, unchecked, as
+      // a read-back that fails does.
+      await pause(got.kind === 'retry_after' ? got.ms : profileLimitWaitMs(got.ms));
       got = await once();
     }
     switch (got.kind) {
       case 'no_credential': throw new BulkWriterHalt(BULK_HALT_REASONS.credential);
       case 'store_refused': throw new BulkWriterHalt(BULK_HALT_REASONS[got.reason]);
-      case 'unauthorized': throw new BulkWriterHalt(BULK_HALT_REASONS.unauthorized);
+      case 'unauthorized':
+        if (targetOnly403 && got.status === 403) return got;
+        throw new BulkWriterHalt(BULK_HALT_REASONS.unauthorized);
       case 'reconnect': throw new BulkWriterHalt(got.why === 'ended' ? BULK_HALT_REASONS.storeAccessEnded : BULK_HALT_REASONS.storeClientMisnamed);
       case 'blocked': throw new BulkWriterHalt(BULK_HALT_REASONS.blocked);
       case 'store_request_refused': throw new BulkWriterHalt(BULK_HALT_REASONS.storeRequestRefused);
@@ -791,8 +858,9 @@ export function externalWriter(client: ExternalClient, opts: {
       // Each attempt reports its own send and its own refusal, so a 429 that is retried and
       // then times out leaves one send without a clear answer.
       const value = after.value as ExternalImage;
-      const got = await call(() => io.write(key, value, onSend, onRefused));
+      const got = await call(() => io.write(key, value, onSend, onRefused), accepted);
       if (got.kind !== 'ok') throw new Error('write failed');
+      accepted = true;
       // Read back once. When that fails the write stands; the undo then expects what was
       // sent, and a host that changed it answers as a conflict.
       // Even a halt here does not unwrite the target: it is recorded, and the next one halts.

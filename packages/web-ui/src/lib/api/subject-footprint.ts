@@ -1,3 +1,5 @@
+import type { LoadFailureSink } from '../load-failed.js';
+
 // === Subject footprint HTTP client (Record-on-spine R2b) ===
 //
 // Pure async fetchers around the read-only subject-graph surface
@@ -73,6 +75,7 @@ export interface SubjectFootprint {
 export async function listSubjects(
 	apiBase: string,
 	opts?: { q?: string; limit?: number; offset?: number },
+	failed?: LoadFailureSink,
 ): Promise<{ subjects: SubjectListItem[]; total: number } | null> {
 	const params = new URLSearchParams();
 	if (opts?.q) params.set('q', opts.q);
@@ -81,13 +84,14 @@ export async function listSubjects(
 	const qs = params.toString();
 	try {
 		const res = await fetch(`${apiBase}/subjects${qs ? `?${qs}` : ''}`);
-		if (!res.ok) return null;
+		if (!res.ok) { failed?.(res.status); return null; }
 		const data = (await res.json()) as { subjects?: SubjectListItem[]; total?: number };
 		return {
 			subjects: Array.isArray(data.subjects) ? data.subjects : [],
 			total: typeof data.total === 'number' ? data.total : 0,
 		};
-	} catch {
+	} catch (e) {
+		failed?.(e);
 		return null;
 	}
 }
@@ -96,6 +100,7 @@ export async function fetchSubjectFootprint(
 	apiBase: string,
 	id: string,
 	opts?: { limit?: number },
+	failed?: LoadFailureSink,
 ): Promise<SubjectFootprint | null> {
 	const params = new URLSearchParams();
 	if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
@@ -104,9 +109,10 @@ export async function fetchSubjectFootprint(
 		const res = await fetch(
 			`${apiBase}/subjects/${encodeURIComponent(id)}/footprint${qs ? `?${qs}` : ''}`,
 		);
-		if (!res.ok) return null;
+		if (!res.ok) { failed?.(res.status); return null; }
 		return (await res.json()) as SubjectFootprint;
-	} catch {
+	} catch (e) {
+		failed?.(e);
 		return null;
 	}
 }
