@@ -310,15 +310,35 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       expect(row).not.toHaveProperty('chat_unreadable');
     };
 
-    it('keeps its words from a person with access when the workflow, written in another person\'s contained chat, is deleted; the owner reads them', async () => {
+    it('keeps its words from a person with access when the workflow, written in or run from another person\'s contained chat, is deleted; the owner reads them', async () => {
       save('wf-gone-wrote', false, 'c-owner-closed');
       planOn('p-gone-wrote', 'wf-gone-wrote');
+      save('wf-gone-ran', false);
+      ranFrom('r-gone-ran', 'wf-gone-ran', 'c-owner-closed');
+      planOn('p-gone-ran', 'wf-gone-ran');
       expect(hist().deletePlannedPipeline('wf-gone-wrote')).toBe(true);
-      const row = (await triggers(asMandate())).get('p-gone-wrote')!;
-      expect(row).not.toHaveProperty('pipeline_id');
-      hidden(row);
-      expect(JSON.stringify(row)).not.toContain('Name of wf-gone-wrote');
-      readsWhole((await triggers(asOwner())).get('p-gone-wrote')!, 'wf-gone-wrote');
+      expect(hist().deletePlannedPipeline('wf-gone-ran')).toBe(true);
+      const rows = await triggers(asMandate());
+      for (const [id, workflowId] of [['p-gone-wrote', 'wf-gone-wrote'], ['p-gone-ran', 'wf-gone-ran']] as const) {
+        const row = rows.get(id)!;
+        expect(row).not.toHaveProperty('pipeline_id');
+        hidden(row);
+        expect(JSON.stringify(row)).not.toContain(`Name of ${workflowId}`);
+      }
+      const owner = await triggers(asOwner());
+      readsWhole(owner.get('p-gone-wrote')!, 'wf-gone-wrote');
+      readsWhole(owner.get('p-gone-ran')!, 'wf-gone-ran');
+    });
+
+    it('keeps its words from a person with access when the deleted workflow\'s definition cannot be read, though it is marked saved', async () => {
+      save('wf-gone-unread', false, 'c-owner-closed');
+      planOn('p-gone-unread', 'wf-gone-unread');
+      (api as unknown as Inner).engine.getEngineDb()!.getDb()
+        .prepare("UPDATE workflows SET definition_json = '{', is_template = 1 WHERE id = 'wf-gone-unread'").run();
+      // Before the delete the rule reads it as not saved, so its chat counts.
+      hidden((await triggers(asMandate())).get('p-gone-unread')!);
+      expect(hist().deletePlannedPipeline('wf-gone-unread')).toBe(true);
+      hidden((await triggers(asMandate())).get('p-gone-unread')!);
     });
 
     it('keeps its words from a person with access when a one-shot drops the workflow, written in such a chat or run from one; the owner reads them', async () => {

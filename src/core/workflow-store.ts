@@ -465,13 +465,15 @@ export class WorkflowStore {
    * workflow, and a plan's words are judged by its workflow's chats through that link
    * (`planChatUnreadable`). So a plan on a workflow that is not saved takes those chats as its
    * own first: the chats that wrote the workflow, and those its runs started from (`ranFrom`,
-   * read from the run history). A saved workflow's chats never counted for its plans. A read
-   * that fails fails the delete.
+   * read from the run history). From then on a chat its runs started from counts as one that
+   * wrote the plan's words, so it is also judged as gone once deleted. A saved workflow's chats
+   * never counted for its plans; saved is read from the definition, as the rule reads it, so an
+   * unreadable one counts as not saved. A read that fails fails the delete.
    */
   private _delete(id: string, ranFrom?: (workflowId: string) => readonly string[]): boolean {
     return this.db.transaction(() => {
-      const row = this.db.prepare('SELECT is_template FROM workflows WHERE id = ?').get(id) as { is_template: number } | undefined;
-      if (row !== undefined && row.is_template !== 1) {
+      const exists = this.db.prepare('SELECT 1 FROM workflows WHERE id = ?').get(id) !== undefined;
+      if (exists && this.definitionExact(id)?.template !== true) {
         const plans = this.db.prepare('SELECT id FROM triggers WHERE target_workflow_id = ?').all(id) as Array<{ id: string }>;
         if (plans.length > 0) {
           const chats = new Set([...readContentChats(this.db, 'workflow', id), ...(ranFrom?.(id) ?? [])]);

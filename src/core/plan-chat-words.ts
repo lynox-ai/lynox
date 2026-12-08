@@ -18,7 +18,8 @@ export interface PlanOriginReads {
  * rule a run's origin is judged by). `gone` names those no chat stands under any more (deleted,
  * or never one): a chat that wrote a plan's words and is gone cannot be checked, so it counts as
  * one the reader may not read. Only the chats that wrote the words are judged by `gone`; a run's
- * origin chat keeps the rule it had.
+ * origin chat keeps the rule it had while the plan is on its workflow. Once the workflow is
+ * deleted, its plans hold those chats as their own (`WorkflowStore` delete), judged by both.
  */
 export interface PlanChatReader {
   unreadable(chatIds: readonly string[]): ReadonlySet<string>;
