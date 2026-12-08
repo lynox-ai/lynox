@@ -168,6 +168,22 @@ describe('a person with access at the enabled switch of a plan someone else set 
     expect([title(`ed-${who}-amb-a`), title(`ed-${who}-amb-b`)]).toEqual(['Monthly', 'Weekly']);
   });
 
+  it('refuses a person\'s field edit by such a short id on the owner\'s plans, and marks neither of them', async () => {
+    seed('ed-own-plans-a');
+    seed('ed-own-plans-b');
+    const title = (id: string): unknown => (engine.getEngineDb()!.getDb().prepare('SELECT title FROM triggers WHERE id = ?').get(id) as { title: unknown }).title;
+    const edit = await ask('PATCH', '/api/tasks/ed-own-plans', mandateCookie, { title: 'Monthly' });
+    expect([edit.status, edit.json['code']]).toEqual([409, 'ambiguous_id']);
+    // Stamp kept and no mark on either: the refused edit wrote nothing.
+    expect(row('ed-own-plans-a')).toMatchObject(owners(1));
+    expect(row('ed-own-plans-b')).toMatchObject(owners(1));
+    expect([title('ed-own-plans-a'), title('ed-own-plans-b')]).toEqual(['Weekly', 'Weekly']);
+    // Positive control: by the full id the same edit goes through and marks only that plan.
+    expect((await ask('PATCH', '/api/tasks/ed-own-plans-a', mandateCookie, { title: 'Monthly' })).status).toBe(200);
+    expect(row('ed-own-plans-a').edited_by).toBe('mandate:ida@example.invalid');
+    expect(row('ed-own-plans-b')).toMatchObject(owners(1));
+  });
+
   it('refuses such a short id as ambiguous before it judges a paused plan among them', async () => {
     const restore = setPlanPauseForTests(true);
     try {
