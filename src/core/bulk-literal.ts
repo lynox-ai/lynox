@@ -6,14 +6,17 @@
  * Only plain text is a source. A context text with markup or an entity in it (`<` or `&`) is not
  * read at all: no reading of markup is right for every element ("12<sup>1</sup>" is not 121,
  * "Mitternachts<wbr>blau" is one word), and a wrong reading must never confirm a value. A formatted
- * description therefore confirms nothing; the start view says so beside such a field.
+ * description therefore confirms nothing; the start view says so beside such a field. In the same
+ * way only a text, a number or a list of those is read: a record, a list holding one, and a text
+ * sent as JSON are no source.
  *
  * What counts as standing there:
  * - Text: the context's plain texts, Unicode NFC, format characters (soft hyphen, zero-width space)
  *   removed, case folded and whitespace collapsed; the value occurs bounded by a non-letter,
  *   non-digit character (or an end) on both sides. "Holz" does not stand in "Holzkiste". A digit at
  *   the value's edge is not bounded by a minus or dash before it, nor by a separator that joins it
- *   to more digits ("5 kg" does not stand in "2,5 kg"). The value itself must be the plain text
+ *   to more digits ("5 kg" does not stand in "2,5 kg", nor "-15" in "10-15"); a value never spans
+ *   a line break. The value itself must be the plain text
  *   that is written: one with `<` or `&`, a format character, or whitespace other than single
  *   spaces between words is never found, nor is one without a letter or a digit. A text the context
  *   was cut in ends before its last, cut word.
@@ -45,33 +48,38 @@ function isPlain(text: string): boolean {
   return !text.includes('<') && !text.includes('&');
 }
 
-/** Every plain text of a context value: a text, or the texts in a list or record, recursively. */
-function textsOf(value: unknown, depth = 0): string[] {
-  if (depth > 8) return [];
-  if (typeof value === 'string') return isPlain(value) ? [uncut(value)] : [];
-  if (Array.isArray(value)) return value.flatMap((v) => textsOf(v, depth + 1));
-  if (typeof value === 'object' && value !== null) return Object.values(value).flatMap((v) => textsOf(v, depth + 1));
-  return [];
+/**
+ * A context value the check reads, in the same fail-closed form as markup: a text, a number, or a
+ * list of those (tags). A record, a list holding one, and a text sent as JSON (`{…}`, `[…]`) are
+ * no source: reading them would be a reading of their own, with its own way of going wrong.
+ */
+function scalarsOf(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value.every((v) => typeof v === 'string' || typeof v === 'number') ? value : [];
+  if (typeof value === 'string' && /^\s*[[{]/u.test(value)) return [];
+  return typeof value === 'string' || typeof value === 'number' ? [value] : [];
 }
 
-/** Every number value of a context value, as it is. */
-function numberValuesOf(value: unknown, depth = 0): number[] {
-  if (depth > 8) return [];
-  if (typeof value === 'number' && Number.isFinite(value)) return [value];
-  if (Array.isArray(value)) return value.flatMap((v) => numberValuesOf(v, depth + 1));
-  if (typeof value === 'object' && value !== null) return Object.values(value).flatMap((v) => numberValuesOf(v, depth + 1));
-  return [];
+/** Every plain text of the context. */
+function textsOf(context: Record<string, unknown>): string[] {
+  return Object.values(context).flatMap(scalarsOf).flatMap((v) => (typeof v === 'string' && isPlain(v) ? [uncut(v)] : []));
 }
 
-/** NFC, format characters removed, case folded, every run of whitespace one space, trimmed. */
+/** Every number value of the context, as it is. */
+function numberValuesOf(context: Record<string, unknown>): number[] {
+  return Object.values(context).flatMap(scalarsOf).flatMap((v) => (typeof v === 'number' && Number.isFinite(v) ? [v] : []));
+}
+
+/** NFC, format characters removed, case folded, every run of whitespace one space (or one line
+ *  break, which a value never spans), trimmed. */
 export function normalizedText(value: string): string {
-  return value.normalize('NFC').replace(/\p{Cf}/gu, '').toLocaleLowerCase('und').replace(/\s+/gu, ' ').trim();
+  return value.normalize('NFC').replace(/\p{Cf}/gu, '').toLocaleLowerCase('und')
+    .replace(/\s*\n\s*/gu, '\n').replace(/[^\S\n]+/gu, ' ').trim();
 }
 
 const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
 
 /** Separators that join digits into one number: a digit beside one, with a digit beyond, is part of it. */
-const JOINS_DIGITS = /[.,'\u2019\u00A0\u2009\u202F]/u;
+const JOINS_DIGITS = /[.,'\u2019\u00A0\u2009\u202F/\u2044]/u;
 const MINUS = /[-\u2212\u2013]/u;
 const DIGIT = /\d/u;
 
@@ -88,6 +96,9 @@ function occursAsWords(hay: string, needle: string): boolean {
     // "250" of "1 250", "2" of "2,5").
     if (digitFirst && (MINUS.test(before) || ((JOINS_DIGITS.test(before) || before === ' ') && DIGIT.test(hay[at - 2] ?? '')))) continue;
     if (digitLast && (JOINS_DIGITS.test(after) || after === ' ') && DIGIT.test(hay[end + 1] ?? '')) continue;
+    // A value whose edge is itself a sign or separator ("-15" of "10-15", "2," of "2,5").
+    if ((MINUS.test(needle[0]!) || JOINS_DIGITS.test(needle[0]!)) && DIGIT.test(needle[1] ?? '') && DIGIT.test(before)) continue;
+    if (JOINS_DIGITS.test(needle[needle.length - 1]!) && DIGIT.test(needle[needle.length - 2] ?? '') && DIGIT.test(after)) continue;
     const opensBound = before === '' || !WORD_CHAR.test(before) || !WORD_CHAR.test(needle[0]!);
     const closesBound = after === '' || !WORD_CHAR.test(after) || !WORD_CHAR.test(needle[needle.length - 1]!);
     if (opensBound && closesBound) return true;
@@ -114,7 +125,7 @@ export function numberOfToken(token: string): number | null {
  * are one token each. A space joins digits only before a group of exactly three. An exponent
  * after the run is part of it, so the run denotes nothing.
  */
-const NUMBER_RUN = /(?<![\d.,'\u2019\u00A0\u2009\u202F])([-\u2212\u2013]?)(\d+(?:(?:[.,'\u2019\u00A0\u2009\u202F]| (?=\d{3}(?!\d)))\d+)*)(?![\d]|[.,'\u2019\u00A0\u2009\u202F]\d| \d{3}(?!\d))([eE][-+]?\d)?/gu;
+const NUMBER_RUN = /(?<![\d.,'\u2019\u00A0\u2009\u202F/\u2044])([-\u2212\u2013]?)(\d+(?:(?:[.,'\u2019\u00A0\u2009\u202F]| (?=\d{3}(?!\d)))\d+)*)(?![\d]|[.,'\u2019\u00A0\u2009\u202F/\u2044]\d| \d{3}(?!\d))([eE][-+]?\d)?/gu;
 
 /** The values the number tokens of `text` clearly denote. */
 function numbersIn(text: string): number[] {

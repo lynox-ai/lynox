@@ -10,6 +10,7 @@ describe('standsInContext — a literal field\'s value against the plain text th
 
   it('finds a text in the context case and whitespace aside', () => {
     expect(standsInContext('eschenholz', ctx)).toBe(true);
+    expect(standsInContext('Kern aus Eschenholz', { body: 'KERN   aus\tEschenholz' })).toBe(true);
     expect(standsInContext('Mitternachtsblau', ctx)).toBe(true);
     expect(standsInContext('freeride', ctx)).toBe(true);
     expect(standsInContext('snowboard pro', ctx)).toBe(true);
@@ -154,5 +155,42 @@ describe('numberOfToken — what a number token of the source denotes', () => {
     expect(numberOfToken('1.234,5')).toBeNull();
     expect(numberOfToken("1'250")).toBeNull();
     expect(numberOfToken('abc')).toBeNull();
+  });
+});
+
+describe('standsInContext — only a text, a number or a list of those is a source', () => {
+  it('reads a list of texts or numbers, such as tags', () => {
+    expect(standsInContext('Eiche', { tags: ['Eiche', 'Stuhl'] })).toBe(true);
+    expect(standsInContext(3, { sizes: [3, 4] })).toBe(true);
+  });
+
+  it('reads no record, no list holding one, and no text sent as JSON', () => {
+    expect(standsInContext(1.5, { specs: '{"sizes":[1,5]}' })).toBe(false);
+    expect(standsInContext(1.5, { specs: '[1,5]' })).toBe(false);
+    expect(standsInContext('rot', { specs: { colour: 'rot' } })).toBe(false);
+    expect(standsInContext(5, { specs: { weight: 5 } })).toBe(false);
+    expect(standsInContext('rot', { options: [{ name: 'rot' }] })).toBe(false);
+    expect(standsInContext('nein', { specs: '{"a":"rot\\nein Stuhl"}' })).toBe(false);
+  });
+});
+
+describe('standsInContext — a value whose edge is a sign or separator, a fraction, a line break', () => {
+  it('does not find a value cut out of a longer number at its sign or separator', () => {
+    expect(standsInContext('-15 °C', { body: 'Einsatz 10-15 °C' })).toBe(false);
+    expect(standsInContext('\u201315 °C', { body: 'Einsatz 10\u201315 °C' })).toBe(false);
+    expect(standsInContext('.5 kg', { body: 'Gewicht 2.5 kg' })).toBe(false);
+    expect(standsInContext('Gewicht 2,', { body: 'Gewicht 2,5 kg' })).toBe(false);
+    expect(standsInContext('-15 °C', { body: 'Einsatz bis -15 °C' })).toBe(true);
+  });
+
+  it('reads no number, and no text, out of a fraction', () => {
+    expect(standsInContext('2 l', { body: 'Inhalt 1/2 l' })).toBe(false);
+    expect(standsInContext(2, { body: 'Inhalt 1/2 l' })).toBe(false);
+    expect(standsInContext(1, { body: 'Inhalt 1\u20442 l' })).toBe(false);
+  });
+
+  it('does not find a value across a line break', () => {
+    expect(standsInContext('rot blau', { body: 'Holz rot\nblau Stuhl' })).toBe(false);
+    expect(standsInContext('blau Stuhl', { body: 'Holz rot\nblau Stuhl' })).toBe(true);
   });
 });
