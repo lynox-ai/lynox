@@ -68,7 +68,8 @@ const ofArtifact = new WeakMap<object, Promise<LinkPolicy>>();
  * run naming no chat (a sub-agent of a step of a run with no chat) reads the targets the engine
  * serves with that run's entry (`allowedTargets`): the set of the run it ran in, as the engine finds
  * it, only those the answer names. Any other run, or an entry that cannot be read: every target is
- * text. One request per run and page view.
+ * text. One request per run while the app is loaded: the answer is kept until the page is reloaded,
+ * so a failed or empty one keeps every target as text until then.
  */
 export function linkPolicyOfHistoryRun(run: { readonly id: string; readonly session_id: string; readonly spawn_parent_id?: string | null | undefined }): Promise<LinkPolicy> {
 	if (run.session_id) return linkPolicyOfThread(run.session_id);

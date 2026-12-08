@@ -11179,6 +11179,11 @@ describe('LynoxHTTPApi', () => {
       describe('the history entry of a sub-agent of a workflow step', () => {
         const ANSWER = '[Goldpreis](https://www.gold.de/kurse/goldpreis/) und mehr.';
         const UNKNOWN_RUN = 'f00dbabe-0000-4000-8000-000000000000';
+        // A nested run started in RUN, and one whose outer run has no row.
+        const NESTED_RUN = '3e2d1c0b-0000-4000-8000-000000000001';
+        const NESTED_ORPHAN = '3e2d1c0b-0000-4000-8000-000000000002';
+        // Workflow run → the run it was started in: `null` for none, absent for no such run.
+        const PARENTS: Record<string, string | null> = { [RUN]: null, [CHAT_RUN]: null, [NESTED_RUN]: RUN, [NESTED_ORPHAN]: 'a-run-with-no-row' };
         // Run rows as the runner and spawn_agent record them: a step names its workflow run as parent
         // and session; a sub-agent of a step names the step as parent and no chat.
         type Row = { id: string; session_id: string; run_type: string; spawn_parent_id: string | null; response_text: string };
@@ -11188,6 +11193,10 @@ describe('LynoxHTTPApi', () => {
           'step-headless': step('step-headless', RUN),
           'step-chat': step('step-chat', CHAT_RUN),
           'step-unknown': step('step-unknown', UNKNOWN_RUN),
+          'step-nested': step('step-nested', NESTED_RUN),
+          'step-nested-orphan': step('step-nested-orphan', NESTED_ORPHAN),
+          'child-nested': child('child-nested', 'step-nested'),
+          'child-nested-orphan': child('child-nested-orphan', 'step-nested-orphan'),
           'child-headless': child('child-headless', 'step-headless'),
           'child-quiet': { ...child('child-quiet', 'step-headless'), response_text: 'Nichts verlinkt.' },
           'child-chat': child('child-chat', 'step-chat'),
@@ -11196,11 +11205,11 @@ describe('LynoxHTTPApi', () => {
           'child-unlinked': child('child-unlinked', null),
           'run-of-chat': { id: 'run-of-chat', session_id: 't-own', run_type: 'single', spawn_parent_id: null, response_text: ANSWER },
         };
-        // Every run here recorded the address the answer names, so only the run's origin decides.
+        // Only the outer run with no chat holds a set; it names the address the answer names.
         const GOLD_SET = [{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' as const }];
-        const store = { ...threadStore, allowedTargets: (key: string) => (key.startsWith('run:') ? GOLD_SET : []) };
+        const store = { ...threadStore, allowedTargets: (key: string) => (key === `run:${RUN}` ? GOLD_SET : []) };
         let spawnLinkThrows = false;
-        async function withRows(test: () => Promise<void>): Promise<void> {
+        async function withRows(test: () => Promise<void>, origins: Record<string, string | null> = ORIGINS): Promise<void> {
           const engineRef = (api as unknown as { engine: { getRunHistory: () => Record<string, unknown> } }).engine;
           const orig = engineRef.getRunHistory;
           engineRef.getRunHistory = () => ({
@@ -11211,7 +11220,8 @@ describe('LynoxHTTPApi', () => {
               const r = ROWS[id];
               return r && { run_type: r.run_type, session_id: r.session_id, spawn_parent_id: r.spawn_parent_id };
             },
-            getPipelineRunOrigin: (id: string) => ORIGINS[id],
+            getPipelineRunParent: (id: string) => PARENTS[id],
+            getPipelineRunOrigin: (id: string) => origins[id],
           });
           try { await withThreadStore(store, test); } finally { engineRef.getRunHistory = orig; spawnLinkThrows = false; }
         }
@@ -11229,9 +11239,23 @@ describe('LynoxHTTPApi', () => {
           });
         });
 
+        it('a sub-agent of a step of a nested run serves the outermost run\'s set, which the nested run shares', async () => {
+          await withRows(async () => {
+            expect(await targetsOf('child-nested')).toEqual([{ address: 'https://www.gold.de/kurse/goldpreis/', source: 'read' }]);
+          });
+        });
+
+        it('when the outermost run was started from a chat, its sub-agents serve none, though its key holds a set', async () => {
+          await withRows(async () => {
+            for (const id of ['child-headless', 'child-nested']) {
+              expect({ id, targets: await targetsOf(id) }).toEqual({ id, targets: [] });
+            }
+          }, { ...ORIGINS, [RUN]: 'chat-1' });
+        });
+
         it('a sub-agent of a step of a chat\'s run, of an unknown run, or one whose step cannot be found, serves none', async () => {
           await withRows(async () => {
-            for (const id of ['child-chat', 'child-unknown', 'child-orphan', 'child-unlinked']) {
+            for (const id of ['child-chat', 'child-unknown', 'child-orphan', 'child-unlinked', 'child-nested-orphan']) {
               expect({ id, targets: await targetsOf(id) }).toEqual({ id, targets: [] });
             }
           });

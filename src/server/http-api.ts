@@ -9851,13 +9851,14 @@ export class LynoxHTTPApi {
       if (!run) { errorResponse(res, 404, 'Run not found'); return; }
       // A run of a chat reads its links from that chat's thread, as before. A run naming no chat
       // (a sub-agent of a step of a run with no chat) reads them from the run it ran in, found in
-      // the run history from its own row up to its step (`workflowRunOfSpawnChild`), and only those
-      // its answer names, as an artifact does. Anything that run is not: none.
+      // the run history from its own row up to its step and that step's outermost run
+      // (`workflowRunOfSpawnChild`), and only those its answer names, as an artifact does.
+      // Anything that run is not: none.
       if (run.session_id) { jsonResponse(res, 200, run); return; }
       let allowedTargets: ReturnType<typeof allowedTargetsOf> = [];
       try {
         const threads = engine.getThreadStore();
-        const workflowRun = workflowRunOfSpawnChild(run, (id) => history.getSpawnLink(id));
+        const workflowRun = workflowRunOfSpawnChild(run, (id) => history.getSpawnLink(id), (id) => history.getPipelineRunParent(id));
         if (threads && workflowRun !== undefined) {
           allowedTargets = targetsNamedIn(run.response_text ?? '', allowedTargetsOf([], headlessRunTargets(workflowRun, (id) => history.getPipelineRunOrigin(id), (key) => threads.allowedTargets(key))));
         }

@@ -125,12 +125,21 @@ export interface SpawnLink {
 /**
  * The workflow run a sub-agent ran in: from the recorded run of a sub-agent, up its parents (a
  * sub-agent of a sub-agent shares its parent's set) to the workflow step it was spawned from, whose
- * row names its workflow run as both parent and session. Read from the run history only, each row
- * by its exact id. `undefined` for anything else: a row that is not a sub-agent's, a parent that
- * is missing or of another kind, a step row whose two names disagree, or a chain longer than the
- * limit. What the caller then reads is {@link headlessRunTargets} of that run.
+ * row names its workflow run as both parent and session; then, for a step of a nested workflow
+ * run, up that run's parent runs to the outermost one. A nested run shares its outer run's set,
+ * which is kept under the outermost run's id. Read from the run history only, each row by its exact
+ * id. `undefined` for anything else: a row that is not a sub-agent's, a parent that is missing or
+ * of another kind, a step row whose two names disagree, a workflow run with no row, or a chain
+ * longer than the limit. What the caller then reads is {@link headlessRunTargets} of that run.
+ *
+ * @param parentRunOf The parent run of a workflow run: `null` for a run with none, `undefined` for
+ *   no such run.
  */
-export function workflowRunOfSpawnChild(child: SpawnLink, runOf: (id: string) => SpawnLink | undefined): string | undefined {
+export function workflowRunOfSpawnChild(
+  child: SpawnLink,
+  runOf: (id: string) => SpawnLink | undefined,
+  parentRunOf: (id: string) => string | null | undefined,
+): string | undefined {
   let current = child;
   for (let hop = 0; hop < SPAWN_CHAIN_LIMIT; hop++) {
     if (current.run_type !== 'single') return undefined;
@@ -140,9 +149,21 @@ export function workflowRunOfSpawnChild(child: SpawnLink, runOf: (id: string) =>
     if (parent === undefined) return undefined;
     if (parent.run_type === 'pipeline_step') {
       const run = parent.spawn_parent_id;
-      return run !== null && run !== '' && parent.session_id === run ? run : undefined;
+      return run !== null && run !== '' && parent.session_id === run ? outermostRun(run, parentRunOf) : undefined;
     }
     current = parent;
+  }
+  return undefined;
+}
+
+/** The outermost workflow run above `runId`, each by its exact id; `undefined` when a link is missing. */
+function outermostRun(runId: string, parentRunOf: (id: string) => string | null | undefined): string | undefined {
+  let run = runId;
+  for (let hop = 0; hop < SPAWN_CHAIN_LIMIT; hop++) {
+    const parent = parentRunOf(run);
+    if (parent === undefined) return undefined;
+    if (parent === null || parent === '') return run;
+    run = parent;
   }
   return undefined;
 }

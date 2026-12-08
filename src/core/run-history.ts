@@ -2254,6 +2254,15 @@ export class RunHistory {
   }
 
   /**
+   * The run a nested workflow run was started in (`pipeline_runs.parent_run_id`), by its exact id:
+   * `null` for a run with none, `undefined` for no such run.
+   */
+  getPipelineRunParent(id: string): string | null | undefined {
+    const row = this.db.prepare('SELECT parent_run_id FROM pipeline_runs WHERE id = ?').get(id) as { parent_run_id: string | null } | undefined;
+    return row === undefined ? undefined : row.parent_run_id;
+  }
+
+  /**
    * Whether a run in this session (thread) has not ended: its row still reads `running`. A run
    * ends its row when it completes, fails or is aborted. A row stays `running` past its run when
    * a crash cut the run off, or when recording its end failed; {@link sweepStuckRuns} ends such a
