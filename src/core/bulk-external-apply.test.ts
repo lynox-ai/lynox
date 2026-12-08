@@ -4468,6 +4468,28 @@ describe('the first judged run on a host and form', () => {
     expect(ledger.resume(runId, { checksum, maxTargets: 60 }).ok).toBe(true);
   });
 
+  it('asks no sample of a first run that covers itself once its verdicts were all seen', async () => {
+    const runId = await judgedRun(60, s);
+    expect(approve(runId, 1).ok).toBe(true);
+    expect(ledger.sampleRequired(runId)).toBe(false);
+    expect(ledger.markSeen(runId, allSeqs(60))).toEqual({ ok: true, marked: 60 });
+    // It covers itself now (its cap is lifted), and is still its host and form's first.
+    expect(ledger.firstRunCapped(runId)).toBe(false);
+    expect(ledger.sampleRequired(runId)).toBe(false);
+    expect(ledger.sampleRequiredForResume(runId, 60)).toBe(false);
+  });
+
+  it('lets that same first run, covered by itself, widen on resume', async () => {
+    const runId = await judgedRun(60, s);
+    expect(approve(runId, 1).ok).toBe(true);
+    const checksum = ledger.computeChecksum(runId)!;
+    expect(ledger.resume(runId, { checksum, maxTargets: 60 })).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+    expect(ledger.markSeen(runId, allSeqs(60)).ok).toBe(true);
+    expect(ledger.sampleRequired(runId)).toBe(false);
+    expect(ledger.resume(runId, { checksum, maxTargets: 60 }).ok).toBe(true);
+    expect(engineDb.getDb().prepare('SELECT max_targets FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ max_targets: 60 });
+  });
+
   it('counts an earlier run that was undone since', async () => {
     const first = await judgedRun(50, s);
     expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);

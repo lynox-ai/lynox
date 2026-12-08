@@ -2506,8 +2506,9 @@ export class BulkLedger {
    * approved for at most that many and whose verdicts the owner all saw. Empty where nothing is
    * missing, and for a run without a verdict, an undo, a run off any host or one within the size.
    * The run itself counts once it was approved within the size: its resume may then widen it.
+   * With `self` false it does not: what a later run is, the run cannot be to itself.
    */
-  private firstJudgedRunMissing(run: RunRow, maxTargets: number): string[] {
+  private firstJudgedRunMissing(run: RunRow, maxTargets: number, self = true): string[] {
     if (run.kind !== 'apply' || run.judge_rule === null || maxTargets <= FIRST_JUDGED_RUN_MAX) return [];
     // Approved wide before the rule (marked by the migration): the rule does not hold it, also when a
     // resume widens its cap; the probe gate still does.
@@ -2526,6 +2527,7 @@ export class BulkLedger {
     );
     const covered = new Set<string>();
     for (const other of earlier) {
+      if (!self && other.id === run.id) continue;
       const theirs = this.writeKeysOf(other);
       // The same host by the query (`externalHostOf` reads it from `target_system` alone).
       if (theirs.method !== keys.method) continue;
@@ -2618,8 +2620,9 @@ export class BulkLedger {
   private sampleRequiredOf(run: RunRow): boolean {
     if (run.kind !== 'apply' || run.judge_rule === null) return false;
     // A run whose write the engine cannot name a form for is never covered by an earlier one: it is
-    // held to the first run's size for good, and each run of it shows its sample.
-    const missing = this.firstJudgedRunMissing(run, FIRST_JUDGED_RUN_MAX + 1);
+    // held to the first run's size for good, and each run of it shows its sample. Covered only by
+    // itself, a run is its host and form's first, and a first run shows no sample.
+    const missing = this.firstJudgedRunMissing(run, FIRST_JUDGED_RUN_MAX + 1, false);
     return missing.length === 0 || (missing.length === 1 && missing[0] === '*');
   }
 
