@@ -512,15 +512,19 @@ describe('a question longer than its box', () => {
 		expect(box().className.split(/\s+/)).toContain('max-h-64');
 	});
 
-	it('the same question sent again, as a reconnect does, stays open', async () => {
+	it('the same question sent again, as a new prompt object, stays open', async () => {
 		i18n.setLocale('de');
 		await renderPrompt(['confirm', 'cancel'], 'google', undefined, { question: LONG });
 		await settle();
 		readMore()!.click();
 		await settle();
+		const before = store.getPendingPermission();
 		run.send('prompt', { question: LONG, options: ['confirm', 'cancel'], promptId: 'p1', agent: 'lynox', consent: 'google' });
 		await settle();
 		svelte.flushSync();
+		// The resend was taken: the store holds a new object for the same question.
+		expect(store.getPendingPermission()).not.toBe(before);
+		expect(store.getPendingPermission()?.promptId).toBe('p1');
 		expect(box().className.split(/\s+/)).not.toContain('max-h-64');
 	});
 
