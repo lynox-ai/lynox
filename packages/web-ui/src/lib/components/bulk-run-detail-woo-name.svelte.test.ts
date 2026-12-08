@@ -252,8 +252,12 @@ describe('the targets table', () => {
 		expect(rows().map((r) => r.querySelector('[data-testid="bulk-target-woo-id"]')?.textContent)).toEqual([tf('bulk.target.woo_id', { n: '11' }), tf('bulk.target.woo_id', { n: '12' })]);
 		expect(row(1)?.querySelector('[data-testid="bulk-target-key"]')).toBeNull();
 		expect(row(1)?.textContent).not.toContain('/wp-json/');
-		// The id stands below the name, on a line of its own.
-		expect(row(1)?.querySelector('[data-testid="bulk-target-woo-id"]')?.classList.contains('block')).toBe(true);
+		// The id stands below the name, on a line of its own, and breaks inside where a line is too short.
+		const id = row(1)?.querySelector('[data-testid="bulk-target-woo-id"]');
+		const title = row(1)?.querySelector('[data-testid="bulk-target-title"]');
+		expect(id?.classList.contains('block')).toBe(true);
+		expect(id?.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+		expect(title !== null && title !== undefined && id !== null && id !== undefined && (title.compareDocumentPosition(id) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
 	});
 
 	it('shows the address where the read answered no name', async () => {

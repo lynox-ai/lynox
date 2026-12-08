@@ -881,7 +881,7 @@
 	{@const wooId = name.adminUrl === null ? bulkWooProductId(target.key) : null}
 	{#if wooId !== null && target.title !== undefined && target.title.trim() !== ''}
 		{@render targetTitle(target.title)}
-		<span class="block text-xs text-text-muted" data-testid="bulk-target-woo-id">{tf('bulk.target.woo_id', { n: wooId })}</span>
+		<span class="block text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-target-woo-id">{tf('bulk.target.woo_id', { n: wooId })}</span>
 	{:else if name.adminUrl === null}
 		<!-- A key breaks after a hyphen, a dot or an underscore (U-341); a part longer than the line breaks
 		     inside it, and from `sm` a part longer than the name column's cap (BULK_NAME_FIT, U-387). A key
