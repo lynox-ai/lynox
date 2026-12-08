@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -792,6 +792,53 @@ describe('outboundEffectField', () => {
   ] as const)('%s with %j sets off nothing', (url, body) => {
     expect(outboundEffectField(url, body)).toBeNull();
   });
+
+  // The batch route writes each item of its `create` and `update` lists as its own write.
+  it.each([
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { update: [{ id: 1, note: 'x' }, { id: 2, status: 'completed' }] }, 'status', 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/orders/batch`, { create: [{ set_paid: true }] }, 'set_paid', 'money'],
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [{ id: 1, Stock_Quantity: 0 }] }, 'stock_quantity', 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/products/5/variations/batch`, { create: [{ manage_stock: true }] }, 'manage_stock', 'third_party_mail'],
+    [`${SHOP}/wp-json/wc/v3/customers/batch`, { update: [{ id: 9, email: 'a@example.test' }] }, 'email', 'credential'],
+    [`${SHOP}/wp-json/wc/v3/webhooks/batch`, { delete: [3] }, null, 'data_to_third_party'],
+  ] as const)('the batch route %s with %j sets off %s (%s)', (url, body, field, effect) => {
+    expect(outboundEffectField(url, body)).toMatchObject({ field, effect });
+  });
+
+  it.each([
+    [`${SHOP}/wp-json/wc/v3/products/batch`, { update: [{ id: 1, name: 'Mug' }], delete: [4] }],
+    // Outside the batch route a list's items are not writes of their own.
+    [`${SHOP}/wp-json/wc/v3/products/5`, { attributes: [{ stock_status: 'x' }] }],
+    [`${SHOP}/wp-json/wc/v3/orders/batch/5`, { status: 'completed' }],
+  ] as const)('%s with %j sets off nothing', (url, body) => {
+    expect(outboundEffectField(url, body)).toBeNull();
+  });
+});
+
+describe('isOutboundEffectFieldWrite', () => {
+  const ORDER = 'https://shop.example.com/wp-json/wc/v3/orders/5';
+  it.each([
+    ['a JSON body', ORDER, '{"status":"completed"}'],
+    ['the query string', `${ORDER}?status=completed`, '{}'],
+    ['the query string split on a semicolon', `${ORDER}?x=1;status=completed`, undefined],
+    ['the query string with a key in brackets', `${ORDER}?STATUS[]=completed`, undefined],
+    ['a form body', ORDER, 'note=x&set_paid=1'],
+    ['a form body with an item in brackets', 'https://shop.example.com/wp-json/wc/v3/orders/batch', 'update[0][id]=5&update[0][status]=completed'],
+    ['a JSON batch body', 'https://shop.example.com/wp-json/wc/v3/products/batch', '{"update":[{"id":1,"backorders":"yes"}]}'],
+    ['the second of two body readings', ORDER, ['{"note":"x"}', '{"note":"x","customer_id":3}']],
+  ] as const)('holds a field set in %s', (_how, url, body) => {
+    expect(isOutboundEffectFieldWrite(url, 'PUT', body)).toBe(true);
+  });
+
+  it.each([
+    ['an ordinary field', ORDER, 'PUT', '{"customer_note":"x"}'],
+    ['a read', `${ORDER}?status=completed`, 'GET', undefined],
+    ['another host and path', 'https://api.example.com/v1/orders/5', 'PUT', '{"status":"completed"}'],
+    ['a body that is no JSON and names no field', ORDER, 'PUT', 'status is completed'],
+    ['a field named only as a value', ORDER, 'PUT', '{"note":"status"}'],
+  ] as const)('holds nothing for %s', (_how, url, method, body) => {
+    expect(isOutboundEffectFieldWrite(url, method, body)).toBe(false);
+  });
 });
 
 describe('isGraphqlEndpoint', () => {
@@ -1116,6 +1163,11 @@ describe('a part too costly to read every way', () => {
     // The reason is named on its own, and only for a method that is one: any other value keeps
     // the text that does not repeat it.
     expect(overrideUnreadInPath('GET', hidden)).toBe(true);
+    // Any field may hide in such a query string, so a write to a path of the field table counts.
+    const order = `${slowPrefix}/wp-json/wc/v3/orders/5`;
+    expect(urlQueryStrings(order)).toContain('(unread)');
+    expect(isOutboundEffectFieldWrite(order, 'PUT', '{"customer_note":"x"}')).toBe(true);
+    expect(isOutboundEffectFieldWrite('https://h.example/wp-json/wc/v3/orders/5', 'PUT', '{"customer_note":"x"}')).toBe(false);
     expect(overrideUnreadInPath('nope', hidden)).toBe(false);
     expect(overrideUnreadInPath('GET', 'https://h.example/x%3F_method=DELETE')).toBe(false);
     // The same override behind a short path is read and gated as the DELETE it names.

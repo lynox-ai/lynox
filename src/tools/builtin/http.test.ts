@@ -10615,6 +10615,82 @@ describe('write approvals for the write the question showed (270)', () => {
       expect(outward({ url: 'https://h.example/a', method: 'POST', headers: { 'X-HTTP-Method-Override': 'GET' }, body: '{}' } as never)).toBe('POST');
     });
   });
+
+  // A WooCommerce shop reached without a connected account (an API profile of its own, or none):
+  // a field whose value sets off an effect there (`OUTBOUND_EFFECT_FIELDS`) is asked every time,
+  // as a path of the outbound-effect table is. No grant sends it and no Allow is remembered for it.
+  describe('a field with an effect on a shop without a connected account', () => {
+    const SHOP = 'https://shop.example/wp-json/wc/v3';
+    const JSON_CT = { 'Content-Type': 'application/json' };
+    const grantFor = (method: string, path: string) => ({
+      version: 1, grantedTools: ['http_request'], httpMethods: [method], hostPatterns: ['shop.example'], pathPatterns: [path], paramConstraints: {},
+    });
+    const unattended = (contract: object) =>
+      ({ governingContract: () => ({ contract, withheld: 'none' }), toolContext: testCtx, sessionCounters: testCounters, principal: OWNER_PRINCIPAL, approvalBatch: () => ({}) }) as never;
+    const REFUSED = 'requires user consent but no interactive prompt is available';
+
+    it('a grant sends no order status change; CONTROL: it sends an ordinary field of the same order', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*'));
+      expect(await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"status":"completed"}' }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"customer_note":"call first"}' }, agent)).not.toContain('Blocked');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('a grant sends no status change named in the query string, nor one in a form body', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*'));
+      expect(await visible({ url: `${SHOP}/orders/7?status=completed`, method: 'PUT', headers: JSON_CT, body: '{}' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/orders/7`, method: 'PUT', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'set_paid=true' }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('a grant sends no stock change on the batch route; CONTROL: it sends a batch of ordinary fields', async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => ok());
+      vi.stubGlobal('fetch', fetchMock);
+      const agent = unattended(grantFor('POST', '/wp-json/wc/v3/products/batch'));
+      expect(await visible({ url: `${SHOP}/products/batch`, method: 'POST', headers: JSON_CT, body: '{"update":[{"id":1,"stock_quantity":0}]}' }, agent)).toContain(REFUSED);
+      expect(await visible({ url: `${SHOP}/products/batch`, method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'update[0][id]=1&update[0][stock_status]=outofstock' }, agent)).toContain(REFUSED);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await visible({ url: `${SHOP}/products/batch`, method: 'POST', headers: JSON_CT, body: '{"update":[{"id":1,"name":"Mug"}]}' }, agent)).not.toContain('Blocked');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('a grant follows no redirect onto a status change; CONTROL: it follows one onto an ordinary write', async () => {
+      const redirectTo = (location: string) => {
+        const fetchMock = vi.fn()
+          .mockResolvedValueOnce(createMockResponse({ status: 307, headers: { location } }))
+          .mockResolvedValue(ok());
+        vi.stubGlobal('fetch', fetchMock);
+        return fetchMock;
+      };
+      const agent = unattended(grantFor('PUT', '/wp-json/wc/v3/orders/*'));
+      const write = { url: `${SHOP}/orders/7`, method: 'PUT', headers: JSON_CT, body: '{"customer_note":"x"}' };
+      const held = redirectTo(`${SHOP}/orders/7?status=completed`);
+      await visible(write, agent).catch(() => undefined);
+      expect(held).toHaveBeenCalledTimes(1);
+      const followed = redirectTo(`${SHOP}/orders/8`);
+      await visible(write, agent).catch(() => undefined);
+      expect(followed).toHaveBeenCalledTimes(2);
+    });
+
+    it('an Allow for a stock change is not remembered and says why; CONTROL: an Allow for an ordinary field is', async () => {
+      const { agent, prompt } = agent270();
+      const stock = { url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"stock_status":"instock"}' };
+      await visible(stock, agent);
+      await visible(stock, agent);
+      expect(prompt).toHaveBeenCalledTimes(2);
+      expect(question(prompt, 0)).toContain('This sends or issues something and is asked every time.');
+      const { agent: other, prompt: asked } = agent270();
+      const name = { url: `${SHOP}/products/5`, method: 'PUT', headers: JSON_CT, body: '{"name":"Mug"}' };
+      await visible(name, other);
+      await visible(name, other);
+      expect(asked).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 // A Shopify store gets no request from this engine for now (`core/shopify-host.ts`). The refusal

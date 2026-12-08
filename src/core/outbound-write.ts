@@ -908,7 +908,11 @@ interface OutboundEffectField {
 // behind a flag) or not (`wc-analytics` inherits the orders controller with its write route).
 // A path WordPress may decode once more than this does, or read up to a trailing newline, does
 // not normalize cleanly; a bulk run never plans one (`externalTargetKey`).
-const WOO = (resource: string): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}/\\d+$`);
+// The batch route of a resource (`<resource>/batch`) writes many items in one call, each item an
+// element of the body's `create` or `update` list (`isBatchPath`), so it matches here too.
+const WOO = (resource: string): RegExp => new RegExp(`/wc(?:-[a-z0-9]+)?(?:/v\\d+)?/${resource}/(?:\\d+|batch)$`);
+/** Whether `path` is a batch route, whose items are the elements of the body's lists. */
+const isBatchPath = (path: string): boolean => path.endsWith('/batch');
 /** The product fields a stock status follows from in WooCommerce (see {@link OUTBOUND_EFFECT_FIELDS}). */
 const WOO_STOCK_FIELDS: readonly string[] = ['stock_status', 'in_stock', 'stock_quantity', 'manage_stock', 'backorders', 'inventory_delta', 'type'];
 const WOO_STOCK_SAYS = 'WooCommerce sets the product\'s stock status from this field, and a back-in-stock notice can email customers who signed up for it';
@@ -951,9 +955,33 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
 export function outboundEffectField(url: string, body: unknown): { field: string | null; effect: OutboundEffectClass; says: string } | null {
   let parsed: URL;
   try { parsed = new URL(url); } catch { return null; }
+  const { path } = normalizeWritePath(parsed.pathname);
+  return effectFieldIn(url, bodyKeys(body, isBatchPath(path)));
+}
+
+/**
+ * The field names a body sets: its own keys, and on a batch route the keys of each item in its
+ * lists as well. Not lower-cased here; {@link effectFieldIn} compares without case.
+ */
+function bodyKeys(body: unknown, batch: boolean): string[] {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return [];
+  const keys = Object.keys(body);
+  if (!batch) return keys;
+  for (const value of Object.values(body as Record<string, unknown>)) {
+    if (!Array.isArray(value)) continue;
+    for (const item of value) {
+      if (item !== null && typeof item === 'object' && !Array.isArray(item)) keys.push(...Object.keys(item));
+    }
+  }
+  return keys;
+}
+
+/** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a write to `url` setting `keys` meets, or null. */
+function effectFieldIn(url: string, keys: readonly string[]): { field: string | null; effect: OutboundEffectClass; says: string } | null {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return null; }
   const host = normalizeApprovalHost(parsed.hostname);
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
-  const keys = body !== null && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
   for (const entry of OUTBOUND_EFFECT_FIELDS) {
     if (entry.host !== undefined && entry.host !== host) continue;
     if (!entry.path.test(path) && !(ambiguous && entry.host !== undefined)) continue;
@@ -963,6 +991,49 @@ export function outboundEffectField(url: string, body: unknown): { field: string
     if (field !== undefined) return { field, effect: entry.effect, says: entry.says };
   }
   return null;
+}
+
+/**
+ * The field names a form-encoded key sets, as PHP reads it: the name before its brackets
+ * ({@link queryKeyName}) and each name inside them, so `update[0][status]` sets `update` and
+ * `status`. Over-reads on purpose: a bracket name that is only an index names nothing in the table.
+ */
+function formKeyNames(key: string): string[] {
+  const names = [queryKeyName(key)];
+  for (const m of key.split('\0')[0]!.matchAll(/\[([^\]]*)\]/g)) names.push(m[1]!.trim().toLowerCase());
+  return names;
+}
+
+/**
+ * Whether a write of `body` to `url` with `method`, as the http tool sends it, sets a field of
+ * {@link OUTBOUND_EFFECT_FIELDS}. The single-call counterpart of what a bulk run holds back, for
+ * a host with or without a connected account. A server such as WordPress reads a request's
+ * parameters from its query string, its JSON body and its form body alike, so every reading
+ * counts: each query string a server may read ({@link urlQueryStrings}, {@link queryReadings}),
+ * each body reading as JSON, and each as a form. A body that is neither a JSON object nor a form
+ * is read for its form keys only, which over-reads and never hides a JSON field. A read never is.
+ */
+export function isOutboundEffectFieldWrite(url: string, method: string, body: BodyReadings | undefined): boolean {
+  if (isReadMethod(method.toUpperCase())) return false;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return false; }
+  const batch = isBatchPath(normalizeWritePath(parsed.pathname).path);
+  const keys: string[] = [];
+  for (const search of urlQueryStrings(url)) {
+    // A path too costly to read every way may carry any field in a query string of its own.
+    if (search === UNREAD_QUERY) {
+      for (const entry of OUTBOUND_EFFECT_FIELDS) if (entry.fields !== 'any') keys.push(...entry.fields);
+      continue;
+    }
+    for (const params of queryReadings(search)) for (const key of params.keys()) keys.push(...formKeyNames(key));
+  }
+  for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
+    let json: unknown;
+    try { json = JSON.parse(text) as unknown; } catch { json = undefined; }
+    keys.push(...bodyKeys(json, batch));
+    for (const params of queryReadings(text)) for (const key of params.keys()) keys.push(...formKeyNames(key));
+  }
+  return effectFieldIn(url, keys) !== null;
 }
 
 /** Percent-decode every `%XX` run the way a WHATWG server reads it: the bytes as UTF-8, a byte

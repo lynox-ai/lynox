@@ -8,7 +8,7 @@
 
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { contractGrants, isReviewedHeaderName } from '../tools/permission-guard.js';
-import { effectiveWriteMethod, isOutboundEffectWrite, isReadMethod, writeMethodsNamed } from './outbound-write.js';
+import { effectiveWriteMethod, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, writeMethodsNamed } from './outbound-write.js';
 import { maskSecretPatterns } from './secret-store.js';
 import { currentCallMask } from './call-connection.js';
 
@@ -111,7 +111,12 @@ export function refusedReviewedHeaders(input: unknown, contract: CapabilityContr
   if (headers === null || typeof headers !== 'object') return undefined;
   const refused = Object.keys(headers).filter((name) => !isReviewedHeaderName(name));
   if (refused.length === 0 || !contractGrants('http_request', rest, contract)) return undefined;
-  if (typeof rest.url === 'string' && isOutboundEffectWrite(rest.url, typeof rest.method === 'string' ? rest.method : 'GET')) return undefined;
+  const { body } = rest as { body?: unknown };
+  if (typeof rest.url === 'string') {
+    const method = typeof rest.method === 'string' ? rest.method : 'GET';
+    if (isOutboundEffectWrite(rest.url, method)) return undefined;
+    if (isOutboundEffectFieldWrite(rest.url, method, typeof body === 'string' ? body : undefined)) return undefined;
+  }
   return refused;
 }
 
