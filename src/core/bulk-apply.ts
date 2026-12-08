@@ -293,6 +293,13 @@ function asFenced<Miss extends string>(answer: boolean | BulkFenced<Miss>, miss:
   return answer === false ? miss : answer;
 }
 
+/** When a run's approval expires, as a time: one with no expiry, or one that does not read as a
+ *  date, has already expired, so neither lets a write through unbounded. */
+function expiryOf(expiresAt: string | null): number {
+  const at = expiresAt === null ? Number.NaN : Date.parse(expiresAt);
+  return Number.isFinite(at) ? at : Number.NEGATIVE_INFINITY;
+}
+
 async function applyRunEffect(
   runId: string, effect: BulkEffect, deps: BulkEffectDeps, opened: (trail: BulkRunTrail, run: BulkRunForApply) => void,
 ): Promise<BulkEffectOutcome> {
@@ -317,7 +324,7 @@ async function applyRunEffect(
   if (run.haltReason !== null) {
     return refusedUnlessDisplaced({ status: 'refused', summary: summarize(ledger, runId, say.haltedResume, say) });
   }
-  if (run.expiresAt === null || now() > Date.parse(run.expiresAt)) {
+  if (now() > expiryOf(run.expiresAt)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.expired, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.expired), say) };
   }
@@ -419,12 +426,6 @@ async function applyRunEffect(
   const sentCanonical = run.kind === 'undo' ? [] : ledger.htmlFieldsOf(runId);
   const pending = ledger.listPending(runId);
   const budgetEnd = now() + Math.max(MIN_RUN_BUDGET_MS, pending.length * BULK_TARGET_BUDGET_MS);
-  // The approval's expiry bounds the pass as well: a pass that begins shortly before it (a late
-  // or re-fired trigger) sends to no further target once it has passed, and the halt names the
-  // expiry rather than the time budget, so the owner reads why.
-  const expiry = Date.parse(run.expiresAt);
-  const deadline = Math.min(budgetEnd, expiry);
-  const endsOnExpiry = expiry < budgetEnd;
   let consecutive = 0;
   // A target passed over because the maximum is reached: the run then ends halted on it.
   let cappedOut = false;
@@ -463,12 +464,17 @@ async function applyRunEffect(
       if (probeCap !== null && (current.maxTargets === null || current.maxTargets > probeCap)) cappedByProbe = true;
       continue;
     }
-    if (now() > deadline) {
+    // The approval's expiry bounds the pass as well as its own budget: a pass that begins shortly
+    // before it (a late or re-fired trigger) sends to no further target once it has passed, and
+    // the halt names the expiry rather than the time budget, so the owner reads why. Read off the
+    // run as it is now: a resume during the pass renews the approval, and the pass goes on under it.
+    const expiry = expiryOf(current.expiresAt);
+    if (now() > Math.min(budgetEnd, expiry)) {
       // An atomic run must not stop half written: out of time, it rolls back instead. One that
       // has written nothing is not half written — a rollback would only end it for good, so it
       // halts like any run and can be resumed (as `endStopped` does for the owner's stop).
       if (run.atomic && ledger.listAppliedDesc(runId).length > 0) return rollBack(ledger, writer, run, now, say, 'time', lease);
-      const outOfTime = endsOnExpiry ? BULK_HALT_REASONS.expired : BULK_HALT_REASONS.timeBudget;
+      const outOfTime = expiry < budgetEnd ? BULK_HALT_REASONS.expired : BULK_HALT_REASONS.timeBudget;
       if (ledger.halt(runId, outOfTime, lease) === 'lease') return displaced();
       return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', outOfTime), say) };
     }

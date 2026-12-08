@@ -524,7 +524,7 @@ describe('approval checks (§7 g)', () => {
 
   /** A pass that starts 5 s before the approval of a 3-target run expires, on a clock that moves
    *  3 s with every write: its own budget (60 s) would let it write all three. */
-  function passNearExpiry(atomic: boolean) {
+  function passNearExpiry(atomic: boolean, onWrite: (runId: string, at: number) => void = () => {}) {
     const { runId, initial } = recordMemoryRun(3, { atomic });
     const approvedAt = Date.now();
     approve(runId, { now: approvedAt });
@@ -538,6 +538,7 @@ describe('approval checks (§7 g)', () => {
       async write(key, after) {
         writtenAt.push(clock());
         wrote++;
+        onWrite(runId, clock());
         return mem.writer.write(key, after);
       },
     };
@@ -559,10 +560,33 @@ describe('approval checks (§7 g)', () => {
   it('an atomic pass reaching the approval expiry rolls back rather than writing on', async () => {
     const { runId, initial, state, expiresAt, writtenAt, deps } = passNearExpiry(true);
     expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('aborted');
-    // The forward writes stopped at the expiry; what came after them only took them back.
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.atomicTimeRolledBack);
+    // Two forward writes, both before the expiry; the two after it only took them back.
+    expect(writtenAt).toHaveLength(4);
     expect(writtenAt.slice(0, 2).every((at) => at <= expiresAt)).toBe(true);
     expect(writtenAt.slice(2).every((at) => at > expiresAt)).toBe(true);
     expect([...state.values()]).toEqual(Object.values(initial));
+  });
+
+  it('a resume during the pass renews the approval, and the pass writes on under it', async () => {
+    let resumed = false;
+    const { runId, state, deps } = passNearExpiry(false, (id, at) => {
+      if (resumed) return;
+      resumed = true;
+      expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, now: at }).ok).toBe(true);
+    });
+    expect((await runBulkEffect(runId, 'bulk_apply', deps)).status).toBe('done');
+    expect([...state.values()]).toEqual(['w0', 'w1', 'w2']);
+  });
+
+  it('an approval whose expiry does not read as a date is refused as expired, nothing written', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    approve(runId);
+    engineDb.getDb().prepare('UPDATE bulk_runs SET expires_at = ? WHERE id = ?').run('not a date', runId);
+    const { writer, state } = memory(initial);
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('refused');
+    expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.expired);
+    expect([...state.values()]).toEqual(['v0', 'v1', 'v2']);
   });
 
   it('stops at the approved maximum', async () => {
