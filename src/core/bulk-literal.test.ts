@@ -183,6 +183,8 @@ describe('standsInContext — only a text, a number or a list of those is a sour
     expect(standsInContext('rot', { specs: { colour: 'rot' } })).toBe(false);
     expect(standsInContext(5, { specs: { weight: 5 } })).toBe(false);
     expect(standsInContext('rot', { options: [{ name: 'rot' }] })).toBe(false);
+    expect(standsInContext('rot', { tags: ['rot', ['blau']] })).toBe(false);
+    expect(standsInContext(3, { sizes: [3, [4]] })).toBe(false);
     expect(standsInContext('nein', { specs: '{"a":"rot\\nein Stuhl"}' })).toBe(false);
   });
 });

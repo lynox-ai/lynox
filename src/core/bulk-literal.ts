@@ -53,9 +53,10 @@ function isPlain(text: string): boolean {
  * list of those (tags). A record, a list holding one, and a text sent as JSON (`{…}`, `[…]`) are
  * no source: reading them would be a reading of their own, with its own way of going wrong.
  */
-function scalarsOf(value: unknown, inList = false): unknown[] {
-  // Each element its own source, through the same check; a list in a list is none.
-  if (Array.isArray(value)) return inList || !value.every((v) => typeof v === 'string' || typeof v === 'number') ? [] : value.flatMap((v) => scalarsOf(v, true));
+function scalarsOf(value: unknown): unknown[] {
+  // A list counts only if every element is a text or a number (a list in a list, or a record in
+  // it, makes none of it a source); each element is then its own source, through the same check.
+  if (Array.isArray(value)) return value.every((v) => typeof v === 'string' || typeof v === 'number') ? value.flatMap((v) => scalarsOf(v)) : [];
   if (typeof value === 'string' && /^\s*[[{]/u.test(value)) return [];
   return typeof value === 'string' || typeof value === 'number' ? [value] : [];
 }
