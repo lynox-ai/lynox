@@ -693,7 +693,8 @@
 	const shopify = $derived(bulkIsShopifyHost(host));
 	// A field is named by the shop's word where its own address is a WooCommerce product's (or the run's
 	// list reads WooCommerce): a row by its target, the probe sentence by the probe, the run's own lists
-	// by the list form alone.
+	// by the list form, or for a run given its targets one by one by the engine's word that all are products.
+	// The sentences under a target that name the shop go by the same: the list form, or that word.
 	const runWoo = $derived(run !== null && bulkIsWooRun(run.listForm, undefined, run.wooProductsOnly));
 	const probeWoo = $derived(run !== null && bulkIsWooRun(run.listForm, run.probe?.key));
 	const wooOf = (key: string): boolean => bulkIsWooRun(run?.listForm, key);
@@ -1129,7 +1130,7 @@
 											<!-- An undo says by the field what it writes back and takes out (U-266 (2)). -->
 											{@render markupList(target, undoApproving)}
 											{#if target.change === 'invalid' && target.error}
-												<p class="text-sm" data-testid="bulk-invalid-text">{#if target.error === 'secret_in_context' && target.contextField !== undefined}{@render sentence(bulkSentenceParts(view.t(bulkSecretInContextKey(shopify, run.targetSystem === 'data_store')), 'field', {}), [target.contextField], wooOf(target.key))}{:else if target.error === 'verdict_invalid' && target.refusalDetail !== undefined && bulkRefusalSentence(target.refusalDetail, shopify, view) !== null}{@const refused = bulkRefusalSentence(target.refusalDetail, shopify, view)!}{@render sentence(bulkSentenceParts(refused.template, 'field', { rule: refused.rule }), [target.refusalDetail.field], wooOf(target.key))}{:else}{bulkInvalidText(target.error, shopify, managed, view, { field: target.contextField, host, dataStore: run.targetSystem === 'data_store', listForm: run.listForm, judgesHtml: run.judgesHtml, markedDate: target.shopMarkedAt ? markedDateText(target.shopMarkedAt) : null, startDomains: ownerActs && bulkTakesStartDomains(run), linkDomain: target.linkDomain })}{/if}</p>
+												<p class="text-sm" data-testid="bulk-invalid-text">{#if target.error === 'secret_in_context' && target.contextField !== undefined}{@render sentence(bulkSentenceParts(view.t(bulkSecretInContextKey(shopify, run.targetSystem === 'data_store')), 'field', {}), [target.contextField], wooOf(target.key))}{:else if target.error === 'verdict_invalid' && target.refusalDetail !== undefined && bulkRefusalSentence(target.refusalDetail, shopify, view) !== null}{@const refused = bulkRefusalSentence(target.refusalDetail, shopify, view)!}{@render sentence(bulkSentenceParts(refused.template, 'field', { rule: refused.rule }), [target.refusalDetail.field], wooOf(target.key))}{:else}{bulkInvalidText(target.error, shopify, managed, view, { field: target.contextField, host, dataStore: run.targetSystem === 'data_store', listForm: run.listForm ?? (runWoo ? 'woocommerce' : null), judgesHtml: run.judgesHtml, markedDate: target.shopMarkedAt ? markedDateText(target.shopMarkedAt) : null, startDomains: ownerActs && bulkTakesStartDomains(run), linkDomain: target.linkDomain })}{/if}</p>
 												{#if target.error === 'shortcode_changed' && target.refusedValues}
 													{#each target.refusedValues as { field, value, codePoints } (field)}
 														{#if target.refusedValues.length > 1}<div class="mt-1 text-xs text-text-subtle" data-testid="bulk-refused-field">{@render fieldName(field, ':', wooOf(target.key))}</div>{/if}

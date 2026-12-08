@@ -127,6 +127,16 @@ describe('wooProductsOnly', () => {
   });
 });
 
+describe('wooProductsOnly on a data-store run', () => {
+  it('says no whatever its keys look like', () => {
+    const id = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
+      targets: [{ key: WOO(11), before: { absent: false, value: { regular_price: '13.00' } }, after: { regular_price: '19.90' } }],
+    }).id;
+    expect(ledger.wooProductsOnly(id)).toBe(false);
+  });
+});
+
 describe('isWooProductKey', () => {
   it('knows a product by its address only, under a subfolder and with a closing slash too', () => {
     expect([WOO(11), `https://${HOST}/shop/wp-json/wc/v3/products/7`, `${WOO(11)}/`].map(isWooProductKey)).toEqual([true, true, true]);

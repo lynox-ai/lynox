@@ -2132,16 +2132,19 @@ export class BulkLedger {
   }
 
   /**
-   * Whether every target of a run that reads no list is a WooCommerce product ({@link isWooProductKey}),
-   * from the targets the run stores, never from what a page has loaded: the page names the rule's
-   * fields by the shop's word only then. All or none: one target that is no product, or whose
-   * key cannot be read, leaves every field raw; a run with no targets is none. A list run says
+   * Whether every target of an external run that reads no list is a WooCommerce product
+   * ({@link isWooProductKey}), from the targets the run stores, never from what a page has loaded:
+   * the page names the rule's fields by the shop's word only then. All or none: one target that is
+   * no product, or whose key cannot be read, leaves every field raw; a run with no targets is none.
+   * A data-store run is none whatever its keys look like: its fields are the owner's columns. A list run says
    * this by its list form, so the route asks only for a run that reads no list; the targets of such
    * a run are fixed when it is planned, so the answer is kept for the few runs the page asks about.
    */
   wooProductsOnly(runId: string): boolean {
     const kept = this.wooProductsCache.get(runId);
     if (kept !== undefined) return kept;
+    const run = this.runRow(runId);
+    if (run === undefined || externalHostOf(run.target_system) === null) return false;
     let any = false;
     let all = true;
     try {

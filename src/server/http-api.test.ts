@@ -15573,8 +15573,16 @@ describe('LynoxHTTPApi', () => {
       bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
       const judged = bulkLedger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host, source: judgedSource, readContract: listReadContract(host, judgedSource), judge });
       if (!judged.ok) throw new Error('not planned');
-      const judgedShown = await (await jsonFetch(`/api/bulk/runs/${judged.status.id}`)).json() as Record<string, unknown>;
-      expect([judgedShown['listForm'], judgedShown['judgesHtml']]).toEqual(['shopify_filtered', true]);
+      // A judged list run says what it reads by its form: its targets are not read for it.
+      const asked = vi.spyOn(bulkLedger, 'wooProductsOnly');
+      let judgedShown: Record<string, unknown> = {};
+      try {
+        judgedShown = await (await jsonFetch(`/api/bulk/runs/${judged.status.id}`)).json() as Record<string, unknown>;
+        expect(asked).not.toHaveBeenCalled();
+      } finally {
+        asked.mockRestore();
+      }
+      expect([judgedShown['listForm'], judgedShown['judgesHtml'], judgedShown['wooProductsOnly']]).toEqual(['shopify_filtered', true, false]);
     });
 
     it('says in the runs list which run still reads its list, from the rows it lists, without reading a run on its own', async () => {
@@ -15636,7 +15644,6 @@ describe('LynoxHTTPApi', () => {
       expect(await listNoteAfterRead(2)).toBe(BULK_LIST_NOTE);
       bulkDb.getDb().prepare(`UPDATE bulk_runs SET list_state = 'pending', list_page = 0 WHERE id = ?`).run(id);
       expect(shown['listForm']).toBe('woocommerce');
-      // A list run says what it reads by its form: its targets are not asked.
       expect(shown['wooProductsOnly']).toBe(false);
 
       const resume = (body: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: JSON.stringify(body) });
@@ -15846,16 +15853,41 @@ describe('LynoxHTTPApi', () => {
         }
       });
 
-      it('says whether every target a run given one by one stores is a WooCommerce product, all or none', async () => {
+      it('says whether every target an external run given one by one stores is a WooCommerce product, all or none, where the rule is shown', async () => {
+        const host = 'shop.example.com';
+        const WOO = (n: number): string => `https://${host}/wp-json/wc/v3/products/${String(n)}`;
+        const external = (keys: string[], judged: boolean): string => {
+          bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
+          const planned = bulkLedger.recordExternalPlan({
+            createdBy: 't', principal: OWNER_PRINCIPAL, host, contract: mintBulkContract(host, keys),
+            targets: keys.map((key) => ({ key, after: judged ? judgeTemplate(RULE) : { regular_price: '19.90' } })),
+            ...(judged ? { judge: RULE } : {}),
+          });
+          if (!planned.ok) throw new Error(planned.reason);
+          return planned.status.id;
+        };
+        const flag = async (id: string): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['wooProductsOnly'];
+        expect(await flag(external([WOO(11), WOO(12)], true))).toBe(true);
+        expect(await flag(external([WOO(11), `https://${host}/wp-json/wc/v3/orders/7`], true))).toBe(false);
+        // A run without a rule shows no rule's fields: its targets are not read for it.
+        const unjudged = external([WOO(11), WOO(12)], false);
+        const spy = vi.spyOn(bulkLedger, 'wooProductsOnly');
+        try {
+          expect(await flag(unjudged)).toBe(false);
+          expect(spy).not.toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('says no for a data-store run whose keys look like WooCommerce products: its fields are the owner\'s columns', async () => {
         const WOO = (n: number): string => `https://shop.example.com/wp-json/wc/v3/products/${String(n)}`;
-        const runOf = (keys: string[]): string => bulkLedger.recordDryRun({
+        const id = bulkLedger.recordDryRun({
           createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
-          targets: keys.map((key) => ({ key, before: { absent: false, value: { regular_price: '13.00' } }, after: judgeTemplate(RULE) })),
+          targets: [WOO(11), WOO(12)].map((key) => ({ key, before: { absent: false, value: { regular_price: '13.00' } }, after: judgeTemplate(RULE) })),
           judge: RULE,
         }).id;
-        const flag = async (id: string): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['wooProductsOnly'];
-        expect(await flag(runOf([WOO(11), WOO(12)]))).toBe(true);
-        expect(await flag(runOf([WOO(11), 'https://shop.example.com/wp-json/wc/v3/orders/7']))).toBe(false);
+        expect(((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as Record<string, unknown>)['wooProductsOnly']).toBe(false);
       });
 
       it('shows the owner the rule, its hash and the model, and starts only with both', async () => {
