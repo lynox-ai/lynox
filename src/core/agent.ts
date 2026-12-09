@@ -346,13 +346,26 @@ export function diffPreviewText(rawPath: string, writeTarget?: string | null): s
  * check refuses that one). Resolved once per call, for the guard and the handler alike.
  */
 export function writeTargetFor(tool: ToolEntry, input: unknown): string | null | undefined {
-  if (tool.writeTarget === undefined) return undefined;
+  return pathTargetFor(tool.writeTarget, input);
+}
+
+/**
+ * The file a tool with `ToolEntry.readTarget` reads for this call's `path`, or null when it reads
+ * none; undefined for any other tool, and for a call without a path. Resolved once per call, for
+ * the guard and the handler alike, as `writeTargetFor` resolves a write's file.
+ */
+export function readTargetFor(tool: ToolEntry, input: unknown): string | null | undefined {
+  return pathTargetFor(tool.readTarget, input);
+}
+
+function pathTargetFor(resolveTarget: ((path: string) => string | null) | undefined, input: unknown): string | null | undefined {
+  if (resolveTarget === undefined) return undefined;
   if (input === null || typeof input !== 'object' || !('path' in input)) return undefined;
   const path = (input as { path: unknown }).path;
   if (typeof path !== 'string') return undefined;
-  // A resolution that throws resolves to nothing writable: the handler refuses the call.
+  // A resolution that throws resolves to nothing the tool reaches: the handler refuses the call.
   try {
-    return tool.writeTarget(path);
+    return resolveTarget(path);
   } catch {
     return null;
   }
@@ -5687,6 +5700,9 @@ export class Agent implements IAgent {
     // read it, and the handler writes exactly it (`ToolCallContext`). Resolved again later, a link
     // set while the call waits for its answer would send the write to a file nobody judged.
     const writeTarget = writeTargetFor(tool, tc.input);
+    // The file a read tool reads, resolved ONCE for this call in the same way: the guard below
+    // judges it, and the handler reads exactly it.
+    const readTarget = readTargetFor(tool, tc.input);
     if (mutatesFile && !reviewedLater && this.promptUser) {
       // Show diff preview before permission prompt (non-changeset mode)
       try {
@@ -5734,7 +5750,7 @@ export class Agent implements IAgent {
       : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, {
         provider: inherits.provider, apiKey: undefined, apiBaseURL: undefined,
         openaiModelId: inherits.openaiModelId, openaiAuth: undefined, modelPinnedByProfile: inherits.modelPinnedByProfile,
-      }, this.dialogLanguage, writeTarget);
+      }, this.dialogLanguage, writeTarget, readTarget);
     // Self-confirming tools: only honour BLOCKED warnings (autonomous mode), skip generic warnings
     const effectiveSignal = (selfConfirming && signal && !signal.warning.includes('[BLOCKED')) ? null : signal;
     // A run nobody watches may hand a queueable call to its owner instead of asking or being
@@ -6080,7 +6096,7 @@ export class Agent implements IAgent {
       // thenable's `then` runs once, not once per reader.
       const rawResult = Promise.resolve(runInCallSlot(callSlot, () => this.workerPool && this.workerPool.isWorkerSafe(tc.name)
         ? this.workerPool.execute(tc.name, processedInput)
-        : writeTarget === undefined ? tool.handler(processedInput, this) : tool.handler(processedInput, this, { writeTarget })));
+        : writeTarget === undefined && readTarget === undefined ? tool.handler(processedInput, this) : tool.handler(processedInput, this, { writeTarget, readTarget })));
       if (trail !== null) { Agent._trailOnSettle(rawResult, trail, callSlot); trailWatched = true; }
       // Per-tool timeout: race an async handler against a wall-clock cap so a
       // handler that never settles can't hang the run. A rejection here is

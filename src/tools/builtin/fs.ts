@@ -388,6 +388,80 @@ function judgedTarget(rawPath: string, call: ToolCallContext | undefined, tool: 
 }
 
 /**
+ * The file read_file reads without isolation: the path from the process cwd, a link at the file
+ * refused when it leads out of the file's folder, and every link on the way resolved, so the file
+ * read is reached by a path without links. The permission guard reads the same resolution
+ * through `readTarget`.
+ */
+function cliReadTarget(rawPath: string): string {
+  const resolved = resolve(rawPath);
+  // Reject symlinks that escape their parent directory (path traversal via symlink)
+  if (existsSync(resolved) && lstatSync(resolved).isSymbolicLink()) {
+    const realTarget = realpathSync(resolved);
+    const parentDir = realpathSync(dirname(resolved));
+    if (!realTarget.startsWith(parentDir + '/') && realTarget !== parentDir) {
+      throw new Error(`Blocked: that file link points outside the allowed directory. This is a security restriction.`);
+    }
+  }
+  return existsSync(resolved)
+    ? realpathSync(resolved)
+    : existsSync(dirname(resolved))
+      ? join(realpathSync(dirname(resolved)), basename(resolved))
+      : resolved;
+}
+
+/** The file read_file reads for `rawPath`, resolved as its handler resolves it, or null when the
+ *  handler would refuse the path (the refusal is the handler's to say). */
+function readTargetOf(rawPath: string): string | null {
+  try {
+    if (isWorkspaceActive()) {
+      const target = isolatedTarget(rawPath, 'read');
+      return target.kind === 'anchored' ? target.shown : target.path;
+    }
+    return cliReadTarget(rawPath);
+  } catch {
+    return null;
+  }
+}
+
+/** The file read_file reads for `rawPath`, resolved by name now, as `readTargetOf` resolves it for
+ *  the guard. Throws the handler's refusal. */
+function resolveReadNow(rawPath: string): Target {
+  if (isWorkspaceActive()) return isolatedTarget(rawPath, 'read');
+  return { kind: 'path', path: cliReadTarget(rawPath) };
+}
+
+/** Said when the file the guard judged for a read is not the file the path names any more. */
+function readChangedRefusal(rawPath: string): string {
+  return `${rawPath} changed after it was checked; nothing was read. Call again to have it checked anew.`;
+}
+
+/**
+ * The file a read of this call opens. With the engine's resolution (`call.readTarget`, the file
+ * the permission guard judged), exactly that file, as `judgedTarget` hands a write its file: a
+ * workspace file through the workspace's open directory, any other file by the resolved path,
+ * walked with O_NOFOLLOW, so a link set after the judgement is refused, never followed to a file
+ * the sensitive-path question never saw. Resolved to nothing readable (`null`), the call is
+ * refused; the path is resolved again only to say why, and nothing is read either way. Without a
+ * resolution (a direct call), the path is resolved here.
+ */
+function judgedReadTarget(rawPath: string, call: ToolCallContext | undefined): Target {
+  const judged = call?.readTarget;
+  if (judged === undefined) return resolveReadNow(rawPath);
+  if (judged === null) {
+    resolveReadNow(rawPath);
+    throw new Error(readChangedRefusal(rawPath));
+  }
+  const base = isWorkspaceActive() ? reachWorkspace(rawPath) : null;
+  if (base !== null && toWorkspaceRel(rawPath, base.ws).kind === 'inside') {
+    const target = isolatedTarget(rawPath, 'read');
+    if (target.kind !== 'anchored' || target.shown !== judged) throw new Error(readChangedRefusal(rawPath));
+    return target;
+  }
+  return { kind: 'path', path: judged };
+}
+
+/**
  * The refusal for a link on the way to an artifact. A retry by the same path meets the same link (a
  * dead one stays unresolved), so the text names the way out: a new artifact, under a fresh name no
  * link can be waiting at. A model holding the artifact's id from its own save passes it back unless
@@ -645,45 +719,33 @@ export const readFileTool: ToolEntry<ReadFileInput> = {
       required: ['path'],
     },
   },
-  handler: async (input: ReadFileInput): Promise<string> => {
+  readTarget: (path) => readTargetOf(path),
+  handler: async (input: ReadFileInput, _agent: IAgent, call?: ToolCallContext): Promise<string> => {
     try {
       let filePath: string;
       let fd: number;
-      if (isWorkspaceActive()) {
-        const target = isolatedTarget(input.path, 'read');
-        if (target.kind === 'anchored') {
-          filePath = target.shown;
-          try {
-            fd = openRead(target.anchor, target.rel);
-          } catch (err) {
-            throw anchoredError(target.shown, err);
-          }
-          // A second name may be a file of the engine's outside the workspace, as for a write.
-          if (fstatSync(fd).nlink > 1) {
-            closeSync(fd);
-            throw new Error(readSecondNameRefusal(target.shown));
-          }
-        } else {
-          filePath = target.path;
-          // Resolved by the check: a link on the way that turns up after it is refused, not followed.
-          const resolvedPath = target.path;
-          fd = openResolvedRead(resolvedPath, {
-            link: () => resolvedReadLinkRefusal(resolvedPath),
-            notFile: () => `${resolvedPath} is not a regular file; read_file reads only regular files.`,
-          });
+      // The file the guard judged, when the engine resolved it (`judgedReadTarget`).
+      const target = judgedReadTarget(input.path, call);
+      if (target.kind === 'anchored') {
+        filePath = target.shown;
+        try {
+          fd = openRead(target.anchor, target.rel);
+        } catch (err) {
+          throw anchoredError(target.shown, err);
+        }
+        // A second name may be a file of the engine's outside the workspace, as for a write.
+        if (fstatSync(fd).nlink > 1) {
+          closeSync(fd);
+          throw new Error(readSecondNameRefusal(target.shown));
         }
       } else {
-        const resolved = resolve(input.path);
-        // Reject symlinks that escape their parent directory (path traversal via symlink)
-        if (existsSync(resolved) && lstatSync(resolved).isSymbolicLink()) {
-          const realTarget = realpathSync(resolved);
-          const parentDir = realpathSync(dirname(resolved));
-          if (!realTarget.startsWith(parentDir + '/') && realTarget !== parentDir) {
-            throw new Error(`Blocked: that file link points outside the allowed directory. This is a security restriction.`);
-          }
-        }
-        filePath = resolved;
-        fd = openSync(filePath, 'r');
+        filePath = target.path;
+        // Resolved by the check: a link on the way that turns up after it is refused, not followed.
+        const resolvedPath = target.path;
+        fd = openResolvedRead(resolvedPath, {
+          link: () => resolvedReadLinkRefusal(resolvedPath),
+          notFile: () => `${resolvedPath} is not a regular file; read_file reads only regular files.`,
+        });
       }
       // Wrap file content in untrusted-data envelope. The content originates
       // outside the agent's trust boundary (user-provided file, attacker-

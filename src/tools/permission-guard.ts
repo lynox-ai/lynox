@@ -662,18 +662,18 @@ function extractDangerPayload(toolName: string, input: unknown, autonomy: Autono
  * this directly to also receive `payload`, so the GO can offer a cheaper tier
  * when `payload.downgradeTo` is set.
  */
-export function isDangerousDetailed(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, runId?: string, contract?: CapabilityContract, parentProvider?: ProviderConfigSnapshot | null, language: DialogLanguage = 'en', writeTarget?: string | null): DangerSignal | null {
-  const signal = _decideDanger(toolName, input, autonomy, entry, runId, contract, parentProvider, language, writeTarget);
+export function isDangerousDetailed(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, runId?: string, contract?: CapabilityContract, parentProvider?: ProviderConfigSnapshot | null, language: DialogLanguage = 'en', writeTarget?: string | null, readTarget?: string | null): DangerSignal | null {
+  const signal = _decideDanger(toolName, input, autonomy, entry, runId, contract, parentProvider, language, writeTarget, readTarget);
   // Observed against the FINAL decision: a call a contract lets
   // through runs without a question, and is recorded as one that does.
   observeBashProof(toolName, input, autonomy, signal?.warning ?? null, runId);
   return signal;
 }
 
-function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel | undefined, entry: ToolEntry | undefined, runId: string | undefined, contract: CapabilityContract | undefined, parentProvider: ProviderConfigSnapshot | null | undefined, language: DialogLanguage, writeTarget: string | null | undefined): DangerSignal | null {
+function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel | undefined, entry: ToolEntry | undefined, runId: string | undefined, contract: CapabilityContract | undefined, parentProvider: ProviderConfigSnapshot | null | undefined, language: DialogLanguage, writeTarget: string | null | undefined, readTarget: string | null | undefined): DangerSignal | null {
   // The rules run in English, whose text is the warning the audit and the `[BLOCKED` checks
   // read, and which decides; the person is asked in `language`, by the same rule.
-  const danger = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, 'en', writeTarget);
+  const danger = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, 'en', writeTarget, readTarget);
   if (!danger) return null;
   const { warning } = danger;
 
@@ -709,7 +709,7 @@ function _decideDanger(toolName: string, input: unknown, autonomy: AutonomyLevel
   let prompt = danger.prompt;
   if (language !== 'en') {
     try {
-      prompt = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, language, writeTarget)?.prompt ?? danger.prompt;
+      prompt = _detectDanger(toolName, input, autonomy, entry, parentProvider, asIs, language, writeTarget, readTarget)?.prompt ?? danger.prompt;
     } catch {
       prompt = danger.prompt;
     }
@@ -2056,7 +2056,7 @@ export function pathFieldsRead(toolName: string, input: unknown, autonomy?: Auto
   return [...fields];
 }
 
-function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, parentProvider?: ProviderConfigSnapshot | null, asPath: AsPath = asIs, language: DialogLanguage = 'en', writeTarget?: string | null): Danger | null {
+function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLevel, entry?: ToolEntry, parentProvider?: ProviderConfigSnapshot | null, asPath: AsPath = asIs, language: DialogLanguage = 'en', writeTarget?: string | null, readTarget?: string | null): Danger | null {
   // The dialog's words in `language`: the tool's word, the fixed sentence parts, a rule's label.
   const tool = (name: string): ToolText => ({ toolName: name, language });
   const T = GUARD_TEXT[language];
@@ -2095,14 +2095,21 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
   }
 
   if (toolName === 'read_file' && input && typeof input === 'object' && 'path' in input) {
-    const rawPath = resolveToolPath(asPath('path', String((input as { path: unknown }).path)));
+    const path = asPath('path', String((input as { path: unknown }).path));
+    const rawPath = resolveToolPath(path);
     const filePath = resolveRealPath(rawPath);
+    // The file the tool reads, as its handler resolves it (`ToolEntry.readTarget`). The engine
+    // resolves it once for the call and hands the same file to the handler, which then reads
+    // exactly it (`ToolCallContext`); a caller that hands none gets it resolved here. A link set
+    // after this judgement is refused by the read, never followed to a file judged by nobody.
+    const target = readTarget !== undefined ? readTarget : entry?.readTarget?.(path) ?? null;
     // Check both raw (pre-symlink) and resolved path — /etc/ → /private/etc/ on macOS
-    if (isSensitivePath(rawPath) || isSensitivePath(filePath)) {
+    const shown = target !== null && isSensitivePath(target) ? target : filePath;
+    if (isSensitivePath(rawPath) || isSensitivePath(filePath) || (target !== null && isSensitivePath(target))) {
       if (autonomy === 'autonomous') {
-        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.readSensitive)} — "${agentText(filePath)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.readSensitive)} — "${agentText(shown)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
       }
-      return framed`⚠ ${tool(toolName)}: ${system(T.readSensitive)} — "${agentText(filePath)}" — ${system(T.systemFiles)}`;
+      return framed`⚠ ${tool(toolName)}: ${system(T.readSensitive)} — "${agentText(shown)}" — ${system(T.systemFiles)}`;
     }
   }
 

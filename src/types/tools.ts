@@ -20,10 +20,13 @@ export type ToolHandler<TInput = unknown> =
  * judged this file, so the handler writes exactly it and does not resolve the path again (a link
  * set between the two would otherwise redirect the write to a file nobody judged). `null`: the
  * path resolved to nothing writable, and the handler refuses. Absent: nothing was resolved for
- * this call (a direct call), and the handler resolves the path itself.
+ * this call (a direct call), and the handler resolves the path itself. `readTarget` is the same
+ * for the file a tool with `ToolEntry.readTarget` reads: the handler reads exactly the file the
+ * guard judged, so a link set in between cannot hand it a file the sensitive-path question never saw.
  */
 export interface ToolCallContext {
   readonly writeTarget?: string | null | undefined;
+  readonly readTarget?: string | null | undefined;
 }
 
 /**
@@ -124,6 +127,13 @@ export interface ToolEntry<TInput = unknown> {
    * it once per call and hands the result to the guard and to the handler (`ToolCallContext`).
    */
   writeTarget?: ((path: string) => string | null) | undefined;
+  /**
+   * For a tool that reads a file named by its `path` field: the file it would read for that path,
+   * resolved as its handler resolves it, or `null` when the handler would refuse the path. As for
+   * `writeTarget`, the engine calls it once per call, the Permission Guard reads its sensitive-path
+   * rules against it, and the handler reads exactly it (`ToolCallContext.readTarget`).
+   */
+  readTarget?: ((path: string) => string | null) | undefined;
   /**
    * Declares this tool as destructive. The Permission Guard warns in
    * interactive mode and BLOCKS in autonomous mode based on this flag.
