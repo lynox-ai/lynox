@@ -830,7 +830,7 @@ describe('RunHistory migration v44 — legacy verb-def teardown (Foundation Rewo
       CREATE TABLE pipeline_runs (
         id TEXT PRIMARY KEY, manifest_name TEXT, status TEXT,
         manifest_json TEXT, step_count INTEGER,
-        workflow_id TEXT, -- added in v41; v79 indexes it
+        workflow_id TEXT, -- added in v41; v80 indexes it
         started_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
       INSERT INTO pipeline_runs (id, status) VALUES
@@ -870,7 +870,8 @@ describe('RunHistory migration v44 — legacy verb-def teardown (Foundation Rewo
     // v60 mandate_id on pending_prompts — the grant a mandate's question ends with;
     // … v76 `unknown` in the grant set of every escalation thread that holds a message;
     // v77 the chat client's message key on runs and thread_messages, with its author on runs;
-    // v78 the link targets an answer may show; v79 the index on a pipeline run's workflow):
+    // v78 the link targets an answer may show; v79 which run with no chat saved an artifact version;
+    // v80 the index on a pipeline run's workflow):
     //
     // ⚠ This assertion is the one thing in the repo that makes a new migration announce
     // itself, and it does so by failing in a file whose NAME is about the verb mirror —

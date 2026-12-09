@@ -2558,7 +2558,7 @@ describe('RunHistory', () => {
         CREATE TABLE pipeline_runs (
           id TEXT PRIMARY KEY, manifest_name TEXT, status TEXT,
           manifest_json TEXT, step_count INTEGER,
-          workflow_id TEXT, -- added in v41; v79 indexes it
+          workflow_id TEXT, -- added in v41; v80 indexes it
           started_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
         INSERT INTO pipeline_runs (id, status) VALUES ('pr-planned','planned'), ('pr-run','running');
@@ -2641,7 +2641,7 @@ describe('RunHistory', () => {
         CREATE TABLE pipeline_runs (
           id TEXT PRIMARY KEY, manifest_name TEXT, status TEXT,
           manifest_json TEXT, step_count INTEGER,
-          workflow_id TEXT, -- added in v41; v79 indexes it
+          workflow_id TEXT, -- added in v41; v80 indexes it
           started_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
       `);
@@ -2724,7 +2724,7 @@ describe('RunHistory', () => {
         -- and tasks (created v1, rebuilt v42); v58 ALTERs it (created_by). Minimal stub.
         CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY);
         -- and pipeline_runs (created v7); v63 ALTERs it (workflow_grant_id, started_via). Minimal stub.
-        CREATE TABLE IF NOT EXISTS pipeline_runs (id TEXT PRIMARY KEY, workflow_id TEXT); -- v79 indexes workflow_id
+        CREATE TABLE IF NOT EXISTS pipeline_runs (id TEXT PRIMARY KEY, workflow_id TEXT); -- v80 indexes workflow_id
         INSERT INTO pending_prompts (id, session_id, prompt_type, question, status, expires_at)
           VALUES ('old-1','s-old','ask_user','old q','pending','2099-01-01T00:00:00.000Z');
       `);
