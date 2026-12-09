@@ -1412,6 +1412,8 @@ export function storedRunCause(trigger: { readonly last_run_status?: string | un
   }
   if (v['kind'] === 'not_run') {
     if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.not_run || Object.keys(v).length !== 4 || typeof v['managed'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
+    // A self-hosted instance has no control plane, so none supplies its model key.
+    if (v['managed'] && v['selfHosted']) return null;
     const cause = parseStoredNotRunCause(v['cause']);
     return cause === null ? null : { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'] };
   }

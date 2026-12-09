@@ -72,20 +72,54 @@ describe('the moment a cap\'s period starts anew', () => {
       .toBe('The daily budget of $5.00 is reached (today $5.00). A new day starts today at 08:00 PM EDT.');
   });
 
-  it('is left out once it has passed, and the way out stays', () => {
+  it('once it has passed, the cause is said in the past, with no way out and no promise', () => {
     const later = { now: new Date('2026-07-02T09:00:00Z'), timeZone: ZONE };
     setLocale('de');
     expect(notRunReason({ cause: reached, managed: false, selfHosted: true }, tr, { ...later, lang: 'de' }))
-      .toBe('Das Tagesbudget von $5.00 ist erreicht (heute $5.00). Du kannst das Limit unter Einstellungen → Limits ändern.');
+      .toBe('Das Tagesbudget von $5.00 war erreicht ($5.00). Seither hat ein neuer Tag begonnen.');
     setLocale('en');
     expect(notRunReason({ cause: small, managed: false, selfHosted: false }, tr, { ...later, lang: 'en' }))
-      .toBe('Only $0.50 of the monthly budget of $50.00 is left this month, too little for a run of this kind (at least $1.00).');
+      .toBe('Only $0.50 of the monthly budget of $50.00 was left, too little for a run of this kind (at least $1.00). A new month has started since.');
+    const own: NotRunCause = { kind: 'cap', cap: 'monthly', limitUSD: 20, spentUSD: 21.5, own: true, resetAtMs: Date.parse('2026-07-01T00:00:00Z') };
+    expect(notRunReason({ cause: own, managed: false, selfHosted: true }, tr, { ...later, lang: 'en' }))
+      .toBe('Your own monthly budget of $20.00 was reached ($21.50). A new month has started since.');
   });
 
-  it('at the very moment it starts, is left out', () => {
+  it('at the very moment it starts, is past', () => {
     setLocale('en');
     const at = { now: new Date(Date.parse('2026-06-16T00:00:00Z')), lang: 'en' as const, timeZone: ZONE };
-    expect(notRunReason({ cause: reached, managed: false, selfHosted: false }, tr, at)).toBe('The daily budget of $5.00 is reached (today $5.00).');
+    expect(notRunReason({ cause: reached, managed: false, selfHosted: false }, tr, at)).toBe('The daily budget of $5.00 was reached ($5.00). A new day has started since.');
+  });
+
+  it('is compared as an instant, not by the reader\'s calendar day', () => {
+    // The cap resets at midnight UTC; in Zurich that is 02:00 the next day. A minute before it the
+    // reader's day has already turned, and the cap has not.
+    setLocale('de');
+    const before = { now: new Date('2026-06-15T23:59:00Z'), lang: 'de' as const, timeZone: ZONE };
+    expect(notRunReason({ cause: reached, managed: false, selfHosted: false }, tr, before))
+      .toBe('Das Tagesbudget von $5.00 ist erreicht (heute $5.00). Heute um 02:00 MESZ beginnt ein neuer Tag.');
+  });
+});
+
+describe('a wait since a moment', () => {
+  const waiting = (sinceMs: number) => ({ cause: { kind: 'waiting', sinceMs } as NotRunCause, managed: false, selfHosted: false });
+  it('says a date after "since" with no "on" in English, and as the engine does', () => {
+    const now = new Date('2026-06-15T14:30:00Z');
+    const since = Date.parse('2026-06-12T08:05:00Z');
+    setLocale('en');
+    const en = notRunReason(waiting(since), tr, { now, lang: 'en', timeZone: ZONE });
+    expect(en).toBe('Waiting since June 12 at 10:05 AM GMT+2 for other runs, which hold the rest of the budget. Runs once the other runs end.');
+    expect(en).toBe(engineReason('en', { kind: 'waiting', since: new Date(since) }, { managed: false, selfHosted: false, now, timeZone: ZONE }));
+    setLocale('de');
+    expect(notRunReason(waiting(since), tr, { now, lang: 'de', timeZone: ZONE })).toBe('Wartet seit dem 12. Juni um 10:05 MESZ auf andere Läufe, die den Rest des Budgets belegen. Läuft, sobald die anderen Läufe enden.');
+  });
+
+  it('says today after "since" as "today at", in English and German', () => {
+    const now = new Date('2026-06-15T14:30:00Z');
+    setLocale('en');
+    expect(notRunReason(waiting(Date.parse('2026-06-15T13:00:00Z')), tr, { now, lang: 'en', timeZone: ZONE })).toMatch(/^Waiting since today at 03:00 PM GMT\+2 for other runs/);
+    setLocale('de');
+    expect(notRunReason(waiting(Date.parse('2026-06-15T13:00:00Z')), tr, { now, lang: 'de', timeZone: ZONE })).toMatch(/^Wartet seit heute um 15:00 MESZ auf andere Läufe/);
   });
 });
 
@@ -93,6 +127,17 @@ describe('a stored cause on the card', () => {
   it('does not hold the next run: "Run now" stays', () => {
     expect(holdsNextRun({ kind: 'not_run', cause: { kind: 'hook' }, managed: false, selfHosted: true })).toBe(false);
     expect(holdsNextRun({ kind: 'watch_deny_all' })).toBe(true);
+  });
+
+  it('of a known kind without the fields its sentence needs says nothing, and does not throw', () => {
+    for (const cause of [
+      { kind: 'cap', cap: 'daily', spentUSD: 5, own: false, resetAtMs: 0 },
+      { kind: 'too_small', cap: 'weekly', limitUSD: 5, spentUSD: 5, needUSD: 1, atLeast: true, own: false, resetAtMs: 0 },
+      { kind: 'waiting' },
+    ]) {
+      const reason = { kind: 'not_run', cause, managed: false, selfHosted: false } as unknown as BlockedReason;
+      expect(blockedReasonParts(reason, tr, { now: NOW, lang: 'en' })).toEqual({ before: '', host: null, after: '' });
+    }
   });
 
   it('of a kind this view does not know says nothing', () => {

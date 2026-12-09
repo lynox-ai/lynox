@@ -46,7 +46,9 @@ export type BlockedReasonKey =
   | 'triggers.not_run.small_daily' | 'triggers.not_run.small_monthly' | 'triggers.not_run.at_least' | 'triggers.not_run.up_to'
   | 'triggers.not_run.starts_daily' | 'triggers.not_run.starts_monthly'
   | 'triggers.not_run.lead_today' | 'triggers.not_run.lead_tomorrow' | 'triggers.not_run.lead_on'
-  | 'triggers.not_run.at_today' | 'triggers.not_run.at_tomorrow' | 'triggers.not_run.at_on'
+  | 'triggers.not_run.since_today' | 'triggers.not_run.since_tomorrow' | 'triggers.not_run.since_on'
+  | 'triggers.not_run.was_cap_daily' | 'triggers.not_run.was_cap_monthly' | 'triggers.not_run.was_own_daily' | 'triggers.not_run.was_own_monthly'
+  | 'triggers.not_run.was_small_daily' | 'triggers.not_run.was_small_monthly' | 'triggers.not_run.since_daily' | 'triggers.not_run.since_monthly'
   | 'triggers.not_run.unverifiable' | 'triggers.not_run.hold' | 'triggers.not_run.next_self' | 'triggers.not_run.own_next'
   | 'triggers.not_run.restart' | 'triggers.not_run.support' | 'triggers.not_run.hook' | 'triggers.not_run.log'
   | 'triggers.not_run.waiting' | 'triggers.not_run.waiting_next'
@@ -126,14 +128,27 @@ function momentParts(at: Date, now: Date, lang: 'de' | 'en', timeZone: string | 
   return { day: dayOf(at) === today ? 'today' : dayOf(at) === tomorrow ? 'tomorrow' : 'on', date, time };
 }
 
+const isAmount = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v);
+const isCap = (v: unknown): boolean => v === 'daily' || v === 'monthly';
+
+/** Whether a cause of a known kind carries the fields its sentence needs. */
+function wellFormed(cause: NotRunCause): boolean {
+  switch (cause.kind) {
+    case 'cap': return cause.cap === 'unknown' || (isCap(cause.cap) && isAmount(cause.limitUSD) && isAmount(cause.spentUSD) && isAmount(cause.resetAtMs));
+    case 'too_small': return isCap(cause.cap) && isAmount(cause.limitUSD) && isAmount(cause.spentUSD) && isAmount(cause.needUSD) && isAmount(cause.resetAtMs);
+    case 'waiting': return isAmount(cause.sinceMs);
+    default: return true;
+  }
+}
+
 function usd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
-/** Where the moment is said: at the sentence's start, or after a preposition ("since …"). */
-function moment(at: Date, now: Date, lang: 'de' | 'en', timeZone: string | undefined, t: (key: BlockedReasonKey) => string, place: 'lead' | 'after'): string {
+/** Where the moment is said: at the sentence's start, or after "since" (English takes no "on" there). */
+function moment(at: Date, now: Date, lang: 'de' | 'en', timeZone: string | undefined, t: (key: BlockedReasonKey) => string, place: 'lead' | 'since'): string {
   const p = momentParts(at, now, lang, timeZone);
-  return fill(t(`triggers.not_run.${place === 'lead' ? 'lead' : 'at'}_${p.day}`), { date: p.date, time: p.time });
+  return fill(t(`triggers.not_run.${place}_${p.day}`), { date: p.date, time: p.time });
 }
 
 /** When the reader reads the card, and in which language and zone the moment is said. */
@@ -147,34 +162,39 @@ export interface ReasonClock {
 /**
  * Why a trigger's run never started, then the way out: the engine's sentence for the cause
  * (`notRunReason`), without the notice's title. The moment a cap's period starts anew is said in
- * the reader's zone, and left out once it has passed, since it no longer says when the run can go.
+ * the reader's zone. Once that moment has passed — compared as an instant, never by the reader's
+ * calendar day, whose midnight is not the cap's — the cause is said in the past, with no way out
+ * and no word on whether the run starts again.
  */
 export function notRunReason(reason: { readonly cause: NotRunCause; readonly managed: boolean; readonly selfHosted: boolean }, t: (key: BlockedReasonKey) => string, clock: ReasonClock): string {
   const { cause, managed, selfHosted } = reason;
+  // The engine sends only causes its closed parser read back; a field missing here says nothing
+  // rather than a key, "NaN" or a throw while the list renders.
+  if (!wellFormed(cause)) return '';
   const step = selfHosted ? ` ${t('triggers.not_run.next_self')}` : '';
   const ifStays = selfHosted ? t('triggers.not_run.restart') : t('triggers.not_run.support');
   // An own cap changes on the limits page, which a managed plan does not offer for the caps.
   const ownStep = managed ? '' : ` ${t('triggers.not_run.own_next')}`;
-  const starts = (cap: 'daily' | 'monthly', resetAtMs: number): string => {
-    const at = new Date(resetAtMs);
-    if (at.getTime() <= clock.now.getTime()) return '';
-    return ` ${fill(t(`triggers.not_run.starts_${cap}`), { at: moment(at, clock.now, clock.lang, clock.timeZone, t, 'lead') })}`;
-  };
+  const passed = (resetAtMs: number): boolean => resetAtMs <= clock.now.getTime();
+  const starts = (cap: 'daily' | 'monthly', resetAtMs: number): string =>
+    ` ${fill(t(`triggers.not_run.starts_${cap}`), { at: moment(new Date(resetAtMs), clock.now, clock.lang, clock.timeZone, t, 'lead') })}`;
   switch (cause.kind) {
     case 'hook': return managed ? `${t('triggers.not_run.hook')} ${t('triggers.not_run.support')}` : `${t('triggers.not_run.hook')} ${t('triggers.not_run.log')}`;
     case 'hold': return t('triggers.not_run.hold');
     case 'content': return `${t('triggers.not_run.content')} ${t(cause.watch ? 'triggers.not_run.content_watch' : 'triggers.not_run.content_task')}${selfHosted ? ` ${t('triggers.not_run.log')}` : ''}`;
     case 'waiting':
-      return `${fill(t('triggers.not_run.waiting'), { since: moment(new Date(cause.sinceMs), clock.now, clock.lang, clock.timeZone, t, 'after') })} ${t('triggers.not_run.waiting_next')}`;
+      return `${fill(t('triggers.not_run.waiting'), { since: moment(new Date(cause.sinceMs), clock.now, clock.lang, clock.timeZone, t, 'since') })} ${t('triggers.not_run.waiting_next')}`;
     case 'too_small': {
-      const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));
-      const sentence = fill(t(`triggers.not_run.small_${cause.cap}`), { limit: usd(cause.limitUSD), left, need: `${t(cause.atLeast ? 'triggers.not_run.at_least' : 'triggers.not_run.up_to')} ${usd(cause.needUSD)}` });
-      return `${sentence}${starts(cause.cap, cause.resetAtMs)}${cause.own ? ownStep : step}`;
+      const vars = { limit: usd(cause.limitUSD), left: usd(Math.max(0, cause.limitUSD - cause.spentUSD)), need: `${t(cause.atLeast ? 'triggers.not_run.at_least' : 'triggers.not_run.up_to')} ${usd(cause.needUSD)}` };
+      if (passed(cause.resetAtMs)) return `${fill(t(`triggers.not_run.was_small_${cause.cap}`), vars)} ${t(`triggers.not_run.since_${cause.cap}`)}`;
+      return `${fill(t(`triggers.not_run.small_${cause.cap}`), vars)}${starts(cause.cap, cause.resetAtMs)}${cause.own ? ownStep : step}`;
     }
     case 'cap': {
       if (cause.cap === 'unknown') return `${t('triggers.not_run.unverifiable')} ${ifStays}`;
-      const sentence = fill(t(`triggers.not_run.${cause.own ? 'own' : 'cap'}_${cause.cap}`), { limit: usd(cause.limitUSD), spent: usd(cause.spentUSD) });
-      return `${sentence}${starts(cause.cap, cause.resetAtMs)}${cause.own ? ownStep : step}`;
+      const vars = { limit: usd(cause.limitUSD), spent: usd(cause.spentUSD) };
+      const which = cause.own ? 'own' : 'cap';
+      if (passed(cause.resetAtMs)) return `${fill(t(`triggers.not_run.was_${which}_${cause.cap}`), vars)} ${t(`triggers.not_run.since_${cause.cap}`)}`;
+      return `${fill(t(`triggers.not_run.${which}_${cause.cap}`), vars)}${starts(cause.cap, cause.resetAtMs)}${cause.own ? ownStep : step}`;
     }
     default: return '';
   }

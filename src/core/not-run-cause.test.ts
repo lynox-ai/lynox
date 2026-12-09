@@ -65,6 +65,14 @@ describe('a run that never started, as stored', () => {
     ['an at-least that is no boolean', { kind: 'too_small', cap: 'daily', limitUSD: 5, spentUSD: 5, needUSD: 1, atLeast: 1, own: false, resetAtMs: 0 }],
     ['a watch that is no boolean', { kind: 'content', watch: 'true' }],
     ['an unknown cap with amounts', { kind: 'cap', cap: 'unknown', limitUSD: 5 }],
+    ['a reached cap with a key more', { kind: 'cap', cap: 'daily', limitUSD: 5, spentUSD: 5, own: false, resetAtMs: 0, text: 'x' }],
+    ['too little left with a key more', { kind: 'too_small', cap: 'daily', limitUSD: 5, spentUSD: 5, needUSD: 1, atLeast: true, own: false, resetAtMs: 0, text: 'x' }],
+    ['a wait with a key more', { kind: 'waiting', sinceMs: 0, text: 'x' }],
+    ['nothing free with a key more', { kind: 'hold', text: 'x' }],
+    ['a content check with a key more', { kind: 'content', watch: false, text: 'x' }],
+    ['a moment below zero', { kind: 'waiting', sinceMs: -1 }],
+    ['too little left with an own that is no boolean', { kind: 'too_small', cap: 'daily', limitUSD: 5, spentUSD: 5, needUSD: 1, atLeast: true, own: 'no', resetAtMs: 0 }],
+    ['a __proto__ key', JSON.parse('{"kind":"hook","__proto__":{"x":1}}')],
     ['a list', [{ kind: 'hook' }]],
     ['null', null],
   ];
@@ -127,6 +135,7 @@ describe('a trigger\'s stored cause of a run that never started', () => {
       { ...REACHED, managed: 'false' },
       { ...REACHED, selfHosted: 1 },
       { ...REACHED, cause: { kind: 'later' } },
+      { ...REACHED, managed: true, selfHosted: true },
     ]) {
       expect(storedRunCause({ last_run_status: 'not_run', last_run_cause: JSON.stringify(wrapper) })).toBeNull();
     }

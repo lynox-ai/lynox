@@ -85,9 +85,9 @@ describe('a trigger whose last run never started', () => {
 		expect(line!.textContent).toMatch(/^Das Tagesbudget von \$5\.00 ist erreicht \(heute \$5\.12\)\. (Heute|Morgen) um .+ beginnt ein neuer Tag\.$/);
 	});
 
-	it('leaves the moment out once it has passed', async () => {
+	it('says the cause in the past once the period has started anew, with no way out', async () => {
 		const line = await render('en', { kind: 'not_run', cause: { kind: 'cap', cap: 'daily', limitUSD: 5, spentUSD: 5.12, own: false, resetAtMs: Date.now() - DAY }, managed: false, selfHosted: true });
-		expect(line!.textContent).toBe('The daily budget of $5.00 is reached (today $5.12). You can change the limit under Settings → Limits.');
+		expect(line!.textContent).toBe('The daily budget of $5.00 was reached ($5.12). A new day has started since.');
 	});
 
 	it('keeps run now: the next run may start', async () => {

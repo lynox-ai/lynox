@@ -1017,7 +1017,7 @@ export class TriggerStore {
     lastRunAt: string;
     lastRunResult: string;
     lastRunStatus: string;
-    /** The cause of a failed run (`RunCause`, as JSON), or null: written on every run end. */
+    /** The cause of a failed run or one that never started (`RunCause`, as JSON), or null: written on every run end. */
     lastRunCause: string | null;
     /** The run's member-connection lines; none clears the last run's. */
     lastRunMemberNotes?: readonly string[] | undefined;
