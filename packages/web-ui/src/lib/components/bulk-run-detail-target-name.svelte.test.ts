@@ -494,7 +494,10 @@ describe('a Shopify run halted on a metafield\'s definition', () => {
 		const cause = target.querySelector('[data-testid="bulk-halt-cause"]');
 		expect(cause?.textContent).toBe(tf('bulk.halt.metafieldDefinitionRefused_undo_mandate', { namespace: 'custom', link: t('bulk.resume.none_undo_link') }));
 		expect([...(cause?.querySelectorAll('[data-testid="bulk-halt-namespace"]') ?? [])].map((b) => b.textContent)).toEqual(['custom']);
-		expect(cause?.querySelector('[data-testid="bulk-halt-source-link"]')?.textContent).toBe(t('bulk.resume.none_undo_link'));
+		const link = cause?.querySelector<HTMLButtonElement>('[data-testid="bulk-halt-source-link"]');
+		expect(link?.textContent).toBe(t('bulk.resume.none_undo_link'));
+		link?.click();
+		expect(opened).toEqual(['r0']);
 	});
 
 	it('names the run an undo undoes without a link when the undo has no source run', async () => {
