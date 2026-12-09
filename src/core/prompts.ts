@@ -140,7 +140,7 @@ The \`web_research\` tool is **not available** in this session. No SearXNG sidec
 const WEB_SEARCH_FALLBACK_IMPROVEMENT = '- For high-stakes research (citations, specs, current pricing), tell the user the search backend is the fallback and suggest enabling SearXNG (`docker compose up`, or set `SEARXNG_URL`) for higher-quality results.\n';
 
 /** Appended when web-search is running on the embedded DuckDuckGo HTML-scrape
- *  fallback (best-effort, no API key, no SearXNG sidecar). The user gets
+ *  fallback (best-effort, no API key, SearXNG not in use). The user gets
  *  results, but they're noisier than SearXNG — surface the limitation so
  *  the agent knows to caveat findings and to suggest configuring SearXNG
  *  for higher-stakes research. */
@@ -148,7 +148,7 @@ export const WEB_SEARCH_FALLBACK_PROMPT_SUFFIX = `
 
 ## Web search is running on a fallback provider (best-effort)
 
-\`web_research\` is wired up, but on the **embedded DuckDuckGo HTML-scrape fallback** — no SearXNG sidecar. Results are best-effort: fewer hits, no snippet enrichment, no time-range filter, and rate-limits / blocks from DDG can cause occasional empty results.
+\`web_research\` is wired up, but on the **embedded DuckDuckGo HTML-scrape fallback** — SearXNG is not in use. Results are best-effort: fewer hits, no snippet enrichment, no time-range filter, and rate-limits / blocks from DDG can cause occasional empty results.
 
 **Guidance:**
 - For high-stakes research (citations, specs, current pricing), tell the user the search backend is the fallback and suggest enabling SearXNG (\`docker compose up\`, or set \`SEARXNG_URL\`) for higher-quality results.
@@ -178,11 +178,11 @@ export function policyBlocksSearchPromptSuffix(provisioned: boolean, restartHelp
   const cause = restartHelps
     ? 'the network settings of this instance do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which this instance can use only after a restart'
     : 'the network settings of this instance allow no search provider, so every search ends with "Blocked: …"';
-  // Hosted: the restart comes first, then one support sentence about it.
+  // The restart comes first, then who can act on it.
   const who = !restartHelps ? networkSettingsOwner(provisioned)
     : provisioned
-      ? ' lynox sets them for this hosted instance. They allow another search provider, which this instance can use after a restart. Only lynox can restart this hosted instance. The owner of this instance can ask lynox support about it at support@lynox.ai.'
-      : `${networkSettingsOwner(provisioned)} They allow another search provider, which this instance can use after a restart.`;
+      ? ' They allow another search provider, which this instance can use after a restart. lynox sets these settings and restarts this hosted instance. The owner of this instance can ask lynox support at support@lynox.ai.'
+      : ' They allow another search provider, which this instance can use after a restart. Only the owner of this instance can change the settings or restart it.';
   return `
 
 ## Web search is blocked by the network settings of this instance

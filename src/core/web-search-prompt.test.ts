@@ -188,8 +188,8 @@ describe('the suffix when the network settings block every search', () => {
 
 describe('the blocked suffix when the settings allow a provider a restart would register', () => {
   it.each([
-    [false, ' Only the owner of this instance can change them. They allow another search provider, which this instance can use after a restart.'],
-    [true, ' lynox sets them for this hosted instance. They allow another search provider, which this instance can use after a restart. Only lynox can restart this hosted instance. The owner of this instance can ask lynox support about it at support@lynox.ai.'],
+    [false, ' They allow another search provider, which this instance can use after a restart. Only the owner of this instance can change the settings or restart it.'],
+    [true, ' They allow another search provider, which this instance can use after a restart. lynox sets these settings and restarts this hosted instance. The owner of this instance can ask lynox support at support@lynox.ai.'],
   ] as const)('names the provider it started with and the restart (hosted: %s)', (provisioned, who) => {
     const text = policyBlocksSearchPromptSuffix(provisioned, true);
     expect(text).toContain('do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which this instance can use only after a restart.');
@@ -233,6 +233,8 @@ describe('the fallback suffix when the boot refused SearXNG by a rule', () => {
 
   it('leaves the plain suffixes as they were', () => {
     expect(WEB_SEARCH_FALLBACK_PROMPT_SUFFIX).toContain('suggest enabling SearXNG (`docker compose up`, or set `SEARXNG_URL`)');
+    // The head holds in every fallback case, also where SearXNG is set up but not in use yet.
+    expect(WEB_SEARCH_FALLBACK_PROMPT_SUFFIX).toContain('HTML-scrape fallback** — SearXNG is not in use.');
     expect(NO_WEB_SEARCH_PROMPT_SUFFIX).toContain('## Web search is NOT configured on this instance');
   });
 });
