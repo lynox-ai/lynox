@@ -74,11 +74,11 @@ describe('the chats that wrote a plan or a workflow', () => {
       const path = join(dir, 'old.db');
       new EngineDb(path, '').close();
       const raw = new Database(path);
-      raw.exec('DROP TABLE content_chats; DELETE FROM schema_version WHERE version >= 86;');
+      raw.exec('DROP TABLE content_chats; ALTER TABLE workflows DROP COLUMN created_untrusted; DELETE FROM schema_version WHERE version >= 86;');
       raw.close();
       const e = new EngineDb(path, '');
       try {
-        expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(86);
+        expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(87);
         expect(e.getDb().prepare('SELECT * FROM content_chats').all()).toEqual([]);
       } finally {
         e.close();
@@ -199,16 +199,16 @@ describe('the chats that wrote a plan or a workflow', () => {
     });
 
     it('every other tool that saves a workflow passes the chat it runs in', () => {
-      // One call each, with at most one nested call among its arguments.
-      const CALL = /insertPlannedPipeline\([^()]*(?:\([^()]*\))?[^()]*\)/g;
+      // One call each, its arguments holding nested calls one level deep.
+      const CALL = /insertPlannedPipeline\((?:[^()]|\([^()]*\))*\)/g;
       const src = (file: string): string => readFileSync(new URL(`../tools/builtin/${file}`, import.meta.url), 'utf8');
       // save_workflow, both ways: from an existing workflow and from what the session did.
       expect(src('process.ts').match(CALL)).toEqual([
-        'insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent))',
-        'insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent))',
+        'insertPlannedPipeline(reusable, agent.principal, existing.id, chatThreadOf(agent), instructionTakenIn(agent))',
+        'insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent))',
       ]);
-      expect(src('import-workflow.ts').match(CALL)).toEqual(['insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent))']);
-      expect(src('update-workflow.ts').match(CALL)).toEqual(['insertPlannedPipeline(updated, agent.principal, undefined, chatThreadOf(agent))']);
+      expect(src('import-workflow.ts').match(CALL)).toEqual(['insertPlannedPipeline(planned, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent))']);
+      expect(src('update-workflow.ts').match(CALL)).toEqual(['insertPlannedPipeline(updated, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent))']);
     });
   });
 });

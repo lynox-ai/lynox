@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { pinnedModelOfConfig } from '../../core/profile-pair.js';
 import type { RunState, AgentOutput, Manifest } from '../../types/orchestration.js';
 import type { ToolEntry, LynoxUserConfig, InlinePipelineStep, PlannedPipeline } from '../../types/index.js';
@@ -67,7 +67,11 @@ import { AllowedTargets } from '../../core/allowed-targets.js';
 import type { RunTaint } from '../../orchestrator/runtime-adapter.js';
 import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
-import type { RunHistory } from '../../core/run-history.js';
+import { RunHistory } from '../../core/run-history.js';
+import { EngineDb } from '../../core/engine-db.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 // Resolves to the REAL buildRunCtx (the runner mock above passes it through via
 // importActual) so the contract test exercises the actual option-shaping.
 import { buildRunCtx } from '../../orchestrator/runner.js';
@@ -729,7 +733,7 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
     });
     // The owner's stamp holds over these steps (`workflow-stamp.ts`): the run history says so.
     const stamp = { value: 'holds' as string };
-    agent.toolContext.runHistory = { workflowStampState: () => stamp.value, workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+    agent.toolContext.runHistory = { workflowTakenIn: () => 'none', workflowStampState: () => stamp.value, workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     const result = await runWorkflowTool.handler({ workflow_id: pipelineId }, agent);
     expect(result).not.toContain('first-run confirmation');
@@ -753,7 +757,7 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
       mode: 'autonomous', confirmedAt: '2026-01-01T00:00:00.000Z',
     } as never);
     const digest = { value: 'digest-1' };
-    agent.toolContext.runHistory = { workflowStampState: () => 'holds', workflowStampDigest: () => digest.value } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+    agent.toolContext.runHistory = { workflowTakenIn: () => 'none', workflowStampState: () => 'holds', workflowStampDigest: () => digest.value } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
     const changed = await runWorkflowTool.handler({ workflow_id: pipelineId, modifications: [{ step_id: 's1', action: 'remove' }] }, agent);
     expect(changed).toMatch(/only as its owner stamped it/);
     expect(mockRunManifest).not.toHaveBeenCalled();
@@ -1459,7 +1463,7 @@ describe('getPipeline — legacy mode backfill', () => {
       // No `mode`, no `template` — full legacy row.
     };
     const fakeRunHistory = {
-      getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
+      workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
     };
     const planned = getPipeline(pipelineId, fakeRunHistory as never);
     expect(planned?.mode).toBe('autonomous');
@@ -1480,7 +1484,7 @@ describe('getPipeline — legacy mode backfill', () => {
       executed: false,
     };
     const fakeRunHistory = {
-      getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
+      workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
     };
     const planned = getPipeline(pipelineId, fakeRunHistory as never);
     expect(planned?.mode).toBe('interactive');
@@ -1507,7 +1511,7 @@ describe('getPipeline — legacy mode backfill', () => {
       executed: false,
     };
     const fakeRunHistory = {
-      getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
+      workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
     };
     getPipeline(pipelineId, fakeRunHistory as never);
     getPipeline(pipelineId, fakeRunHistory as never);
@@ -1521,7 +1525,7 @@ describe('getPipeline — legacy mode backfill', () => {
     // store past MAX_PLANS — pre-fix the fallback did a raw `pipelineStore.set`,
     // bypassing the cap and leaking one entry per distinct id read.
     const fakeRunHistory = {
-      getPlannedPipeline: (id: string) => ({
+      workflowTakenIn: () => 'none', getPlannedPipeline: (id: string) => ({
         id,
         manifest_json: JSON.stringify({
           id, name: 'p', goal: 'g', steps: [{ id: 'a', task: 'compute' }],
@@ -1559,7 +1563,7 @@ describe('runSavedWorkflow', () => {
   // Minimal RunHistory stub — the run row is written by runManifest (2a) and
   // the tool-layer persistStepResults fire-and-forgets the step rows.
   const fakeRunHistory = {
-    getPlannedPipeline: () => undefined,
+    workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
     insertPipelineRun: vi.fn(),
     insertPipelineStepResult: vi.fn(),
   };
@@ -2183,7 +2187,7 @@ describe('_summarizeStepOutput', () => {
 describe('template-integrity guard (T2-W1)', () => {
   const markExecutedSpy = vi.fn();
   const fakeRunHistory = {
-    getPlannedPipeline: () => undefined,
+    workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
     insertPipelineRun: vi.fn(),
     insertPipelineStepResult: vi.fn(),
     markPipelineExecuted: markExecutedSpy,
@@ -2480,7 +2484,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
 
-    await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
 
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     expect(opts['autonomy']).toBe('autonomous'); // C1: the headless posture is now explicit
@@ -2506,7 +2510,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       limits: { maxParallelSteps: 3 },
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     const limits = opts['limits'] as { maxParallelSteps?: number; maxIterations?: number; maxWallClockMs?: number } | undefined;
     expect(limits?.maxParallelSteps).toBe(3); // pipeline.test.ts:<this line> — kills the symmetry regression
@@ -2533,7 +2537,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       limits: { maxParallelSteps: null as unknown as number },
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     const limits = opts['limits'] as { maxParallelSteps?: number } | undefined;
     expect(limits?.maxParallelSteps).toBe(5); // NOT 1 (serial), NOT null
@@ -2551,7 +2555,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       parameters: [],
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     const limits = opts['limits'] as { maxParallelSteps?: number } | undefined;
     expect(limits?.maxParallelSteps).toBeUndefined();
@@ -2687,7 +2691,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       parameters: [],
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     // Its own record of the files its create calls make, and its own set of link targets,
     // both empty: nothing from outside is in them.
@@ -2706,7 +2710,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       parameters: [],
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, seed: 'external-tool' });
+    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, seed: 'external-tool' });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     expect(opts['runTaint']).toMatchObject({ seeded: 'external-tool', earned: 'none', onOriginRefused: expect.any(Function) });
     // A seeded schedule writes under unknown: its creating session's grants are not stored.
@@ -2880,7 +2884,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       // A stored workflow a mandate runs writes its run row first (660b): without a log it would not run.
       (agent.toolContext as Record<string, unknown>)['auditLog'] = { record: vi.fn() };
       // The owner's workflow, which a mandate runs as itself (1100): one whose authorship cannot be read it may not run.
-      (agent.toolContext as Record<string, unknown>)['runHistory'] = { getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getAvgStepCostByModelTier: () => undefined, getWorkflowAuthorship: () => OWNER_AUTHORSHIP };
+      (agent.toolContext as Record<string, unknown>)['runHistory'] = { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getAvgStepCostByModelTier: () => undefined, getWorkflowAuthorship: () => OWNER_AUTHORSHIP };
       return agent;
     }
 
@@ -3005,6 +3009,84 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
   });
 });
 
+describe('every start of a saved workflow carries what the chat that wrote it had read', () => {
+  const dirs: string[] = [];
+  const opened: Array<{ history: RunHistory; engine: EngineDb }> = [];
+  const historyWith = (id: string, takenIn: 'none' | 'marker'): RunHistory => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-wf-author-'));
+    dirs.push(dir);
+    const history = new RunHistory(join(dir, 'h.db'));
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    history.setVerbGraph(engine);
+    opened.push({ history, engine });
+    history.insertPlannedPipeline({
+      id, name: 'Weekly report', goal: 'g', steps: [{ id: 's1', task: 'Write the report' }],
+      reasoning: 'r', estimatedCost: 0, createdAt: new Date().toISOString(), template: true,
+    }, OWNER_PRINCIPAL, undefined, undefined, takenIn);
+    return history;
+  };
+  const agentWith = (history: RunHistory, set: ConversationGrants): IAgent => {
+    const agent = makeAutonomyAgent(undefined);
+    agent.toolContext.runHistory = history;
+    (agent as unknown as { conversationGrants: ConversationGrants }).conversationGrants = set;
+    return agent;
+  };
+  beforeEach(() => { vi.clearAllMocks(); _resetPipelineStore(); });
+  afterEach(() => {
+    for (const { history, engine } of opened) { try { engine.close(); } catch { /* closed */ } history.close(); }
+    opened.length = 0;
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    dirs.length = 0;
+  });
+
+  it.each([
+    ['a person in the library', 'library:cookie:owner'],
+    ['an API token', 'library:bearer:user'],
+  ])('started by %s, it starts with unknown and the writing chat\'s cause', async (_label, startedVia) => {
+    const history = historyWith('wf-author-lib', 'marker');
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    await runSavedWorkflow('wf-author-lib', history, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, startedVia });
+    const opts = mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint };
+    expect(opts.runTaint.seeded).toBe('marker');
+    expect(opts.runTaint.grants?.members()).toEqual([UNKNOWN_GRANT]);
+  });
+
+  it('started by run_workflow from a chat that read nothing, it adds unknown to that chat\'s set and the writing chat\'s cause', async () => {
+    const history = historyWith('wf-author-chat', 'marker');
+    const set = ConversationGrants.detached();
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    await runWorkflowTool.handler({ workflow_id: 'wf-author-chat' }, agentWith(history, set));
+    const opts = mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint };
+    expect(opts.runTaint.seeded).toBe('marker');
+    expect(set.members()).toEqual([UNKNOWN_GRANT]);
+  });
+
+  it('retried by run_workflow from another clean chat, it adds unknown to that chat\'s set too', async () => {
+    const history = historyWith('wf-author-retry', 'marker');
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
+    await runWorkflowTool.handler({ workflow_id: 'wf-author-retry' }, agentWith(history, ConversationGrants.detached()));
+    const other = ConversationGrants.detached();
+    mockRetryManifest.mockResolvedValueOnce(makeRunState());
+    await runWorkflowTool.handler({ workflow_id: 'wf-author-retry', retry: true }, agentWith(history, other));
+    const retryOpts = mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint };
+    expect(retryOpts.runTaint.seeded).toBe('marker');
+    expect(other.members()).toContain(UNKNOWN_GRANT);
+  });
+
+  it('written in a chat that read nothing, every start stays as clean as before', async () => {
+    const history = historyWith('wf-author-clean', 'none');
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    await runSavedWorkflow('wf-author-clean', history, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, startedVia: 'library:cookie:owner' });
+    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint).toMatchObject({ seeded: 'none' });
+    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.grants).toBeUndefined();
+    const set = ConversationGrants.detached();
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+    await runWorkflowTool.handler({ workflow_id: 'wf-author-clean' }, agentWith(history, set));
+    expect((mockRunManifest.mock.calls[1]![2] as { runTaint: RunTaint }).runTaint.seeded).toBe('none');
+    expect(set.members()).toEqual([]);
+  });
+});
+
 describe('headlessRunTaint: the parameters of a run with no conversation', () => {
   const params = { customer: 'from outside' };
 
@@ -3070,7 +3152,7 @@ describe('A1: §4.5 drift fixes', () => {
       parameters: [], on_failure: 'continue',
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const manifest = mockRunManifest.mock.calls[0]![0] as { on_failure: string };
     expect(manifest.on_failure).toBe('continue');
   });
@@ -3155,7 +3237,7 @@ describe('the run row of a stored workflow run from a chat', () => {
     // The owner's stamp, as the run history reads it (`workflow-stamp.ts`): here it holds exactly
     // when the definition carries one, so `confirmedAt` alone decides, as before the digest.
     ctx['runHistory'] = {
-      getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: marked, getWorkflowAuthorship: () => OWNER_AUTHORSHIP,
+      workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: marked, getWorkflowAuthorship: () => OWNER_AUTHORSHIP,
       workflowStampState: (p: { confirmedAt?: string }) => (p.confirmedAt ? 'holds' : 'unconfirmed'), workflowStampDigest: () => 'digest-1',
     };
     ctx['auditLog'] = opts.log === 'none' ? null : { record: (e: Rec) => { if (opts.log === 'throws') throw new Error('disk full'); recs.push(e); } };
@@ -3372,7 +3454,7 @@ describe('a stored workflow run from a chat follows its author (1100)', () => {
   function agentAs(principal: unknown, authorship: () => WorkflowAuthorship | undefined): IAgent {
     const agent = makePipelineAgent();
     const ctx = agent.toolContext as Record<string, unknown>;
-    ctx['runHistory'] = { getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
+    ctx['runHistory'] = { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
     ctx['auditLog'] = { record: vi.fn() };
     (agent as unknown as Record<string, unknown>)['principal'] = principal;
     return agent;
@@ -3467,7 +3549,7 @@ describe('a stored workflow run from a chat follows its author: retry, log, ways
     const agent = makePipelineAgent();
     const recs: Rec[] = [];
     const ctx = agent.toolContext as Record<string, unknown>;
-    ctx['runHistory'] = { getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
+    ctx['runHistory'] = { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
     ctx['auditLog'] = { record: (e: Rec) => { recs.push(e); } };
     (agent as unknown as Record<string, unknown>)['principal'] = principal;
     return { agent, recs };

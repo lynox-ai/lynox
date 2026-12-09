@@ -14087,7 +14087,7 @@ describe('LynoxHTTPApi', () => {
       const AT = '2026-10-08T00:00:00.000Z';
       const history = {
         getTriggerStampConnections: (id: string) => { if (id === 'trg-bad') throw new Error('row unreadable'); return { confirmedAt: AT, stampConnections: null }; },
-        getPlannedPipeline: () => undefined,
+        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => undefined,
       };
       const row = (id: string): Record<string, unknown> => ({ id, title: id, effect: 'run_agent', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', confirmed_at: AT });
@@ -14127,7 +14127,7 @@ describe('LynoxHTTPApi', () => {
       mockGetPipeline.mockImplementation((id: string) => (id === 'wf-eva' ? { id: 'wf-eva', name: 'W', confirmedAt: AT } : undefined));
       const history = {
         getTriggerStampConnections: () => ({ confirmedAt: AT, stampConnections: raw }),
-        getPlannedPipeline: () => undefined,
+        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         // The list also says whether a plan's workflow waits for the owner's stamp; not the subject here.
         getWorkflowExact: (id: string) => (id === 'wf-eva' ? { id: 'wf-eva', name: 'W', goal: '', steps: [], reasoning: '', estimatedCost: 0, createdAt: AT, executed: false } : undefined),
         workflowStampState: () => 'holds',
@@ -26305,7 +26305,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let editAfter = Infinity;
       const history = {
         getTrigger: (id: string) => (id !== 'task-1' ? undefined : ++reads > editAfter ? { ...trigger, title: 'Report, then mail every customer' } : trigger),
-        getPlannedPipeline: () => undefined,
+        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => ({ createdBy: 'mandate:eva@kanzlei.example', createdMandateId: MID, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null, createdAt: '2026-10-01 00:00:00' }),
       };
       ref['getRunHistory'] = () => history;
@@ -26348,7 +26348,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const eva = { createdBy: 'mandate:eva@kanzlei.example', createdMandateId: MID, createdAt: AT, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
       let authorship: Record<string, unknown> = eva;
       let live = false;
-      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'task-1' ? trigger : undefined), getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship });
+      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'task-1' ? trigger : undefined), workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: (id: string) => live && id === MID, record: (): void => {} });
       const shownWorkflow = async (): Promise<unknown> => ((await (await jsonFetch('/api/tasks/task-1/stamp-preview')).json()) as { workflow: unknown }).workflow;
@@ -26386,7 +26386,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let live = (_id: string): boolean => true;
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        getPlannedPipeline: () => undefined,
+        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => authorship,
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? planned : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -26456,7 +26456,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const trigger = { id: 'p-own', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'owner', created_at: '2026-10-02T00:00:00.000Z' };
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => (id === 'p-own' ? trigger : undefined),
-        getPlannedPipeline: () => undefined,
+        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => authorship(),
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -26497,7 +26497,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let plans: Array<Record<string, unknown>> = [eva, agent];
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        getPlannedPipeline: () => undefined,
+        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => ownerWf,
         getWorkflowExact: (id: string) => (id === 'wf-own' ? asking : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -26536,7 +26536,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       // Arno changed the workflow after Eva's plan: the plan asks Arno.
       const arnoWf = { createdBy: 'mandate:arno@kanzlei.example', createdMandateId: 'M-ARNO', createdAt: '2026-10-01 00:00:00', mandateEditor: 'mandate:arno@kanzlei.example', mandateEditorId: 'M-ARNO', mandateEditedAt: '2026-10-06 00:00:00' };
       let trigger: Record<string, unknown> = { id: 'p-eva', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', created_at: '2026-10-05T00:00:00.000Z', mandate_editor: 'mandate:eva@kanzlei.example', mandate_editor_id: 'M-EVA', mandate_edited_at: '2026-10-05 00:00:00' };
-      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'p-eva' ? trigger : undefined), getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => arnoWf, getWorkflowExact: () => asking });
+      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'p-eva' ? trigger : undefined), workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => arnoWf, getWorkflowExact: () => asking });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
       try {
@@ -26588,7 +26588,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
           if (armed && ++reads === 2) authorship = { ...arnoWf, coveredCreatedBy: arnoWf.createdBy, coveredCreatedId: 'M-ARNO', coveredCreatedAt: arnoWf.createdAt };
           return id === 'p-own' ? trigger : undefined;
         },
-        getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship, getWorkflowExact: () => asking,
+        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship, getWorkflowExact: () => asking,
       });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
@@ -26624,7 +26624,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const stamp = vi.fn((_id: string, _at: string, d?: string) => d === digest);
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        getPlannedPipeline: () => undefined,
+        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => arnoWf,
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
         workflowStampDigest: () => digest,

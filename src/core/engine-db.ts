@@ -1843,6 +1843,12 @@ const MIGRATIONS: string[] = [
      thread_id  TEXT NOT NULL,
      PRIMARY KEY (kind, row_id, thread_id)
    );`,
+  // v87: what the chat that wrote or edited a saved workflow had read (`UntrustedCause`), as
+  // triggers keep it in `created_untrusted` (v19). A run of the workflow has no conversation of
+  // its own to take that from, so every start seeds its run from this mark. Once set it stays
+  // (a later clean save does not clear it). NULL on every existing row: read as 'none', as before.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (87);
+   ALTER TABLE workflows ADD COLUMN created_untrusted TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

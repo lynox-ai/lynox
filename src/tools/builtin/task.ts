@@ -3,7 +3,6 @@ import { newPlanRefusalKind, workflowStampState } from '../../core/workflow-stam
 import { parseScopeString } from '../../core/scope-resolver.js';
 import { detectInjectionAttempt } from '../../core/data-boundary.js';
 import { findHiddenChar, hiddenCharRefusal, stripHidden } from '../../core/hidden-text.js';
-import { describeTurnUntrusted, type UntrustedCause } from '../../core/untrusted-signals.js';
 import { logErrorChain } from '../../core/utils.js';
 import { OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isPaused, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedModelText, type PausedDoneWorkflowReader } from '../../core/plan-pause.js';
@@ -25,6 +24,7 @@ import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
 import { chatThreadOf } from './private-thread.js';
+import { instructionTakenIn } from './taken-in.js';
 
 // TaskManager accessed via agent.toolContext.taskManager
 
@@ -500,21 +500,6 @@ function detectEmbeddedParams(field: string, value: string | undefined): string 
   if (!match) return null;
   const paramName = match[1];
   return `Error: ${field} contains what looks like escaped JSON fragments of other task_create parameters (matched: "${paramName}"). These must be passed as separate top-level parameters, not embedded inside ${field}. Retry the call with schedule, priority, assignee, tags, etc. as their own fields.`;
-}
-
-/**
- * What a turn had taken in, recorded on a trigger instruction it creates or rewrites. The
- * instruction is the model's text, and it can carry what the conversation took in: a turn in a
- * thread someone the owner let in started, or one whose conversation read outside content
- * earlier (the latch, also after a compaction summarized the read away), counts as taken in from
- * the conversation, so it never counts as the owner's own instruction.
- */
-function instructionTakenIn(agent: IAgent): UntrustedCause {
-  const turnCause = describeTurnUntrusted(agent);
-  return turnCause === 'none'
-    && (agent.sendOrigin?.kind === 'helperThread' || agent.conversationLatch?.isSet() === true)
-    ? 'conversation'
-    : turnCause;
 }
 
 /** The tag a write under the owner's principal records when the owner did not write the turn: the

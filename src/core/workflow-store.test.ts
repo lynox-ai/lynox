@@ -469,3 +469,51 @@ describe('WorkflowStore authorship (engine.db v45)', () => {
     expect(store.authorship('missing')).toBeUndefined();
   });
 });
+
+describe('WorkflowStore: what the chat that wrote a workflow had read', () => {
+  const dirs: string[] = [];
+  const engines: EngineDb[] = [];
+  const open = (): WorkflowStore => {
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-wf-taken-'));
+    dirs.push(dir);
+    const engine = new EngineDb(join(dir, 'engine.db'), '');
+    engines.push(engine);
+    return new WorkflowStore(engine);
+  };
+  afterEach(() => {
+    for (const e of engines) { try { e.close(); } catch { /* already closed */ } }
+    engines.length = 0;
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    dirs.length = 0;
+  });
+  const row = (id: string) => ({ id, name: 'Report', definitionJson: JSON.stringify({ id, name: 'Report' }), isTemplate: true });
+
+  it('keeps the mark of a save from a chat that had read outside content, and a later clean save does not clear it', () => {
+    const store = open();
+    store.upsert(row('wf'), null, undefined, undefined, 'marker');
+    expect(store.takenIn('wf')).toBe('marker');
+    store.upsert(row('wf'), null, undefined, undefined, 'none');
+    expect(store.takenIn('wf')).toBe('marker');
+    store.upsert(row('wf'), null);
+    expect(store.takenIn('wf')).toBe('marker');
+  });
+
+  it('reads none for a workflow saved from a clean chat, for one saved before the mark existed, and for a missing one', () => {
+    const store = open();
+    store.upsert(row('clean'), null, undefined, undefined, 'none');
+    store.upsert(row('old'), null);
+    expect(store.takenIn('clean')).toBe('none');
+    expect(store.takenIn('old')).toBe('none');
+    expect(store.takenIn('missing')).toBe('none');
+  });
+
+  it('gives a copy the mark of the workflow it copies, even when the chat that copies it read nothing', () => {
+    const store = open();
+    store.upsert(row('src'), null, undefined, undefined, 'external-tool');
+    store.upsertCopy(row('copy'), null, 'src', undefined, 'none');
+    expect(store.takenIn('copy')).toBe('external-tool');
+    store.upsert(row('plain'), null);
+    store.upsertCopy(row('copy2'), null, 'plain', undefined, 'none');
+    expect(store.takenIn('copy2')).toBe('none');
+  });
+});

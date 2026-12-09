@@ -9,6 +9,7 @@ import { getErrorMessage } from '../../core/utils.js';
 import { findHiddenChar, findHiddenInName } from '../../core/hidden-text.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
 import { chatThreadOf } from './private-thread.js';
+import { instructionTakenIn } from './taken-in.js';
 
 interface UpdateWorkflowInput {
   workflow_id?: string | undefined;
@@ -239,7 +240,7 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
       const workflowId = planned.id;
       withInstanceWrite(agent, { site: 'update_workflow_steps#change', kind: 'change', store: 'workflows', target: () => [['workflow', workflowId]], main: ['pipeline'] }, (w) => {
         // The chat the steps are rewritten in wrote its words too (`content-chats.ts`).
-        w.run('pipeline', () => runHistory.insertPlannedPipeline(updated, agent.principal, undefined, chatThreadOf(agent)), ifReturned);
+        w.run('pipeline', () => runHistory.insertPlannedPipeline(updated, agent.principal, undefined, chatThreadOf(agent), instructionTakenIn(agent)), ifReturned);
       });
     } catch (err: unknown) {
       return `Error: Could not save the edited workflow: ${getErrorMessage(err)}`;

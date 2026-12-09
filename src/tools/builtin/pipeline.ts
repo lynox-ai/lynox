@@ -889,6 +889,18 @@ export function headlessRunTaint(seed: UntrustedCause | undefined, params: Recor
   return taint;
 }
 
+/**
+ * Seed a run from what the chats that wrote its workflow had read (the workflow row's
+ * `created_untrusted`, `RunHistory.workflowTakenIn`). The writing chat's grants are not stored, so
+ * a mark adds `unknown` to the run's set, also for a run in a conversation that read nothing; the
+ * cause fills only a run that has none of its own.
+ */
+export function seedFromAuthor(taint: RunTaint, takenIn: UntrustedCause): void {
+  if (takenIn === 'none') return;
+  if (taint.seeded === 'none') taint.seeded = takenIn;
+  runGrantSet(taint)?.add(UNKNOWN_GRANT);
+}
+
 export async function runSavedWorkflow(
   workflowId: string,
   runHistory: RunHistory | null,
@@ -1073,6 +1085,7 @@ export async function runSavedWorkflow(
     // grant dialog of the scheduling route while that feature is on, and its stamp
     // still matches.
     const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
+    seedFromAuthor(headlessTaint, runHistory.workflowTakenIn(planned.id));
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
     // has its key before the first step reads anything: what a step reads with 2xx or a search
@@ -1416,6 +1429,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
       // wrapped marker) land a re-run step's durable write as active. Found
       // independently by two review lenses on this PR.
       const retryTaint = newRunTaint(deps.parentAgent);
+      seedFromAuthor(retryTaint, deps.runHistory?.workflowTakenIn(planned.id) ?? 'none');
       if (prev.runTaint) {
         const prevEarned = prev.runTaint.earned;
         if (prevEarned === 'marker' || prevEarned === 'external-tool') {
@@ -1582,6 +1596,7 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
 
     const hooks = buildProgressHooks(deps.streamHandler, manifest);
     const runTaint = newRunTaint(deps.parentAgent);
+    seedFromAuthor(runTaint, deps.runHistory?.workflowTakenIn(planned.id) ?? 'none');
     const state = await asPlanOfAuthor(trail, () => runManifest(manifest, deps.config, buildRunCtx({
       // The chat's run ending (its stop, its time limit): without it a stop between steps, or under `on_failure:
       // continue`, lets the next step start (the scope below only ends the agents already in it).

@@ -3,6 +3,7 @@ import type { EngineDb } from './engine-db.js';
 import { isMandateTag, isOwnerPrincipal, planAuthorshipOfWorkflow, principalTag, type RequestPrincipal } from './request-principal.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
 import { dropContentChats, readContentChats, recordContentChat } from './content-chats.js';
+import { storedUntrustedCause, type UntrustedCause } from './untrusted-signals.js';
 import { mandateTouched, nextWorkflowStamp, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
 
 /**
@@ -163,21 +164,26 @@ export class WorkflowStore {
    *
    * `contentChat` is the chat the save comes from, recorded with the row in the same transaction
    * (`content-chats.ts`); a save from no chat records none.
+   *
+   * `takenIn` is what the chat that saves had read (`instructionTakenIn`). Once a save brings
+   * anything other than 'none' the row keeps it: a later clean save does not clear it, as a
+   * trigger keeps its `created_untrusted`.
    */
-  upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, contentChat?: string | undefined): void {
+  upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
     this.db.transaction(() => {
-      this._upsertRow(row, author, ts);
+      this._upsertRow(row, author, ts, takenIn);
       recordContentChat(this.db, 'workflow', row.id, contentChat);
     })();
   }
 
-  private _upsertRow(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }): void {
+  private _upsertRow(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, takenIn?: UntrustedCause | undefined): void {
     const by = authorColumns(author);
     this.db.prepare(`
       INSERT INTO workflows (id, name, description, definition_json, is_template, source_run_id, status, created_at, updated_at,
-                             created_by, created_mandate_id)
-      VALUES (?, ?, ?, ?, ?, ?, 'active', COALESCE(?, datetime('now')), COALESCE(?, datetime('now')), ?, ?)
+                             created_by, created_mandate_id, created_untrusted)
+      VALUES (?, ?, ?, ?, ?, ?, 'active', COALESCE(?, datetime('now')), COALESCE(?, datetime('now')), ?, ?, NULLIF(?, 'none'))
       ON CONFLICT(id) DO UPDATE SET
+        created_untrusted = COALESCE(excluded.created_untrusted, workflows.created_untrusted),
         name = excluded.name,
         description = excluded.description,
         definition_json = excluded.definition_json,
@@ -201,6 +207,7 @@ export class WorkflowStore {
       ts?.updatedAt ?? null,
       by.tag,
       by.mandateId,
+      takenIn ?? 'none',
       by.mandate,
       by.mandate, by.mandateId,
       by.mandate,
@@ -228,9 +235,12 @@ export class WorkflowStore {
    * pasted text can be edited or dropped by whoever pastes it, so a mark taken from there would
    * protect nothing. A copy that must carry another's mark needs a path on the server.
    */
-  upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string, contentChat?: string | undefined): void {
+  upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string, contentChat?: string | undefined, takenIn?: UntrustedCause | undefined): void {
     this.db.transaction(() => {
-      this.upsert(row, author, undefined, contentChat);
+      this.upsert(row, author, undefined, contentChat, takenIn);
+      // The copy holds the source's steps, so it keeps what the chat that wrote them had read.
+      this.db.prepare('UPDATE workflows SET created_untrusted = COALESCE(created_untrusted, (SELECT created_untrusted FROM workflows WHERE id = ?)) WHERE id = ?')
+        .run(sourceId, row.id);
       const src = this.authorship(sourceId);
       if (src === undefined) return;
       const mark = src.mandateEditor !== null
@@ -300,6 +310,15 @@ export class WorkflowStore {
   /** The digest the owner's stamp of `planned` would carry, with this engine's hash. */
   stampDigest(planned: PlannedPipeline): string {
     return workflowStampDigest(this.engine, planned).digest;
+  }
+
+  /**
+   * What the chats that wrote the workflow with exactly this id had read (`upsert`'s `takenIn`),
+   * read as `storedUntrustedCause` reads a trigger's: 'none' without a mark or without the row.
+   */
+  takenIn(id: string): UntrustedCause {
+    const r = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(id) as { created_untrusted: string | null } | undefined;
+    return storedUntrustedCause(r?.created_untrusted);
   }
 
   authorship(id: string): WorkflowAuthorship | undefined {
