@@ -701,8 +701,8 @@ export interface RunSavedWorkflowResult {
   /** A2: per-step failure detail (stepId + message + that step's cost), so the
    *  caller (POST /run → run UI) can show WHICH step failed and why where the
    *  run was triggered — not just a terminal status. Empty when all steps
-   *  succeeded; present for every step that recorded an error (incl. on_failure
-   *  = 'continue'/'notify' runs that finished 'completed' with errored steps). */
+   *  succeeded; present for every step that recorded an error (incl. runs under
+   *  on_failure 'continue', or 'notify', which runs as 'continue', that finished 'completed' with errored steps). */
   stepErrors?: Array<{ stepId: string; error?: string | undefined; costUsd: number; reported?: true | undefined }> | undefined;
   /** The sends its steps refused because a target was not one the owner named, for the run's
    *  result: a run with no calling conversation has nobody else to tell. */
@@ -1646,6 +1646,7 @@ interface RunPipelineInput {
   name?: string | undefined;
   steps?: InlinePipelineStep[] | undefined;
   workflow_id?: string | undefined;
+  // The schema offers stop and continue; 'notify' from an older caller is still accepted and runs as 'continue'.
   on_failure?: 'stop' | 'continue' | 'notify' | undefined;
   context?: Record<string, unknown> | undefined;
   retry?: boolean | undefined;
@@ -1698,8 +1699,8 @@ export const runWorkflowTool: ToolEntry<RunPipelineInput> = {
         },
         on_failure: {
           type: 'string',
-          enum: ['stop', 'continue', 'notify'],
-          description: 'Failure strategy (default: stop)',
+          enum: ['stop', 'continue'],
+          description: 'Failure strategy (default: stop): stop ends the run at the first failed step, continue runs the remaining steps.',
         },
         context: {
           type: 'object',

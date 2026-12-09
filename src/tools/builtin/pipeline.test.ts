@@ -448,6 +448,24 @@ describe('run_workflow — inline steps', () => {
     expect(agents[1]!['input_from']).toEqual(['analyze']);
   });
 
+  it('offers stop and continue as on_failure, not notify', () => {
+    const props = runWorkflowTool.definition.input_schema.properties as Record<string, { enum?: string[] }>;
+    expect(props['on_failure']!.enum).toEqual(['stop', 'continue']);
+  });
+
+  it('still accepts on_failure=notify from an older caller and hands it to the run', async () => {
+    const agent = makePipelineAgent();
+    mockRunManifest.mockResolvedValueOnce(makeRunState());
+
+    await runWorkflowTool.handler(
+      { name: 'test', steps: [makeStep('s1', 'do thing')], on_failure: 'notify' },
+      agent,
+    );
+
+    const manifestArg = mockRunManifest.mock.calls[0]![0] as Record<string, unknown>;
+    expect(manifestArg['on_failure']).toBe('notify');
+  });
+
   it('handles on_failure=continue', async () => {
     const agent = makePipelineAgent();
     mockRunManifest.mockResolvedValueOnce(makeRunState());

@@ -18,7 +18,6 @@ describe('parseDebugFilter', () => {
       expect(result!.has('mode')).toBe(true);
       expect(result!.has('memory')).toBe(true);
       expect(result!.has('secret')).toBe(true);
-      expect(result!.has('dag')).toBe(true);
     }
   });
 

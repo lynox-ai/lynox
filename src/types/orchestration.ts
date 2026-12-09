@@ -105,6 +105,7 @@ export interface RunHooks {
   onGateSubmit?: ((stepId: string, approvalId: string) => void) | undefined;
   onGateDecision?: ((stepId: string, decision: GateDecision) => void) | undefined;
   onRunComplete?: ((state: RunState) => void) | undefined;
+  /** @deprecated Not called; `notify` runs as `continue`. */
   onStepNotify?: ((stepId: string, error: Error) => void) | undefined;
   onError?: ((stepId: string, error: Error) => void) | undefined;
   onPhaseStart?: ((phaseIndex: number, stepIds: string[]) => void) | undefined;

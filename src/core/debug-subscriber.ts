@@ -13,7 +13,6 @@ const CHANNEL_GROUPS: Record<string, string> = {
   'lynox:cost:warning':            'cost',
   'lynox:llm:call':                'llm',
   'lynox:goal:update':             'goal',
-  'lynox:dag:notify':              'dag',
 
   'lynox:memory:store':            'memory',
   'lynox:memory:extraction':       'memory',
@@ -102,9 +101,6 @@ function formatMessage(channelName: string, msg: unknown): string {
       const goal = data['goal'] as Record<string, unknown> | undefined;
       return `[${ts}] ${padded}  status=${s(goal?.['status'])} completed=${s(goal?.['completedCount'])}/${s(goal?.['totalCount'] ?? '?')} cost=$${s(goal?.['totalCost'])}`;
     }
-
-    case 'lynox:dag:notify':
-      return `[${ts}] ${padded}  manifest=${s(data['manifestName'])} step=${s(data['stepId'])} error=${trunc(s(data['error']), 200)}`;
 
     case 'lynox:memory:store': {
       // Truncate content heavily — could contain user data

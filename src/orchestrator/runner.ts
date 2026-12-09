@@ -17,7 +17,6 @@ import { runStepsIssue } from './template-refs.js';
 import { shouldRunStep, buildConditionContext } from './conditions.js';
 import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, undeclaredInlineStepTier, headlessStepModelOverride, resolveStepSlotCreds, type SubAgentPromptHandles, type StepToolRecorder, type RunTaint, type ChatOrigin, type StepSpawnResult } from './runtime-adapter.js';
 import { computePhases } from './graph.js';
-import { channels } from '../core/observability.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
 import { GateRejectedError, GateExpiredError, GateSkippedError, StepReportedFailureError } from '../types/orchestration.js';
@@ -1416,7 +1415,7 @@ async function executeStep(
     // 2a/B3: record the failed step in pipeline_step_results too (result=''), so
     // it shows in the /:id/steps list even under on_failure='stop', which halts
     // WITHOUT adding the step to state.outputs (the batch writer's blind spot).
-    // Covers every caught mode (stop/notify/continue/gate) exactly once here —
+    // Covers every caught mode (stop/continue/gate) exactly once here —
     // carrying its REAL cost, which a gate-rejected step has already incurred.
     if (stepRows && options.runHistory) {
       recordStepRow(options.runHistory, state.runId, step, {
@@ -1447,8 +1446,8 @@ async function executeStep(
     // A sibling in the same phase already ended the run for its makers' access: the two branches
     // below that would write the run's own cause leave it. This step's failure or rejection may
     // follow from the same end, and only that cause tells the worker to stop the plan and the model
-    // not to start it again (1184, review r2). Under `continue` and `notify` nothing overwrites it,
-    // so the step's failure is still recorded and notified there (review r3).
+    // not to start it again (review r2). Under `continue` (and `notify`, which runs as
+    // `continue`) nothing overwrites it, so the step's failure is still recorded there (review r3).
     const overwritesCause = err instanceof GateRejectedError || err instanceof GateExpiredError || manifest.on_failure === 'stop';
     if (overwritesCause && state.status !== 'running' && isAuthorStop(state.error)) return 'halt';
 
@@ -1508,14 +1507,8 @@ async function executeStep(
       ...(reported ? { reportedFailure: true as const } : {}),
     });
 
-    // 'notify' = continue + notification
-    if (manifest.on_failure === 'notify') {
-      options.hooks?.onStepNotify?.(step.id, error);
-      channels.dagNotify.publish({
-        runId: state.runId, stepId: step.id, agentName: step.agent,
-        manifestName: manifest.name, error: error.message,
-      });
-    }
+    // `notify` runs as `continue`: older workflows still carry the value, and it reports nothing
+    // beyond what `continue` records.
     return 'ok';
   }
 }
