@@ -9,7 +9,8 @@ name: symlink-guard
 # brings, not only the net diff: a link added and removed again is still in the history, and the
 # pull request shows that history. It never prints a link's target, because this job's log is
 # public. A push to main is read after the fact. A range git cannot read (a force push's old tip is
-# not fetched, a head that shares no history with main) ends with exit 2.
+# not fetched, a head that shares no history with main) ends with exit 2, as does a main that
+# cannot be fetched.
 #
 # It runs in CI only, by design: `.gitignore` is the local layer, and a commit hook would not see a
 # commit made elsewhere.
@@ -67,10 +68,13 @@ jobs:
               echo "symlink-guard: main could not be fetched; nothing was read" >&2
               exit 2
             fi
-            source="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+            if ! source="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"; then
+              echo "symlink-guard: the fetched main is not a commit; nothing was read" >&2
+              exit 2
+            fi
             # Every commit the head adds to main, whatever branch the pull request targets.
             if ! from="$(git merge-base "$source" "$HEAD_SHA")"; then
-              echo "symlink-guard: no common commit of the head and main was found; nothing was read" >&2
+              echo "symlink-guard: no merge base of the head and main could be computed; nothing was read" >&2
               exit 2
             fi
           else
