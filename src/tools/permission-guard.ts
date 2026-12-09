@@ -1,7 +1,7 @@
 import { realpathSync, existsSync } from 'node:fs';
 import { bodyMayWriteGraphql, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql } from '../core/outbound-write.js';
 import { isShopifyAdminHost } from '../core/shopify-host.js';
-import { isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifyWrite } from '../core/shopify-graphql.js';
+import { isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifyWrite } from '../core/shopify-graphql.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
 import { resolve, dirname, basename, join } from 'node:path';
 import type { AutonomyLevel, ProviderConfigSnapshot, ToolEntry, WarningPayload } from '../types/index.js';
@@ -1027,7 +1027,19 @@ export type ShopifyReadPhase =
   /** A list of the products' images: it has no filters. */
   | { readonly phase: 'list'; readonly afterId: number; readonly form: 'shopify_media_list' }
   /** Each target is read by the document its GID's type names: a product's or an image's. */
-  | { readonly phase: 'read'; readonly targets: readonly string[] };
+  | { readonly phase: 'read'; readonly targets: readonly string[] }
+  /** Each product target's metafields `fields`, read by one document. */
+  | { readonly phase: 'metafields'; readonly targets: readonly string[]; readonly fields: readonly string[] }
+  /** The definition of each metafield `fields` names, in `custom` and of products only. */
+  | { readonly phase: 'definitions'; readonly fields: readonly string[] };
+
+/** The definition read of each field, or null for one that is not a metafield field the engine writes. */
+function definitionReadBodies(fields: readonly string[]): (string | null)[] {
+  return fields.map((f) => {
+    const key = shopifyMetafieldKeyOf(f);
+    return key === null ? null : shopifyMetafieldDefinitionReadBody(key);
+  });
+}
 
 /**
  * A reviewed contract that also admits a bulk run's Shopify GraphQL reads on `host`: a `POST`
@@ -1045,20 +1057,33 @@ export type ShopifyReadPhase =
  * the grant, and copying it again (as `withListQuery` does) drops the grant.
  */
 export function withShopifyRead(contract: CapabilityContract, host: string, read: ShopifyReadPhase): CapabilityContract {
-  const bodies = read.phase === 'list'
-    ? [read.form === 'shopify_media_list' ? shopifyMediaListBody(read.afterId) : shopifyListBody(read.afterId, read.filters)]
-    : read.targets.map(shopifyTargetReadBody);
+  const bodies = shopifyReadBodies(read);
   if (bodies.some((b) => b === null)) {
     mintShopify(contract, host, [], []);
-    throw new Error('a Shopify read is only granted for a safe cursor, filters the value rule takes and product or image GIDs');
+    throw new Error('a Shopify read is only granted for a safe cursor, filters the value rule takes, product or image GIDs and metafields of custom');
   }
   return mintShopify(contract, host, bodies as string[], []);
 }
 
-/** What an approved run's apply sends: each target's read, and each target's write of its after-state. */
+/** The bodies of one read phase, built from the engine's documents; null for a value that does not fit. */
+function shopifyReadBodies(read: ShopifyReadPhase): (string | null)[] {
+  switch (read.phase) {
+    case 'list': return [read.form === 'shopify_media_list' ? shopifyMediaListBody(read.afterId) : shopifyListBody(read.afterId, read.filters)];
+    case 'read': return read.targets.map(shopifyTargetReadBody);
+    case 'metafields': return read.targets.map((t) => shopifyMetafieldReadBody(t, read.fields));
+    case 'definitions': return definitionReadBodies(read.fields);
+  }
+}
+
+/**
+ * What an approved run's apply sends: each target's read, and each target's write of its
+ * after-state. A metafield run names its `fields`: each target is then read by its metafields,
+ * and each field's definition is read again before the first write.
+ */
 export interface ShopifyApplyPhase {
   readonly reads: readonly string[];
   readonly writes: readonly ShopifyWrite[];
+  readonly metafields?: { readonly fields: readonly string[] };
 }
 
 /**
@@ -1072,9 +1097,15 @@ export interface ShopifyApplyPhase {
  * value that does not fit.
  */
 export function withShopifyApply(contract: CapabilityContract, host: string, apply: ShopifyApplyPhase): CapabilityContract {
-  const reads = apply.reads.map(shopifyTargetReadBody);
+  const metafields = apply.metafields;
+  // A metafield write only with its fields named, and named fields only for metafield writes: a
+  // product read must never stand in for the read a metafield write is checked against.
+  const formsFit = apply.writes.every((w) => (w.form === 'shopify_product_metafields') === (metafields !== undefined));
+  const reads = metafields === undefined
+    ? apply.reads.map(shopifyTargetReadBody)
+    : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields)), ...definitionReadBodies(metafields.fields)];
   const writes = apply.writes.map(shopifyWriteRequest);
-  if (reads.some((b) => b === null) || writes.some((b) => b === null)) {
+  if (!formsFit || reads.some((b) => b === null) || writes.some((b) => b === null)) {
     mintShopify(contract, host, [], []);
     throw new Error('a Shopify write is only granted for product or image GIDs and after-states their form can write');
   }
