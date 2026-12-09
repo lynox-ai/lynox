@@ -15,6 +15,7 @@ import { originCardMail } from './origin-notices.js';
 import type { ApprovalEntry, ApprovalKind, ApprovalOrigin, ApprovalListScope, ApprovalSource, ApprovalStatus, StoredAddress } from './approval-store.js';
 import { isMandateTag, MANDATE_TAG_PREFIX, principalTag, unhandledPrincipal, type RequestPrincipal, isErasedMandateEmail } from './request-principal.js';
 import { recipientSpread } from '../integrations/mail/send-core.js';
+import { isOwnMark } from './foreign-marks.js';
 
 /** Whose list is read: the owner sees every entry, a mandate only the ones filed under its own grant. */
 export type ApprovalScope =
@@ -219,13 +220,13 @@ export type MarkGrant = (mandateId: string | null, tag: string | null) => string
 /**
  * The grant a mark counts as for a reader. A mark stamped with a mandate's own tag is its own,
  * whichever grant for that address stamped it, or none: it counts as the grant the mandate reads
- * under. Exact equality of the tag, as a helper's trigger fields are masked by it; nothing is
- * normalized. Every other mark, and every mark the owner reads, keeps the grant id it was
+ * under. Which marks are its own is {@link isOwnMark}, the rule a helper's trigger fields are
+ * masked by. Every other mark, and every mark the owner reads, keeps the grant id it was
  * stored with (the owner tells a person's grants apart).
  */
 export function markGrantIn(scope: ApprovalScope): MarkGrant {
   if (scope.viewer !== 'mandate') return (mandateId) => mandateId;
-  return (mandateId, tag) => (tag !== null && tag === scope.tag ? scope.mandateId : mandateId);
+  return (mandateId, tag) => (isOwnMark(tag, scope.tag) ? scope.mandateId : mandateId);
 }
 
 /**

@@ -37,6 +37,12 @@ export interface OwnerKnownReader {
    * A source that throws names nothing.
    */
   typedHosts?(): string[];
+  /**
+   * Whether the instruction of the trigger whose run this is names the target word for word (its
+   * ID, or an address that holds it), not the owner's other sources. A source that throws names
+   * nothing.
+   */
+  namedInInstruction?(target: SendTarget): boolean;
 }
 
 export interface OwnerKnownSources {
@@ -176,6 +182,15 @@ export class OwnerKnownTargets implements OwnerKnownReader {
       if (sentToOwnerKnown !== undefined && ask(() => sentToOwnerKnown(target.value))) return 'known';
     }
     return unreadable ? 'unreadable' : 'foreign';
+  }
+
+  namedInInstruction(target: SendTarget): boolean {
+    if (this._instruction === undefined) return false;
+    try {
+      return namedIn([this._instruction], target);
+    } catch {
+      return false;
+    }
   }
 
   typedHosts(): string[] {
