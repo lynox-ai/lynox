@@ -257,10 +257,10 @@ bulk runs, backups and restores are hardened.
   changed under Settings → LLM Provider → Model per tier, and each refused
   start says which tier and how to fix it (worded for a person with access,
   who cannot change the settings). (#2520)
-- On a managed instance connected to a Shopify store, Mistral is no longer
-  offered as a provider. At start, a Mistral choice is switched to Anthropic
-  when an Anthropic key is available, and a notice above the chat input and
-  in the LLM settings says so until it is dismissed. (#2450)
+- On an instance connected to a Shopify store, Mistral is no longer offered
+  as a provider. On a managed instance with an Anthropic key, a Mistral
+  choice is switched to Anthropic at start, and a notice above the chat input
+  and in the LLM settings says so until it is dismissed. (#2450)
 - When the network settings keep a sub-agent or a workflow step (named or
   inline) off the web, its instructions say it cannot search or open pages
   and that an address it never opened is returned as plain text marked as not
@@ -775,10 +775,10 @@ bulk runs, backups and restores are hardened.
 - An LLM endpoint or proxy that answers with a redirect to another origin, or
   with a 301/302/303, now fails instead of being followed; point the base URL
   at the final address. (#3083, #3101)
-- On a managed instance connected to a Shopify store, a Mistral provider is
-  switched to Anthropic at start when an Anthropic key is available. Saving
-  Mistral, or an OpenAI-compatible provider with a Mistral base URL, gets
-  400. `GET /api/config` adds `provider_reset` and
+- On an instance connected to a Shopify store, saving Mistral, or an
+  OpenAI-compatible provider with a Mistral base URL, gets 400. On a managed
+  instance with an Anthropic key, a Mistral provider is switched to Anthropic
+  at start. `GET /api/config` adds `provider_reset` and
   `locks.mistral_provider`; the notice is dismissed with
   `POST /api/config/provider-reset/dismiss`. (#2450)
 - A SearXNG URL that names a private, loopback or reserved IP address, or that
