@@ -26441,6 +26441,34 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
           expect((await previewOf(WITH(GRANT)))['contract']).toHaveLength(2);
           expect((await previewOf(MANDATE_WF))['contract']).toBeNull();
         });
+
+        it('a contract that names fixed targets sends them beside its requests, so it is never shown as granting nothing', async () => {
+          const named = { documents: ['NamedSheet_0123456789abc'], calendars: ['team@group.calendar.google.com'] };
+          const only = await previewOf(WITH({ ...GRANT, grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], targets: named }));
+          expect([only['contract'], only['targets']]).toEqual([[], named]);
+          const both = await previewOf(WITH({ ...GRANT, targets: named }));
+          expect(both['contract']).toHaveLength(2);
+          expect(both['targets']).toEqual(named);
+          // Two empty lists, or lists of another shape, name nothing; without a contract, nothing either.
+          expect((await previewOf(WITH({ ...GRANT, targets: { documents: [], calendars: [] } })))['targets']).toBeNull();
+          expect((await previewOf(WITH({ ...GRANT, targets: { documents: 'x', calendars: [] } })))['targets']).toBeNull();
+          expect((await previewOf(MANDATE_WF))['targets']).toBeNull();
+        });
+
+        it('says whether each part of a contract counts on this instance now', async () => {
+          try {
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '0');
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '1');
+            expect((await previewOf(WITH(GRANT)))['contractOn']).toEqual({ requests: false, targets: true });
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1');
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '0');
+            expect((await previewOf(WITH(GRANT)))['contractOn']).toEqual({ requests: true, targets: false });
+          } finally {
+            // Not unstubAllEnvs: that would also drop the file's beforeAll stubs. Empty reads as unset.
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '');
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '');
+          }
+        });
       });
 
       it('the preview shows each step as it runs, with the captured call and the tools it gets, and no secret', async () => {

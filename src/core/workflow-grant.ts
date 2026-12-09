@@ -126,7 +126,8 @@ export function startedVia(origin: GrantRunOrigin): string {
  */
 export type GrantDecision =
   /** `contract` carries the stamp's `grantId` (`grantIdOf`), so every run it reaches names the same `workflow_grants` row. */
-  | { contract: CapabilityContract; note: null; boundParams: Record<string, unknown> }
+  /** `note` is set when a part of the contract is withheld while the rest is handed on. */
+  | { contract: CapabilityContract; note: string | null; boundParams: Record<string, unknown> }
   | { contract: undefined; note: string | null };
 
 /** Whether a run's bound values are exactly the ones a grant was accepted with. */
@@ -264,10 +265,13 @@ export function decideRunGrant(
   // Each switch is read again at run time: a request grant lifts nothing while its switch is
   // off, and the targets stop counting while theirs is (`contractNamesTarget` reads that one
   // per call). The checksum above was computed over the stored contract, before this.
-  const handed = workflowGrantEnabled() ? contract : withoutRequestGrant(contract);
+  const requestsOn = workflowGrantEnabled();
+  const handed = requestsOn ? contract : withoutRequestGrant(contract);
+  // The owner reads why a request was asked or refused, as for every other withdrawal.
+  const stripped = !requestsOn && contract.grantedTools.length + contract.httpMethods.length + contract.hostPatterns.length + contract.pathPatterns.length > 0;
   return {
     contract: withGrantId(withAfterUntrusted(handed, stamp.afterUntrusted), stamp.grantId),
-    note: null,
+    note: stripped ? 'Ran without its request grant: granting unattended requests is switched off on this instance.' : null,
     boundParams,
   };
 }
@@ -311,7 +315,9 @@ export type PreparedGrant =
 export function grantPartsRefusal(req: { readonly method?: unknown; readonly host?: unknown; readonly paths?: unknown; readonly targets?: unknown }): string | null {
   const asksRequest = req.method !== undefined || req.host !== undefined || req.paths !== undefined;
   if (asksRequest && !workflowGrantEnabled()) return 'Granting a workflow unattended requests is not enabled on this instance.';
-  if (req.targets !== undefined && req.targets !== null && !workflowTargetsEnabled()) return 'Naming fixed files and calendars for a workflow is not enabled on this instance.';
+  // Read the way the grant itself reads them, so two empty lists name nothing here either.
+  const named = readTargets(req.targets);
+  if (('error' in named || named.value !== undefined) && !workflowTargetsEnabled()) return 'Naming fixed files and calendars for a workflow is not enabled on this instance.';
   return null;
 }
 

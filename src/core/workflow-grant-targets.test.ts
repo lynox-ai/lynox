@@ -100,6 +100,14 @@ describe('the switch each part of a grant needs', () => {
     expect(grantPartsRefusal({ method: undefined, host: undefined, paths: undefined, targets: { documents: [SHEET] } })).toBe('Naming fixed files and calendars for a workflow is not enabled on this instance.');
     expect(grantPartsRefusal({ method: 'POST', host: 'api.example.com', paths: ['/x'], targets: undefined })).toBeNull();
   });
+
+  it('two empty lists name no targets, so they need no switch; a malformed list is still refused there', () => {
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1');
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '0');
+    expect(grantPartsRefusal({ method: 'POST', host: 'api.example.com', paths: ['/x'], targets: { documents: [], calendars: [] } })).toBeNull();
+    expect(grantPartsRefusal({ method: 'POST', host: 'api.example.com', paths: ['/x'], targets: {} })).toBeNull();
+    expect(grantPartsRefusal({ method: 'POST', host: 'api.example.com', paths: ['/x'], targets: { documents: 'x' } })).toBe('Naming fixed files and calendars for a workflow is not enabled on this instance.');
+  });
 });
 
 describe('preparing a targets-only grant', () => {
@@ -173,6 +181,22 @@ describe('what a run hands on', () => {
     expect(d.contract!.targets).toEqual({ documents: [SHEET], calendars: [] });
     expect(grantIdOf(d.contract)).toBeDefined();
     expect(contractGrants('http_request', { method: 'POST', url: 'https://api.example.com/v1/reports' }, d.contract!)).toBe(false);
+    // The owner's run report says why, as for every other withdrawal.
+    expect(d.note).toBe('Ran without its request grant: granting unattended requests is switched off on this instance.');
+  });
+
+  it('CONTROL: a targets-only grant with the grant switch off withholds nothing, and says nothing', () => {
+    const { wf, trigger } = granted(targetsOnly());
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '0');
+    const d = decideRunGrant(wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(trigger), H, recorded);
+    expect(d.contract).toBeDefined();
+    expect(d.note).toBeNull();
+  });
+
+  it('CONTROL: with the grant switch on the run says nothing', () => {
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1');
+    const { wf, trigger } = granted(both);
+    expect(decideRunGrant(wf, { kind: 'schedule', triggerId: 'trig-1' }, lookup(trigger), H, recorded).note).toBeNull();
   });
 
   it('an edited target breaks the stamp: the run hands on no contract', () => {

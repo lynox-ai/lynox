@@ -1111,6 +1111,14 @@
 							<li data-contract-target="calendar" class="break-all">{t('workflow_library.grant_target_calendar')}: {visible(id)}</li>
 						{/each}
 					</ul>
+					<!-- A part whose switch is off on this instance lifts nothing in a run; it is still listed,
+					     because the contract keeps it, but not as if it counted. -->
+					{#if contractShown.length > 0 && !grantEnabled}
+						<p data-contract-off="requests" class="mt-1 text-text-subtle">{t('workflow_library.contract_requests_off')}</p>
+					{/if}
+					{#if targetsShown !== null && !targetsEnabled}
+						<p data-contract-off="targets" class="mt-1 text-text-subtle">{t('workflow_library.contract_targets_off')}</p>
+					{/if}
 				</div>
 			{/if}
 

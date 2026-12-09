@@ -842,6 +842,37 @@ describe('what the contract allows, and a contract that grants nothing (U-451)',
 		expect(q('stamp-contract-none')).toBeNull();
 	});
 
+	const targetLines = (): string[] => [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-contract-target"]')].map((el) => el.textContent!.replace(/\s+/g, ' ').trim());
+	const offLines = (): string[] => [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-contract-off"]')].map((el) => el.textContent!.trim());
+
+	it('a contract that names only fixed targets lists them under the same title, and never says it grants nothing', async () => {
+		await openStamp({ ...withParams('d1', [], []), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: ['team@group.calendar.google.com'] } });
+		expect(q('stamp-contract-none')).toBeNull();
+		expect(target.textContent).toContain('Ohne Rückfrage darf dieser Workflow diese ausgehenden Aktionen durchführen:');
+		expect(targetLines()).toEqual(['Tabelle: Sheet_0123456789abcdefghij', 'Kalender: team@group.calendar.google.com']);
+		expect(offLines()).toEqual([]);
+	});
+
+	it('requests and targets are listed together', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] } });
+		expect(target.textContent).toContain('POST https://api.example.com/upload');
+		expect(targetLines()).toEqual(['Tabelle: Sheet_0123456789abcdefghij']);
+		expect(q('stamp-contract-none')).toBeNull();
+	});
+
+	it('a part whose switch is off on this instance is still listed, with a sentence that it is switched off', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: false } });
+		expect(offLines()).toEqual([
+			'Die Anfragen oben sind auf dieser Instanz derzeit ausgeschaltet. Ein Lauf fragt dafür nach oder wird abgelehnt.',
+			'Die Tabellen und Kalender oben sind auf dieser Instanz derzeit ausgeschaltet. Ein Lauf fragt dafür nach oder wird abgelehnt.',
+		]);
+	});
+
+	it('CONTROL: with both switches on there is no such sentence', async () => {
+		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: true, targets: true } });
+		expect(offLines()).toEqual([]);
+	});
+
 	it('CONTROL: without a contract there is no list and no sentence', async () => {
 		await openStamp(withParams('d1', [], null));
 		expect(q('stamp-contract-none')).toBeNull();

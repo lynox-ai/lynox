@@ -90,18 +90,32 @@
 		</ul>
 	{/if}
 
-	{#if p.contract !== null && p.contract.length === 0}
-		<!-- A contract that grants nothing says so, so the missing list does not read as unknown (U-451). -->
+	{#if p.contract !== null && p.contract.length === 0 && p.targets === null}
+		<!-- A contract that grants nothing says so, so the missing list does not read as unknown (U-451).
+		     One that names only fixed targets still writes without asking, so it never says this. -->
 		<p data-testid="stamp-contract-none" class="mt-3 text-xs text-text-subtle">{t('workflow_library.contract_none')}</p>
-	{:else if p.contract !== null}
+	{:else if p.contract !== null || p.targets !== null}
 		<div class="rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 p-3 mt-3 text-xs">
 			<p class="font-medium mb-1 flex items-center gap-1"><Icon name="warning" size="xs" />{t('workflow_library.schedule_contract_title')}</p>
 			<ul class="space-y-0.5 text-text-subtle font-mono">
 				<!-- Keyed by position: a cross product can list the same tuple twice. -->
-				{#each p.contract as line, i (i)}
+				{#each p.contract ?? [] as line, i (i)}
 					<li class="break-all">{visible(line)}</li>
 				{/each}
+				{#each p.targets?.documents ?? [] as id, i (i)}
+					<li data-testid="stamp-contract-target" class="break-all">{t('workflow_library.grant_target_document')}: {visible(id)}</li>
+				{/each}
+				{#each p.targets?.calendars ?? [] as id, i (i)}
+					<li data-testid="stamp-contract-target" class="break-all">{t('workflow_library.grant_target_calendar')}: {visible(id)}</li>
+				{/each}
 			</ul>
+			<!-- A part whose switch is off on this instance lifts nothing in a run. -->
+			{#if (p.contract?.length ?? 0) > 0 && p.contractOn?.requests === false}
+				<p data-testid="stamp-contract-off" class="mt-1 text-text-subtle">{t('workflow_library.contract_requests_off')}</p>
+			{/if}
+			{#if p.targets !== null && p.contractOn?.targets === false}
+				<p data-testid="stamp-contract-off" class="mt-1 text-text-subtle">{t('workflow_library.contract_targets_off')}</p>
+			{/if}
 		</div>
 	{/if}
 </div>

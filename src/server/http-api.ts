@@ -169,6 +169,7 @@ import { WorkflowStore, type WorkflowAuthorship } from '../core/workflow-store.j
 import { ConnectionStore } from '../core/connection-store.js';
 import { InboundEventStore } from '../core/inbound-events.js';
 import { isFeatureEnabled } from '../core/features.js';
+import { workflowGrantEnabled as requestGrantOn, workflowTargetsEnabled as targetsGrantOn } from '../core/workflow-grant.js';
 import { WebhookReceiver, isCanonicalRequestPath, webhookRouteToken } from './webhook-receiver.js';
 import { requestLogUrl } from './request-log-url.js';
 import { isPaused, pausedDoneRefusedApi, pausedDoneReaderOf, pausedDoneWorkflow, pausedDoneWorkflowText, pausedForOf, planPauseOn, type PausedDoneWorkflowReader } from '../core/plan-pause.js';
@@ -397,6 +398,10 @@ function stampShown(planned: PlannedPipeline): {
   mode: PlannedPipeline['mode']; onFailure: NonNullable<PlannedPipeline['on_failure']>; limits: PlannedPipeline['limits'] | null;
   contract: string[] | null; parameters: Array<{ name: string; required: boolean; default: unknown; allowed: ShownAllowed | null }>;
   runs: StampRuns;
+  /** The fixed spreadsheets and calendars the contract names, by ID; null when it names none. */
+  targets: { documents: string[]; calendars: string[] } | null;
+  /** Whether each part of the contract counts on this instance now: a part whose switch is off lifts nothing in a run. */
+  contractOn: { requests: boolean; targets: boolean };
 } {
   const contract: unknown = planned.capabilityContract ?? undefined;
   const constraints = typeof contract === 'object' && contract !== null ? (contract as { paramConstraints?: unknown }).paramConstraints : undefined;
@@ -415,7 +420,22 @@ function stampShown(planned: PlannedPipeline): {
       allowed: allowedShown(constraints, p.name),
     })),
     runs: runsFrom(planned),
+    // Shown beside the request lines: a contract that names only targets still writes without
+    // asking, so it is never shown as one that grants nothing.
+    targets: shownTargets(contract),
+    contractOn: { requests: requestGrantOn(), targets: targetsGrantOn() },
   };
+}
+
+/** A contract's fixed targets as two lists of IDs, or null when it names none or they are not lists of IDs. */
+function shownTargets(contract: unknown): { documents: string[]; calendars: string[] } | null {
+  if (typeof contract !== 'object' || contract === null) return null;
+  const raw = (contract as { targets?: unknown }).targets;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const t = raw as { documents?: unknown; calendars?: unknown };
+  const ids = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  if (!ids(t.documents) || !ids(t.calendars) || t.documents.length + t.calendars.length === 0) return null;
+  return { documents: [...t.documents], calendars: [...t.calendars] };
 }
 
 /** Where a workflow may run, as the stamp says it: `anywhere` is a chat, a schedule and an agent in

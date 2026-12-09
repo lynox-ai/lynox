@@ -3448,6 +3448,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.grant_target_document': { de: 'Tabelle', en: 'Spreadsheet' },
 	'workflow_library.grant_target_calendar': { de: 'Kalender', en: 'Calendar' },
 	'workflow_library.grant_target_own': { de: 'dein Konto', en: 'your account' },
+	'workflow_library.contract_requests_off': { de: 'Die Anfragen oben sind auf dieser Instanz derzeit ausgeschaltet. Ein Lauf fragt dafür nach oder wird abgelehnt.', en: 'The requests above are currently switched off on this instance. A run asks for them or is refused.' },
+	'workflow_library.contract_targets_off': { de: 'Die Tabellen und Kalender oben sind auf dieser Instanz derzeit ausgeschaltet. Ein Lauf fragt dafür nach oder wird abgelehnt.', en: 'The spreadsheets and calendars above are currently switched off on this instance. A run asks for them or is refused.' },
 
 	// Integrations
 	'integrations.title': { de: 'Integrationen', en: 'Integrations' },

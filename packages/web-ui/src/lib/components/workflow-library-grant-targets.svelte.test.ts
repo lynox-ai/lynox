@@ -160,4 +160,20 @@ describe('the fixed targets of a grant', () => {
 		const listed = [...target.querySelectorAll<HTMLElement>('[data-contract-target]')].map((l) => l.textContent?.trim());
 		expect(listed).toEqual([`${t('workflow_library.grant_target_document')}: ${SHEET}`, `${t('workflow_library.grant_target_calendar')}: ${CAL}`]);
 	});
+
+	const stored = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: ['api.example.com'], pathPatterns: ['/v1/reports'], paramConstraints: {}, targets: { documents: [SHEET], calendars: [] } };
+	const offLines = (): string[] => [...target.querySelectorAll<HTMLElement>('[data-contract-off]')].map((l) => `${l.getAttribute('data-contract-off')}: ${l.textContent?.trim()}`);
+
+	it('says of each stored part whose switch is off that it is switched off on this instance', async () => {
+		await openDialog({ grantEnabled: false, targetsEnabled: false }, wf({ capabilityContract: stored }));
+		expect(offLines()).toEqual([
+			'requests: Die Anfragen oben sind auf dieser Instanz derzeit ausgeschaltet. Ein Lauf fragt dafür nach oder wird abgelehnt.',
+			'targets: Die Tabellen und Kalender oben sind auf dieser Instanz derzeit ausgeschaltet. Ein Lauf fragt dafür nach oder wird abgelehnt.',
+		]);
+	});
+
+	it('CONTROL: with both switches on no part is said to be switched off', async () => {
+		await openDialog({ grantEnabled: true, targetsEnabled: true }, wf({ capabilityContract: stored }));
+		expect(offLines()).toEqual([]);
+	});
 });

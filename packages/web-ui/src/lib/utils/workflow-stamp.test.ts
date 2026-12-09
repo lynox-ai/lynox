@@ -111,6 +111,23 @@ describe('parseStampPreview — a field that decides what runs is read whole or 
     expect(parseStampPreview(preview({ onFailure: false }))).toBeNull();
   });
 
+  it('refuses fixed targets or switch states it cannot read whole, so a fault never reads as granting nothing', () => {
+    for (const targets of ['Sheet_0123456789abcdefghij', { documents: 'Sheet_0123456789abcdefghij', calendars: [] }, { documents: [7], calendars: [] }, ['Sheet_0123456789abcdefghij']]) {
+      expect(parseStampPreview(preview({ targets })), JSON.stringify(targets)).toBeNull();
+    }
+    for (const contractOn of [true, { requests: 'yes', targets: true }, { requests: true }]) {
+      expect(parseStampPreview(preview({ contractOn })), JSON.stringify(contractOn)).toBeNull();
+    }
+  });
+
+  it('reads fixed targets and the switch states, and two empty lists as no targets', () => {
+    const p = parseStampPreview(preview({ targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: true } }))!;
+    expect([p.targets, p.contractOn]).toEqual([{ documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, { requests: false, targets: true }]);
+    expect(parseStampPreview(preview({ targets: { documents: [], calendars: [] } }))!.targets).toBeNull();
+    const none = parseStampPreview(preview({}))!;
+    expect([none.targets, none.contractOn]).toEqual([null, null]);
+  });
+
   it('reads absent or null as none (twin of the refusals)', () => {
     const p = parseStampPreview(preview({ parameters: undefined, contract: null, mode: null, onFailure: undefined, steps: [{ id: 'a', task: 't' }] }))!;
     expect(p).not.toBeNull();
