@@ -4645,6 +4645,32 @@ describe('the first judged run on a host and form', () => {
     }
   });
 
+  it('checks the first judged run again under the write lock on a resume, and refuses where it went missing since the first check', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    const second = await judgedRun(60, s);
+    expect(approve(second).ok).toBe(true);
+    const check = ledger as unknown as { firstJudgedRunMissing: (...a: unknown[]) => string[] };
+    const real = check.firstJudgedRunMissing.bind(ledger);
+    let calls = 0;
+    const spy = vi.spyOn(check, 'firstJudgedRunMissing').mockImplementation((...a: unknown[]) => {
+      calls++;
+      if (calls === 2) engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone', seen_confirmed_at = NULL WHERE id = ?`).run(first);
+      return real(...a);
+    });
+    try {
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET halt_reason = 'expired' WHERE id = ?`).run(second);
+      expect(ledger.resume(second, { checksum: ledger.computeChecksum(second)! })).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+      expect(calls).toBe(2);
+      // Nothing of the resume was written: its halt stands.
+      expect(engineDb.getDb().prepare('SELECT halt_reason FROM bulk_runs WHERE id = ?').get(second)).toEqual({ halt_reason: 'expired' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('does not take the owner\'s confirmation of an undo', async () => {
     const runId = await judgedRun(3, s);
     expect(ledger.markSeen(runId, [0, 1, 2]).ok).toBe(true);

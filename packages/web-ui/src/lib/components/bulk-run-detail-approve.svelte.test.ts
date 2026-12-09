@@ -3204,15 +3204,13 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(confirmBox()).toBeNull();
 		expect(note()).toBe(t('bulk.approve.seen_confirm_moot'));
 		expect(target.querySelectorAll('[data-testid="bulk-seen-confirm-note"]').length).toBe(1);
-		// Under the head: before the table of targets, outside any box.
+		// Under the head: right after its steps, outside any box.
 		const said = target.querySelector('[data-testid="bulk-seen-confirm-note"]')!;
-		const table = target.querySelector('table');
-		if (table) expect(said.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(said.closest('label')).toBeNull();
 		expect(said.previousElementSibling?.tagName).toBe('OL');
 	});
 
-	it('keeps the sentence through the quiet load after the refusal, and drops it with a load the owner sets off', async () => {
+	it('keeps the sentence through the quiet load after the refusal, and drops it with the load of opening the run again', async () => {
 		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
 		seenConfirmRefuse = { status: 409, code: 'wrong_phase' };
 		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
