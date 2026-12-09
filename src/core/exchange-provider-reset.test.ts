@@ -148,6 +148,19 @@ describe('a tier slot or a preset on Mistral', () => {
     expect(readProviderResetNotice()).not.toBeNull();
   });
 
+  it('writes no line where a dropped preset leaves its tier to a provider that is not Anthropic', () => {
+    const fireworks = { provider: 'openai', api_base_url: FIREWORKS, openai_model_id: 'glm-5' };
+    writeConfig({ ...fireworks, tier_preset: 'test-mistral-deep' });
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual(fireworks);
+  });
+
+  it('writes the line where a dropped slot falls to a staying preset\'s Anthropic slot', () => {
+    writeConfig({ provider: 'anthropic', tier_preset: 'max-quality', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'max-quality' });
+  });
+
   it('writes the line for a provider that moved to Anthropic, also where a preset stays', () => {
     writeConfig({ ...MISTRAL, tier_preset: 'efficient' });
     expect(resetProviderOffList()).not.toBeNull();
