@@ -62,6 +62,13 @@ const OTHER = new Set([
 const OTHER_LOWERCASE = new Set(['e', 'eu', 'mi', 'se', 'y']);
 const OTHER_WORDS = 2;
 
+/**
+ * Only the start of a message is read. Its language shows in its first words, and the domain-name
+ * pattern below takes time that grows with the square of a run of letters and digits without a
+ * dot, so a long pasted value would hold the turn before it starts.
+ */
+const MAX_CHARS = 4000;
+
 /** Each side's count must reach this, and beat the other side by more than double. */
 const MIN_WORDS = 2;
 
@@ -82,6 +89,7 @@ function count(text: string): Count {
 
 export function messageLanguage(text: string): MessageLanguage | null {
   const plain = text
+    .slice(0, MAX_CHARS)
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`[^`\n]*`/g, ' ')
     .replace(/\bhttps?:\/\/\S+/g, ' ')

@@ -65,6 +65,19 @@ describe('messageLanguage', () => {
     expect(messageLanguage('Check: sind alle Bestellungen von dieser Woche schon bei uns im System?')).toBe('de');
   });
 
+  it('reads only the start of a long message', () => {
+    const german = 'Welche Rechnungen sind diesen Monat noch offen? ';
+    const english = 'Please show me the open invoices for this month and the ones that are due. ';
+    // German at the start, then far more English than the start could outweigh.
+    expect(messageLanguage(german + ' '.repeat(4000) + english.repeat(200))).toBe('de');
+  });
+
+  it('answers at once for a long pasted value without a dot', () => {
+    const started = Date.now();
+    expect(messageLanguage('Bitte prüfe diesen Wert: ' + 'x7'.repeat(100_000))).toBe('de');
+    expect(Date.now() - started).toBeLessThan(1000);
+  }, 10_000);
+
   it('counts words spelled alike in both languages for neither side', () => {
     // "in", "an", "will", "am", "also", "so", "was", "die", "es", "da": none of them may decide.
     expect(messageLanguage('in an will am also so was die es da')).toBeNull();
