@@ -935,7 +935,9 @@
 							     the takeover button (or, to a helper, the line under the badge) say. -->
 							<!-- Nor where the policy keeps a watch from its page: the run would read nothing. A
 							     failed run's stored cause keeps it: the next run may read the page. -->
-							{#if !held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason)}
+							<!-- Nor to a person with access at a plan someone else set up or last changed: the
+							     server starts only their own by hand. No line in its place: the plan keeps its schedule (U-594). -->
+							{#if !held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason) && trigger.owner_switches_on !== true}
 								<button onclick={() => runNow(trigger)} data-trigger-run-now disabled={busy[trigger.id]} aria-label={t('triggers.run_now')} title={t('triggers.run_now')} class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-accent/30 bg-accent/10 px-2 py-0.5 text-[10px] text-accent-text hover:bg-accent/20 transition-opacity disabled:opacity-40">▶ {t('triggers.run_now')}</button>
 							{/if}
 							<!-- Not at a paused plan. Open, it waits for its takeover: next to its badge the switch

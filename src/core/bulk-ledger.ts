@@ -1902,12 +1902,16 @@ export class BulkLedger {
   }
 
   /**
-   * Halt, with {@link BULK_HALT_REASONS.unavailable}, an external run that holds the read slot
-   * (`planned`, not halted) while no read trigger is left to go on with it: the trigger was
-   * deleted, or it ended without moving the run — a throw before the read began, a crash
+   * Halt, with {@link BULK_HALT_REASONS.unavailable}, a run in its read phase (`planned`, not
+   * halted) while no read trigger is left to go on with it: the trigger was deleted, or it ended
+   * without moving the run — a throw before the read began, a halt that threw itself, a crash
    * between recording a pause and re-arming for it, the feature switched off under it. Such a
-   * run blocked every other external plan and could not be resumed, since only a halted run
-   * is. Halted, the owner resumes it like any other halt.
+   * run could not be resumed, since only a halted run is, and an external one blocked every
+   * other external plan. Internal runs too: a plan lands halted, and only a start lifts the halt,
+   * in the same transaction that arms the trigger, so an unhalted planned run with no live
+   * trigger has no one left to move it. Halted, the owner resumes it like any other halt. The
+   * reason is the one the read's own catch halts with, internal runs included: what failed is
+   * lynox's side of the read, and the owner's way on is the same.
    *
    * "No read trigger left" is {@link TriggerStore.isLive} on the run's
    * {@link bulkPreviewTriggerId}, the tick's own predicate: a trigger re-armed for later, or
@@ -1921,10 +1925,10 @@ export class BulkLedger {
     for (const id of this.deadReads(onlyRunId)) halt.run(BULK_HALT_REASONS.unavailable, id);
   }
 
-  /** The external runs that hold the read slot with no live read trigger (see {@link haltDeadReads}). */
+  /** The runs in their read phase with no live read trigger, external or internal (see {@link haltDeadReads}). */
   private deadReads(onlyRunId?: string): string[] {
     const db = this.engineDb.getDb();
-    const reading = `SELECT id FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL AND target_system LIKE 'http:%'`;
+    const reading = `SELECT id FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL`;
     const rows = (onlyRunId === undefined
       ? db.prepare(reading).all()
       : db.prepare(`${reading} AND id = ?`).all(onlyRunId)) as { id: string }[];
@@ -1932,6 +1936,32 @@ export class BulkLedger {
     const triggers = new TriggerStore(this.engineDb);
     const now = new Date().toISOString();
     return rows.map((r) => r.id).filter((id) => !triggers.isLive(bulkPreviewTriggerId(id), now));
+  }
+
+  /**
+   * The titles a run's reads stored, by target key: what the owner's view of the actor trail
+   * names a product read by (`nameReads`). Only targets with a title; an image target and a
+   * target read before titles were kept have none. Read for the owner's answer, never stored
+   * anywhere else.
+   *
+   * Only the titles of `keys` are read: a run holds up to thousands of targets and its keys are
+   * stored encrypted, so the rows are walked in order, a title is decrypted only for a key asked
+   * for, and the walk stops once every key asked for is found. A key a run held twice gives the
+   * title of its first row by seq that has one.
+   */
+  targetTitlesOf(runId: string, keys: ReadonlySet<string>): ReadonlyMap<string, string> {
+    const found = new Map<string, string>();
+    if (keys.size === 0) return found;
+    const rows = this.engineDb.getDb()
+      .prepare('SELECT target_key, target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL ORDER BY seq')
+      .iterate(runId) as IterableIterator<{ target_key: string; target_title: string }>;
+    for (const r of rows) {
+      const key = this.engineDb.dec(r.target_key);
+      if (!keys.has(key) || found.has(key)) continue;
+      found.set(key, this.engineDb.dec(r.target_title));
+      if (found.size === keys.size) break;
+    }
+    return found;
   }
 
   /** The most recent runs, newest first, as counters. */
