@@ -458,7 +458,7 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 		// The target's address passed to name the program is read, not shown; anything else in that place is shown.
 		expect(unwrapped('<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x, target: target.key })}</p>')).toEqual([]);
 		expect(unwrapped('<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x, target: merge.dupName })}</p>')).toHaveLength(1);
-		expect(unwrapped("<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x }) + tf('k', { target: target.key })}</p>")).toHaveLength(1);
+		expect(unwrapped("<script></script><p>{bulkInvalidText(target.error, s, m, v, { field: x }) + tf('k', { a: y, target: target.key })}</p>")).toHaveLength(1);
 	});
 });
 
