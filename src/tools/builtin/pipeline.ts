@@ -1429,7 +1429,6 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
       // wrapped marker) land a re-run step's durable write as active. Found
       // independently by two review lenses on this PR.
       const retryTaint = newRunTaint(deps.parentAgent);
-      seedFromAuthor(retryTaint, deps.runHistory?.workflowTakenIn(planned.id) ?? 'none');
       if (prev.runTaint) {
         const prevEarned = prev.runTaint.earned;
         if (prevEarned === 'marker' || prevEarned === 'external-tool') {
