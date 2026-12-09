@@ -183,9 +183,9 @@ export function processToSteps(record: ProcessRecord): InlinePipelineStep[] {
 /** What `save_workflow` answers a reader who may not read the chats the workflow ran from. */
 export const PROMOTE_NOT_SHARED_REFUSAL = 'Error: this workflow comes from a chat that is not shared with you, so it cannot be saved as a reusable workflow. If it should be saved, ask the owner of this instance: they can read that chat and save it from there.';
 
-/** What `save_workflow` answers for a workflow that ran in a chat whose data stays in that chat. */
+/** What `save_workflow` answers for a workflow that ran in a contained chat: judged by where it ran, not by what it holds. */
 // "Private mode" is the word the chat itself shows.
-export const PROMOTE_CONTAINED_REFUSAL = 'Error: this workflow ran in a chat in private mode (it read data that must stay in that chat), so it cannot be saved as a reusable workflow: everyone with access can read a reusable workflow. To keep it, set it up again in a new chat that has not read that data, and save it there.';
+export const PROMOTE_CONTAINED_REFUSAL = 'Error: this workflow ran in a chat in private mode, so lynox keeps it out of the reusable workflows, which everyone with access can read. To keep it, set it up again in a new chat that is not in private mode, and save it there.';
 
 /** What `save_workflow` answers where lynox cannot read whether a chat the workflow ran in was contained. */
 export const PROMOTE_CONTAINED_UNKNOWN_REFUSAL = 'Error: lynox cannot check right now whether the chat this workflow ran in read data that must stay in that chat, so it treats it as if it had, and the workflow cannot be saved as a reusable workflow. This affects all chats right now and is a fault of this instance; a new chat does not help. Try again later.';

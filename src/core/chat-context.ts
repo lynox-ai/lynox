@@ -658,7 +658,7 @@ export function resolveChatContext(
   if (!run) return null;
   // A person with access reads a run only where they may read its chats, before this chat is
   // contained for it (`runUnreadableFor`, the rule `GET /api/workflows/:id` refuses by).
-  if (runUnreadableFor(principal, { history: runHistory, containment: reader?.containment ?? null, threads: reader?.threadStore ?? null }, run.id, run.workflow_id)) {
+  if (runUnreadableFor(principal, { history: runHistory, containment: reader?.containment ?? null, threads: reader?.threadStore ?? null }, run.id)) {
     return `[Loaded workflow run — id: ${run.id}]\n${RUN_NOT_SHARED_REFUSAL}`;
   }
   // A run started from a contained chat: the reading chat is contained before anything of the

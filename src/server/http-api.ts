@@ -3643,10 +3643,13 @@ export class LynoxHTTPApi {
       // (`getPipelineRun`), `/:id/steps` by the exact id.
       const history = engine?.getRunHistory();
       const exact = history?.getPipelineRunOrigin(named.pipelineRun);
-      const origin = exact !== undefined ? exact : history?.getPipelineRunOrigin(history.getPipelineRun(named.pipelineRun, principal)?.id ?? named.pipelineRun);
+      const runId = exact !== undefined ? named.pipelineRun : (history?.getPipelineRun(named.pipelineRun, principal)?.id ?? named.pipelineRun);
+      const origin = exact !== undefined ? exact : history?.getPipelineRunOrigin(runId);
       // A run of a workflow that ran from a chat the reader may not read carries that chat's words,
-      // whatever started this run (a schedule names none): refused as a run of that chat is.
-      if (origin !== undefined && this._runWorkflowUnreadable(principal, history?.getPipelineRun(named.pipelineRun, principal)?.workflow_id)) {
+      // whatever started this run (a schedule names none), and so does a run a step of it started:
+      // judged by every workflow above the run, refused as a run of that chat is. A run whose top
+      // cannot be found is refused too, before a run no chat started is let through below.
+      if (origin !== undefined && this._runWorkflowsUnreadable(principal, history?.getPipelineRunWorkflows([runId]).get(runId))) {
         return { status: 403, error: CONTAINED_THREAD_READ_REFUSAL, code: CONTAINED_THREAD_CODE };
       }
       // No such run is the handler's 404; a run no chat started holds no chat's text.
@@ -3660,9 +3663,10 @@ export class LynoxHTTPApi {
       threadId = engine?.getRunHistory()?.getRun(named.historyRun, principal)?.session_id || undefined;
       if (threadId === undefined) return { status: 404, error: 'Run not found' };
     }
-    // A workflow step's run names its workflow run, not a chat: the run's workflow, if it ran from a
-    // chat the reader may not read, refuses it as that chat would, whatever started the run.
-    if (this._runWorkflowUnreadable(principal, engine?.getRunHistory()?.getPipelineRunWorkflows([threadId]).get(threadId))) {
+    // A workflow step's run names its workflow run, not a chat: the workflows above that run, if one
+    // ran from a chat the reader may not read, refuse it as that chat would, whatever started the
+    // run. A run whose top cannot be found is refused.
+    if (this._runWorkflowsUnreadable(principal, engine?.getRunHistory()?.getPipelineRunWorkflows([threadId]).get(threadId))) {
       return { status: 403, error: CONTAINED_THREAD_READ_REFUSAL, code: CONTAINED_THREAD_CODE };
     }
     // The chat is the one that started it.
@@ -3695,14 +3699,18 @@ export class LynoxHTTPApi {
     // before its run named the chat it ran for) cannot be checked, so it is not read: fail-closed.
     // Its detail route answers 404 likewise. The rule a push to one person with access follows too.
     const out = this._unreadableChatsOnly(principal, threadIds);
-    // An id that names a workflow run (a run's own id, or the chat its step rows name) carries its
-    // workflow's words: one that ran from a chat the reader may not read is left out as that chat
-    // is, whatever started this run (a schedule names no chat).
+    // An id that names a workflow run (a run's own id, or the chat its step rows name) carries the
+    // words of every workflow above it: one that ran from a chat the reader may not read is left
+    // out as that chat is, whatever started this run (a schedule names no chat). A run whose top
+    // cannot be found is left out too.
     const judged = new Map<string, boolean>();
-    for (const [id, workflowId] of engine?.getRunHistory()?.getPipelineRunWorkflows(threadIds) ?? new Map<string, string>()) {
+    for (const [id, workflowIds] of engine?.getRunHistory()?.getPipelineRunWorkflows(threadIds) ?? new Map<string, readonly string[] | null>()) {
       if (out.has(id)) continue;
-      if (!judged.has(workflowId)) judged.set(workflowId, this._runWorkflowUnreadable(principal, workflowId));
-      if (judged.get(workflowId) === true) out.add(id);
+      if (workflowIds === null) { out.add(id); continue; }
+      for (const workflowId of workflowIds) {
+        if (!judged.has(workflowId)) judged.set(workflowId, this._runWorkflowUnreadable(principal, workflowId));
+        if (judged.get(workflowId) === true) { out.add(id); break; }
+      }
     }
     return out;
   }
@@ -3723,6 +3731,17 @@ export class LynoxHTTPApi {
   private _runWorkflowUnreadable(principal: RequestPrincipal, workflowId: string | null | undefined): boolean {
     if (isOwnerPrincipal(principal) || typeof workflowId !== 'string' || workflowId === '') return false;
     return this._planChatUnreadable(principal, { effect: 'run_workflow', pipeline_id: workflowId });
+  }
+
+  /**
+   * {@link _runWorkflowUnreadable} for the workflows above a run (`getPipelineRunWorkflows`): one
+   * that `principal` may not read is enough. `null`, a run whose top cannot be found, is one no one
+   * but the owner may read; no entry is a run under no workflow.
+   */
+  private _runWorkflowsUnreadable(principal: RequestPrincipal, workflowIds: readonly string[] | null | undefined): boolean {
+    if (isOwnerPrincipal(principal) || workflowIds === undefined) return false;
+    if (workflowIds === null) return true;
+    return workflowIds.some((id) => this._runWorkflowUnreadable(principal, id));
   }
 
   /** The workflows whose runs `principal` may not read by {@link _runWorkflowUnreadable}: only one

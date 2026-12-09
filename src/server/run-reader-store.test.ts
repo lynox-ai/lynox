@@ -30,6 +30,10 @@ describe('workflow runs and their records, read by a person with access (real st
   // The run records the steps of each scheduled run wrote.
   let schedStep = '';
   let openStep = '';
+  // The run records of a run a step of the hidden scheduled run started, and of a run whose parent
+  // is not recorded: both name their run as their chat.
+  let nestedStep = '';
+  let orphanStep = '';
 
   type Engine = { getToolContext: () => ToolContext; getRunHistory: () => RunHistory | null };
   const engine = (): Engine & Record<string, unknown> => (api as unknown as { engine: Engine & Record<string, unknown> }).engine;
@@ -47,6 +51,8 @@ describe('workflow runs and their records, read by a person with access (real st
   const SCHED_RUN = '6b2c3d4e-0000-4000-8000-000000000002';
   const OPEN_RUN = '7c3d4e5f-0000-4000-8000-000000000003';
   const OPEN_SCHED_RUN = '8d4e5f60-0000-4000-8000-000000000004';
+  const NESTED_RUN = '9e5f6071-0000-4000-8000-000000000005';
+  const ORPHAN_RUN = 'af607182-0000-4000-8000-000000000006';
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-run-reader-store-'));
@@ -79,6 +85,11 @@ describe('workflow runs and their records, read by a person with access (real st
     schedStep = history.insertRun({ sessionId: SCHED_RUN, taskText: 'Write the offer, zebrafinch', modelTier: 'balanced', modelId: 'm', runType: 'pipeline_step' });
     openStep = history.insertRun({ sessionId: OPEN_SCHED_RUN, taskText: 'Sum the week, hummingbird', modelTier: 'balanced', modelId: 'm', runType: 'pipeline_step' });
     history.insertToolCall({ runId: schedStep, toolName: 'http_request', inputJson: '{}', outputJson: 'Jane Roe', durationMs: 1, sequenceOrder: 0 });
+    // A run a step of the scheduled run started: it names its parent, and neither a workflow nor a chat.
+    history.insertPipelineRun({ id: NESTED_RUN, manifestName: 'Draft the offer', status: 'completed', manifestJson: '{}', parentRunId: SCHED_RUN });
+    history.insertPipelineRun({ id: ORPHAN_RUN, manifestName: 'Draft the offer', status: 'completed', manifestJson: '{}', parentRunId: 'a-run-not-recorded' });
+    nestedStep = history.insertRun({ sessionId: NESTED_RUN, taskText: 'Draft the offer, kingfisher', modelTier: 'balanced', modelId: 'm', runType: 'pipeline_step' });
+    orphanStep = history.insertRun({ sessionId: ORPHAN_RUN, taskText: 'Draft the offer, nightjar', modelTier: 'balanced', modelId: 'm', runType: 'pipeline_step' });
   }, 120_000);
 
   afterAll(async () => {
@@ -140,15 +151,51 @@ describe('workflow runs and their records, read by a person with access (real st
     expect(await hits(EVA, 'hummingbird')).toEqual([openStep]);
   }, 60_000);
 
-  it('GET /api/history/runs/:id finds no run by the start of its id, nor by a wildcard, for a person with access; the owner by the start', async () => {
+  it('refuses a person with access a run a step of that scheduled run started, and a run whose parent is not recorded: GET /api/workflows/:id and /:id/steps', async () => {
     await as(EVA, async () => {
-      for (const start of [openStep.slice(0, 6), openStep.slice(0, 1), '%', '_']) {
-        expect((await get(`/api/history/runs/${encodeURIComponent(start)}`)).status, start).toBe(404);
+      for (const id of [NESTED_RUN, ORPHAN_RUN]) {
+        for (const path of [`/api/workflows/${id}`, `/api/workflows/${id}/steps`]) {
+          const { status, body } = await get(path);
+          expect([status, body['code']], path).toEqual([403, CONTAINED_THREAD_CODE]);
+        }
+      }
+    });
+    // The owner reads both.
+    for (const id of [NESTED_RUN, ORPHAN_RUN]) {
+      expect((await get(`/api/workflows/${id}`)).status, id).toBe(200);
+      expect((await get(`/api/workflows/${id}/steps`)).status, id).toBe(200);
+    }
+  }, 60_000);
+
+  it('refuses a person with access the run records of those two runs: GET /api/history/runs/:id, /:id/tool-calls and ?sessionId; the owner reads them', async () => {
+    await as(EVA, async () => {
+      for (const [run, step] of [[NESTED_RUN, nestedStep], [ORPHAN_RUN, orphanStep]] as const) {
+        for (const path of [`/api/history/runs/${step}`, `/api/history/runs/${step}/tool-calls`, `/api/history/runs?sessionId=${run}`]) {
+          const { status, body } = await get(path);
+          expect([status, body['code']], path).toEqual([403, CONTAINED_THREAD_CODE]);
+        }
+      }
+    });
+    expect((await get(`/api/history/runs/${nestedStep}`)).status).toBe(200);
+    expect(((await get(`/api/history/runs?sessionId=${NESTED_RUN}`)).body['runs'] as Array<{ id: string }>).map((r) => r.id)).toEqual([nestedStep]);
+    expect(((await get(`/api/history/runs?sessionId=${ORPHAN_RUN}`)).body['runs'] as Array<{ id: string }>).map((r) => r.id)).toEqual([orphanStep]);
+  }, 60_000);
+
+  it('GET /api/history/runs?q= finds no word that only the steps of those two runs wrote for a person with access; the owner finds them', async () => {
+    const hits = (p: RequestPrincipal, q: string): Promise<string[]> => as(p, async () => ((await get(`/api/history/runs?q=${q}`)).body['runs'] as Array<{ id: string }>).map((r) => r.id));
+    expect(await hits(EVA, 'kingfisher')).toEqual([]);
+    expect(await hits(EVA, 'nightjar')).toEqual([]);
+    expect(await hits(OWNER_PRINCIPAL, 'kingfisher')).toEqual([nestedStep]);
+    expect(await hits(OWNER_PRINCIPAL, 'nightjar')).toEqual([orphanStep]);
+  }, 60_000);
+
+  it('GET /api/history/runs/:id finds no run by the start of its id, nor by `_`, for a person with access; the owner by the start', async () => {
+    await as(EVA, async () => {
+      for (const start of [openStep.slice(0, 6), openStep.slice(0, 1), '_']) {
+        expect((await get(`/api/history/runs/${start}`)).status, start).toBe(404);
       }
     });
     expect((await get(`/api/history/runs/${openStep.slice(0, 6)}`)).body['id']).toBe(openStep);
-    // The owner's `%` through the route: it reaches the lookup as the raw `%25`, and finds no run.
-    expect((await get(`/api/history/runs/${encodeURIComponent('%')}`)).status).toBe(404);
   }, 60_000);
 
   // The owner's lookup by the start of an id: `%` and `_` in it are characters, not wildcards, and

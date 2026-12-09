@@ -1727,6 +1727,10 @@ const MIGRATIONS: string[] = [
      at TEXT NOT NULL DEFAULT (datetime('now')),
      PRIMARY KEY (key, address)
    );`,
+  // v79: the workflow a pipeline run ran, for the reads that judge a run by its workflow
+  // (`getPipelineRunWorkflows`, `getWorkflowOriginChats`, `getWorkflowsRunFromChats`). Index only.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (79);
+   CREATE INDEX IF NOT EXISTS idx_pipeline_runs_workflow ON pipeline_runs(workflow_id);`,
 ];
 
 /** What {@link RunHistory.readWorkflowGrant} found for a grant id. */
@@ -1734,6 +1738,13 @@ export type WorkflowGrantLookup =
   | { state: 'found'; grant: WorkflowGrantRow }
   | { state: 'missing'; grantId: string }
   | { state: 'unavailable'; grantId: string };
+
+/**
+ * How many parent runs {@link RunHistory.getPipelineRunWorkflows} follows above a run before it
+ * gives up and reads the run as one only the owner may read. Far above any nesting a workflow can
+ * start; it only bounds the walk over rows that name each other as parents.
+ */
+export const PIPELINE_RUN_CHAIN_LIMIT = 32;
 
 export class RunHistory {
   private db: Database.Database;
@@ -3508,15 +3519,45 @@ export class RunHistory {
   }
 
   /**
-   * The workflow each of `ids` that names a workflow run ran, by exact id: a chat id, or a run of
-   * no workflow, has no entry. A run's step rows name the run as their chat, so a reader of them
-   * is judged by this workflow too. Throws what the read throws.
+   * The workflows each of `ids` that names a workflow run ran under, by exact id: its own and those
+   * of the runs above it, up to the run that started them all. A run a workflow step started (a
+   * nested run) names its parent run, not a workflow, and carries the words of every workflow
+   * above it, so a reader of it is judged by all of them. A run's step rows name the run as their
+   * chat, so a reader of them is judged by these workflows too.
+   *
+   * A chat id, or a run under no workflow, has no entry. `null` when the run that started it all
+   * cannot be found: a parent run that is not recorded, or a chain of parents deeper than
+   * {@link PIPELINE_RUN_CHAIN_LIMIT} (a cycle among the rows ends there too). A caller reads `null`
+   * as a run no one but the owner may read. Throws what the read throws.
    */
-  getPipelineRunWorkflows(ids: readonly string[]): Map<string, string> {
+  getPipelineRunWorkflows(ids: readonly string[]): Map<string, readonly string[] | null> {
     if (ids.length === 0) return new Map();
-    const rows = this.db.prepare("SELECT id, workflow_id FROM pipeline_runs WHERE id IN (SELECT value FROM json_each(?)) AND workflow_id IS NOT NULL AND workflow_id != ''")
-      .all(JSON.stringify([...new Set(ids)])) as Array<{ id: string; workflow_id: string }>;
-    return new Map(rows.map((r) => [r.id, r.workflow_id]));
+    const rows = this.db.prepare(`
+      WITH RECURSIVE chain(start_id, parent_id, workflow_id, depth) AS (
+        SELECT id, parent_run_id, workflow_id, 0 FROM pipeline_runs WHERE id IN (SELECT value FROM json_each(?))
+        UNION ALL
+        SELECT chain.start_id, p.parent_run_id, p.workflow_id, chain.depth + 1
+          FROM chain JOIN pipeline_runs p ON p.id = chain.parent_id
+          WHERE chain.parent_id IS NOT NULL AND chain.parent_id != '' AND chain.depth < ?
+      )
+      SELECT start_id, parent_id, workflow_id, depth FROM chain ORDER BY start_id, depth
+    `).all(JSON.stringify([...new Set(ids)]), PIPELINE_RUN_CHAIN_LIMIT) as Array<{ start_id: string; parent_id: string | null; workflow_id: string | null; depth: number }>;
+    const chains = new Map<string, Array<{ parent_id: string | null; workflow_id: string | null }>>();
+    for (const row of rows) {
+      const chain = chains.get(row.start_id) ?? [];
+      chain.push(row);
+      chains.set(row.start_id, chain);
+    }
+    const out = new Map<string, readonly string[] | null>();
+    for (const [id, chain] of chains) {
+      // The last row read is the top of the chain only when it names no parent: otherwise its
+      // parent is not recorded, or the limit stopped the walk.
+      const top = chain[chain.length - 1]!;
+      if (top.parent_id !== null && top.parent_id !== '') { out.set(id, null); continue; }
+      const workflows = [...new Set(chain.flatMap((r) => (r.workflow_id !== null && r.workflow_id !== '' ? [r.workflow_id] : [])))];
+      if (workflows.length > 0) out.set(id, workflows);
+    }
+    return out;
   }
 
   /** The workflows that ran from a chat at least once: only such a workflow carries a chat's words.

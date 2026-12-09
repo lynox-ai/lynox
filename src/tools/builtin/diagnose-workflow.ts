@@ -161,13 +161,13 @@ export const diagnoseWorkflowTool: ToolEntry<DiagnoseInput> = {
     if (!input.run_id) return 'Error: run_id is required.';
 
     // A person with access names a run by its whole id, and reads it only where they may read the
-    // chat it started from and the chats its workflow ran from (`runUnreadableFor`), before this
+    // chat it started from and the chats its workflows ran from (`runUnreadableFor`), before this
     // chat is contained for it.
     const reader = agent.principal ?? OWNER_PRINCIPAL;
     const run = runHistory.getPipelineRun(input.run_id, reader);
     if (!run) return `Error: Run "${input.run_id}" not found.`;
     const tc = agent.toolContext;
-    if (runUnreadableFor(reader, { history: runHistory, containment: tc.containment, threads: tc.threadStore }, run.id, run.workflow_id)) {
+    if (runUnreadableFor(reader, { history: runHistory, containment: tc.containment, threads: tc.threadStore }, run.id)) {
       return `Error: ${RUN_NOT_SHARED_REFUSAL}`;
     }
     // A run started from a contained chat carries that chat's data: this chat is contained

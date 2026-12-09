@@ -936,7 +936,7 @@ describe('save_workflow — a workflow from a chat the reader may not read', () 
   it('words the three refusals as they were given (U-546)', () => {
     expect(PROMOTE_NOT_SHARED_REFUSAL).toBe('Error: this workflow comes from a chat that is not shared with you, so it cannot be saved as a reusable workflow. If it should be saved, ask the owner of this instance: they can read that chat and save it from there.');
     expect(PROMOTE_CONTAINED_UNKNOWN_REFUSAL).toBe('Error: lynox cannot check right now whether the chat this workflow ran in read data that must stay in that chat, so it treats it as if it had, and the workflow cannot be saved as a reusable workflow. This affects all chats right now and is a fault of this instance; a new chat does not help. Try again later.');
-    expect(PROMOTE_CONTAINED_REFUSAL).toBe('Error: this workflow ran in a chat in private mode (it read data that must stay in that chat), so it cannot be saved as a reusable workflow: everyone with access can read a reusable workflow. To keep it, set it up again in a new chat that has not read that data, and save it there.');
+    expect(PROMOTE_CONTAINED_REFUSAL).toBe('Error: this workflow ran in a chat in private mode, so lynox keeps it out of the reusable workflows, which everyone with access can read. To keep it, set it up again in a new chat that is not in private mode, and save it there.');
   });
 
   const save = (principal: RequestPrincipal, workflowId: string): Promise<string> =>

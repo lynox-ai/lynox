@@ -29,6 +29,12 @@ const OPEN_RUN = 'b4a3c2d1-e0f9-4a8b-8c7d-6e5f4a3b2c1d';
 // workflow, one of a saved workflow (everyone's, so its workflow does not hide it).
 const BARE_RUN = 'd5e6f7a8-b9c0-4d1e-8f2a-3b4c5d6e7f80';
 const SAVED_RUN = 'e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b';
+// A run a step of the scheduled run started (it names its parent, no workflow and no chat), one
+// whose parent is not recorded, and two that name each other as parent.
+const NESTED_RUN = 'f0e1d2c3-b4a5-4968-8776-655443322110';
+const ORPHAN_RUN = '0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d';
+const CYCLE_A = '1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5f';
+const CYCLE_B = '3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6a';
 
 describe('a workflow run read by a person with access', () => {
   let dir: string;
@@ -44,6 +50,9 @@ describe('a workflow run read by a person with access', () => {
   const threads = { getThread: (id: string) => (id === 'chat-owner' || id === 'chat-open' ? { created_by: 'owner' } : undefined), updateThread: vi.fn() };
 
   beforeEach(() => {
+    // Shared by every test: a call one test made must not count in the next.
+    vi.mocked(containment.containFromThread).mockClear();
+    threads.updateThread.mockClear();
     dir = mkdtempSync(join(tmpdir(), 'run-reader-'));
     history = new RunHistory(join(dir, 'h.db'));
     engine = new EngineDb(join(dir, 'engine.db'));
@@ -56,6 +65,10 @@ describe('a workflow run read by a person with access', () => {
     history.insertPlannedPipeline({ id: 'wf-saved', name: 'Saved report', goal: '', steps: [{ id: 'write', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-12-01T00:00:00.000Z', template: true }, null);
     history.insertPipelineRun({ id: BARE_RUN, manifestName: NAME, status: 'failed', manifestJson: '{}', error: 'step two threw', originThreadId: 'chat-owner' });
     history.insertPipelineRun({ id: SAVED_RUN, manifestName: 'Saved report', status: 'failed', manifestJson: '{}', error: 'step two threw', workflowId: 'wf-saved', originThreadId: 'chat-owner' });
+    history.insertPipelineRun({ id: NESTED_RUN, manifestName: 'Inner step', status: 'failed', manifestJson: '{}', error: 'step one threw', parentRunId: SCHEDULED_RUN });
+    history.insertPipelineRun({ id: ORPHAN_RUN, manifestName: 'Inner step', status: 'failed', manifestJson: '{}', error: 'step one threw', parentRunId: 'a-run-not-recorded' });
+    history.insertPipelineRun({ id: CYCLE_A, manifestName: 'Inner step', status: 'failed', manifestJson: '{}', error: 'step one threw', parentRunId: CYCLE_B });
+    history.insertPipelineRun({ id: CYCLE_B, manifestName: 'Inner step', status: 'failed', manifestJson: '{}', error: 'step one threw', parentRunId: CYCLE_A });
   });
   afterEach(() => {
     try { engine.close(); } catch { /* already closed */ }
@@ -114,13 +127,35 @@ describe('a workflow run read by a person with access', () => {
     expect(history.getPipelineRun(OPEN_RUN.slice(0, 5), OWNER_PRINCIPAL)?.id).toMatch(/^b4a3c/);
   });
 
-  it('counts a run it cannot judge as one a person with access may not read', () => {
+  it('refuses a person with access a run a step of that scheduled run started, contains nothing, and shows it to the owner', async () => {
+    expect(await diagnose(EVA, NESTED_RUN)).toBe(`Error: ${RUN_NOT_SHARED_REFUSAL}`);
+    expect(opened(EVA, NESTED_RUN)).toBe(`[Loaded workflow run — id: ${NESTED_RUN}]\n${RUN_NOT_SHARED_REFUSAL}`);
+    expect(threads.updateThread).not.toHaveBeenCalled();
+    expect(containment.containFromThread).not.toHaveBeenCalled();
+    expect(await diagnose(OWNER_PRINCIPAL, NESTED_RUN)).toContain(`Run ${NESTED_RUN}`);
+    expect(opened(OWNER_PRINCIPAL, NESTED_RUN)).toContain(`id: ${NESTED_RUN}`);
+  });
+
+  it('refuses a person with access a run whose parent is not recorded, and two runs that name each other as parent; the owner reads them', async () => {
+    for (const id of [ORPHAN_RUN, CYCLE_A, CYCLE_B]) {
+      expect(await diagnose(EVA, id), id).toBe(`Error: ${RUN_NOT_SHARED_REFUSAL}`);
+      expect(opened(EVA, id), id).toBe(`[Loaded workflow run — id: ${id}]\n${RUN_NOT_SHARED_REFUSAL}`);
+      expect(await diagnose(OWNER_PRINCIPAL, id), id).toContain(`Run ${id}`);
+    }
+  });
+
+  it('counts a run it cannot judge as one a person with access may not read: a read that fails, or no run history', () => {
     const failing = {
-      history: { getWorkflowExact: () => undefined, getWorkflowOriginChats: () => [], getPipelineRunOrigins: () => { throw new Error('database is locked'); } },
+      history: {
+        getWorkflowExact: () => undefined, getWorkflowOriginChats: () => [],
+        getPipelineRunOrigins: () => { throw new Error('database is locked'); },
+        getPipelineRunWorkflows: (): Map<string, readonly string[] | null> => new Map(),
+      },
       containment, threads,
     };
-    expect(runUnreadableFor(EVA, failing, OPEN_RUN, null)).toBe(true);
-    expect(runUnreadableFor(OWNER_PRINCIPAL, failing, OPEN_RUN, null)).toBe(false);
+    expect(runUnreadableFor(EVA, failing, OPEN_RUN)).toBe(true);
+    expect(runUnreadableFor(OWNER_PRINCIPAL, failing, OPEN_RUN)).toBe(false);
+    expect(runUnreadableFor(EVA, { history: null, containment, threads }, OPEN_RUN)).toBe(true);
   });
 
   it('shows a person with access a run from an open chat, and the owner the scheduled run (control)', async () => {
