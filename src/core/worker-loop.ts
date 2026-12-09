@@ -31,7 +31,7 @@ import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
 import { BULK_NOTICES, bulkHaltForReaders, bulkPushTitle, isDiscardReason, type BulkNotices, type BulkPushEnd } from './bulk-notices.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { storedUntrustedCause } from './untrusted-signals.js';
+import { storedShellOnly, storedUntrustedCause } from './untrusted-signals.js';
 import { originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
 import { isFeatureEnabled } from './features.js';
 import { InboundEventStore, type EventOutcome, type InboundEventRecord } from './inbound-events.js';
@@ -3586,7 +3586,11 @@ export class WorkerLoop {
       // Its task text was written in the conversation that created it. That conversation's grants
       // are not stored with the task, so a task created after outside content writes under
       // `unknown`: the same signal that marks its approvals as created untrusted.
-      ...(storedUntrustedCause(task.created_untrusted) !== 'none' ? { seedUnknownGrant: true } : {}),
+      // And it starts with that conversation's taint, so its shell asks after outside content as
+      // that conversation's did.
+      ...(storedUntrustedCause(task.created_untrusted) !== 'none'
+        ? { seedUnknownGrant: true, seedTaint: storedShellOnly(task.created_untrusted) ? 'shell-only' as const : 'foreign' as const }
+        : {}),
     });
     // The new thread takes the question and its answer as input, and the question may quote what
     // a connected store returned: when the deleted conversation was contained, the new thread is
@@ -4438,6 +4442,8 @@ export class WorkerLoop {
     const seed = event !== undefined ? 'external-tool' as const : storedUntrustedCause(task.created_untrusted);
     const result = await runGuardedSavedWorkflow(this.engine, task.pipeline_id, event !== undefined ? { ...event.values } : scheduledParams, {
       seed,
+      // Taken in from its own shell commands alone: its steps' shells ask as that session's did.
+      ...(event === undefined && storedShellOnly(task.created_untrusted) ? { seedShellOnly: true } : {}),
       // Which schedule fired: a workflow's write grant holds for the schedule it was
       // accepted with and for no other (`decideRunGrant`).
       origin: event !== undefined

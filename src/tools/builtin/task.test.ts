@@ -241,6 +241,15 @@ describe('Task Tools', () => {
       expect(row('Folge').created_untrusted).toBe('conversation');
       expect(ownerInstructionCounts(row('Folge'))).toBe(false);
     });
+
+    it('a trigger created in a conversation that ran only its own shell records that, and is not the owner\'s instruction', async () => {
+      const shellOnly = { conversationLatch: { isSet: () => true, set: () => {} }, conversationSawForeign: false };
+      await taskCreateTool.handler({ title: 'Folge', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner', ...shellOnly } as unknown as IAgent);
+      expect(row('Folge').created_untrusted).toBe('shell-only');
+      expect(ownerInstructionCounts(row('Folge'))).toBe(false);
+      await taskCreateTool.handler({ title: 'Helfer', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner', ...shellOnly, sendOrigin: { kind: 'helperThread', helper: 'h@x.ch' } } as unknown as IAgent);
+      expect(row('Helfer').created_untrusted, 'a helper\'s thread is never the shell alone').toBe('conversation');
+    });
   });
 
   describe('task_create', () => {

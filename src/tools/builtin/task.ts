@@ -3,7 +3,7 @@ import { newPlanRefusalKind, workflowStampState } from '../../core/workflow-stam
 import { parseScopeString } from '../../core/scope-resolver.js';
 import { detectInjectionAttempt } from '../../core/data-boundary.js';
 import { findHiddenChar, hiddenCharRefusal, stripHidden } from '../../core/hidden-text.js';
-import { describeTurnUntrusted, type UntrustedCause } from '../../core/untrusted-signals.js';
+import { describeTurnUntrusted, SHELL_ONLY_CAUSE, type StoredUntrustedCause } from '../../core/untrusted-signals.js';
 import { logErrorChain } from '../../core/utils.js';
 import { OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isPaused, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedModelText, type PausedDoneWorkflowReader } from '../../core/plan-pause.js';
@@ -507,13 +507,21 @@ function detectEmbeddedParams(field: string, value: string | undefined): string 
  * thread someone the owner let in started, or one whose conversation read outside content
  * earlier (the latch, also after a compaction summarized the read away), counts as taken in from
  * the conversation, so it never counts as the owner's own instruction.
+ *
+ * A conversation that took in only its own shell commands' output records that (`shell-only`):
+ * the workflow run it schedules starts with its shell's question off, as this conversation's own
+ * shell has it (`Agent.conversationSawForeign`). Read as any other cause everywhere else.
  */
-function instructionTakenIn(agent: IAgent): UntrustedCause {
+function instructionTakenIn(agent: IAgent): StoredUntrustedCause {
   const turnCause = describeTurnUntrusted(agent);
-  return turnCause === 'none'
+  const cause = turnCause === 'none'
     && (agent.sendOrigin?.kind === 'helperThread' || agent.conversationLatch?.isSet() === true)
     ? 'conversation'
     : turnCause;
+  return cause !== 'none' && cause !== 'marker' && agent.sendOrigin?.kind !== 'helperThread'
+    && agent.conversationSawForeign === false
+    ? SHELL_ONLY_CAUSE
+    : cause;
 }
 
 /** The tag a write under the owner's principal records when the owner did not write the turn: the

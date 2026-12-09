@@ -80,9 +80,26 @@ export function describeTurnUntrusted(signals: UntrustedSignals): UntrustedCause
 }
 
 /**
+ * A trigger's stored cause when the conversation that wrote it took in only its own shell
+ * commands' output, nothing from outside (`conversationSawForeign` false, which only the sidecar
+ * shell allows). It reads as `conversation` everywhere ({@link storedUntrustedCause}); only the
+ * workflow run it schedules reads it as such ({@link storedShellOnly}).
+ */
+export const SHELL_ONLY_CAUSE = 'shell-only';
+
+/** What a trigger records about the conversation that wrote it. */
+export type StoredUntrustedCause = UntrustedCause | typeof SHELL_ONLY_CAUSE;
+
+/** Whether a stored cause says the writer took in only its own shell commands' output. */
+export function storedShellOnly(value: string | null | undefined): boolean {
+  return value === SHELL_ONLY_CAUSE;
+}
+
+/**
  * Read a cause stored as text back into an {@link UntrustedCause}. Absent means the writer had
  * taken in nothing (`none`). Any other value that is not a known cause reads as `conversation`:
- * a stored record of taint is never weakened by a spelling this reader does not know.
+ * a stored record of taint is never weakened by a spelling this reader does not know. That
+ * includes {@link SHELL_ONLY_CAUSE}.
  */
 export function storedUntrustedCause(value: string | null | undefined): UntrustedCause {
   if (value === undefined || value === null || value === '' || value === 'none') return 'none';

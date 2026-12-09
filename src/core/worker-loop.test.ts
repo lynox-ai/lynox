@@ -2722,7 +2722,18 @@ describe('WorkerLoop', () => {
     expect(opts['sendOrigin']).toEqual({ kind: 'triggerRun', name: task.title, setUpBy: { kind: 'owner' } });
   });
 
-  it.each([['marker', true], ['conversation', true], ['a spelling it does not know', true], ['none', undefined]] as const)('a task created after outside content (%s) asks its session to seed unknown into the grant set', async (stored, expected) => {
+  it.each([['marker', 'foreign'], ['conversation', 'foreign'], ['shell-only', 'shell-only'], ['none', undefined]] as const)('a task whose record reads %s starts its session with that conversation\'s taint', async (stored, expected) => {
+    const task = makeTask({ created_untrusted: stored });
+    const session = makeSession('ok');
+    const engine = makeEngine({ taskManager: makeTaskManager([task]), session });
+    await new WorkerLoop(engine, makeNotificationRouter(), 60_000).tick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.run, 'positive control: the run happened').toHaveBeenCalledTimes(1);
+    const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as Record<string, unknown>;
+    expect(opts['seedTaint']).toBe(expected);
+  });
+
+  it.each([['marker', true], ['conversation', true], ['a spelling it does not know', true], ['shell-only', true], ['none', undefined]] as const)('a task created after outside content (%s) asks its session to seed unknown into the grant set', async (stored, expected) => {
     const task = makeTask({ created_untrusted: stored });
     const session = makeSession('ok');
     const engine = makeEngine({ taskManager: makeTaskManager([task]), session });
@@ -7501,7 +7512,8 @@ describe('hand runs carry the starter\'s principal', () => {
   // RF-1 (PRD H2 row): a run_workflow proposal of a mandate, on a workflow the owner stamped,
   // with the mandate's parameters, run through the one-time door. Its steps are built from
   // the list `runGuardedSavedWorkflow` hands the runner — there is no session on this path.
-  async function workflowParentTools(marker: 'mandate' | 'none' | 'stamped', live = true): Promise<string[]> {
+  let lastRunTaint: { shellOnly?: boolean; seeded?: string } | undefined;
+  async function workflowParentTools(marker: 'mandate' | 'none' | 'stamped', live = true, untrusted?: string): Promise<string[]> {
     mockRunManifest.mockReset();
     mockRunManifest.mockResolvedValue({ status: 'completed', outputs: {}, totalCostUsd: 0 });
     const template = {
@@ -7514,6 +7526,7 @@ describe('hand runs carry the starter\'s principal', () => {
     const task = makeTask({
       id: 'rf1-prop', pipeline_id: 'rf1-wf', effect: 'run_workflow', schedule_cron: undefined, next_run_at: undefined,
       created_by: 'mandate:eva@kanzlei.example', created_mandate_id: SETUP_GRANT, confirmed_at: undefined, pipeline_params: JSON.stringify({ who: 'eva' }),
+      ...(untrusted !== undefined ? { created_untrusted: untrusted } : {}),
     });
     const taskManager = makeTaskManager([task]);
     const engine = {
@@ -7554,9 +7567,16 @@ describe('hand runs carry the starter\'s principal', () => {
       return [];
     }
     expect(mockRunManifest, 'the workflow ran').toHaveBeenCalledTimes(1);
-    const opts = mockRunManifest.mock.calls[0]![2] as { parentTools?: Array<{ definition: { name: string } }> };
+    const opts = mockRunManifest.mock.calls[0]![2] as { parentTools?: Array<{ definition: { name: string } }>; runTaint?: { shellOnly?: boolean; seeded?: string } };
+    lastRunTaint = opts.runTaint;
     return (opts.parentTools ?? []).map(t => t.definition.name);
   }
+
+  it.each([['shell-only', 'conversation', true], ['conversation', 'conversation', undefined], ['marker', 'marker', undefined]] as const)('a workflow scheduled by a conversation whose record reads %s starts with its steps\' shell question as that conversation\'s', async (stored, seeded, shellOnly) => {
+    await workflowParentTools('none', true, stored);
+    expect(lastRunTaint?.seeded, 'positive control: the run is seeded').toBe(seeded);
+    expect(lastRunTaint?.shellOnly).toBe(shellOnly);
+  });
 
   it('RF-1: the mandate\'s test run of a run_workflow proposal hands the steps only the lock\'s tools', async () => {
     vi.useRealTimers();

@@ -95,6 +95,8 @@ export async function runGuardedSavedWorkflow(
   params: Record<string, unknown> | undefined,
   opts: {
     seed?: UntrustedCause | undefined;
+    /** The seed is only a shell command's own output (`SHELL_ONLY_CAUSE`): see `headlessRunTaint`. */
+    seedShellOnly?: boolean | undefined;
     /** How the run was started. Absent = the run passes no contract on, whatever is stored. */
     origin?: GrantRunOrigin | undefined;
     /** The run's id, when the caller already holds a claim keyed by it. The claim is taken
@@ -226,6 +228,7 @@ async function runAdmittedWorkflow(
     toolContext,
     memory: engine.getMemory(),
     seed: opts?.seed,
+    seedShellOnly: opts?.seedShellOnly,
     // Two independent additions to one runtime object, and the library's Run button is the
     // one caller that passes BOTH: the grant decider says what the run may do, the claim
     // seam says which run it is. A rebase that kept either alone would leave the other

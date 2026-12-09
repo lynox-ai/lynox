@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { UntrustedCause } from './untrusted-signals.js';
+import type { StoredUntrustedCause } from './untrusted-signals.js';
 import type { RunHistory } from './run-history.js';
 import type { TaskRecord, TriggerRecord, TriggerStatus, TriggerSource, TriggerEffect, TaskStatus, TaskPriority, MemoryScopeRef, PipelineMode, ModelTier } from '../types/index.js';
 import type { DeliveryDetail, DeliverySummary } from './notification-router.js';
@@ -263,7 +263,7 @@ export interface TaskUpdateParams {
   modelTier?: ModelTier | '' | null | undefined;
   /** What the editing turn had taken in (`describeTurnUntrusted`). On a trigger whose title or
    *  description this changes, anything but `none` is recorded as its mark; it never clears one. */
-  untrusted?: UntrustedCause | undefined;
+  untrusted?: StoredUntrustedCause | undefined;
 }
 
 /** Whether a trigger with this effect starts an agent session, the only kind of run a

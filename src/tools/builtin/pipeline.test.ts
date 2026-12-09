@@ -3083,6 +3083,12 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
 describe('headlessRunTaint: the parameters of a run with no conversation', () => {
   const params = { customer: 'from outside' };
 
+  it('a seed from a conversation that ran only its shell starts the run as its shell armed it; no seed, no mark', () => {
+    expect(headlessRunTaint('conversation', undefined, 'schedule:t1', true).shellOnly).toBe(true);
+    expect(headlessRunTaint('conversation', undefined, 'schedule:t1').shellOnly).toBeUndefined();
+    expect(headlessRunTaint(undefined, undefined, 'schedule:t1', true).shellOnly).toBeUndefined();
+  });
+
   it('a run with no conversation has its own record of the files its create calls make, shared by its steps and empty at the start', () => {
     const run = headlessRunTaint(undefined, undefined, 'schedule:t1');
     const created = run.createdDocuments;

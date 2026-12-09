@@ -406,6 +406,10 @@ export interface SessionOptions {
    *  (a task created untrusted). Its grants are not carried over, so this conversation's set
    *  starts with `unknown`: a row it writes is found by every erasure, never by none. */
   seedUnknownGrant?: boolean | undefined;
+  /** The same input, as the taint the conversation starts with: `foreign` when the writing
+   *  conversation read outside content, `shell-only` when it took in only its own shell commands'
+   *  output (`SHELL_ONLY_CAUSE`). Its shell asks after outside content as that conversation's did. */
+  seedTaint?: 'foreign' | 'shell-only' | undefined;
 }
 
 /**
@@ -905,6 +909,8 @@ export class Session {
     }
     // After the thread row exists, so the member is recorded for it. The agent holds this set.
     if (opts?.seedUnknownGrant === true) this._grantSet().add(UNKNOWN_GRANT);
+    // Before any history loads: a reload re-derives the taint from the record this arms.
+    if (opts?.seedTaint !== undefined) this.agent?.restoreConversationTaint(opts.seedTaint === 'foreign');
 
     if (opts?.messages) {
       this.loadMessages(opts.messages);

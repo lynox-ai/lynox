@@ -2009,6 +2009,9 @@ async function executeThinker(
     if (memory !== undefined) {
       // Same distinction on the way back: a child tainted only by the inherited conversation
       // must not hand the parent a marker it never earned.
+      // Whether the child read outside content or only ran its shell decides the parent's mark
+      // only for a child that returned nothing: a result with text comes back wrapped, and its
+      // marker marks the parent as having read outside content either way.
       const childCause = describeTurnUntrusted(childAgent);
       if (childCause === 'conversation') {
         // `restoreConversationTaint` is OPTIONAL on IAgent, and an implementation

@@ -527,8 +527,12 @@ export class TriggerStore {
         retry_count = excluded.retry_count,
         confirmed_at = excluded.confirmed_at,
         -- One way: a re-write may record a creator's taint, never clear one already recorded,
-        -- also not by writing the clean cause 'none' over it.
-        created_untrusted = COALESCE(NULLIF(excluded.created_untrusted, 'none'), triggers.created_untrusted),
+        -- also not by writing the clean cause 'none' over it, nor 'shell-only' over a cause of
+        -- outside content (SHELL_ONLY_CAUSE).
+        created_untrusted = CASE
+          WHEN excluded.created_untrusted = 'shell-only' AND triggers.created_untrusted IS NOT NULL
+            AND triggers.created_untrusted NOT IN ('', 'none') THEN triggers.created_untrusted
+          ELSE COALESCE(NULLIF(excluded.created_untrusted, 'none'), triggers.created_untrusted) END,
         -- The creator is set once: a re-write never replaces it. edited_by is not
         -- written here at all; only markEditedBy writes it.
         created_by = COALESCE(triggers.created_by, excluded.created_by),
@@ -950,8 +954,9 @@ export class TriggerStore {
       // An instruction rewritten in a turn that had read outside content carries that mark, as
       // one created there does (task_create). Add-only: a clean edit leaves a mark standing, or
       // creating clean and editing later would shed it.
-      sets.push('created_untrusted = COALESCE(?, created_untrusted)');
-      values.push(params.editedUntrusted ?? null);
+      // Nor does 'shell-only' replace a cause of outside content already recorded (SHELL_ONLY_CAUSE).
+      sets.push("created_untrusted = CASE WHEN ? = 'shell-only' AND created_untrusted IS NOT NULL AND created_untrusted NOT IN ('', 'none') THEN created_untrusted ELSE COALESCE(?, created_untrusted) END");
+      values.push(params.editedUntrusted ?? null, params.editedUntrusted ?? null);
     }
     if (params.status !== undefined) {
       sets.push('status = ?');
