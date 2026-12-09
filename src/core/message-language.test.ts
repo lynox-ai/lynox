@@ -72,11 +72,23 @@ describe('messageLanguage', () => {
     expect(messageLanguage(german + ' '.repeat(4000) + english.repeat(200))).toBe('de');
   });
 
-  it('answers at once for a long pasted value without a dot', () => {
+  it('takes the same short time for a long message as for a short one', () => {
     const started = Date.now();
     expect(messageLanguage('Bitte prüfe diesen Wert: ' + 'x7'.repeat(100_000))).toBe('de');
     expect(Date.now() - started).toBeLessThan(1000);
   }, 10_000);
+
+  it('does not count the code of a code block the cut leaves open', () => {
+    const question = 'Warum geht das nicht, und was muss ich bei diesem Code ändern? ';
+    const code = 'if (this.value) { return from(this.items).filter((it) => it.is(not)); }\n'.repeat(80);
+    expect(messageLanguage(question + '```ts\n' + code + '```\nDanke!')).toBe('de');
+  });
+
+  it('does not count the part of a word the cut leaves', () => {
+    // One word of another language, and the cut keeps "de" of "der": two would leave it undecided.
+    const start = 'Welche Rechnungen sind diesen Monat noch offen? Le ';
+    expect(messageLanguage(start + ' '.repeat(3998 - start.length) + 'der Kunde wartet.')).toBe('de');
+  });
 
   it('counts words spelled alike in both languages for neither side', () => {
     // "in", "an", "will", "am", "also", "so", "was", "die", "es", "da": none of them may decide.

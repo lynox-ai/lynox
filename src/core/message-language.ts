@@ -63,9 +63,8 @@ const OTHER_LOWERCASE = new Set(['e', 'eu', 'mi', 'se', 'y']);
 const OTHER_WORDS = 2;
 
 /**
- * Only the start of a message is read. Its language shows in its first words, and the domain-name
- * pattern below takes time that grows with the square of a run of letters and digits without a
- * dot, so a long pasted value would hold the turn before it starts.
+ * Only the start of a message is read: its language shows in its first words, and the work below
+ * stays the same size however long the message is.
  */
 const MAX_CHARS = 4000;
 
@@ -88,14 +87,17 @@ function count(text: string): Count {
 }
 
 export function messageLanguage(text: string): MessageLanguage | null {
-  const plain = text
-    .slice(0, MAX_CHARS)
-    .replace(/```[\s\S]*?```/g, ' ')
+  // Cut at a word's end, so a part of a word ("de" of "der") does not count as a word. A code
+  // block or a quote the cut leaves open is removed up to the end, as it would be if it closed.
+  const cut = text.length > MAX_CHARS;
+  const start = cut ? text.slice(0, MAX_CHARS).replace(/[\p{L}']+$/u, '') : text;
+  const plain = start
+    .replace(cut ? /```[\s\S]*?(?:```|$)/g : /```[\s\S]*?```/g, ' ')
     .replace(/`[^`\n]*`/g, ' ')
     .replace(/\bhttps?:\/\/\S+/g, ' ')
     .replace(/[\p{L}\d-]+(?:\.[\p{L}\d-]+)*\.(?:de|ch|at|li|eu|swiss|com|net|org|io|ai|fr|it|es|nl|pt|se|uk)\b/gu, ' ')
     .replace(/\be-mail/gi, ' ')
-    .replace(/[„“"«»][^„“"«»\n]*[“"«»]/g, ' ');
+    .replace(cut ? /[„“"«»][^„“"«»\n]*(?:[“"«»]|$)/g : /[„“"«»][^„“"«»\n]*[“"«»]/g, ' ');
   const all = count(plain);
   if (all.other >= OTHER_WORDS) return null;
   const language: MessageLanguage | null = all.de >= MIN_WORDS && all.de > 2 * all.en ? 'de'
