@@ -158,24 +158,27 @@ describe('approving a preview', () => {
 		run = makeRun({ listFilters: { product_type: groups(50, 'Gruppe'), vendor: groups(7, 'Anbieter') } });
 		await render();
 		const folded = tf('bulk.list.filter_both', { type: `„Gruppe 01“, „Gruppe 02“, „Gruppe 03“ ${tf('bulk.list.more', { n: '47' })}`, vendor: `„Anbieter 01“, „Anbieter 02“, „Anbieter 03“ ${tf('bulk.list.more', { n: '4' })}` });
-		const line = (): HTMLParagraphElement | undefined => [...target.querySelectorAll('p')].find((p) => p.textContent?.startsWith(folded.slice(0, 30)));
-		expect(line()!.textContent).toBe(`${folded} ${tf('bulk.list.showAll', { n: '57' })}`);
+		// Each value stands isolated (FSI … PDI, U-610); word for word, the line reads without the two marks.
+		const plain = (text: string | null | undefined): string => (text ?? '').replace(/[\u2068\u2069]/g, '');
+		const line = (): HTMLParagraphElement | undefined => [...target.querySelectorAll('p')].find((p) => plain(p.textContent).startsWith(folded.slice(0, 30)));
+		expect(plain(line()!.textContent)).toBe(`${folded} ${tf('bulk.list.showAll', { n: '57' })}`);
 		buttonByText(tf('bulk.list.showAll', { n: '57' }))!.click();
 		await settle();
 		const full = tf('bulk.list.filter_both', {
 			type: `${groups(49, 'Gruppe').map((g) => `„${g}“`).join(', ')} ${t('bulk.list.or')} „Gruppe 50“`,
 			vendor: `${groups(6, 'Anbieter').map((g) => `„${g}“`).join(', ')} ${t('bulk.list.or')} „Anbieter 07“`,
 		});
-		expect(line()!.textContent).toBe(full);
+		expect(plain(line()!.textContent)).toBe(full);
 		expect(buttonByText(tf('bulk.list.showAll', { n: '57' }))).toBeUndefined();
 		expect(document.activeElement).toBe(line());
 		// The statuses the list reads stand on a line of their own, after the group's: never between it and its button.
-		const lines = [...target.querySelectorAll('p')].map((p) => p.textContent);
+		const lines = [...target.querySelectorAll('p')].map((p) => plain(p.textContent));
 		expect(lines[lines.indexOf(full) + 1]).toBe(t('bulk.list.any_status'));
 	});
 
 	describe('the statuses a store\'s product list reads, where it is approved', () => {
-		const texts = (): (string | null)[] => [...target.querySelectorAll('p')].map((p) => p.textContent);
+		// A status stands isolated (FSI … PDI, U-610); word for word, it reads without the two marks.
+		const texts = (): (string | null)[] => [...target.querySelectorAll('p')].map((p) => p.textContent?.replace(/[\u2068\u2069]/g, '') ?? null);
 		const german = (): void => {
 			const before = getLocale();
 			setLocale('de');

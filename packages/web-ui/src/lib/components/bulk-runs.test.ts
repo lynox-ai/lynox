@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
+	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkIsolatedName, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -16,6 +16,9 @@ import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
 import { MERGE_REFUSAL_CODES } from '../../../../../src/core/subject-merge-runner.js';
+
+/** A sentence's isolated names (FSI … PDI) read without the two marks, for the word-for-word cases. */
+const unisolated = (text: string): string => text.replace(/[\u2068\u2069]/g, '');
 
 const TABLE: Record<string, string> = {
 	'bulk.label': '{n} Ziele · {target}',
@@ -256,7 +259,7 @@ describe('a Shopify run\'s field names and note', () => {
 	});
 
 	it('names a filtered list\'s group by its product type, vendor or both, with hidden characters shown', () => {
-		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${vars['value']!}]` : `${k}${JSON.stringify(vars)}`) };
+		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${unisolated(vars['value']!)}]` : `${k}${JSON.stringify(vars)}`) };
 		expect(bulkListFilterText({ product_type: 'Tee' }, t)).toBe('bulk.list.filter_type{"type":"[Tee]"}');
 		expect(bulkListFilterText({ vendor: 'Acme' }, t)).toBe('bulk.list.filter_vendor{"vendor":"[Acme]"}');
 		expect(bulkListFilterText({ product_type: 'Tee', vendor: 'Acme' }, t)).toBe('bulk.list.filter_both{"type":"[Tee]","vendor":"[Acme]"}');
@@ -269,7 +272,7 @@ describe('a Shopify run\'s field names and note', () => {
 	});
 
 	it('names the statuses a store\'s product list reads, on a line of its own: every one without a status filter, else the ones it names', () => {
-		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${vars['value']!}]` : `${k}${JSON.stringify(vars)}`) };
+		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${unisolated(vars['value']!)}]` : `${k}${JSON.stringify(vars)}`) };
 		expect(bulkListStatusText(null, t)).toBeNull();
 		expect(bulkListStatusText({}, t)).toBe('<bulk.list.all_status>');
 		expect(bulkListStatusText({ product_type: 'Tee' }, t)).toBe('<bulk.list.any_status>');
@@ -282,7 +285,7 @@ describe('a Shopify run\'s field names and note', () => {
 	});
 
 	it('reads a status filter naming every status as none: no "only" beside the whole set', () => {
-		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${vars['value']!}]` : `${k}${JSON.stringify(vars)}`) };
+		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${unisolated(vars['value']!)}]` : `${k}${JSON.stringify(vars)}`) };
 		const every = ['active', 'draft', 'archived', 'unlisted'];
 		expect(bulkListStatusText({ status: every }, t)).toBe('<bulk.list.all_status>');
 		expect(bulkListStatusText({ status: [...every].reverse() }, t)).toBe('<bulk.list.all_status>');
@@ -299,7 +302,7 @@ describe('a Shopify run\'s field names and note', () => {
 	});
 
 	it('names every value of a list, each in its own quotes and with its hidden characters shown, the last after "or"', () => {
-		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${vars['value']!}]` : `${k}${JSON.stringify(vars)}`) };
+		const t: BulkI18n = { t: (k) => `<${k}>`, tf: (k, vars) => (k === 'bulk.list.value' ? `[${unisolated(vars['value']!)}]` : `${k}${JSON.stringify(vars)}`) };
 		expect(bulkListFilterText({ product_type: ['Tee', 'Kaffee'] }, t)).toBe('bulk.list.filter_type{"type":"[Tee] <bulk.list.or> [Kaffee]"}');
 		expect(bulkListFilterText({ product_type: ['A', 'B\u200B', 'C'] }, t)).toBe('bulk.list.filter_type{"type":"[A], [B⟨U+200B⟩] <bulk.list.or> [C]"}');
 		expect(bulkListFilterText({ product_type: ['A', 'B'], vendor: ['X', 'Y', 'Z'] }, t)).toBe('bulk.list.filter_both{"type":"[A] <bulk.list.or> [B]","vendor":"[X], [Y] <bulk.list.or> [Z]"}');
@@ -427,7 +430,10 @@ describe('the bulk pages show supplied text only through bulkVisibleText', () =>
 			for (const hit of expr.matchAll(SUPPLIED)) {
 				const before = expr.slice(0, hit.index);
 				const after = expr.slice(hit.index! + hit[0].length);
-				if (/(bulkVisibleText|bulkValueText)\($/.test(before)) continue;
+				// A name goes through visibleText too, with every hidden character marked (U-610).
+				if (/(bulkVisibleText|bulkValueText|bulkVisibleName|bulkIsolatedName)\($/.test(before)) continue;
+				// Cut into parts by its stored length, shown through the function it is handed.
+				if (/(bulkKeyParts|bulkFieldNameParts)\($/.test(before) && /^\s*,\s*(bulkVisibleText|bulkVisibleName)\s*\)/.test(after)) continue;
 				// Its second argument goes through bulkVisibleText inside (tested below).
 				if (/bulkFieldNamesText\(host, \[?$/.test(before)) continue;
 				// A reason is a lookup key; one without a sentence is shown through bulkVisibleText (tested).
@@ -1708,6 +1714,27 @@ describe('the switched-off sentence a mandate reads (U-383)', () => {
 
 // Taking a merge back: the page says what came of it by the route's status and code, in the
 // owner's language, never the route's English sentence.
+describe('a name inside a sentence (U-610)', () => {
+	const raw: BulkI18n = { t: (k) => k, tf: (k, vars) => `${k}${JSON.stringify(vars)}` };
+	it('stands isolated, every hidden character marked, the ones running text keeps in place too', () => {
+		expect(bulkIsolatedName('pri\u200Cce')).toBe('\u2068pri\u27E8U+200C\u27E9ce\u2069');
+		expect(bulkIsolatedName('Acme')).toBe('\u2068Acme\u2069');
+	});
+
+	it('isolates each value of a list filter and marks a joiner between letters', () => {
+		expect(bulkListFilterText({ vendor: ['Ac\u200Cme', 'Acme'] }, raw)).toBe(
+			'bulk.list.filter_vendor{"vendor":"bulk.list.value{\\"value\\":\\"\u2068Ac\u27E8U+200C\u27E9me\u2069\\"} bulk.list.or bulk.list.value{\\"value\\":\\"\u2068Acme\u2069\\"}"}');
+	});
+
+	it('isolates both names of a merge in what the page says after a take-back, and the merge in the way', () => {
+		const merge = { id: 'm1', dupName: '\u05D0\u200C\u05D1', canonicalName: '\u05D2-2', applied: true, inEffect: true };
+		const blocking = { id: 'm2', dupName: '\u05D3', canonicalName: '\u05D4', applied: true, inEffect: true };
+		expect(bulkMergeAnswer(200, {}, merge, [merge], raw).text).toBe('bulk.merges.done{"dup":"\u2068\u05D0\u27E8U+200C\u27E9\u05D1\u2069","canonical":"\u2068\u05D2-2\u2069"}');
+		expect(bulkMergeAnswer(409, { code: 'merge_chained', blocking: 'm2' }, merge, [merge, blocking], raw).text)
+			.toBe('bulk.merges.refused.chained_named{"dup2":"\u2068\u05D3\u2069","canonical2":"\u2068\u05D4\u2069"}');
+	});
+});
+
 describe('taking a merge of two contacts back', () => {
 	const source = readFileSync(fileURLToPath(new URL('../i18n.svelte.ts', import.meta.url)), 'utf8');
 	const ENTRY = /^\s*'([^']+)': \{ de: '((?:[^'\\]|\\.)*)', en: '((?:[^'\\]|\\.)*)' \},$/;
@@ -1719,7 +1746,7 @@ describe('taking a merge of two contacts back', () => {
 	}
 	const from = (table: Record<string, string>): BulkI18n => ({
 		t: (k) => table[k] ?? k,
-		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(unisolated(v)), table[k] ?? k),
 	});
 	const DE = from(de);
 	const EN = from(en);
@@ -2101,7 +2128,7 @@ describe('the markup list of a target (1010)', () => {
 	}
 	const from = (table: Record<string, string>): BulkI18n => ({
 		t: (k) => table[k] ?? k,
-		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(unisolated(v)), table[k] ?? k),
 	});
 	const DE = from(de);
 	const EN = from(en);
@@ -2204,7 +2231,7 @@ describe('the singular of a count of one', () => {
 	}
 	const from = (table: Record<string, string>): BulkI18n => ({
 		t: (k) => table[k] ?? k,
-		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(unisolated(v)), table[k] ?? k),
 	});
 	const DE = from(de);
 	const EN = from(en);
@@ -2319,7 +2346,7 @@ describe('the sentences the page words by the list\'s form, the judge and the re
 	}
 	const from = (table: Record<string, string>): BulkI18n => ({
 		t: (k) => table[k] ?? k,
-		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(unisolated(v)), table[k] ?? k),
 	});
 	const DE = from(de);
 	const EN = from(en);
@@ -2592,9 +2619,27 @@ describe('bulkFieldNameParts', () => {
 		expect(bulkFieldNameParts(at)).toHaveLength(BULK_KEY_PARTS_MAX);
 		expect(bulkFieldNameParts(`${at}_`)).toEqual([`${at}_`]);
 	});
+
+	it('measures the limit on the name as stored, and cuts its shown form (U-610)', () => {
+		// Stored within the limit; shown, each zero-width space is an eight-character mark, past it.
+		const name = `${'a'.repeat(BULK_KEY_PARTS_MAX - 41)}_${'\u200B'.repeat(40)}`;
+		expect(name.length).toBe(BULK_KEY_PARTS_MAX);
+		const parts = bulkFieldNameParts(name, bulkVisibleName);
+		expect(parts).toEqual([`${'a'.repeat(BULK_KEY_PARTS_MAX - 41)}_`, '\u27E8U+200B\u27E9'.repeat(40)]);
+		// Past the limit as stored: whole, and still shown.
+		expect(bulkFieldNameParts(`${name}x`, bulkVisibleName)).toEqual([bulkVisibleName(`${name}x`)]);
+	});
 });
 
 describe('bulkKeyParts', () => {
+	it('measures the limit on the key as stored, and cuts its shown form (U-610)', () => {
+		const show = (text: string): string => text.replace(/\u200B/g, '\u27E8U+200B\u27E9');
+		const key = `${'a'.repeat(BULK_KEY_PARTS_MAX - 41)}-${'\u200B'.repeat(40)}`;
+		expect(key.length).toBe(BULK_KEY_PARTS_MAX);
+		expect(bulkKeyParts(key, show)).toEqual([`${'a'.repeat(BULK_KEY_PARTS_MAX - 41)}-`, '\u27E8U+200B\u27E9'.repeat(40)]);
+		expect(bulkKeyParts(`${key}x`, show)).toEqual([show(`${key}x`)]);
+	});
+
 	it('cuts a key after each hyphen, dot and underscore and keeps its text', () => {
 		const key = 'a-b.c_d';
 		expect(bulkKeyParts(key)).toEqual(['a-', 'b.', 'c_', 'd']);
@@ -2845,7 +2890,7 @@ describe('the list of every host behind a spread line', () => {
 	}
 	const from = (table: Record<string, string>): BulkI18n => ({
 		t: (k) => table[k] ?? k,
-		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(unisolated(v)), table[k] ?? k),
 	});
 	const DE = from(de);
 	const EN = from(en);

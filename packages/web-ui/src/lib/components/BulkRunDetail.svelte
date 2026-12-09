@@ -826,9 +826,11 @@
      beside the box's last line in one flex row, so a line never starts with it and the box shrinks
      to leave it room (U-412). The box reads left to right whatever letter the name starts with:
      its parts are boxes of their own, which carry no direction, so a name led by a right-to-left
-     letter would otherwise show its parts in reverse (as `MarkedValue`). Every hidden character in
+     letter would otherwise show its parts in reverse (as `MarkedValue`). Inside each part the
+     characters stand in storage order too, digits and hyphens beside right-to-left letters included:
+     a name is what the engine compares, so that is the order shown (U-610). Every hidden character in
      the name is shown, also one running text keeps between letters: a name is not running text. -->
-{#snippet fieldName(field: string, after: string = '')}{@const key = bulkFieldLabelKey(host, field)}{#if key !== null}{t(key)}{after}{:else}{@const parts = bulkFieldNameParts(bulkVisibleName(field))}<span class="inline-flex max-w-full items-baseline-last"><bdi dir="ltr" class="min-w-0 rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text" data-testid="bulk-field-own-name">{#each parts as part, i (i)}{#if i > 0}<wbr />{/if}<span class="inline-block max-w-full break-all [overflow-wrap:anywhere]"><HyphenGlue text={part} /></span>{/each}</bdi>{after}</span>{/if}{/snippet}
+{#snippet fieldName(field: string, after: string = '')}{@const key = bulkFieldLabelKey(host, field)}{#if key !== null}{t(key)}{after}{:else}{@const parts = bulkFieldNameParts(field, bulkVisibleName)}<span class="inline-flex max-w-full items-baseline-last"><bdi dir="ltr" class="min-w-0 rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text [unicode-bidi:isolate-override]" data-testid="bulk-field-own-name">{#each parts as part, i (i)}{#if i > 0}<wbr />{/if}<span class="inline-block max-w-full break-all [overflow-wrap:anywhere] [unicode-bidi:isolate-override] [direction:ltr]"><HyphenGlue text={part} /></span>{/each}</bdi>{after}</span>{/if}{/snippet}
 {#snippet fieldNames(fields: readonly string[])}{#each fields as f, i (i)}{i > 0 ? ', ' : ''}{@render fieldName(f)}{/each}{/snippet}
 <!-- The host the planner set, boxed as code wherever it stands among the page's words. -->
 {#snippet hostBox()}<BulkHost value={host ?? ''} />{/snippet}
@@ -866,8 +868,10 @@
 		<!-- A key breaks after a hyphen, a dot or an underscore (U-341). In the table that is the only
 		     place: its column grows and scrolls. In the list of what an undo deletes, which does not scroll,
 		     a part longer than the box breaks inside. A key above BULK_KEY_PARTS_MAX is one part. -->
-		{@const parts = bulkKeyParts(bulkVisibleText(target.key))}
-		<code class="text-xs break-normal break-words" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
+		{@const parts = bulkKeyParts(target.key, bulkVisibleText)}
+		<!-- A key is a name the engine compares as stored: shown in that order, left to right, even
+		     where it holds letters written right to left (U-610). -->
+		<code dir="ltr" class="text-xs break-normal break-words [unicode-bidi:isolate-override]" data-testid="bulk-target-key">{#each parts as part, i (i)}{part}{#if i < parts.length - 1}<wbr />{/if}{/each}</code>
 	{:else if target.title}
 		<span class="block text-sm break-words" data-testid="bulk-target-title">{bulkVisibleText(target.title)}</span>
 		<a class="text-xs text-text-muted underline underline-offset-4 hover:text-text" href={name.adminUrl} target="_blank" rel="noopener noreferrer" title={t('bulk.target.open_admin')} data-testid="bulk-target-admin">{t('bulk.target.open_in_shop')}<span aria-hidden="true"> ↗</span></a>
