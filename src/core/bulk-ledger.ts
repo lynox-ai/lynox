@@ -2685,7 +2685,11 @@ export class BulkLedger {
       if (!fits) continue;
       // The removal first: its read decides whether the field is still the run's own, and the set
       // after it is then guarded by its digest alone.
-      if (Object.keys(removed).length > 0) writes.push({ form: 'shopify_product_metafields', op: 'delete', gid: key, after: removed });
+      if (Object.keys(removed).length > 0) {
+        // Each removed field must still hold the run's own write: its digest is known.
+        if (!Object.keys(removed).every((f) => typeof digests[f] === 'string')) continue;
+        writes.push({ form: 'shopify_product_metafields', op: 'delete', gid: key, after: removed, digests: Object.fromEntries(Object.keys(removed).map((f) => [f, digests[f]!])) });
+      }
       if (Object.keys(set).length > 0) {
         const setDigests = Object.fromEntries(Object.keys(set).map((f) => [f, digests[f] ?? null]));
         writes.push({ form: 'shopify_product_metafields', op: 'set', gid: key, after: set, types, digests: setDigests });
@@ -3165,6 +3169,8 @@ export class BulkLedger {
     if (!run) return { ok: false, reason: 'not_found' };
     if (run.phase !== 'approved' && run.phase !== 'writing') return { ok: false, reason: 'wrong_phase' };
     if (this.unboundMetafieldRun(run)) return { ok: false, reason: 'wrong_phase' };
+    // Final, as in the preview: a definition gone or changed since the approval is the plan's.
+    if (run.halt_reason === BULK_HALT_REASONS.metafieldDefinitionRefused) return { ok: false, reason: 'wrong_phase' };
     if (this.isShopifyRunSwitchedOff(run)) return { ok: false, reason: 'shopify_off' };
     if (contractWritesMail(run.target_system, run.contract_json)) return { ok: false, reason: 'mail_api' };
     if (params.checksum !== run.approval_checksum || params.checksum !== this.computeChecksum(runId)) {

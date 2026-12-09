@@ -680,7 +680,9 @@ async function applyRunEffect(
         // Found only under the HTML comparison is not counted as a rewrite: the comparison explains
         // the store's form of the planned description, as for a read-back.
         return {
-          kind: 'applied', result: 'already', actual: w.readsBack === true && !cur.absent ? { value: cur.value, estimated: false } : null,
+          kind: 'applied', result: 'already',
+          // The digests a metafield read answered go along: an undo writes against them.
+          actual: w.readsBack === true && !cur.absent ? (cur.digests === undefined ? { value: cur.value, estimated: false } : { value: cur.value, estimated: false, digests: cur.digests }) : null,
         };
       }
       if (cur === 'foreign' || !sameImage(cur, t.expected, htmlFields)) return { kind: 'conflict' };

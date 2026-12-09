@@ -7,7 +7,7 @@ import type { TargetWriter } from './bulk-apply.js';
 import { externalWriter, parseBulkContract, writeMethodOf, type ExternalClient, type ExternalImage } from './bulk-external.js';
 import { droppedTagsOf, htmlFieldsOfListForm, markupAddedByHost, sameHtmlField } from './bulk-html.js';
 import { externalHostOf, type BulkLedger, type BulkRunForApply } from './bulk-ledger.js';
-import { shopifyTargetIo } from './bulk-shopify.js';
+import { shopifyMetafieldTargetIo, shopifyTargetIo } from './bulk-shopify.js';
 import { productTitleOf } from './shopify-saved-form.js';
 import { shopifyGraphqlEndpoint } from './shopify-graphql.js';
 import { withListQuery, withShopifyApply, withShopifyRead, type ListQueryConstraints, type ShopifyApplyPhase, type ShopifyReadPhase } from '../tools/permission-guard.js';
@@ -24,7 +24,10 @@ export type BulkApplyClientFor = (
  * external run writes with its contract's one verb. Null where neither holds.
  */
 export function externalRunWriter(
-  run: BulkRunForApply, ledger: Pick<BulkLedger, 'shopifyApplyOf' | 'startDomainsOf' | 'isStopRequested'>, clientFor: BulkApplyClientFor,
+  run: BulkRunForApply,
+  /** `metafieldTypesOf` only for a metafield run: one without it writes nothing. */
+  ledger: Pick<BulkLedger, 'shopifyApplyOf' | 'startDomainsOf' | 'isStopRequested'> & Partial<Pick<BulkLedger, 'metafieldTypesOf'>>,
+  clientFor: BulkApplyClientFor,
 ): TargetWriter | null {
   // The owner's stop, as the ledger marks it for every way of stopping: read in a rate limit's
   // pause, so a stop does not wait out a minute's refill. A stop whose mark failed is not seen
@@ -36,6 +39,13 @@ export function externalRunWriter(
     const endpoint = host === null ? null : shopifyGraphqlEndpoint(host);
     const client = endpoint === null ? null : clientFor(run, undefined, undefined, shopifyApply);
     if (!client || !endpoint || host === null) return null;
+    if (shopifyApply.form === 'shopify_product_metafields') {
+      // Written with the types the run is bound to, from its own row, and the digests its grant holds.
+      const types = ledger.metafieldTypesOf?.(run.id) ?? null;
+      if (types === null || shopifyApply.metafields === undefined) return null;
+      const io = shopifyMetafieldTargetIo(client, endpoint, { writes: shopifyApply.writes, fields: shopifyApply.metafields.fields, types });
+      return externalWriter(client, { io, digestsOf: io.digestsOf, foundRemoved: io.foundRemoved, stopped });
+    }
     const io = shopifyTargetIo(client, endpoint, shopifyApply.form);
     // A product's description is read back for markup the write never sent (PRD shopify-preset
     // §21.2 item 6), on this form only (N5): an image's `alt` is plain text.

@@ -774,6 +774,12 @@ export function externalWriter(client: ExternalClient, opts: {
    *  ends at once and sends nothing more to the target ({@link BulkWriterStopped}). A read that
    *  fails is no stop; the loop reads the stop again between targets. */
   stopped?: () => boolean;
+  /** The digest per field the io's last read of a target answered (a metafield run): kept with the
+   *  image read and with the read-back, so an undo writes against the digest the run left. */
+  digestsOf?: (key: string) => Readonly<Record<string, string | null>> | undefined;
+  /** Whether the io's write to a target found everything it was to remove already gone: the
+   *  target holds the planned state, but not by this write, and is recorded as found (`already`). */
+  foundRemoved?: (key: string) => boolean;
 } = {}): TargetWriter {
   const method = opts.method ?? 'PATCH';
   const io: TargetIo = opts.io ?? {
@@ -863,7 +869,9 @@ export function externalWriter(client: ExternalClient, opts: {
       if (fields === null) return 'foreign';
       const got = await readAnswer(key, fields);
       if (got === 'foreign') return 'foreign';
-      return opts.titleOf === undefined ? { absent: false, value: got.image } : { absent: false, value: got.image, titleNow: opts.titleOf(got.value) };
+      const digests = opts.digestsOf?.(key);
+      const image = digests === undefined ? { absent: false as const, value: got.image } : { absent: false as const, value: got.image, digests };
+      return opts.titleOf === undefined ? image : { ...image, titleNow: opts.titleOf(got.value) };
     },
     async write(key, after, onSend, onRefused) {
       if (after.absent || !isPlainObject(after.value)) throw new Error('an external target is only ever edited, never removed');
@@ -882,11 +890,13 @@ export function externalWriter(client: ExternalClient, opts: {
       try {
         back = await readOver(key, fields);
       } catch { /* estimated below */ }
-      if (back === 'foreign') return { result: 'written', actual: { value: after.value, estimated: true } };
-      const actual = { value: back, estimated: false };
+      const result = opts.foundRemoved?.(key) === true ? 'already' : 'written';
+      if (back === 'foreign') return { result, actual: { value: after.value, estimated: true } };
+      const digests = opts.digestsOf?.(key);
+      const actual = digests === undefined ? { value: back, estimated: false } : { value: back, estimated: false, digests };
       const kept = opts.readBack?.(value, back) ?? 'kept';
-      if (kept === 'added') return { result: 'written', actual, hostAddedMarkup: true };
-      return kept === 'rewritten' ? { result: 'written', actual, hostRewrote: true } : { result: 'written', actual };
+      if (kept === 'added') return { result, actual, hostAddedMarkup: true };
+      return kept === 'rewritten' ? { result, actual, hostRewrote: true } : { result, actual };
     },
   };
 }

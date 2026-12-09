@@ -626,6 +626,9 @@ export type ShopifyWrite =
     readonly op: 'delete';
     readonly gid: string;
     readonly after: Readonly<Record<string, unknown>>;
+    /** What the read just before the removal must find for each field: `metafieldsDelete` takes
+     *  no digest, so this is compared by the writer, never sent. */
+    readonly digests: Readonly<Record<string, string | null>>;
   };
 
 /** The body a write sends, built here from the form, the target and its after-state; null when they do not fit. */

@@ -11,6 +11,7 @@ vi.mock('node:dns/promises', () => ({
 }));
 
 import dns from 'node:dns/promises';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,9 @@ import { OWNER_PRINCIPAL } from './request-principal.js';
 import { BulkHostBudget, externalClient, parseBulkContract, type ExternalClient } from './bulk-external.js';
 import { listReadContract, parseListSource } from './bulk-list.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
+import { bulkWriterFor, runBulkEffect } from './bulk-apply.js';
+import { bulkRunContract, externalRunWriter } from './bulk-external-writer.js';
+import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
 import { shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf } from './bulk-shopify.js';
 import { SHOPIFY_READ_DOCUMENTS } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
@@ -40,8 +44,13 @@ interface Store {
   /** Key → the definition nodes the store answers for it. */
   definitions: Map<string, unknown[]>;
   requests: { query: string; variables: Record<string, unknown> }[];
+  /** Run before the store answers a write: what someone else does to the store in that moment. */
+  beforeWrite?: (query: string, variables: Record<string, unknown>) => void;
 }
 let s: Store;
+
+/** A metafield's digest as the store makes one: 64 hex digits, a new one for each value written. */
+const digestOf = (value: string): string => createHash('sha256').update(value).digest('hex');
 
 const definition = (key: string, type: string, extra: Record<string, unknown> = {}): unknown =>
   ({ namespace: 'custom', key, ownerType: 'PRODUCT', type: { name: type }, ...extra });
@@ -61,6 +70,10 @@ function serve(): () => void {
     const query = body.query ?? '';
     const variables = body.variables ?? {};
     s.requests.push({ query, variables });
+    if (query.startsWith('mutation')) {
+      s.beforeWrite?.(query, variables);
+      return new Response(JSON.stringify({ data: query.includes('metafieldsDelete') ? remove(variables) : set(variables) }), { status: 200 });
+    }
     if (query.includes('metafieldDefinitions')) {
       return new Response(JSON.stringify({ data: { metafieldDefinitions: { nodes: s.definitions.get(variables['k'] as string) ?? [] } } }), { status: 200 });
     }
@@ -80,6 +93,42 @@ function serve(): () => void {
     }
     return new Response(JSON.stringify({ data: { product: answer } }), { status: 200 });
   });
+}
+
+const productOf = (gid: string) => s.products.get(Number(gid.slice(gid.lastIndexOf('/') + 1)));
+const indices = (variables: Record<string, unknown>): string[] => Object.keys(variables).filter((n) => /^k\d+$/.test(n)).map((n) => n.slice(1));
+
+/** `metafieldsSet` as Shopify answers it (measured 2026-12-09): all fields or none. */
+function set(variables: Record<string, unknown>): unknown {
+  const p = productOf(variables['o'] as string)!;
+  const refuse = (code: string, message: string): unknown => ({ metafieldsSet: { metafields: [], userErrors: [{ field: ['metafields', '0'], message, code }] } });
+  for (const i of indices(variables)) {
+    const key = variables[`k${i}`] as string;
+    const type = (s.definitions.get(key)?.[0] as { type: { name: string } } | undefined)?.type.name;
+    if (type !== undefined && variables[`t${i}`] !== type) return refuse('INVALID_TYPE', `Type '${String(variables[`t${i}`])}' must be consistent with the definition's type: '${type}'.`);
+    if (variables[`v${i}`] === '') return refuse('INVALID_VALUE', 'Value can\'t be blank.');
+    const now = p.metafields.get(key);
+    const d = variables[`d${i}`];
+    if (now !== undefined && d !== now.digest) return refuse('STALE_OBJECT', 'The resource has been updated since it was loaded. Try again with an updated `compareDigest` value.');
+    if (now === undefined && d !== null) return refuse('INVALID_COMPARE_DIGEST', 'Invalid `compareDigest` value.');
+  }
+  const written = indices(variables).map((i) => {
+    const key = variables[`k${i}`] as string;
+    const value = variables[`v${i}`] as string;
+    p.metafields.set(key, { value, digest: digestOf(value) });
+    return { key, value, compareDigest: digestOf(value) };
+  });
+  return { metafieldsSet: { metafields: written, userErrors: [] } };
+}
+
+/** `metafieldsDelete` as Shopify answers it: a field already gone is `null` in its place. */
+function remove(variables: Record<string, unknown>): unknown {
+  const p = productOf(variables['o'] as string)!;
+  const deleted = indices(variables).map((i) => {
+    const key = variables[`k${i}`] as string;
+    return p.metafields.delete(key) ? { ownerId: variables['o'], namespace: 'custom', key } : null;
+  });
+  return { metafieldsDelete: { deletedMetafields: deleted, userErrors: [] } };
 }
 
 function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): ExternalClient {
@@ -257,5 +306,166 @@ describe('previewing a metafield run', () => {
     expect((await runBulkPreview(id, deps())).status).toBe('done');
     const rows = engineDb.getDb().prepare('SELECT change, error FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id);
     expect(rows).toEqual([{ change: 'update', error: null }, { change: 'invalid', error: 'not_found' }]);
+  });
+});
+
+describe('applying a metafield run, and taking it back', () => {
+  const apply = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
+    ledger, trailFor: () => null, shopifyGrantOf: () => ({ consent_version: SHOPIFY_CONSENT_VERSION, asked_scope: ['read_products', 'write_products'], granted_scope: ['read_products', 'write_products'] }),
+    writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
+      const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
+      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+      return granted === null ? null : client(granted);
+    })),
+  });
+  const mutations = (): { query: string; variables: Record<string, unknown> }[] => s.requests.filter((r) => r.query.startsWith('mutation'));
+  const stored = (n: number): Record<string, string> => Object.fromEntries([...s.products.get(n)!.metafields].map(([k, m]) => [k, m.value]));
+
+  /** A run written to both products: the probe on the first, then the rest. */
+  async function written(): Promise<string> {
+    fill();
+    const id = await previewed();
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    expect((await apply(id)).status).not.toBe('refused');
+    expect(ledger.confirmProbe(id)).toEqual({ ok: true });
+    expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 2 })).toMatchObject({ ok: true });
+    await apply(id);
+    return id;
+  }
+
+  async function undone(id: string): Promise<string> {
+    const undo = ledger.planUndo(id);
+    if (!undo.ok) throw new Error(undo.reason);
+    expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! })).toMatchObject({ ok: true });
+    s.requests.length = 0;
+    await apply(undo.status.id, 'bulk_undo');
+    return undo.status.id;
+  }
+
+  it('checks the definitions again, then sets each product\'s fields as their bound types against the digests it read', async () => {
+    const id = await written();
+    expect(ledger.getStatus(id)).toMatchObject({ applied: 2, failed: 0 });
+    expect(stored(10)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(mutations()[0]!.variables).toEqual({
+      o: product(10), k0: 'delivery_date', t0: 'date', v0: '2026-12-24', d0: null,
+      k1: 'material', t1: 'single_line_text_field', v1: 'Wool', d1: digest('a'),
+    });
+  });
+
+  it('sends every set, forward and back, with the type the run is bound to', async () => {
+    const id = await written();
+    const forward = mutations().filter((m) => m.query.includes('metafieldsSet'));
+    await undone(id);
+    const back = mutations().filter((m) => m.query.includes('metafieldsSet'));
+    expect(forward.length).toBeGreaterThan(0);
+    expect(back.length).toBeGreaterThan(0);
+    const bound: Record<string, string> = { delivery_date: 'date', material: 'single_line_text_field' };
+    for (const m of [...forward, ...back]) {
+      for (const i of indices(m.variables)) {
+        expect(m.variables[`t${i}`]).toBe(bound[m.variables[`k${i}`] as string]);
+      }
+    }
+  });
+
+  it('reads every definition again before the first target of a pass', async () => {
+    fill();
+    const id = await previewed();
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.requests.length = 0;
+    await apply(id);
+    expect(s.requests.slice(0, 3).map((r) => r.query)).toEqual([
+      SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition, SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition, expect.stringContaining('metafield(namespace'),
+    ]);
+    expect(s.requests.slice(0, 2).map((r) => r.variables['k'])).toEqual(['delivery_date', 'material']);
+  });
+
+  it('halts for good, before any write, when a definition changed after the approval', async () => {
+    fill();
+    const id = await previewed();
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.definitions.set('delivery_date', [definition('delivery_date', 'single_line_text_field')]);
+    expect((await apply(id)).status).toBe('halted');
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.metafieldDefinitionRefused);
+    expect(mutations()).toEqual([]);
+    expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 1 })).toEqual({ ok: false, reason: 'wrong_phase' });
+  });
+
+  it('halts for good when a definition is gone after the approval', async () => {
+    fill();
+    const id = await previewed();
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.definitions.delete('material');
+    await apply(id);
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.metafieldDefinitionRefused);
+    expect(mutations()).toEqual([]);
+  });
+
+  it('counts a field saved again since the preview, with the same value, as a conflict: the store refuses the stale digest', async () => {
+    fill();
+    const id = await previewed();
+    s.products.get(10)!.metafields.set('material', { value: 'Cotton', digest: digest('c') });
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    await apply(id);
+    expect(ledger.getStatus(id)).toMatchObject({ applied: 0, conflicts: 1 });
+    expect(stored(10)).toEqual({ material: 'Cotton' });
+  });
+
+  it('counts a field set since the preview as a conflict, and sends nothing to it', async () => {
+    fill();
+    const id = await previewed();
+    s.products.get(20)!.metafields.set('delivery_date', { value: '2027-01-01', digest: digest('d') });
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    await apply(id);
+    expect(ledger.confirmProbe(id)).toEqual({ ok: true });
+    expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 2 })).toMatchObject({ ok: true });
+    s.requests.length = 0;
+    await apply(id);
+    expect(mutations()).toEqual([]);
+    expect(ledger.getStatus(id)).toMatchObject({ applied: 1, conflicts: 1 });
+  });
+
+  it('takes back what it wrote: a field it set over a value gets that value back, a field it filled is removed first', async () => {
+    const id = await written();
+    await undone(id);
+    expect(stored(10)).toEqual({ material: 'Cotton' });
+    expect(stored(20)).toEqual({});
+    // Product 10: the removal of the date before the set of the material, the set against the run's own digest.
+    const ten = mutations().filter((m) => m.variables['o'] === product(10));
+    expect(ten.map((m) => m.query.includes('metafieldsDelete') ? 'delete' : 'set')).toEqual(['delete', 'set']);
+    expect(ten[0]!.variables).toEqual({ o: product(10), k0: 'delivery_date' });
+    expect(ten[1]!.variables).toEqual({ o: product(10), k0: 'material', t0: 'single_line_text_field', v0: 'Cotton', d0: digestOf('Wool') });
+  });
+
+  it('removes nothing whose digest is no longer the run\'s own, even with the same value', async () => {
+    const id = await written();
+    s.products.get(20)!.metafields.set('delivery_date', { value: '2026-12-24', digest: digest('e') });
+    await undone(id);
+    expect(mutations().filter((m) => m.variables['o'] === product(20))).toEqual([]);
+    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+  });
+
+  it('records a removal that found every field already gone as found, not as written', async () => {
+    const id = await written();
+    s.beforeWrite = (query, variables) => {
+      if (query.includes('metafieldsDelete') && variables['o'] === product(20)) s.products.get(20)!.metafields.clear();
+    };
+    const undo = await undone(id);
+    expect(stored(20)).toEqual({});
+    const rows = engineDb.getDb().prepare('SELECT target_key, result FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(undo) as { target_key: string; result: string }[];
+    const results = Object.fromEntries(rows.map((r) => [engineDb.dec(r.target_key), engineDb.dec(r.result)]));
+    expect(results[product(20)]).toBe('already');
+    expect(results[product(10)]).toBe('written');
+  });
+
+  it('leaves a target whose set the store refused after its removal went through as one to check by hand', async () => {
+    const id = await written();
+    s.beforeWrite = (query, variables) => {
+      // Someone saves the material in the moment between the removal and the set.
+      if (query.includes('metafieldsSet') && variables['o'] === product(10)) s.products.get(10)!.metafields.set('material', { value: 'Wool', digest: digest('f') });
+    };
+    const undo = await undone(id);
+    expect(stored(10)).toEqual({ material: 'Wool' });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, sentUnknown: 1, conflicts: 0 });
   });
 });
