@@ -27,7 +27,7 @@
 	import { bulkHopelessKey } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey } from './bulk-runs.js';
-	import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
+	import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE } from './bulk-runs.js';
 
 	let { runId, onBack, onOpen }: { runId: string; onBack: () => void; onOpen: (id: string) => void } = $props();
 
@@ -934,7 +934,7 @@
 					<!-- The engine's own words for a halt (its reason, when the page has no sentence for it) stay text. -->
 					{@const cause = bulkHaltCause(run, managed, startButton === null ? null : t(startButton), view, !ownerActs, resumeHopeless, staleUndo)}
 					<!-- An atomic undo that rolled back links the run it takes back, where it says to start again (U-335). -->
-					<dd data-testid="bulk-halt-cause">{#if rolledBack}{rolledBack.before}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => onOpen(run!.sourceRunId!)}>{rolledBack.link}</button>{rolledBack.after}{:else if cause === run.haltReason}{cause}{:else}{@render hostText(cause)}{/if}<!-- A replaced run names the run that took its place: the link goes there, as an undo links its source. -->{#if run.haltKey === 'superseded' && run.supersededBy}<button type="button" class="{btnPlain} ml-1" data-testid="bulk-superseded-open" onclick={() => onOpen(run!.supersededBy!)}>{t('bulk.superseded.open')}</button>{/if}</dd>
+					<dd data-testid="bulk-halt-cause">{#if rolledBack}{rolledBack.before}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => onOpen(run!.sourceRunId!)}>{rolledBack.link}</button>{rolledBack.after}{:else if cause === run.haltReason}{cause}{:else if run.haltKey === 'metafieldDefinitionRefused' && cause === view.tf('bulk.halt.metafieldDefinitionRefused', { namespace: BULK_METAFIELD_NAMESPACE })}{#each bulkTemplateParts(view.t('bulk.halt.metafieldDefinitionRefused'), ['namespace'], {}) as part, i (i)}{#if 'text' in part}{part.text}{:else}<bdi dir="ltr" class="rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono text-text" data-testid="bulk-halt-namespace">{BULK_METAFIELD_NAMESPACE}</bdi>{/if}{/each}{:else}{@render hostText(cause)}{/if}<!-- A replaced run names the run that took its place: the link goes there, as an undo links its source. -->{#if run.haltKey === 'superseded' && run.supersededBy}<button type="button" class="{btnPlain} ml-1" data-testid="bulk-superseded-open" onclick={() => onOpen(run!.supersededBy!)}>{t('bulk.superseded.open')}</button>{/if}</dd>
 				{/if}
 			</dl>
 

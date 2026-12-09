@@ -342,6 +342,13 @@ const BULK_STORE_CAUSES_GOING_ON: ReadonlySet<string> = new Set([
 /** A store's own causes no going on gets past: the page says the cause in every phase and offers
  *  nothing to go on with. */
 const BULK_STORE_CAUSES_NO_WAY_ON: ReadonlySet<string> = new Set(['shopifySelfHosted', 'shopifyNoApiVersion']);
+/** Halts a run meets in planning and again while writing, with one sentence for both that offers
+ *  nothing to go on with: in every phase the page says it, never the engine's reason. A metafield's
+ *  definition is checked when the run is planned and again before each pass writes. */
+const BULK_CAUSES_EVERY_PHASE: ReadonlySet<string> = new Set(['metafieldDefinitionRefused']);
+
+/** The namespace of the metafields a Shopify run writes; a halt's sentence boxes it as a name. */
+export const BULK_METAFIELD_NAMESPACE = 'custom';
 
 /** The page's own sentences for a planned run's halt: why it halted, and what the owner can do
  *  first. `managed`: whether this instance is a managed one; unknown reads as managed, the
@@ -365,6 +372,7 @@ export function bulkHaltText(
 		host: name,
 		cap: bulkUsd(run.costCapUsd ?? 0),
 		spent: bulkUsd(run.costUsd),
+		namespace: BULK_METAFIELD_NAMESPACE,
 	};
 	const tier = managed === false ? 'selfhost' : 'managed';
 	// A judged run's `unavailable` may also be its model; a run without a judge has none to blame.
@@ -1898,7 +1906,8 @@ export function bulkHaltCause(
 	}
 	const own = bulkHaltText(run, managed, i18n, false)?.cause ?? bulkResumeText(run, managed, i18n, false)?.cause ?? bulkRollbackText(run, i18n, mandate)?.cause
 		// A store's own cause has the page's sentence in every phase, never the engine's reason.
-		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined);
+		?? (run.haltKey !== null && (BULK_STORE_CAUSES_NO_WAY_ON.has(run.haltKey) || BULK_STORE_CAUSES_GOING_ON.has(run.haltKey)) ? i18n.t(`bulk.halt.${run.haltKey}`) : undefined)
+		?? (run.haltKey !== null && BULK_CAUSES_EVERY_PHASE.has(run.haltKey) ? i18n.tf(`bulk.halt.${run.haltKey}`, { namespace: BULK_METAFIELD_NAMESPACE }) : undefined);
 	if (own !== undefined) {
 		// A mandate sees no step to go on with: it reads that the owner can, where the page offers the owner that.
 		const key = run.haltKey;

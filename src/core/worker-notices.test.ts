@@ -326,7 +326,7 @@ describe('the notice tables', () => {
       expect([k, BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS[k])]).toEqual([k, own.en]);
     }
     // The reasons whose German push is the page's sentence word for word: the comparison above ran on them.
-    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'shopifySelfHosted', 'shopifyNoApiVersion', 'discarded']);
+    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'discarded']);
   });
 
   it('says a store\'s own cause in the push and the start check with the run page\'s words (U-232)', () => {

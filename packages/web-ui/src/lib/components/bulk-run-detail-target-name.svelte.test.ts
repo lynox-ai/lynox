@@ -450,3 +450,19 @@ describe('a target key in the preview', () => {
 		expect(column?.classList.contains('min-w-[8rem]')).toBe(true);
 	});
 });
+
+// A metafield's definition halts a run in planning or before a pass writes: the page says it with
+// its own sentence in the writing phase too, the namespace boxed as a name, not the engine's reason.
+describe('a Shopify run halted on a metafield\'s definition', () => {
+	it('says the page\'s sentence while writing, with the namespace in its own box, and not the engine\'s reason', async () => {
+		const engine = 'a metafield the run writes has no definition in the store that lynox can write by';
+		run = makeRun({ phase: 'writing', undone: 0, undoneBy: null, targetSystem: SHOP, total: 2, applied: 1,
+			haltKey: 'metafieldDefinitionRefused', haltReason: engine });
+		targets = [written(1, false), written(2, false)];
+		await render();
+		const cause = target.querySelector('[data-testid="bulk-halt-cause"]');
+		expect(cause?.textContent).toBe(tf('bulk.halt.metafieldDefinitionRefused', { namespace: 'custom' }));
+		expect([...(cause?.querySelectorAll('[data-testid="bulk-halt-namespace"]') ?? [])].map((b) => b.textContent)).toEqual(['custom']);
+		expect(target.textContent).not.toContain(engine);
+	});
+});

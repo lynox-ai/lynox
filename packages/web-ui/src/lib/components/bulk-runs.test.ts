@@ -11,7 +11,7 @@ import {
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
 } from './bulk-runs.js';
-import { bulkFieldNameParts, bulkVisibleName } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE } from './bulk-runs.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
@@ -1600,6 +1600,20 @@ describe('going on from a run that halted', () => {
 				expect([lang, k, bulkHaltCause(checked, true, null, mandate, true)]).toEqual([lang, k, t[`bulk.halt.${k}`]]);
 			}
 		}
+	});
+
+	// A metafield's definition is checked when the run is planned and again before each pass writes:
+	// both halts read the page's sentence, with the namespace filled in, and offer no writing on.
+	it('says a metafield definition\'s halt with the page\'s sentence and its namespace in every phase, and offers no writing on', () => {
+		const k = 'metafieldDefinitionRefused';
+		for (const [lang, i, t] of [['de', DE, de], ['en', EN, en]] as const) {
+			const said = t[`bulk.halt.${k}`]!.replace('{namespace}', 'custom');
+			for (const phase of ['planned', 'approved', 'writing', 'aborted'] as const) {
+				expect([lang, phase, bulkHaltCause(any(k, { phase, haltReason: BULK_HALT_REASONS[k] }), true, null, i)]).toEqual([lang, phase, said]);
+			}
+		}
+		expect(BULK_METAFIELD_NAMESPACE).toBe('custom');
+		expect(bulkResumeKind(w(k))).toBeNull();
 	});
 
 	it('says a start check\'s refusal on a store\'s own cause by its code, approving and writing on (U-232)', () => {
