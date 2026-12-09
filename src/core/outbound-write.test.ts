@@ -986,6 +986,10 @@ describe('isOutboundEffectFieldWrite', () => {
     ] as const)('holds a legacy API name in the query that holds %s', (_how, url) => {
       expect(isOutboundEffectFieldWrite(url, 'POST', '{"order":{"status":"completed"}}', JSON_CT)).toBe(true);
     });
+    // The URL as written counts too: a backslash in its path is sent as a slash, which parts the name.
+    it('holds a legacy API name in the URL as written that the URL as parsed does not hold', () => {
+      expect(isOutboundEffectFieldWrite('https://shop.example.com/wc\\u002dapi/x', 'POST', '{}', JSON_CT)).toBe(true);
+    });
     // A request held because what it does cannot be named says why, in the reason that holds it.
     it.each([
       ['a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
