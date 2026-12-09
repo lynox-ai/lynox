@@ -263,7 +263,7 @@ describe('BulkLedger', () => {
     expect(ledger.getStatus(extra)?.phase).toBe('previewed');
   });
 
-  it('an undo planned with a token drops only runs already given up, and stands over the cap rather than drop a preview', () => {
+  it('an undo planned with a token drops only runs already given up, and no preview', () => {
     const { src, previews, count } = overTheCap();
     expect(ledger.discardRun(previews[1]!)).toBe(true);
     const out = ledger.planUndo(src);
