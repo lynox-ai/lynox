@@ -168,9 +168,10 @@ bulk runs, backups and restores are hardened.
   error: the instance is restarting, it is restoring data and will restart
   afterwards, or (on a 502 or 503 without a known code) it did not respond. A
   429 reads "Too many requests in a short time", with a note that the action
-  was not carried out. Reading an error answer is capped at 5 s and 16 KiB,
-  so an answer that never ends no longer leaves the message stuck as running.
-  The chat input while a run is going reads "Next message...".
+  was not carried out. Reading an error answer is capped at 5 s and 16,384
+  characters, so an answer that never ends no longer leaves the message
+  stuck as running. The chat input while a run is going reads "Next
+  message...".
   (#2929, #2944, #2977, #2508, #3081)
 - A message the content check refused ends with a result in the instance
   language that says what happened, why and what to do. A run that ended with
@@ -256,10 +257,10 @@ bulk runs, backups and restores are hardened.
   changed under Settings → LLM Provider → Model per tier, and each refused
   start says which tier and how to fix it (worded for a person with access,
   who cannot change the settings). (#2520)
-- On an instance connected to a Shopify store, Mistral is no longer offered as
-  a provider. At start, a Mistral choice is switched to Anthropic, and a
-  notice above the chat input and in the LLM settings says so until it is
-  dismissed. (#2450)
+- On a managed instance connected to a Shopify store, Mistral is no longer
+  offered as a provider. At start, a Mistral choice is switched to Anthropic
+  when an Anthropic key is available, and a notice above the chat input and
+  in the LLM settings says so until it is dismissed. (#2450)
 - When the network settings keep a sub-agent or a workflow step (named or
   inline) off the web, its instructions say it cannot search or open pages
   and that an address it never opened is returned as plain text marked as not
@@ -358,7 +359,6 @@ bulk runs, backups and restores are hardened.
 - The migration wizard asks to keep the page open: closing it or losing the
   connection now stops the export before its next step on the source (a
   request already on its way, the restore included, still runs). (#3076)
-
 - The engine's refusal sentences a person reads are now in the instance's
   language (English or German): a reached daily or monthly budget, a spend
   that cannot be checked, a used-up AI budget or an unreachable billing
@@ -446,8 +446,6 @@ bulk runs, backups and restores are hardened.
   items: the second is filed into the first as a follow-up. A reply's
   original mail is found again when its sender dated it ahead of its arrival.
   (#2910, #3015)
-- The inbox rules view no longer says that a stored list-id rule does not
-  apply. (#2879)
 - An inline artifact card whose saved file holds only the placeholder shows
   "Content missing" instead of the placeholder. (#2881)
 - A failed save of an API connection leaves the stored profile in memory as
@@ -522,7 +520,6 @@ bulk runs, backups and restores are hardened.
   answer is read only up to a bound; the refusal reason is shown without
   invisible characters and with at most four stacked marks per character.
   (#3060, #3078, #3092, #3098, #3103)
-
 - The notice on a trigger from before an update now says "the trigger"
   instead of "it", so the sentence names what it is about. (#3107)
 - The shop links in a bulk run's detail have their underline set clear of the
@@ -544,8 +541,8 @@ bulk runs, backups and restores are hardened.
   a connection made in the meantime is no longer overwritten by that refresh
   or dropped when Google refuses the old one. (#3026)
 - Very long messages no longer slow the start of a reply: the reply
-  language, a new chat's title and a scheduled task's words are read
-  from the start of the text. (#3194)
+  language and a new chat's title are read from the start of the text, and
+  a scheduled task's words are found in one pass. (#3194)
 
 ### Security
 
@@ -621,10 +618,8 @@ bulk runs, backups and restores are hardened.
   fixed bounds: an overlong URL counts as unreadable, a body over the limit is
   asked about as the strongest method (refused where nobody can be asked), and
   headers that together exceed the reading budget are refused for everyone.
-  The check for secrets in outgoing writes now also finds them written as
-  escaped text in single, double and backtick quotes, in multi-line literals
-  and in `%UXXXX` form, and a pattern that ignores letter case also masks a
-  secret written in another case. (#2470, #2592, #2936, #2974, #2987)
+  The check for secrets in outgoing writes finds them in more written forms.
+  (#2470, #2592, #2936, #2974, #2987)
 - A Shopify write body sent through the GraphQL read option is refused and
   not sent. (#2518)
 - The engine's own environment secrets are masked by value on sinks without a
@@ -647,8 +642,7 @@ bulk runs, backups and restores are hardened.
   refused, so neither the key nor the conversation goes to a host the base
   address did not name. (#3083, #3101)
 - `read_file` and `edit_file` on a file outside the workspace now open every
-  folder on the path without following links, the same way a write does; a
-  link swapped in after the path check is refused before anything is read.
+  folder on the path without following links, the same way a write does.
   (#2961)
 - When the owner views a profile written by a person with access,
   `api_setup` shows every setting that releasing its secret would bind, one
@@ -657,19 +651,16 @@ bulk runs, backups and restores are hardened.
 - A fixed inbox rule on a list-id, or on a sender the receiving mail server
   did not confirm, now files a mail away only when the classifier also judges
   it handled; otherwise the mail is shown and the inbox names the withheld rule
-  and why. A forged sender or list-id header can no longer hide a mail.
-  (#2947)
-- In bulk run views, a host is boxed as a value someone else wrote. A boxed
-  host's neighbouring characters are read the way a browser reads a name, so a
-  lookalike such as a host followed by `@`, `%` or a full-width dot is no
-  longer shown as the allowed host. (#2954, #2969)
+  and why. (#2947)
+- In bulk run views, a host is boxed as a value someone else wrote, and its
+  neighbouring characters are read the way a browser reads a name. (#2954,
+  #2969)
 - A restore or verify refuses a backup that holds a link anywhere inside it,
   before anything is read or replaced. A backup's `manifest.json` is limited
   to 64 MiB, and backup files are read through one descriptor that does not
   follow links or wait on a pipe. A backup database is checked on a private
-  copy in the data directory, never by its name in the backup, so a file
-  swapped in after the checksum, a FIFO or a `-wal` beside it is not what gets
-  checked. (#2433, #2992, #3027)
+  copy in the data directory, never by its name in the backup. (#2433,
+  #2992, #3027)
 - On an instance holding an exact connection, the worker log names a schedule
   only by its id. Errors from notifications, plugins, escalation mail, web
   push and data steps are logged in reduced form and no longer quote provider
@@ -677,8 +668,7 @@ bulk runs, backups and restores are hardened.
 - When a chat is deleted, what its still-running runs write afterwards stays
   blank. (#2666)
 - Values shown in a confirmation drop characters that render blank and cap
-  stacked combining marks, so a value cannot pose as another line of the
-  dialog. (#2734)
+  stacked combining marks. (#2734)
 - `dompurify` is raised to 3.5; input it cannot parse renders nothing instead
   of raw markup. (#3006)
 - The container image moves to a Node 22 release whose bundled undici carries
@@ -701,8 +691,8 @@ bulk runs, backups and restores are hardened.
 - Removing a mailbox now also removes the recipients recorded for its sends;
   the ones an earlier removal left behind are removed on upgrade and no
   longer appear in the data export. (#3120)
-- Switching bulk runs off now applies everywhere to every new request to plan
-  a bulk run. (#3116)
+- Switching bulk runs off now also stops a sub-agent started before the switch
+  from planning a bulk run. (#3116)
 
 ### Upgrade notes
 
@@ -785,9 +775,10 @@ bulk runs, backups and restores are hardened.
 - An LLM endpoint or proxy that answers with a redirect to another origin, or
   with a 301/302/303, now fails instead of being followed; point the base URL
   at the final address. (#3083, #3101)
-- On an instance connected to a Shopify store, a Mistral provider is switched
-  to Anthropic at start. Saving Mistral, or an OpenAI-compatible provider with
-  a Mistral base URL, gets 400. `GET /api/config` adds `provider_reset` and
+- On a managed instance connected to a Shopify store, a Mistral provider is
+  switched to Anthropic at start when an Anthropic key is available. Saving
+  Mistral, or an OpenAI-compatible provider with a Mistral base URL, gets
+  400. `GET /api/config` adds `provider_reset` and
   `locks.mistral_provider`; the notice is dismissed with
   `POST /api/config/provider-reset/dismiss`. (#2450)
 - A SearXNG URL that names a private, loopback or reserved IP address, or that
