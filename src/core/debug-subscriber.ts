@@ -162,7 +162,7 @@ const _subscriptions: { ch: { unsubscribe(fn: (msg: unknown) => void): unknown }
 /**
  * Parse LYNOX_DEBUG env var into a set of enabled groups.
  * - "1" or "true" or "*" → all groups
- * - "tool,spawn,dag" → specific groups only
+ * - "tool,spawn,goal" → specific groups only
  * - falsy → disabled
  */
 export function parseDebugFilter(value: string | undefined): Set<string> | null {
