@@ -3883,12 +3883,12 @@ export class LynoxHTTPApi {
   }
 
   /**
-   * A person's switch with a short id that names more than one plan: refused before anything reads
-   * one of them (the pause check included), since each read would take whichever row the store
-   * reads first. The owner's switch is left as it was. True when it answered the request.
+   * A change with a short id that names more than one plan, the owner's included, the switch and a
+   * field edit alike: refused before anything reads one of them (the pause check included), since
+   * each read would take whichever row the store reads first, and the change would land on a plan
+   * the caller did not mean. True when it answered the request.
    */
-  private _refuseAmbiguousSwitch(req: IncomingMessage, res: ServerResponse, id: string): boolean {
-    if (isOwnerPrincipal(this._principalOf(req))) return false;
+  private _refuseAmbiguousTaskId(res: ServerResponse, id: string): boolean {
     if (this.engine?.getRunHistory()?.isAmbiguousTriggerId(id) !== true) return false;
     errorResponse(res, 409, 'That id matches more than one task. Use the full id.', 'ambiguous_id');
     return true;
@@ -3902,7 +3902,7 @@ export class LynoxHTTPApi {
    * On a plan of their own the switch marks and clears the stamp as before. The access trail
    * records every such request with the person and the path as sent, written by the dispatcher
    * before this runs; its closing row names the plan by its whole id. A short id that names more
-   * than one plan was refused before (`_refuseAmbiguousSwitch`). True when it answered the request.
+   * than one plan was refused before (`_refuseAmbiguousTaskId`). True when it answered the request.
    */
   private _refuseForeignSwitch(req: IncomingMessage, res: ServerResponse, taskManager: TaskManager, id: string, enabled: boolean): boolean {
     const principal = this._principalOf(req);
@@ -11022,6 +11022,8 @@ export class LynoxHTTPApi {
       if (hidden !== null) { errorResponse(res, 400, hidden, HIDDEN_CHAR_CODE); return; }
       // The fields a person types; not the ids, which a random-looking id would fail.
       if (refusedMandateKeyIn(this._principalOf(_req), res, [b['title'], b['description'], b['assignee'], b['tags'], b['params']])) return;
+      // Before the first read of a row below.
+      if (this._refuseAmbiguousTaskId(res, params['id']!)) return;
       // Checked here rather than left to `update`, which throws: a thrown error answers 500.
       if ('modelTier' in b && b['modelTier'] !== undefined && !isTriggerModelTierUpdate(b['modelTier'])) {
         errorResponse(res, 400, 'Invalid modelTier: use fast, balanced or deep, or null to clear it.');
@@ -11047,7 +11049,6 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Send enabled and modelTier in separate requests.');
         return;
       }
-      if (typeof b['enabled'] === 'boolean' && this._refuseAmbiguousSwitch(_req, res, params['id']!)) return;
       if (this._refusePaused(_req, res, taskManager, params['id']!, typeof b['enabled'] === 'boolean' ? 'enable' : 'edit')) return;
       // Slice B2: cron kill-switch toggle — `{ "enabled": true|false }`.
       if (typeof b['enabled'] === 'boolean') {
