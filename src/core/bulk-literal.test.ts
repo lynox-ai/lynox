@@ -70,6 +70,8 @@ describe('standsInContext \u2014 a literal field\'s value against the plain text
       expect(standsInContext(value, { body }), JSON.stringify(body)).toBe(false);
     }
     expect(standsInContext('Holz', { body: 'Kern Holz \u{1D400}' })).toBe(true);
+    expect(standsInContext('rot', { body: 'a\uDC00rot' }), 'a lone half of a pair is no letter: it bounds').toBe(true);
+    expect(standsInContext('rot', { body: 'a\uD835\uDC00rot' }), 'the whole pair is a letter: it binds').toBe(false);
     expect(standsInContext('Eiche', { body: '\u{1F333} Eiche' }), 'a symbol outside the basic plane bounds').toBe(true);
     expect(standsInContext('\u{1D400}Eiche', { body: 'Kern \u{1D400}Eiche' }), 'a letter outside the basic plane is a letter at the value\'s end').toBe(true);
     expect(standsInContext('\u{1D7D3}Eiche', { body: 'Kern \u{1D7D3}Eiche' }), 'a digit outside the basic plane is a digit').toBe(false);
@@ -153,7 +155,7 @@ describe('standsInContext \u2014 only a text, or a list of texts and numbers, is
   });
 
   it('never finds a value the normalisation would change: what is compared is what is written', () => {
-    for (const br of ['\u0085', '\u2028', '\u2029', '\r', '\v', '\f', '\r\n', '\t', '\u00A0']) {
+    for (const br of ['\n', '\u0085', '\u2028', '\u2029', '\r', '\v', '\f', '\r\n', '\t', '\u00A0']) {
       for (const body of ['Holz rot\nblau Stuhl', `Holz rot${br}blau Stuhl`, 'Holz rot blau Stuhl']) {
         expect(standsInContext(`rot${br}blau`, { body }), `${JSON.stringify(br)} in ${JSON.stringify(body)}`).toBe(false);
       }

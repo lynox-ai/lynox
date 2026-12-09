@@ -24,9 +24,9 @@
  * stand in "Holzkiste", "Eiche" not in "eiche". The value must be the plain text that is written,
  * already in its own normal form: one with `<` or `&`, one the normalisation would change (a
  * format character, whitespace other than single spaces between words, a line break of any kind,
- * not in NFC), one with a digit, or one whose first or last
- * character is not a letter or a mark is never found. A text the context was cut in ends before
- * its last, cut word. A boolean is never found.
+ * not in NFC), one with a digit, or one whose first or last character is not a letter or a mark
+ * is never found. A text the context was cut in ends before its last, cut word. A boolean is
+ * never found.
  *
  * It never throws: the check runs after a paid call, and a value it cannot read is not found.
  */
