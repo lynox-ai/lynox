@@ -17,12 +17,19 @@ import { parse as parseYaml } from 'yaml';
  * bound counts only the step's own run.
  */
 const WORKFLOWS = ['.github/workflows/ci.yml', '.github/workflows/release.yml'];
-const MAX_MINUTES = 90;
+const MAX_MINUTES = 60;
+/**
+ * Jobs allowed past MAX_MINUTES, by workflow file and job id. release.yml's `test` runs the whole
+ * suite in one job (ci.yml splits it into shards): 39.5 min for 2.20.0, past 45 min for 2.21.0.
+ */
+const LONGER: Record<string, Record<string, number>> = {
+  '.github/workflows/release.yml': { test: 90 },
+};
 type Step = { 'timeout-minutes'?: unknown };
 type Job = { 'timeout-minutes'?: unknown; uses?: string; environment?: unknown; steps?: Step[] };
 
-const isBound = (t: unknown): boolean =>
-  Number.isInteger(t) && (t as number) >= 1 && (t as number) <= MAX_MINUTES;
+const isBound = (t: unknown, max = MAX_MINUTES): boolean =>
+  Number.isInteger(t) && (t as number) >= 1 && (t as number) <= max;
 
 /** An environment-gated job whose every step carries a bound. */
 const hasEnvironment = (env: unknown): boolean =>
@@ -36,19 +43,31 @@ const stepsBounded = (job: Job): boolean =>
   (job.steps ?? []).every((step) => isBound(step['timeout-minutes']));
 type Workflow = { jobs?: Record<string, Job> };
 
-/** Jobs that run on a runner (not a reusable-workflow call) and lack a bound in 1..MAX_MINUTES. */
-function unbounded(wf: Workflow): string[] {
+/** Jobs that run on a runner (not a reusable-workflow call) and lack a bound in 1..MAX_MINUTES, or in 1..its own cap from `longer`. */
+function unbounded(wf: Workflow, longer: Record<string, number> = {}): string[] {
   return Object.entries(wf.jobs ?? {})
     .filter(([, job]) => job.uses === undefined)
-    .filter(([, job]) => !isBound(job['timeout-minutes']) && !stepsBounded(job))
+    .filter(([id, job]) => !isBound(job['timeout-minutes'], longer[id] ?? MAX_MINUTES) && !stepsBounded(job))
     .map(([id]) => id);
 }
 
 describe('workflow job timeouts', () => {
-  it.each(WORKFLOWS)('every runner job in %s has a timeout of 1 to 90 minutes', (file) => {
+  it.each(WORKFLOWS)('every runner job in %s has a timeout of 1 to 60 minutes, or its own listed cap', (file) => {
     const wf = parseYaml(readFileSync(file, 'utf8')) as Workflow;
     expect(Object.keys(wf.jobs ?? {}).length).toBeGreaterThan(0);
-    expect(unbounded(wf)).toEqual([]);
+    expect(unbounded(wf, LONGER[file])).toEqual([]);
+  });
+
+  it('a listed cap lets only its own job past 60 minutes, and only up to that cap', () => {
+    const wf: Workflow = {
+      jobs: {
+        test: { 'timeout-minutes': 75 },
+        other: { 'timeout-minutes': 75 },
+        over: { 'timeout-minutes': 91 },
+      },
+    };
+    expect(unbounded(wf, { test: 90, over: 90 })).toEqual(['other', 'over']);
+    expect(unbounded(wf)).toEqual(['test', 'other', 'over']);
   });
 
   it('the check flags a job without a timeout, a non-number, one past the cap, and step bounds outside a gated job or with a step left open', () => {
