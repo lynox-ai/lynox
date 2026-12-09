@@ -695,11 +695,19 @@ export async function setItemAction(
 	}
 	// UNDO (action=null) needs a reload to find which bucket the item moved back to.
 	if (action === null) {
-		lastAction = null;
+		// Undoing one item leaves a pending undo of another in place.
+		if (lastAction === null || lastAction.itemId === id) lastAction = null;
 		await Promise.all([loadInboxCounts(), loadInboxItems('requires_user')]);
 	} else if (found) {
 		itemsByBucket[found.bucket] = itemsByBucket[found.bucket].filter((i) => i.id !== id);
-		if (action === 'archived') lastAction = { kind: 'archive', itemId: id };
+		if (action === 'archived') {
+			lastAction = { kind: 'archive', itemId: id };
+			// Hiding changes nothing in the mailbox; the confirmation says so, with its undo.
+			addToast(t('inbox.hide_mailbox_note'), 'info', 8_000, {
+				label: t('inbox.bulk_undo'),
+				handler: () => void setItemAction(id, null),
+			});
+		}
 		await loadInboxCounts();
 	}
 	return true;

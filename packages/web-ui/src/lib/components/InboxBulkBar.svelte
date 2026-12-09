@@ -49,6 +49,7 @@
 				type="button"
 				class="whitespace-nowrap rounded-[var(--radius-sm)] border border-border bg-bg px-2.5 py-1 pointer-coarse:min-h-[44px] text-[11px] text-text-muted hover:text-text"
 				onclick={() => void run('archived')}
+				title={t('inbox.hide_mailbox_note')}
 			>{t('inbox.bulk_archive')}</button>
 			<button
 				type="button"

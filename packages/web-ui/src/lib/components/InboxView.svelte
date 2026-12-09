@@ -7,6 +7,7 @@
 	import { listInboxRules } from '../api/inbox-rules-read.js';
 	import { getApiBase } from '../config.svelte.js';
 	import { isRaisedOpen } from '../utils/inbox-raised.js';
+	import { bulkUndoMessage } from '../utils/inbox-bulk-undo.js';
 	import { followUpLine, withFollowUpLine } from '../utils/inbox-follow-up.js';
 	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import {
@@ -297,9 +298,8 @@
 	// The copy reflects the actual action — a snooze must not read "archived".
 	function showBulkUndo(bulkId: string, action: BulkAction, count: number): void {
 		const undoZone = zone === 'snoozed' ? 'requires_user' : zone;
-		const msgKey = action === 'snoozed' ? 'inbox.bulk_undo_toast_snoozed' : 'inbox.bulk_undo_toast';
 		addToast(
-			t(msgKey).replace('{count}', String(count)),
+			bulkUndoMessage(action, count),
 			'info',
 			60_000,
 			{ label: t('inbox.bulk_undo'), handler: () => void undoBulk(bulkId, undoZone) },
@@ -807,6 +807,7 @@
 													onclick={() => void onArchive(item)}
 													class="rounded-[var(--radius-sm)] border border-border bg-bg px-2.5 py-1 text-[11px] text-text-muted hover:text-text hover:border-border-hover min-h-[32px] pointer-coarse:min-h-[44px]"
 													aria-label={t('inbox.action_archive')}
+													title={t('inbox.hide_mailbox_note')}
 												>{t('inbox.action_archive')}</button>
 											</div>
 										{/if}
