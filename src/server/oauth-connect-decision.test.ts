@@ -400,15 +400,23 @@ describe('the page for a scope the provider preset does not allow', () => {
     expect(many.de).toContain('write_x9 und 2 weitere. Entferne');
   });
 
-  // Every value this module puts into a page's text, sorted by where it comes from. A new one is
-  // red here until it is sorted: from the preset or lynox itself, or through the page filter.
-  it('puts into its texts only values from the preset or lynox, or ones shown through the page filter', () => {
+  // Every `${…}` interpolation of this module, sorted by where its value comes from. A new one is
+  // red here until it is sorted: from the preset or lynox itself, or through the page filter. An
+  // interpolation holding a template or a brace is refused outright, so none hides another. A
+  // value that reaches a text without an interpolation (a whole field, a `+`) is not seen here.
+  it('interpolates only values from the preset or lynox, or ones shown through the page filter', () => {
     const src = readFileSync(new URL('./oauth-connect-decision.ts', import.meta.url), 'utf8');
     const FROM_PRESET_OR_LYNOX = ["known.join(', ')", 'endpoints.param.describe', 'endpoints.host', 'String(rest)'];
-    const FILTERED = ["listed.join(', ')", 'en', 'de'];
-    expect([...new Set(Array.from(src.matchAll(/\$\{([^{}]*)\}/g), (m) => m[1]))].sort())
-      .toEqual([...FROM_PRESET_OR_LYNOX, ...FILTERED].sort());
+    const FILTERED = ['shownList', 'moreEn', 'moreDe', 'refusedEn', 'refusedDe'];
+    const flat = Array.from(src.matchAll(/\$\{([^{}`]*)\}/g), (m) => m[1]);
+    expect(flat).toHaveLength(src.split('${').length - 1);
+    expect([...new Set(flat)].sort()).toEqual([...FROM_PRESET_OR_LYNOX, ...FILTERED].sort());
     expect(src).toContain('scope.refused.map(shownProfileName)');
+  });
+
+  it('lists two refused scopes that read the same once filtered only once', () => {
+    const page = refusing(`write_a write_a${cp(0x200b)}`);
+    expect(page.message).toContain('does not allow: write_a, and 1 more. Remove it');
   });
 
   it('names no scope when none of the refused ones has anything visible left', () => {
