@@ -2654,7 +2654,7 @@ export class BulkLedger {
    * empty value on a run that is not an undo — is left out, like a write the markup check
    * refuses: no grant is minted for it, and the apply halts at it (`contract`).
    */
-  private shopifyMetafieldApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields: { fields: string[] } } | null {
+  private shopifyMetafieldApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields: { fields: string[]; unguarded: string[] } } | null {
     const types = this.metafieldTypesOfRow(run);
     if (types === null) return null;
     const fields = Object.keys(types).sort().map(shopifyMetafieldField);
@@ -2663,6 +2663,7 @@ export class BulkLedger {
     ).all(runId) as { target_key: string; change: BulkChange; before: string | null; after_planned: string | null }[];
     const reads: string[] = [];
     const writes: ShopifyWrite[] = [];
+    const unguarded: string[] = [];
     for (const r of rows) {
       const key = this.engineDb.dec(r.target_key);
       if (productGidNumber(key) === null) return null;
@@ -2675,19 +2676,22 @@ export class BulkLedger {
       const set: Record<string, unknown> = {};
       const removed: Record<string, null> = {};
       let fits = true;
+      let noDigest = false;
       for (const [field, value] of Object.entries(after)) {
         const mk = shopifyMetafieldKeyOf(field);
         if (mk === null || !Object.hasOwn(types, mk)) fits = false;
         else if (value === null && run.kind === 'undo') removed[field] = null;
         else if (typeof value === 'string' && value !== '' && Object.hasOwn(digests, field)) set[field] = value;
+        else if (typeof value === 'string' && value !== '') noDigest = true;
         else fits = false;
       }
       if (!fits) continue;
+      // A write whose read-back failed left no digest (`estimated`): what holds there now is unknown,
+      // so the target gets no write and counts as a conflict, as an estimated image elsewhere does.
+      if (noDigest || !Object.keys(removed).every((f) => typeof digests[f] === 'string')) { unguarded.push(key); continue; }
       // The removal first: its read decides whether the field is still the run's own, and the set
       // after it is then guarded by its digest alone.
       if (Object.keys(removed).length > 0) {
-        // Each removed field must still hold the run's own write: its digest is known.
-        if (!Object.keys(removed).every((f) => typeof digests[f] === 'string')) continue;
         writes.push({ form: 'shopify_product_metafields', op: 'delete', gid: key, after: removed, digests: Object.fromEntries(Object.keys(removed).map((f) => [f, digests[f]!])) });
       }
       if (Object.keys(set).length > 0) {
@@ -2695,7 +2699,7 @@ export class BulkLedger {
         writes.push({ form: 'shopify_product_metafields', op: 'set', gid: key, after: set, types, digests: setDigests });
       }
     }
-    return { form: 'shopify_product_metafields', reads, writes, markupRuleChanged: false, metafields: { fields } };
+    return { form: 'shopify_product_metafields', reads, writes, markupRuleChanged: false, metafields: { fields, unguarded } };
   }
 
   /** Whether a judged run's rule decides one of its HTML fields ({@link htmlFieldsOf}): a cut-off or
@@ -3526,7 +3530,7 @@ export class BulkLedger {
    * an image's). An undo's rows hold the source's before-images as their after-states, and its
    * form is its source's, so the same holds for it.
    */
-  shopifyApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields?: { fields: string[] } } | null {
+  shopifyApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields?: { fields: string[]; unguarded: string[] } } | null {
     const run = this.runRow(runId);
     const host = run === undefined ? null : externalHostOf(run.target_system);
     if (run === undefined || host === null || !isShopifyStoreHostName(host)) return null;

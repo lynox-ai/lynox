@@ -378,6 +378,12 @@ export function shopifyTargetIo(client: ExternalClient, endpoint: string, form: 
   };
 }
 
+/** The answers to a definition read the writer handles itself: a wait, or a halt it names. */
+const DEFINITION_ANSWERS_PASSED: ReadonlySet<ExternalRead['kind']> = new Set([
+  'rate_limited', 'retry_after', 'no_credential', 'store_refused', 'unauthorized', 'reconnect', 'blocked', 'store_request_refused',
+  'not_granted', 'unrecorded', 'secret', 'redirect', 'shop_inactive', 'form_cost',
+]);
+
 /** A metafield run's io beyond {@link TargetIo}: what its reads answered besides the values. */
 export interface ShopifyMetafieldIo extends TargetIo {
   /** The digest per field the last read of `key` answered, or undefined before one. */
@@ -404,7 +410,10 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
   readonly writes: readonly ShopifyWrite[];
   readonly fields: readonly string[];
   readonly types: Readonly<Record<string, string>>;
+  /** Targets without a write because no digest guards one: each answers as a conflict. */
+  readonly unguarded?: readonly string[];
 }): ShopifyMetafieldIo {
+  const unguarded = new Set(apply.unguarded ?? []);
   const digests = new Map<string, Readonly<Record<string, string | null>>>();
   const removedAlready = new Set<string>();
   const removedBy = new Set<string>();
@@ -421,7 +430,12 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
       const key = shopifyMetafieldKeyOf(apply.fields[checked]!);
       if (key === null) throw new BulkWriterHalt(BULK_HALT_REASONS.contract);
       const got = await client.graphqlRead(endpoint, { form: 'shopify_metafield_definition', key });
-      if (got.kind !== 'ok') return got;
+      // A wait or a halt the writer knows is its own; any other answer says nothing about this
+      // target, and the run halts until the store answers, rather than blaming the target.
+      if (got.kind !== 'ok') {
+        if (DEFINITION_ANSWERS_PASSED.has(got.kind)) return got;
+        throw new BulkWriterHalt(BULK_HALT_REASONS.unavailable);
+      }
       const binding = shopifyMetafieldDefinitionOf(got.value, key);
       if (binding === null || apply.types[key] !== binding.type) throw new BulkWriterHalt(BULK_HALT_REASONS.metafieldDefinitionRefused);
     }
@@ -440,6 +454,7 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
     },
     async write(key, value, onSend, onRefused): Promise<ExternalRead> {
       removedAlready.delete(key);
+      if (unguarded.has(key)) return { kind: 'stale' };
       const at = byKey.get(key);
       if (at === undefined) return { kind: 'not_granted' };
       const planned = { ...(at.removal?.after ?? {}), ...(at.set?.after ?? {}) };
@@ -454,7 +469,10 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
         if (got.kind !== 'ok') return got;
         removedBy.add(key);
         const deleted = isPlainObject(got.value) && isPlainObject(got.value['metafieldsDelete']) ? got.value['metafieldsDelete']['deletedMetafields'] : undefined;
-        if (Array.isArray(deleted) && deleted.length > 0 && deleted.every((d) => d === null) && at.set === undefined) removedAlready.add(key);
+        // One entry per removed field, in the order sent: that field, or null where it was already gone.
+        const keys = Object.keys(at.removal.after).map((f) => shopifyMetafieldKeyOf(f)).sort();
+        if (!Array.isArray(deleted) || deleted.length !== keys.length || deleted.some((d, i) => d !== null && !(isPlainObject(d) && d['ownerId'] === key && d['namespace'] === 'custom' && d['key'] === keys[i]))) return { kind: 'graphql_error' };
+        if (deleted.every((d) => d === null) && at.set === undefined) removedAlready.add(key);
       }
       if (at.set === undefined) return { kind: 'ok', value: null };
       const got = await client.graphqlWrite(endpoint, at.set, undefined, onSend, onRefused);

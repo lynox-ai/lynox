@@ -1083,7 +1083,9 @@ function shopifyReadBodies(read: ShopifyReadPhase): (string | null)[] {
 export interface ShopifyApplyPhase {
   readonly reads: readonly string[];
   readonly writes: readonly ShopifyWrite[];
-  readonly metafields?: { readonly fields: readonly string[] };
+  /** A metafield run: its fields, and the targets it has no write for because an earlier write left
+   *  no digest to guard one by (a read-back that failed): the io counts those as conflicts. */
+  readonly metafields?: { readonly fields: readonly string[]; readonly unguarded?: readonly string[] };
 }
 
 /**

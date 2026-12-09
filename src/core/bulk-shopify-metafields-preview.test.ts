@@ -46,6 +46,8 @@ interface Store {
   requests: { query: string; variables: Record<string, unknown> }[];
   /** Run before the store answers a write: what someone else does to the store in that moment. */
   beforeWrite?: (query: string, variables: Record<string, unknown>) => void;
+  /** An answer of the store's own to one request, in place of the usual one; null for the usual one. */
+  answer?: (query: string, variables: Record<string, unknown>) => Response | null;
 }
 let s: Store;
 
@@ -70,6 +72,8 @@ function serve(): () => void {
     const query = body.query ?? '';
     const variables = body.variables ?? {};
     s.requests.push({ query, variables });
+    const own = s.answer?.(query, variables) ?? null;
+    if (own !== null) return own;
     if (query.startsWith('mutation')) {
       s.beforeWrite?.(query, variables);
       return new Response(JSON.stringify({ data: query.includes('metafieldsDelete') ? remove(variables) : set(variables) }), { status: 200 });
@@ -297,6 +301,20 @@ describe('previewing a metafield run', () => {
     expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! })).toEqual({ ok: false, reason: 'wrong_phase' });
   });
 
+  it('halts for now, not for good, when the store answers a definition read with an error', async () => {
+    fill();
+    s.answer = (query) => query.includes('metafieldDefinitions') ? new Response(JSON.stringify({ errors: [{ message: 'Internal error' }] }), { status: 200 }) : null;
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('halted');
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.unavailable);
+    expect(ledger.metafieldTypesOf(id)).toBeNull();
+    // Once the store answers, the run goes on and binds.
+    s.answer = undefined;
+    expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.metafieldTypesOf(id)).toEqual({ delivery_date: 'date', material: 'single_line_text_field' });
+  });
+
   it('makes a product that is gone invalid, and reads the others', async () => {
     fill();
     const id = startedList();
@@ -399,6 +417,21 @@ describe('applying a metafield run, and taking it back', () => {
     await apply(id);
     expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.metafieldDefinitionRefused);
     expect(mutations()).toEqual([]);
+    expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 1 })).toEqual({ ok: false, reason: 'wrong_phase' });
+  });
+
+  it('halts for now, and blames no product, when the store answers a definition read in the apply with an error', async () => {
+    fill();
+    const id = await previewed();
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.answer = (query) => query.includes('metafieldDefinitions') ? new Response('not found', { status: 404 }) : null;
+    await apply(id);
+    expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.unavailable, conflicts: 0, failed: 0, applied: 0 });
+    expect(mutations()).toEqual([]);
+    s.answer = undefined;
+    expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 1 })).toMatchObject({ ok: true });
+    await apply(id);
+    expect(ledger.getStatus(id)).toMatchObject({ applied: 1 });
   });
 
   it('counts a field saved again since the preview, with the same value, as a conflict: the store refuses the stale digest', async () => {
@@ -409,6 +442,8 @@ describe('applying a metafield run, and taking it back', () => {
     await apply(id);
     expect(ledger.getStatus(id)).toMatchObject({ applied: 0, conflicts: 1 });
     expect(stored(10)).toEqual({ material: 'Cotton' });
+    // The set went out with the digest of the preview, and the store refused it.
+    expect(mutations().map((m) => m.variables['d1'])).toEqual([digest('a')]);
   });
 
   it('counts a field set since the preview as a conflict, and sends nothing to it', async () => {
@@ -458,7 +493,38 @@ describe('applying a metafield run, and taking it back', () => {
     expect(results[product(10)]).toBe('written');
   });
 
-  it('leaves a target whose set the store refused after its removal went through as one to check by hand', async () => {
+  it('counts a target whose write was not read back as a conflict in the undo, and takes back the others', async () => {
+    fill();
+    const id = await previewed();
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    await apply(id);
+    expect(ledger.confirmProbe(id)).toEqual({ ok: true });
+    expect(ledger.resume(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 2 })).toMatchObject({ ok: true });
+    // The read after the write to product 20 fails: the write stands, its digests are unknown.
+    let sent = false;
+    s.answer = (query, variables) => {
+      if (query.startsWith('mutation') && variables['o'] === product(20)) { sent = true; return null; }
+      return sent && !query.startsWith('mutation') && variables['id'] === product(20) ? new Response('busy', { status: 503 }) : null;
+    };
+    await apply(id);
+    s.answer = undefined;
+    expect(ledger.getStatus(id)).toMatchObject({ applied: 2 });
+    await undone(id);
+    expect(mutations().filter((m) => m.variables['o'] === product(20))).toEqual([]);
+    expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
+    expect(stored(10)).toEqual({ material: 'Cotton' });
+  });
+
+  it('takes a removal answer that names other fields than it asked to remove as no clear answer', async () => {
+    const id = await written();
+    s.answer = (query, variables) => query.includes('metafieldsDelete') && variables['o'] === product(20)
+      ? new Response(JSON.stringify({ data: { metafieldsDelete: { deletedMetafields: [{ ownerId: product(20), namespace: 'custom', key: 'other' }, null], userErrors: [] } } }), { status: 200 })
+      : null;
+    const undo = await undone(id);
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, sentUnknown: 1 });
+  });
+
+  it('leaves a target whose set the store refused after its removal went through as one to check by hand, and a resume as a conflict', async () => {
     const id = await written();
     s.beforeWrite = (query, variables) => {
       // Someone saves the material in the moment between the removal and the set.
@@ -467,5 +533,15 @@ describe('applying a metafield run, and taking it back', () => {
     const undo = await undone(id);
     expect(stored(10)).toEqual({ material: 'Wool' });
     expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, sentUnknown: 1, conflicts: 0 });
+    // A resume finds the removed field gone, not as the undo expects it: a conflict, left as it is,
+    // and no second set is sent.
+    s.beforeWrite = undefined;
+    s.requests.length = 0;
+    expect(ledger.getStatus(undo)!.phase).toBe('writing');
+    expect(ledger.resume(undo, { checksum: ledger.computeChecksum(undo)! })).toMatchObject({ ok: true });
+    await apply(undo, 'bulk_undo');
+    expect(mutations()).toEqual([]);
+    expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1 });
+    expect(stored(10)).toEqual({ material: 'Wool' });
   });
 });

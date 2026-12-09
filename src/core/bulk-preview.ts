@@ -659,7 +659,10 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         }
         const stop = haltFor(read);
         if (stop !== null) return halt(stop);
-        const binding = read.kind === 'ok' ? shopifyMetafieldDefinitionOf(read.value, key) : null;
+        // Only a clear answer without a fitting definition is final; any other answer says nothing
+        // about the definition, and the run can go on once the store answers.
+        if (read.kind !== 'ok') return halt(BULK_HALT_REASONS.unavailable);
+        const binding = shopifyMetafieldDefinitionOf(read.value, key);
         if (binding === null) return halt(BULK_HALT_REASONS.metafieldDefinitionRefused);
         bindings.push(binding);
       }

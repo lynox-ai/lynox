@@ -43,7 +43,7 @@ export function externalRunWriter(
       // Written with the types the run is bound to, from its own row, and the digests its grant holds.
       const types = ledger.metafieldTypesOf?.(run.id) ?? null;
       if (types === null || shopifyApply.metafields === undefined) return null;
-      const io = shopifyMetafieldTargetIo(client, endpoint, { writes: shopifyApply.writes, fields: shopifyApply.metafields.fields, types });
+      const io = shopifyMetafieldTargetIo(client, endpoint, { writes: shopifyApply.writes, fields: shopifyApply.metafields.fields, types, unguarded: shopifyApply.metafields.unguarded ?? [] });
       return externalWriter(client, { io, digestsOf: io.digestsOf, foundRemoved: io.foundRemoved, stopped });
     }
     const io = shopifyTargetIo(client, endpoint, shopifyApply.form);

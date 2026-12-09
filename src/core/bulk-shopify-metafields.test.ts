@@ -256,14 +256,16 @@ describe('a metafield run in the ledger', () => {
     const write = (n: number) => ({ form: 'shopify_product_metafields', op: 'set', gid: product(n), after: AFTER, types, digests: { 'metafield:custom.material': DIGEST_A, 'metafield:custom.delivery_date': null } });
     expect(ledger.shopifyApplyOf(id)).toEqual({
       form: 'shopify_product_metafields', reads: [product(1), product(2)], writes: [write(1), write(2)], markupRuleChanged: false,
-      metafields: { fields: ['metafield:custom.delivery_date', 'metafield:custom.material'] },
+      metafields: { fields: ['metafield:custom.delivery_date', 'metafield:custom.material'], unguarded: [] },
     });
   });
 
-  it('writes no target whose digest it did not read', () => {
+  it('writes no target whose digest it did not read, and names it as one without a guard', () => {
     const id = listed(AFTER, { 'metafield:custom.material': DIGEST_B });
     expect(ledger.bindMetafieldTypes(id, BINDINGS)).toBe(true);
-    expect(ledger.shopifyApplyOf(id)!.writes).toEqual([]);
+    const apply = ledger.shopifyApplyOf(id)!;
+    expect(apply.writes).toEqual([]);
+    expect(apply.metafields!.unguarded).toEqual([product(1), product(2)]);
   });
 
   it('writes no field the binding does not hold', () => {
