@@ -142,6 +142,11 @@ export function searxngPolicyRefusal(baseUrl: string, ctx: ToolContext | undefin
  */
 export interface PolicyRefusal { rule: 'https' | 'deny' | 'allowlist' | 'policy'; message: string }
 
+/** The code a SearXNG refused by policy is reported with: \`policy-<rule>\`, or \`policy\` for no named rule. */
+export function policyRefusalCode(refusal: PolicyRefusal): string {
+  return refusal.rule === 'policy' ? 'policy' : `policy-${refusal.rule}`;
+}
+
 function policyRefusal(url: string, ctx: ToolContext | undefined): PolicyRefusal | undefined {
   try {
     assertEgressAllowed(url, ctx);

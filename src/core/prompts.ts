@@ -175,10 +175,10 @@ function networkSettingsOwner(provisioned: boolean): string {
  */
 export function policyBlocksSearchPromptSuffix(provisioned: boolean, restartHelps = false): string {
   const cause = restartHelps
-    ? 'the network settings of this instance do not allow the search provider it started with, so every search ends with "Blocked: …". They allow another one, which lynox uses only after a restart'
+    ? 'the network settings of this instance do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which lynox uses only after a restart'
     : 'the network settings of this instance allow no search provider, so every search ends with "Blocked: …"';
   const restart = !restartHelps ? ''
-    : provisioned ? ' Only lynox can restart this hosted instance.' : ' Search works again after lynox restarts.';
+    : provisioned ? ' Search works again after lynox restarts this hosted instance, and only lynox can do that.' : ' Search works again after lynox restarts.';
   return `
 
 ## Web search is blocked by the network settings of this instance

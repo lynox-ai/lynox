@@ -1,6 +1,6 @@
 import type { ToolContext } from './tool-context.js';
 import type { LynoxUserConfig } from '../types/index.js';
-import { SearXNGProvider, duckDuckGoPolicyRefusal, searxngPolicyRefusal } from '../integrations/search/search-provider.js';
+import { SearXNGProvider, duckDuckGoPolicyRefusal, policyRefusalCode, searxngPolicyRefusal, searxngUrlProblem } from '../integrations/search/search-provider.js';
 import type { SearchProvider } from '../integrations/search/search-provider.js';
 import {
   NO_WEB_SEARCH_PROMPT_SUFFIX,
@@ -14,8 +14,8 @@ import {
  * Which web-search suffix a session's prompt gets:
  * - `policy-blocks-search`: the registered provider (SearXNG or the fallback) is refused by this
  *   instance's network settings for every search, so no search goes out; the way out is the network
- *   settings, not SearXNG. `restartHelps`: the settings allow the other provider, which lynox picks
- *   up only when it restarts.
+ *   settings, not SearXNG. `restartHelps`: the settings allow a provider a restart would register
+ *   (the SearXNG a restart would use, or the fallback), which lynox picks up only when it restarts.
  * - `fallback-searxng-refused`: the boot refused the SearXNG URL by an egress rule, a rule still
  *   refuses it, and the fallback searches; `rule` is that rule's code (`policy-https`,
  *   `policy-allowlist`, `policy-deny`, `policy`).
@@ -42,20 +42,24 @@ export function webSearchPromptCase(
   provider: SearchProvider | null,
   searxngUrl: string | null,
 ): WebSearchPromptCase | null {
+  const ddgRefused = duckDuckGoPolicyRefusal(ctx) !== undefined;
+  // The SearXNG a restart would use, and whether the settings allow it now. A URL the boot would
+  // refuse for itself (not by policy) is not used, and is not read against the policy either.
+  const restartUrl = searxngUrl !== null && searxngUrlProblem(searxngUrl) === undefined ? searxngUrl : null;
+  const restartRefusal = restartUrl === null ? undefined : searxngPolicyRefusal(restartUrl, ctx);
+  const restartSearxngAllowed = restartUrl !== null && restartRefusal === undefined;
   if (status === 'configured') {
     // Only SearXNG is registered: a policy that refuses it now leaves no search until a restart
-    // registers the fallback instead.
+    // registers a provider the settings allow, the SearXNG a restart would use or the fallback.
     if (!(provider instanceof SearXNGProvider) || searxngPolicyRefusal(provider.baseUrl, ctx) === undefined) return null;
-    return { kind: 'policy-blocks-search', restartHelps: duckDuckGoPolicyRefusal(ctx) === undefined };
+    return { kind: 'policy-blocks-search', restartHelps: !ddgRefused || restartSearxngAllowed };
   }
   if (status === 'none') return { kind: 'none' };
-  // A SearXNG the boot refused by policy, judged at the URL a restart would use; none when it is gone.
-  const url = bootRefusal !== null && bootRefusal.code.startsWith('policy') ? searxngUrl : null;
-  const refusal = url === null ? undefined : searxngPolicyRefusal(url, ctx);
-  if (duckDuckGoPolicyRefusal(ctx) !== undefined) return { kind: 'policy-blocks-search', restartHelps: url !== null && refusal === undefined };
-  if (url === null) return { kind: 'fallback' };
-  if (refusal === undefined) return { kind: 'fallback-searxng-after-restart' };
-  return { kind: 'fallback-searxng-refused', rule: refusal.rule === 'policy' ? 'policy' : `policy-${refusal.rule}` };
+  if (ddgRefused) return { kind: 'policy-blocks-search', restartHelps: restartSearxngAllowed };
+  // The fallback searches. Its text names SearXNG only where the boot refused it by policy.
+  if (bootRefusal === null || !bootRefusal.code.startsWith('policy') || restartUrl === null) return { kind: 'fallback' };
+  if (restartRefusal === undefined) return { kind: 'fallback-searxng-after-restart' };
+  return { kind: 'fallback-searxng-refused', rule: policyRefusalCode(restartRefusal) };
 }
 
 /** The suffix for a case; every kind has one, so a new kind cannot go without. */
@@ -86,7 +90,8 @@ export interface WebSearchState {
 /** The web-search suffix of a session's prompt, from the engine's state and the policy of the moment. */
 export function webSearchPromptSuffixFor(engine: WebSearchState, provisioned: boolean): string {
   // The URL a restart would use, in the engine's order (`_initIntegrations`): env, then config.
-  const searxngUrl = process.env['SEARXNG_URL'] ?? engine.getUserConfig().searxng_url ?? null;
+  // An empty env value is no URL, as for the engine.
+  const searxngUrl = (process.env['SEARXNG_URL'] ?? engine.getUserConfig().searxng_url) || null;
   const searchCase = webSearchPromptCase(
     engine.getWebSearchStatus(), engine.getSearxngBootRefusal(), engine.getToolContext(), engine.getSearchProvider(), searxngUrl,
   );
