@@ -1157,6 +1157,60 @@ describe('a stop while the message waits, outside an open wait', () => {
 		expect(go.stoppedByUser, 'its own message is marked stopped').toBe(true);
 		expect(store.getMessages().map((m) => m.content), 'nothing is removed from the list').toEqual(['zero', 'fine', 'go']);
 	});
+
+	it('a stop after a message before it was removed marks its own message, not what moved to its place', async () => {
+		saveThread([{ role: 'user', content: 'held one', held: true, turnKey: KEY_B, createdAt: '2026-01-01T00:00:00Z' }]);
+		serve((url) => (url.endsWith('/run') ? json({ error: 'A run is already in progress for this session' }, 409) : undefined));
+		await store.resumeThread('t1');
+		await settle();
+		const held = store.getMessages().find((m) => m.content === 'held one');
+		expect(held, 'positive control: the held message is before the waiting one').toBeDefined();
+		void store.sendMessage('go');
+		await wait(300);
+		await settle();
+		store.removeHeldMessage(held!);
+		await settle();
+		const go = store.getMessages().find((m) => m.content === 'go');
+		expect(go, 'positive control: the waiting message stays').toBeDefined();
+		await store.abortRun();
+		await settle();
+		expect(go!.failed, 'its own message is failed').toBe(true);
+		expect(go!.stoppedByUser, 'its own message is marked stopped').toBe(true);
+	});
+
+	it('a stop after a newer turn started in the thread opened again leaves the older waiting message unmarked', async () => {
+		let first: string | undefined;
+		const body = new ReadableStream<Uint8Array>({ start() { /* the newer turn streams until stopped */ } });
+		serve((url, _n, init) => {
+			if (!url.endsWith('/run')) return undefined;
+			const key = typeof init?.body === 'string' ? (JSON.parse(init.body) as { client_key?: string }).client_key : undefined;
+			first ??= key;
+			if (key === first) return json({ error: 'A run is already in progress for this session' }, 409);
+			return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		});
+		void store.sendMessage('go');
+		await wait(300);
+		await settle();
+		const key = users()[0]!.turnKey;
+		transcript = { messages: [{ role: 'user', content: 'go', client_key: key }], activeRun: null };
+		await store.resumeThread('t2');
+		await settle();
+		await store.resumeThread('t1');
+		await settle();
+		void store.sendMessage('next');
+		await settle();
+		expect(store.getIsStreaming(), 'positive control: the newer turn streams').toBe(true);
+		await store.abortRun();
+		await settle();
+		const posts = runPosts();
+		await wait(3400);
+		await settle();
+		expect(runPosts(), 'positive control: the older poll ended with the stop').toBe(posts);
+		const go = store.getMessages().find((m) => m.content === 'go');
+		expect(go, 'positive control: the older message is in the list').toBeDefined();
+		expect(go!.failed, 'the older turn does not mark it failed').toBeFalsy();
+		expect(go!.stoppedByUser, 'the older turn does not mark it stopped').toBeFalsy();
+	});
 });
 
 describe('where a streaming run writes', () => {
