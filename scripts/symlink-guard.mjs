@@ -17,8 +17,8 @@
 // tree that needs `..` is refused too; neither repository has one.
 //
 // That reasoning assumes the base holds no such link, which is true of main (no link at all) and
-// stays true because this job reads every pull request and every push to main. A link on a base
-// that is not main, and that no pull request read, is not seen.
+// stays true because this job reads, for every pull request, each commit its head adds to main,
+// whatever branch it targets, and every push to main.
 //
 // Every commit, not the net diff: a link added and removed again on the branch is still in the
 // branch's history, and a pull request shows that history. A merge counts only for what differs
