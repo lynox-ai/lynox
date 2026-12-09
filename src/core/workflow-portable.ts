@@ -26,6 +26,7 @@ import { stripUntrustedSeparators } from './sanitize.js';
 import { detectInjectionAttempt } from './data-boundary.js';
 import { SECRET_REF_PATTERN, isInfraSecret } from './secret-store.js';
 import { isOverbroadHostPattern } from './glob.js';
+import { calendarTargets, documentTargets } from './send-target.js';
 
 /**
  * Version of the SHARE ENVELOPE shape itself — the outer container
@@ -211,6 +212,8 @@ export interface PortableImportResult {
   /** True when the inbound contract requested a match-(nearly)-anything host
    *  grant (fleet-wide egress intent) — a caution signal for the consent surface. */
   inboundContractOverbroad: boolean;
+  /** How many fixed targets of the inbound contract were not in ID form, so not shown. */
+  inboundTargetsUnshown: number;
   /** True when the sanitised prose still resembles a prompt-injection payload —
    *  surfaced as a caution in the consent step (the block echo is independently
    *  scanned by `scanToolResult`). */
@@ -228,6 +231,15 @@ const EnvelopeSchema = z.object({
 
 /** The methods a portable contract may name, the same six the `http_request` schema offers; which of them only read is answered by `isReadMethod` (core/outbound-write.ts), never by this list. */
 const HTTP_METHOD_VALUES = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'] as const;
+
+/** A spreadsheet ID in its one form (`send-target.ts`). */
+function isDocumentId(id: string): boolean {
+  try { return documentTargets(id).length === 1; } catch { return false; }
+}
+/** A calendar ID in its normal form, never `primary` (`send-target.ts`). */
+function isCalendarId(id: string): boolean {
+  try { return calendarTargets(id)[0]?.value === id; } catch { return false; }
+}
 
 /** Best-effort shape of an inbound contract — parsed for the consent render only
  *  (never stored), so it is lenient: a malformed contract does not fail the
@@ -251,9 +263,10 @@ const InboundContractSchema = z.object({
     .default({}),
   // Fixed spreadsheets and calendars a reviewed grant named: rendered so the consent says they were
   // requested too, never imported.
+  // Short and few: a grant names at most a handful, each an ID; only IDs in ID form are shown.
   targets: z.object({
-    documents: z.array(z.string().max(IMPORT_CAP.generic)).max(64).default([]),
-    calendars: z.array(z.string().max(IMPORT_CAP.generic)).max(64).default([]),
+    documents: z.array(z.string().max(254)).max(10).default([]),
+    calendars: z.array(z.string().max(254)).max(10).default([]),
   }).optional(),
 });
 
@@ -486,6 +499,7 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
   // A3 — parse the inbound contract best-effort for the consent render (never stored).
   let inboundContract: CapabilityContract | undefined;
   let inboundContractOverbroad = false;
+  let inboundTargetsUnshown = 0;
   if (c.capabilityContract !== undefined) {
     const parsedContract = InboundContractSchema.safeParse(c.capabilityContract);
     if (parsedContract.success) {
@@ -499,8 +513,12 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
         ...raw,
         hostPatterns: raw.hostPatterns.map(sanitiseProse),
         pathPatterns: raw.pathPatterns.map(sanitiseProse),
-        ...(raw.targets !== undefined ? { targets: { documents: raw.targets.documents.map(sanitiseProse), calendars: raw.targets.calendars.map(sanitiseProse) } } : {}),
+        ...(raw.targets !== undefined ? { targets: { documents: raw.targets.documents.filter(isDocumentId), calendars: raw.targets.calendars.filter(isCalendarId) } } : {}),
       };
+      // Text in the place of an ID is the sender's words, not an ID: never echoed, only counted.
+      if (raw.targets !== undefined) {
+        inboundTargetsUnshown = raw.targets.documents.filter((id) => !isDocumentId(id)).length + raw.targets.calendars.filter((id) => !isCalendarId(id)).length;
+      }
     } else {
       // An unreadable contract cannot be rendered truthfully; flag over-broad so
       // the consent step warns rather than silently omitting an unknown grant.
@@ -534,6 +552,7 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
     content,
     inboundContract,
     inboundContractOverbroad,
+    inboundTargetsUnshown,
     injectionFlagged,
     secretRefs,
   };

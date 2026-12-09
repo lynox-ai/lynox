@@ -89,7 +89,7 @@ describe('resolving fixed targets for the grant dialog', () => {
   });
 
   it('refuses an owned calendar shared so that someone else reads its events, and one whose sharing cannot be read', async () => {
-    for (const rule of [{ role: 'reader', scope: { type: 'user', value: 'other@example.invalid' } }, { role: 'writer', scope: { type: 'group', value: 'team@example.invalid' } }, { role: 'reader', scope: { type: 'default' } }, { role: 'owner', scope: { type: 'domain', value: 'example.invalid' } }]) {
+    for (const rule of [{ role: 'reader', scope: { type: 'user', value: 'other@example.invalid' } }, { role: 'writer', scope: { type: 'group', value: 'team@example.invalid' } }, { role: 'reader', scope: { type: 'default' } }, { role: 'owner', scope: { type: 'domain', value: 'example.invalid' } }, { role: 'commenter', scope: { type: 'user', value: 'other@example.invalid' } }, { role: 7, scope: { type: 'user', value: 'other@example.invalid' } }, { scope: { type: 'default' } }]) {
       const { fetch } = answering({ [LIST]: { body: ownCal }, [ACL]: { body: { items: [...ownAcl.items, rule] } } });
       expect(await resolveContractTargets(auth, { documents: [], calendars: [CAL] }, fetch), JSON.stringify(rule)).toEqual({ ok: false, error: 'Calendar #1 is shared with others. Only a calendar no one else can read can be named.' });
     }

@@ -2858,9 +2858,11 @@ describe('LynoxHTTPApi', () => {
               expect(token.status).toBe(403);
               type Resolver = Parameters<typeof api.setPrincipalResolverForTesting>[0];
               const resolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
+              // A mandate in a browser session: the session check alone would let it through, so
+              // the refusal is the owner check's.
               api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' }));
               try {
-                expect((await jsonFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body })).status).toBe(403);
+                expect((await ownerSessionFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body })).status).toBe(403);
               } finally {
                 api.setPrincipalResolverForTesting(resolver);
               }

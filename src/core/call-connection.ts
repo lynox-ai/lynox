@@ -117,8 +117,6 @@ export interface CallSlot {
   /** The fixed contract target the agent lifted this call's guard rule for (`ToolEntry.contractTargetOf`).
    *  Only the slot the agent built for this call carries it. */
   liftedTarget?: SendTarget | undefined;
-  /** The accepted grant whose contract names {@link liftedTarget}; set with it. */
-  liftedGrantId?: string | undefined;
   /** Set by {@link noteCallFiled} when this call's filing settled, either way. */
   filed?: CallFiled | undefined;
   /** Who makes this call, for the rows a write inside the instance leaves (`instance-trail.ts`):
@@ -202,9 +200,7 @@ export interface CallFiled {
  */
 export interface GrantLift {
   grantId: string;
-  /** `target`: a write to a fixed file or calendar the grant names, set by the tool's handler
-   *  after it checked the call against that target (`noteTargetLift`). */
-  entry: 'v1' | 'target';
+  entry: 'v1';
 }
 
 const slotStorage = new AsyncLocalStorage<CallSlot>();
@@ -251,14 +247,6 @@ export function noteOwnStopSentence(): void {
 /** How many calls of the current batch are this same call, itself included; 1 outside a slot. */
 export function currentCallTwins(): number {
   return slotStorage.getStore()?.twins ?? 1;
-}
-
-/** Mark the current call as a write a fixed target of the grant let through: called by the tool's
- *  handler once it checked the call against the lifted target. Outside a slot, or without a lift
- *  and its grant, a no-op. */
-export function noteTargetLift(): void {
-  const slot = slotStorage.getStore();
-  if (slot?.liftedTarget !== undefined && slot.liftedGrantId !== undefined) slot.grantLift = { grantId: slot.liftedGrantId, entry: 'target' };
 }
 
 /** The contract target the agent lifted the current call's guard rule for; undefined outside a slot or without a lift. */

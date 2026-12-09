@@ -1,5 +1,5 @@
 import type { ToolEntry, IAgent, PromptText } from '../../types/index.js';
-import { currentCallLiftedTarget, currentCallSignal, currentCallTargetOrigin, noteTargetLift } from '../../core/call-connection.js';
+import { currentCallLiftedTarget, currentCallSignal, currentCallTargetOrigin } from '../../core/call-connection.js';
 import { heldTargets, originAsk, originDenied, originRefusedMandate, originRefusedUnattended, originUnreadable, type OriginTargets, type SendOrigin } from '../../core/origin-notices.js';
 import { noticeLanguage } from '../../core/notice-language.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../core/prompt-store.js';
@@ -343,8 +343,6 @@ export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<
             return 'Error: this event does not match the calendar named in the workflow\'s grant, and nothing was created.';
           }
           unasked = true;
-          // The run's record names the grant that let this event through.
-          noteTargetLift();
         }
 
         // Confirmation — fail-safe: block if no prompt available

@@ -16,7 +16,7 @@ import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
 import { namedTarget, withoutAddresses } from '../../core/audit-log.js';
 import { documentTargets, UnknownSendTargetError, type SendTarget } from '../../core/send-target.js';
-import { currentCallLiftedTarget, noteTargetLift } from '../../core/call-connection.js';
+import { currentCallLiftedTarget } from '../../core/call-connection.js';
 import { isOwnerPrincipal } from '../../core/request-principal.js';
 
 // === Types ===
@@ -504,8 +504,6 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
             return 'Error: this write does not match the file named in the workflow\'s grant, and nothing was written.';
           }
           asPlainText = true;
-          // The run's record names the grant that let this write through.
-          noteTargetLift();
         }
 
         // Confirmation for destructive actions — fail-safe: block if no prompt available

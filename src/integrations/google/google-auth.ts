@@ -38,7 +38,8 @@ interface TokenData {
    * Absent means UNKNOWN, not "no account": grants made before Stage 1
    * requested those scopes carry nothing, and the card names the connection
    * without an address rather than showing an empty one. Nothing may key on
-   * it — addresses change and differ in case and dots for one mailbox.
+   * it to grant something — addresses change and differ in case and dots for one
+   * mailbox. Its readers fail closed: an absent or stale address only refuses.
    */
   email?: string;
   /**
@@ -807,8 +808,10 @@ export class GoogleAuth {
 
   /**
    * The Google account of the stored user grant, as read at consent; undefined when unknown or none.
-   * Its one reader masks calendar ids in the instance log by it, and fails closed: a stale or
-   * absent address only hides the own calendar's id too.
+   * Two readers, both failing closed: the instance log masks calendar ids by it (a stale or absent
+   * address only hides the own calendar's id too), and a fixed calendar target counts as the
+   * account's own only when its data owner is this address (`contract-targets.ts`; a stale or
+   * absent address only refuses the calendar).
    */
   get grantEmail(): string | undefined { return this.tokenData?.email; }
 

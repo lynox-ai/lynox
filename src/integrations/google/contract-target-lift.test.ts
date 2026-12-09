@@ -24,6 +24,11 @@ import { Agent } from '../../core/agent.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
 import { runInCallSlot } from '../../core/call-connection.js';
 import { withGrantId, type CapabilityContract } from '../../types/capability-contract.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { RunHistory } from '../../core/run-history.js';
+import type { GrantLift } from '../../core/call-connection.js';
 import { isDangerousDetailed } from '../../tools/permission-guard.js';
 import { createSheetsTool, liftableSheetsTarget } from './google-sheets.js';
 import { createCalendarTool, liftableCalendarTarget } from './google-calendar.js';
@@ -101,25 +106,30 @@ describe('a Sheets write to a fixed contract target in the workflow run', () => 
     expect(sent).toEqual([{ method: 'PUT', url: `https://sheets.googleapis.com/v4/spreadsheets/${SHEET}/values/${encodeURIComponent('A1:B1')}?valueInputOption=RAW` }]);
   });
 
-  it('names the grant that let it through in the run\'s record, and records no guard block for it', async () => {
+  it('records no guard block for it, and the run\'s ledger keeps its row', async () => {
     const { channels } = await import('../../core/observability.js');
     const blocks: unknown[] = [];
     const listener = (m: unknown): void => { blocks.push(m); };
     channels.guardBlock.subscribe(listener);
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-lift-ledger-'));
+    const history = new RunHistory(join(dir, 'history.db'));
     try {
       const agent = runAgent(runContract);
       const events: Array<Record<string, unknown>> = [];
       (agent as unknown as { onStream: (e: Record<string, unknown>) => Promise<void> }).onStream = async (e) => { events.push(e); };
       const result = await call(agent, 'google_sheets', write(SHEET));
       expect(result.is_error).not.toBe(true);
-      expect(events.find((e) => e['type'] === 'tool_result')?.['grant']).toEqual({ grantId: 'grant-1', entry: 'target' });
       expect(blocks).toEqual([]);
-      // CONTROL: a call the handler refuses after the lift carries no mark.
-      events.length = 0;
-      await call(agent, 'google_sheets', { action: 'format', spreadsheet_id: SHEET, format_requests: [] });
-      expect(events.find((e) => e['type'] === 'tool_result')?.['grant']).toBeUndefined();
+      // The row the runner writes from the call's event (`runner.ts`, `insertToolCall`), with the
+      // lift the event carries: a value the ledger does not accept would lose the row silently.
+      const done = events.find((e) => e['type'] === 'tool_result')!;
+      const runId = history.insertRun({ taskText: 't', modelTier: 'balanced', modelId: 'm' });
+      history.insertToolCall({ runId, toolName: 'google_sheets', inputJson: '{}', outputJson: '', durationMs: 1, sequenceOrder: 0, isError: false, lift: done['grant'] as GrantLift | undefined });
+      expect(history.getRunToolCalls(runId).map((r) => r.tool_name)).toEqual(['google_sheets']);
     } finally {
       channels.guardBlock.unsubscribe(listener);
+      history.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

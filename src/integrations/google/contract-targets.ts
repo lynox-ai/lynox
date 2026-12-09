@@ -91,10 +91,10 @@ export async function resolveContractTargets(auth: GoogleAuth, targets: Contract
     if (!acl.ok) return { ok: false, error: `${place}: who it is shared with cannot be read (${String(acl.status)}).` };
     const rules = await acl.json() as { items?: unknown; nextPageToken?: unknown };
     if (!Array.isArray(rules.items) || rules.nextPageToken !== undefined) return { ok: false, error: `${place}: who it is shared with cannot be read.` };
-    // A rule that lets anyone but the account read event text (`reader`, `writer`, `owner`);
-    // `freeBusyReader` and `none` show no text.
+    // Anyone but the account may hold only a role that shows no event text (`freeBusyReader`,
+    // `none`); any other role, one Google adds later or one that is not a string, counts as shared.
     const self = new Set([ownerAddress, id, ...(account !== undefined ? [account] : [])]);
-    const sharedWith = (rules.items as AclRule[]).some((r) => (r.role === 'reader' || r.role === 'writer' || r.role === 'owner')
+    const sharedWith = (rules.items as AclRule[]).some((r) => r.role !== 'freeBusyReader' && r.role !== 'none'
       && !(r.scope?.type === 'user' && typeof r.scope.value === 'string' && self.has(r.scope.value.toLowerCase())));
     if (sharedWith) return { ok: false, error: `${place} is shared with others. Only a calendar no one else can read can be named.` };
     rows.push({ kind: 'calendar', id, name: shown(cal.summary), owner: shown(ownerAddress) });

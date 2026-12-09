@@ -31,6 +31,7 @@ function renderConsent(
   meta: {
     inboundContract: { httpMethods: string[]; hostPatterns: string[]; targets?: { documents: string[]; calendars: string[] } | undefined } | undefined;
     inboundContractOverbroad: boolean;
+    inboundTargetsUnshown: number;
     injectionFlagged: boolean;
     secretRefs: string[];
   },
@@ -62,10 +63,12 @@ function renderConsent(
         `Those grants were NOT imported — it runs with no unattended write access until you ` +
         `explicitly re-grant them.`,
     );
+    // Only IDs in ID form are named; anything else in their place is counted, never echoed.
     const named = meta.inboundContract.targets;
-    if (named !== undefined && named.documents.length + named.calendars.length > 0) {
-      const ids = [...named.documents.map((id) => `spreadsheet ${oneLine(id)}`), ...named.calendars.map((id) => `calendar ${oneLine(id)}`)].join(', ');
-      lines.push(`It also named fixed targets to write to without asking: ${ids}. Those were NOT imported either.`);
+    const ids = named === undefined ? [] : [...named.documents.map((id) => `spreadsheet ${id}`), ...named.calendars.map((id) => `calendar ${id}`)];
+    if (ids.length + meta.inboundTargetsUnshown > 0) {
+      const unshown = meta.inboundTargetsUnshown > 0 ? `${ids.length > 0 ? ', and ' : ''}${String(meta.inboundTargetsUnshown)} more not in the form of an ID` : '';
+      lines.push(`It also named fixed targets to write to without asking: ${ids.join(', ')}${unshown}. Those were NOT imported either.`);
     }
     if (meta.inboundContractOverbroad) {
       lines.push(
@@ -225,6 +228,7 @@ export const importWorkflowTool: ToolEntry<ImportWorkflowInput> = {
           }
         : undefined,
       inboundContractOverbroad: result.inboundContractOverbroad,
+      inboundTargetsUnshown: result.inboundTargetsUnshown,
       injectionFlagged: result.injectionFlagged,
       secretRefs: result.secretRefs,
     });

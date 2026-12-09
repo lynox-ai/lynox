@@ -6092,7 +6092,7 @@ export class Agent implements IAgent {
     // same sources as the outward trail above (`instance-trail.ts`).
     const callSlot: CallSlot = {
       abort: new AbortController(), twins: this._batchTwins?.get(tc) ?? 1, ...(filingCall ? { filing: true } : {}),
-      ...(liftedTarget !== undefined ? { liftedTarget, liftedGrantId: grantIdOf(this.capabilityContract) } : {}),
+      ...(liftedTarget !== undefined ? { liftedTarget } : {}),
       ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
       // The mask this call's result passes, for a text the handler builds from its input.
       mask: (text: string) => this._maskCallText(text),
