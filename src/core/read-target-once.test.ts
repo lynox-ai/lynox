@@ -291,7 +291,7 @@ describe('without a workspace, read_file reads only a regular file by its resolv
     setup(false);
     symlinkSync(join(away, 'gone.txt'), join(away, 'notes.txt'));
     const refused = readFileTool.handler({ path: join(away, 'notes.txt') }, agent);
-    await expect(refused).rejects.toThrow('notes.txt is a link that cannot be followed to anything read_file can reach; nothing was read.');
+    await expect(refused).rejects.toThrow('notes.txt is a link that leads to nothing read_file can reach; nothing was read. Ask the user where the file is.');
     await expect(readFileTool.handler({ path: join(away, 'notes.txt') }, agent)).rejects.not.toThrow('while the file was being read');
   });
 
@@ -299,7 +299,7 @@ describe('without a workspace, read_file reads only a regular file by its resolv
     setup(false);
     symlinkSync(join(away, 'gone'), join(away, 'dir'));
     const refused = readFileTool.handler({ path: join(away, 'dir', 'x.txt') }, agent);
-    await expect(refused).rejects.toThrow(`${join(away, 'dir')} is a link that cannot be followed to anything read_file can reach; nothing was read.`);
+    await expect(refused).rejects.toThrow(`${join(away, 'dir')} is a link that leads to nothing read_file can reach; nothing was read. Ask the user where the file is.`);
     await expect(readFileTool.handler({ path: join(away, 'dir', 'x.txt') }, agent)).rejects.not.toThrow('while the file was being read');
   });
 

@@ -416,7 +416,7 @@ function cliReadTarget(rawPath: string): string {
   // A link that cannot be followed: said as such, not as a link set while the file was read.
   const unfollowable = unfollowableLinkOnWay(resolved);
   if (unfollowable !== null) {
-    throw new Error(`${unfollowable} is a link that cannot be followed to anything read_file can reach; nothing was read.`);
+    throw new Error(`${unfollowable} is a link that leads to nothing read_file can reach; nothing was read. Ask the user where the file is.`);
   }
   let isLink = false;
   try {
