@@ -28,6 +28,9 @@ const NOT_IDENTIFYING = new Set([
   'limit', 'offset', 'before', 'since', 'fromSeq', 'days', 'dateFrom', 'dateTo', 'tzOffsetMin', 'window',
   // Filters over a list: what kind, not which one.
   'status', 'type', 'stage', 'bucket', 'model', 'includeArchived', 'snoozedOnly', 'hidden', 'reveal', 'view',
+  // A bulk run's spread line: which line and which of its two groups, and the digest of the
+  // result the page is bound to (a hash over the hosts, naming no object).
+  'kind', 'group', 'digest',
   // A bulk run's targets: only the ones its plan changes, a flag.
   'changed',
   // How much of each listed item to send: the backup list's per-file entries.

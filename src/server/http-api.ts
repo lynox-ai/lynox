@@ -11843,18 +11843,16 @@ export class LynoxHTTPApi {
       const status = ledger.getStatus(params['id']!);
       if (!status) { errorResponse(res, 404, 'Bulk run not found.'); return; }
       const url = new URL(req.url ?? '/', 'http://localhost');
-      const q = (name: string): string | null => url.searchParams.get(name);
-      const whole = (name: string, fallback: number): number | null => {
-        const raw = q(name);
+      const whole = (raw: string | null, fallback: number): number | null => {
         if (raw === null) return fallback;
         const v = Number(raw);
         return /^\d+$/u.test(raw) && Number.isSafeInteger(v) ? v : null;
       };
-      const kind = q('kind');
-      const group = q('group');
-      const offset = whole('offset', 0);
-      const limit = whole('limit', SPREAD_PAGE);
-      const digest = q('digest');
+      const kind = url.searchParams.get('kind');
+      const group = url.searchParams.get('group');
+      const offset = whole(url.searchParams.get('offset'), 0);
+      const limit = whole(url.searchParams.get('limit'), SPREAD_PAGE);
+      const digest = url.searchParams.get('digest');
       if ((kind !== 'link' && kind !== 'email') || (group !== 'marked' && group !== 'others')
         || offset === null || limit === null || limit < 1 || limit > SPREAD_PAGE || digest === null || digest === '') {
         errorResponse(res, 400, 'Invalid request.'); return;
