@@ -16701,7 +16701,7 @@ export class LynoxHTTPApi {
         try {
           scan = scanDataDir(dataDir, { acknowledged: new Set(acknowledged.map(a => a.name)), ...(wsErasure === undefined ? {} : { workspace: wsErasure }) });
         } catch (err) {
-          process.stderr.write(`⚠ /api/data: data dir scan failed: ${err instanceof Error ? err.message : String(err)}\n`);
+          process.stderr.write(`⚠ /api/data: data dir scan failed: ${processErrorText(err)}\n`);
           jsonResponse(res, 500, { deleted: false, failed: ['data_dir#scan'], error: 'Erasure incomplete — the data directory could not be read, so nothing was erased' });
           return;
         }
@@ -16801,7 +16801,9 @@ export class LynoxHTTPApi {
         // `logKey` is what the log line names in place of `key`: on an instance with an
         // exact connection a per-item key names the item by its place, not by its name
         // (`attemptEach`), because the model chooses collection names there. The body
-        // keeps the name; it goes to the owner.
+        // keeps the name; it goes to the owner. A `data_dir:` or `backups:` key keeps
+        // its name: those are top-level entries of the data dir, which lynox names and
+        // the model's file tools cannot reach.
         const noted = new Set<string>();
         const note = (key: string, err: unknown, list: string[] = failed, logKey: string = key): void => {
           if (noted.has(key)) return;

@@ -23333,7 +23333,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
     });
 
     describe('the wipe log line names a failed item', () => {
-      const wipeWithFailures = async (): Promise<{ lines: string[]; failed: string[] }> => {
+      const wipeWithFailures = async (): Promise<{ lines: string[]; all: string[]; failed: string[] }> => {
         const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
         try {
           let failed: string[] = [];
@@ -23354,8 +23354,8 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
             const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
             failed = (await res.json() as { failed: string[] }).failed;
           });
-          const lines = stderr.mock.calls.map(c => String(c[0])).filter(l => l.startsWith('⚠ /api/data: '));
-          return { lines, failed };
+          const all = stderr.mock.calls.map(c => String(c[0]));
+          return { lines: all.filter(l => l.startsWith('⚠ /api/data: ')), all, failed };
         } finally {
           stderr.mockRestore();
         }
@@ -23365,10 +23365,10 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
 
       it('on an instance with an exact connection, by its place: no collection or secret name reaches the log', async () => {
         reduceErrorTextForProcess();
-        const { lines, failed } = await wipeWithFailures();
+        const { lines, all, failed } = await wipeWithFailures();
         expect(lines).toContain('⚠ /api/data: datastore:#2 failed: Error\n');
         expect(lines).toContain('⚠ /api/data: secrets:#1 failed: Error\n');
-        expect(lines.join('')).not.toMatch(/acme-orders|ACME_SHOP/);
+        expect(all.join('')).not.toMatch(/acme-orders|ACME_SHOP/);
         // The answer goes to the owner and keeps the names.
         expect(failed).toEqual(expect.arrayContaining(['datastore:acme-orders', 'secrets:ACME_SHOP']));
       });
