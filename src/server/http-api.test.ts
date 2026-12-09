@@ -16518,7 +16518,7 @@ describe('LynoxHTTPApi', () => {
       // The last row on screen: still held, until the owner confirms having looked through them.
       const last = await mark(Array.from({ length: 51 }, (_, i) => i));
       expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, confirmed: false, confirmable: true, capped: true });
-      for (const bad of [{ confirmed: false }, { confirmed: 'true' }, { confirmed: true, confirmable: true, seqs: [0] }]) expect((await confirm(bad)).status).toBe(400);
+      for (const bad of [{ confirmed: false }, { confirmed: 'true' }, { confirmed: true, seqs: [0] }]) expect((await confirm(bad)).status).toBe(400);
       expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: true });
       const confirmed = await confirm({ confirmed: true });
       expect(confirmed.status).toBe(200);
@@ -16530,6 +16530,10 @@ describe('LynoxHTTPApi', () => {
       const over = await mark([4]);
       expect(over.status).toBe(409);
       expect(await over.json()).toMatchObject({ code: 'wrong_phase' });
+      // The confirmation is still taken once the run ended: the run can count, and it was so confirmed.
+      const ended = await confirm({ confirmed: true });
+      expect(ended.status).toBe(200);
+      expect(await ended.json()).toEqual({ marked: 0, seen: 51, judged: 51, confirmed: true, confirmable: true, capped: false });
       expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ seqs: [0] }) })).status).toBe(404);
       expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ confirmed: true }) })).status).toBe(404);
       // The refusal carries the engine's block, so the page can say how far the run may go.

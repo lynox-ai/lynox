@@ -139,7 +139,8 @@
 	}
 	// The owner's confirmation of having looked through the verdicts, offered once every row came on
 	// screen: what lets the run count as a first judged run. Rows on screen alone do not.
-	// The run whose confirmation is on its way: another run's box stays free meanwhile.
+	// The run whose confirmation is on its way: another run's box stays free meanwhile. The box is drawn
+	// anew for each run (`{#key run.id}`), so a tick on one run does not stay on the next.
 	let seenConfirming = $state<string | null>(null);
 	// Runs confirmed on this page: a load that left before the confirmation does not clear its box.
 	const seenConfirmedRuns = new Set<string>();
@@ -986,7 +987,7 @@
      through them; until an earlier judged run on this host and form was confirmed, the run goes to at
      most the first run's size. -->
 {#snippet judgeSeenLine()}{#if run?.judgeSeen}<p class="text-sm" data-testid="bulk-judge-seen">{tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{SENTENCE_GAP}{tf(run.judgeSeen.counts === true ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>
-{#if ownerActs && run.kind === 'apply' && run.judgeSeen.judged > 0}{#if seenConfirmed(run) || (run.judgeSeen.confirmable === true && run.judgeSeen.seen >= run.judgeSeen.judged)}<label class="flex gap-2 items-start text-sm" data-testid="bulk-seen-confirm"><input type="checkbox" class="mt-1" checked={seenConfirmed(run)} disabled={seenConfirmed(run) || seenConfirming === run.id} onchange={(e) => void confirmSeen(e.currentTarget)} /><span>{t('bulk.approve.seen_confirm')}</span></label>{:else if run.judgeSeen.confirmable === true && seenReports}<p class="text-sm text-text-subtle" data-testid="bulk-seen-confirm-pending">{t('bulk.approve.seen_confirm_pending')}</p>{/if}{/if}{#if seenConfirmNote !== null && seenConfirmNote.id === run.id}<p class="text-sm" data-testid="bulk-seen-confirm-note">{t(seenConfirmNote.key === 'failed' ? 'bulk.approve.seen_confirm_failed' : 'bulk.approve.seen_confirm_moot')}</p>{/if}{/if}{/snippet}
+{#if ownerActs && run.kind === 'apply' && run.judgeSeen.judged > 0}{#if seenConfirmed(run) || (run.judgeSeen.confirmable === true && run.judgeSeen.seen >= run.judgeSeen.judged)}{#key run.id}<label class="flex gap-2 items-start text-sm" data-testid="bulk-seen-confirm"><input type="checkbox" class="mt-1" checked={seenConfirmed(run)} disabled={seenConfirmed(run) || seenConfirming === run.id} onchange={(e) => void confirmSeen(e.currentTarget)} /><span>{t('bulk.approve.seen_confirm')}</span></label>{/key}{:else if run.judgeSeen.confirmable === true && seenReports}<p class="text-sm text-text-subtle" data-testid="bulk-seen-confirm-pending">{t('bulk.approve.seen_confirm_pending')}</p>{/if}{/if}{#if seenConfirmNote !== null && seenConfirmNote.id === run.id}<p class="text-sm" data-testid="bulk-seen-confirm-note">{t(seenConfirmNote.key === 'failed' ? 'bulk.approve.seen_confirm_failed' : 'bulk.approve.seen_confirm_moot')}</p>{/if}{/if}{/snippet}
 {#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
      spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“
@@ -1066,6 +1067,12 @@
 						<button type="button" class="{btnPlain} ml-1" onclick={() => onOpen(run!.undoneBy!.runId)}>{t('bulk.undone.open')}</button>
 					{/if}
 				</p>
+			{/if}
+			<!-- A run that ended, approved within the first run's size, not yet confirmed: the owner may still
+			     confirm having looked through its verdicts, so a run that wrote through quickly is no dead end.
+			     Once confirmed on this page, the box stays, set and locked. -->
+			{#if (run.phase === 'done' || run.phase === 'aborted') && run.judgeSeen && ((run.judgeSeen.confirmable === true && (run.judgeSeen.confirmed !== true || seenConfirmedRuns.has(run.id))) || seenConfirmNote?.id === run.id)}
+				<div class="space-y-2" data-testid="bulk-ended-seen">{@render judgeSeenLine()}</div>
 			{/if}
 
 			<dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">

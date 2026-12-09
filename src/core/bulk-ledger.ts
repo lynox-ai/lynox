@@ -421,7 +421,10 @@ const APPROVED_BEFORE_FIRST_RUN_RULE = -1;
 export const SEEN_PHASES: readonly BulkPhase[] = ['previewed', 'approved', 'writing'];
 /** The phases in which the owner may confirm having looked through a run's verdicts: those of
  *  {@link SEEN_PHASES}, and a run that ended (done or aborted), so a run that wrote through quickly
- *  is no dead end. An undone run is not confirmed any more; a deleted one is not found. */
+ *  after each of its rows came on screen is no dead end. Rows are only stamped in {@link SEEN_PHASES}:
+ *  a run that ended before each row came on screen is never confirmed, and the next run within the
+ *  first run's size is the way on. An undone run is not confirmed, and does not count once undone
+ *  ({@link BulkLedger.firstJudgedRunMissing}); a deleted one is not found. */
 const CONFIRM_PHASES: readonly BulkPhase[] = [...SEEN_PHASES, 'done', 'aborted'];
 /** Why a judged run may not go past {@link FIRST_JUDGED_RUN_MAX} targets: the kinds (resource
  *  paths, or a Shopify write form) on its host without such an earlier run. */
@@ -2508,6 +2511,8 @@ export class BulkLedger {
       // The same host by the query (`externalHostOf` reads it from `target_system` alone).
       if (theirs.method !== keys.method) continue;
       if (other.seen_confirmed_at === null) continue;
+      // Taken back: an undone run is no proof that its verdicts held, whatever was confirmed before.
+      if (other.phase === 'undone') continue;
       const seen = allSeen.get(other.id) as { judged: number; unseen: number | null };
       if (seen.judged === 0 || (seen.unseen ?? 0) !== 0) continue;
       for (const kind of theirs.kinds) covered.add(kind);
@@ -2540,7 +2545,7 @@ export class BulkLedger {
    */
   seenConfirmable(runId: string): boolean {
     const run = this.runRow(runId);
-    if (!run || !CONFIRM_PHASES.includes(run.phase)) return false;
+    if (!run || run.kind !== 'apply' || !CONFIRM_PHASES.includes(run.phase)) return false;
     return run.phase === 'previewed' ? run.first_approved_max === null : this.firstRunCounts(runId);
   }
 
@@ -2550,13 +2555,16 @@ export class BulkLedger {
    * screen ({@link markSeen}); once, the first time counts.
    */
   confirmSeen(runId: string, now: number = Date.now()): { ok: true } | { ok: false; reason: 'not_found' | 'wrong_phase' | 'not_all_seen' } {
-    const run = this.runRow(runId);
-    if (!run) return { ok: false, reason: 'not_found' };
-    if (!this.seenConfirmable(runId)) return { ok: false, reason: 'wrong_phase' };
-    const { seen, judged } = this.seenOf(runId);
-    if (judged === 0 || seen !== judged) return { ok: false, reason: 'not_all_seen' };
-    this.engineDb.getDb().prepare(`UPDATE bulk_runs SET seen_confirmed_at = ? WHERE id = ? AND seen_confirmed_at IS NULL`).run(now, runId);
-    return { ok: true };
+    // One transaction: the checks and the stamp see the same run, also beside another process.
+    return this.engineDb.getDb().transaction((): { ok: true } | { ok: false; reason: 'not_found' | 'wrong_phase' | 'not_all_seen' } => {
+      const run = this.runRow(runId);
+      if (!run) return { ok: false, reason: 'not_found' };
+      if (!this.seenConfirmable(runId)) return { ok: false, reason: 'wrong_phase' };
+      const { seen, judged } = this.seenOf(runId);
+      if (judged === 0 || seen !== judged) return { ok: false, reason: 'not_all_seen' };
+      this.engineDb.getDb().prepare(`UPDATE bulk_runs SET seen_confirmed_at = ? WHERE id = ? AND seen_confirmed_at IS NULL`).run(now, runId);
+      return { ok: true };
+    }).immediate();
   }
 
   /** Whether approving this run for all its targets would be held to {@link FIRST_JUDGED_RUN_MAX}

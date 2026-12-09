@@ -4531,14 +4531,25 @@ describe('the first judged run on a host and form', () => {
     expect(ledger.resume(runId, { checksum, maxTargets: 60 }).ok).toBe(true);
   });
 
-  it('counts an earlier run that was undone since', async () => {
+  it('does not count an earlier run that was undone since, though confirmed, and counts it again once it is back', async () => {
     const first = await judgedRun(50, s);
     expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
     expect(ledger.confirmSeen(first).ok).toBe(true);
     expect(approve(first).ok).toBe(true);
     engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone' WHERE id = ?`).run(first);
     const second = await judgedRun(60, s);
+    expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
+    // Its undo taken back in turn: the run stands again, and so does its confirmation.
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done' WHERE id = ?`).run(first);
     expect(approve(second).ok).toBe(true);
+  });
+
+  it('does not take the owner\'s confirmation of an undo', async () => {
+    const runId = await judgedRun(3, s);
+    expect(ledger.markSeen(runId, [0, 1, 2]).ok).toBe(true);
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET kind = 'undo' WHERE id = ?`).run(runId);
+    expect(ledger.seenConfirmable(runId)).toBe(false);
+    expect(ledger.confirmSeen(runId)).toEqual({ ok: false, reason: 'wrong_phase' });
   });
 
   it('names only the kinds an earlier run does not cover in a run that writes several', async () => {

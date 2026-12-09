@@ -107,6 +107,7 @@ beforeEach(() => {
 			if (u.endsWith('/seen') && seenFails > 0) { seenFails--; return reply({ error: 'engine English' }, 500); }
 			if (u.endsWith('/seen') && seenRefuse.length > 0) return reply({ error: 'engine English', code: 'wrong_phase' }, seenRefuse.shift()!);
 			if (u.endsWith('/seen') && (body as { confirmed?: boolean }).confirmed === true) {
+				if (seenConfirmRefuse !== null && seenConfirmRefuse.status === 0) throw new Error('network');
 				if (seenConfirmRefuse !== null) return reply({ error: 'engine English', code: seenConfirmRefuse.code }, seenConfirmRefuse.status);
 				const judgedAll = run.judgeSeen?.judged ?? 0;
 				return reply({ marked: 0, seen: judgedAll, judged: judgedAll, confirmed: true, confirmable: true, capped: false });
@@ -3180,7 +3181,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(1);
 	});
 
-	it('says once that a run which cannot count needs no confirmation, where the engine refuses it so, and offers no box then', async () => {
+	it('says that a run which cannot count needs no confirmation, where the engine refuses it so, and offers no box then', async () => {
 		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
 		seenConfirmRefuse = { status: 409, code: 'wrong_phase' };
 		await render();
@@ -3190,6 +3191,69 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await settle();
 		expect(confirmBox()).toBeNull();
 		expect(note()).toBe(t('bulk.approve.seen_confirm_moot'));
+	});
+
+	it('asks to tick the box again where the confirmation never left the page', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 0, code: '' };
+		await render();
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()!.checked).toBe(false);
+		expect(note()).toBe(t('bulk.approve.seen_confirm_failed'));
+	});
+
+	it('keeps another run\'s box free while one run\'s confirmation is on its way, and gives that answer to no other run', async () => {
+		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+		const state = { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true };
+		run = judged({ judgeSeen: { ...state } });
+		runsById['r2'] = judged({ id: 'r2', judgeRuleHash: 'h2', judgeSeen: { ...state } });
+		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: () => {} });
+		component = mount(BulkRunDetail, { target, props });
+		await settle();
+		let release = (): void => {};
+		holds['r1/seen'] = new Promise<void>((r) => { release = r; });
+		confirmBox()!.click();
+		await tick(); flushSync();
+		expect(confirmBox()!.disabled).toBe(true);
+		props.runId = 'r2';
+		await settle();
+		expect(confirmBox()!.disabled).toBe(false);
+		expect(confirmBox()!.checked).toBe(false);
+		delete holds['r1/seen'];
+		release();
+		await settle();
+		// The first run's answer does not land on the second.
+		expect(confirmBox()!.checked).toBe(false);
+		expect(confirmBox()!.disabled).toBe(false);
+		expect(note()).toBeUndefined();
+	});
+
+	it('offers a run that ended the box under its result, where it can count and is not confirmed, and keeps it set once confirmed', async () => {
+		const ended = (phase: 'done' | 'aborted', js: Partial<NonNullable<BulkRunDetailData['judgeSeen']>>): BulkRunDetailData =>
+			judged({ phase, applied: 3, maxTargets: 3, judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false, confirmed: false, confirmable: true, ...js } });
+		const block = (): Element | null => target.querySelector('[data-testid="bulk-ended-seen"]');
+		for (const phase of ['done', 'aborted'] as const) {
+			run = ended(phase, {});
+			await render();
+			expect(block(), phase).not.toBeNull();
+			expect(confirmBox()!.closest('[data-testid="bulk-ended-seen"]'), phase).not.toBeNull();
+			confirmBox()!.click();
+			await settle();
+			expect(confirmBox()!.checked, phase).toBe(true);
+			expect(confirmBox()!.disabled, phase).toBe(true);
+			if (component) unmount(component);
+			component = undefined;
+		}
+		// Confirmed before, or one that cannot count: nothing under the result.
+		for (const js of [{ confirmed: true }, { confirmable: false }]) {
+			run = ended('done', js);
+			await render();
+			expect(block()).toBeNull();
+			expect(confirmBox()).toBeNull();
+			if (component) unmount(component);
+			component = undefined;
+		}
 	});
 
 	it('offers neither the box nor the sentence about it on a run whose confirmation cannot count', async () => {
