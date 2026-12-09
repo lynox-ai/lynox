@@ -1083,8 +1083,16 @@ export const BULK_SENT_HEADERS: Readonly<Record<string, string>> = Object.freeze
 export function isOutboundEffectFieldWrite(
   url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
 ): boolean {
-  if (isReadMethod(method.toUpperCase())) return false;
-  return effectOfReading(readWriteRequest(url, body, headers)) !== null;
+  return outboundEffectOfWrite(url, method, body, headers) !== null;
+}
+
+/** What a write with `method` of `body` to `url` sets off, as {@link isOutboundEffectFieldWrite}
+ *  reads it, with the fixed text that says why; null for a read or a write that sets off nothing. */
+export function outboundEffectOfWrite(
+  url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
+): OutboundEffectHit | null {
+  if (isReadMethod(method.toUpperCase())) return null;
+  return effectOfReading(readWriteRequest(url, body, headers));
 }
 
 /**
@@ -1110,10 +1118,14 @@ interface WriteRequestReading {
   /** The path does not normalize cleanly ({@link normalizeWritePath}). */
   readonly ambiguous: boolean;
   /**
-   * Its route cannot be named here, and the request may reach WordPress: a path a server decodes
-   * once more or hands to a query parser, or a `rest_route` whose value is not read.
+   * What it does cannot be named here, for the reason {@link unclearWhy} gives: its route, where
+   * the request may reach WordPress (a path a server decodes once more or hands to a query parser,
+   * or a `rest_route` whose value is not read); the name of WooCommerce's legacy API in it; or a
+   * body declared as multipart that was not read in full, on any path.
    */
   readonly unclear: boolean;
+  /** Why it is {@link unclear}, or null. */
+  readonly unclearWhy: UnclearWhy | null;
   /** The field names it may set, lower case. */
   readonly fields: ReadonlySet<string>;
   /** A part of it was not read (too large, or too costly): every field of the table counts. */
@@ -1132,13 +1144,15 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|\/wc(?:-[a-z0-9
  * - fields: every query string a server may read ({@link urlQueryStrings}, {@link queryReadings}),
  *   each body reading as JSON (on a batch route the items of each list or object in it too), as a
  *   form and as multipart; a form, query or part name as PHP names it ({@link phpFieldNames});
- * - unclear: a path that does not normalize cleanly, or holds a character a query parser splits
- *   on once WordPress rewrites the path into `rest_route=` (`&`, `=`, `+`, `;`, a line break),
- *   and a `rest_route` whose value is not read (a multipart part, a query or body not read).
+ * - unclear, with its reason: where the request may reach WordPress, a path that does not
+ *   normalize cleanly, or holds a character a query parser splits on once WordPress rewrites the
+ *   path into `rest_route=` (`&`, `=`, `+`, `;`, a line break), and a `rest_route` whose value is
+ *   not read (a multipart part, a query or body not read); on any path, the name of WooCommerce's
+ *   legacy API ({@link namesLegacyApi}), and a body declared as multipart not read in full.
  */
 export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, fields: new Set(), everyField: true }; }
+  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   let decoded: string;
   try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
@@ -1146,8 +1160,8 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   let everyField = false;
   // A part not read may name a `rest_route`; it counts where the request may reach WordPress.
   let routeUnread = false;
-  // A part not read in a body declared as multipart, which a server parses as such, may name any
-  // field, on any path.
+  // A body declared as multipart, which a server parses as such, that was not read in full (too
+  // large, or a part not read) may name any field, on any path.
   let partUnread = false;
   const routes = [path];
   const fields = new Set<string>();
@@ -1185,7 +1199,7 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     }
     // Declared as JSON alone and parsing as JSON: no server here reads it as a form.
     if (jsonAlone && parses) continue;
-    if (large) { everyField = true; routeUnread = true; continue; }
+    if (large) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; continue; }
     for (const params of queryReadings(text)) readNamed(params);
     const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
     if (parts.unread) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; }
@@ -1210,8 +1224,10 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   const wordpress = path === '/' || WORDPRESS_SHAPED.test(decoded) || fields.has('rest_route') ||
     routes.slice(1).some((r) => WORDPRESS_SHAPED.test(r)) ||
     (ambiguous && withinReadingBudget(() => [...serverReadings(parsed.pathname)].some((r) => WORDPRESS_SHAPED.test(r)), () => true));
-  unclear = ((unclear || routeUnread) && wordpress) || partUnread || namesLegacyApi(url, parsed, body);
-  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear, fields, everyField };
+  const legacyApi = namesLegacyApi(url, parsed, body);
+  const routeUnclear = (unclear || routeUnread) && wordpress;
+  const unclearWhy: UnclearWhy | null = legacyApi ? 'legacy_api' : partUnread ? 'part_unread' : routeUnclear ? 'route' : null;
+  return { host: normalizeApprovalHost(parsed.hostname), routes, ambiguous, unclear: unclearWhy !== null, unclearWhy, fields, everyField };
 }
 
 /**
@@ -1272,8 +1288,14 @@ function phpFieldNames(key: string): string[] {
   return names.map((n) => n.trim().toLowerCase());
 }
 
-/** The text a request whose route cannot be named gets: fixed, it reaches the model. */
-const UNCLEAR_ROUTE_SAYS = 'WordPress may route this request to another resource than its address names';
+/** Why a reading is unclear ({@link WriteRequestReading}). */
+type UnclearWhy = 'route' | 'legacy_api' | 'part_unread';
+/** The text a request that is unclear gets, by its reason: fixed, it reaches the model. */
+const UNCLEAR_SAYS: Readonly<Record<UnclearWhy, string>> = {
+  route: 'WordPress may route this request to another resource than its address names',
+  legacy_api: 'WooCommerce\'s legacy API may act on this request',
+  part_unread: 'a part of this body cannot be read here, so what it sets is not known',
+};
 
 /** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a reading meets, or null. */
 function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null {
@@ -1287,7 +1309,7 @@ function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null
     const field = reading.everyField ? fields[0] : fields.find((f) => reading.fields.has(f));
     if (field !== undefined) return { field, effect: entry.effect, says: entry.says };
   }
-  if (reading.unclear) return { field: null, effect: 'data_to_third_party', says: UNCLEAR_ROUTE_SAYS };
+  if (reading.unclear) return { field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS[reading.unclearWhy ?? 'route'] };
   return null;
 }
 

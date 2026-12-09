@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
-  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
+  GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
 } from './outbound-write.js';
 
 const U = 'https://h.example/a';
@@ -986,6 +986,14 @@ describe('isOutboundEffectFieldWrite', () => {
     ] as const)('holds a legacy API name in the query that holds %s', (_how, url) => {
       expect(isOutboundEffectFieldWrite(url, 'POST', '{"order":{"status":"completed"}}', JSON_CT)).toBe(true);
     });
+    // A request held because what it does cannot be named says why, in the reason that holds it.
+    it.each([
+      ['a route WordPress may read another way', 'https://shop.example.com/wp-json/x%2526y', '{}', JSON_CT, 'WordPress may route this request to another resource than its address names'],
+      ['the name of the legacy API', 'https://shop.example.com/shop/x?wc-api-route=/orders/5', '{}', JSON_CT, "WooCommerce's legacy API may act on this request"],
+      ['a multipart part that is not read', 'https://api.example.com/items/5', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n', { 'Content-Type': 'multipart/form-data; boundary=b' }, 'a part of this body cannot be read here, so what it sets is not known'],
+    ] as const)('says why it holds %s', (_how, url, body, headers, says) => {
+      expect(outboundEffectOfWrite(url, 'POST', body, headers)).toEqual({ field: null, effect: 'data_to_third_party', says });
+    });
     describe('a multipart body', () => {
       const MULTIPART = { 'Content-Type': 'multipart/form-data; boundary=b' };
       it.each([
@@ -995,7 +1003,11 @@ describe('isOutboundEffectFieldWrite', () => {
         expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', body, MULTIPART)).toBe(true);
       });
       it('holds nothing for a body not declared as multipart whose part is not read, on a path no entry names', () => {
-        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', '--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n')).toBe(false);
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', "--b\r\nContent-Disposition: form-data; name='title'\r\n\r\nx\r\n--b--")).toBe(false);
+      });
+      it('holds a body declared as multipart that is too large to read, on a path no entry names', () => {
+        const body = `--b\r\nContent-Disposition: form-data; name="title"\r\n\r\n${'x'.repeat(GATE_READ_MAX_BYTES)}\r\n--b--`;
+        expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', body, MULTIPART)).toBe(true);
       });
       it('holds nothing for a part that is read, on a path no entry names', () => {
         expect(isOutboundEffectFieldWrite('https://api.example.com/items/5', 'POST', '--b\r\nContent-Disposition: form-data; name="title"\r\n\r\nx\r\n--b--', MULTIPART)).toBe(false);
