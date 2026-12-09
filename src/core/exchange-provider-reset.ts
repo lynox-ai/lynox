@@ -97,7 +97,8 @@ export function resetProviderOffList(now: Date = new Date()): ProviderResetNotic
   if (!configPicksMistral(file)) return null;
 
   const next: LynoxUserConfig = { ...file };
-  if (picksMistral(file)) {
+  const baseReset = picksMistral(file);
+  if (baseReset) {
     // The fields the Mistral preset staged go with it: its endpoint, its model and a key stored for
     // it. On Anthropic the loader fills the key from the control plane's.
     next.provider = 'anthropic';
@@ -116,8 +117,15 @@ export function resetProviderOffList(now: Date = new Date()): ProviderResetNotic
   }
   if (presetPicksMistral(file.tier_preset)) delete next.tier_preset;
   saveUserConfig(next);
-  // A slot falls back to the provider: the line would be false where that is not Anthropic.
-  if ((next.provider ?? 'anthropic') !== 'anthropic') return null;
+  // The line says lynox switched to Anthropic. A dropped slot's tier runs on the preset's slot for
+  // it where a preset stays, else on the provider: only the provider moved to Anthropic, or a slot
+  // that now falls to an Anthropic provider, makes the line true. Otherwise no line, and none from
+  // an earlier boot.
+  const fallsToAnthropic = next.tier_preset === undefined && (next.provider ?? 'anthropic') === 'anthropic';
+  if (!baseReset && !fallsToAnthropic) {
+    clearProviderResetNotice();
+    return null;
+  }
 
   const notice: ProviderResetNotice = { from: 'Mistral', at: now.toISOString() };
   try {

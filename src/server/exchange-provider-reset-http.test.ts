@@ -130,6 +130,23 @@ describe('the Shopify exchange on an instance that picked Mistral (real engine)'
     }
   });
 
+  it('reads a request against what it would store: a stored Mistral slot refuses a provider save until the save clears it', async () => {
+    const before = readFileSync(join(dir, 'config.json'), 'utf-8');
+    const stored = { ...(JSON.parse(before) as Record<string, unknown>), routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } };
+    writeFileSync(join(dir, 'config.json'), JSON.stringify(stored));
+    try {
+      const refused = await call('PUT', '/api/config', { provider: 'anthropic' });
+      expect(refused.status).toBe(400);
+      expect(String(refused.json['error'])).toBe('Mistral is not available on this instance. Choose Anthropic.');
+      const cleared = await call('PUT', '/api/config', { provider: 'anthropic', routing_mode: 'standard', tier_set: {} });
+      expect(cleared.status, JSON.stringify(cleared.json)).toBe(200);
+      const after = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf-8')) as Record<string, unknown>;
+      expect(JSON.stringify(after['tier_set'] ?? {})).not.toContain('mistral');
+    } finally {
+      writeFileSync(join(dir, 'config.json'), before);
+    }
+  });
+
   it('with the exchange turned off again: no lock and no line', async () => {
     delete process.env['LYNOX_SHOPIFY_EXCHANGE'];
     try {

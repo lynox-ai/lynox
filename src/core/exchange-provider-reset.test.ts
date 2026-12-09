@@ -121,6 +121,19 @@ describe('a tier slot or a preset on Mistral', () => {
     expect(readProviderResetNotice()).toBeNull();
   });
 
+  it('keeps a preset that pins no Mistral when it drops a stored slot, and writes no line: the tier runs on the preset\'s slot', () => {
+    writeConfig({ provider: 'anthropic', tier_preset: 'efficient', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
+    expect(readProviderResetNotice()).toBeNull();
+  });
+
+  it('reads a config with no provider as Anthropic, and writes the line', () => {
+    writeConfig({ routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ routing_mode: 'hybrid' });
+  });
+
   it('leaves a Mistral slot alone without the exchange', () => {
     vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '');
     const cfg = { provider: 'anthropic', routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } };
