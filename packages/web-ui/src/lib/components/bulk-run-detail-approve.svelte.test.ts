@@ -2960,14 +2960,18 @@ describe('approving an undo, per target (U-466)', () => {
 });
 
 describe('the verdicts a judged run\'s approval view showed', () => {
-	/** A stand-in for the browser's observer: the test says which rows came on screen. */
+	/** A stand-in for the browser's observer: the test says which rows came on screen, and how much of
+	 *  each. A row the test only calls on screen is wholly on it. */
+	type Seen = { target: Element; isIntersecting: boolean; intersectionRatio?: number; rootBounds?: { height: number } | null; intersectionRect?: { height: number } };
 	let observed: Element[];
-	let report: ((entries: { target: Element; isIntersecting: boolean }[]) => void) | null;
+	let report: ((entries: Seen[]) => void) | null;
 	beforeEach(() => {
 		observed = [];
 		report = null;
 		vi.stubGlobal('IntersectionObserver', class {
-			constructor(cb: (entries: { target: Element; isIntersecting: boolean }[]) => void) { report = cb; }
+			constructor(cb: (entries: Seen[]) => void) {
+				report = (entries) => cb(entries.map((e) => ({ intersectionRatio: e.isIntersecting ? 1 : 0, rootBounds: null, intersectionRect: { height: 0 }, ...e })));
+			}
 			observe(el: Element): void { observed.push(el); }
 			unobserve(el: Element): void { observed = observed.filter((x) => x !== el); }
 			disconnect(): void { observed = []; }
@@ -3166,6 +3170,57 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await new Promise((r) => setTimeout(r, 900));
 		await settle();
 		expect(seen()).toEqual([{ seqs: [1] }]);
+	});
+
+	it('reports no row that only touches the screen, and a row once most of it is on screen', async () => {
+		run = judged();
+		await render();
+		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		report!([{ target: rows[0]!, isIntersecting: true, intersectionRatio: 0.1, rootBounds: { height: 800 }, intersectionRect: { height: 4 } }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		const seen = (): unknown[] => posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body);
+		expect(seen()).toEqual([]);
+		report!([{ target: rows[0]!, isIntersecting: true, intersectionRatio: 0.6, rootBounds: { height: 800 }, intersectionRect: { height: 24 } }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(seen()).toEqual([{ seqs: [1] }]);
+	});
+
+	it('reports a row taller than the screen once it fills most of the screen, not before', async () => {
+		run = judged();
+		await render();
+		const rows = observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const seen = (): unknown[] => posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body);
+		report!([{ target: rows[0]!, isIntersecting: true, intersectionRatio: 0.2, rootBounds: { height: 800 }, intersectionRect: { height: 400 } }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(seen()).toEqual([]);
+		report!([{ target: rows[0]!, isIntersecting: true, intersectionRatio: 0.3, rootBounds: { height: 800 }, intersectionRect: { height: 600 } }]);
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(seen()).toEqual([{ seqs: [1] }]);
+	});
+
+	it('watches the rows afresh when the page opens another run with the same rows', async () => {
+		run = judged();
+		runsById['r2'] = judged({ id: 'r2' });
+		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: () => {} });
+		component = mount(BulkRunDetail, { target, props });
+		await settle();
+		const rowsOf = (): Element[] => observed.filter((el) => el.getAttribute('data-testid') === 'bulk-target-row');
+		const before = rowsOf();
+		expect(before.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '3']);
+		props.runId = 'r2';
+		await settle();
+		const after = rowsOf();
+		expect(after.map((el) => el.getAttribute('data-seq'))).toEqual(['1', '3']);
+		expect(after.some((el) => before.includes(el)), 'the new run\'s rows are new rows').toBe(false);
+		report!(after.map((r) => ({ target: r, isIntersecting: true })));
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r2/seen')).map((p) => p.body)).toEqual([{ seqs: [1, 3] }]);
 	});
 
 	it('reports nothing for a run without a judge', async () => {

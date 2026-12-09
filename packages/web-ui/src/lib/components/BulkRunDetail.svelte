@@ -139,6 +139,18 @@
 	// Rows on screen before the server said whose page this is: the observer does not report them
 	// again, so they wait here and go to the queue once the reader is known to be the owner.
 	const seenEarly = new Set<number>();
+	// A row counts as shown once most of it is on screen, or, for a row taller than the screen, once it
+	// fills most of the screen. Any overlap is not enough: the observer also answers when a row only
+	// touches the edge.
+	const SEEN_SHARE = 0.6;
+	// Answers at every tenth, so a row taller than the screen is weighed again while it scrolls in.
+	const SEEN_STEPS = Array.from({ length: 11 }, (_, i) => i / 10);
+	function rowShown(e: IntersectionObserverEntry): boolean {
+		if (!e.isIntersecting) return false;
+		if (e.intersectionRatio >= SEEN_SHARE) return true;
+		const screen = e.rootBounds?.height ?? 0;
+		return screen > 0 && e.intersectionRect.height >= SEEN_SHARE * screen;
+	}
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
 		if (run === null || !run.judgeSeen) return;
 		const early = !isViewerKnown();
@@ -146,7 +158,7 @@
 		if (seenRun !== run.id) { seenRun = run.id; seenQueued.clear(); seenSent.clear(); seenEarly.clear(); }
 		for (const e of entries) {
 			const seq = Number((e.target as HTMLElement).dataset['seq']);
-			if (e.isIntersecting && Number.isSafeInteger(seq) && !seenSent.has(seq)) (early ? seenEarly : seenQueued).add(seq);
+			if (rowShown(e) && Number.isSafeInteger(seq) && !seenSent.has(seq)) (early ? seenEarly : seenQueued).add(seq);
 		}
 		seenLater();
 	}
@@ -165,7 +177,7 @@
 	/** Watch a target row for coming on screen; a no-op where the browser has no observer. */
 	function seenRow(node: HTMLElement): { destroy(): void } {
 		if (typeof IntersectionObserver === 'undefined') return { destroy() {} };
-		seenObserver ??= new IntersectionObserver(onRowsSeen, { threshold: 0.6 });
+		seenObserver ??= new IntersectionObserver(onRowsSeen, { threshold: SEEN_STEPS });
 		seenObserver.observe(node);
 		return { destroy() { seenObserver?.unobserve(node); } };
 	}
@@ -1154,6 +1166,8 @@
 								</tr>
 							</thead>
 							<tbody>
+								<!-- A new run gets new rows, so the rows it shares with the last one are watched afresh. -->
+								{#key run.id}
 								{#each orderedTargets as target (target.seq)}
 									<!-- svelte-ignore a11y_no_redundant_roles -->
 									<tr role="row" class="{undoApproving ? 'block sm:table-row ' : ''}border-b border-border align-top {target.deselected ? 'opacity-60' : ''}" data-testid="bulk-target-row" data-seq={target.seq} use:seenRow>
@@ -1236,6 +1250,7 @@
 										</td>
 									</tr>
 								{/each}
+								{/key}
 							</tbody>
 						</table>
 					</div>

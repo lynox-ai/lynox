@@ -27,7 +27,7 @@ import { noticeLanguage } from '../core/notice-language.js';
 import { buildPdf, buildDocx } from '../../tests/fixtures/minimal-documents.js';
 import { MAX_EXTRACTED_CHARS } from '../core/document-extract.js';
 import { containsUntrustedMarker } from '../core/data-boundary.js';
-import { readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
+import { BULK_FIRST_JUDGED_RUN, readDurableKnowledgeForDebug, decideHeldRunClaim, buildClientErrorBody, mayStopRun, writesMandateTrail, consentPageHtml, promptExpiresInMs } from './http-api.js';
 import { OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, oauthPageHtml } from './oauth-pages.js';
 import { EngineDb } from '../core/engine-db.js';
 import { ApprovalStore, type ApprovalFiling } from '../core/approval-store.js';
@@ -16525,7 +16525,7 @@ describe('LynoxHTTPApi', () => {
       try {
         const refused = await jsonFetch('/api/bulk/runs/no-such-run/approve', { method: 'POST', body: JSON.stringify({ checksum: 'c', maxTargets: 51 }) });
         expect(refused.status).toBe(409);
-        expect(await refused.json()).toMatchObject({ code: 'first_judged_run', firstRun });
+        expect(await refused.json()).toMatchObject({ code: 'first_judged_run', firstRun, error: BULK_FIRST_JUDGED_RUN });
       } finally {
         spy.mockRestore();
       }
