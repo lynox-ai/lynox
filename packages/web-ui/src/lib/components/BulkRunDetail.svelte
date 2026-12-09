@@ -1068,12 +1068,6 @@
 					{/if}
 				</p>
 			{/if}
-			<!-- A run that ended, approved within the first run's size, not yet confirmed: the owner may still
-			     confirm having looked through its verdicts, so a run that wrote through quickly is no dead end.
-			     Once confirmed on this page, the box stays, set and locked. -->
-			{#if (run.phase === 'done' || run.phase === 'aborted') && run.judgeSeen && ((run.judgeSeen.confirmable === true && (run.judgeSeen.confirmed !== true || seenConfirmedRuns.has(run.id))) || seenConfirmNote?.id === run.id)}
-				<div class="space-y-2" data-testid="bulk-ended-seen">{@render judgeSeenLine()}</div>
-			{/if}
 
 			<dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
 				<dt class="text-text-subtle">{t('bulk.head.target')}</dt>

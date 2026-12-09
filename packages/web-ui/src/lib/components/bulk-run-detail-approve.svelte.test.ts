@@ -3229,33 +3229,6 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(note()).toBeUndefined();
 	});
 
-	it('offers a run that ended the box under its result, where it can count and is not confirmed, and keeps it set once confirmed', async () => {
-		const ended = (phase: 'done' | 'aborted', js: Partial<NonNullable<BulkRunDetailData['judgeSeen']>>): BulkRunDetailData =>
-			judged({ phase, applied: 3, maxTargets: 3, judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false, confirmed: false, confirmable: true, ...js } });
-		const block = (): Element | null => target.querySelector('[data-testid="bulk-ended-seen"]');
-		for (const phase of ['done', 'aborted'] as const) {
-			run = ended(phase, {});
-			await render();
-			expect(block(), phase).not.toBeNull();
-			expect(confirmBox()!.closest('[data-testid="bulk-ended-seen"]'), phase).not.toBeNull();
-			confirmBox()!.click();
-			await settle();
-			expect(confirmBox()!.checked, phase).toBe(true);
-			expect(confirmBox()!.disabled, phase).toBe(true);
-			if (component) unmount(component);
-			component = undefined;
-		}
-		// Confirmed before, or one that cannot count: nothing under the result.
-		for (const js of [{ confirmed: true }, { confirmable: false }]) {
-			run = ended('done', js);
-			await render();
-			expect(block()).toBeNull();
-			expect(confirmBox()).toBeNull();
-			if (component) unmount(component);
-			component = undefined;
-		}
-	});
-
 	it('offers neither the box nor the sentence about it on a run whose confirmation cannot count', async () => {
 		for (const seen of [1, 3]) {
 			run = judged({ judgeSeen: { seen, judged: 3, firstRunMax: 50, capped: false, confirmed: false, confirmable: false } });

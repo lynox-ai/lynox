@@ -16530,10 +16530,10 @@ describe('LynoxHTTPApi', () => {
       const over = await mark([4]);
       expect(over.status).toBe(409);
       expect(await over.json()).toMatchObject({ code: 'wrong_phase' });
-      // The confirmation is still taken once the run ended: the run can count, and it was so confirmed.
+      // Nor confirmed: a run that ended is not asked.
       const ended = await confirm({ confirmed: true });
-      expect(ended.status).toBe(200);
-      expect(await ended.json()).toEqual({ marked: 0, seen: 51, judged: 51, confirmed: true, confirmable: true, capped: false });
+      expect(ended.status).toBe(409);
+      expect(await ended.json()).toMatchObject({ code: 'wrong_phase' });
       expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ seqs: [0] }) })).status).toBe(404);
       expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ confirmed: true }) })).status).toBe(404);
       // The refusal carries the engine's block, so the page can say how far the run may go.
