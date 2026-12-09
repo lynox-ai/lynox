@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
-	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
+	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
 	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
@@ -1726,6 +1726,15 @@ describe('taking a merge of two contacts back', () => {
 	const merge = { id: 'm-older', dupName: 'Northwind GmbH', canonicalName: 'Northwind', applied: true, inEffect: true };
 	const blocker = { id: 'm-newer', dupName: 'Northwind', canonicalName: 'Northwind Holding', applied: true, inEffect: true };
 	const list = [blocker, merge];
+
+	it('names what a merge moved over, one row or conversation in the singular, any other count in the plural', () => {
+		expect(bulkMergeLinkedText({ dataStoreRows: 1, threadRows: 1 }, DE)).toBe('1 Datenzeile, 1 Gespräch');
+		expect(bulkMergeLinkedText({ dataStoreRows: 2, threadRows: 0 }, DE)).toBe('2 Datenzeilen, 0 Gespräche');
+		expect(bulkMergeLinkedText({ dataStoreRows: 0, threadRows: 3 }, DE)).toBe('0 Datenzeilen, 3 Gespräche');
+		expect(bulkMergeLinkedText({ dataStoreRows: 1, threadRows: 1 }, EN)).toBe('1 data row, 1 conversation');
+		expect(bulkMergeLinkedText({ dataStoreRows: 2, threadRows: 0 }, EN)).toBe('2 data rows, 0 conversations');
+		expect(bulkMergeLinkedText({ dataStoreRows: 0, threadRows: 3 }, EN)).toBe('0 data rows, 3 conversations');
+	});
 
 	it('shows a merge that never completed as not completed, not as no longer in effect', () => {
 		expect(bulkMergeState({ applied: false, inEffect: false, superseded: false })).toBe('not_completed');

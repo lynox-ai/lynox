@@ -17,7 +17,7 @@
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import BulkHost from './BulkHost.svelte';
-	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkWhen, bulkUsd, bulkVisibleText, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
+	import { bulkHaltSuffixKey, bulkHostOf, bulkListLabel, bulkListUnread, bulkLoadErrorKey, bulkReadsList, bulkPhaseHasSuffix, bulkPhaseKey, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkSystemName, bulkWhen, bulkUsd, bulkVisibleText, bulkWaitsForStart, type BulkMerge, type BulkRun } from './bulk-runs.js';
 
 	let runs = $state<BulkRun[]>([]);
 	let merges = $state<BulkMerge[]>([]);
@@ -238,7 +238,7 @@
 											<span class="{chipClass} bg-bg-muted text-text-muted">{t(`bulk.merges.${bulkMergeState(merge)}`)}</span>
 										{/if}
 									</td>
-									<td class="py-2 pr-2 sm:pr-3 hidden sm:table-cell text-xs text-text-muted">{tf('bulk.merges.linked', { n: String(merge.dataStoreRows), m: String(merge.threadRows) })}</td>
+									<td class="py-2 pr-2 sm:pr-3 hidden sm:table-cell text-xs text-text-muted">{bulkMergeLinkedText(merge, { tf })}</td>
 									<td class="py-2 text-right">
 										{#if bulkMergeTakeable(merge) && ownerActs}
 											{#if confirmingMerge === merge.id}

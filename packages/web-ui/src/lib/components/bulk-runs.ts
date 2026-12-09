@@ -783,6 +783,13 @@ export function bulkMergeState(m: Pick<BulkMerge, 'applied' | 'inEffect' | 'supe
 	return m.superseded ? 'superseded' : 'not_in_effect';
 }
 
+/** What a merge moved over, each count in its own form: „1 Datenzeile, 3 Gespräche“. */
+export function bulkMergeLinkedText(m: Pick<BulkMerge, 'dataStoreRows' | 'threadRows'>, i18n: Pick<BulkI18n, 'tf'>): string {
+	const rows = i18n.tf(bulkOne('bulk.merges.rows', m.dataStoreRows), { n: String(m.dataStoreRows) });
+	const threads = i18n.tf(bulkOne('bulk.merges.threads', m.threadRows), { n: String(m.threadRows) });
+	return i18n.tf('bulk.merges.linked', { rows, threads });
+}
+
 /** Whether the page offers "Take back" for a merge: only one that completed and is in effect.
  *  A merge that crashed after the contact graph is in effect in the graph and still not
  *  completed (`applied: false`), and the route refuses it. */
