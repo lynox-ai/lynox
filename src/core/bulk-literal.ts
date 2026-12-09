@@ -20,9 +20,11 @@
  * collapsed, every kind of line break one line break, case as written), and the value occurs in a
  * text bounded on both sides by a character that is not a letter, a digit or a mark (or an end),
  * never across a line break. Every character is a code point, never a half of one: a letter or
- * digit outside the basic plane next to the value binds it as any other does. "Holz" does not stand in "Holzkiste", "Eiche" not in "eiche". The value must be the plain
- * text that is written: one with `<` or `&`, a format character, whitespace other than single
- * spaces between words, one not already in NFC, one with a digit, or one whose first or last
+ * digit outside the basic plane next to the value binds it as any other does. "Holz" does not
+ * stand in "Holzkiste", "Eiche" not in "eiche". The value must be the plain text that is written,
+ * already in its own normal form: one with `<` or `&`, one the normalisation would change (a
+ * format character, whitespace other than single spaces between words, a line break of any kind,
+ * not in NFC), one with a digit, or one whose first or last
  * character is not a letter or a mark is never found. A text the context was cut in ends before
  * its last, cut word. A boolean is never found.
  *
@@ -47,8 +49,9 @@ function isPlain(text: string): boolean {
 
 /**
  * A context value the check reads, in the same fail-closed form as markup: a text, a number, or a
- * list of those (tags); of them only the texts are compared (`textsOf`). A record, a list holding one, and a text sent as JSON (`{…}`, `[…]`) are
- * no source: reading them would be a reading of their own, with its own way of going wrong.
+ * list of those (tags); of them only the texts are compared (`textsOf`). A record, a list holding
+ * one, and a text sent as JSON (`{…}`, `[…]`) are no source: reading them would be a
+ * reading of their own, with its own way of going wrong.
  */
 function scalarsOf(value: unknown): unknown[] {
   // A list counts only if every element is a text or a number (a list in a list, or a record in
@@ -80,7 +83,8 @@ const VALUE_END = /[\p{L}\p{M}]/u;
 /** The code point that ends right before `at`, whole even outside the basic plane. */
 function codePointBefore(hay: string, at: number): string {
   const low = hay.charCodeAt(at - 1);
-  const pair = low >= 0xDC00 && low <= 0xDFFF && at >= 2;
+  const high = at >= 2 ? hay.charCodeAt(at - 2) : 0;
+  const pair = low >= 0xDC00 && low <= 0xDFFF && high >= 0xD800 && high <= 0xDBFF;
   return String.fromCodePoint(hay.codePointAt(pair ? at - 2 : at - 1)!);
 }
 
@@ -96,13 +100,13 @@ function occursAsWords(hay: string, needle: string): boolean {
 }
 
 /**
- * Whether `value` could ever be found as a literal field's value: the plain text it is written
- * as, without a hidden character, whitespace other than single spaces, or a digit, already in NFC,
- * and with a letter or a mark as its first and last code point. Planning refuses a literal field
- * none of whose choices could (`bulk-judge-rule.ts`).
+ * Whether `value` could ever be found as a literal field's value: plain text, its own normal form
+ * (`normalizedText` leaves it as it is, so what is compared is what is written), on one line,
+ * without a digit, and with a letter or a mark as its first and last code point. Planning refuses
+ * a literal field none of whose choices could (`bulk-judge-rule.ts`).
  */
 export function couldStandAsLiteral(value: string): boolean {
-  if (!isPlain(value) || value.normalize('NFC') !== value || /\p{Cf}/u.test(value) || /[^\S ]| {2}/u.test(value) || value.trim() !== value) return false;
+  if (!isPlain(value) || normalizedText(value) !== value || value.includes('\n')) return false;
   if (/\p{N}/u.test(value)) return false;
   const points = [...value];
   return VALUE_END.test(points[0] ?? '') && VALUE_END.test(points[points.length - 1] ?? '');

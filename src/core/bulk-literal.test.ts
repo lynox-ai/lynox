@@ -152,6 +152,18 @@ describe('standsInContext \u2014 only a text, or a list of texts and numbers, is
     expect(standsInContext('blau Stuhl', { body: 'Holz rot\nblau Stuhl' })).toBe(true);
   });
 
+  it('never finds a value the normalisation would change: what is compared is what is written', () => {
+    for (const br of ['\u0085', '\u2028', '\u2029', '\r', '\v', '\f', '\r\n', '\t', '\u00A0']) {
+      for (const body of ['Holz rot\nblau Stuhl', `Holz rot${br}blau Stuhl`, 'Holz rot blau Stuhl']) {
+        expect(standsInContext(`rot${br}blau`, { body }), `${JSON.stringify(br)} in ${JSON.stringify(body)}`).toBe(false);
+      }
+    }
+    expect(standsInContext('rot\u00ADblau', { body: 'Holz rotblau Stuhl' }), 'a format character').toBe(false);
+    expect(standsInContext('rot\u200Dblau', { body: 'Holz rot\u200Dblau Stuhl' }), 'a format character, also where the source has it').toBe(false);
+    expect(standsInContext('Cafe\u0301', { body: 'Caf\u00E9 Cafe\u0301' }), 'not in NFC').toBe(false);
+    expect(standsInContext('rot blau', { body: 'Holz rot blau Stuhl' }), 'the same value in its normal form').toBe(true);
+  });
+
   it('takes every kind of line break for a line break, never for a space', () => {
     for (const br of ['\r', '\v', '\f', '\u0085', '\u2028', '\u2029', ' \r ']) {
       expect(standsInContext('rot blau', { body: `Holz rot${br}blau Stuhl` }), JSON.stringify(br)).toBe(false);

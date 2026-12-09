@@ -1804,15 +1804,15 @@ describe('the start of a judged run, in words', () => {
 	it('says beside each field how its value is checked against the product data', async () => {
 		const checks = (): [string | null, string][] => [...target.querySelectorAll('[data-testid="bulk-start-field"]')]
 			.map((li) => [li.querySelector('[data-testid="bulk-start-field-check"]')?.getAttribute('data-check') ?? null, li.querySelector('[data-testid="bulk-start-field-check"]')?.textContent ?? '']);
-		const props = { weight: { type: 'number' }, title: { type: 'string', maxLength: 80 } };
+		const props = { weight: { type: 'number' }, title: { type: 'string', maxLength: 80 }, note: { type: 'string', maxLength: 80 } };
 		run = judged({ judgeRule: { rule: 'r', schema: { properties: props }, tier: 'standard', context: ['body_html'], literal: ['title'] } });
 		await render();
-		expect(checks()).toEqual([['unchecked', t('bulk.start.field_unchecked')], ['literal', t('bulk.start.field_literal')]]);
+		expect(checks()).toEqual([['unchecked', t('bulk.start.field_unchecked')], ['literal', t('bulk.start.field_literal')], ['free', t('bulk.start.field_free')]]);
 		if (component) unmount(component);
 		component = undefined;
 		run = judged({ judgeRule: { rule: 'r', schema: { properties: props }, tier: 'standard' } });
 		await render();
-		expect(checks()).toEqual([['unchecked', t('bulk.start.field_unchecked')], [null, '']]);
+		expect(checks()).toEqual([['unchecked', t('bulk.start.field_unchecked')], [null, ''], [null, '']]);
 	});
 
 	it('says beside a formatted read field that it is no source for a literal field, and nothing beside a plain one', async () => {
