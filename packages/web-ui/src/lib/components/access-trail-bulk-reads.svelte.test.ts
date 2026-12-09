@@ -162,6 +162,29 @@ describe('the reads of a bulk run, in words with their host', () => {
 		expect(text(li?.querySelector('[data-route]'))).toBe(`POST ${GQL} shopify_other_read gid://shopify/Product/7`);
 	});
 
+	it('says the word of a read whose address did not parse, and shows no host for it', async () => {
+		const raw = 'POST <unparsed url> shopify_product_read gid://shopify/Product/7';
+		await render([bulk(raw, {}, 1), bulk(`POST ${GQL} shopify_media_list id:>0`, {}, 2)]);
+		const [unparsed, parsed] = items();
+		expect(text(unparsed?.querySelector('[data-word]'))).toMatch(/^Angaben eines Produkts/);
+		expect(unparsed?.querySelector('[data-host]')).toBeNull();
+		expect(mainText(unparsed)).not.toContain('unparsed');
+		expect(text(unparsed?.querySelector('details[data-technical] [data-route]'))).toBe(`bulk:read · ${raw}`);
+		// A parsed one beside it keeps its host.
+		expect(text(parsed?.querySelector('[data-host]'))).toBe(HOST);
+	});
+
+	it('keeps the reads of one product by two runs on two lines, each with its run\'s name', async () => {
+		const t7 = `POST ${GQL} shopify_product_read gid://shopify/Product/7`;
+		await render([
+			bulk(t7, { name: 'Teekanne Rot', runId: 'run-2' }, 1), bulk(t7, { name: 'Teekanne Rot', runId: 'run-2' }, 2),
+			bulk(t7, { name: 'Teekanne Blau', runId: 'run-1' }, 3), bulk(t7, { name: 'Teekanne Blau', runId: 'run-1' }, 4),
+		]);
+		const lines = items();
+		expect(lines.map((li) => li.dataset['entryKind'])).toEqual(['repeat', 'repeat']);
+		expect(lines.map((li) => text(li.querySelector('[data-repeat-summary] [data-name]')))).toEqual(['Teekanne Rot', 'Teekanne Blau']);
+	});
+
 	it('folds the same read again into one line that names the store, with no path in its summary', async () => {
 		const t7 = `POST ${GQL} shopify_product_read gid://shopify/Product/7`;
 		await render([bulk(t7, { name: 'Teekanne Blau' }, 1), bulk(t7, { name: 'Teekanne Blau' }, 2), bulk(t7, { name: 'Teekanne Blau' }, 3)]);
@@ -175,15 +198,15 @@ describe('the reads of a bulk run, in words with their host', () => {
 	});
 });
 
-describe('the date in English follows the rest of the English interface', () => {
-	it('writes month before day (en-US), not 24/11/2026', async () => {
+describe('the date in English is written as the other English views write it', () => {
+	it('writes day before month (en-GB), not 11/24/2026', async () => {
 		setLocale('en');
 		// Noon in the test's own time zone, so the day is the 24th wherever it runs.
 		const e = { ...read('GET /api/threads', '/api/threads'), at: new Date(2026, 10, 24, 12).toISOString() };
 		await render([e]);
 		const shown = text(items()[0]);
-		expect(shown).toContain('11/24/2026');
-		expect(shown).not.toContain('24/11/2026');
+		expect(shown).toContain('24/11/2026');
+		expect(shown).not.toContain('11/24/2026');
 	});
 });
 

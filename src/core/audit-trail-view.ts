@@ -754,6 +754,28 @@ function bulkReadKey(target: string | null): string | undefined {
 }
 
 /**
+ * The product keys the bulk reads among `entries` name, by run: what one answer asks the ledger
+ * for, so a run's stored titles are read for these keys only and not for every target it holds.
+ */
+export function bulkReadKeys(entries: readonly TrailEntry[]): ReadonlyMap<string, ReadonlySet<string>> {
+  const byRun = new Map<string, Set<string>>();
+  const add = (e: TrailStep | TrailEvent): void => {
+    if (e.kind !== 'event' || e.action !== BULK_READ || e.runId === undefined) return;
+    if (e.phase !== 'read' && e.phase !== 'refused') return;
+    const key = bulkReadKey(e.target);
+    if (key === undefined) return;
+    let keys = byRun.get(e.runId);
+    if (keys === undefined) { keys = new Set(); byRun.set(e.runId, keys); }
+    keys.add(key);
+  };
+  for (const e of entries) {
+    if (e.kind === 'plan') e.entries.forEach(add);
+    else if (e.kind !== 'bulk') add(e);
+  }
+  return byRun;
+}
+
+/**
  * The routes whose read names one object, by the action the row carries, and where its id or name
  * sits in the row's target: a path segment (counted from the leading slash), or a query value.
  * A contact and a file are named in the target itself; the others (a chat, a mail, a workflow run,
@@ -864,8 +886,10 @@ function nameOf(action: string, target: string | null, names: TrailNames, runId?
 /**
  * The entries with the name of what each read or refused read was about: looked up now, on the
  * owner's request, never written into a row, so a renamed object shows its name of
- * today and a deleted one none. A lookup that throws names nothing. The reads under a run are
- * named too; a step (a write) never is.
+ * today and a deleted one none. A bulk run's product read is the exception: it is named by the
+ * title its run stored when it read the product, not by the product's title in the shop today.
+ * A lookup that throws names nothing. The reads under a run are named too; a step (a write)
+ * never is.
  */
 export function nameReads(entries: readonly TrailEntry[], names: TrailNames): TrailEntry[] {
   const safe: TrailNames = {
@@ -879,7 +903,7 @@ export function nameReads(entries: readonly TrailEntry[], names: TrailNames): Tr
   };
   const named = <E extends TrailStep | TrailEvent>(e: E): E => {
     if (e.kind !== 'event' || (e.phase !== 'read' && e.phase !== 'refused')) return e;
-    const name = nameOf(e.action, e.target, safe, e.kind === 'event' ? e.runId : undefined);
+    const name = nameOf(e.action, e.target, safe, e.runId);
     return name === undefined ? e : { ...e, name };
   };
   return entries.map((e) => (e.kind === 'plan' ? { ...e, entries: e.entries.map(named) } : e.kind === 'bulk' ? e : named(e)));

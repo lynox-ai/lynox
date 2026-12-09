@@ -317,8 +317,14 @@ export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
 	shopify_media_list: ['id', 'media', 'media.id', 'media.mediaContentType'],
 };
 
-/** What the view says of a bulk run's read: its word key and the host it read from. */
-export interface BulkRead { readonly key: string; readonly host: string }
+/**
+ * What the view says of a bulk run's read: its word key and the host it read from, or null for a
+ * row whose address did not parse (the engine then writes `<unparsed url>` in its place).
+ */
+export interface BulkRead { readonly key: string; readonly host: string | null }
+
+/** What the engine writes for an address that does not parse, in place of host and path. */
+const UNPARSED_URL = '<unparsed url>';
 
 /**
  * A bulk read as its row names it, or null for a row this view does not know: then it is shown
@@ -327,12 +333,23 @@ export interface BulkRead { readonly key: string; readonly host: string }
  */
 export function bulkRead(action: string, target: string | null): BulkRead | null {
 	if (action !== BULK_READ_ACTION || target === null) return null;
-	const words = target.split(' ');
-	const at = words[1];
-	if (at === undefined || at === '') return null;
-	const slash = at.indexOf('/');
-	const host = slash < 0 ? at : at.slice(0, slash);
-	if (host === '') return null;
-	const key = words[0] === 'POST' ? BULK_READ_WORDS[words[2] ?? ''] : undefined;
+	const space = target.indexOf(' ');
+	if (space < 0) return null;
+	const method = target.slice(0, space);
+	const rest = target.slice(space + 1);
+	let host: string | null;
+	let form: string | undefined;
+	if (rest.startsWith(`${UNPARSED_URL} `)) {
+		host = null;
+		form = rest.slice(UNPARSED_URL.length + 1).split(' ')[0];
+	} else {
+		const words = rest.split(' ');
+		const at = words[0] ?? '';
+		const slash = at.indexOf('/');
+		host = slash < 0 ? at : at.slice(0, slash);
+		if (host === '') return null;
+		form = words[1];
+	}
+	const key = method === 'POST' ? BULK_READ_WORDS[form ?? ''] : undefined;
 	return key === undefined ? null : { key, host };
 }

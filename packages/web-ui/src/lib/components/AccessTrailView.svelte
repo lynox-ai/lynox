@@ -19,7 +19,7 @@
 	interface Step { kind: 'step'; id: string; action: string; target: string | null; at: string; person: Person; status: Status | null; note?: Note; decidedBy?: string | null }
 	/** `auto`: a read on a route the person's web UI polls by itself, marked by the engine (row 1034). */
 	/** `name`: what the read was about (a chat's title, a mail's subject …), resolved by the engine when this page was read. */
-	interface Event { kind: 'event'; id: string; action: string; target: string | null; phase: string; at: string; person: Person; auto?: true; count?: number; until?: string; name?: string }
+	interface Event { kind: 'event'; id: string; action: string; target: string | null; phase: string; at: string; person: Person; auto?: true; count?: number; until?: string; name?: string; runId?: string }
 	interface PlanRun { kind: 'plan'; run?: 'plan' | 'workflow'; id: string; key: string | null; trigger: string | null; startedBy: 'schedule' | 'hand' | null; at: string; person: Person; status: Status | null; writeSteps: number | null; entries: Array<Step | Event> }
 	interface BulkRun { kind: 'bulk'; id: string; runId: string; action: string; host: string | null; store?: 'files' | 'data_store' | null; at: string; person: Person; status: Status | null; planned: boolean; windows: number; targets: Targets }
 	type Entry = PlanRun | BulkRun | Step | Event;
@@ -121,7 +121,7 @@
 		const a = new Date(from);
 		const b = new Date(to);
 		if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return `${from}–${to}`;
-		const locale = getLocale() === 'de' ? 'de-CH' : 'en-US';
+		const locale = getLocale() === 'de' ? 'de-CH' : 'en-GB';
 		if (Math.floor(a.getTime() / 1000) === Math.floor(b.getTime() / 1000)) return a.toLocaleString(locale);
 		const sameDay = a.toDateString() === b.toDateString();
 		return `${a.toLocaleString(locale)}–${sameDay ? b.toLocaleTimeString(locale) : b.toLocaleString(locale)}`;
@@ -129,7 +129,7 @@
 
 	function when(at: string): string {
 		const d = new Date(at);
-		return Number.isNaN(d.getTime()) ? at : d.toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-US');
+		return Number.isNaN(d.getTime()) ? at : d.toLocaleString(getLocale() === 'de' ? 'de-CH' : 'en-GB');
 	}
 	function statusText(s: Status | null): string {
 		return t(`access_trail.status.${s ?? 'unknown'}`);
@@ -226,7 +226,7 @@
 		<span class="text-text-muted">{kindText(e)}</span>
 		{#if word !== null}<span data-word>{word}</span>{/if}
 		{#if e.kind === 'event' && e.name !== undefined}<span class="text-text-muted min-w-0 [overflow-wrap:anywhere]" data-name>{e.name}</span>{/if}
-		{#if bulk !== null}<span class="text-xs text-text-muted" data-host>{bulk.host}</span>
+		{#if bulk !== null}{#if bulk.host !== null}<span class="text-xs text-text-muted" data-host>{bulk.host}</span>{/if}
 		{:else if !isRevoke(e)}{@render route(e)}{/if}
 		{#if e.kind === 'event' && e.count !== undefined}<span class="text-xs text-text-muted" data-poll-day>{e.count === 1 ? tf('access_trail.poll_day_one', { time: when(e.at) }) : tf('access_trail.poll_day', { n: String(e.count), time: when(e.until ?? e.at) })}</span>{/if}
 		{#if e.kind === 'step'}
@@ -301,7 +301,7 @@
 								<span class="text-text-muted">{kindText(first)}</span>
 								<span class="ml-2">{tf('access_trail.repeat', { word: word ?? routePieces(first).join(''), n: String(item.entries.length), span: span(item.from, item.to) })}</span>
 								{#if first.name !== undefined}<span class="ml-2 text-text-muted" data-name>{first.name}</span>{/if}
-								{#if bulk !== null}<span class="ml-2 text-xs text-text-muted" data-host>{bulk.host}</span>
+								{#if bulk !== null}{#if bulk.host !== null}<span class="ml-2 text-xs text-text-muted" data-host>{bulk.host}</span>{/if}
 								{:else if word !== null}<span class="ml-2">{@render route(first)}</span>{/if}
 							</summary>
 							<div class="space-y-1 pt-1 pl-4">

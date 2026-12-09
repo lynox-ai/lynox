@@ -206,7 +206,9 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       // A product the run holds no title for: no name, the row as it was.
       expect(page.get(read('gid://shopify/Product/8'))).toBeDefined();
       expect(page.get(read('gid://shopify/Product/8'))?.name).toBeUndefined();
-      // Renamed in the ledger, then the run gone: the title of today, then none.
+      // Looked up per answer, never kept: the run's stored title changed in the ledger shows as
+      // changed, and with the run's targets gone the read names nothing. (The name is the title the
+      // run stored when it read the product, not the product's title in the shop today.)
       db.prepare(`UPDATE bulk_targets SET target_title = ? WHERE run_id = 'run-named' AND seq = 1`).run(edb.enc('Teekanne Rot'));
       page = await byTarget();
       expect(page.get(read('gid://shopify/Product/7'))?.name).toBe('Teekanne Rot');

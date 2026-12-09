@@ -1939,12 +1939,24 @@ export class BulkLedger {
    * names a product read by (`nameReads`). Only targets with a title; an image target and a
    * target read before titles were kept have none. Read for the owner's answer, never stored
    * anywhere else.
+   *
+   * Only the titles of `keys` are read: a run holds up to thousands of targets and its keys are
+   * stored encrypted, so the rows are walked in order, a title is decrypted only for a key asked
+   * for, and the walk stops once every key asked for is found.
    */
-  targetTitlesOf(runId: string): ReadonlyMap<string, string> {
+  targetTitlesOf(runId: string, keys: ReadonlySet<string>): ReadonlyMap<string, string> {
+    const found = new Map<string, string>();
+    if (keys.size === 0) return found;
     const rows = this.engineDb.getDb()
-      .prepare('SELECT target_key, target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL')
-      .all(runId) as { target_key: string; target_title: string }[];
-    return new Map(rows.map((r) => [this.engineDb.dec(r.target_key), this.engineDb.dec(r.target_title)] as const));
+      .prepare('SELECT target_key, target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL ORDER BY seq')
+      .iterate(runId) as IterableIterator<{ target_key: string; target_title: string }>;
+    for (const r of rows) {
+      const key = this.engineDb.dec(r.target_key);
+      if (!keys.has(key) || found.has(key)) continue;
+      found.set(key, this.engineDb.dec(r.target_title));
+      if (found.size === keys.size) break;
+    }
+    return found;
   }
 
   /** The most recent runs, newest first, as counters. */

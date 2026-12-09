@@ -7,7 +7,7 @@ import { RunHistory } from './run-history.js';
 import { AuditLog, newCorrelationId, requestPathTarget } from './audit-log.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 import { BULK_HALT_REASONS } from './bulk-ledger.js';
-import { buildTrail, nameReads, readSegmentAsSent, readTrailPage, TRAIL_NAME_MAX, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep, type TrailEvent, type TrailNames } from './audit-trail-view.js';
+import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readTrailPage, TRAIL_NAME_MAX, TRAIL_PAGE_MAX_ROWS, targetPairs, trailSourceDeps, trailSources, type TrailRow, type TrailSources, type TrailPlanRun, type TrailBulkRun, type TrailStep, type TrailEvent, type TrailNames } from './audit-trail-view.js';
 
 const EVA = { email: 'eva@kanzlei.example', display: 'Eva Muster', mandateId: 'TEST-GRANT-EVA' };
 
@@ -1046,14 +1046,38 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
     ({ kind: 'event', id: `event:${target}`, action: 'bulk:read', target, phase: 'read', at: '2026-11-29T10:00:00.000Z', person: { email: null, display: null, mandateId: null }, ...(runId === null ? {} : { runId }) });
   const nameOf = (e: TrailEvent, n: TrailNames = names): string | undefined => (nameReads([e], n)[0] as TrailEvent).name;
 
-  it('the row of a bulk read carries its run, and no other row does', () => {
+  it('the row of a bulk read carries its run, and no other row with a run does', () => {
     const rows = [
       row({ action: 'bulk:read', phase: 'read', correlation_id: newCorrelationId(), run_id: 'run-1', target: `POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read gid://shopify/Product/7` }),
+      // Other rows that carry a run id: a route's read, a refused read, a non-read event, and a step.
       row({ action: 'GET /api/threads/:id', phase: 'read', correlation_id: newCorrelationId(), run_id: 'run-1', target: '/api/threads/t-1' }),
+      row({ action: 'GET /api/inbox/items/:id', phase: 'refused', correlation_id: newCorrelationId(), run_id: 'run-1', target: '/api/inbox/items/m-1' }),
+      row({ action: 'bulk:approve', phase: 'approved', correlation_id: newCorrelationId(), run_id: 'run-1', target: `host=${HOST}` }),
+      row({ action: 'instance:write', phase: 'attempt', correlation_id: newCorrelationId(), run_id: 'run-1', target: 'x' }),
     ];
-    const events = buildTrail(rows, quiet) as TrailEvent[];
-    expect(events.find((e) => e.action === 'bulk:read')!.runId).toBe('run-1');
-    expect(events.find((e) => e.action === 'GET /api/threads/:id')!.runId).toBeUndefined();
+    const entries = buildTrail(rows, quiet) as (TrailEvent | TrailStep)[];
+    expect(entries).toHaveLength(5);
+    expect((entries.find((e) => e.action === 'bulk:read') as TrailEvent).runId).toBe('run-1');
+    const others = entries.filter((e) => e.action !== 'bulk:read');
+    expect(others.map((e) => e.action).sort()).toEqual(['GET /api/inbox/items/:id', 'GET /api/threads/:id', 'bulk:approve', 'instance:write']);
+    for (const e of others) expect(e, e.action).not.toHaveProperty('runId');
+  });
+
+  it('collects the product keys a page asks the ledger for, by run, and no other read', () => {
+    const product = (gid: string): string => `POST ${HOST}/admin/api/2026-10/graphql.json shopify_product_read ${gid}`;
+    const keys = bulkReadKeys([
+      read(product('gid://shopify/Product/7')),
+      read(product('gid://shopify/Product/7')),
+      read(product('gid://shopify/Product/9')),
+      read(product('gid://shopify/Product/1'), 'run-2'),
+      read(product('gid://shopify/Product/5'), null),
+      read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_products_list status:active`),
+      read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_media_read gid://shopify/MediaImage/3`),
+    ]);
+    expect(new Map([...keys].map(([run, set]) => [run, [...set].sort()]))).toEqual(new Map([
+      ['run-1', ['gid://shopify/Product/7', 'gid://shopify/Product/9']],
+      ['run-2', ['gid://shopify/Product/1']],
+    ]));
   });
 
   it('names a product read by its stored title, asked with the run and the product key', () => {
