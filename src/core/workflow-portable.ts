@@ -249,6 +249,12 @@ const InboundContractSchema = z.object({
       }),
     )
     .default({}),
+  // Fixed spreadsheets and calendars a reviewed grant named: rendered so the consent says they were
+  // requested too, never imported.
+  targets: z.object({
+    documents: z.array(z.string().max(IMPORT_CAP.generic)).max(64).default([]),
+    calendars: z.array(z.string().max(IMPORT_CAP.generic)).max(64).default([]),
+  }).optional(),
 });
 
 // The optional model/thinking/effort/role HINTS are deliberately NOT modelled
@@ -493,6 +499,7 @@ export function parseAndValidatePortable(rawText: string): PortableImportResult 
         ...raw,
         hostPatterns: raw.hostPatterns.map(sanitiseProse),
         pathPatterns: raw.pathPatterns.map(sanitiseProse),
+        ...(raw.targets !== undefined ? { targets: { documents: raw.targets.documents.map(sanitiseProse), calendars: raw.targets.calendars.map(sanitiseProse) } } : {}),
       };
     } else {
       // An unreadable contract cannot be rendered truthfully; flag over-broad so

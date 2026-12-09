@@ -306,6 +306,15 @@ describe('stampChanges — what moved between the version shown and the one load
     }
   });
 
+  it('a change of the fixed targets alone marks the settings; the same targets, or a switch turned off, mark nothing', () => {
+    const named = (documents: string[]) => p({ targets: { documents, calendars: [] }, contractOn: { requests: true, targets: true } });
+    expect(stampChanges(named(['Sheet_0123456789abcdefghij']), named(['Other_0123456789abcdefghij'])).settings).toBe(true);
+    expect(stampChanges(p(), named(['Sheet_0123456789abcdefghij'])).settings).toBe(true);
+    expect(stampChanges(named(['Sheet_0123456789abcdefghij']), named(['Sheet_0123456789abcdefghij'])).settings).toBe(false);
+    const off = p({ targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: true, targets: false } });
+    expect(stampChanges(named(['Sheet_0123456789abcdefghij']), off).settings).toBe(false);
+  });
+
   it('a change between two values with one name (continue, notify) marks nothing', () => {
     expect(stampChanges(p({ onFailure: 'continue' }), p({ onFailure: 'notify' })).settings).toBe(false);
     // An unknown value is compared as it came.

@@ -1134,8 +1134,9 @@ export async function runSavedWorkflow(
     return {
       ok: true, runId: state.runId, status: state.status, costUsd, stepErrors, error: state.error,
       ...(errorReportedBy !== undefined ? { errorReportedBy } : {}),
-      // The decision's note, or the runner's when it had to drop the contract (an unrecorded run).
-      ...(grant.note !== null ? { grantNote: grant.note } : state.grantNote !== undefined ? { grantNote: state.grantNote } : {}),
+      // The runner's note when it had to drop the whole contract (an unrecorded run) says more than
+      // the decision's, which may name only a withheld part; otherwise the decision's.
+      ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : {}),
       ...(writeNotes.size > 0 ? { writeNotes: [...writeNotes] } : {}),
       ...(originRefusals.length > 0 ? { originRefusals } : {}),
     };

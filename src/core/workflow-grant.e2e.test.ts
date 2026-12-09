@@ -714,6 +714,21 @@ describe('a reviewed grant lets a scheduled workflow write, and nothing else doe
       expect(lastRun(trigger.id)).not.toMatch(/could not be recorded/);
     });
 
+    it('with the request switch off, a run whose row cannot be written says the whole grant was dropped, not only its request part', async () => {
+      const trigger = accept(saveWorkflow('wf-unrecorded-off'));
+      void trigger;
+      vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '0');
+      const insert = vi.spyOn(history, 'insertPipelineRun').mockImplementationOnce(() => { throw new Error('SQLITE_FULL'); });
+      mockProcess.mockResolvedValueOnce(endTurn('done'));
+      const refused = await runGuardedSavedWorkflow(engine(), 'wf-unrecorded-off', undefined, { principal: OWNER_PRINCIPAL, origin: { kind: 'library', by: 'local' } });
+      insert.mockRestore();
+      expect(refused.grantNote).toMatch(/could not be recorded/);
+      // CONTROL: the row written, the switch still off — the note names the withheld request part.
+      mockProcess.mockResolvedValueOnce(endTurn('done'));
+      const ran = await runGuardedSavedWorkflow(engine(), 'wf-unrecorded-off', undefined, { principal: OWNER_PRINCIPAL, origin: { kind: 'library', by: 'local' } });
+      expect(ran.grantNote).toMatch(/Ran without its request grant/);
+    });
+
     it('a run whose acceptance row is gone runs without the grant, and does not write', async () => {
       const trigger = accept(saveWorkflow('wf-rowgone'));
       engineDb.getDb().prepare('DELETE FROM workflow_grants WHERE workflow_id = ?').run('wf-rowgone');

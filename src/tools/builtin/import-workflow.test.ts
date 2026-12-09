@@ -215,6 +215,20 @@ describe('import_workflow', () => {
     expect('capabilityContract' in readStored()).toBe(false); // still not stored
   });
 
+  it('names the fixed spreadsheets and calendars a shared grant requested, and imports none of them', async () => {
+    const named = makePlanned({
+      parameters: [],
+      steps: [{ id: 's1', task: 'do a thing' }],
+      capabilityContract: {
+        version: 1, grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {},
+        targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: ['team@group.calendar.google.com'] },
+      },
+    });
+    const out = await importWorkflowTool.handler({ block: asBlock(named) }, makeAgent(history));
+    expect(out).toContain('It also named fixed targets to write to without asking: spreadsheet Sheet_0123456789abcdefghij, calendar team@group.calendar.google.com. Those were NOT imported either.');
+    expect('capabilityContract' in readStored()).toBe(false);
+  });
+
   it('surfaces an injection caution when the prose resembles instructions (§5 A6)', async () => {
     const evil = makePlanned({
       parameters: [],

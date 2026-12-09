@@ -303,7 +303,7 @@ const READS: MandateStance = { kind: 'reads' };
  * schedule dialog lists the tools, and the methods, hosts and paths a run may write to). Listed,
  * not subtracted: a field a contract gains later reaches no one but the owner until it is named here.
  */
-const CONSENT_CONTRACT_FIELDS = ['version', 'grantedTools', 'httpMethods', 'hostPatterns', 'pathPatterns'] as const;
+const CONSENT_CONTRACT_FIELDS = ['version', 'grantedTools', 'httpMethods', 'hostPatterns', 'pathPatterns', 'targets'] as const;
 
 interface DynamicRoute {
   method: string;

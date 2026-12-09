@@ -29,7 +29,7 @@ function oneLine(s: string): string {
 function renderConsent(
   planned: PlannedPipeline,
   meta: {
-    inboundContract: { httpMethods: string[]; hostPatterns: string[] } | undefined;
+    inboundContract: { httpMethods: string[]; hostPatterns: string[]; targets?: { documents: string[]; calendars: string[] } | undefined } | undefined;
     inboundContractOverbroad: boolean;
     injectionFlagged: boolean;
     secretRefs: string[];
@@ -62,6 +62,11 @@ function renderConsent(
         `Those grants were NOT imported — it runs with no unattended write access until you ` +
         `explicitly re-grant them.`,
     );
+    const named = meta.inboundContract.targets;
+    if (named !== undefined && named.documents.length + named.calendars.length > 0) {
+      const ids = [...named.documents.map((id) => `spreadsheet ${oneLine(id)}`), ...named.calendars.map((id) => `calendar ${oneLine(id)}`)].join(', ');
+      lines.push(`It also named fixed targets to write to without asking: ${ids}. Those were NOT imported either.`);
+    }
     if (meta.inboundContractOverbroad) {
       lines.push(
         `⚠ It requested access to ANY host — unusually broad. Review carefully before granting anything.`,
@@ -216,6 +221,7 @@ export const importWorkflowTool: ToolEntry<ImportWorkflowInput> = {
         ? {
             httpMethods: result.inboundContract.httpMethods,
             hostPatterns: result.inboundContract.hostPatterns,
+            targets: result.inboundContract.targets,
           }
         : undefined,
       inboundContractOverbroad: result.inboundContractOverbroad,

@@ -322,7 +322,9 @@ export function stampChanges<P extends StampPreview>(before: P, after: P, stepKe
   const settingsOf = (p: P): string => JSON.stringify([
     p.mode === null ? null : shown(modeKey(p.mode), p.mode),
     p.onFailure === null ? null : shown(onFailureKey(p.onFailure), p.onFailure),
-    p.limits, p.parameters, p.contract, p.asks,
+    // The fixed targets are in the stamp's checksum like the rest of the contract; whether a part is
+    // switched off (`contractOn`) is not, so a change there is no change to what is stamped.
+    p.limits, p.parameters, p.contract, p.targets, p.asks,
   ]);
   const was = new Map<string, string>();
   before.steps.forEach((s, i) => { if (!was.has(s.id)) was.set(s.id, stepKey(before, i)); });
