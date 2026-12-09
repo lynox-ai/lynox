@@ -1401,7 +1401,7 @@ export class BulkLedger {
     planningThread?: string | undefined;
     /** Who planned it: the request's principal. Required, so every run says (§3.13 B7). */
     principal: RequestPrincipal;
-    /** True only for a planning in the owner's own chat, which the owner watches (`IAgent.ownerWatching`).
+    /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
      *  Anything else the owner plans drops only given-up runs to stay under
      *  {@link BULK_MAX_PREVIEWED_RUNS}, and is refused when those are too few. */
     ownerWatching?: boolean | undefined;
@@ -1595,7 +1595,7 @@ export class BulkLedger {
     planningThread?: string | undefined;
     /** Who planned it: the request's principal. Required, so every run says (§3.13 B7). */
     principal: RequestPrincipal;
-    /** True only for a planning in the owner's own chat, which the owner watches (`IAgent.ownerWatching`).
+    /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
      *  Anything else the owner plans drops only given-up runs to stay under
      *  {@link BULK_MAX_PREVIEWED_RUNS}, and is refused when those are too few. */
     ownerWatching?: boolean | undefined;
@@ -1672,7 +1672,7 @@ export class BulkLedger {
      *  is contained for the same connections in the transaction that inserts it. */
     planningThread?: string | undefined;
     principal: RequestPrincipal;
-    /** True only for a planning in the owner's own chat, which the owner watches (`IAgent.ownerWatching`).
+    /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
      *  Anything else the owner plans drops only given-up runs to stay under
      *  {@link BULK_MAX_PREVIEWED_RUNS}, and is refused when those are too few. */
     ownerWatching?: boolean | undefined;
@@ -3334,10 +3334,10 @@ export class BulkLedger {
           grantsCell(t.beforeGrants), grantsCell(t.writeGrants),
         );
       });
-      // An undo is the owner's, planned on the owner's own route. Where the owner watches it (the
-      // web UI), the owner's rule, over all planners; otherwise (a token) only runs already given
-      // up go, and runs over the cap stay rather than lose a preview nobody gave up. The undo
-      // itself is not an apply run and does not count.
+      // An undo is the owner's, planned on the owner's own route. Where the owner's cookie
+      // chat plans it (the web UI), the owner's rule, over all planners; otherwise (a token) only
+      // runs already given up go, and runs over the cap stay rather than lose a preview nobody
+      // gave up. The undo itself is not an apply run and does not count.
       if (params.ownerWatching === true) this.pruneUnapproved(OWNER_PRINCIPAL, 0, null, false);
       else {
         const total = (db.prepare(`SELECT COUNT(*) AS n FROM bulk_runs WHERE ${PRUNABLE_RUNS}`).get() as { n: number }).n;

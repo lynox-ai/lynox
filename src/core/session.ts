@@ -977,8 +977,9 @@ export class Session {
     if (this.agent) this.agent.approvalFiling = ctx ?? undefined;
   }
 
-  /** Whether the owner watches this session's runs: set by the chat route for each run it starts
-   *  (`IAgent.ownerWatching`); kept across a later rebuild of the agent. */
+  /** Whether the owner's own chat, signed in by cookie, started this session's last run: set by the
+   *  chat route for each run it starts (`IAgent.ownerWatching`), kept until the next run and across a
+   *  later rebuild of the agent. */
   get ownerWatching(): boolean {
     return this._ownerWatching;
   }

@@ -3323,7 +3323,7 @@ export class LynoxHTTPApi {
     return { ...shown, ended: shown.ended || endedOn !== null, ended_on: endedOn };
   }
 
-  /** Whether the owner watches what this request starts (`IAgent.ownerWatching`): only the owner
+  /** Whether this request's run counts as the owner's own chat (`IAgent.ownerWatching`): only the owner
    *  signed in through the web UI's session cookie. A bearer token may be a script or another
    *  automation, and an instance without a secret cannot tell a browser from one. */
   private _ownerWatches(req: IncomingMessage): boolean {
@@ -6817,7 +6817,7 @@ export class LynoxHTTPApi {
         // The grant was live at the door; this request has awaited since, and the sweep that
         // ends a mandate's runs only finds a run once it is registered just above (§3.13 B8).
         if (principalHasEnded(askStamp.principal, (id) => this._mandateLive(id))) throw new RunAbortedError();
-        // Whether this run is the owner's own chat, which the owner watches: only then may a
+        // Whether the owner's own chat starts this run, signed in by cookie: only then may a
         // planning clear older previews to stay under the cap (`_ownerWatches`). Set for every run, here where it starts, so a request the route turned away changes
         // nothing; a mandate or a token runs here too, and the session keeps the flag until the
         // next run. Nothing a run spawns or starts inherits it.
