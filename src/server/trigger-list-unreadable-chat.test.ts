@@ -495,7 +495,8 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       // The turn's context the agent puts beside the message, taken at the moment it sends.
       // `keepAgent`: the run keeps the agent the session was built with. Here a run rebuilds it for
       // its review of file changes; with that review off it does not.
-      const firstTurnContext = async (threadId: string, createdBy: string, runAs: RequestPrincipal, builtFor?: RequestPrincipal, keepAgent = false): Promise<string> => {
+      // `thenAs`: a second turn follows, run as this person, and its context is the one returned.
+      const firstTurnContext = async (threadId: string, createdBy: string, runAs: RequestPrincipal, builtFor?: RequestPrincipal, keepAgent = false, thenAs?: RequestPrincipal): Promise<string> => {
         const engine = (api as unknown as Inner).engine;
         engine.getThreadStore()!.createThread(threadId, { title: 't', created_by: createdBy });
         const base = vi.spyOn(engine, 'getBriefing').mockReturnValue(BASE);
@@ -519,6 +520,10 @@ describe('the trigger list and a plan written in, or whose workflow was written 
         try {
           await session.run('hello', { principal: runAs });
           if (keepAgent) expect(session.getAgent()).toBe(built);   // witness: no rebuild in this run
+          if (thenAs !== undefined) {
+            seen = undefined;
+            await session.run('and again', { principal: thenAs });
+          }
         } finally {
           send.mockRestore();
           config?.mockRestore();
@@ -542,6 +547,14 @@ describe('the trigger list and a plan written in, or whose workflow was written 
         expect(text).toContain(BASE);
         for (const title of ALL_TITLES) expect(text).not.toContain(title);
         expect(text).not.toContain(notice());
+      });
+
+      it('gives a later turn no briefing at all, whoever runs it, once the first turn had it', async () => {
+        for (const [threadId, then] of [['c-session-later-ida', IDA_PRINCIPAL], ['c-session-later-owner', OWNER_PRINCIPAL]] as const) {
+          const text = await firstTurnContext(threadId, IDA, OWNER_PRINCIPAL, undefined, true, then);
+          expect(text).not.toContain(BASE);
+          for (const title of ALL_TITLES) expect(text).not.toContain(title);
+        }
       });
 
       it('gives the owner\'s own first turn the overview with every title', async () => {

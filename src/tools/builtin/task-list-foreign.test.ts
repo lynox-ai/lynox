@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { TaskManager } from '../../core/task-manager.js';
-import { taskListTool, taskUpdateTool } from './task.js';
+import { forChatReader, taskListTool, taskUpdateTool } from './task.js';
 import type { IAgent } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import { testAuditLog } from '../../../tests/helpers/audit-log.js';
@@ -231,6 +231,14 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     const control = lineOf(out, 't-watch');
     expect(control).toContain('last run STOPPED BY ITS OWNER (2026-01-05T09:00)');
     expect(control).not.toContain('words the owner wrote');
+  });
+
+  it('keeps on such a plan\'s row only a stop sentence of lynox\'s own, never other stored text', () => {
+    history.updateTriggerRunResult('t-closed', { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: ACCESS_ENDED_RESULT, lastRunStatus: 'stopped', lastRunCause: null });
+    history.updateTriggerRunResult('t-watch', { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'words the owner wrote when stopping t-watch', lastRunStatus: 'stopped', lastRunCause: null });
+    const row = (id: string) => forChatReader(agent(IDA), history.getTriggers().find((t) => t.id === id)!);
+    expect(row('t-closed').last_run_result).toBe(ACCESS_ENDED_RESULT);
+    expect(row('t-watch').last_run_result).toBeUndefined();
   });
 
   it('tells a person with access why a new plan on a hidden completed paused plan\'s workflow would be refused, never the workflow\'s name', async () => {

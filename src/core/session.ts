@@ -3550,6 +3550,8 @@ export class Session {
       // For the openai wire the adapter falls back to this id when the per-call
       // model looks Anthropic; a cross-provider slot pins it to the slot model.
       openaiModelId: slotCfg.crossProviderSlot ? slotCfg.openaiModelId : (this._profileOverride?.model_id ?? userConfig.openai_model_id),
+      // The run's prologue sets the briefing again for the principal of the run before the agent
+      // sends; this is the same choice for an agent built outside a run.
       briefing: this._briefingConsumed ? undefined : this._turnBriefing(),
       briefingOwnBlocks: this._briefingConsumed ? undefined : this.briefingOwnBlocks,
       secretsBriefing: this._briefingConsumed ? undefined : this.secretsBriefing,

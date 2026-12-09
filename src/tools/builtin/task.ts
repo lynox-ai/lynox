@@ -426,7 +426,7 @@ function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
  * What stays is that it exists, its schedule and its status. The owner reads every plan whole; a
  * to-do is no plan and is returned as it is. Fail-closed: what cannot be read hides the words.
  */
-function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T): T {
+export function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T): T {
   if (isOwnerPrincipal(agent.principal) || !('effect' in t) || !('source' in t)) return t;
   const plan = t as T & { effect: TriggerRecord['effect']; pipeline_id?: string | undefined };
   const ctx = agent.toolContext;
