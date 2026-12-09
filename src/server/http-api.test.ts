@@ -1822,7 +1822,7 @@ describe('LynoxHTTPApi', () => {
       expect(hits).toEqual(['src/server/http-api.ts']);
     });
 
-    it('takes the verdicts a page showed from the owner only', async () => {
+    it('takes the rows a page had on screen, and the confirmation, from the owner only', async () => {
       repayRateWindow();
       for (const body of [{ seqs: [0] }, { confirmed: true }]) {
         const send = (token: string): Promise<Response> => fetch(`${baseUrl}/api/bulk/runs/TEST-RUN/seen`, {
@@ -16499,17 +16499,17 @@ describe('LynoxHTTPApi', () => {
       }
       expect(bulkLedger.finishJudge(id)).toBe(true);
       const seenOf = async (): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSeen: unknown }).judgeSeen;
-      expect(await seenOf()).toEqual({ seen: 0, judged: 51, confirmed: false, firstRunMax: 50, capped: true, counts: false });
+      expect(await seenOf()).toEqual({ seen: 0, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: false });
       const mark = (seqs: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs }) });
       const marked = await mark([0, 2]);
       expect(marked.status).toBe(200);
-      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, confirmed: false, capped: true });
-      expect(await seenOf()).toEqual({ seen: 2, judged: 51, confirmed: false, firstRunMax: 50, capped: true, counts: false });
+      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, confirmed: false, confirmable: true, capped: true });
+      expect(await seenOf()).toEqual({ seen: 2, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: false });
       for (const bad of [[], [-1], ['0'], [0.5], 'x', Array.from({ length: 501 }, (_, i) => i)]) expect((await mark(bad)).status).toBe(400);
       // Approved for its probe, the run still takes the verdicts its page shows, and stays held.
       expect(bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)!, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
       expect((await mark([1])).status).toBe(200);
-      expect(await seenOf()).toEqual({ seen: 3, judged: 51, confirmed: false, firstRunMax: 50, capped: true, counts: true });
+      expect(await seenOf()).toEqual({ seen: 3, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: true });
       const confirm = (body: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify(body) });
       // Not every row on screen yet: the confirmation is refused, and the run stays held.
       const early = await confirm({ confirmed: true });
@@ -16517,13 +16517,13 @@ describe('LynoxHTTPApi', () => {
       expect(await early.json()).toMatchObject({ code: 'not_all_seen' });
       // The last row on screen: still held, until the owner confirms having looked through them.
       const last = await mark(Array.from({ length: 51 }, (_, i) => i));
-      expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, confirmed: false, capped: true });
-      for (const bad of [{ confirmed: false }, { confirmed: 'true' }, { confirmed: true, seqs: [0] }]) expect((await confirm(bad)).status).toBe(400);
-      expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: false, firstRunMax: 50, capped: true, counts: true });
+      expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, confirmed: false, confirmable: true, capped: true });
+      for (const bad of [{ confirmed: false }, { confirmed: 'true' }, { confirmed: true, confirmable: true, seqs: [0] }]) expect((await confirm(bad)).status).toBe(400);
+      expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: false, confirmable: true, firstRunMax: 50, capped: true, counts: true });
       const confirmed = await confirm({ confirmed: true });
       expect(confirmed.status).toBe(200);
-      expect(await confirmed.json()).toEqual({ marked: 0, seen: 51, judged: 51, confirmed: true, capped: false });
-      expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: true, firstRunMax: 50, capped: false, counts: true });
+      expect(await confirmed.json()).toEqual({ marked: 0, seen: 51, judged: 51, confirmed: true, confirmable: true, capped: false });
+      expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: true, confirmable: true, firstRunMax: 50, capped: false, counts: true });
       // Once the run is over, nothing is stamped.
       bulkLedger.setPhase(id, ['approved'], 'writing');
       bulkLedger.setPhase(id, ['writing'], 'done');

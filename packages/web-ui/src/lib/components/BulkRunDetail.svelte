@@ -111,7 +111,7 @@
 		if (id === null || seqs.length === 0) return;
 		for (const seq of seqs) { seenQueued.delete(seq); seenSent.add(seq); }
 		const asked = ++seenAsked;
-		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean } } | null = null;
+		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean; confirmable?: boolean } } | null = null;
 		try {
 			r = await json(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
 				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
@@ -125,12 +125,12 @@
 			else if (seenRun === id) seenQueued.clear();
 			return;
 		}
-		// The engine says whether the run is still held: with the last verdict in, the cap goes, and a
-		// most still at the old cap goes with it.
+		// The engine says whether the run is still held, and whether its confirmation can count: the cap
+		// goes once an earlier run, or this one, is confirmed, and a most still at the old cap goes with it.
 		if (asked === seenAsked && run?.id === id && run.judgeSeen && typeof r.body.seen === 'number' && typeof r.body.judged === 'number') {
 			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
 			const lifted = run.judgeSeen.capped && !capped;
-			const judgeSeen = { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped, ...(typeof r.body.confirmed === 'boolean' ? { confirmed: r.body.confirmed } : {}) };
+			const judgeSeen = { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped, ...(typeof r.body.confirmed === 'boolean' ? { confirmed: r.body.confirmed } : {}), ...(typeof r.body.confirmable === 'boolean' ? { confirmable: r.body.confirmable } : {}) };
 			run = { ...run, judgeSeen };
 			if (lifted && maxTargets === judgeSeen.firstRunMax) maxTargets = bulkApproveMost(run);
 		}
@@ -139,25 +139,43 @@
 	}
 	// The owner's confirmation of having looked through the verdicts, offered once every row came on
 	// screen: what lets the run count as a first judged run. Rows on screen alone do not.
-	let seenConfirming = $state(false);
+	// The run whose confirmation is on its way: another run's box stays free meanwhile.
+	let seenConfirming = $state<string | null>(null);
+	// Runs confirmed on this page: a load that left before the confirmation does not clear its box.
+	const seenConfirmedRuns = new Set<string>();
+	// A sentence under the box after a confirmation did not go through: `failed` where the request
+	// did not reach the engine (try again), `moot` where the engine says the run cannot count.
+	let seenConfirmNote = $state<{ id: string; key: 'failed' | 'moot' } | null>(null);
 	async function confirmSeen(box: HTMLInputElement): Promise<void> {
-		if (run === null || !run.judgeSeen || seenConfirming) return;
+		if (run === null || !run.judgeSeen || seenConfirming === run.id) return;
 		const id = run.id;
-		seenConfirming = true;
-		let r: { ok: boolean; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean } } | null = null;
+		seenConfirming = id;
+		seenConfirmNote = null;
+		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean; code?: string } } | null = null;
 		try {
 			r = await json(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
 				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }),
 			});
 		} catch { r = null; }
-		seenConfirming = false;
+		if (seenConfirming === id) seenConfirming = null;
 		if (run?.id !== id || !run.judgeSeen) return;
-		if (r === null || !r.ok || r.body.confirmed !== true) { box.checked = false; return; }
-		const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
-		const lifted = run.judgeSeen.capped && !capped;
-		run = { ...run, judgeSeen: { ...run.judgeSeen, confirmed: true, capped } };
-		if (lifted && maxTargets === run.judgeSeen!.firstRunMax) maxTargets = bulkApproveMost(run);
+		if (r !== null && r.ok && r.body.confirmed === true) {
+			seenConfirmedRuns.add(id);
+			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
+			const lifted = run.judgeSeen.capped && !capped;
+			run = { ...run, judgeSeen: { ...run.judgeSeen, confirmed: true, capped } };
+			if (lifted && maxTargets === run.judgeSeen!.firstRunMax) maxTargets = bulkApproveMost(run);
+			return;
+		}
+		box.checked = false;
+		// Did not reach the engine, or the engine failed: the owner may tick the box again.
+		if (r === null || r.status >= 500) { seenConfirmNote = { id, key: 'failed' }; return; }
+		// Refused: the page shows the run as it now is. Only a run that cannot count is said in words,
+		// as the box goes away; the rest (a run gone, rows still to come, another reader) speak for themselves.
+		if (r.body.code === 'wrong_phase') seenConfirmNote = { id, key: 'moot' };
+		void load({ quiet: true });
 	}
+	const seenConfirmed = (r: BulkRunDetailData): boolean => r.judgeSeen?.confirmed === true || seenConfirmedRuns.has(r.id);
 	// Rows on screen before the server said whose page this is: the observer does not report them
 	// again, so they wait here and go to the queue once the reader is known to be the owner.
 	const seenEarly = new Set<number>();
@@ -968,7 +986,7 @@
      through them; until an earlier judged run on this host and form was confirmed, the run goes to at
      most the first run's size. -->
 {#snippet judgeSeenLine()}{#if run?.judgeSeen}<p class="text-sm" data-testid="bulk-judge-seen">{tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{SENTENCE_GAP}{tf(run.judgeSeen.counts === true ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>
-{#if seenReports && run.judgeSeen.judged > 0}{#if run.judgeSeen.confirmed === true || run.judgeSeen.seen >= run.judgeSeen.judged}<label class="flex gap-2 items-start text-sm" data-testid="bulk-seen-confirm"><input type="checkbox" class="mt-1" checked={run.judgeSeen.confirmed === true} disabled={run.judgeSeen.confirmed === true || seenConfirming} onchange={(e) => void confirmSeen(e.currentTarget)} /><span>{t('bulk.approve.seen_confirm')}</span></label>{:else}<p class="text-sm text-text-subtle" data-testid="bulk-seen-confirm-pending">{t('bulk.approve.seen_confirm_pending')}</p>{/if}{/if}{/if}{/snippet}
+{#if ownerActs && run.kind === 'apply' && run.judgeSeen.judged > 0}{#if seenConfirmed(run) || (run.judgeSeen.confirmable === true && run.judgeSeen.seen >= run.judgeSeen.judged)}<label class="flex gap-2 items-start text-sm" data-testid="bulk-seen-confirm"><input type="checkbox" class="mt-1" checked={seenConfirmed(run)} disabled={seenConfirmed(run) || seenConfirming === run.id} onchange={(e) => void confirmSeen(e.currentTarget)} /><span>{t('bulk.approve.seen_confirm')}</span></label>{:else if run.judgeSeen.confirmable === true && seenReports}<p class="text-sm text-text-subtle" data-testid="bulk-seen-confirm-pending">{t('bulk.approve.seen_confirm_pending')}</p>{/if}{/if}{#if seenConfirmNote !== null && seenConfirmNote.id === run.id}<p class="text-sm" data-testid="bulk-seen-confirm-note">{t(seenConfirmNote.key === 'failed' ? 'bulk.approve.seen_confirm_failed' : 'bulk.approve.seen_confirm_moot')}</p>{/if}{/if}{/snippet}
 {#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
      spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“

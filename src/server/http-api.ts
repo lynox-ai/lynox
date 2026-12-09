@@ -11762,7 +11762,7 @@ export class LynoxHTTPApi {
         // owner confirmed having looked through them: a run above the first-run size on a host and
         // form needs an earlier one there that the owner confirmed.
         judgeSeen: status.judge !== null
-          ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ledger.seenCapped(params['id']!), counts: ledger.firstRunCounts(params['id']!) }
+          ? { ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ledger.seenCapped(params['id']!), counts: ledger.firstRunCounts(params['id']!) }
           : null,
         // A Shopify list has no page address: what is read is the store's GraphQL endpoint, with
         // the engine's own documents. It stands here so the owner sees where the read goes. A stored
@@ -12059,7 +12059,7 @@ export class LynoxHTTPApi {
         }
         const done = ledger.confirmSeen(params['id']!);
         if (!done.ok) { refuse(res, done.reason); return; }
-        jsonResponse(res, 200, { marked: 0, ...ledger.seenOf(params['id']!), capped: ledger.seenCapped(params['id']!) });
+        jsonResponse(res, 200, { marked: 0, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!) });
         return;
       }
       const raw = (body as Record<string, unknown> | null)?.['seqs'];
@@ -12069,8 +12069,8 @@ export class LynoxHTTPApi {
       }
       const out = ledger.markSeen(params['id']!, raw as number[]);
       if (!out.ok) { refuse(res, out.reason); return; }
-      // With whether the run is still held: the page lifts its cap once the last verdict is in.
-      jsonResponse(res, 200, { marked: out.marked, ...ledger.seenOf(params['id']!), capped: ledger.seenCapped(params['id']!) });
+      // With whether the run is still held: the page lifts its cap once the run is confirmed.
+      jsonResponse(res, 200, { marked: out.marked, ...ledger.seenOf(params['id']!), confirmable: ledger.seenConfirmable(params['id']!), capped: ledger.seenCapped(params['id']!) });
     }, ownerOnly('mark verdicts of a bulk run as seen')));
 
     // Discarding a run before its approval: the owner's act, like the approval it forgoes. A

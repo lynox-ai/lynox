@@ -66,8 +66,8 @@ let seenFails: number;
 let seenCappedReply: boolean | null;
 // The status the engine answers the next seen reports with, before it counts them.
 let seenRefuse: number[];
-/** Whether the engine refuses the owner's confirmation of having looked through the verdicts. */
-let seenConfirmRefuse: boolean;
+/** How the engine refuses the owner's confirmation of having looked through the verdicts, if it does. */
+let seenConfirmRefuse: { status: number; code: string } | null;
 // The server's answer to who reads the page, held back until the test lets it through.
 let configHold: Promise<void> | null;
 
@@ -90,7 +90,7 @@ beforeEach(() => {
 	seenFails = 0;
 	seenCappedReply = null;
 	seenRefuse = [];
-	seenConfirmRefuse = false;
+	seenConfirmRefuse = null;
 	configHold = null;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
@@ -107,15 +107,15 @@ beforeEach(() => {
 			if (u.endsWith('/seen') && seenFails > 0) { seenFails--; return reply({ error: 'engine English' }, 500); }
 			if (u.endsWith('/seen') && seenRefuse.length > 0) return reply({ error: 'engine English', code: 'wrong_phase' }, seenRefuse.shift()!);
 			if (u.endsWith('/seen') && (body as { confirmed?: boolean }).confirmed === true) {
-				if (seenConfirmRefuse) return reply({ error: 'engine English', code: 'not_all_seen' }, 409);
+				if (seenConfirmRefuse !== null) return reply({ error: 'engine English', code: seenConfirmRefuse.code }, seenConfirmRefuse.status);
 				const judgedAll = run.judgeSeen?.judged ?? 0;
-				return reply({ marked: 0, seen: judgedAll, judged: judgedAll, confirmed: true, capped: false });
+				return reply({ marked: 0, seen: judgedAll, judged: judgedAll, confirmed: true, confirmable: true, capped: false });
 			}
 			if (u.endsWith('/seen')) {
 				const seqs = (body as { seqs: number[] }).seqs;
 				seenCount += seqs.length;
 				const judgedAll = run.judgeSeen?.judged ?? 0;
-				return reply({ marked: seqs.length, seen: seenCount, judged: judgedAll, confirmed: false, capped: seenCappedReply ?? run.judgeSeen?.capped ?? true });
+				return reply({ marked: seqs.length, seen: seenCount, judged: judgedAll, confirmed: false, confirmable: run.judgeSeen?.confirmable ?? true, capped: seenCappedReply ?? run.judgeSeen?.capped ?? true });
 			}
 			if (u.endsWith('/resume') && refuseResume !== null) {
 				const code = refuseResume;
@@ -2991,7 +2991,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 	const judged = (o: Partial<BulkRunDetailData> = {}): BulkRunDetailData => makeRun({
 		judge: { tier: 'balanced', unjudged: 0, judged: 3 } as BulkRunDetailData['judge'], probeConfirmed: true,
 		changes: { update: 60, create: 0, delete: 0, unchanged: 1, invalid: 1 },
-		judgeSeen: { seen: 0, judged: 3, firstRunMax: 50, capped: true }, ...o,
+		judgeSeen: { seen: 0, judged: 3, firstRunMax: 50, capped: true, confirmable: true }, ...o,
 	});
 	const seenLine = (): string | null | undefined => target.querySelector('[data-testid="bulk-judge-seen"]')?.textContent;
 	/** The sentences of a held run: why, and what lifts it — before an approval within the most, or once the run counts. */
@@ -3040,7 +3040,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(target.textContent).toContain(tf('bulk.approve.refused.first_judged_run', { max: '40' }));
 	});
 
-	it('says that seeing every verdict lifts the cap of a run that already counts', async () => {
+	it('says that confirming lifts the cap of a run that already counts', async () => {
 		run = judged({ phase: 'writing', haltKey: 'maxTargets', haltReason: 'probe', applied: 1, maxTargets: 1,
 			probe: { key: 'gid://shopify/Product/1', fields: ['title'], widens: false },
 			judgeSeen: { seen: 1, judged: 3, firstRunMax: 50, capped: true, counts: true } });
@@ -3117,7 +3117,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 	const pending = (): Element | null => target.querySelector('[data-testid="bulk-seen-confirm-pending"]');
 
 	it('tells the owner where the confirmation comes while rows are still to come on screen, and offers no box', async () => {
-		run = judged({ judgeSeen: { seen: 1, judged: 3, firstRunMax: 50, capped: true, confirmed: false } });
+		run = judged({ judgeSeen: { seen: 1, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
 		await render();
 		expect(pending()?.textContent).toBe(t('bulk.approve.seen_confirm_pending'));
 		expect(confirmBox()).toBeNull();
@@ -3126,7 +3126,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 	});
 
 	it('offers the owner the box once every row came on screen, sends the confirmation, then keeps it set and locked and lifts the cap', async () => {
-		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false } });
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
 		await render();
 		expect(pending()).toBeNull();
 		const box = confirmBox()!;
@@ -3144,16 +3144,18 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 	});
 
 	it('shows a confirmed run\'s box set and locked, and sends nothing', async () => {
-		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false, confirmed: true } });
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false, confirmed: true, confirmable: true } });
 		await render();
 		expect(confirmBox()!.checked).toBe(true);
 		expect(confirmBox()!.disabled).toBe(true);
 		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
 	});
 
-	it('clears the box again where the engine refuses the confirmation', async () => {
-		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false } });
-		seenConfirmRefuse = true;
+	const note = (): string | null | undefined => target.querySelector('[data-testid="bulk-seen-confirm-note"]')?.textContent;
+
+	it('clears the box again where the engine refuses the confirmation, and shows the run as it now is without a sentence', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 409, code: 'not_all_seen' };
 		await render();
 		confirmBox()!.click();
 		await settle();
@@ -3161,11 +3163,51 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(confirmBox()!.checked).toBe(false);
 		expect(confirmBox()!.disabled).toBe(false);
 		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('50');
+		expect(note()).toBeUndefined();
+		// The run is loaded again.
+		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(2);
 	});
+
+	it('asks to tick the box again where the confirmation did not reach the engine, and loads nothing', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 500, code: 'internal' };
+		await render();
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()!.checked).toBe(false);
+		expect(confirmBox()!.disabled).toBe(false);
+		expect(note()).toBe(t('bulk.approve.seen_confirm_failed'));
+		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(1);
+	});
+
+	it('says once that a run which cannot count needs no confirmation, where the engine refuses it so, and offers no box then', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 409, code: 'wrong_phase' };
+		await render();
+		// What the next load answers: the run cannot count.
+		run = { ...run, judgeSeen: { ...run.judgeSeen!, confirmable: false } };
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()).toBeNull();
+		expect(note()).toBe(t('bulk.approve.seen_confirm_moot'));
+	});
+
+	it('offers neither the box nor the sentence about it on a run whose confirmation cannot count', async () => {
+		for (const seen of [1, 3]) {
+			run = judged({ judgeSeen: { seen, judged: 3, firstRunMax: 50, capped: false, confirmed: false, confirmable: false } });
+			await render();
+			expect(confirmBox()).toBeNull();
+			expect(pending()).toBeNull();
+			expect(note()).toBeUndefined();
+			if (component) unmount(component);
+			component = undefined;
+		}
+	});
+
 
 	it('offers a reader who is not the owner neither the box nor the sentence about it', async () => {
 		for (const seen of [1, 3]) {
-			run = judged({ judgeSeen: { seen, judged: 3, firstRunMax: 50, capped: true, confirmed: false } });
+			run = judged({ judgeSeen: { seen, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
 			viewerOf = 'mandate';
 			await render();
 			expect(confirmBox()).toBeNull();

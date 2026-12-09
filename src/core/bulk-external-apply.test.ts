@@ -4341,11 +4341,39 @@ describe('the first judged run on a host and form', () => {
     expect(ledger.confirmSeen('no-such-run')).toEqual({ ok: false, reason: 'not_found' });
   });
 
-  it('does not take the owner\'s confirmation once the run is done', async () => {
-    const done = await judgedRun(3, s);
-    expect(ledger.markSeen(done, [0, 1, 2]).ok).toBe(true);
-    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done' WHERE id = ?`).run(done);
-    expect(ledger.confirmSeen(done)).toEqual({ ok: false, reason: 'wrong_phase' });
+  it('takes the owner\'s confirmation of a run that ended, where it was approved within the first run\'s size', async () => {
+    const runId = await judgedRun(3, s);
+    expect(ledger.markSeen(runId, [0, 1, 2]).ok).toBe(true);
+    expect(approve(runId, 3).ok).toBe(true);
+    for (const phase of ['done', 'aborted'] as const) {
+      engineDb.getDb().prepare('UPDATE bulk_runs SET phase = ?, seen_confirmed_at = NULL WHERE id = ?').run(phase, runId);
+      expect(ledger.seenConfirmable(runId), phase).toBe(true);
+      expect(ledger.confirmSeen(runId), phase).toEqual({ ok: true });
+    }
+    // Undone: not asked any more.
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone', seen_confirmed_at = NULL WHERE id = ?`).run(runId);
+    expect(ledger.seenConfirmable(runId)).toBe(false);
+    expect(ledger.confirmSeen(runId)).toEqual({ ok: false, reason: 'wrong_phase' });
+  });
+
+  it('does not take the owner\'s confirmation of a run that cannot count', async () => {
+    const runId = await judgedRun(3, s);
+    expect(ledger.markSeen(runId, [0, 1, 2]).ok).toBe(true);
+    // Not yet approved: it can count.
+    expect(ledger.seenConfirmable(runId)).toBe(true);
+    // Ended without an approval.
+    engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'done' WHERE id = ?`).run(runId);
+    expect(ledger.seenConfirmable(runId)).toBe(false);
+    expect(ledger.confirmSeen(runId)).toEqual({ ok: false, reason: 'wrong_phase' });
+    // Approved wide, or before the rule: never a first run, in any phase.
+    for (const max of [51, -1]) {
+      for (const phase of ['approved', 'writing', 'done'] as const) {
+        engineDb.getDb().prepare('UPDATE bulk_runs SET phase = ?, approved_at = \'2026-12-01T00:00:00.000Z\', first_approved_max = ? WHERE id = ?').run(phase, max, runId);
+        expect(ledger.seenConfirmable(runId), `${String(max)} ${phase}`).toBe(false);
+        expect(ledger.confirmSeen(runId), `${String(max)} ${phase}`).toEqual({ ok: false, reason: 'wrong_phase' });
+      }
+    }
+    expect(engineDb.getDb().prepare('SELECT seen_confirmed_at FROM bulk_runs WHERE id = ?').get(runId)).toEqual({ seen_confirmed_at: null });
   });
 
   it('does not take the owner\'s confirmation for a run without a verdict', async () => {
@@ -4355,10 +4383,12 @@ describe('the first judged run on a host and form', () => {
     expect(ledger.confirmSeen(none)).toEqual({ ok: false, reason: 'not_all_seen' });
   });
 
-  it('does not count an earlier run whose verdicts were not all seen', async () => {
+  it('does not count an earlier run whose rows were not all on screen, though confirmed', async () => {
     const first = await judgedRun(50, s);
     expect(ledger.markSeen(first, allSeqs(49))).toEqual({ ok: true, marked: 49 });
     expect(approve(first).ok).toBe(true);
+    // Confirmed by hand, as no page offers it: only the missing row holds the next run.
+    engineDb.getDb().prepare('UPDATE bulk_runs SET seen_confirmed_at = 1 WHERE id = ?').run(first);
     const second = await judgedRun(60, s);
     expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
   });
@@ -4554,9 +4584,11 @@ describe('the first judged run on a host and form', () => {
   it('does not count an earlier run of at most 50 that holds no verdict', async () => {
     const first = await judgedRun(50, s);
     expect(approve(first).ok).toBe(true);
-    // No target decided (set by hand): nothing the owner could have seen.
+    // No target decided (set by hand): nothing the owner could have seen. Confirmed by hand, as no page
+    // offers it: only the missing verdicts hold the next run.
     engineDb.getDb().prepare('UPDATE bulk_targets SET judged_at = NULL WHERE run_id = ?').run(first);
-    expect(ledger.seenOf(first)).toEqual({ seen: 0, judged: 0, confirmed: false });
+    engineDb.getDb().prepare('UPDATE bulk_runs SET seen_confirmed_at = 1 WHERE id = ?').run(first);
+    expect(ledger.seenOf(first)).toEqual({ seen: 0, judged: 0, confirmed: true });
     const second = await judgedRun(60, s);
     expect(approve(second)).toEqual({ ok: false, reason: 'first_judged_run', firstRun: { max: 50, missing: ['/products/'] } });
   });

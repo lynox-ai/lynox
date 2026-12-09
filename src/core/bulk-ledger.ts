@@ -419,6 +419,10 @@ const APPROVED_BEFORE_FIRST_RUN_RULE = -1;
 /** The phases in which the owner's page reports the verdict rows that came on screen, and the owner
  *  may confirm having looked through them. */
 export const SEEN_PHASES: readonly BulkPhase[] = ['previewed', 'approved', 'writing'];
+/** The phases in which the owner may confirm having looked through a run's verdicts: those of
+ *  {@link SEEN_PHASES}, and a run that ended (done or aborted), so a run that wrote through quickly
+ *  is no dead end. An undone run is not confirmed any more; a deleted one is not found. */
+const CONFIRM_PHASES: readonly BulkPhase[] = [...SEEN_PHASES, 'done', 'aborted'];
 /** Why a judged run may not go past {@link FIRST_JUDGED_RUN_MAX} targets: the kinds (resource
  *  paths, or a Shopify write form) on its host without such an earlier run. */
 export interface BulkFirstRunBlock {
@@ -2529,14 +2533,26 @@ export class BulkLedger {
   }
 
   /**
-   * Record that the owner confirmed having looked through this run's verdicts. Only for a run in a
-   * phase that reports seen rows ({@link SEEN_PHASES}), with verdicts, each of whose rows came on
+   * Whether the owner's confirmation of this run can count: a run not yet approved, or one first
+   * approved within {@link FIRST_JUDGED_RUN_MAX} ({@link firstRunCounts}), in a phase of
+   * {@link CONFIRM_PHASES}. A run approved wide, or before the rule, never opens a host and form,
+   * so it is not asked.
+   */
+  seenConfirmable(runId: string): boolean {
+    const run = this.runRow(runId);
+    if (!run || !CONFIRM_PHASES.includes(run.phase)) return false;
+    return run.phase === 'previewed' ? run.first_approved_max === null : this.firstRunCounts(runId);
+  }
+
+  /**
+   * Record that the owner confirmed having looked through this run's verdicts. Only for a run whose
+   * confirmation can count ({@link seenConfirmable}), with verdicts, each of whose rows came on
    * screen ({@link markSeen}); once, the first time counts.
    */
   confirmSeen(runId: string, now: number = Date.now()): { ok: true } | { ok: false; reason: 'not_found' | 'wrong_phase' | 'not_all_seen' } {
     const run = this.runRow(runId);
     if (!run) return { ok: false, reason: 'not_found' };
-    if (!SEEN_PHASES.includes(run.phase)) return { ok: false, reason: 'wrong_phase' };
+    if (!this.seenConfirmable(runId)) return { ok: false, reason: 'wrong_phase' };
     const { seen, judged } = this.seenOf(runId);
     if (judged === 0 || seen !== judged) return { ok: false, reason: 'not_all_seen' };
     this.engineDb.getDb().prepare(`UPDATE bulk_runs SET seen_confirmed_at = ? WHERE id = ? AND seen_confirmed_at IS NULL`).run(now, runId);
