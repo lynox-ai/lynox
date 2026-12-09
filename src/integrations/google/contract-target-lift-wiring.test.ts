@@ -46,7 +46,15 @@ afterAll(() => { restoreBridge?.(); });
 
 const SHEET = 'NamedSheet_0123456789abc';
 const sent: string[] = [];
+/** Google's answer to the check before a lifted write: the file is the account's own, private, unpublished. */
+function privateCheck(url: string): Response | undefined {
+  if (url.includes('/drive/v3/files/') && url.includes('/revisions?')) return new Response(JSON.stringify({ revisions: [{ id: '1', published: false }] }), { status: 200 });
+  if (url.includes('/drive/v3/files/') && url.includes('ownedByMe')) return new Response(JSON.stringify({ id: SHEET, name: 'Plan', mimeType: 'application/vnd.google-apps.spreadsheet', ownedByMe: true, shared: false }), { status: 200 });
+  return undefined;
+}
 vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+  const check = privateCheck(url);
+  if (check !== undefined) return check;
   sent.push(`${init?.method ?? 'GET'} ${url}`);
   return new Response(JSON.stringify({ updatedRange: 'A1:B1', updatedRows: 1, updatedColumns: 2, updatedCells: 2 }), { status: 200 });
 }));

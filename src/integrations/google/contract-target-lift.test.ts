@@ -45,11 +45,37 @@ const CAL = 'team-plan@group.calendar.google.com';
 const OTHER_CAL = 'someone-else@group.calendar.google.com';
 
 const sent: Array<{ method: string; url: string }> = [];
+/**
+ * Google's answers to the check before a lifted write (`targetPrivateNow`): the file and the
+ * calendar are the account's own and shared or published with no one. Kept apart from `sent`,
+ * which holds only what was written.
+ */
+const checks: string[] = [];
+/** Set by a test: the calendar was shared with someone after the grant was accepted. */
+let calendarSharedNow = false;
+function privateCheck(url: string): Response | undefined {
+  const ok = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('/revisions?')) { checks.push(url); return ok({ revisions: [{ id: '1', published: false }] }); }
+  if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('ownedByMe')) {
+    checks.push(url);
+    const id = decodeURIComponent(url.slice('https://www.googleapis.com/drive/v3/files/'.length).split('?')[0]!);
+    return ok({ id, name: 'Plan', mimeType: 'application/vnd.google-apps.spreadsheet', ownedByMe: true, shared: false });
+  }
+  if (url.startsWith('https://www.googleapis.com/calendar/v3/users/me/calendarList/')) {
+    checks.push(url);
+    const id = decodeURIComponent(url.slice('https://www.googleapis.com/calendar/v3/users/me/calendarList/'.length).split('?')[0]!);
+    return ok({ id, summary: 'Plan', accessRole: 'owner', dataOwner: 'owner@example.invalid' });
+  }
+  if (url.startsWith('https://www.googleapis.com/calendar/v3/calendars/') && url.includes('/acl?')) { checks.push(url); return ok({ items: [{ role: 'owner', scope: { type: 'user', value: 'owner@example.invalid' } }, ...(calendarSharedNow ? [{ role: 'reader', scope: { type: 'user', value: 'other@example.invalid' } }] : [])] }); }
+  return undefined;
+}
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 }
 const mockFetch = vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
   const method = init?.method ?? 'GET';
+  const check = privateCheck(url);
+  if (check !== undefined) return check;
   sent.push({ method, url });
   if (url.includes(':append')) return json({ updates: { updatedRange: 'A1:B1', updatedRows: 1, updatedCells: 2 } });
   if (url.startsWith('https://sheets.googleapis.com/') && method === 'PUT') return json({ updatedRange: 'A1:B1', updatedRows: 1, updatedColumns: 2, updatedCells: 2 });
@@ -60,7 +86,7 @@ vi.stubGlobal('fetch', mockFetch);
 
 const ENV = 'LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS';
 let savedEnv: string | undefined;
-beforeEach(() => { sent.length = 0; savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
+beforeEach(() => { sent.length = 0; checks.length = 0; calendarSharedNow = false; savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
 afterEach(() => { if (savedEnv === undefined) delete process.env[ENV]; else process.env[ENV] = savedEnv; });
 
 function auth(): GoogleAuth {
@@ -104,6 +130,8 @@ describe('a Sheets write to a fixed contract target in the workflow run', () => 
     const result = await call(runAgent(runContract), 'google_sheets', write(SHEET));
     expect(result.is_error).not.toBe(true);
     expect(sent).toEqual([{ method: 'PUT', url: `https://sheets.googleapis.com/v4/spreadsheets/${SHEET}/values/${encodeURIComponent('A1:B1')}?valueInputOption=RAW` }]);
+    // Google was asked first whether the file is still private: its metadata, then its revisions.
+    expect(checks).toHaveLength(2);
   });
 
   it('records no guard block for it, and the run\'s ledger keeps its row', async () => {
@@ -176,6 +204,17 @@ describe('a new event in a fixed contract calendar in the workflow run', () => {
     const result = await call(runAgent(runContract), 'google_calendar', event(CAL));
     expect(result.is_error).not.toBe(true);
     expect(sent).toEqual([{ method: 'POST', url: `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(CAL)}/events?sendUpdates=none` }]);
+    // Google was asked first whether the calendar is still private: the list entry, then who it is shared with.
+    expect(checks).toHaveLength(2);
+  });
+
+  it('shared with someone after the grant was accepted: not lifted, refused, and nothing is sent', async () => {
+    calendarSharedNow = true;
+    const result = await call(runAgent(runContract), 'google_calendar', event(CAL));
+    expect(result.is_error).toBe(true);
+    expect(String(result.content)).toBe('Permission denied (non-interactive): google_calendar');
+    expect(checks).toHaveLength(2);
+    expect(sent).toEqual([]);
   });
 
   it.each([

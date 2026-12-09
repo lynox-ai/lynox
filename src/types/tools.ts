@@ -255,11 +255,12 @@ export interface ToolEntry<TInput = unknown> {
    */
   documentRead?: ((input: TInput) => string | null) | undefined;
   /**
-   * Whether a fixed contract target is, right now, a file the connected account owns and shares
-   * with no one, read again from Google at the moment of the call. Asked only for a write the agent
-   * lifted for that target (`contractTargetOf`) to a file this conversation read: such a write is
-   * then not asked about as a read-back (`Agent._checkReadBackWrite`). Anything but `true`, a
-   * failed read or a throw included, leaves the read-back question in place. Absent: never.
+   * Whether a fixed contract target is, right now, a file or a calendar the connected account owns
+   * and shares (or publishes) with no one, read again from Google at the moment of the call. Asked
+   * for every call the agent would lift for that target (`contractTargetOf`), after the guard found
+   * nothing else: only `true` lifts it, and a lifted write to a file this conversation read is then
+   * not asked about as a read-back (`Agent._checkReadBackWrite`). Anything but `true`, a failed
+   * read or a throw included, leaves the call unlifted. Absent: never lifted.
    */
   targetPrivateNow?: ((target: SendTarget) => Promise<boolean>) | undefined;
   /**

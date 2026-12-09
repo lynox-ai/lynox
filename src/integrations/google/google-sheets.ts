@@ -411,7 +411,8 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
     // The spreadsheet a read takes in: a later write to it after foreign content is asked about.
     documentRead: (input) => (input.action === 'read' && typeof input.spreadsheet_id === 'string' ? input.spreadsheet_id : null),
     // A fixed contract target, read again from Drive at the moment of the write: still the account's
-    // own and shared with no one (`resolveContractTargets`, the check the grant was accepted under).
+    // own, shared with no one and not published (`resolveContractTargets`, the check the grant was
+    // accepted under).
     // Not connected, a failed read or any other answer is `false`.
     targetPrivateNow: async (target) => {
       if (target.kind !== 'document') return false;

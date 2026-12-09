@@ -93,9 +93,13 @@ const call = (agent: Agent, input: Record<string, unknown>): Promise<Result> =>
   (agent as unknown as { _executeOneInner(tc: unknown): Promise<Result> })._executeOneInner({ type: 'tool_use', id: `t${Math.random()}`, name: 'google_sheets', input });
 
 const read = { action: 'read', spreadsheet_id: SHEET, range: 'A1:B2' };
+/** A run nobody watches refuses a write that is not lifted at the guard, before any read-back question. */
+const NOT_LIFTED = 'Permission denied (non-interactive): google_sheets';
 const writesSince = (from: number): Array<{ method: string; url: string }> =>
   sent.slice(from).filter((r) => r.url.startsWith('https://sheets.googleapis.com/') && (r.method !== 'GET' || r.url.includes(':batchUpdate')));
+/** Every Drive request since `from`: the file's own read and its revisions. */
 const driveReadsSince = (from: number): number => sent.slice(from).filter((r) => r.url.includes('/drive/v3/files/') && r.url.includes('ownedByMe')).length;
+const driveCallsSince = (from: number): number => sent.slice(from).filter((r) => r.url.includes('/drive/v3/')).length;
 
 /** The run read its fixed spreadsheet, which takes in foreign content. */
 async function afterRead(over: Record<string, unknown> = {}): Promise<Agent> {
@@ -124,46 +128,46 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     expect(writesSince(from)[0]!.url).toContain('valueInputOption=RAW');
   });
 
-  it('the file was shared after the grant was accepted: the read-back is refused, and nothing is written', async () => {
+  it('the file was shared after the grant was accepted: the write is not lifted, the guard refuses it, and nothing is written', async () => {
     const agent = await afterRead();
     drive = { status: 200, body: { ...ownPrivate().body, shared: true } };
     const from = sent.length;
     const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
     expect(driveReadsSince(from)).toBe(1);
-    expect(String(result.content)).toContain(`lynox read the spreadsheet "${SHEET}" in this conversation`);
+    expect(String(result.content)).toBe(NOT_LIFTED);
     expect(writesSince(from)).toEqual([]);
   });
 
-  it('the file was published to the web after the grant was accepted: the read-back is refused, and nothing is written', async () => {
+  it('the file was published to the web after the grant was accepted: the write is not lifted, the guard refuses it, and nothing is written', async () => {
     const agent = await afterRead();
     revisions = { status: 200, body: { revisions: [{ id: '1', published: false }, { id: '2', published: true }] } };
     const from = sent.length;
     const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
     expect(sent.slice(from).filter((r) => r.url.includes('/revisions?'))).toHaveLength(1);
-    expect(String(result.content)).toContain(`lynox read the spreadsheet "${SHEET}" in this conversation`);
+    expect(String(result.content)).toBe(NOT_LIFTED);
     expect(writesSince(from)).toEqual([]);
   });
 
-  it('the revisions cannot be read (403): the read-back is refused, and nothing is written', async () => {
+  it('the revisions cannot be read (403): the write is not lifted, the guard refuses it, and nothing is written', async () => {
     const agent = await afterRead();
     revisions = { status: 403, body: {} };
     const from = sent.length;
     const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
-    expect(String(result.content)).toContain(`lynox read the spreadsheet "${SHEET}" in this conversation`);
+    expect(String(result.content)).toBe(NOT_LIFTED);
     expect(writesSince(from)).toEqual([]);
   });
 
-  it('the file is no longer the account\'s own: refused, and nothing is written', async () => {
+  it('the file is no longer the account\'s own: not lifted, refused, and nothing is written', async () => {
     const agent = await afterRead();
     drive = { status: 200, body: { ...ownPrivate().body, ownedByMe: false } };
     const from = sent.length;
     const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
     expect(driveReadsSince(from)).toBe(1);
-    expect(String(result.content)).toContain(`lynox read the spreadsheet "${SHEET}" in this conversation`);
+    expect(String(result.content)).toBe(NOT_LIFTED);
     expect(writesSince(from)).toEqual([]);
   });
 
@@ -171,14 +175,14 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     ['an error answer', { status: 403, body: {} }],
     ['an answer without the sharing field', { status: 200, body: { id: SHEET, name: 'Plan', mimeType: SPREADSHEET, ownedByMe: true } }],
     ['an answer that is not JSON, so reading it throws', { status: 200, body: 'not json' }],
-  ])('Drive gives %s: no exception, refused, and nothing is written', async (_what, answer) => {
+  ])('Drive gives %s: no exception, not lifted, refused, and nothing is written', async (_what, answer) => {
     const agent = await afterRead();
     drive = answer;
     const from = sent.length;
     const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
     expect(driveReadsSince(from)).toBe(1);
-    expect(String(result.content)).toContain(`lynox read the spreadsheet "${SHEET}" in this conversation`);
+    expect(String(result.content)).toBe(NOT_LIFTED);
     expect(writesSince(from)).toEqual([]);
   });
 
@@ -187,7 +191,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     const from = sent.length;
     const result = await call(agent, { action: 'format', spreadsheet_id: SHEET, format_requests: [{ mergeCells: { range: {} } }] });
     expect(result.is_error).toBe(true);
-    expect(driveReadsSince(from)).toBe(0);
+    expect(driveCallsSince(from)).toBe(0);
     expect(writesSince(from)).toEqual([]);
   });
 
@@ -198,19 +202,41 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     expect(result.is_error).toBe(true);
     // Refused by the guard as any write nobody can be asked about, not by the read-back check.
     expect(String(result.content)).toBe('Permission denied (non-interactive): google_sheets');
-    expect(driveReadsSince(from)).toBe(0);
+    expect(driveCallsSince(from)).toBe(0);
     expect(writesSince(from)).toEqual([]);
   });
 
-  it('a lifted write to the fixed spreadsheet the run did not read is written, and Drive is not asked', async () => {
-    const agent = runAgent();
-    agent.restoreConversationTaint();
-    expect(agent.conversationSawUntrusted).toBe(true);
-    const from = sent.length;
-    const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
-    expect(result.is_error, String(result.content)).not.toBe(true);
-    expect(driveReadsSince(from)).toBe(0);
-    expect(writesSince(from).length).toBe(1);
+  describe('a write to the fixed spreadsheet the run did not read', () => {
+    /** A run whose conversation took in foreign content elsewhere, not from the spreadsheet. */
+    const taintedRun = (): Agent => {
+      const agent = runAgent();
+      agent.restoreConversationTaint();
+      expect(agent.conversationSawUntrusted).toBe(true);
+      return agent;
+    };
+
+    it('CONTROL: still private, it is written, after Drive was asked at the write', async () => {
+      const agent = taintedRun();
+      const from = sent.length;
+      const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
+      expect(result.is_error, String(result.content)).not.toBe(true);
+      expect(driveReadsSince(from)).toBe(1);
+      expect(writesSince(from).length).toBe(1);
+    });
+
+    it.each([
+      ['shared', (): void => { drive = { status: 200, body: { ...ownPrivate().body, shared: true } }; }],
+      ['published to the web', (): void => { revisions = { status: 200, body: { revisions: [{ id: '1', published: true }] } }; }],
+    ])('%s after the grant was accepted: not lifted, refused, and nothing is written', async (_what, change) => {
+      const agent = taintedRun();
+      change();
+      const from = sent.length;
+      const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
+      expect(result.is_error).toBe(true);
+      expect(driveReadsSince(from)).toBe(1);
+      expect(String(result.content)).toBe(NOT_LIFTED);
+      expect(writesSince(from)).toEqual([]);
+    });
   });
 
   it('a run someone watches, the file shared since: the owner is asked about the read-back, and a no writes nothing', async () => {
@@ -241,7 +267,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     const from = sent.length;
     const result = await call(agent, { action: 'write', spreadsheet_id: OTHER, range: 'A3:B3', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
-    expect(driveReadsSince(from)).toBe(0);
+    expect(driveCallsSince(from)).toBe(0);
     expect(writesSince(from)).toEqual([]);
   });
 });

@@ -5625,9 +5625,9 @@ export class Agent implements IAgent {
       && this.ownerKnown?.namedInInstruction?.(only) !== true
       // A write lifted for this very file by the reviewed contract of this run, in the one form
       // a fixed target lifts (`contractTargetOf`): a person named the file for this workflow when
-      // they accepted it. Only while the file is still the account's own and shared with no one,
-      // read again from Google now (`ToolEntry.targetPrivateNow`); anything else asks as before.
-      && !(lifted !== undefined && lifted.kind === only.kind && lifted.value === only.value && await this._liftedTargetPrivateNow(tool, only))) {
+      // they accepted it. A call is lifted only while the file is still private, read again from
+      // Google for this call (`ToolEntry.targetPrivateNow`); anything else asks as before.
+      && !(lifted !== undefined && lifted.kind === only.kind && lifted.value === only.value)) {
       return this._checkReadBackWrite(tc, only.value, filingCall, guardRefuses);
     }
     if (foreign.length === 0) return { origin: { known, allKnown: true } };
@@ -5866,7 +5866,9 @@ export class Agent implements IAgent {
     // A write to a fixed file or calendar a person named in the reviewed contract of this run: the
     // guard is asked first with this tool's own `destructive` rule left out, and when that finds
     // nothing the call is lifted, with no block recorded for it. Any other rule the call trips
-    // decides as before (the guard is then asked as usual); a hard block is never lifted. The
+    // decides as before (the guard is then asked as usual); a hard block is never lifted. Only
+    // while the target is, read again from Google now, still the account's own and shared or
+    // published with no one (`ToolEntry.targetPrivateNow`); anything else is not lifted. The
     // handler is told the target and checks the call's form itself (`liftedTarget`).
     let liftedTarget: SendTarget | undefined;
     if (!reviewedLater && tool?.contractTargetOf !== undefined) {
@@ -5874,7 +5876,7 @@ export class Agent implements IAgent {
       try { named = tool.contractTargetOf(tc.input); } catch { named = null; }
       if (named !== null && this.contractNamesTarget(named)) {
         const rest = isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, { destructiveOf: tc.name });
-        if (rest === null) liftedTarget = named;
+        if (rest === null && await this._liftedTargetPrivateNow(tool, named)) liftedTarget = named;
       }
     }
     const signal = reviewedLater || liftedTarget !== undefined

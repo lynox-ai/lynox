@@ -72,12 +72,18 @@ describe('resolving fixed targets for the grant dialog', () => {
       ['no flag', { [REVISIONS]: { body: { revisions: [{ id: '1' }] } } }],
       ['flag not a boolean', { [REVISIONS]: { body: { revisions: [{ id: '1', published: 'false' }] } } }],
       ['empty page token', { [REVISIONS]: { body: { ...unpublished, nextPageToken: '' } } }],
+      ['page token not a string', { [REVISIONS]: { body: { ...unpublished, nextPageToken: 5 } } }],
+      ['a revision that is null', { [REVISIONS]: { body: { revisions: [null, { id: '2', published: false }] } } }],
       ['endless', { [REVISIONS]: { body: { ...unpublished, nextPageToken: 'again' } } }],
     ];
     for (const [what, revisions] of answers) {
       const { fetch } = answering({ [`/files/${SHEET}`]: { body: ownFile }, ...revisions });
       expect((await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch)).ok, what).toBe(false);
     }
+    // An endless list is read for twenty pages, then refused.
+    const endless = answering({ [`/files/${SHEET}`]: { body: ownFile }, [REVISIONS]: { body: { ...unpublished, nextPageToken: 'again' } } });
+    expect((await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, endless.fetch)).ok).toBe(false);
+    expect(endless.urls.filter((u) => u.includes('/revisions?'))).toHaveLength(20);
     const notJson: TargetFetch = async (url) => new Response(url.includes('/revisions') ? 'not json' : JSON.stringify(ownFile), { status: 200 });
     expect((await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, notJson)).ok).toBe(false);
   });
@@ -93,6 +99,24 @@ describe('resolving fixed targets for the grant dialog', () => {
       `https://www.googleapis.com/drive/v3/files/${SHEET}/revisions?fields=${encodeURIComponent('nextPageToken,revisions(id,published)')}&pageSize=1000`,
       `https://www.googleapis.com/drive/v3/files/${SHEET}/revisions?fields=${encodeURIComponent('nextPageToken,revisions(id,published)')}&pageSize=1000&pageToken=p2`,
     ]);
+  });
+
+  it('refuses a file published on a later page, and names the second of two files when it is the one published', async () => {
+    const TOKEN = 'p/2 &x';
+    const later = answering({
+      [`/files/${SHEET}`]: { body: ownFile },
+      [REVISIONS]: { body: { ...unpublished, nextPageToken: TOKEN } },
+      [`pageToken=${encodeURIComponent(TOKEN)}`]: { body: { revisions: [{ id: '3', published: true }] } },
+    });
+    // The page-2 key is longer than the revisions path only through the escaped token: it is read under it.
+    expect((await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, later.fetch)).ok).toBe(false);
+    expect(later.urls.at(-1)).toContain(`&pageToken=${encodeURIComponent(TOKEN)}`);
+    const SECOND = 'SecondSheet_0123456789abc';
+    const two = answering({
+      [`/files/${SHEET}`]: { body: ownFile }, [REVISIONS]: { body: unpublished },
+      [`/files/${SECOND}`]: { body: { ...ownFile, id: SECOND } }, [`/files/${SECOND}/revisions`]: { body: { revisions: [{ id: '1', published: true }] } },
+    });
+    expect(await resolveContractTargets(auth, { documents: [SHEET, SECOND], calendars: [] }, two.fetch)).toEqual({ ok: false, error: 'File #2 is published to the web, or whether it is cannot be read. Only a spreadsheet no one else can open can be named.' });
   });
 
   it('refuses a file that is not a spreadsheet', async () => {

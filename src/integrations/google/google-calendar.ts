@@ -16,6 +16,7 @@ import { GOOGLE_DIALOG, type DialogLanguage } from '../../tools/dialog-text.js';
 import { googleFetch } from '../../core/connector-egress.js';
 import { isInputRequired } from '../../core/input-required.js';
 import { ADDRESS_PLACEHOLDER, namedTarget, withoutAddresses } from '../../core/audit-log.js';
+import { resolveContractTargets } from './contract-targets.js';
 import { calendarTargets, mailTargets, normalizeMailTarget, UnknownSendTargetError, type SendTarget } from '../../core/send-target.js';
 
 // === Types ===
@@ -179,6 +180,16 @@ export function liftableCalendarTarget(input: unknown): SendTarget | null {
 export function createCalendarTool(getAuth: () => GoogleAuth | null): ToolEntry<CalendarInput> {
   return {
     contractTargetOf: (input) => liftableCalendarTarget(input),
+    // A fixed contract target, read again from Google at the moment of the write: still the
+    // account's own calendar, shared with no one (`resolveContractTargets`, the check the grant was
+    // accepted under). Not connected, a failed read or any other answer is `false`.
+    targetPrivateNow: async (target) => {
+      if (target.kind !== 'calendar') return false;
+      const auth = getAuth();
+      if (auth === null) return false;
+      const resolved = await resolveContractTargets(auth, { documents: [], calendars: [target.value] });
+      return resolved.ok;
+    },
     outwardWrite: (input) => (CALENDAR_WRITE_ACTIONS.has(input.action) ? input.action : null),
     // The guests the event invites, read from the very body the request sends, so a guest given
     // in `updates.attendees` counts as one given in `attendees`. A body that cannot be built is
