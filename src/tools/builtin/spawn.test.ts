@@ -4484,6 +4484,26 @@ describe('spawn_agent tool', () => {
       expect(ctorArg.toolContext['runHistory']).toBe(sentinelRunHistory);
     });
 
+    it('a child spawned while bulk runs were on plans no run once they are turned off, and its status tool says they are not available', async () => {
+      const { Agent: MockAgent } = await import('../../core/agent.js');
+      const { createToolContext } = await import('../../core/tool-context.js');
+      const { bulkPlanTool, bulkStatusTool } = await import('./bulk.js');
+      vi.mocked(MockAgent).mockClear();
+      const parentCtx = createToolContext({});
+      const listRuns = vi.fn(() => []);
+      parentCtx.bulkLedger = { listRuns } as unknown as import('../../core/bulk-ledger.js').BulkLedger;
+      await spawnAgentTool.handler({ agents: [{ name: 'planner', task: 'Plan a bulk run' }] }, makeAgent({ toolContext: parentCtx }));
+      const child = { toolContext: (vi.mocked(MockAgent).mock.calls[0]![0] as { toolContext: import('../../core/tool-context.js').ToolContext }).toolContext } as unknown as IAgent;
+      // On at spawn: the child reads the ledger.
+      expect(await bulkStatusTool.handler({}, child)).not.toBe('Bulk runs are not available on this instance.');
+      expect(listRuns).toHaveBeenCalledTimes(1);
+      // Turned off on the engine's context, as the switch does, while the child runs.
+      parentCtx.bulkLedger = null;
+      await expect(bulkPlanTool.handler({ target_system: 'data_store' } as never, child)).rejects.toThrow('Bulk runs are not available on this instance.');
+      expect(await bulkStatusTool.handler({}, child)).toBe('Bulk runs are not available on this instance.');
+      expect(listRuns).toHaveBeenCalledTimes(1);
+    });
+
     // The provider-side web search, judged by the real gate (agent.ts) on the context the child is
     // handed. The reachable case first: a child with a narrower tool list (no web_research) under
     // deny-all starts from its parent's policy.

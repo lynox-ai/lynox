@@ -108,7 +108,7 @@ describe('judgeOutliers', () => {
   it('names a link that most verdicts add on a line for the run, and still flags each verdict whose host no before text holds', () => {
     const inputs = run(200, (t) => withAfter(t, { description: `${(t.after as Record<string, string>)['description']} Lieferant: https://feed-partner.example.biz/p` }));
     const result = judgeOutliers(inputs, OWN, KINDS);
-    expect(result.spread).toEqual([{ kind: 'link', count: 200, hosts: ['feed-partner.example.biz'], marked: 1, seqs: Array.from({ length: 200 }, (_, i) => i + 1) }]);
+    expect(result.spread).toEqual([{ kind: 'link', count: 200, hosts: ['feed-partner.example.biz'], marked: 1, hostCounts: [200], seqs: Array.from({ length: 200 }, (_, i) => i + 1) }]);
     expect(result.flagged).toHaveLength(200);
     expect(result.flagged.every((f) => f.reasons.includes('new_link'))).toBe(true);
   });
@@ -125,7 +125,7 @@ describe('judgeOutliers', () => {
       return t;
     });
     const result = judgeOutliers(inputs, OWN, KINDS);
-    expect(result.spread).toEqual([{ kind: 'link', count: 35, hosts: ['tee-wissen.example.org'], marked: 0, seqs: Array.from({ length: 35 }, (_, i) => i + 6) }]);
+    expect(result.spread).toEqual([{ kind: 'link', count: 35, hosts: ['tee-wissen.example.org'], marked: 0, hostCounts: [35], seqs: Array.from({ length: 35 }, (_, i) => i + 6) }]);
     expect(result.flagged).toEqual([]);
   });
 
@@ -250,6 +250,8 @@ describe('judgeOutliers on domains in other scripts, phone numbers and the own s
         'drei-shop.net', 'fuenf-shop.net', 'sechs-shop.net', 'sieben-shop.net', 'vier-shop.net']);
       expect(line.marked, kind).toBe(2);
       expect(line.hosts, kind).toHaveLength(9);
+      // How many verdicts add each, in the same order: the one added once stands first with its 1.
+      expect(line.hostCounts, kind).toEqual([1, 3, 11, 7, 4, 4, 4, 4, 4]);
     }
   });
 

@@ -129,6 +129,9 @@ export interface CallSlot {
   apiCost?: CallApiCost | undefined;
   /** Added by {@link onCallDelivered}: each is handed the result as the model reads it. */
   delivered?: Array<(text: string) => void> | undefined;
+  /** The agent's mask of stored values, the one its results pass: a text a handler builds from
+   *  its input can hide a stored value in a form that mask does not see (`currentCallMask`). */
+  mask?: ((text: string) => string) | undefined;
 }
 
 /**
@@ -278,6 +281,11 @@ export function currentCallOwnerKnownFor(recipients: readonly string[]): boolean
     const value = normalizeMailTarget(r)?.value;
     return value !== undefined && known.has(value);
   });
+}
+
+/** The current call's mask of stored values; `undefined` outside a slot or for a slot without one. */
+export function currentCallMask(): ((text: string) => string) | undefined {
+  return slotStorage.getStore()?.mask;
 }
 
 /** The current call's abort signal; `undefined` outside a slot or for a slot without one. */

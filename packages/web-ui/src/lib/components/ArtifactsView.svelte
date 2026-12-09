@@ -90,12 +90,13 @@
 	});
 
 	async function openArtifact(meta: ArtifactMeta, fromChat = false) {
-		const full = await getArtifact(meta.id);
+		let failure: unknown;
+		const full = await getArtifact(meta.id, (cause) => { failure = cause; });
 		if (full) {
 			openedFromChat = fromChat;
 			selected = full;
 		} else {
-			addToast(loadFailedText(), 'error');
+			addToast(loadFailedText(failure), 'error');
 		}
 	}
 

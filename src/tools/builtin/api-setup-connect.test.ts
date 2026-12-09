@@ -1210,8 +1210,9 @@ describe('a save cannot take a profile off its built-in provider', () => {
   };
 
   it.each([
+    // An update removes a sign-in field with null; one it leaves out keeps its stored value.
     ['update', 'drops preset_id for its own OAuth app', { type: 'oauth2', vault_keys: ['EXAMPLE_SHOP_CLIENT_ID'], oauth: {
-      client_id_key: 'EXAMPLE_SHOP_CLIENT_ID', client_secret_key: 'EXAMPLE_SHOP_CLIENT_SECRET', token_url: 'https://shop.local/token', scope: 'write_all',
+      client_id_key: 'EXAMPLE_SHOP_CLIENT_ID', client_secret_key: 'EXAMPLE_SHOP_CLIENT_SECRET', token_url: 'https://shop.local/token', scope: 'write_all', preset_id: null,
     } }],
     ['update', 'names another provider', { type: 'oauth2', oauth: {
       client_id_key: 'EXAMPLE_SHOP_CLIENT_ID', client_secret_key: 'EXAMPLE_SHOP_CLIENT_SECRET', preset_id: 'example-shop', preset_params: { shop: 'acme' },

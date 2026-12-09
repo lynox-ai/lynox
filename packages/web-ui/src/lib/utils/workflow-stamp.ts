@@ -106,13 +106,13 @@ const optOneOf = <T extends string>(v: unknown, values: readonly T[]): T | null 
 /** Absent or null is none; a finite, non-negative number is itself; anything else is BAD. */
 const optMs = (v: unknown): number | null | typeof BAD =>
   v === undefined || v === null ? null : typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : BAD;
-/** `asks` read whole: absent or null is none; one person with an address, or two and more with none; anything else is BAD. */
+/** `asks` read whole: absent or null is none; one person with an address (empty: a person a person erasure took it of, named "deleted person"), or two and more with none; anything else is BAD. */
 function readAsks(v: unknown): StampAsks | null | typeof BAD {
   if (v === undefined || v === null) return null;
   if (!isRecord(v) || typeof v['count'] !== 'number' || !Number.isInteger(v['count'])) return BAD;
   const count = v['count'];
   const name = v['name'];
-  if (count === 1 && typeof name === 'string' && name !== '') return { count, name };
+  if (count === 1 && typeof name === 'string') return { count, name };
   if (count >= 2 && (name === null || name === undefined)) return { count, name: null };
   return BAD;
 }

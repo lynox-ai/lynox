@@ -641,14 +641,15 @@ export function collectVaultKeys(profile: ApiProfile): string[] {
     }
   }
   // Every name the attach can read: the basic pair as well, or a purge would
-  // count a profile that reads a name as one that does not.
-  for (const k of [profile.auth?.username_key, profile.auth?.password_key]) {
-    if (k) keys.add(k);
+  // count a profile that reads a name as one that does not. Only a string is a
+  // name: a stored row is not re-checked, and a strip sorts what this returns.
+  for (const k of [profile.auth?.username_key, profile.auth?.password_key] as unknown[]) {
+    if (typeof k === 'string' && k !== '') keys.add(k);
   }
   const oauth = profile.auth?.oauth;
   if (oauth) {
-    for (const k of [oauth.client_id_key, oauth.client_secret_key, oauth.refresh_token_key]) {
-      if (k) keys.add(k);
+    for (const k of [oauth.client_id_key, oauth.client_secret_key, oauth.refresh_token_key] as unknown[]) {
+      if (typeof k === 'string' && k !== '') keys.add(k);
     }
   }
   // The names a token exchange uses at RUNTIME. They come into being after the
@@ -837,6 +838,24 @@ class PerApiRateLimiter {
       bucket.tokens--;
     }
     return null;
+  }
+
+  /**
+   * How long until a request to this hostname may go again: the time until every spent bucket
+   * refills, 0 when none is spent, null when no limit is registered. Each bucket is a fixed
+   * window that refills whole at `lastRefill + intervalMs` (see `check`), so that time is known.
+   * Reads only: it consumes no token and refills nothing.
+   */
+  freesInMs(hostname: string): number | null {
+    const buckets = this.buckets.get(hostname);
+    if (!buckets) return null;
+    const now = Date.now();
+    let wait = 0;
+    for (const bucket of buckets) {
+      if (bucket.tokens > 0) continue;
+      wait = Math.max(wait, bucket.lastRefill + bucket.intervalMs - now);
+    }
+    return Math.max(0, wait);
   }
 }
 
@@ -1196,10 +1215,12 @@ export function watchedNames(profile: ApiProfile): string[] {
   return [...names].sort();
 }
 
-/** `profile` without its grant's credential record, for what the engine hands out. */
+/** `profile` without its grant's credential record, for what the engine hands out. A grant that is not an object is handed out as it is. */
 export function withoutFingerprints(profile: ApiProfile): ApiProfile {
-  const g = profile.oauth_grant;
-  if (g === undefined || (g.fingerprints === undefined && g.foreign === undefined && g.fingerprint_check === undefined)) return profile;
+  const raw: unknown = profile.oauth_grant;
+  if (raw === null || typeof raw !== 'object') return profile;
+  const g = raw as NonNullable<ApiProfile['oauth_grant']>;
+  if (g.fingerprints === undefined && g.foreign === undefined && g.fingerprint_check === undefined) return profile;
   const { fingerprints: _f, foreign: _x, fingerprint_check: _c, ...rest } = g;
   return { ...profile, oauth_grant: rest };
 }
@@ -3430,6 +3451,12 @@ export class ApiStore {
   /** Check per-API rate limit for a hostname. Returns null if OK, or reason string. */
   checkRateLimit(hostname: string): string | null {
     return this.rateLimiter.check(hostname);
+  }
+
+  /** How long until the per-API rate limit for a hostname lets a request go: 0 when it does now,
+   *  null when the hostname has no limit. */
+  rateLimitFreesInMs(hostname: string): number | null {
+    return this.rateLimiter.freesInMs(hostname);
   }
 
   /** How many profiles are loaded. */

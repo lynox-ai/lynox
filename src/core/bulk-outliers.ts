@@ -54,6 +54,9 @@ export interface SpreadMarker {
    *  twenty, and counts the rest apart: a host past the first fifty flagged rows is not lifted, and the
    *  line is then the one place it shows. */
   marked: number;
+  /** How many verdicts add each of {@link hosts}, in its order: the view names the count after each
+   *  host, so the one a single verdict adds stands out at the top of its group. */
+  hostCounts: number[];
   /** The verdicts that add this kind, in plan order: the view can show the table on them alone. */
   seqs: number[];
 }
@@ -589,7 +592,7 @@ export function judgeOutliers(
       const byCount = (a: [string, number], b: [string, number]): number => (marks(a[0]) === 0 ? a[1] - b[1] : b[1] - a[1]);
       const hosts = [...hostCounts].sort((a, b) => marks(a[0]) - marks(b[0]) || byCount(a, b) || (a[0] < b[0] ? -1 : 1)).map(([h]) => h);
       const seqs = [...perTarget.keys()].sort((a, b) => a - b);
-      spread.push({ kind, count: perTarget.size, hosts, marked: hosts.filter((h) => !inBefores.get(kind)!.has(h)).length, seqs });
+      spread.push({ kind, count: perTarget.size, hosts, marked: hosts.filter((h) => !inBefores.get(kind)!.has(h)).length, hostCounts: hosts.map((h) => hostCounts.get(h) ?? 0), seqs });
     }
   }
 

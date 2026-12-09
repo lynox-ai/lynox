@@ -442,6 +442,10 @@ export const BULK_HALT_REASONS = {
   atomicStoppedRollbackIncomplete: 'the owner stopped an atomic run, and rolling back the targets written before the stop did not complete',
   atomicTimeRolledBack: 'an atomic run used up its time budget; the targets written before were rolled back',
   atomicTimeRollbackIncomplete: 'an atomic run used up its time budget, and rolling back the targets written before did not complete',
+  // The lynox team turned bulk runs off for a pool instance (the control plane's flag, read at
+  // boot), not the owner: the run ends as the owner's stop ends it, under its own reason.
+  atomicOffRolledBack: 'the lynox team turned off bulk runs for this instance during an atomic run; the targets written before were rolled back',
+  atomicOffRollbackIncomplete: 'the lynox team turned off bulk runs for this instance during an atomic run, and rolling back the targets written before did not complete',
   unavailable: 'the target system is not available',
   credential: 'the access credential for this host cannot be attached',
   unauthorized: 'the host did not accept the stored credential',
@@ -451,6 +455,7 @@ export const BULK_HALT_REASONS = {
   // (`MARKUP_RULE_VERSION`, bulk-html.ts): an engine update changed the rule since the preview.
   markupRuleChanged: 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again',
   stoppedByOwner: 'the owner stopped the run',
+  bulkRunsOff: 'the lynox team turned off bulk runs for this instance',
   mandateEnded: 'the access that planned this run has ended before it was approved',
   unrecorded: 'a read for this run could not be recorded in the instance\'s log, so it was not sent',
   runUnrecorded: 'this run could not be recorded in the instance\'s log, so nothing was read or written',
@@ -809,10 +814,10 @@ export function bulkTargetTitleCell(title: string | null | undefined): string | 
 export interface PreviewTarget {
   seq: number;
   key: string;
-  /** A Shopify product target's title as the store answered the preview's read: what people
-   *  know the product by (the targets route: the owner and read-only mandates). Absent for an
-   *  image target, a target read before titles were kept, and a product without one. Text, never
-   *  markup. */
+  /** A Shopify product target's title, or a WooCommerce product's name, as the store answered the
+   *  preview's read: what people know the product by (the targets route: the owner and read-only
+   *  mandates). Absent for an image target, any other target, a target read before titles were
+   *  kept, and a product without one. Text, never markup. */
   title?: string | undefined;
   /** External targets: fields the write sends although their value does not change —
    *  because the source named them, or the provider requires them on every edit. Shown so
@@ -1897,12 +1902,16 @@ export class BulkLedger {
   }
 
   /**
-   * Halt, with {@link BULK_HALT_REASONS.unavailable}, an external run that holds the read slot
-   * (`planned`, not halted) while no read trigger is left to go on with it: the trigger was
-   * deleted, or it ended without moving the run — a throw before the read began, a crash
+   * Halt, with {@link BULK_HALT_REASONS.unavailable}, a run in its read phase (`planned`, not
+   * halted) while no read trigger is left to go on with it: the trigger was deleted, or it ended
+   * without moving the run — a throw before the read began, a halt that threw itself, a crash
    * between recording a pause and re-arming for it, the feature switched off under it. Such a
-   * run blocked every other external plan and could not be resumed, since only a halted run
-   * is. Halted, the owner resumes it like any other halt.
+   * run could not be resumed, since only a halted run is, and an external one blocked every
+   * other external plan. Internal runs too: a plan lands halted, and only a start lifts the halt,
+   * in the same transaction that arms the trigger, so an unhalted planned run with no live
+   * trigger has no one left to move it. Halted, the owner resumes it like any other halt. The
+   * reason is the one the read's own catch halts with, internal runs included: what failed is
+   * lynox's side of the read, and the owner's way on is the same.
    *
    * "No read trigger left" is {@link TriggerStore.isLive} on the run's
    * {@link bulkPreviewTriggerId}, the tick's own predicate: a trigger re-armed for later, or
@@ -1916,10 +1925,10 @@ export class BulkLedger {
     for (const id of this.deadReads(onlyRunId)) halt.run(BULK_HALT_REASONS.unavailable, id);
   }
 
-  /** The external runs that hold the read slot with no live read trigger (see {@link haltDeadReads}). */
+  /** The runs in their read phase with no live read trigger, external or internal (see {@link haltDeadReads}). */
   private deadReads(onlyRunId?: string): string[] {
     const db = this.engineDb.getDb();
-    const reading = `SELECT id FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL AND target_system LIKE 'http:%'`;
+    const reading = `SELECT id FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL`;
     const rows = (onlyRunId === undefined
       ? db.prepare(reading).all()
       : db.prepare(`${reading} AND id = ?`).all(onlyRunId)) as { id: string }[];
@@ -2013,6 +2022,9 @@ export class BulkLedger {
           // The owner pastes this value into the shop by hand: a hidden character it adds is marked
           // there as in the list, and against an empty before where the before-image was not read.
           const codePoints = hiddenAddsToCopy(typeof was === 'string' ? was : null, value);
+          // A value past the reading bounds is not refused for its shortcode (`refusesShortcode`),
+          // so it does not reach here. Were it to, it is not offered to copy unmarked.
+          if (codePoints === null) return [];
           return [{ field: f, value, ...(codePoints.length > 0 ? { codePoints } : {}) }];
         })
         : [];

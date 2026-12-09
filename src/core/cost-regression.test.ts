@@ -502,7 +502,11 @@ function measureStaticPrefixTokens(): number {
 // tests/online/ask-secret-token-slot-eval.test.ts measured runs with such a reference at 13 of 24
 // on main 22d3046b and 3 of 24 with this sentence and the refusal texts that go with it. The refusal texts
 // are not part of this prefix; they reach the model when a reference is refused.
-const STATIC_PREFIX_BUDGET = 24152;
+// 2026-12-05: +36 (24152 → 24188, measured on main 1b5d3a1129 with this change, api-setup.ts the
+// only prefix file that differs) — `api_setup`'s description says that an update keeps an `auth`
+// field it leaves out while auth.type stays the same, and that null removes it. It is the only
+// place the model learns how to remove a field now that leaving it out keeps it.
+const STATIC_PREFIX_BUDGET = 24188;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a

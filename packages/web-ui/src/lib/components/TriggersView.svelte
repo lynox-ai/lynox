@@ -10,9 +10,10 @@
 	import { sanitizeFramingField } from '../utils/chat-framing.js';
 	import { escalationNotice, escalationChatLink } from '../utils/trigger-escalation.js';
 	import WatchAddress from './WatchAddress.svelte';
+	import HyphenGlue from './HyphenGlue.svelte';
 	import { awaitsConfirmation, displaySafe, instructionOf, markHidden, showsInstruction, showsWatchAddress, showsWatchTarget, watchOf } from '../utils/trigger-consent.js';
-	import { endedNotices, pausedTitleLine, pausedWhoText, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
-	import { handTestWaitText, testerOf } from '../utils/hand-test-wait.js';
+	import { endedNotices, pausedTitleLine, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
+	import { runNowRefusalText } from '../utils/run-now-refusal.js';
 	import { refreshPausedPlans } from '../stores/paused-plans.svelte.js';
 	import { blockedReasonParts, holdsNextRun, hostLabels, type BlockedReason } from '../utils/blocked-reason.js';
 	import { awaitsOwnerStamp, listedLine, listedNote, stampable, usesConnections, type StampListed } from '../utils/stamp-confirm.js';
@@ -104,6 +105,9 @@
 		// From before its creator was recorded, nobody else's hand in it: it sends to none of the
 		// recipients it names until the owner confirms them (`GET /api/triggers`, owner only).
 		recipients_unconfirmed?: boolean;
+		// Someone else's plan, read by a person with access: they may pause it, and only the owner
+		// resumes it (`GET /api/triggers`, sent only where it holds).
+		owner_switches_on?: boolean;
 		// Its workflow ran from a chat this person may not read: no title, no name, no instruction
 		// (`GET /api/triggers`); the list says so in place of the title.
 		chat_unreadable?: boolean;
@@ -291,22 +295,14 @@
 				// and offers its stop, which is when an owner most wants one.
 				await loadTriggers(true);
 			} else if (res.status === 409) {
-				// ⛔ TWO different 409s, and telling the owner the wrong one is what this
-				// branch is for. "Already running" is true for a run in flight; a trigger
-				// PARKED on a question is also refused, and there the owner's next move is
-				// to answer it — a sentence they never saw while this branch showed one
-				// fixed string and never read the body.
-				// A question from another person's test run by hand (`awaiting_hand_test`): only
-				// that person answers it, so the toast names whose answer the start waits for, and
-				// points to "Stop run" only when this row offers it right now.
-				const body: { code?: unknown } | null | undefined = await res.json().catch(() => undefined);
-				const code = body?.code;
-				const who = pausedWhoText(trigger.paused_who);
-				addToast(code === 'awaiting_answer' ? t('triggers.run_awaiting_answer')
-					: code === 'awaiting_hand_test' ? handTestWaitText(testerOf(body), trigger.stoppable === true)
-					: code === 'paused' ? (who !== '' ? tf('triggers.run_paused', { who }) : t('triggers.run_paused_anon'))
-					: t('triggers.run_already'), 'info');
-				// "Already running" — so show it running, and offer its stop.
+				// ⛔ Several different 409s, and telling the owner the wrong one is what this
+				// branch is for. Each code the route sends has its own line; a code this view does
+				// not know, or none, gets a line that claims nothing — never "already running",
+				// which is true only for a run in flight (`runNowRefusalText`).
+				const body: unknown = await res.json().catch(() => undefined);
+				addToast(runNowRefusalText(body, { pausedWho: trigger.paused_who, stoppable: trigger.stoppable === true, ownerActs, bulk: (trigger.effect ?? '').startsWith('bulk_') }), 'info');
+				// The list may be stale, which is how most of these are reached: reload it, so a
+				// running row offers its stop and a plan waiting for its confirmation shows its way.
 				await loadTriggers(true);
 			} else if (res.status === 403) {
 				// A proposal the owner has not confirmed yet, whose start would be its real
@@ -840,7 +836,7 @@
 							{#if trigger.blocked_reason}
 								{@const parts = blockedReasonParts(trigger.blocked_reason, t)}
 								{#if parts.before !== '' || parts.host !== null}
-								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]">{label}</span><wbr />{/each}</bdi>{/if}{parts.after}</p>
+								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/if}{parts.after}</p>
 								{/if}
 							{/if}
 							<!-- A confirmed watch names its page too: its escalation leaves the address out when
@@ -939,14 +935,20 @@
 							     the takeover button (or, to a helper, the line under the badge) say. -->
 							<!-- Nor where the policy keeps a watch from its page: the run would read nothing. A
 							     failed run's stored cause keeps it: the next run may read the page. -->
-							{#if !held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason)}
+							<!-- Nor to a person with access at a plan someone else set up or last changed: the
+							     server starts only their own by hand. No line in its place: the plan keeps its schedule (U-594). -->
+							{#if !held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason) && trigger.owner_switches_on !== true}
 								<button onclick={() => runNow(trigger)} data-trigger-run-now disabled={busy[trigger.id]} aria-label={t('triggers.run_now')} title={t('triggers.run_now')} class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-accent/30 bg-accent/10 px-2 py-0.5 text-[10px] text-accent-text hover:bg-accent/20 transition-opacity disabled:opacity-40">▶ {t('triggers.run_now')}</button>
 							{/if}
 							<!-- Not at a paused plan. Open, it waits for its takeover: next to its badge the switch
 							     read as a second pause, and a helper's is refused. After the takeover it comes
 							     back, and an own pause set before stays. Nor at a completed plan, paused or not: it never
 							     runs again, whatever the switch says, and a switch without effect contradicts its mark (U-275 N2, N6). -->
-							{#if trigger.paused !== true && trigger.status !== 'completed'}
+							<!-- A person with access pauses any plan, and resumes only one of their own: at
+							     someone else's paused plan the resume would be refused, so the line says who resumes it. -->
+							{#if trigger.paused !== true && trigger.status !== 'completed' && trigger.enabled === 0 && trigger.owner_switches_on === true}
+								<span data-trigger-resume-owner-only class="text-[10px] text-text-muted">{t('triggers.resume_owner_only_notice')}</span>
+							{:else if trigger.paused !== true && trigger.status !== 'completed'}
 								<button onclick={() => togglePause(trigger)} disabled={busy[trigger.id]} data-trigger-toggle class="sm:[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-0.5 text-[10px] text-text-muted hover:text-text transition-opacity disabled:opacity-40">{trigger.enabled === 0 ? t('triggers.resume') : t('triggers.pause')}</button>
 							{/if}
 							<!-- Not for a plan from a chat this person cannot read: the chat would be asked about words it was not shown. -->

@@ -24,8 +24,12 @@ export type BulkApplyClientFor = (
  * external run writes with its contract's one verb. Null where neither holds.
  */
 export function externalRunWriter(
-  run: BulkRunForApply, ledger: Pick<BulkLedger, 'shopifyApplyOf' | 'startDomainsOf'>, clientFor: BulkApplyClientFor,
+  run: BulkRunForApply, ledger: Pick<BulkLedger, 'shopifyApplyOf' | 'startDomainsOf' | 'isStopRequested'>, clientFor: BulkApplyClientFor,
 ): TargetWriter | null {
+  // The owner's stop, as the ledger marks it for every way of stopping: read in a rate limit's
+  // pause, so a stop does not wait out a minute's refill. A stop whose mark failed is not seen
+  // here; the loop reads it between targets.
+  const stopped = (): boolean => ledger.isStopRequested(run.id);
   const shopifyApply = ledger.shopifyApplyOf(run.id);
   if (shopifyApply !== null) {
     const host = externalHostOf(run.targetSystem);
@@ -36,13 +40,13 @@ export function externalRunWriter(
     // A product's description is read back for markup the write never sent (PRD shopify-preset
     // §21.2 item 6), on this form only (N5): an image's `alt` is plain text.
     return shopifyApply.form === 'shopify_product'
-      ? externalWriter(client, { io, readBack: productReadBack(host, ledger.startDomainsOf(run.id)), titleOf: productTitleOf })
-      : externalWriter(client, { io });
+      ? externalWriter(client, { io, readBack: productReadBack(host, ledger.startDomainsOf(run.id)), titleOf: productTitleOf, stopped })
+      : externalWriter(client, { io, stopped });
   }
   const client = clientFor(run);
   const contract = parseBulkContract(run.contractJson);
   const method = contract ? writeMethodOf(contract) : null;
-  return client && method ? externalWriter(client, { method }) : null;
+  return client && method ? externalWriter(client, { method, stopped }) : null;
 }
 
 /**

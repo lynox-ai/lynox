@@ -22,7 +22,7 @@ import type { TierSet } from '../types/index.js';
 
 const POOL_ANTHROPIC = ['sk', 'ant', 'pool', 'value'].join('-');
 const POOL_FIREWORKS = ['fw', 'pool', 'value'].join('-');
-const USER_KEY = ['sk', 'ant', 'user', 'value'].join('-');
+const USER_KEY = ['sk', 'ant', 'user', 'v'.repeat(24)].join('-');
 
 /** A managed instance connected to a Shopify store: pool keys from the control plane, the switch on. */
 function managedShopInstance(): void {

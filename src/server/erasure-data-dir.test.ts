@@ -92,7 +92,12 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
     baseUrl = `http://127.0.0.1:${String(addr.port)}`;
   }, 120_000);
 
-  afterEach(() => _resetRestoreLockForTests());
+  // A test that seeds a restore lock leaves it in the shared data dir; the tests after it run on
+  // the real process facts, where a seeded holder could read as one that may still run.
+  afterEach(() => {
+    _resetRestoreLockForTests();
+    if (dir !== undefined) rmSync(join(dir, RESTORE_LOCK_FILE), { force: true });
+  });
 
   afterAll(async () => {
     try {
@@ -249,6 +254,10 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
     expect(readdirSync(managerDir)).toEqual([]);
     rmSync(managerDir, { recursive: true, force: true });
   }, 60_000);
+
+  it('leaves no seeded restore lock behind for the tests after it', () => {
+    expect(existsSync(join(dir, RESTORE_LOCK_FILE))).toBe(false);
+  });
 
   // A measurement log append queued in a run's last moment would otherwise recreate the
   // log after the file pass. Observed at the route's first check after the run drain.
