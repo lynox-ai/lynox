@@ -169,7 +169,8 @@ describe('the triggers view shows the waiting state and offers the confirmation'
 		// Nor at a completed plan that keeps its pause (U-179): the refusal names no way out there.
 		// Nor at a plan that waits for its takeover (U-410): the takeover is the way out.
 		// Nor at a watch the policy keeps from its page (U-392): the run would read nothing.
-		expect(run.cond).toBe('!held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason)');
+		// Nor to a person at a plan only its owner may start (U-594): the server refuses that run.
+		expect(run.cond).toBe('!held(trigger) && !pausedDone(trigger) && !pausedOpen(trigger) && !holdsNextRun(trigger.blocked_reason) && trigger.owner_switches_on !== true');
 		expect(run.body.trim().startsWith('<button onclick={() => runNow(trigger)}')).toBe(true);
 	});
 
