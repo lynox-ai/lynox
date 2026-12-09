@@ -10550,7 +10550,8 @@ export class LynoxHTTPApi {
       if (!targets.ok) { errorResponse(res, 400, targets.error); return; }
       jsonResponse(res, 200, {
         tuples: prepared.tuples,
-        targets: targets.rows,
+        // Only for a grant that names targets: each read from Google now, by name and owner.
+        ...(targets.rows.length > 0 ? { targets: targets.rows } : {}),
         boundParams: prepared.boundParams,
         afterUntrusted: prepared.afterUntrusted,
         binding: prepared.binding,

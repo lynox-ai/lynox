@@ -80,6 +80,11 @@ const mockExtractSessionContext = vi.fn(() => ({}));
 // controllable so the debit-fires / debit-skipped branches can be asserted.
 const mockGetActiveTranscribeProvider = vi.fn((): { name: string } | null => ({ name: 'whisper-cpp' }));
 const mockGetAudioDurationSec = vi.fn(async (): Promise<number | null> => null);
+// The grant dialog's read of fixed targets from Google (`contract-targets.ts`): what Google says, per test.
+const mockResolveContractTargets = vi.fn(async (_auth: unknown, targets: { documents: string[]; calendars: string[] }): Promise<{ ok: true; rows: Array<{ kind: 'document' | 'calendar'; id: string; name: string; owner: string }> } | { ok: false; error: string }> => ({
+  ok: true,
+  rows: [...targets.documents.map((id) => ({ kind: 'document' as const, id, name: 'Monthly numbers', owner: 'owner@example.invalid' })), ...targets.calendars.map((id) => ({ kind: 'calendar' as const, id, name: 'Team plan', owner: '' }))],
+}));
 
 const mockSessionRun = vi.fn().mockResolvedValue('Agent response');
 const mockSessionAbort = vi.fn();
@@ -664,6 +669,7 @@ vi.mock('../core/audio-duration.js', async (importActual) => ({
   ...(await importActual<typeof import('../core/audio-duration.js')>()),
   getAudioDurationSec: mockGetAudioDurationSec,
 }));
+vi.mock('../integrations/google/contract-targets.js', () => ({ resolveContractTargets: mockResolveContractTargets }));
 
 // === Import after mocks ===
 
@@ -2794,6 +2800,75 @@ describe('LynoxHTTPApi', () => {
             });
             expect(res.status).toBe(409);
             expect(setGrant).not.toHaveBeenCalled();
+          });
+        });
+
+        describe('fixed targets', () => {
+          const SHEET = 'NamedSheet_0123456789abc';
+          const TARGETS = { documents: [SHEET], calendars: [] };
+          async function targetsChecksum(): Promise<string> {
+            const { prepareWorkflowGrant } = await import('../core/workflow-grant.js');
+            const wf = mockGetPipeline() as Parameters<typeof prepareWorkflowGrant>[0];
+            const p = prepareWorkflowGrant(wf, { method: undefined, host: undefined, paths: undefined, targets: TARGETS, params: VALUES, cron: CRON, afterUntrusted: undefined }, unkeyed);
+            if (!p.ok) throw new Error(p.error);
+            return p.checksum;
+          }
+          beforeEach(() => { mockResolveContractTargets.mockClear(); });
+
+          it('refuses targets while their own switch is off, and reads nothing from Google', async () => {
+            await withGrantServices(async () => {
+              const res = await jsonFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body: JSON.stringify({ targets: TARGETS, params: VALUES, scheduleCron: CRON }) });
+              expect(res.status).toBe(403);
+              expect(((await res.json()) as { error: string }).error).toBe('Naming fixed files and calendars for a workflow is not enabled on this instance.');
+              expect(mockResolveContractTargets).not.toHaveBeenCalled();
+            });
+          });
+
+          it('with only the targets switch on, refuses the request part of a grant', async () => {
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '0');
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '1');
+            await withGrantServices(async () => {
+              const res = await jsonFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body: JSON.stringify({ ...GRANT, targets: TARGETS, params: VALUES, scheduleCron: CRON }) });
+              expect(res.status).toBe(403);
+              expect(((await res.json()) as { error: string }).error).toBe('Granting a workflow unattended requests is not enabled on this instance.');
+              const accept = await ownerSessionFetch('/api/tasks', { method: 'POST', body: JSON.stringify({ pipelineId: 'wf-sched', scheduleCron: CRON, params: VALUES, grant: { ...GRANT, checksum: await shownChecksum() } }) });
+              expect(accept.status).toBe(403);
+              expect(setGrant).not.toHaveBeenCalled();
+            });
+          });
+
+          it('previews a targets-only grant with each target as Google names it, and no request line', async () => {
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '1');
+            await withGrantServices(async () => {
+              const res = await jsonFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body: JSON.stringify({ targets: TARGETS, params: VALUES, scheduleCron: CRON }) });
+              expect(res.status).toBe(200);
+              expect(await res.json()).toEqual({
+                tuples: [], targets: [{ kind: 'document', id: SHEET, name: 'Monthly numbers', owner: 'owner@example.invalid' }],
+                boundParams: VALUES, afterUntrusted: false, binding: 'unkeyed', checksum: await targetsChecksum(),
+              });
+              expect(mockResolveContractTargets).toHaveBeenCalledWith(expect.anything(), TARGETS);
+            });
+          });
+
+          it('the acceptance reads the targets from Google again, and writes the contract with them', async () => {
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '1');
+            await withGrantServices(async () => {
+              const res = await ownerSessionFetch('/api/tasks', { method: 'POST', body: JSON.stringify({ pipelineId: 'wf-sched', scheduleCron: CRON, params: VALUES, grant: { targets: TARGETS, checksum: await targetsChecksum() } }) });
+              expect(res.status).toBe(201);
+              expect(mockResolveContractTargets).toHaveBeenCalledTimes(1);
+              expect(setGrant).toHaveBeenCalledWith(expect.objectContaining({ contractJson: expect.stringContaining(`"targets":{"documents":["${SHEET}"],"calendars":[]}`) }), expect.anything(), expect.any(String), expect.anything());
+            });
+          });
+
+          it('refuses the acceptance when Google no longer gives the target to the account, and writes nothing', async () => {
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '1');
+            mockResolveContractTargets.mockResolvedValueOnce({ ok: false, error: 'File #1 is not owned by the connected Google account. Only your own files can be named.' });
+            await withGrantServices(async () => {
+              const res = await ownerSessionFetch('/api/tasks', { method: 'POST', body: JSON.stringify({ pipelineId: 'wf-sched', scheduleCron: CRON, params: VALUES, grant: { targets: TARGETS, checksum: await targetsChecksum() } }) });
+              expect(res.status).toBe(400);
+              expect(setGrant).not.toHaveBeenCalled();
+              expect(mockTaskCreatePipeline).not.toHaveBeenCalled();
+            });
           });
         });
 
