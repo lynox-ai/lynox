@@ -388,3 +388,57 @@ describe('a preview whose tick fires while the lynox team has turned bulk runs o
     expect(notify).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * A halt is one UPDATE and can throw itself (SQLITE_BUSY). The owner still hears the handler's
+ * fixed sentence, never the raw error; the run, left planned and unhalted once its trigger ended,
+ * is halted by its next status read, internal as external, and can then be started again.
+ */
+describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop whose halt throws', (effect) => {
+  const RAW = 'SQLITE_BUSY: database is locked near raw-halt-text';
+  const haltThrows = (): void => {
+    const spy = vi.spyOn(ledger, 'haltPreview').mockImplementation(() => { throw new Error(RAW); });
+    restores.push(() => { spy.mockRestore(); });
+  };
+
+  it('a read that throws, then its halt: an internal run is halted by its next status read and can be started again', async () => {
+    const { runId, tid } = readRun(effect);
+    read.ends = 'throws';
+    haltThrows();
+    silenceLog();
+    const { loop } = makeLoop();
+    await tickUntilRecorded(loop);
+    expect(trig(tid).last_run_result).not.toContain('SQLITE_BUSY');
+    for (const r of restores.splice(0)) r();
+    // The trigger ended with the read: nothing is left to move the run.
+    expect(triggers.isLive(tid)).toBe(false);
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.unavailable });
+    expect(ledger.resumePreview(runId).ok).toBe(true);
+    expect(triggers.isLive(tid)).toBe(true);
+  });
+
+  it('the owner\'s stop, then its halt: the fixed sentence is recorded as stopped, and the run is halted by its next status read', async () => {
+    const { runId, tid } = readRun(effect);
+    const { loop } = makeLoop();
+    read.during = () => { expect(loop.stopTask(tid).kind).toBe('requested'); };
+    haltThrows();
+    silenceLog();
+    await tickUntilRecorded(loop);
+    expect([trig(tid).last_run_status, trig(tid).last_run_result]).toEqual(['stopped', effect === 'bulk_preview' ? 'Bulk preview stopped on your instruction.' : 'Bulk judge stopped on your instruction.']);
+    for (const r of restores.splice(0)) r();
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.unavailable });
+  });
+
+  it('the lynox team\'s off, then its halt: the team\'s sentence is recorded and the owner is still told', async () => {
+    const { runId, tid } = readRun(effect);
+    haltThrows();
+    silenceLog();
+    const { loop, notify } = makeLoop({ switchedOff: true, byOperator: true });
+    await tickUntilRecorded(loop);
+    expect([trig(tid).last_run_status, trig(tid).last_run_result]).toEqual(['stopped', effect === 'bulk_preview' ? 'Bulk preview stopped: bulk runs turned off by the lynox team.' : 'Bulk judge stopped: bulk runs turned off by the lynox team.']);
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(notify.mock.calls[0]![0])).not.toContain('SQLITE_BUSY');
+    for (const r of restores.splice(0)) r();
+    expect(ledger.getStatus(runId)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.unavailable });
+  });
+});
