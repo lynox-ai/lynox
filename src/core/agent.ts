@@ -2221,7 +2221,7 @@ export class Agent implements IAgent {
       // how often it actually fires.
       // Bulk runs are off when their planning tool is not in this agent's list: the switch
       // registers and removes it (`Engine._applyBulkSwitch`).
-      const bulkRunsOff = !this.tools.some(t => t.definition.name === 'bulk_plan');
+      const bulkRunsOff = this._entryFor('bulk_plan') === undefined;
       const request = buildFollowUpRequest(question, text, entry.definition, { bulkRunsOff });
       const signalWasAborted = timeout.signal.aborted || this.abortController?.signal.aborted === true;
       const stream = helper.client.beta.messages.stream({

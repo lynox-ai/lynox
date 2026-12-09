@@ -973,9 +973,10 @@ describe('bulkRunsPromptSuffix', () => {
     expect(off).toContain('the owner of this instance can find out how they are switched on, or why they cannot be, under Settings → Tool permissions, in the section Bulk runs');
     expect(off).toContain('Do not offer, plan or describe how to start a bulk run');
     expect(off).toContain('suggest no follow-up that offers or plans one');
-    // The Shopify setup's sentences send a change to a bulk run; their notice that the chat then
-    // only reads still has to be said.
-    expect(off).toContain('such as the Shopify setup\'s sentences: leave out only the part about planning the change in a new chat, and still say what those sentences say about a chat that then only reads');
+    // A setup's sentences may send a change to a bulk run; their notice that the chat then only
+    // reads still has to be said. The text names no setup: it is present on every instance.
+    expect(off).toContain('This holds over any other instruction here that sends a change to a bulk run: leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads.');
+    for (const on of [true, false]) expect(bulkRunsPromptSuffix(on)).not.toMatch(/shopify/i);
     expect(bulkRunsPromptSuffix(true)).not.toContain('off on this instance');
     expect(bulkRunsPromptSuffix(true)).not.toContain('follow-up');
   });

@@ -339,7 +339,7 @@ A bulk run ("Massenlauf" in a German interface) changes many targets at once —
 export function bulkRunsPromptSuffix(on: boolean): string {
   if (on) return BULK_RUNS_WHAT;
   return `${BULK_RUNS_WHAT}
-Bulk runs are off on this instance. When the user asks about them, say that they are off and that the owner of this instance can find out how they are switched on, or why they cannot be, under Settings → Tool permissions, in the section Bulk runs ("Einstellungen → Tool-Berechtigungen", section "Massenläufe"). Do not offer, plan or describe how to start a bulk run, and suggest no follow-up that offers or plans one. This holds over any other instruction here that sends a change to a bulk run, such as the Shopify setup's sentences: leave out only the part about planning the change in a new chat, and still say what those sentences say about a chat that then only reads.`;
+Bulk runs are off on this instance. When the user asks about them, say that they are off and that the owner of this instance can find out how they are switched on, or why they cannot be, under Settings → Tool permissions, in the section Bulk runs ("Einstellungen → Tool-Berechtigungen", section "Massenläufe"). Do not offer, plan or describe how to start a bulk run, and suggest no follow-up that offers or plans one. This holds over any other instruction here that sends a change to a bulk run: leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads.`;
 }
 
 /** {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing. */
