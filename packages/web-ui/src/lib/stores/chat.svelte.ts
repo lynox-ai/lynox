@@ -2160,17 +2160,13 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	messages.push({ role: 'assistant', content: '', toolCalls: [] });
 	turn.assistantMsg = messages[assistantIdx] ?? null;
 	/** Where the run's events write: its own bubble, found as the object, so a message removed
-	 *  before it does not move the writes onto another one. In the same thread opened again
-	 *  without a re-attach the bubble is the page's copy: the answer right after this message,
-	 *  found by its key. Otherwise nowhere (-1): the index the bubble was given at the start can
-	 *  address another message by then, and the run's text comes with the thread's server state. */
+	 *  before it does not move the writes onto another one. When the object is not in the list
+	 *  (the thread opened again, or the bubble dropped), the place it was given at the start, as
+	 *  before: a bubble-less run would also drop the events that show its question. */
 	const ownBubbleIdx = (): number => {
 		if (messages[assistantIdx] === turn.assistantMsg) return assistantIdx;
 		const byObject = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
-		if (byObject !== -1 || _resumeGeneration === turnGen) return byObject;
-		const own = ownUserMsg();
-		const user = own ? messages.indexOf(own) : -1;
-		return user !== -1 && messages[user + 1]?.role === 'assistant' ? user + 1 : -1;
+		return byObject !== -1 ? byObject : assistantIdx;
 	};
 
 	// Claim ownership of the shared streaming state so an in-flight re-attach
@@ -3013,16 +3009,6 @@ function syncSpawnContext(msg: ChatMessage): void {
 	});
 }
 
-/** The events that act on the chat's shared state (a question card, the review, the context
- *  offer, the link targets) and read nothing of the run's answer bubble. A run whose bubble is not
- *  in the open list (`idx` addresses nothing: its thread was opened again without its answer)
- *  still shows its question, or it would wait for an answer no card asks for. Every other event
- *  writes into the bubble and is dropped without one. */
-const EVENTS_WITHOUT_BUBBLE: ReadonlySet<string> = new Set([
-	'prompt', 'prompt_tabs', 'prompt_error', 'secret_prompt', 'mail_connect_prompt',
-	'changeset_ready', 'compaction_offer', 'context_compacted', 'allowed_target',
-]);
-
 /** `deferErrorDisposition`: do NOT decide the turn's fate on an `error` event —
  *  show it, but leave "is this turn dead" to the caller, which asks the server.
  *  Both stream readers pass it: `_executeRun` probes `/runs/active` and the
@@ -3033,10 +3019,8 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 	// "Verbindung scheint langsam" hint in StreamingActivityBar when the gap
 	// grows beyond the server heartbeat interval (~10s).
 	lastEventAt = Date.now();
-	const found = messages[idx];
-	if (!found && !EVENTS_WITHOUT_BUBBLE.has(type)) return;
-	// Never put into the list: the events above read nothing of it.
-	const msg: ChatMessage = found ?? { role: 'assistant', content: '' };
+	const msg = messages[idx];
+	if (!msg) return;
 
 	// Diagnostics TTFB: stamp the first streamed content event of the run.
 	// One-shot (clears runStartAt) so later deltas don't overwrite it.

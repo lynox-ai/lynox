@@ -102,7 +102,7 @@ function keepCopies(): Map<string, string> {
 }
 
 /** Puts a copy of a thread into the page's storage. */
-function seedCopy(saved: Map<string, string>, thread: string, list: Array<{ role: string; content: string; turnKey?: string }>): void {
+function seedCopy(saved: Map<string, string>, thread: string, list: Array<{ role: string; content: string }>): void {
 	const root = JSON.parse(saved.get('lynox-chat') ?? '{"threads":{}}') as { threads: Record<string, unknown> };
 	root.threads[thread] = list;
 	saved.set('lynox-chat', JSON.stringify(root));
@@ -220,13 +220,10 @@ describe('a run that streams on after another thread was opened', () => {
 		void store.sendMessage('edit the notes');
 		await settle();
 		expect(runs.length, 'positive control: the run in t1 streams').toBe(1);
-		const key = store.getMessages()[0]!.turnKey;
-		expect(key, 'positive control: the message has its key').toBeTypeOf('string');
 		await store.resumeThread('t2');
 		await settle();
-		// The page's copy of t1 is ahead of the server, which has only the question so far. A saved
-		// copy keeps the message's key, by which the run finds its bubble there.
-		seedCopy(saved, 't1', [{ role: 'user', content: 'edit the notes', turnKey: key! }, { role: 'assistant', content: '' }]);
+		// The page's copy of t1 is ahead of the server, which has only the question so far.
+		seedCopy(saved, 't1', [{ role: 'user', content: 'edit the notes' }, { role: 'assistant', content: '' }]);
 		t1Running = true;
 		t1Transcript = [{ role: 'user', content: 'edit the notes' }];
 		await store.resumeThread('t1');
@@ -278,5 +275,24 @@ describe('a run that streams on after another thread was opened', () => {
 		expect(store.getMessages().at(-1)?.content, 'the text lands in the bubble of the run').toBe('The notes are edited.');
 		expect(store.getLastAppliedSeq(), 'the checkpoint moves with the event shown').toBe(3);
 		expect(store.getPendingPermission()?.question, 'the card shows').toBe('Send the mail to the supplier?');
+	});
+});
+
+describe('a re-attached run after a new chat was started', () => {
+	it('shows no card of its key request and writes none of its text into the new chat', async () => {
+		t1Running = true;
+		await store.resumeThread('t1');
+		await settle();
+		expect(streamGets, 'positive control: opening t1 re-attached to the run').toBe(1);
+		reattachEmit!(sse('text', { text: ' Still editing.' }));
+		await settle();
+		expect(store.getMessages().at(-1)?.content, 'positive control: the re-attach writes into t1').toContain('Still editing.');
+		store.newChat();
+		await settle();
+		reattachEmit!(sse('secret_prompt', { name: 'SHOP_TOKEN', prompt: 'Your shop token', promptId: 's-old' }));
+		reattachEmit!(sse('text', { text: ' More.' }));
+		await settle();
+		expect(store.getPendingSecretPrompt(), 'no card in the new chat').toBeNull();
+		expect(store.getMessages(), 'nothing written into the new chat').toEqual([]);
 	});
 });
