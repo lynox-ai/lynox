@@ -2394,6 +2394,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.bulk_read.media': { de: 'Alt-Text eines Produktbilds', en: 'Alt text of a product image' },
 	'access_trail.bulk_read.products_list': { de: 'Liste der Produkte (nur Kennungen)', en: 'List of products (ids only)' },
 	'access_trail.bulk_read.media_list': { de: 'Liste der Produktmedien (Kennungen und Medientyp)', en: 'List of product media (ids and media type)' },
+	'access_trail.bulk_read.metafields': { de: 'Metafelder eines Produkts: Titel, Schlüssel, Wert und seine Prüfsumme', en: 'Metafields of a product: title, key, value and its checksum' },
 	'access_trail.bulk_read.metafield_definition': { de: 'Definition eines Metafelds: Namespace, Schlüssel, Typ und wofür es gilt', en: 'Definition of a metafield: namespace, key, type and what it applies to' },
 	'access_trail.technical_details': { de: 'Technische Angaben', en: 'Technical details' },
 	'access_trail.read.approvals': { de: 'Mails zur Freigabe', en: 'Emails awaiting approval' },

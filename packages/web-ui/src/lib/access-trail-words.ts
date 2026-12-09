@@ -294,7 +294,7 @@ export const BULK_READ_ACTION = 'bulk:read';
 
 /**
  * The word of a bulk run's read, by the GraphQL form its row names, each saying all the form
- * returns (shopify-graphql.ts): `POST <host><path> <form> <value>`. A REST read (`GET <host><path>`)
+ * returns (shopify-graphql.ts, a fixed document or one built per call): `POST <host><path> <form> <value>`. A REST read (`GET <host><path>`)
  * gets none: its row cannot tell a list page from one record (the query is not kept), and only
  * its path says what kind of record was read, so it keeps its route.
  */
@@ -304,6 +304,7 @@ const BULK_READ_WORDS: Readonly<Record<string, string>> = {
 	shopify_products_list: 'access_trail.bulk_read.products_list',
 	shopify_media_list: 'access_trail.bulk_read.media_list',
 	shopify_metafield_definition: 'access_trail.bulk_read.metafield_definition',
+	shopify_metafield_read: 'access_trail.bulk_read.metafields',
 };
 
 /**
@@ -317,6 +318,7 @@ export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
 	shopify_products_list: ['id'],
 	shopify_media_list: ['id', 'media', 'media.id', 'media.mediaContentType'],
 	shopify_metafield_definition: ['namespace', 'key', 'ownerType', 'type', 'type.name'],
+	shopify_metafield_read: ['id', 'title', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
 };
 
 /**
