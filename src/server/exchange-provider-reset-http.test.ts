@@ -138,6 +138,7 @@ describe('the Shopify exchange on an instance that picked Mistral (real engine)'
       const refused = await call('PUT', '/api/config', { provider: 'anthropic' });
       expect(refused.status).toBe(400);
       expect(String(refused.json['error'])).toBe('Mistral is not available on this instance. Choose Anthropic.');
+      expect(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf-8'))).toEqual(stored);
       const cleared = await call('PUT', '/api/config', { provider: 'anthropic', routing_mode: 'standard', tier_set: {} });
       expect(cleared.status, JSON.stringify(cleared.json)).toBe(200);
       const after = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf-8')) as Record<string, unknown>;

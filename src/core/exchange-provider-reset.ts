@@ -86,9 +86,10 @@ export function configPicksMistral(config: PickFields): boolean {
 
 /**
  * At boot, before the configuration is loaded: puts a Mistral pick back on Anthropic and records
- * the notice. A tier slot on Mistral goes, so its tier runs on the provider; a preset that pins one
- * goes too. The notice says the switch to Anthropic, so it is written only when that is where the
- * pick lands. Returns the notice it wrote, or `null` when it wrote none.
+ * the notice. A tier slot on Mistral goes, so its tier runs on the preset's slot where a preset
+ * stays, else on the provider; a preset that puts a tier on Mistral goes too. The notice says the
+ * switch to Anthropic, so it is written only when that is where the pick lands; where it is not,
+ * a notice from an earlier boot is cleared. Returns the notice it wrote, or `null` when it wrote none.
  */
 export function resetProviderOffList(now: Date = new Date()): ProviderResetNotice | null {
   // The exchange is off (again): a notice from an earlier boot would say Mistral is unavailable
@@ -126,8 +127,9 @@ export function resetProviderOffList(now: Date = new Date()): ProviderResetNotic
   saveUserConfig(next);
   // The line says lynox switched to Anthropic. A dropped slot's tier runs on the preset's slot for
   // it where a preset stays, else on the provider: only the provider moved to Anthropic, or a slot
-  // that now falls to an Anthropic provider, makes the line true. Otherwise no line, and none from
-  // an earlier boot.
+  // that now falls to an Anthropic provider, makes the line true. Otherwise no line, and a line from
+  // an earlier boot goes on purpose, even one that was true then: the page shows one line, and it
+  // would describe a configuration this boot changed again.
   const fallsToAnthropic = next.tier_preset === undefined && (next.provider ?? 'anthropic') === 'anthropic';
   if (!baseReset && !fallsToAnthropic) {
     clearProviderResetNotice();

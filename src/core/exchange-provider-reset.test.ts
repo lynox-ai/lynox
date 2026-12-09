@@ -114,7 +114,10 @@ describe('a tier slot or a preset on Mistral', () => {
     expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
   });
 
-  it('writes no notice where the dropped slot falls back to a provider that is not Anthropic', () => {
+  it('writes no notice where the dropped slot falls back to a provider that is not Anthropic, and clears one from an earlier boot', () => {
+    writeConfig(MISTRAL);
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readProviderResetNotice()).not.toBeNull();
     writeConfig({ provider: 'openai', api_base_url: FIREWORKS, openai_model_id: 'glm-5', routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
     expect(resetProviderOffList()).toBeNull();
     expect(readConfig()).toEqual({ provider: 'openai', api_base_url: FIREWORKS, openai_model_id: 'glm-5', routing_mode: 'hybrid' });
@@ -142,6 +145,14 @@ describe('a tier slot or a preset on Mistral', () => {
     writeConfig({ routing_mode: 'hybrid', tier_set: { deep: { provider: 'mistral', model_id: 'mistral-large-2512' } } });
     expect(resetProviderOffList()).not.toBeNull();
     expect(readConfig()).toEqual({ routing_mode: 'hybrid' });
+    expect(readProviderResetNotice()).not.toBeNull();
+  });
+
+  it('writes the line for a provider that moved to Anthropic, also where a preset stays', () => {
+    writeConfig({ ...MISTRAL, tier_preset: 'efficient' });
+    expect(resetProviderOffList()).not.toBeNull();
+    expect(readConfig()).toEqual({ provider: 'anthropic', tier_preset: 'efficient' });
+    expect(readProviderResetNotice()).not.toBeNull();
   });
 
   it('leaves a Mistral slot alone without the exchange', () => {

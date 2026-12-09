@@ -9727,8 +9727,8 @@ export class LynoxHTTPApi {
       // another way: as the provider, or in a tier slot or a preset that pins one
       // (`configPicksMistral`). Only a request that names one of those: a stored Mistral pick goes
       // back at the next boot and does not block saving other settings. A request that names the
-      // provider or the routing is read against the result it would store, so it is refused while
-      // a Mistral slot or preset stays in it, and passes once it clears them.
+      // provider, its endpoint, a tier set or a preset is read against the result it would store, so
+      // it is refused while a Mistral slot or preset stays in it, and passes once it clears them.
       if ('provider' in update || 'api_base_url' in update || 'tier_set' in update || 'tier_preset' in update) {
         const { providerListApplies } = await import('../core/contained-providers.js');
         const { configPicksMistral } = await import('../core/exchange-provider-reset.js');
