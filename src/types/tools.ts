@@ -22,7 +22,8 @@ export type ToolHandler<TInput = unknown> =
  * path resolved to nothing writable, and the handler refuses. Absent: nothing was resolved for
  * this call (a direct call), and the handler resolves the path itself. `readTarget` is the same
  * for the file a tool with `ToolEntry.readTarget` reads: the handler reads exactly the file the
- * guard judged, so a link set in between cannot hand it a file the sensitive-path question never saw.
+ * guard judged, so a link set in between cannot hand it a file the sensitive-path question never saw
+ * (on Linux; elsewhere a folder swapped on the way outside the workspace is still followed).
  */
 export interface ToolCallContext {
   readonly writeTarget?: string | null | undefined;

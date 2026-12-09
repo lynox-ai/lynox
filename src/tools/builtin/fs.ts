@@ -395,8 +395,18 @@ function judgedTarget(rawPath: string, call: ToolCallContext | undefined, tool: 
  */
 function cliReadTarget(rawPath: string): string {
   const resolved = resolve(rawPath);
+  let isLink = false;
+  try {
+    isLink = lstatSync(resolved).isSymbolicLink();
+  } catch {
+    // Nothing at the path: the read says so (ENOENT).
+  }
+  // A link to nothing: said as such, not as a link set while the file was read.
+  if (isLink && !existsSync(resolved)) {
+    throw new Error(`${resolved} is a link that leads to nothing that exists; nothing was read.`);
+  }
   // Reject symlinks that escape their parent directory (path traversal via symlink)
-  if (existsSync(resolved) && lstatSync(resolved).isSymbolicLink()) {
+  if (isLink) {
     const realTarget = realpathSync(resolved);
     const parentDir = realpathSync(dirname(resolved));
     if (!realTarget.startsWith(parentDir + '/') && realTarget !== parentDir) {
@@ -440,8 +450,9 @@ function readChangedRefusal(rawPath: string): string {
  * The file a read of this call opens. With the engine's resolution (`call.readTarget`, the file
  * the permission guard judged), exactly that file, as `judgedTarget` hands a write its file: a
  * workspace file through the workspace's open directory, any other file by the resolved path,
- * walked with O_NOFOLLOW, so a link set after the judgement is refused, never followed to a file
- * the sensitive-path question never saw. Resolved to nothing readable (`null`), the call is
+ * walked with O_NOFOLLOW, so on Linux a link set after the judgement is refused, never followed to
+ * a file the sensitive-path question never saw (elsewhere a folder swapped on the way is followed,
+ * as `openResolvedRead` says). Resolved to nothing readable (`null`), the call is
  * refused; the path is resolved again only to say why, and nothing is read either way. Without a
  * resolution (a direct call), the path is resolved here.
  */
@@ -722,12 +733,10 @@ export const readFileTool: ToolEntry<ReadFileInput> = {
   readTarget: (path) => readTargetOf(path),
   handler: async (input: ReadFileInput, _agent: IAgent, call?: ToolCallContext): Promise<string> => {
     try {
-      let filePath: string;
       let fd: number;
       // The file the guard judged, when the engine resolved it (`judgedReadTarget`).
       const target = judgedReadTarget(input.path, call);
       if (target.kind === 'anchored') {
-        filePath = target.shown;
         try {
           fd = openRead(target.anchor, target.rel);
         } catch (err) {
@@ -739,7 +748,6 @@ export const readFileTool: ToolEntry<ReadFileInput> = {
           throw new Error(readSecondNameRefusal(target.shown));
         }
       } else {
-        filePath = target.path;
         // Resolved by the check: a link on the way that turns up after it is refused, not followed.
         const resolvedPath = target.path;
         fd = openResolvedRead(resolvedPath, {
@@ -787,7 +795,8 @@ export const readFileTool: ToolEntry<ReadFileInput> = {
       } finally {
         closeSync(fd);
       }
-      return wrapUntrustedData(content, `file:${basename(filePath)}`);
+      // Labelled by the name the call gave, not by the file a link at that name leads to.
+      return wrapUntrustedData(content, `file:${basename(resolve(input.path))}`);
     } catch (err: unknown) {
       const cause = err instanceof Error ? err : new Error(String(err));
       throw new Error(`read_file: ${cause.message}`, { cause });

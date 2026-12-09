@@ -2100,8 +2100,8 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const filePath = resolveRealPath(rawPath);
     // The file the tool reads, as its handler resolves it (`ToolEntry.readTarget`). The engine
     // resolves it once for the call and hands the same file to the handler, which then reads
-    // exactly it (`ToolCallContext`); a caller that hands none gets it resolved here. A link set
-    // after this judgement is refused by the read, never followed to a file judged by nobody.
+    // exactly it (`ToolCallContext`); a caller that hands none gets it resolved here. On Linux a
+    // link set after this judgement is refused by the read, never followed to a file judged by nobody.
     const target = readTarget !== undefined ? readTarget : entry?.readTarget?.(path) ?? null;
     // Check both raw (pre-symlink) and resolved path — /etc/ → /private/etc/ on macOS
     const shown = target !== null && isSensitivePath(target) ? target : filePath;
