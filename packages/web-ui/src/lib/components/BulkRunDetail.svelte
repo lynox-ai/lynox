@@ -346,6 +346,8 @@
 			// A load the owner set off asks the run anew: a cause lynox fixed meanwhile no longer
 			// keeps approving or writing on off, and the route answers again on the next press.
 			hopeless = null;
+			// So does a sentence about a confirmation: the quiet load after a refusal keeps it.
+			seenConfirmNote = null;
 		}
 		try {
 			const askedAt = seenConfirmCount;

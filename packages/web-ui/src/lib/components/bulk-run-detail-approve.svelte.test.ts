@@ -3204,6 +3204,69 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(confirmBox()).toBeNull();
 		expect(note()).toBe(t('bulk.approve.seen_confirm_moot'));
 		expect(target.querySelectorAll('[data-testid="bulk-seen-confirm-note"]').length).toBe(1);
+		// Under the head: before the table of targets, outside any box.
+		const said = target.querySelector('[data-testid="bulk-seen-confirm-note"]')!;
+		const table = target.querySelector('table');
+		if (table) expect(said.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(said.closest('label')).toBeNull();
+		expect(said.previousElementSibling?.tagName).toBe('OL');
+	});
+
+	it('keeps the sentence through the quiet load after the refusal, and drops it with a load the owner sets off', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 409, code: 'wrong_phase' };
+		const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+		const props = $state({ runId: 'r1', onBack: () => {}, onOpen: () => {} });
+		component = mount(BulkRunDetail, { target, props });
+		await settle();
+		run = { ...run, phase: 'done', judgeSeen: { ...run.judgeSeen!, confirmable: false } };
+		confirmBox()!.click();
+		await settle();
+		// The quiet load ran (the run is shown as done) and the sentence stands.
+		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(2);
+		expect(note()).toBe(t('bulk.approve.seen_confirm_moot'));
+		runsById['r2'] = judged({ id: 'r2', judgeRuleHash: 'h2' });
+		props.runId = 'r2';
+		await settle();
+		props.runId = 'r1';
+		await settle();
+		expect(note()).toBeUndefined();
+	});
+
+	it('keeps the box set where a load asked before the confirmation answers after it', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		seenConfirmRefuse = { status: 409, code: 'not_all_seen' };
+		await render();
+		// The refusal sets off a quiet load, held here until the confirmation went through.
+		let release!: () => void;
+		holds['r1'] = new Promise<void>((r) => { release = r; });
+		confirmBox()!.click();
+		await settle();
+		seenConfirmRefuse = null;
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()!.checked).toBe(true);
+		release();
+		await settle();
+		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(2);
+		expect(confirmBox()!.checked).toBe(true);
+		expect(confirmBox()!.disabled).toBe(true);
+	});
+
+	it('forgets a cleared confirmation where the page asks the run anew after taking a target out', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false, confirmable: true } });
+		await render();
+		confirmBox()!.click();
+		await settle();
+		expect(confirmBox()!.checked).toBe(true);
+		const asked = gets.filter((u) => u.endsWith('/bulk/runs/r1')).length;
+		run = { ...run, judgeSeen: { ...run.judgeSeen!, confirmed: false } };
+		const takeOut = (): HTMLButtonElement[] => [...target.querySelectorAll('button')].filter((b) => b.textContent?.trim() === t('bulk.deselect.off'));
+		takeOut()[0]!.click();
+		await settle();
+		expect(posts.filter((p) => p.url.includes('/bulk/runs/r1/targets/')).length).toBe(1);
+		expect(gets.filter((u) => u.endsWith('/bulk/runs/r1')).length).toBe(asked + 1);
+		expect(confirmBox()!.checked).toBe(false);
 	});
 
 	it('forgets a confirmation made on this page once a later load finds it cleared, and offers the box again', async () => {

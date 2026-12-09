@@ -4586,6 +4586,31 @@ describe('the first judged run on a host and form', () => {
     }
   });
 
+  it('refuses a resume of a run that moved on since the first check for that, though the first judged run went missing too', async () => {
+    const first = await judgedRun(50, s);
+    expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
+    expect(ledger.confirmSeen(first).ok).toBe(true);
+    expect(approve(first).ok).toBe(true);
+    const second = await judgedRun(60, s);
+    expect(approve(second).ok).toBe(true);
+    const check = ledger as unknown as { firstJudgedRunMissing: (...a: unknown[]) => string[] };
+    const real = check.firstJudgedRunMissing.bind(ledger);
+    let calls = 0;
+    const spy = vi.spyOn(check, 'firstJudgedRunMissing').mockImplementation((...a: unknown[]) => {
+      calls++;
+      const res = real(...a);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'undone', seen_confirmed_at = NULL WHERE id = ?`).run(first);
+      engineDb.getDb().prepare(`UPDATE bulk_runs SET phase = 'aborted' WHERE id = ?`).run(second);
+      return res;
+    });
+    try {
+      expect(ledger.resume(second, { checksum: ledger.computeChecksum(second)! })).toEqual({ ok: false, reason: 'wrong_phase' });
+      expect(calls).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('does not count an earlier run that is undone, where its confirmation was left (as a row from before this step)', async () => {
     const first = await judgedRun(50, s);
     expect(ledger.markSeen(first, allSeqs(50)).ok).toBe(true);
