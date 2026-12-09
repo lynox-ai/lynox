@@ -850,7 +850,12 @@ export class TaskManager {
     return { overdue, dueToday: todayTasks, dueThisWeek: weekTasks, inProgress };
   }
 
-  getBriefingSummary(scopes?: MemoryScopeRef[]): string {
+  /**
+   * The first-turn task overview. `titleOf` names a plan for the session's reader: a plan whose
+   * words that reader may not read is named by the notice its caller gives instead of its title
+   * (`Engine.getTaskBriefing`). Absent, every plan is named by its title, as the owner reads it.
+   */
+  getBriefingSummary(scopes?: MemoryScopeRef[], titleOf?: (t: TriggerRecord) => string): string {
     const summary = this.getWeekSummary(scopes);
     const lynoxTasks = this.getAssignedToLynox(scopes);
     const parts: string[] = [];
@@ -885,7 +890,7 @@ export class TaskManager {
         // scheduled fire instead when present.
         // A paused plan says so instead of a next run that will not come (`plan-pause.ts`).
         const next = isPaused(t) ? `, ${PAUSED_MODEL_TEXT}` : t.next_run_at ? `, next run ${t.next_run_at}` : '';
-        parts.push(`  - "${stripHidden(t.title)}" [${t.status}]${next}`);
+        parts.push(`  - "${stripHidden(titleOf ? titleOf(t) : t.title)}" [${t.status}]${next}`);
       }
     }
 

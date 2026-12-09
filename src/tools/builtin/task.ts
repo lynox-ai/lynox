@@ -146,6 +146,9 @@ export function triggerDetailLine(t: {
   status?: string | undefined;
   paused_at?: number | undefined;
   paused_for?: string | null | undefined;
+  /** The plan's words are kept from this reader (`forChatReader`): its last run's text is not
+   *  shown and the line says nothing about it, not even that none was stored. */
+  words_hidden?: boolean | undefined;
 },
 // Reads the workflow of a completed plan that keeps its pause, to say whether its takeover comes
 // first (`pausedDoneWorkflow`). Without it the sentence names the condition instead.
@@ -209,12 +212,14 @@ otherRun?: { run: OtherRun; language: NoticeLanguage; fence: boolean } | undefin
     // whose and where the owner reads it. A sentence lynox itself stores stays here.
     // Not yet for a run that also left lynox's lines on a connection it could not use (`fence`):
     // the result and its lines stay in the fenced block, so the owner still reads the lines.
-    const foreign = otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '');
+    // A plan whose words are kept from this reader says only how its last run ended and when.
+    const hiddenText = t.words_hidden === true;
+    const foreign = !hiddenText && otherRun !== undefined && raw.length > 0 && !engineRunResults().has(stored ?? '');
     withheld = foreign && otherRun !== undefined && !otherRun.fence;
     const reason = raw.length === 0 ? 'no reason was stored' : cut(raw, FAILURE_REASON_CHARS);
     if (foreign && !withheld) fenced = reason;
-    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below'
-      : fenced !== undefined ? 'its text is in the block below' : reason}`);
+    parts.push(`last run ${endedLabel(t.last_run_status, t.last_run_result)}${when}${hiddenText ? '' : `: ${withheld ? 'it recorded text that lynox does not repeat here, see the note below'
+      : fenced !== undefined ? 'its text is in the block below' : reason}`}`);
     // …and whether that failure was the last word. `last run FAILED` alone does
     // not say: a cron row keeps its next run through a failure and tries again, a
     // one-shot loses it (`task-manager.ts` nulls the column) and does not. That is
@@ -415,30 +420,30 @@ function doneReader(agent: IAgent): PausedDoneWorkflowReader | null {
  * or from a chat that is gone (`planChatUnreadable`, the rule of the trigger routes and the worker
  * loop's pushes), is listed without them, as GET /api/triggers lists it (`withoutChatWords`): no
  * title (`unsharedChatPlan` names it instead, as a push does), no instruction, no parameters, no
- * last result, no watched page, and no workflow name in a completed plan's hint (`hiddenWords`).
+ * last result (the line says only how its last run ended), no watched page. A completed paused
+ * plan's hint keeps its case, as the route keeps it without the name: the hint never names the
+ * workflow (`pausedDoneModelText`).
  * What stays is that it exists, its schedule and its status. The owner reads every plan whole; a
  * to-do is no plan and is returned as it is. Fail-closed: what cannot be read hides the words.
  */
-function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T): { row: T; hiddenWords: boolean } {
-  if (isOwnerPrincipal(agent.principal) || !('effect' in t) || !('source' in t)) return { row: t, hiddenWords: false };
+function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T): T {
+  if (isOwnerPrincipal(agent.principal) || !('effect' in t) || !('source' in t)) return t;
   const plan = t as T & { effect: TriggerRecord['effect']; pipeline_id?: string | undefined };
   const ctx = agent.toolContext;
   const hidden = planChatUnreadable(plan, ctx.runHistory, {
     unreadable: (chats) => chatsReaderCannotRead(agent.principal, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
     gone: (chats) => chatsGone(ctx.threadStore, chats),
   });
-  if (!hidden) return { row: t, hiddenWords: false };
+  if (!hidden) return t;
   return {
-    row: {
-      ...t,
-      title: WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].unsharedChatPlan,
-      description: '',
-      pipeline_params: undefined,
-      last_run_result: undefined,
-      last_run_member_notes: undefined,
-      watch_config: undefined,
-    },
-    hiddenWords: true,
+    ...t,
+    title: WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].unsharedChatPlan,
+    description: '',
+    pipeline_params: undefined,
+    last_run_result: undefined,
+    last_run_member_notes: undefined,
+    watch_config: undefined,
+    words_hidden: true,
   };
 }
 
@@ -449,16 +454,16 @@ function formatTaskLineFor(
   suffix = '',
   workflowReader?: PausedDoneWorkflowReader | null,
 ): string {
-  const { row, hiddenWords } = forChatReader(agent, t);
-  // A hidden plan's hint names no workflow: its name is the plan's words too.
-  return formatTaskLine(row, taskReaderOf(agent), suffix, hiddenWords ? null : workflowReader);
+  // The completed paused plan's hint is read with the same reader for a hidden plan: it gives the
+  // case, so the model offers the right way out, and never the workflow's name.
+  return formatTaskLine(forChatReader(agent, t), taskReaderOf(agent), suffix, workflowReader);
 }
 
 // Accepts both a TODO (TaskRecord: has priority + due_date) and an agent-trigger
 // (TriggerRecord: neither) since v42 split them — priority/due_date are optional
 // so a trigger renders without them.
 function formatTaskLine(
-  t: { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined },
+  t: { id: string; title: string; status: string; assignee: string | null; scope_type: string; scope_id: string; priority?: string | undefined; due_date?: string | null | undefined; enabled?: number | undefined; last_run_status?: string | undefined; last_run_result?: string | undefined; last_run_member_notes?: readonly string[] | undefined; last_run_at?: string | undefined; pipeline_id?: string | undefined; pipeline_params?: string | undefined; effect?: string | undefined; next_run_at?: string | undefined; paused_at?: number | undefined; paused_for?: string | null | undefined; created_by?: string | null | undefined; mandate_editor?: string | null | undefined; words_hidden?: boolean | undefined },
   // Callers used to append their own suffix to the RESULT of this function.
   // That was harmless while the result was one line; with a detail line it put
   // "— next run: …" underneath "workflow <id>", where it reads as a property of

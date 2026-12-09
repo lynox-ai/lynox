@@ -773,7 +773,9 @@ export class Session {
     // snapshot — and appended to the static briefing on the default (non-override) path.
     const rawBriefing = opts?.briefing ?? (() => {
       const base = engine.getBriefing();
-      const task = engine.getTaskBriefing();
+      // Built for whom the session is built: a plan whose words come from a chat that person may
+      // not read is named without them (`Engine.getTaskBriefing`).
+      const task = engine.getTaskBriefing(undefined, opts?.principal ?? OWNER_PRINCIPAL);
       return base && task ? `${base}\n\n${task}` : (task ?? base);
     })();
     this.briefing = rawBriefing && rawBriefing.length > 8000

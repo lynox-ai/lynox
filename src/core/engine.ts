@@ -127,7 +127,9 @@ import { BulkLedger } from './bulk-ledger.js';
 import { setPersistentCaps } from './session-budget.js';
 import { ERASURE_SWEEP_INTERVAL_MS, runConnectionErasureSweeps, type GoogleRemovalCause } from './connection-erasure.js';
 import { googleMintHandler, googleProviderRevokedHandler, recordGoogleRemoval, runGoogleEpochBoot, type GoogleGrantHolder, type GoogleRemovalOutcome } from './google-epochs.js';
-import { OWNER_PRINCIPAL } from './request-principal.js';
+import { OWNER_PRINCIPAL, isOwnerPrincipal, type RequestPrincipal } from './request-principal.js';
+import { chatsGone, chatsReaderCannotRead, planChatUnreadable } from './plan-chat-words.js';
+import { WORKER_NOTICES } from './worker-notices.js';
 import type { ToolContext } from './tool-context.js';
 import { hostPolicyOf, createToolContext } from './tool-context.js';
 import {
@@ -152,7 +154,7 @@ import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
 import { isFeatureEnabled } from './features.js';
 import { bulkRunsOn, bulkRunsOffByOperator } from './bulk-switch.js';
-import type { MemoryScopeRef } from '../types/index.js';
+import type { MemoryScopeRef, TriggerRecord } from '../types/index.js';
 import { runMemoryGc, runGraphGc, runStartupReap } from './memory-gc.js';
 import { NotificationRouter, type DeliveryDetail, type DeliverySummary } from './notification-router.js';
 import type { EscalationNoticeKind } from '../contract/http.js';
@@ -3139,12 +3141,23 @@ export class Engine {
   getSecretsBriefing(): string | undefined { return this.secretsBriefing; }
   /** Freshly compute the first-turn task overview (overdue / due tasks) — pure SQL,
    *  no LLM. Called per-Session so the overview is current, not frozen at engine boot.
-   *  Defaults to the engine's resolved scopes. Best-effort: never throws into bring-up. */
-  getTaskBriefing(scopes?: MemoryScopeRef[]): string | undefined {
+   *  Defaults to the engine's resolved scopes. Best-effort: never throws into bring-up.
+   *  Built for `reader`, the principal the session is built for: a plan whose words come from a
+   *  chat that reader may not read, or from a chat that is gone (`planChatUnreadable`, the rule of
+   *  GET /api/triggers and the task tools), is named by `unsharedChatPlan` instead of its title.
+   *  The owner reads every title. A read that fails leaves the overview out (fail-closed). */
+  getTaskBriefing(scopes?: MemoryScopeRef[], reader: RequestPrincipal = OWNER_PRINCIPAL): string | undefined {
     const tm = this._taskManager;
     if (!tm) return undefined;
     try {
-      return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      if (isOwnerPrincipal(reader)) return tm.getBriefingSummary(scopes ?? this.activeScopes) || undefined;
+      const ctx = this._toolContext;
+      const notice = WORKER_NOTICES[noticeLanguage(this.config.language)].unsharedChatPlan;
+      const titleOf = (t: TriggerRecord): string => planChatUnreadable(t, ctx.runHistory, {
+        unreadable: (chats) => chatsReaderCannotRead(reader, ctx.runHistory, ctx.containment, ctx.threadStore, chats),
+        gone: (chats) => chatsGone(ctx.threadStore, chats),
+      }) ? notice : t.title;
+      return tm.getBriefingSummary(scopes ?? this.activeScopes, titleOf) || undefined;
     } catch {
       return undefined;
     }

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,9 @@ import type { Server } from 'node:http';
 import { LynoxHTTPApi, withoutChatWords } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { Engine } from '../core/engine.js';
+import { WORKER_NOTICES } from '../core/worker-notices.js';
+import { noticeLanguage } from '../core/notice-language.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from '../core/request-principal.js';
 
 /**
  * The trigger list keeps the words of a plan written in a chat the reader may not read, or whose
@@ -382,6 +385,24 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       readWhole(rows.get('p-del-open')!, 'wf-del-open');
     });
 
+    it('gives a plan that only names the deleted workflow none of its chats: it stays whole, a plan that runs it does not', async () => {
+      const { history, recorded } = setUp();
+      saveOn(history, 'wf-del-agent', false, 'c-owner-closed');
+      history.insertPipelineRun({ id: 'r-del-agent', manifestName: 'wf-del-agent', status: 'completed', manifestJson: '{}', workflowId: 'wf-del-agent', originThreadId: 'c-owner-closed' });
+      history.insertTrigger({
+        id: 'p-del-agent', title: 'Agent p-del-agent', description: 'words of p-del-agent', source: 'cron', effect: 'run_agent',
+        scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', pipelineId: 'wf-del-agent', createdBy: 'owner',
+      });
+      planOn(history, 'p-del-agent-runs', 'wf-del-agent');
+      agentShown((await triggers(asMandate())).get('p-del-agent')!);
+      expect(history.deletePlannedPipeline('wf-del-agent')).toBe(true);
+      expect(recorded('p-del-agent')).toEqual([]);
+      expect(recorded('p-del-agent-runs')).toEqual(['c-owner-closed']);
+      const rows = await triggers(asMandate());
+      agentShown(rows.get('p-del-agent')!);
+      hidden(rows.get('p-del-agent-runs')!);
+    });
+
     it('deletes nothing when the runs of the workflow cannot be read: the plan keeps its workflow', async () => {
       const { history, recorded } = setUp();
       saveOn(history, 'wf-del-fails', false);
@@ -413,6 +434,55 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     const owner = (await triggers(asOwner())).get('a-watch')!;
     expect(String(owner['watch_config'])).toContain('https://watched.example.invalid/private-page');
     expect(String(owner['watch_config'])).toContain('#private-price');
+  });
+
+  describe('the task overview a session starts with', () => {
+    // Every session's first turn lists the open plans by title (`Engine.getTaskBriefing`): a
+    // session built for a person with access names a plan whose words that person may not read by
+    // the notice a push uses, as the trigger list and the task tools do. The overview reads the
+    // engine's scopes, so these plans are made in the first of them.
+    beforeAll(() => {
+      const engine = (api as unknown as Inner).engine;
+      const history = engine.getRunHistory()!;
+      const scope = engine.getActiveScopes()[0];
+      const inScope = scope === undefined ? {} : { scopeType: scope.type, scopeId: scope.id };
+      for (const [id, chat] of [['b-closed', 'c-owner-closed'], ['b-gone', 'c-gone'], ['b-open', 'c-open'], ['b-own', 'c-ida-closed']] as const) {
+        history.insertTrigger({
+          id, title: `Briefed ${id}`, description: `words of ${id}`, source: 'cron', effect: 'run_agent',
+          scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: chat, ...inScope,
+        });
+      }
+      // A workflow's plan, whose workflow ran from the owner's contained chat.
+      history.insertTrigger({
+        id: 'b-mixed', title: 'Briefed b-mixed', description: 'words of b-mixed', source: 'cron', effect: 'run_workflow',
+        scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', pipelineId: 'wf-mixed', createdBy: 'owner', ...inScope,
+      });
+    });
+    // The session's whole briefing, without the engine's static part: in this setup that part alone
+    // is longer than the cut a session applies, which would cut the overview off.
+    const briefingOf = (principal: RequestPrincipal): string => {
+      const engine = (api as unknown as Inner).engine;
+      const base = vi.spyOn(engine, 'getBriefing').mockReturnValue(undefined);
+      try {
+        return engine.createSession({ principal }).getBriefing() ?? '';
+      } finally {
+        base.mockRestore();
+      }
+    };
+    const notice = (): string => WORKER_NOTICES[noticeLanguage((api as unknown as Inner).engine.config.language)].unsharedChatPlan;
+
+    it('names a hidden plan by the notice in the session of a person with access, and a readable plan by its title', () => {
+      const text = briefingOf({ kind: 'mandate', email: 'ida@example.invalid', mandateId: 'TEST-MANDATE-IDA' });
+      for (const title of ['Briefed b-closed', 'Briefed b-gone', 'Briefed b-mixed']) expect(text).not.toContain(title);
+      expect(text).toContain(`"${notice()}"`);
+      for (const title of ['Briefed b-open', 'Briefed b-own']) expect(text).toContain(`"${title}"`);
+    });
+
+    it('names every plan by its title in the owner\'s session', () => {
+      const text = briefingOf(OWNER_PRINCIPAL);
+      for (const title of ['Briefed b-closed', 'Briefed b-gone', 'Briefed b-mixed', 'Briefed b-open', 'Briefed b-own']) expect(text).toContain(`"${title}"`);
+      expect(text).not.toContain(notice());
+    });
   });
 
   it('gives a person with access a plan that is not a workflow\'s whole, though it names a workflow', async () => {
@@ -474,10 +544,10 @@ describe('the trigger list and a plan written in, or whose workflow was written 
 describe('withoutChatWords', () => {
   const row = {
     id: 'p', title: 'Name', title_workflow: 'Name', description: 'words', pipeline_params: '{"a":1}', last_run_result: 'result',
-    watch_config: '{"url":"https://watched.example.invalid/","selector":"#x"}', schedule_cron: '0 9 * * 1', status: 'completed',
+    watch_config: '{"url":"https://watched.example.invalid/","selector":"#x"}', bulk_host: 'shop.example.invalid', schedule_cron: '0 9 * * 1', status: 'completed',
   };
 
-  it('leaves the title empty, drops the words and says why', () => {
+  it('leaves the title empty, drops the words, the watched page and the bulk run\'s host, and says why', () => {
     expect(withoutChatWords(row)).toEqual({ id: 'p', title: '', schedule_cron: '0 9 * * 1', status: 'completed', chat_unreadable: true });
   });
 

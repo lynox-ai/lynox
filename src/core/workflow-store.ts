@@ -457,9 +457,9 @@ export class WorkflowStore {
   /**
    * Delete one workflow, named by its id or an unambiguous prefix of it ({@link _resolveWriteId}).
    * `originChats` reads the chats the workflow's runs started from (they live in the run history,
-   * not here); `null` where there is no run history to ask ({@link _delete}).
+   * not here; {@link _delete}).
    */
-  remove(id: string, originChats: WorkflowOriginChats | null): boolean {
+  remove(id: string, originChats: WorkflowOriginChats): boolean {
     const target = this._resolveWriteId(id);
     if (target === null) return false;
     return this._delete(target, originChats);
@@ -476,9 +476,15 @@ export class WorkflowStore {
    * plans takes those chats as its own, in the same transaction, so a reader who could not read
    * the plan's words before the delete cannot read them after it. A plan keeps the chats it had;
    * a chat it already has is not added twice. A saved workflow's chats do not count for its plans
-   * (it is the tenant's), so its plans take none.
+   * (it is the tenant's), so its plans take none; nor do they for a plan that only names the
+   * workflow and does not run it (an effect other than `run_workflow`), which takes none either.
+   *
+   * Once copied, the chats the workflow ran from count as chats that wrote the plan: a reader who
+   * may not read one, or one that is gone, keeps the plan's words from that reader. Before the
+   * delete, a run's chat that is gone did not hide them. This widening is on purpose: after the
+   * delete nothing tells the two kinds apart any more, and the stricter rule holds for both.
    */
-  private _delete(id: string, originChats: WorkflowOriginChats | null): boolean {
+  private _delete(id: string, originChats: WorkflowOriginChats): boolean {
     return this.db.transaction(() => {
       this._keepChatsOnPlans(id, originChats);
       dropContentChats(this.db, 'workflow', id);
@@ -486,13 +492,14 @@ export class WorkflowStore {
     })();
   }
 
-  /** Record on every plan of the workflow `id` the chats that wrote it and the chats it ran from ({@link _delete}). */
-  private _keepChatsOnPlans(id: string, originChats: WorkflowOriginChats | null): void {
+  /** Record on every plan that runs the workflow `id` the chats that wrote it and the chats it ran from ({@link _delete}). */
+  private _keepChatsOnPlans(id: string, originChats: WorkflowOriginChats): void {
     const row = this.db.prepare('SELECT is_template FROM workflows WHERE id = ?').get(id) as { is_template: number } | undefined;
     if (row === undefined || row.is_template === 1) return;
-    const plans = (this.db.prepare('SELECT id FROM triggers WHERE target_workflow_id = ?').all(id) as Array<{ id: string }>).map((r) => r.id);
+    // Only the plans that run it: `planChatUnreadable` counts a workflow's chats for those alone.
+    const plans = (this.db.prepare("SELECT id FROM triggers WHERE target_workflow_id = ? AND effect = 'run_workflow'").all(id) as Array<{ id: string }>).map((r) => r.id);
     if (plans.length === 0) return;
-    const chats = new Set([...readContentChats(this.db, 'workflow', id), ...(originChats?.(id) ?? [])]);
+    const chats = new Set([...readContentChats(this.db, 'workflow', id), ...originChats(id)]);
     for (const plan of plans) {
       for (const chat of chats) recordContentChat(this.db, 'trigger', plan, chat);
     }
@@ -525,7 +532,7 @@ export class WorkflowStore {
    * history.db). Templates never reach this path (`markPipelineExecuted` fires
    * only for `!isTemplate`), so this never removes a library template.
    */
-  dropExecuted(id: string, originChats: WorkflowOriginChats | null): boolean {
+  dropExecuted(id: string, originChats: WorkflowOriginChats): boolean {
     return this._delete(id, originChats);
   }
 

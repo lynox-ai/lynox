@@ -588,13 +588,13 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
  * A trigger-list row for a plan whose workflow ran from a chat the reader may not read: what GET
  * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
  * instruction, its parameters, its last result, the page a watch reads (`watch_config`: its address
- * and what it looks for there) and its workflow's name leave (`title_workflow`, and the completed
- * plan's hint keeps its case without the name). A watch the network policy holds keeps no reason
- * either: that reason names the page's host. `chat_unreadable` tells the view to say so in place
- * of the title.
+ * and what it looks for there), the host a bulk plan's run works on (`bulk_host`) and its workflow's
+ * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). A
+ * watch the network policy holds keeps no reason either: that reason names the page's host.
+ * `chat_unreadable` tells the view to say so in place of the title.
  */
-export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'blocked_reason'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
-  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, watch_config: _watch, blocked_reason: blocked, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; watch_config?: unknown; blocked_reason?: BlockedReason };
+export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
+  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, watch_config: _watch, bulk_host: _host, blocked_reason: blocked, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; watch_config?: unknown; bulk_host?: unknown; blocked_reason?: BlockedReason };
   const done = row.paused_done_workflow;
   return {
     ...rest,
