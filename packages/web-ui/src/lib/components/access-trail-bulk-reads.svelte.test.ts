@@ -268,8 +268,10 @@ const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
 describe('each bulk read word says every field its query selects', () => {
 	const SRC = readFileSync(join(__dirname, '../../../../../src/core/shopify-graphql.ts'), 'utf8');
 	// A form's document as the engine sends it: a fixed one, or the first of those built per call
-	// (one field per key, each aliased; every later one repeats the same fields).
+	// (one field per key, each aliased; the test below holds every later one to the same fields).
 	const BUILT: Readonly<Record<string, string | undefined>> = { shopify_metafield_read: SHOPIFY_METAFIELD_READ_DOCUMENTS[0] };
+	// The read type of the engine, every form it can read (the write forms are another type).
+	const READ_TYPE = /export type ShopifyRead =[\s\S]+?;\n\n/.exec(SRC)?.[0] ?? '';
 	const doc = (form: string): string => {
 		const d = (SHOPIFY_READ_DOCUMENTS as Readonly<Record<string, string | undefined>>)[form] ?? BUILT[form];
 		if (d === undefined) throw new Error(`no query document for ${form}`);
@@ -278,9 +280,10 @@ describe('each bulk read word says every field its query selects', () => {
 
 	it('names the fields of each document as the view declares them', () => {
 		for (const [form, fields] of Object.entries(BULK_READ_FIELDS)) expect(selectedFields(doc(form)), form).toEqual(fields);
-		// Every read form of the engine has a word: each fixed document, and each form its read request
-		// builds a document for.
-		const forms = new Set([...SRC.matchAll(/^\s+(shopify_\w+): 'query/gm), ...SRC.matchAll(/read\.form === '(shopify_\w+)'/g)].map((m) => m[1]));
+		// A document built per call reads the same fields for every number of keys.
+		SHOPIFY_METAFIELD_READ_DOCUMENTS.forEach((d, i) => expect(selectedFields(d), `metafield read ${String(i + 1)}`).toEqual(BULK_READ_FIELDS['shopify_metafield_read']));
+		// Every read form of the engine has a word: each form of its read type, and each fixed document.
+		const forms = new Set([...SRC.matchAll(/^\s+(shopify_\w+): 'query/gm), ...READ_TYPE.matchAll(/readonly form: '(shopify_\w+)'/g)].map((m) => m[1]));
 		expect([...forms].sort()).toEqual(Object.keys(BULK_READ_FIELDS).sort());
 	});
 
