@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -79,12 +79,17 @@ describe('linkProblem', () => {
 });
 
 describe('shownPath', () => {
-  it('quotes a path and escapes control, bidi and C1 characters, so a name cannot reorder or hide the log line', () => {
+  it('quotes a path, escapes control, bidi and C1 characters and breaks up `##[`, so a name cannot reorder, hide or command the log line', () => {
     expect(shownPath('node_modules')).toBe('"node_modules"');
     expect(shownPath('a\u202Eb')).toBe('"a\\u{202e}b"');
     expect(shownPath('a\u0085b\u007fc')).toBe('"a\\u{85}b\\u{7f}c"');
     expect(shownPath('a\u{E0041}b')).toBe('"a\\u{e0041}b"');
     expect(shownPath('a\nb')).toBe('"a\\nb"');
+    // The older command form, found anywhere in a line, is broken up.
+    expect(shownPath('a/##[add-mask]b')).toBe('"a/# #[add-mask]b"');
+    // A name that holds the text of an escape is told apart from the escaped character.
+    expect(shownPath('a\\u{202e}b')).toBe('"a\\\\u{202e}b"');
+    expect(shownPath('a\\u{202e}b')).not.toBe(shownPath('a\u202Eb'));
   });
 });
 
@@ -291,6 +296,21 @@ describe('symlink-guard', () => {
     expect(r.err.match(/adds or changes the link/g)).toHaveLength(1);
     expect(r.err).toContain(linkCommit.slice(0, 12));
     expect(r.err).not.toContain(head.slice(0, 12));
+  });
+
+  it('checks when CI runs a copy of the script from another directory, as the workflow does with the base commit\'s copy', () => {
+    const base = commitAll('base');
+    symlinkSync('/abs/node_modules', join(dir, 'node_modules'));
+    const head = commitAll('add a link');
+    const temp = mkdtempSync(join(tmpdir(), 'symlink-guard-copy-'));
+    try {
+      writeFileSync(join(temp, 'symlink-guard.mjs'), readFileSync(SCRIPT));
+      const r = spawnSync('node', [join(temp, 'symlink-guard.mjs'), 'check', base, head], { cwd: dir, env: CLEAN_ENV, encoding: 'utf8' });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('"node_modules"');
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
   });
 
   it('fails with exit 2, not 0, when run as a script it cannot confirm is itself', () => {

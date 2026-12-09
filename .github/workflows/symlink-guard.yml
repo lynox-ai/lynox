@@ -5,9 +5,10 @@ name: symlink-guard
 # machine's user and the worktree it points into. `.gitignore` now ignores `node_modules` as a file
 # too; this job is the backstop for a link under another name, or one committed with `--force`.
 #
-# It reads every commit the pull request adds, not only the net diff: a link added and removed
-# again is still in the branch's history, and the pull request shows that history. It never prints
-# a link's target, because this job's log is public.
+# It reads every commit a pull request adds, or a push to main brings, not only the net diff: a
+# link added and removed again is still in the history, and the pull request shows that history. It
+# never prints a link's target, because this job's log is public. A push to main is read after the
+# fact. A range git cannot read (a force push's old tip is not fetched) ends with exit 2.
 #
 # It runs in CI only, by design: `.gitignore` is the local layer, and a commit hook would not see a
 # commit made elsewhere.
@@ -28,6 +29,12 @@ on:
 permissions:
   contents: read
 
+# One run per pull request (or pushed commit): a newer event cancels the older run, so an older
+# result for another base cannot land after the current one.
+concurrency:
+  group: symlink-guard-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   symlink-guard:
     runs-on: ubuntu-latest
@@ -37,10 +44,24 @@ jobs:
         with:
           # Need full history to walk base..head.
           fetch-depth: 0
+          # The token is not needed after the checkout; it does not stay in .git/config.
+          persist-credentials: false
 
-      - name: Check the commits this PR adds
+      # The script is read from the pull request's BASE commit (the tip of main it targets), not
+      # from the branch, when the base has one: a pull request cannot swap the script unnoticed. It
+      # CAN edit this step, because a pull_request run takes the workflow from the pull request — a
+      # reviewer has to see that. The script imports nothing, so the one file is enough.
+      - name: Check the commits this pull request or push adds
         # Via env, not interpolated into the command line.
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node scripts/symlink-guard.mjs check "$BASE_SHA" "$HEAD_SHA"
+        run: |
+          set -euo pipefail
+          if git cat-file -e "$BASE_SHA:scripts/symlink-guard.mjs" 2>/dev/null; then
+            guard="$RUNNER_TEMP/symlink-guard.mjs"
+            git show "$BASE_SHA:scripts/symlink-guard.mjs" > "$guard"
+            node "$guard" check "$BASE_SHA" "$HEAD_SHA"
+          else
+            node scripts/symlink-guard.mjs check "$BASE_SHA" "$HEAD_SHA"
+          fi

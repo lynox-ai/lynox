@@ -17,8 +17,8 @@
 // tree that needs `..` is refused too; neither repository has one.
 //
 // That reasoning assumes the base holds no such link, which is true of main (no link at all) and
-// stays true as long as every change reaches main through a pull request this job reads. A link
-// on a base that is not main, and that no pull request read, is not seen.
+// stays true because this job reads every pull request and every push to main. A link on a base
+// that is not main, and that no pull request read, is not seen.
 //
 // Every commit, not the net diff: a link added and removed again on the branch is still in the
 // branch's history, and a pull request shows that history. A merge counts only for what differs
@@ -92,9 +92,15 @@ export function check(base, head) {
   return { commits: commits.length, found };
 }
 
-/** A path as the job's log shows it: quoted, with control, format (bidi) and C1 characters escaped, so a name cannot reorder or hide the line. */
+/**
+ * A path as the job's log shows it: quoted, with control, format (bidi) and C1 characters escaped,
+ * and `##[` printed as `# #[`, as the other checks print text from a pull request. A backslash in
+ * the name is doubled by the quoting, so an escape stays unambiguous.
+ */
 export function shownPath(path) {
-  return JSON.stringify(path).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`);
+  return JSON.stringify(path)
+    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`)
+    .replace(/##\[/g, '# #[');
 }
 
 // Run as a script, not when imported (the tests import `linkProblem`). Both sides resolved: a bare
@@ -128,7 +134,7 @@ function main() {
     process.exit(2);
   }
   for (const f of result.found) {
-    console.error(`symlink-guard: ${f.commit.slice(0, 12)} adds or changes the link ${shownPath(f.path)} with ${PROBLEM_WORDS[f.problem]}. Remove it from the commit (git rm --cached ${shownPath(f.path)}); a link to node_modules belongs in no commit.`);
+    console.error(`symlink-guard: ${f.commit.slice(0, 12)} adds or changes the link ${shownPath(f.path)} with ${PROBLEM_WORDS[f.problem]}. Remove that path from the commit with git rm --cached; a link to node_modules belongs in no commit.`);
   }
   if (result.found.length > 0) process.exit(1);
   console.log(`symlink-guard: clean — ${result.commits} commit(s) read, no link whose target is absolute, climbs or holds unusual characters.`);
