@@ -324,21 +324,51 @@ describe('a name or id from outside lynox on a page', () => {
     expect(connectedText(`Books ${RLO}PAT`).en).toBe('Books PAT is connected to lynox.');
   });
 
-  it('lists every exported text builder that takes a string, and each one filters it', () => {
-    const src = readFileSync(new URL('./oauth-pages.ts', import.meta.url), 'utf8');
-    const takesText = [...src.matchAll(/export function (\w+Text)\(([^)]*)\)[^{]*\{([\s\S]*?)\n\}/g)]
-      .filter((m) => /:\s*(readonly string\[\]|string)/.test(m[2] ?? ''));
-    expect(takesText.map((m) => m[1]).sort()).toEqual(Object.keys(BUILDERS).sort());
-    for (const m of takesText) expect(m[3], m[1]).toMatch(/shownProfileName\(|shownOneLine\b/);
+  it('every exported function of the page module that builds a text from strings leaves no hidden character in it', async () => {
+    const mod = await import('./oauth-pages.js') as Record<string, unknown>;
+    const name = `Books ${RLO}tsil${ISOLATE} PAT`;
+    const built: string[] = [];
+    for (const [key, value] of Object.entries(mod)) {
+      if (typeof value !== 'function') continue;
+      const fn = value as (...args: unknown[]) => unknown;
+      for (const arg of [name, [name]]) {
+        let out: unknown;
+        try { out = fn(...Array.from({ length: Math.max(fn.length, 1) }, () => arg)); } catch { continue; }
+        for (const text of Array.isArray(out) ? out : [out]) {
+          if (typeof text !== 'object' || text === null || typeof (text as OAuthText).en !== 'string') continue;
+          built.push(key);
+          for (const t of [(text as OAuthText).en, (text as OAuthText).de]) expect(HIDDEN.test(t), `${key}: ${t}`).toBe(false);
+        }
+      }
+    }
+    // The builders that take a name or an id are among those called.
+    for (const key of Object.keys(BUILDERS)) expect(built, key).toContain(key);
   });
 
   it('removes default-ignorable characters and the blank braille pattern that are not format characters', () => {
     expect(connectedText(`Bo${cp(0x3164)}oks${cp(0xfe0f)} ${cp(0x2800)}PAT`).en).toBe('Books PAT is connected to lynox.');
   });
 
-  it('keeps at most three combining marks on one character', () => {
+  it('keeps at most eight combining marks on one character, and four as a real script stacks them', () => {
     const flood = `e${cp(0x301).repeat(40)}x`;
-    expect(connectedText(flood).en).toBe(`e${cp(0x301).repeat(3)}x is connected to lynox.`);
+    expect(connectedText(flood).en).toBe(`e${cp(0x301).repeat(8)}x is connected to lynox.`);
+    const syllable = cp(0x1000, 0x103c, 0x102d, 0x102f, 0x1037);
+    expect(connectedText(syllable).en).toBe(`${syllable} is connected to lynox.`);
+  });
+
+  it('reads no more of a name than its bound, however its characters join', () => {
+    const jamo = cp(0x1100).repeat(5000);
+    expect(connectedText(jamo).en).toBe(`${cp(0x1100).repeat(16)}… is connected to lynox.`);
+    const modifiers = `a${cp(0x1f3fb).repeat(5000)}`;
+    expect(connectedText(modifiers).en).toBe(`a${cp(0x1f3fb).repeat(15)}… is connected to lynox.`);
+  });
+
+  it('names the profile in general when nothing visible is left of its name', () => {
+    expect(connectedText(`${RLO}${cp(0x200b)} \n`)).toEqual({ en: 'The profile is connected to lynox.', de: 'Das Profil ist mit lynox verbunden.' });
+  });
+
+  it('leaves out an id of the provider that is only hidden characters', () => {
+    expect(connectedWithMoreText(['read_orders', cp(0x200b), 'write_orders']).en).toContain('asks for: read_orders, write_orders. The token');
   });
 
   it('cuts a long name between characters: a flag at the cut stays whole, and no space stands before the ellipsis', () => {
@@ -354,7 +384,7 @@ describe('a name or id from outside lynox on a page', () => {
     expect(connectedWithMoreText([`${scope}\n`]).en).toContain(`asks for: ${scope}. The token`);
   });
 
-  it('breaks a long unbroken name inside the card', () => {
+  it('lets a paragraph of the page break inside a long unbroken word (the style rule)', () => {
     expect(OAUTH_PAGE_CSS).toContain('p{margin:0 0 12px;overflow-wrap:anywhere}');
   });
 });

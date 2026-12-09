@@ -285,8 +285,16 @@ export function oauthResultText(key: keyof typeof OAUTH_RESULT_TEXTS, owner: boo
  *  cut and ends in an ellipsis. */
 export const SHOWN_PROFILE_NAME_MAX = 60;
 
-/** Combining marks kept on one character: enough for any written language, not a tower. */
-const MARKS_PER_CHARACTER = 3;
+/** Combining marks kept on one character: enough for the stacked marks of real scripts (a
+ *  Myanmar syllable carries four), not a tower. */
+const MARKS_PER_CHARACTER = 8;
+
+/** Code points of a name read at all: the absolute bound on what a page shows and on the work
+ *  of reading it. Four times the shown length leaves room for marks and joined characters. */
+const NAME_READ_MAX = SHOWN_PROFILE_NAME_MAX * 4;
+
+/** Code points kept of one character as a reader counts it (a cluster can be any length). */
+const CLUSTER_MAX = 16;
 
 /**
  * Text from outside lynox (a name someone chose, an id a provider sent) as a page shows it, in
@@ -307,14 +315,31 @@ export function shownOneLine(text: string): string {
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /**
- * A profile name as a page shows it: {@link shownOneLine}, and a name longer than
- * {@link SHOWN_PROFILE_NAME_MAX} characters is cut between characters (a flag or an accented
- * letter stays whole) and ends in an ellipsis. Empty when nothing visible is left.
+ * A profile name as a page shows it. Only its first {@link NAME_READ_MAX} code points are read;
+ * they are shown as {@link shownOneLine} gives them, each character as a reader counts it kept to
+ * {@link CLUSTER_MAX} code points, and cut between characters (a flag or an accented letter stays
+ * whole) to {@link SHOWN_PROFILE_NAME_MAX}. A name that was cut ends in an ellipsis. Empty when
+ * nothing visible is left.
  */
 export function shownProfileName(name: string): string {
-  const line = shownOneLine(name);
-  const chars = Array.from(GRAPHEMES.segment(line), (g) => g.segment);
-  return chars.length > SHOWN_PROFILE_NAME_MAX ? `${chars.slice(0, SHOWN_PROFILE_NAME_MAX - 1).join('').trimEnd()}…` : line;
+  let read = '';
+  let points = 0;
+  let longer = false;
+  for (const point of name) {
+    if (points === NAME_READ_MAX) { longer = true; break; }
+    read += point;
+    points += 1;
+  }
+  const line = shownOneLine(read);
+  if (line === '') return '';
+  const chars: string[] = [];
+  for (const { segment } of GRAPHEMES.segment(line)) {
+    chars.push(Array.from(segment).slice(0, CLUSTER_MAX).join(''));
+    if (chars.length > SHOWN_PROFILE_NAME_MAX) break;
+  }
+  if (chars.length > SHOWN_PROFILE_NAME_MAX) return `${chars.slice(0, SHOWN_PROFILE_NAME_MAX - 1).join('').trimEnd()}…`;
+  const shown = chars.join('');
+  return longer ? `${shown.trimEnd()}…` : shown;
 }
 
 /**
@@ -355,6 +380,7 @@ export function exchangeRefusedText(refused: StoreExchangeRefusal | undefined): 
  *  so it is shown as {@link shownProfileName} gives it. */
 export function connectedText(provider: string): OAuthText {
   const shown = shownProfileName(provider);
+  if (shown === '') return { en: 'The profile is connected to lynox.', de: 'Das Profil ist mit lynox verbunden.' };
   return { en: `${shown} is connected to lynox.`, de: `${shown} ist mit lynox verbunden.` };
 }
 
@@ -364,7 +390,7 @@ export function connectedText(provider: string): OAuthText {
  */
 export function connectedWithMoreText(grantedBeyond: readonly string[]): OAuthText {
   // Ids the provider sent: in one line, not cut (a scope can be a long address).
-  const shown = grantedBeyond.slice(0, 10).map(shownOneLine).join(', ');
+  const shown = grantedBeyond.slice(0, 10).map(shownOneLine).filter((id) => id !== '').join(', ');
   const rest = grantedBeyond.length - 10;
   const en = shown + (rest > 0 ? `, and ${String(rest)} more` : '');
   const de = shown + (rest > 0 ? ` und ${String(rest)} weitere` : '');
