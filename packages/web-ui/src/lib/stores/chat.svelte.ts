@@ -137,6 +137,10 @@ export interface ChatMessage {
 	/** The failure above was the instance not answering the send (a 502 or 503 without a code):
 	 *  whether the turn began is not known, so the bubble says "no response" rather than "not sent". */
 	noResponse?: boolean;
+	/** The failure above was the user's own stop, made while the message waited (the busy poll or
+	 *  the wait the server names for its key). Nothing sends it again by itself, also not on the
+	 *  next `online`: only a tap does, which clears this. */
+	stoppedByUser?: boolean;
 	/** The key this message got once, when its bubble was made (`newTurnKey`), sent as `client_key`
 	 *  with every send of it, so a send repeated after its answer was lost does not run it twice.
 	 *  Never put on another message. A message loaded from the server carries the key it was sent
@@ -719,9 +723,10 @@ let containedOrigin = $state<{ id: string; removedHidden: boolean } | null>(null
 /** The input text for that chat, until its first run. */
 let containedPrefillText = $state<string | null>(null);
 let retryStatus = $state<{ attempt: number; maxAttempts: number; reason?: 'retry' | 'busy' } | null>(null);
-// Controller for the 409 "busy" poll loop — shared so abortRun() and a
-// thread switch can cut it short without waiting for the 3s tick or the
-// 6 min cap to elapse. Kept at module scope alongside _resumeController.
+// Controller for the 409 "busy" poll loop — shared so abortRun() can cut it
+// short without waiting for the 3s tick or the 6 min cap to elapse. A thread
+// switch does not cut it: the loop sees `sessionId !== sid` and ends.
+// Kept at module scope alongside _resumeController.
 let _queuePollController: AbortController | null = null;
 /** Held for the duration of the reconnect probe so a burst of `online` events
  *  cannot start two probes — and therefore two billed refires — for one turn. */
@@ -737,6 +742,11 @@ let _offlineProbeInFlight = false;
 // new run bumps streamEpoch, so a stale stop can never suppress a later
 // run's recovery.
 let _userStopEpoch = -1;
+/** The busy polls' (and key waits') controllers the user's stop cut. Only such a cut marks the
+ *  waiting message `stoppedByUser`: the same controller is also cut by a review, or by a new send
+ *  that finds a question open. A thread switch leaves the loop without cutting it. A set, not the
+ *  last one: a second stop before the loop has read the first must not unmark it. */
+const _userStoppedPolls = new WeakSet<AbortController>();
 let isOffline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false);
 
 /** The queued message the server last held for a review the fetch after it did not show. Held a
@@ -798,6 +808,7 @@ function refireFailedTurn(msg: ChatMessage): void {
 	msg.failedOffline = false;
 	msg.sendUnconfirmed = false;
 	msg.noResponse = false;
+	msg.stoppedByUser = false;
 	msg.queued = true;
 	msg.queueId = newQueueId();
 	messageQueue.push({ id: msg.queueId, task: msg.content, ...(msg.context ? { runOptions: { context: msg.context } } : {}), turnKey: turnKeyOf(msg) });
@@ -813,6 +824,8 @@ if (typeof window !== 'undefined') {
 		isOffline = false;
 		// Auto-retry the last failed message
 		const lastFailed = [...messages].reverse().find((m) => m.role === 'user' && m.failed);
+		// The user stopped it while it waited: a reconnect does not take that back.
+		if (lastFailed?.stoppedByUser === true) return;
 		// An open review holds the next send, so nothing is probed or asked while it is open.
 		// Answering it does not re-fire the turn: it waits for the next `online` or a tap.
 		if (lastFailed && !isStreaming && !pendingChangeset) {
@@ -1911,6 +1924,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 	if (!shown) {
 		msg.failed = false;
 		msg.sendUnconfirmed = false;
+		msg.stoppedByUser = false;
 		// A typed message sent again is still the user's own words. It is the same message, so it
 		// goes with its key.
 		await sendMessage(text, undefined, undefined, { ...(msg.typed === true ? { typed: true } : {}), ...(msg.context ? { context: msg.context } : {}), turnKey: turnKeyOf(msg) });
@@ -1931,6 +1945,7 @@ export async function retryFailedTurn(msg: ChatMessage, text: string): Promise<v
 	msg.failed = false;
 	msg.sendUnconfirmed = false;
 	msg.noResponse = false;
+	msg.stoppedByUser = false;
 	msg.queued = true;
 	msg.queueId = id;
 	// A typed message sent again is still the user's own words, also if the run cannot find it
@@ -2116,6 +2131,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		messages[queuedIdx]!.queued = false;
 		messages[queuedIdx]!.failed = false;
 		messages[queuedIdx]!.noResponse = false;
+		messages[queuedIdx]!.stoppedByUser = false;
 		// A bubble saved before messages had keys takes the one its queue entry got on loading.
 		if (!isChatRunClientKey(messages[queuedIdx]!.turnKey) && runOptions?.turnKey !== undefined) messages[queuedIdx]!.turnKey = runOptions.turnKey;
 		userMsgIdx = queuedIdx;
@@ -2253,13 +2269,15 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	/** The wait ran out, or was cut (a stop, another thread): the message is failed, for a tap.
 	 *  `error` is said only when the wait ran out. `mayRun`: the server may start or have started
 	 *  the turn (it was being prepared, or a send was cut off on its way), so the message is also
-	 *  unconfirmed and nothing sends it again without asking first. */
-	const failKeyedTurn = (error: string | null, mayRun: boolean): void => {
+	 *  unconfirmed and nothing sends it again without asking first. `stopped`: the user's stop cut
+	 *  the wait, so nothing sends it again by itself either. */
+	const failKeyedTurn = (error: string | null, mayRun: boolean, stopped = false): void => {
 		if (sessionId === sid && _resumeGeneration === turnGen) {
 			if (turn.userMsg) {
 				turn.userMsg.queued = false;
 				turn.userMsg.failed = true;
 				if (mayRun) turn.userMsg.sendUnconfirmed = true;
+				if (stopped) turn.userMsg.stoppedByUser = true;
 			}
 			const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 			if (a >= 0 && !messages[a]!.content) messages.splice(a, 1);
@@ -2285,6 +2303,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			own.failedOffline = false;
 			own.sendUnconfirmed = false;
 			own.noResponse = false;
+			own.stoppedByUser = false;
 		}
 		// The list, the streaming state and the error belong to this opening of this thread; after a
 		// switch (or a reopen) they are another chat's, and are left as it has them.
@@ -2340,7 +2359,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 				});
 				if (controller.signal.aborted || sessionId !== sid) {
-					failKeyedTurn(null, answer.code === 'turn_in_progress');
+					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller));
 					return true;
 				}
 				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
@@ -2351,7 +2370,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				});
 			} catch (err) {
 				// Cut on its way: it may have reached the server.
-				if (controller.signal.aborted) { failKeyedTurn(null, true); return true; }
+				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller)); return true; }
 				throw err;
 			} finally {
 				if (!shared && _queuePollController === controller) _queuePollController = null;
@@ -2557,6 +2576,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				if (messages[userMsgIdx]) {
 					messages[userMsgIdx]!.queued = false;
 					messages[userMsgIdx]!.failed = true;
+					if (_userStoppedPolls.has(pollController)) messages[userMsgIdx]!.stoppedByUser = true;
 				}
 				if (messages[assistantIdx] && !messages[assistantIdx]!.content) {
 					messages.splice(assistantIdx, 1);
@@ -4142,7 +4162,10 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 export async function abortRun(): Promise<boolean> {
 	if (!sessionId) return false;
 	// Cancel the 409 "busy" poll first (synchronous) so the loop stops
-	// re-POSTing /run before the server /abort round-trip even begins.
+	// re-POSTing /run before the server /abort round-trip even begins. The poll it cuts is
+	// named, so the message it held is marked as stopped by the user when the loop ends on it. A stop
+	// while no poll is open cuts nothing and marks nothing.
+	if (_queuePollController) _userStoppedPolls.add(_queuePollController);
 	_queuePollController?.abort();
 	_queuePollController = null;
 	// Stamp the stop BEFORE the round-trip — see _userStopEpoch. The server

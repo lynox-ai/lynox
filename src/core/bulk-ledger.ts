@@ -1902,12 +1902,16 @@ export class BulkLedger {
   }
 
   /**
-   * Halt, with {@link BULK_HALT_REASONS.unavailable}, an external run that holds the read slot
-   * (`planned`, not halted) while no read trigger is left to go on with it: the trigger was
-   * deleted, or it ended without moving the run — a throw before the read began, a crash
+   * Halt, with {@link BULK_HALT_REASONS.unavailable}, a run in its read phase (`planned`, not
+   * halted) while no read trigger is left to go on with it: the trigger was deleted, or it ended
+   * without moving the run — a throw before the read began, a halt that threw itself, a crash
    * between recording a pause and re-arming for it, the feature switched off under it. Such a
-   * run blocked every other external plan and could not be resumed, since only a halted run
-   * is. Halted, the owner resumes it like any other halt.
+   * run could not be resumed, since only a halted run is, and an external one blocked every
+   * other external plan. Internal runs too: a plan lands halted, and only a start lifts the halt,
+   * in the same transaction that arms the trigger, so an unhalted planned run with no live
+   * trigger has no one left to move it. Halted, the owner resumes it like any other halt. The
+   * reason is the one the read's own catch halts with, internal runs included: what failed is
+   * lynox's side of the read, and the owner's way on is the same.
    *
    * "No read trigger left" is {@link TriggerStore.isLive} on the run's
    * {@link bulkPreviewTriggerId}, the tick's own predicate: a trigger re-armed for later, or
@@ -1921,10 +1925,10 @@ export class BulkLedger {
     for (const id of this.deadReads(onlyRunId)) halt.run(BULK_HALT_REASONS.unavailable, id);
   }
 
-  /** The external runs that hold the read slot with no live read trigger (see {@link haltDeadReads}). */
+  /** The runs in their read phase with no live read trigger, external or internal (see {@link haltDeadReads}). */
   private deadReads(onlyRunId?: string): string[] {
     const db = this.engineDb.getDb();
-    const reading = `SELECT id FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL AND target_system LIKE 'http:%'`;
+    const reading = `SELECT id FROM bulk_runs WHERE phase = 'planned' AND halt_reason IS NULL`;
     const rows = (onlyRunId === undefined
       ? db.prepare(reading).all()
       : db.prepare(`${reading} AND id = ?`).all(onlyRunId)) as { id: string }[];

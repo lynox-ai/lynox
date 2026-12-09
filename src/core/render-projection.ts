@@ -137,6 +137,9 @@ export interface BudgetNoteRef {
   cap: 'daily' | 'monthly' | 'unknown';
   limitUSD?: number;
   spentUSD?: number;
+  /** The cap that stopped the run is the owner's own value, below the ceiling the environment
+   *  sets: the chat names it as the owner's own and where to change it. */
+  own?: boolean;
 }
 
 export interface RenderedMessage {
@@ -186,6 +189,7 @@ export function parseBudgetRef(v: unknown): BudgetNoteRef | null {
   const spentUSD = amount(r['spentUSD']);
   if (limitUSD !== undefined) ref.limitUSD = limitUSD;
   if (spentUSD !== undefined) ref.spentUSD = spentUSD;
+  if (r['own'] === true) ref.own = true;
   return ref;
 }
 

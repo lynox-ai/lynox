@@ -237,6 +237,14 @@ export interface ToolEntry<TInput = unknown> {
    */
   writeTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
   /**
+   * The Google file a call reads, as the input names it; `null` for a call that reads none. The
+   * agent notes it for the conversation (`CreatedDocuments.noteRead`) when the call has run, whatever
+   * it returned, and again from the history when a thread is loaded. A write to that file after
+   * foreign content is asked about even when the owner named its ID (`writeTargetsWhenLatched`).
+   * Must not throw; one that does notes nothing.
+   */
+  documentRead?: ((input: TInput) => string | null) | undefined;
+  /**
    * The address a read fetches, exactly as the input names it, when nothing else of the call can
    * carry data (no body, no header the model set); otherwise `null`. While the latch is set, a
    * call whose address a search in this conversation listed as a result

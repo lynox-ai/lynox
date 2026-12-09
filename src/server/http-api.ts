@@ -118,6 +118,8 @@ import { acquireSlot, readSlot, sweepSlot, type HeldSlot } from '../core/export-
 import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase, isMistralHost } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
+import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from './cost-caps.js';
+import { costCapState } from '../core/engine-init.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
 import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orchestrator/run-source.js';
@@ -3885,12 +3887,12 @@ export class LynoxHTTPApi {
   }
 
   /**
-   * A person's switch with a short id that names more than one plan: refused before anything reads
-   * one of them (the pause check included), since each read would take whichever row the store
-   * reads first. The owner's switch is left as it was. True when it answered the request.
+   * A change with a short id that names more than one plan, the owner's included, the switch and a
+   * field edit alike: refused before anything reads one of them (the pause check included), since
+   * each read would take whichever row the store reads first, and the change would land on a plan
+   * the caller did not mean. True when it answered the request.
    */
-  private _refuseAmbiguousSwitch(req: IncomingMessage, res: ServerResponse, id: string): boolean {
-    if (isOwnerPrincipal(this._principalOf(req))) return false;
+  private _refuseAmbiguousTaskId(res: ServerResponse, id: string): boolean {
     if (this.engine?.getRunHistory()?.isAmbiguousTriggerId(id) !== true) return false;
     errorResponse(res, 409, 'That id matches more than one task. Use the full id.', 'ambiguous_id');
     return true;
@@ -3904,7 +3906,7 @@ export class LynoxHTTPApi {
    * On a plan of their own the switch marks and clears the stamp as before. The access trail
    * records every such request with the person and the path as sent, written by the dispatcher
    * before this runs; its closing row names the plan by its whole id. A short id that names more
-   * than one plan was refused before (`_refuseAmbiguousSwitch`). True when it answered the request.
+   * than one plan was refused before (`_refuseAmbiguousTaskId`). True when it answered the request.
    */
   private _refuseForeignSwitch(req: IncomingMessage, res: ServerResponse, taskManager: TaskManager, id: string, enabled: boolean): boolean {
     const principal = this._principalOf(req);
@@ -4481,9 +4483,9 @@ export class LynoxHTTPApi {
     } else if (isManagedTier) {
       budgetCents = 0;
     } else {
-      budgetCents = typeof config.max_monthly_cost_usd === 'number'
-        ? Math.round(config.max_monthly_cost_usd * 100)
-        : 0;
+      // The monthly cap that applies: the lower of the ceiling and the owner's own value.
+      const monthly = costCapState(config, 'monthly').appliesUSD;
+      budgetCents = monthly !== undefined ? Math.round(monthly * 100) : 0;
     }
 
     // Available = included budget + genuine top-ups (credit packs). The
@@ -9125,6 +9127,9 @@ export class LynoxHTTPApi {
           ? { tier: 'managed', contact_for_quotas: true }
           : limitsMod.getHardLimits(),
       };
+      // The spending caps' ceilings and who sets them, so the limits page can say that an own
+      // value holds only below them. Not on a managed plan, whose page does not offer the caps.
+      if (!isManagedTier) redacted['cost_caps'] = costCapViews(effectiveConfig, tier ?? undefined, config);
       // Whose session asks, as in `/api/approvals`. `PUT /api/config` is the owner's, so the
       // settings pages show a mandate the values as text instead of fields it cannot save.
       redacted['viewer'] = approvalScopeOf(this._principalOf(req))?.viewer ?? 'none';
@@ -9485,10 +9490,34 @@ export class LynoxHTTPApi {
       if ('confirm_custom_endpoint' in bodyObj) {
         delete bodyObj['confirm_custom_endpoint'];
       }
+      // An own spending cap sent as null is cleared, so the ceiling applies again: the schema
+      // takes numbers only, so the null is held here and applied at the merge below. Not on a
+      // managed plan, whose caps the lock gate keeps.
+      const tierForCaps = readEnvAlias('LYNOX_BILLING_TIER');
+      const clearedCostCaps: string[] = [];
+      if (!cpSuppliesLLMKey(tierForCaps)) {
+        for (const cap of COST_CAP_NAMES) {
+          const field = COST_CAP_FIELDS[cap];
+          if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
+        }
+      }
       const parsed = LynoxUserConfigSchema.safeParse(body);
       if (!parsed.success) {
         errorResponse(res, 400, `Invalid config: ${parsed.error.issues.map(i => i.message).join(', ')}`);
         return;
+      }
+      // An own spending cap: at most the ceiling the environment sets, and above 0. Only a CHANGE
+      // is checked, like the fields above: a stored value above a ceiling set later does not
+      // hold anyway (the lower one does) and must not block saving everything else.
+      if (!cpSuppliesLLMKey(tierForCaps)) {
+        const stored = readUserConfig();
+        for (const cap of COST_CAP_NAMES) {
+          const field = COST_CAP_FIELDS[cap];
+          const value = parsed.data[field];
+          if (value === undefined || value === stored[field]) continue;
+          const refusal = costCapRefusal(cap, value, stored, tierForCaps);
+          if (refusal !== null) { errorResponse(res, 400, refusal); return; }
+        }
       }
       // A page loaded before the Mistral move, or a stored value sent back unchanged, still names
       // Mistral's global endpoint. It is saved as the EU regional one, which the gates below and
@@ -9687,6 +9716,7 @@ export class LynoxHTTPApi {
           merged[key] = value;
         }
       }
+      for (const field of clearedCostCaps) delete merged[field];
       // Record the disclosure acceptance (dedup by host) into the durable config.
       if (acceptedHostToRecord) {
         const prior = Array.isArray(merged['accepted_custom_endpoints'])
@@ -9750,7 +9780,8 @@ export class LynoxHTTPApi {
       try {
         const audit = engine.getSecurityAudit();
         if (audit) {
-          const fields = Object.keys(parsed.data);
+          // A cap cleared with null left the body before the parse; it is a change all the same.
+          const fields = [...Object.keys(parsed.data), ...clearedCostCaps];
           audit.record({
             event_type: 'config_update',
             decision: 'applied',
@@ -10995,6 +11026,8 @@ export class LynoxHTTPApi {
       if (hidden !== null) { errorResponse(res, 400, hidden, HIDDEN_CHAR_CODE); return; }
       // The fields a person types; not the ids, which a random-looking id would fail.
       if (refusedMandateKeyIn(this._principalOf(_req), res, [b['title'], b['description'], b['assignee'], b['tags'], b['params']])) return;
+      // Before the first read of a row below.
+      if (this._refuseAmbiguousTaskId(res, params['id']!)) return;
       // Checked here rather than left to `update`, which throws: a thrown error answers 500.
       if ('modelTier' in b && b['modelTier'] !== undefined && !isTriggerModelTierUpdate(b['modelTier'])) {
         errorResponse(res, 400, 'Invalid modelTier: use fast, balanced or deep, or null to clear it.');
@@ -11020,7 +11053,6 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Send enabled and modelTier in separate requests.');
         return;
       }
-      if (typeof b['enabled'] === 'boolean' && this._refuseAmbiguousSwitch(_req, res, params['id']!)) return;
       if (this._refusePaused(_req, res, taskManager, params['id']!, typeof b['enabled'] === 'boolean' ? 'enable' : 'edit')) return;
       // Slice B2: cron kill-switch toggle — `{ "enabled": true|false }`.
       if (typeof b['enabled'] === 'boolean') {
@@ -14417,9 +14449,11 @@ export class LynoxHTTPApi {
       let exchangePass: StorePass | undefined;
       let exchangeRefused: StoreExchangeRefusal | undefined;
       if (storeCallback !== undefined) {
-        const { storeExchangePassFor } = await import('../tools/builtin/http.js');
+        const { storeExchangePassFor, storeConnectOff } = await import('../tools/builtin/http.js');
         const got = await storeExchangePassFor(storeCallback, endpoints.tokenUrl, serializeTokenBody(exchangeParams, bodyFormat), engine.getToolContext());
-        if (typeof got === 'string') exchangeRefused = got;
+        // The switch is read first, so a self-hosted instance with it off gets `switched_off`; the
+        // page names the cause no switch changes.
+        if (typeof got === 'string') exchangeRefused = got === 'switched_off' && storeConnectOff() === 'self_hosted' ? 'self_hosted' : got;
         else exchangePass = got;
       }
       const exchanged = await exchangeToken({
@@ -15588,7 +15622,12 @@ export class LynoxHTTPApi {
       // `owner_may_take_over`: only to the owner, on a profile a person with access set up, whether
       // the owner's save would take it over (`ownerSaveHeldByMemberConnection`, the condition the
       // save asks), so the page offers the way only where it goes through.
+      // `connect_off`: on a profile whose connect ends at the store exchange, why that exchange is
+      // refused on this instance whatever the request carries (`storeConnectOff`), so the page
+      // offers no connect the callback would refuse after the sign-in. The callback stays the boundary.
       const reader = this._principalOf(req);
+      const { storeConnectOff } = await import('../tools/builtin/http.js');
+      const storeOff = storeConnectOff();
       const now = Date.now();
       const vault = engine.getSecretStore();
       const readCtx = { principal: reader, ends: engine.getMandateEnds(), releases: engine.getSecretReleases() };
@@ -15607,6 +15646,7 @@ export class LynoxHTTPApi {
             ...(withheld === undefined ? {} : { reader_client_withheld: withheld }),
             ...(reader.kind === 'owner' && isMandateAuthored(p) ? { owner_may_take_over: !ownerSaveHeldByMemberConnection(p, readCtx.ends) } : {}),
             built_in_provider: builtInPresetOf(p)?.label ?? null,
+            ...(storeOff !== null && builtInPresetOf(p)?.callbackVerification === 'shopify-hmac' ? { connect_off: storeOff } : {}),
             ...(end === null ? {} : { store_access_ends: { host: end.host, ended: end.ended, ...(end.until === null ? {} : { at: new Date(end.until).toISOString() }) } }),
           };
         }),

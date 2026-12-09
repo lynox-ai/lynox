@@ -641,14 +641,15 @@ export function collectVaultKeys(profile: ApiProfile): string[] {
     }
   }
   // Every name the attach can read: the basic pair as well, or a purge would
-  // count a profile that reads a name as one that does not.
-  for (const k of [profile.auth?.username_key, profile.auth?.password_key]) {
-    if (k) keys.add(k);
+  // count a profile that reads a name as one that does not. Only a string is a
+  // name: a stored row is not re-checked, and a strip sorts what this returns.
+  for (const k of [profile.auth?.username_key, profile.auth?.password_key] as unknown[]) {
+    if (typeof k === 'string' && k !== '') keys.add(k);
   }
   const oauth = profile.auth?.oauth;
   if (oauth) {
-    for (const k of [oauth.client_id_key, oauth.client_secret_key, oauth.refresh_token_key]) {
-      if (k) keys.add(k);
+    for (const k of [oauth.client_id_key, oauth.client_secret_key, oauth.refresh_token_key] as unknown[]) {
+      if (typeof k === 'string' && k !== '') keys.add(k);
     }
   }
   // The names a token exchange uses at RUNTIME. They come into being after the
@@ -1214,10 +1215,12 @@ export function watchedNames(profile: ApiProfile): string[] {
   return [...names].sort();
 }
 
-/** `profile` without its grant's credential record, for what the engine hands out. */
+/** `profile` without its grant's credential record, for what the engine hands out. A grant that is not an object is handed out as it is. */
 export function withoutFingerprints(profile: ApiProfile): ApiProfile {
-  const g = profile.oauth_grant;
-  if (g === undefined || (g.fingerprints === undefined && g.foreign === undefined && g.fingerprint_check === undefined)) return profile;
+  const raw: unknown = profile.oauth_grant;
+  if (raw === null || typeof raw !== 'object') return profile;
+  const g = raw as NonNullable<ApiProfile['oauth_grant']>;
+  if (g.fingerprints === undefined && g.foreign === undefined && g.fingerprint_check === undefined) return profile;
   const { fingerprints: _f, foreign: _x, fingerprint_check: _c, ...rest } = g;
   return { ...profile, oauth_grant: rest };
 }
