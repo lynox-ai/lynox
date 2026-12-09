@@ -90,6 +90,8 @@ function codePointBefore(hay: string, at: number): string {
 
 /** Whether `needle` occurs in `hay` bounded on both sides by a code point that is not part of a word. */
 function occursAsWords(hay: string, needle: string): boolean {
+  // An empty needle is found nowhere; `indexOf('')` would also never move past the end.
+  if (needle === '') return false;
   for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
     const end = at + needle.length;
     const opensBound = at === 0 || !WORD_CHAR.test(codePointBefore(hay, at));

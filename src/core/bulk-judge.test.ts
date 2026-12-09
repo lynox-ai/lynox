@@ -1141,7 +1141,7 @@ describe('the second envelope: a field left out, a literal field (PRD shopify-pr
     store.insertRecords({ collection: 'products', records: [{ sku: 'D', title: 'old d', note: 'Kiste 12 Stueck' }], stamp: TEST_STAMP });
     const id = await plan(['A', 'D'], { ...RULE, context: ['note'], literal: ['title'] });
     expect(start(id).ok).toBe(true);
-    const answers: Record<string, string> = { 'old a': `${MARK}-a`, 'old d': 'Kiste 12' };
+    const answers: Record<string, string> = { 'old a': `${MARK}-a`, 'old d': 'Kiste 12 Stueck' };
     const h = harness((user) => ({ data: change({ title: answers[Object.keys(answers).find((k) => user.includes(k))!]! }), costUsd: 0.01 }));
     await runBulkJudge(id, h.deps);
     expect(ledger.getPreview(id).map((t) => t.change)).toEqual(['update', 'unchanged']);

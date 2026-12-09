@@ -52,6 +52,9 @@ describe('standsInContext \u2014 a literal field\'s value against the plain text
       ['Version \u0661', 'Version \u0661'], ['Typ \u00B2', 'Typ \u00B2'], ['Teil \u00BC', 'Teil \u00BC'], ['Stufe \u2163', 'Stufe \u2163']] as const) {
       expect(standsInContext(value, { body }), `${value} in ${body}`).toBe(false);
     }
+    for (const [value, body] of [['Kiste 12 Stueck', 'eine Kiste 12 Stueck'], ['Gr 42 XL', 'Gr 42 XL'], ['Typ A1B', 'Typ A1B'], ['Teil \u00BD Zoll', 'Teil \u00BD Zoll']] as const) {
+      expect(standsInContext(value, { body }), `a digit inside: ${value}`).toBe(false);
+    }
     expect(standsInContext('Snowboard Pro', ctx), 'the words beside a number are found').toBe(true);
   });
 
