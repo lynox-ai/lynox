@@ -19,6 +19,7 @@ import { stripHidden } from './hidden-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
 import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
+import { parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
 
 /**
  * The start of the title the engine gave a workflow scheduled without one, before it stored the
@@ -1376,11 +1377,11 @@ export class TaskManager {
 const MAX_RUN_RESULT_CHARS = 10_000;
 
 /**
- * Why a trigger's last run failed, as a cause lynox knows: stored with the run (`last_run_cause`)
- * and never read from its result, which can carry a model's reply or a page's text. Carries no
- * string of its own.
+ * Why a trigger's last run failed or never started, as a cause lynox knows: stored with the run
+ * (`last_run_cause`) and never read from its result, which can carry a model's reply or a page's
+ * text. Carries no string of its own.
  */
-export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause };
+export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause } | NotRunRunCause;
 
 /**
  * Why a trigger's run does not do its work, for the Triggers view (`blocked_reason` in
@@ -1390,22 +1391,31 @@ export type RunCause = { kind: 'watch_fetch'; cause: WatchFetchCause };
  */
 export type BlockedReason = { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | RunCause;
 
-/** The run statuses a stored cause explains; after any other the cause is not shown. */
-const CAUSE_SHOWN_AFTER: ReadonlySet<string> = new Set(['failed']);
+/** The run status each kind of stored cause explains; after any other it is not shown. */
+const CAUSE_SHOWN_AFTER: Readonly<Record<RunCause['kind'], string>> = { watch_fetch: 'failed', not_run: 'not_run' };
 
 /**
- * The stored cause of a trigger's last run, or null: none stored, the last run did not fail, or
- * the column holds anything but a cause lynox writes (`parseWatchFetchCause`).
+ * The stored cause of a trigger's last run, or null: none stored, the last run ended in another
+ * status than the cause explains, or the column holds anything but a cause lynox writes
+ * (`parseWatchFetchCause`, `parseStoredNotRunCause`).
  */
 export function storedRunCause(trigger: { readonly last_run_status?: string | undefined; readonly last_run_cause?: string | undefined }): RunCause | null {
-  if (trigger.last_run_cause === undefined || !CAUSE_SHOWN_AFTER.has(trigger.last_run_status ?? '')) return null;
+  if (trigger.last_run_cause === undefined) return null;
   let value: unknown;
   try { value = JSON.parse(trigger.last_run_cause); } catch { return null; }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const keys = Object.keys(value);
-  if (keys.length !== 2 || (value as { kind?: unknown }).kind !== 'watch_fetch' || !Object.hasOwn(value, 'cause')) return null;
-  const cause = parseWatchFetchCause((value as { cause?: unknown }).cause);
-  return cause === null ? null : { kind: 'watch_fetch', cause };
+  const v = value as Record<string, unknown>;
+  if (v['kind'] === 'watch_fetch') {
+    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.watch_fetch || Object.keys(v).length !== 2 || !Object.hasOwn(v, 'cause')) return null;
+    const cause = parseWatchFetchCause(v['cause']);
+    return cause === null ? null : { kind: 'watch_fetch', cause };
+  }
+  if (v['kind'] === 'not_run') {
+    if (trigger.last_run_status !== CAUSE_SHOWN_AFTER.not_run || Object.keys(v).length !== 4 || typeof v['managed'] !== 'boolean' || typeof v['selfHosted'] !== 'boolean') return null;
+    const cause = parseStoredNotRunCause(v['cause']);
+    return cause === null ? null : { kind: 'not_run', cause, managed: v['managed'], selfHosted: v['selfHosted'] };
+  }
+  return null;
 }
 
 const DENY_ALL_REFUSAL = 'Blocked: network access denied for this tool (network_policy=deny-all)';

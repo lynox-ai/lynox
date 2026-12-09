@@ -61,6 +61,7 @@ import { stripHidden } from './hidden-text.js';
 import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './run-task-turn.js';
 import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptText, PromptMeta, BulkWriteEffect, BulkTriggerEffect } from '../types/index.js';
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
+import { storedNotRunCause } from './not-run-cause.js';
 import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
@@ -1144,7 +1145,10 @@ export class WorkerLoop {
     const lang = noticeLanguage(this.engine.config?.language);
     const n = WORKER_NOTICES[lang];
     const tier = readEnvAlias('LYNOX_BILLING_TIER');
-    const reason = notRunReason(lang, cause, { managed: cpSuppliesLLMKey(tier), selfHosted: !isHostedInstance(tier), now, watch: task.watch_config !== undefined && task.watch_config !== null });
+    const ctx = { managed: cpSuppliesLLMKey(tier), selfHosted: !isHostedInstance(tier), watch: task.watch_config !== undefined && task.watch_config !== null };
+    const reason = notRunReason(lang, cause, { ...ctx, now });
+    // Stored with the run, so the Triggers view says the same reason (`blocked_reason`).
+    const runCause = storedNotRunCause(cause, { ...ctx, resetAt: (c) => capResetAt(c, now) });
     const byHand = at === 'run' && (isHandRunOf(task.id) || isStartedByHand(task.id));
     // A webhook trigger always runs a workflow, which never ends here: the store makes no other.
     // Kept so that such a record, made by hand, is not given a one-shot's retry time.
@@ -1169,12 +1173,12 @@ export class WorkerLoop {
       : task.schedule_cron ? n.notRunSkipped : waits;
     const result = then === undefined ? reason : `${reason} ${then}`;
     if (at === 'run') {
-      this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', undefined, retryAt === undefined ? undefined : { retryAt: retryAt.toISOString() });
+      this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', undefined, { cause: runCause, ...(retryAt === undefined ? {} : { retryAt: retryAt.toISOString() }) });
     } else {
       // Inside the tick's loop over due triggers: a store error here must not keep the
       // triggers after this one from their admission.
       try {
-        this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', null, { keepSchedule: true });
+        this.#recordRun(this.engine.getTaskManager(), task.id, result, 'not_run', null, { keepSchedule: true, cause: runCause });
       } catch (err: unknown) {
         process.stderr.write(`[lynox:worker] recording the refused run of ${task.id} failed: ${processErrorText(err)}\n`);
       }

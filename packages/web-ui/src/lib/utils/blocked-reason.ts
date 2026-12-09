@@ -2,7 +2,8 @@
 // engine names, said here in the UI's language with the way out, and with the value it carries
 // (a host) apart from the sentence so the view can set it apart. Watch kinds come from U-392; another
 // cause adds a kind and a key. A failed watch run's stored cause (`watch_fetch`) is said with the
-// engine's own sentence for it, without the lead that names the page.
+// engine's own sentence for it, without the lead that names the page; a run that never started
+// (`not_run`) with the sentence of its notice, without the notice's title.
 
 /** Why a watch could not read its page, as the engine stored it with the failed run (`RunCause`). */
 export type WatchFetchCause =
@@ -11,7 +12,23 @@ export type WatchFetchCause =
   | { readonly kind: 'http'; readonly status: number }
   | { readonly kind: 'too-large'; readonly megabytes: number };
 
-export type BlockedReason = { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | { kind: 'watch_fetch'; cause: WatchFetchCause };
+/**
+ * Why a trigger's run never started, as the engine stored it with the run (`StoredNotRunCause`):
+ * amounts in dollars and moments in milliseconds, so the sentence is the notice's and the moment
+ * a cap's period starts anew is said in the reader's zone, or left out once it has passed.
+ */
+export type NotRunCause =
+  | { readonly kind: 'cap'; readonly cap: 'unknown' }
+  | { readonly kind: 'cap'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly own: boolean; readonly resetAtMs: number }
+  | { readonly kind: 'too_small'; readonly cap: 'daily' | 'monthly'; readonly limitUSD: number; readonly spentUSD: number; readonly needUSD: number; readonly atLeast: boolean; readonly own: boolean; readonly resetAtMs: number }
+  | { readonly kind: 'waiting'; readonly sinceMs: number }
+  | { readonly kind: 'hook' }
+  | { readonly kind: 'hold' }
+  | { readonly kind: 'content'; readonly watch: boolean };
+
+export type BlockedReason =
+  | { kind: 'watch_allow_list'; host: string } | { kind: 'watch_deny_all' } | { kind: 'watch_https' } | { kind: 'watch_fetch'; cause: WatchFetchCause }
+  | { kind: 'not_run'; cause: NotRunCause; managed: boolean; selfHosted: boolean };
 
 type PolicyKind = 'watch_allow_list' | 'watch_deny_all' | 'watch_https';
 
@@ -24,7 +41,16 @@ export type BlockedReasonKey =
   | 'triggers.run_cause.watch.final' | 'triggers.run_cause.watch.again' | 'triggers.run_cause.watch.redirect'
   | 'triggers.run_cause.http_word.401' | 'triggers.run_cause.http_word.403' | 'triggers.run_cause.http_word.404'
   | 'triggers.run_cause.http_word.410' | 'triggers.run_cause.http_word.429' | 'triggers.run_cause.http_word.redirect'
-  | 'triggers.run_cause.http_word.server';
+  | 'triggers.run_cause.http_word.server'
+  | 'triggers.not_run.cap_daily' | 'triggers.not_run.cap_monthly' | 'triggers.not_run.own_daily' | 'triggers.not_run.own_monthly'
+  | 'triggers.not_run.small_daily' | 'triggers.not_run.small_monthly' | 'triggers.not_run.at_least' | 'triggers.not_run.up_to'
+  | 'triggers.not_run.starts_daily' | 'triggers.not_run.starts_monthly'
+  | 'triggers.not_run.lead_today' | 'triggers.not_run.lead_tomorrow' | 'triggers.not_run.lead_on'
+  | 'triggers.not_run.at_today' | 'triggers.not_run.at_tomorrow' | 'triggers.not_run.at_on'
+  | 'triggers.not_run.unverifiable' | 'triggers.not_run.hold' | 'triggers.not_run.next_self' | 'triggers.not_run.own_next'
+  | 'triggers.not_run.restart' | 'triggers.not_run.support' | 'triggers.not_run.hook' | 'triggers.not_run.log'
+  | 'triggers.not_run.waiting' | 'triggers.not_run.waiting_next'
+  | 'triggers.not_run.content' | 'triggers.not_run.content_task' | 'triggers.not_run.content_watch';
 
 const KEYS: Readonly<Record<PolicyKind, BlockedReasonKey>> = {
   watch_allow_list: 'triggers.blocked_reason.watch_allow_list',
@@ -86,17 +112,86 @@ export function watchFetchReason(cause: WatchFetchCause, t: (key: BlockedReasonK
   return `${reason} ${t(permanent ? 'triggers.run_cause.watch.final' : 'triggers.run_cause.watch.again')}`;
 }
 
+/** A moment as the engine's notice says it (`resetAt`): today, tomorrow or on a date, at a time with its zone. */
+function momentParts(at: Date, now: Date, lang: 'de' | 'en', timeZone: string | undefined): { day: 'today' | 'tomorrow' | 'on'; date: string; time: string } {
+  const zone = timeZone === undefined ? {} : { timeZone };
+  const time = at.toLocaleTimeString(lang === 'de' ? 'de-DE' : 'en-US', { hour: '2-digit', minute: '2-digit', timeZoneName: 'short', ...zone });
+  const dayOf = (d: Date): string => d.toLocaleDateString('en-CA', zone);
+  const today = dayOf(now);
+  // The next calendar day from today's date in that zone, not now + 24 h: a day of a clock change
+  // is 23 or 25 hours long.
+  const [y, m, d] = today.split('-').map(Number) as [number, number, number];
+  const tomorrow = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+  const date = at.toLocaleDateString(lang === 'de' ? 'de-DE' : 'en-US', { day: 'numeric', month: 'long', ...zone });
+  return { day: dayOf(at) === today ? 'today' : dayOf(at) === tomorrow ? 'tomorrow' : 'on', date, time };
+}
+
+function usd(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+/** Where the moment is said: at the sentence's start, or after a preposition ("since …"). */
+function moment(at: Date, now: Date, lang: 'de' | 'en', timeZone: string | undefined, t: (key: BlockedReasonKey) => string, place: 'lead' | 'after'): string {
+  const p = momentParts(at, now, lang, timeZone);
+  return fill(t(`triggers.not_run.${place === 'lead' ? 'lead' : 'at'}_${p.day}`), { date: p.date, time: p.time });
+}
+
+/** When the reader reads the card, and in which language and zone the moment is said. */
+export interface ReasonClock {
+  readonly now: Date;
+  readonly lang: 'de' | 'en';
+  /** For tests; the view passes none and gets the reader's zone. */
+  readonly timeZone?: string | undefined;
+}
+
+/**
+ * Why a trigger's run never started, then the way out: the engine's sentence for the cause
+ * (`notRunReason`), without the notice's title. The moment a cap's period starts anew is said in
+ * the reader's zone, and left out once it has passed, since it no longer says when the run can go.
+ */
+export function notRunReason(reason: { readonly cause: NotRunCause; readonly managed: boolean; readonly selfHosted: boolean }, t: (key: BlockedReasonKey) => string, clock: ReasonClock): string {
+  const { cause, managed, selfHosted } = reason;
+  const step = selfHosted ? ` ${t('triggers.not_run.next_self')}` : '';
+  const ifStays = selfHosted ? t('triggers.not_run.restart') : t('triggers.not_run.support');
+  // An own cap changes on the limits page, which a managed plan does not offer for the caps.
+  const ownStep = managed ? '' : ` ${t('triggers.not_run.own_next')}`;
+  const starts = (cap: 'daily' | 'monthly', resetAtMs: number): string => {
+    const at = new Date(resetAtMs);
+    if (at.getTime() <= clock.now.getTime()) return '';
+    return ` ${fill(t(`triggers.not_run.starts_${cap}`), { at: moment(at, clock.now, clock.lang, clock.timeZone, t, 'lead') })}`;
+  };
+  switch (cause.kind) {
+    case 'hook': return managed ? `${t('triggers.not_run.hook')} ${t('triggers.not_run.support')}` : `${t('triggers.not_run.hook')} ${t('triggers.not_run.log')}`;
+    case 'hold': return t('triggers.not_run.hold');
+    case 'content': return `${t('triggers.not_run.content')} ${t(cause.watch ? 'triggers.not_run.content_watch' : 'triggers.not_run.content_task')}${selfHosted ? ` ${t('triggers.not_run.log')}` : ''}`;
+    case 'waiting':
+      return `${fill(t('triggers.not_run.waiting'), { since: moment(new Date(cause.sinceMs), clock.now, clock.lang, clock.timeZone, t, 'after') })} ${t('triggers.not_run.waiting_next')}`;
+    case 'too_small': {
+      const left = usd(Math.max(0, cause.limitUSD - cause.spentUSD));
+      const sentence = fill(t(`triggers.not_run.small_${cause.cap}`), { limit: usd(cause.limitUSD), left, need: `${t(cause.atLeast ? 'triggers.not_run.at_least' : 'triggers.not_run.up_to')} ${usd(cause.needUSD)}` });
+      return `${sentence}${starts(cause.cap, cause.resetAtMs)}${cause.own ? ownStep : step}`;
+    }
+    case 'cap': {
+      if (cause.cap === 'unknown') return `${t('triggers.not_run.unverifiable')} ${ifStays}`;
+      const sentence = fill(t(`triggers.not_run.${cause.own ? 'own' : 'cap'}_${cause.cap}`), { limit: usd(cause.limitUSD), spent: usd(cause.spentUSD) });
+      return `${sentence}${starts(cause.cap, cause.resetAtMs)}${cause.own ? ownStep : step}`;
+    }
+    default: return '';
+  }
+}
+
 /**
  * Whether the reason holds the next run: the network policy refuses the watch now, so a run would
- * read nothing. The cause a failed run stored does not; the next run may read the page.
+ * read nothing. A cause the last run stored does not; the next run may read the page, or start.
  */
 export function holdsNextRun(reason: BlockedReason | undefined): boolean {
-  return reason !== undefined && reason.kind !== 'watch_fetch';
+  return reason !== undefined && reason.kind !== 'watch_fetch' && reason.kind !== 'not_run';
 }
 
 /** The sentence around the value; `host` is null where the sentence names none, all empty for a kind this view does not know. */
-export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReasonKey) => string): { before: string; host: string | null; after: string } {
+export function blockedReasonParts(reason: BlockedReason, t: (key: BlockedReasonKey) => string, clock: ReasonClock): { before: string; host: string | null; after: string } {
   if (reason.kind === 'watch_fetch') return { before: watchFetchReason(reason.cause, t), host: null, after: '' };
+  if (reason.kind === 'not_run') return { before: notRunReason(reason, t, clock), host: null, after: '' };
   // A kind this view does not know says nothing, rather than a key or "undefined".
   if (!Object.hasOwn(KEYS, reason.kind)) return { before: '', host: null, after: '' };
   const text = t(KEYS[reason.kind]);
