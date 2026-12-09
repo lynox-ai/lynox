@@ -435,12 +435,15 @@ function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t
     gone: (chats) => chatsGone(ctx.threadStore, chats),
   });
   if (!hidden) return t;
+  // A stop sentence lynox stored itself is no chat's words, and the line reads who stopped the run
+  // from it (`endedLabel`): blanked, a stop lynox made would read as the owner's.
+  const stored = (t as { last_run_result?: unknown }).last_run_result;
   return {
     ...t,
     title: WORKER_NOTICES[agent.noticeLanguage ?? noticeLanguage(undefined)].unsharedChatPlan,
     description: '',
     pipeline_params: undefined,
-    last_run_result: undefined,
+    last_run_result: typeof stored === 'string' && LYNOX_STOP_RESULTS.has(stored) ? stored : undefined,
     last_run_member_notes: undefined,
     watch_config: undefined,
     words_hidden: true,

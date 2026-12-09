@@ -7,6 +7,7 @@ import type { Server } from 'node:http';
 import { LynoxHTTPApi, withoutChatWords } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { Engine } from '../core/engine.js';
+import { Agent } from '../core/agent.js';
 import { WORKER_NOTICES } from '../core/worker-notices.js';
 import { noticeLanguage } from '../core/notice-language.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from '../core/request-principal.js';
@@ -482,6 +483,80 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       const text = briefingOf(OWNER_PRINCIPAL);
       for (const title of ['Briefed b-closed', 'Briefed b-gone', 'Briefed b-mixed', 'Briefed b-open', 'Briefed b-own']) expect(text).toContain(`"${title}"`);
       expect(text).not.toContain(notice());
+    });
+
+    // A session is kept and reused across runs (the session store), and the principal is per run:
+    // a session opened for the owner may serve a first turn of a person with access. What the agent
+    // folds into that turn is read where the model gets it, as the agent sends.
+    describe('when the first turn is run by someone other than the person the session was built for', () => {
+      const BASE = 'Base briefing of this instance';
+      const ALL_TITLES = ['Briefed b-closed', 'Briefed b-gone', 'Briefed b-mixed', 'Briefed b-open', 'Briefed b-own'];
+      const IDA_PRINCIPAL: RequestPrincipal = { kind: 'mandate', email: 'ida@example.invalid', mandateId: 'TEST-MANDATE-IDA' };
+      // The turn's context the agent puts beside the message, taken at the moment it sends.
+      // `keepAgent`: the run keeps the agent the session was built with. Here a run rebuilds it for
+      // its review of file changes; with that review off it does not.
+      const firstTurnContext = async (threadId: string, createdBy: string, runAs: RequestPrincipal, builtFor?: RequestPrincipal, keepAgent = false): Promise<string> => {
+        const engine = (api as unknown as Inner).engine;
+        engine.getThreadStore()!.createThread(threadId, { title: 't', created_by: createdBy });
+        const base = vi.spyOn(engine, 'getBriefing').mockReturnValue(BASE);
+        let session: ReturnType<Engine['createSession']>;
+        try {
+          // Built as the session store builds a session it resumes: without the principal of a turn,
+          // unless one is named.
+          session = engine.createSession(builtFor === undefined ? { sessionId: threadId } : { sessionId: threadId, principal: builtFor });
+        } finally {
+          base.mockRestore();
+        }
+        let seen: string | undefined;
+        const send = vi.spyOn(Agent.prototype, 'send').mockImplementation(async function (this: Agent) {
+          const blocks = (this as unknown as { _buildEphemeralContextBlocks(): Array<{ type: string; text?: string }> })._buildEphemeralContextBlocks();
+          seen = blocks.map((b) => b.text ?? '').join('\n');
+          return 'done';
+        });
+        const real = engine.getUserConfig();
+        const config = keepAgent ? vi.spyOn(engine, 'getUserConfig').mockReturnValue({ ...real, changeset_review: false }) : undefined;
+        const built = session.getAgent();
+        try {
+          await session.run('hello', { principal: runAs });
+          if (keepAgent) expect(session.getAgent()).toBe(built);   // witness: no rebuild in this run
+        } finally {
+          send.mockRestore();
+          config?.mockRestore();
+        }
+        if (seen === undefined) throw new Error('fixture: the agent never sent');
+        return seen;
+      };
+
+      it('gives a person with access no task overview built for the owner, and the rest of the briefing still', async () => {
+        const ownerOverview = (api as unknown as Inner).engine.getTaskBriefing(undefined, OWNER_PRINCIPAL) ?? '';
+        expect(ownerOverview).toContain('"Briefed b-closed"');   // witness: the session has an overview to drop
+        const text = await firstTurnContext('c-session-ida', IDA, IDA_PRINCIPAL);
+        expect(text).toContain(BASE);
+        for (const title of ALL_TITLES) expect(text).not.toContain(title);
+        expect(text).not.toContain(notice());
+        expect(text).not.toContain(ownerOverview.split('\n')[0]!);
+      });
+
+      it('gives a person with access no task overview built for the owner when the run keeps the session\'s agent', async () => {
+        const text = await firstTurnContext('c-session-ida-kept', IDA, IDA_PRINCIPAL, undefined, true);
+        expect(text).toContain(BASE);
+        for (const title of ALL_TITLES) expect(text).not.toContain(title);
+        expect(text).not.toContain(notice());
+      });
+
+      it('gives the owner\'s own first turn the overview with every title', async () => {
+        const text = await firstTurnContext('c-session-owner', 'owner', OWNER_PRINCIPAL);
+        expect(text).toContain(BASE);
+        for (const title of ALL_TITLES) expect(text).toContain(`"${title}"`);
+      });
+
+      it('gives a person with access the overview built for them in a session built for them', async () => {
+        const text = await firstTurnContext('c-session-ida-own', IDA, IDA_PRINCIPAL, IDA_PRINCIPAL);
+        expect(text).toContain(BASE);
+        expect(text).toContain(`"${notice()}"`);
+        for (const title of ['Briefed b-open', 'Briefed b-own']) expect(text).toContain(`"${title}"`);
+        for (const title of ['Briefed b-closed', 'Briefed b-gone', 'Briefed b-mixed']) expect(text).not.toContain(title);
+      });
     });
   });
 

@@ -14,7 +14,7 @@ import { ThreadStore } from '../../core/thread-store.js';
 import { Containment } from '../../core/containment.js';
 import { WORKER_NOTICES } from '../../core/worker-notices.js';
 import { MandateEnds } from '../../core/mandate-ends.js';
-import { pausedDoneModelText, setPlanPauseForTests } from '../../core/plan-pause.js';
+import { ACCESS_ENDED_RESULT, pausedDoneModelText, setPlanPauseForTests } from '../../core/plan-pause.js';
 
 /**
  * What a mandate's chat reads of the schedules another mandate set up or changed (`task_list`):
@@ -208,6 +208,29 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     const owner = lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), 't-closed');
     expect(owner).toContain('result of t-closed');
     expect(owner).toContain('member line of t-closed');
+  });
+
+  it('lists a person with access a stop lynox made on such a plan as lynox\'s, not its owner\'s, still without its text', async () => {
+    const stopped = (id: string, result: string): void => {
+      history.updateTriggerRunResult(id, {
+        lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: result, lastRunStatus: 'stopped', lastRunCause: null,
+        lastRunMemberNotes: [`member line of ${id}`],
+      });
+    };
+    stopped('t-closed', ACCESS_ENDED_RESULT);
+    // The control: a stop whose stored text is not one of lynox's own sentences.
+    stopped('t-watch', 'words the owner wrote when stopping t-watch');
+    const out = await taskListTool.handler({}, agent(IDA));
+    const line = lineOf(out, 't-closed');
+    expect(line).toContain(`t-closed ${NOTICE}`);
+    expect(line).toContain('last run STOPPED BY LYNOX (2026-01-05T09:00)');
+    expect(line).not.toContain('STOPPED BY ITS OWNER');
+    expect(line).not.toContain(ACCESS_ENDED_RESULT);
+    expect(line).not.toContain('member line of t-closed');
+    expect(line).not.toContain('Words of t-closed');
+    const control = lineOf(out, 't-watch');
+    expect(control).toContain('last run STOPPED BY ITS OWNER (2026-01-05T09:00)');
+    expect(control).not.toContain('words the owner wrote');
   });
 
   it('tells a person with access why a new plan on a hidden completed paused plan\'s workflow would be refused, never the workflow\'s name', async () => {

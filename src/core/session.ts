@@ -538,7 +538,13 @@ export class Session {
     costGuard?: import('../types/index.js').CostGuardConfig | undefined;
   } = {};
   readonly sessionId: string;
+  /** The first turn's briefing as built for the session's principal, task overview included. */
   private briefing: string | undefined;
+  /** The same briefing without the task overview, cut the same way: what a turn of anyone else gets. */
+  private briefingWithoutTask: string | undefined;
+  /** The tag (`principalTag`) of the person the task overview was built for, or undefined when the
+   *  briefing holds none. A turn of anyone else gets the briefing without it (`_turnBriefing`). */
+  private briefingTaskFor: string | undefined;
   /** The blocks the engine wrapped into its briefing (`Engine.getBriefingOwnBlocks`). */
   private briefingOwnBlocks: readonly string[] | undefined;
   /** The vault's `<secrets>` listing, consumed with the briefing; the agent gives it to an owner's
@@ -771,16 +777,25 @@ export class Session {
     // Truncate briefing to prevent prompt bloat (~2K tokens max). The task overview
     // (overdue / due tasks) is recomputed FRESH per Session — never the frozen boot
     // snapshot — and appended to the static briefing on the default (non-override) path.
-    const rawBriefing = opts?.briefing ?? (() => {
+    const cutBriefing = (text: string | undefined): string | undefined => text && text.length > 8000
+      ? text.slice(0, 8000) + '\n[...truncated]'
+      : text;
+    if (opts?.briefing !== undefined) {
+      // A caller's own briefing carries no task overview, so no turn has anything to drop from it.
+      this.briefing = cutBriefing(opts.briefing);
+      this.briefingWithoutTask = this.briefing;
+      this.briefingTaskFor = undefined;
+    } else {
       const base = engine.getBriefing();
       // Built for whom the session is built: a plan whose words come from a chat that person may
-      // not read is named without them (`Engine.getTaskBriefing`).
-      const task = engine.getTaskBriefing(undefined, opts?.principal ?? OWNER_PRINCIPAL);
-      return base && task ? `${base}\n\n${task}` : (task ?? base);
-    })();
-    this.briefing = rawBriefing && rawBriefing.length > 8000
-      ? rawBriefing.slice(0, 8000) + '\n[...truncated]'
-      : rawBriefing;
+      // not read is named without them (`Engine.getTaskBriefing`). Only that person's turn gets it
+      // (`_turnBriefing`): the principal is per run, and a session is reused across runs.
+      const taskReader = opts?.principal ?? OWNER_PRINCIPAL;
+      const task = engine.getTaskBriefing(undefined, taskReader);
+      this.briefing = cutBriefing(base && task ? `${base}\n\n${task}` : (task ?? base));
+      this.briefingWithoutTask = cutBriefing(base);
+      this.briefingTaskFor = task === undefined ? undefined : principalTag(taskReader);
+    }
     // A caller's own briefing holds none of the engine's blocks. A block the cut below splits is
     // not found whole, so it is simply scanned with the rest; its closer is cut off with it, so it
     // cannot warn either. Keep the match exact: exempting a cut prefix would exempt forged text.
@@ -1539,6 +1554,9 @@ export class Session {
     // mandate's run reuses. `_createAgent` also builds every new agent with it, which is
     // what carries it across a rebuild in the middle of this run.
     this.agent.principal = this._principal;
+    // The first turn's briefing, on the agent that will send, for the same reason: the task
+    // overview in it was built for one person, and a turn of anyone else gets the rest of it only.
+    if (!this._briefingConsumed && this.briefingTaskFor !== undefined) this.agent.setBriefing?.(this._turnBriefing());
     // Who this run's writes are recorded as, on the agent that will send, for the same reason.
     this.agent.writeAuthor = this._runAuthor;
     // Which targets this run counts as owner-known, and where one that is not comes from.
@@ -3231,6 +3249,16 @@ export class Session {
     });
   }
 
+  /**
+   * The first turn's briefing for the principal of the run in flight (or of the last one). The
+   * task overview names plans as the person it was built for may read them; a turn of anyone else
+   * gets the briefing without it rather than another person's view of the plans.
+   */
+  private _turnBriefing(): string | undefined {
+    if (this.briefingTaskFor === undefined || principalTag(this._principal) === this.briefingTaskFor) return this.briefing;
+    return this.briefingWithoutTask;
+  }
+
   private _createAgent(): void {
     const engine = this.engine;
     const userConfig = engine.getUserConfig();
@@ -3522,7 +3550,7 @@ export class Session {
       // For the openai wire the adapter falls back to this id when the per-call
       // model looks Anthropic; a cross-provider slot pins it to the slot model.
       openaiModelId: slotCfg.crossProviderSlot ? slotCfg.openaiModelId : (this._profileOverride?.model_id ?? userConfig.openai_model_id),
-      briefing: this._briefingConsumed ? undefined : this.briefing,
+      briefing: this._briefingConsumed ? undefined : this._turnBriefing(),
       briefingOwnBlocks: this._briefingConsumed ? undefined : this.briefingOwnBlocks,
       secretsBriefing: this._briefingConsumed ? undefined : this.secretsBriefing,
       autonomy: this.agentOverrides.autonomy,
