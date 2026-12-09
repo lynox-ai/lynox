@@ -771,14 +771,16 @@ export const BULK_PURGED_REFUSAL = 'This run did nothing for 90 days, so lynox c
  * The last activity of the family under root `?`, as a julian day, or null without one. Every
  * time a run or target records for an act — a plan, an approval and its window, a stop, a start of
  * its read or judge, a claim, a write, a verdict, a deselection, an undo — and nothing a read sets: viewing a
- * run does not move it. `julianday` reads both forms the columns hold (`datetime('now')` and ISO).
+ * run does not move it. Besides those, the last sweep pass while the lynox team had bulk runs off
+ * ({@link BulkLedger.holdWhileOffByOperator}): no act, only what keeps the owner's 90 days from
+ * running out while the owner could not reach the run. `julianday` reads both forms the columns hold (`datetime('now')` and ISO).
  */
 const FAMILY_ACTIVITY_SQL =
   `WITH RECURSIVE fam(id) AS (SELECT ? UNION SELECT r.id FROM bulk_runs r JOIN fam ON r.source_run_id = fam.id)
    SELECT MAX(at) AS last FROM (
      SELECT max(COALESCE(julianday(r.created_at), 0), COALESCE(julianday(r.approved_at), 0), COALESCE(julianday(r.expires_at), 0),
                 COALESCE(julianday(r.stop_requested_at), 0), COALESCE(julianday(r.judge_started_at), 0),
-                COALESCE(julianday(r.started_at), 0)) AS at
+                COALESCE(julianday(r.started_at), 0), COALESCE(julianday(r.retention_hold_at), 0)) AS at
        FROM bulk_runs r JOIN fam ON r.id = fam.id
      UNION ALL
      SELECT max(COALESCE(julianday(bt.claimed_at), 0), COALESCE(julianday(bt.applied_at), 0), COALESCE(julianday(bt.undone_at), 0),
@@ -4348,6 +4350,20 @@ export class BulkLedger {
     if (this.familyHeld(root, family)) return null;
     const last = this.familyLastActivity(root);
     return last === null ? null : new Date(last + maxAgeMs).toISOString();
+  }
+
+  /**
+   * While the lynox team has bulk runs off, the owner can reach no run: every bulk page and act
+   * answers as if bulk runs did not exist, and they cannot turn them back on. So each sweep pass in
+   * that time sets `retention_hold_at` to `now` on every run not emptied yet, which
+   * {@link FAMILY_ACTIVITY_SQL} reads as the family's activity: a family is emptied no earlier than
+   * a full 90 days after the last pass before bulk runs work again, and on time from there on, also
+   * after the team turns them off and on again. Never shown, never in a run's status: no act took
+   * place. Returns how many runs it set.
+   */
+  holdWhileOffByOperator(now: number = Date.now()): number {
+    return this.engineDb.getDb().prepare('UPDATE bulk_runs SET retention_hold_at = ? WHERE purged_at IS NULL')
+      .run(new Date(now).toISOString()).changes;
   }
 
   /**

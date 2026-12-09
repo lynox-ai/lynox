@@ -614,7 +614,7 @@ describe('Google epochs', () => {
     // v85's own tables go as well (they are empty here), so that finding them again shows v85 ran.
     const rewindTo84 = (): void => {
       expect(raw.prepare('SELECT (SELECT COUNT(*) FROM connection_epochs) + (SELECT COUNT(*) FROM connection_epoch_grants) AS n').get()).toEqual({ n: 0 });
-      raw.exec(`ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at;
+      raw.exec(`ALTER TABLE bulk_runs DROP COLUMN retention_hold_at; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at;
         ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values;
         ALTER TABLE bulk_host_probes DROP COLUMN target_measured;
         DROP TABLE connection_epoch_grants; DROP TABLE connection_epochs;

@@ -1836,9 +1836,13 @@ const MIGRATIONS: string[] = [
   // key they were taken under (JSON), so a later run on the same product holding that value is
   // still refused once key and value are gone. On `bulk_host_probes`: `target_measured`, whether
   // the probe's one target was of the row's kind and a measured write form, read from that target
-  // before it was emptied. NULL on every existing row: nothing was emptied yet.
+  // before it was emptied. `retention_hold_at` on `bulk_runs`: the last pass of the bulk sweep
+  // while the lynox team had bulk runs off, set on every run not emptied yet and read only as the
+  // family's activity, so the 90 days start again once bulk runs work again (never shown, never an
+  // act). NULL on every existing row: nothing was emptied yet.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
    ALTER TABLE bulk_runs ADD COLUMN purged_at TEXT;
+   ALTER TABLE bulk_runs ADD COLUMN retention_hold_at TEXT;
    ALTER TABLE bulk_runs ADD COLUMN list_form TEXT;
    ALTER TABLE bulk_runs ADD COLUMN started_at TEXT;
    ALTER TABLE bulk_targets ADD COLUMN markup_key_hmac TEXT;

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import {
@@ -776,5 +777,78 @@ describe('the status of an emptied run', () => {
     const ok = ledger.approve(undo, { checksum: ledger.computeChecksum(undo)! });
     if (!ok.ok) throw new Error(ok.reason);
     expect(ledger.undoDeadline(src)).toBeNull();
+  });
+});
+
+describe('while the lynox team has bulk runs off', () => {
+  const T0 = Date.UTC(2027, 0, 1);
+  const HOLD = BULK_IDLE_RETENTION_MS;
+  const purged = (id: string): boolean => rawRun(id)['purged_at'] !== null;
+
+  it('empties nothing of a family idle past 90 days while each pass holds it', () => {
+    const id = writtenLocalRun();
+    backdate([id], new Date(T0 - 200 * DAY).toISOString());
+    for (let day = 0; day <= 120; day += 30) {
+      expect(ledger.holdWhileOffByOperator(T0 + day * DAY)).toBeGreaterThan(0);
+      expect(ledger.purgeIdleRuns(T0 + day * DAY)).toBe(0);
+    }
+    expect(purged(id)).toBe(false);
+  });
+
+  it('CONTROL: without the hold the same family is emptied', () => {
+    const id = writtenLocalRun();
+    backdate([id], new Date(T0 - 200 * DAY).toISOString());
+    expect(ledger.purgeIdleRuns(T0)).toBeGreaterThan(0);
+    expect(purged(id)).toBe(true);
+  });
+
+  it('gives a full window from the last held pass once bulk runs work again, then empties on time', () => {
+    const id = writtenLocalRun();
+    backdate([id], new Date(T0 - 200 * DAY).toISOString());
+    ledger.holdWhileOffByOperator(T0);
+    expect(ledger.purgeIdleRuns(T0 + HOLD - DAY)).toBe(0);
+    expect(purged(id)).toBe(false);
+    expect(ledger.purgeIdleRuns(T0 + HOLD + DAY)).toBeGreaterThan(0);
+    expect(purged(id)).toBe(true);
+  });
+
+  it('counts a second window from the second time the team turned them off and on again', () => {
+    const id = writtenLocalRun();
+    backdate([id], new Date(T0 - 200 * DAY).toISOString());
+    ledger.holdWhileOffByOperator(T0); // off, then on
+    expect(ledger.purgeIdleRuns(T0 + 50 * DAY)).toBe(0); // on for 50 days
+    const second = T0 + 60 * DAY;
+    ledger.holdWhileOffByOperator(second); // off again, then on
+    expect(ledger.purgeIdleRuns(T0 + HOLD + DAY)).toBe(0); // the first window would have ended here
+    expect(ledger.purgeIdleRuns(second + HOLD - DAY)).toBe(0);
+    expect(ledger.purgeIdleRuns(second + HOLD + DAY)).toBeGreaterThan(0);
+    expect(purged(id)).toBe(true);
+  });
+
+  it('leaves an emptied run as it was', () => {
+    const id = writtenLocalRun();
+    backdate([id], new Date(T0 - 200 * DAY).toISOString());
+    ledger.purgeIdleRuns(T0);
+    expect(ledger.holdWhileOffByOperator(T0 + DAY)).toBe(0);
+    expect(rawRun(id)['retention_hold_at']).toBeNull();
+  });
+
+  it('names the hold nowhere but where the activity is read: no page, route or status shows it', () => {
+    // A generic dump of the table (SELECT *) may carry the column; a reader by name may not.
+    const root = fileURLToPath(new URL('../../', import.meta.url));
+    const hits: string[] = [];
+    const walk = (d: string): void => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        if (e.name === 'node_modules' || e.name.startsWith('.')) continue;
+        const p = join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (/\.(ts|svelte|js|mjs)$/.test(e.name) && !/\.test\.ts$/.test(e.name)) {
+          const n = readFileSync(p, 'utf8').split('retention_hold_at').length - 1;
+          if (n > 0) hits.push(`${relative(root, p)}:${n}`);
+        }
+      }
+    };
+    for (const sub of ['src', 'packages/web-ui/src']) walk(join(root, sub));
+    expect(hits.sort()).toEqual(['src/core/bulk-ledger.ts:3', 'src/core/engine-db.ts:2']);
   });
 });

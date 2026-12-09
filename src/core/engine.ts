@@ -2166,8 +2166,17 @@ export class Engine {
           process.stderr.write(`[lynox] ending judged bulk runs past their retention failed: ${err instanceof Error ? err.name : 'error'}\n`);
         }
         // Emptying a run family idle for 90 days, only while its switch is on. Not on the bulk
-        // switch either: a run kept from before bulk runs went off is emptied on time all the same.
-        if (bulkRetentionEnabled()) {
+        // switch either: a run kept from before the owner turned bulk runs off is emptied on time
+        // all the same. While the lynox team has them off, the owner can reach no run and cannot
+        // turn them back on: nothing is emptied, and each pass holds every run's 90 days open
+        // (`holdWhileOffByOperator`), so they start again once bulk runs work again.
+        if (bulkRetentionEnabled() && this.bulkOffByOperator()) {
+          try {
+            ledger.holdWhileOffByOperator();
+          } catch (err: unknown) {
+            process.stderr.write(`[lynox] holding idle bulk runs while bulk runs are off failed: ${err instanceof Error ? err.name : 'error'}\n`);
+          }
+        } else if (bulkRetentionEnabled()) {
           try {
             // Without a vault key nothing is emptied (`retentionBlocked`): said once per process,
             // and on the run pages; the first pass after a key is set catches up.

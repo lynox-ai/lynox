@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Engine } from './engine.js';
@@ -18,6 +18,7 @@ describe('Engine boot — emptying idle bulk runs', () => {
   const dirs: string[] = [];
   const engines: Engine[] = [];
   let prevDataDir: string | undefined;
+  const savedEnv = new Map<string, string | undefined>();
 
   afterEach(async () => {
     for (const e of engines) { try { await e.shutdown(); } catch { /* best effort */ } }
@@ -25,6 +26,8 @@ describe('Engine boot — emptying idle bulk runs', () => {
     if (prevDataDir === undefined) delete process.env['LYNOX_DATA_DIR'];
     else process.env['LYNOX_DATA_DIR'] = prevDataDir;
     delete process.env['LYNOX_FEATURE_BULK_RETENTION'];
+    for (const [k, v] of savedEnv) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    savedEnv.clear();
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
     dirs.length = 0;
     reloadConfig();
@@ -76,6 +79,50 @@ describe('Engine boot — emptying idle bulk runs', () => {
     expect(s.purged).toBeNull();
     expect(s.key).toBe('k0');
     expect(s.before).not.toBeNull();
+  });
+
+  /** A managed pool tier (the control plane supplies the key): bulk runs follow its flag, which is
+   *  not set here, so they are off — by the lynox team unless the owner's config turned them off. */
+  function poolTier(): void {
+    const set = (k: string, v: string | undefined): void => {
+      if (!savedEnv.has(k)) savedEnv.set(k, process.env[k]);
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    };
+    set('LYNOX_BILLING_TIER', 'managed');
+    set('LYNOX_MANAGED_CONTROL_PLANE_URL', 'http://127.0.0.1:9');
+    set('LYNOX_MANAGED_INSTANCE_ID', 'inst-test');
+    set('LYNOX_HTTP_SECRET', 'x'.repeat(32));
+    set('LYNOX_FEATURE_BULK_RUNS', undefined);
+  }
+
+  it('empties nothing and holds the run while the lynox team has bulk runs off', async () => {
+    const { dir, id } = seeded();
+    process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+    poolTier();
+    await boot(dir);
+    const s = stateOf(dir, id);
+    expect(s.purged).toBeNull();
+    // A managed boot keeps the key sealed at rest: only that it is not the emptied marker counts.
+    expect(s.key).not.toBe(BULK_PURGED_TARGET_KEY);
+    expect(s.before).not.toBeNull();
+    const after = new EngineDb(join(dir, 'engine.db'));
+    try {
+      const hold = (after.getDb().prepare('SELECT retention_hold_at FROM bulk_runs WHERE id = ?').get(id) as { retention_hold_at: string | null }).retention_hold_at;
+      expect(hold).not.toBeNull();
+    } finally {
+      after.close();
+    }
+  });
+
+  it('empties the same run on the same tier when the owner turned bulk runs off', async () => {
+    const { dir, id } = seeded();
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ bulk_runs_enabled: false }));
+    process.env['LYNOX_FEATURE_BULK_RETENTION'] = '1';
+    poolTier();
+    await boot(dir);
+    const s = stateOf(dir, id);
+    expect(s.purged).not.toBeNull();
+    expect(s.key).toBe(BULK_PURGED_TARGET_KEY);
   });
 
   it('empties the same run at boot when the switch is on', async () => {
