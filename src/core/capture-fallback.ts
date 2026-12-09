@@ -222,7 +222,7 @@ export function lastOperatorTurn(messages: readonly BetaMessageParam[]): Operato
       const s = msg.content.trim();
       if (s.length === 0) continue;
       const now = NOW_LINE.exec(s)?.[0] ?? '';
-      return { before: now.trimEnd(), task: s.slice(now.length) };
+      return { before: now.trimEnd(), task: s.slice(now.length).trimStart() };
     }
     if (!Array.isArray(msg.content)) continue;
     if (msg.content.some((b) => b.type === 'tool_result')) continue;
@@ -261,7 +261,7 @@ export function splitLoadedContext(question: string): { loaded: string; own: str
 /** The operator half as loaded context and own words; a plain string may still carry the time line. */
 function operatorParts(question: string | OperatorTurn): { loaded: string; own: string } {
   const turn: OperatorTurn = typeof question === 'string'
-    ? (() => { const now = NOW_LINE.exec(question)?.[0] ?? ''; return { before: now.trimEnd(), task: question.slice(now.length) }; })()
+    ? (() => { const now = NOW_LINE.exec(question)?.[0] ?? ''; return { before: now.trimEnd(), task: question.slice(now.length).trimStart() }; })()
     : question;
   const { loaded, own } = splitLoadedContext(turn.task);
   return { loaded: [turn.before, loaded].filter((t) => t !== '').join('\n'), own };
