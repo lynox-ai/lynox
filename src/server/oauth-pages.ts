@@ -281,15 +281,37 @@ export function oauthResultText(key: keyof typeof OAUTH_RESULT_TEXTS, owner: boo
   return OAUTH_RESULT_TEXTS[key];
 }
 
+/** The longest profile name a page shows; a longer one is cut and ends in an ellipsis. */
+export const SHOWN_PROFILE_NAME_MAX = 60;
+
+/**
+ * A profile name as a page shows it, in one line: line breaks and other control characters
+ * become a space, characters a reader cannot see or that reorder what they see (format
+ * characters such as bidi controls and zero-width marks, and default-ignorable ones) are
+ * removed, runs of space collapse, and a name longer than {@link SHOWN_PROFILE_NAME_MAX} is cut.
+ * Empty when nothing visible is left.
+ */
+export function shownProfileName(name: string): string {
+  const line = name
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(line);
+  return chars.length > SHOWN_PROFILE_NAME_MAX ? `${chars.slice(0, SHOWN_PROFILE_NAME_MAX - 1).join('').trimEnd()}…` : line;
+}
+
 /**
  * The owner's page when the client id's name is another profile's credential, on a built-in
  * provider. There the name is fixed (the save path allows no other), so storing the client id
  * under a name of its own is not a way on; changing the other profile is. `other` is that
- * profile's name where the route found it; the page is the owner's, so it may name it.
+ * profile's name where the route found it; the page is the owner's, so it may name it. The name
+ * can be one a person with access chose, so it is shown as {@link shownProfileName} gives it.
  */
 export function clientIdOnFixedNameText(other: string | undefined): OAuthText {
-  const en = other === undefined ? '' : ` "${other}"`;
-  const de = other === undefined ? '' : ` „${other}“`;
+  const shown = other === undefined ? '' : shownProfileName(other);
+  const en = shown === '' ? '' : ` "${shown}"`;
+  const de = shown === '' ? '' : ` „${shown}“`;
   return {
     en: `The client id of this profile is stored under a name that another profile${en} reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.`,
     de: `Die Client-ID dieses Profils liegt unter einem Namen, den ein anderes Profil${de} als Zugangsschlüssel liest. Bei diesem Anbieter ist der Name fest; ändere darum beim anderen Profil den Namen, unter dem es seinen Schlüssel liest, und fordere dann einen neuen Link an. An den Anbieter wurde nichts gesendet.`,

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
   OAUTH_BACK_PATHS, OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_PAGE_CSS, OAUTH_PAGE_STYLE_HASH, OAUTH_RESULT_TEXTS,
-  ENGINE_LESS_PAGE_CLOSE, engineLessPageText, exchangeRefusedText, connectedText, connectedWithMoreText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, clientIdOnFixedNameText, type OAuthBack,
+  ENGINE_LESS_PAGE_CLOSE, engineLessPageText, exchangeRefusedText, connectedText, connectedWithMoreText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, clientIdOnFixedNameText, SHOWN_PROFILE_NAME_MAX, type OAuthBack,
 } from './oauth-pages.js';
 
 describe('the OAuth page frame', () => {
@@ -273,9 +273,34 @@ describe('the owner\'s page when another profile reads the client id\'s fixed na
   }
 
   it('escapes the other profile\'s name, and keeps it in one paragraph', () => {
-    const html = oauthResultHtml('en', 409, clientIdOnFixedNameText('<b>x</b>\n\ny'), 'apis');
-    expect(html).toContain('another profile &quot;&lt;b&gt;x&lt;/b&gt;');
+    const html = oauthResultHtml('en', 409, clientIdOnFixedNameText('<b>x</b> \n\n  y'), 'apis');
+    expect(html).toContain('another profile &quot;&lt;b&gt;x&lt;/b&gt; y&quot;');
     expect(html.match(/<p>/g)?.length).toBe(1);
+  });
+
+  // The name can be one a person with access chose for a profile of theirs.
+  const RLO = String.fromCodePoint(0x202e);
+  const ZWSP = String.fromCodePoint(0x200b);
+  const TAG_A = String.fromCodePoint(0xe0041);
+
+  it('shows a name with characters that reorder or hide text without them, and a long one cut to the limit', () => {
+    const long = `Books ${RLO}cod.exe${ZWSP} ${'x'.repeat(SHOWN_PROFILE_NAME_MAX)}${TAG_A}`;
+    const shown = `Books cod.exe ${'x'.repeat(SHOWN_PROFILE_NAME_MAX - 'Books cod.exe '.length - 1)}…`;
+    expect(Array.from(shown)).toHaveLength(SHOWN_PROFILE_NAME_MAX);
+    const text = clientIdOnFixedNameText(long);
+    expect(text.en).toBe(`The client id of this profile is stored under a name that another profile "${shown}" reads as a credential. On this provider the name is fixed, so change the name the other profile reads its credential from, then ask for a new link. Nothing was sent to the provider.`);
+    expect(text.de).toContain(`ein anderes Profil „${shown}“ als Zugangsschlüssel`);
+    for (const t of [text.en, text.de]) {
+      expect(t).not.toContain(RLO);
+      expect(t).not.toContain(ZWSP);
+      expect(t).not.toContain(TAG_A);
+    }
+  });
+
+  it('keeps a name at the limit whole, and names no profile when nothing visible is left of the name', () => {
+    const atLimit = 'y'.repeat(SHOWN_PROFILE_NAME_MAX);
+    expect(clientIdOnFixedNameText(atLimit).en).toContain(`another profile "${atLimit}" reads`);
+    expect(clientIdOnFixedNameText(`${RLO}${ZWSP} \n`)).toEqual(clientIdOnFixedNameText(undefined));
   });
 });
 
