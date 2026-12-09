@@ -375,6 +375,9 @@ describe('a name or id from outside lynox on a page', () => {
     const shown = connectedText(`${exact}${cp(0x200b).repeat(300)}`).en.replace(' is connected to lynox.', '');
     expect(shown).toBe(`${'v'.repeat(SHOWN_PROFILE_NAME_MAX - 1)}…`);
     expect(Array.from(shown)).toHaveLength(SHOWN_PROFILE_NAME_MAX);
+    const long = `a${cp(0x1f3fb).repeat(20)}`;
+    const clustered = connectedText(`${long}${'u'.repeat(SHOWN_PROFILE_NAME_MAX - 1)}`).en.replace(' is connected to lynox.', '');
+    expect(clustered).toBe(`a${cp(0x1f3fb).repeat(15)}${'u'.repeat(SHOWN_PROFILE_NAME_MAX - 2)}…`);
   });
 
   it('names visible ids of the provider that come after ten hidden ones', () => {
