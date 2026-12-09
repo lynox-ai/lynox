@@ -158,7 +158,7 @@ describe('the catalog briefing in a locked turn', () => {
 
   it('uses the marker Session appends when it cuts a briefing', () => {
     const session = readFileSync(new URL('./session.ts', import.meta.url), 'utf8');
-    expect(session).toContain(`rawBriefing.slice(0, 8000) + ${JSON.stringify(BRIEFING_CUT_MARKER).replace(/"/g, "'")}`);
+    expect(session).toContain(`text.slice(0, 8000) + ${JSON.stringify(BRIEFING_CUT_MARKER).replace(/"/g, "'")}`);
   });
 });
 
