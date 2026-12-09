@@ -62,7 +62,7 @@ describe('resolving fixed targets for the grant dialog', () => {
 
   it('refuses an owned, unshared file published to the web, on any of its revisions', async () => {
     const { fetch } = answering({ [`/files/${SHEET}`]: { body: ownFile }, [REVISIONS]: { body: { revisions: [{ id: '1', published: true }, { id: '2', published: false }] } } });
-    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch)).toEqual({ ok: false, error: 'File #1 is published to the web, or whether it is cannot be read. Only a spreadsheet no one else can open can be named.' });
+    expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch)).toEqual({ ok: false, error: 'File #1 is published to the web, or Google does not say whether it is. Only a spreadsheet no one else can open can be named.' });
   });
 
   it('refuses a file whose revisions cannot be read in full: an error, no list, a revision without the flag, an answer that is not JSON, an endless list', async () => {
@@ -116,7 +116,7 @@ describe('resolving fixed targets for the grant dialog', () => {
       [`/files/${SHEET}`]: { body: ownFile }, [REVISIONS]: { body: unpublished },
       [`/files/${SECOND}`]: { body: { ...ownFile, id: SECOND } }, [`/files/${SECOND}/revisions`]: { body: { revisions: [{ id: '1', published: true }] } },
     });
-    expect(await resolveContractTargets(auth, { documents: [SHEET, SECOND], calendars: [] }, two.fetch)).toEqual({ ok: false, error: 'File #2 is published to the web, or whether it is cannot be read. Only a spreadsheet no one else can open can be named.' });
+    expect(await resolveContractTargets(auth, { documents: [SHEET, SECOND], calendars: [] }, two.fetch)).toEqual({ ok: false, error: 'File #2 is published to the web, or Google does not say whether it is. Only a spreadsheet no one else can open can be named.' });
   });
 
   it('a stopped run reads nothing more: before the first request, and after one in flight', async () => {

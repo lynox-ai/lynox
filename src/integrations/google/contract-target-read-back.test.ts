@@ -131,11 +131,13 @@ describe('the check before a lifted write, stopped while Google has not answered
     // The request ends with the stop itself, not with the 30-second timeout of each request: within
     // a second, and rejected (the agent takes a check that throws as not private,
     // `_liftedTargetPrivateNow`).
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
       answer.then(() => 'answered', () => 'rejected'),
-      // run-group-starter: test-only deadline for the race, never part of a run.
-      new Promise<string>((resolve) => { setTimeout(() => { resolve('still waiting'); }, 1000); }),
+      // run-group-starter: test-only deadline for the race, cleared below, never part of a run.
+      new Promise<string>((resolve) => { deadline = setTimeout(() => { resolve('still waiting'); }, 1000); }),
     ]);
+    clearTimeout(deadline);
     expect(outcome).toBe('rejected');
     expect(sent.slice(from).filter((r) => r.url.includes('/revisions?'))).toEqual([]);
   });

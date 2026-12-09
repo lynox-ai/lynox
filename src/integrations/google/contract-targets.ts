@@ -104,7 +104,7 @@ export async function resolveContractTargets(auth: GoogleAuth, targets: Contract
     // Published to the web: anyone with the link reads it, and Google records that on the file's
     // revisions, not in `shared`. Any revision published, or revisions that cannot be read in full,
     // counts as published.
-    if (!await unpublished(get, id)) return { ok: false, error: `${place} is published to the web, or whether it is cannot be read. Only a spreadsheet no one else can open can be named.` };
+    if (!await unpublished(get, id)) return { ok: false, error: `${place} is published to the web, or Google does not say whether it is. Only a spreadsheet no one else can open can be named.` };
     rows.push({ kind: 'document', id, name: shown(file.name), owner: shown(file.owners?.[0]?.emailAddress) });
   }
   for (const [at, id] of targets.calendars.entries()) {
