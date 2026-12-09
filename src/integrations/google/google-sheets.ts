@@ -1,4 +1,5 @@
 import type { ToolEntry, IAgent, PromptText } from '../../types/index.js';
+import { isFileId } from '../../core/created-documents.js';
 import { currentCallSignal } from '../../core/call-connection.js';
 import type { GoogleAuth } from './google-auth.js';
 import { SCOPES } from './google-auth.js';
@@ -379,6 +380,8 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
     // that this conversation did not create, is asked about first). Read from `spreadsheet_id` as
     // the handler writes to it; an ID in any other shape is unknown.
     writeTargetsWhenLatched: (input) => ((SHEETS_WRITE_ACTIONS as Set<string>).has(input.action) ? documentTargets(input.spreadsheet_id) : null),
+    // The spreadsheet a read takes in: a later write to it after foreign content is asked about.
+    documentRead: (input) => (input.action === 'read' && typeof input.spreadsheet_id === 'string' ? input.spreadsheet_id : null),
     // The spreadsheet and the range a write lands in, as the read row names them; never a value.
     outwardWriteTarget: (input) => (SHEETS_WRITE_ACTIONS.has(input.action)
       ? namedTarget([['spreadsheet', input.spreadsheet_id === undefined ? undefined : withoutAddresses(input.spreadsheet_id)], ['range', input.action === 'format' || input.range === undefined ? undefined : withoutAddresses(input.range)]]) || null
@@ -397,7 +400,7 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
     },
     definition: {
       name: 'google_sheets',
-      description: 'Interact with Google Sheets: read data as markdown table, write/overwrite ranges (requires confirmation), append rows, create new spreadsheets, list spreadsheets, apply formatting. Use action "read" with spreadsheet_id and range (A1 notation), "write" to overwrite a range with values, "append" to add rows after existing data, "create" with title and optional sheet_names, "list" to find spreadsheets, "format" with batchUpdate requests.',
+      description: 'Interact with Google Sheets: read data as markdown table, write/overwrite ranges (requires confirmation), append rows, create new spreadsheets, list spreadsheets, apply formatting. Use action "read" with spreadsheet_id and range (A1 notation), "write" to overwrite a range with values, "append" to add rows after existing data, "create" with title and optional sheet_names, "list" to find spreadsheets, "format" with batchUpdate requests. To fill many cells, write the whole range in one "write" call, not one call per cell or row.',
       eager_input_streaming: true,
       input_schema: {
         type: 'object' as const,
@@ -537,6 +540,9 @@ export function createSheetsTool(getAuth: () => GoogleAuth | null): ToolEntry<Sh
 
 async function handleRead(auth: GoogleAuth, input: SheetsInput): Promise<string> {
   if (!input.spreadsheet_id) return 'Error: "spreadsheet_id" is required for action "read".';
+  // Put into the address as given: a path, a dot segment, a query or a fragment in it would reach
+  // the file under an ID the conversation does not note as read.
+  if (!isFileId(input.spreadsheet_id)) return 'Error: "spreadsheet_id" must be a bare Google file ID (letters, digits, _ and -). Nothing was read.';
   if (!input.range) return 'Error: "range" is required for action "read".';
 
   const url = `${SHEETS_BASE}/${input.spreadsheet_id}/values/${encodeURIComponent(input.range)}`;

@@ -274,7 +274,7 @@ describe('mechanical control — every stub answers a success in its real handle
     mail_send: [{ branch: 'sent', input: { to: 'someone@owner-example.org', subject: 's', body: 'b' }, agent: APPROVING, wraps: false }],
     // The real handler runs up to its first request; only `read` returns outside content, wrapped.
     google_sheets: [
-      { branch: 'read', input: { action: 'read', spreadsheet_id: 's', range: 'A1' }, agent: HEADLESS, wraps: true },
+      { branch: 'read', input: { action: 'read', spreadsheet_id: 'Sheet_0123456789', range: 'A1' }, agent: HEADLESS, wraps: true },
       { branch: 'list', input: { action: 'list' }, agent: HEADLESS, wraps: false },
       { branch: 'create', input: { action: 'create', title: 't' }, agent: HEADLESS, wraps: false },
       { branch: 'write', input: { action: 'write', spreadsheet_id: 's', range: 'A1', values: [['a']] }, agent: APPROVING, wraps: false },
