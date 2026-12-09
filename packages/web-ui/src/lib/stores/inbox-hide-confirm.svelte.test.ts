@@ -36,6 +36,11 @@ beforeEach(() => {
 			return json({ ok: true });
 		}
 		if (/\/inbox\/items\/[^/]+\/snooze$/.test(u)) return json({ ok: true });
+		if (u.endsWith('/inbox/items/bulk-action')) {
+			const ids = (JSON.parse(String(init?.body)) as { ids: string[] }).ids;
+			return json({ bulkId: 'b1', applied: ids, skipped: [] });
+		}
+		if (u.includes('/inbox/undo/')) return json({ ok: true, reverted: 1, skipped: 0 });
 		if (u.includes('/inbox/items?')) {
 			reloads.push(u);
 			return json({ items: u.includes('snoozedOnly') ? [item('s1')] : [item('m1'), item('m2')] });
@@ -117,6 +122,42 @@ describe('hiding one mail', () => {
 		second.handler();
 		await new Promise((r) => setTimeout(r, 20));
 		expect(patches, 'a snooze after the hide stays').toEqual([]);
+	});
+
+	it('does not let an earlier hide\'s toast undo a later hide of the same mail', async () => {
+		const { loadInboxItems, setItemAction, undoLastAction } = await import('./inbox.svelte.js');
+		await loadInboxItems('requires_user');
+		await setItemAction('m1', 'archived');
+		const earlier = toasts.at(-1)!.action!;
+		await undoLastAction();
+		await loadInboxItems('requires_user');
+		await setItemAction('m1', 'archived');
+		patches.length = 0;
+		earlier.handler();
+		await new Promise((r) => setTimeout(r, 20));
+		expect(patches, 'the second hide stays').toEqual([]);
+	});
+
+	it('does not undo a mail from a hide\'s toast after a bulk action or a bulk undo', async () => {
+		const { loadInboxItems, setItemAction, toggleBulkSelection, applyBulkAction, undoBulk } = await import('./inbox.svelte.js');
+		await loadInboxItems('requires_user');
+		await setItemAction('m1', 'archived');
+		const hide = toasts.at(-1)!.action!;
+		toggleBulkSelection('m1', ['m1', 'm2']);
+		expect(await applyBulkAction('snoozed')).not.toBeNull();
+		patches.length = 0;
+		hide.handler();
+		await new Promise((r) => setTimeout(r, 20));
+		expect(patches, 'the bulk snooze stays').toEqual([]);
+
+		await loadInboxItems('requires_user');
+		await setItemAction('m2', 'archived');
+		const second = toasts.at(-1)!.action!;
+		expect(await undoBulk('b1', 'requires_user')).toBe(true);
+		patches.length = 0;
+		second.handler();
+		await new Promise((r) => setTimeout(r, 20));
+		expect(patches, 'after a bulk undo no earlier hide is undone').toEqual([]);
 	});
 
 	it('shows no hide confirmation for other actions', async () => {
