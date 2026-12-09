@@ -398,8 +398,9 @@ function stampShown(planned: PlannedPipeline): {
   mode: PlannedPipeline['mode']; onFailure: NonNullable<PlannedPipeline['on_failure']>; limits: PlannedPipeline['limits'] | null;
   contract: string[] | null; parameters: Array<{ name: string; required: boolean; default: unknown; allowed: ShownAllowed | null }>;
   runs: StampRuns;
-  /** The fixed spreadsheets and calendars the contract names, by ID; null when it names none. */
-  targets: { documents: string[]; calendars: string[] } | null;
+  /** The fixed spreadsheets and calendars the contract names, by ID; null when it names none;
+   *  `unreadable` for targets of another shape, which the view refuses to show as granting nothing. */
+  targets: { documents: string[]; calendars: string[] } | 'unreadable' | null;
   /** Whether each part of the contract counts on this instance now: a part whose switch is off lifts nothing in a run. */
   contractOn: { requests: boolean; targets: boolean };
 } {
@@ -427,14 +428,17 @@ function stampShown(planned: PlannedPipeline): {
   };
 }
 
-/** A contract's fixed targets as two lists of IDs, or null when it names none or they are not lists of IDs. */
-function shownTargets(contract: unknown): { documents: string[]; calendars: string[] } | null {
+/** A contract's fixed targets as two lists of IDs; null when it names none (absent, or two empty
+ *  lists); `unreadable` when they are present in another shape. */
+function shownTargets(contract: unknown): { documents: string[]; calendars: string[] } | 'unreadable' | null {
   if (typeof contract !== 'object' || contract === null) return null;
   const raw = (contract as { targets?: unknown }).targets;
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return 'unreadable';
   const t = raw as { documents?: unknown; calendars?: unknown };
   const ids = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
-  if (!ids(t.documents) || !ids(t.calendars) || t.documents.length + t.calendars.length === 0) return null;
+  if (!ids(t.documents) || !ids(t.calendars)) return 'unreadable';
+  if (t.documents.length + t.calendars.length === 0) return null;
   return { documents: [...t.documents], calendars: [...t.calendars] };
 }
 
@@ -10566,6 +10570,15 @@ export class LynoxHTTPApi {
         method: b['method'], host: b['host'], paths: b['paths'], targets: b['targets'], params: b['params'], cron: scheduleCron, afterUntrusted: b['afterUntrusted'],
       }, engineDb);
       if (!prepared.ok) { errorResponse(res, 400, prepared.error); return; }
+      // Fixed targets are read from Google with the owner's account: names, owners and whether an
+      // ID exists. So only the owner, in their browser session, previews them, as only they accept.
+      if (prepared.contract.targets !== undefined) {
+        if (this._refuseUnlessOwner(_req, res, 'name fixed files and calendars for a workflow')) return;
+        if (this._ambientOf(_req, process.env['LYNOX_HTTP_SECRET']) === 'none') {
+          errorResponse(res, 403, 'Fixed files and calendars are named only in the owner\'s browser session, not with a token.', 'session_only');
+          return;
+        }
+      }
       const targets = await this._resolveGrantTargets(engine, prepared.contract.targets);
       if (!targets.ok) { errorResponse(res, 400, targets.error); return; }
       jsonResponse(res, 200, {

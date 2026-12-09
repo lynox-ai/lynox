@@ -112,7 +112,7 @@ describe('parseStampPreview — a field that decides what runs is read whole or 
   });
 
   it('refuses fixed targets or switch states it cannot read whole, so a fault never reads as granting nothing', () => {
-    for (const targets of ['Sheet_0123456789abcdefghij', { documents: 'Sheet_0123456789abcdefghij', calendars: [] }, { documents: [7], calendars: [] }, ['Sheet_0123456789abcdefghij']]) {
+    for (const targets of ['unreadable', 'Sheet_0123456789abcdefghij', { documents: 'Sheet_0123456789abcdefghij', calendars: [] }, { documents: [7], calendars: [] }, ['Sheet_0123456789abcdefghij']]) {
       expect(parseStampPreview(preview({ targets })), JSON.stringify(targets)).toBeNull();
     }
     for (const contractOn of [true, { requests: 'yes', targets: true }, { requests: true }]) {

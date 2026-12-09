@@ -5389,8 +5389,9 @@ export class Agent implements IAgent {
     if (contract?.origin !== 'reviewed' || contract.targets === undefined) return false;
     if (grantIdOf(contract) === undefined) return false;
     if (!workflowTargetsEnabled()) return false;
-    if (target.kind === 'document') return contract.targets.documents.includes(target.value);
-    if (target.kind === 'calendar') return contract.targets.calendars.includes(target.value);
+    const { documents, calendars } = contract.targets as { documents?: unknown; calendars?: unknown };
+    if (target.kind === 'document') return Array.isArray(documents) && documents.includes(target.value);
+    if (target.kind === 'calendar') return Array.isArray(calendars) && calendars.includes(target.value);
     return false;
   }
 
@@ -5755,22 +5756,23 @@ export class Agent implements IAgent {
       provider: inherits.provider, apiKey: undefined, apiBaseURL: undefined,
       openaiModelId: inherits.openaiModelId, openaiAuth: undefined, modelPinnedByProfile: inherits.modelPinnedByProfile,
     };
-    let signal = reviewedLater
-      ? null
-      : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget);
     // A write to a fixed file or calendar a person named in the reviewed contract of this run: the
-    // guard is asked once more with this tool's own `destructive` rule left out, and its answer
-    // stands. Any other rule the call trips is asked or refused as before; a hard block is never
-    // lifted. The handler is told the target and checks the call's form itself (`liftedTarget`).
+    // guard is asked first with this tool's own `destructive` rule left out, and when that finds
+    // nothing the call is lifted, with no block recorded for it. Any other rule the call trips
+    // decides as before (the guard is then asked as usual); a hard block is never lifted. The
+    // handler is told the target and checks the call's form itself (`liftedTarget`).
     let liftedTarget: SendTarget | undefined;
-    if (signal !== null && signal.hardBlock !== true && tool?.contractTargetOf !== undefined) {
+    if (!reviewedLater && tool?.contractTargetOf !== undefined) {
       let named: SendTarget | null = null;
       try { named = tool.contractTargetOf(tc.input); } catch { named = null; }
       if (named !== null && this.contractNamesTarget(named)) {
         const rest = isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget, { destructiveOf: tc.name });
-        if (rest === null) { signal = null; liftedTarget = named; }
+        if (rest === null) liftedTarget = named;
       }
     }
+    const signal = reviewedLater || liftedTarget !== undefined
+      ? null
+      : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, guardProvider, this.dialogLanguage, writeTarget);
     // Self-confirming tools: only honour BLOCKED warnings (autonomous mode), skip generic warnings
     const effectiveSignal = (selfConfirming && signal && !signal.warning.includes('[BLOCKED')) ? null : signal;
     // A run nobody watches may hand a queueable call to its owner instead of asking or being
@@ -6090,7 +6092,7 @@ export class Agent implements IAgent {
     // same sources as the outward trail above (`instance-trail.ts`).
     const callSlot: CallSlot = {
       abort: new AbortController(), twins: this._batchTwins?.get(tc) ?? 1, ...(filingCall ? { filing: true } : {}),
-      ...(liftedTarget !== undefined ? { liftedTarget } : {}),
+      ...(liftedTarget !== undefined ? { liftedTarget, liftedGrantId: grantIdOf(this.capabilityContract) } : {}),
       ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
       // The mask this call's result passes, for a text the handler builds from its input.
       mask: (text: string) => this._maskCallText(text),

@@ -2840,13 +2840,34 @@ describe('LynoxHTTPApi', () => {
           it('previews a targets-only grant with each target as Google names it, and no request line', async () => {
             vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '1');
             await withGrantServices(async () => {
-              const res = await jsonFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body: JSON.stringify({ targets: TARGETS, params: VALUES, scheduleCron: CRON }) });
+              const res = await ownerSessionFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body: JSON.stringify({ targets: TARGETS, params: VALUES, scheduleCron: CRON }) });
               expect(res.status).toBe(200);
               expect(await res.json()).toEqual({
                 tuples: [], targets: [{ kind: 'document', id: SHEET, name: 'Monthly numbers', owner: 'owner@example.invalid' }],
                 boundParams: VALUES, afterUntrusted: false, binding: 'unkeyed', checksum: await targetsChecksum(),
               });
               expect(mockResolveContractTargets).toHaveBeenCalledWith(expect.anything(), TARGETS);
+            });
+          });
+
+          it('reads no target from Google for a token, the owner\'s included, or for a mandate', async () => {
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '1');
+            await withGrantServices(async () => {
+              const body = JSON.stringify({ targets: TARGETS, params: VALUES, scheduleCron: CRON });
+              const token = await jsonFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body });
+              expect(token.status).toBe(403);
+              type Resolver = Parameters<typeof api.setPrincipalResolverForTesting>[0];
+              const resolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
+              api.setPrincipalResolverForTesting(() => ({ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' }));
+              try {
+                expect((await jsonFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body })).status).toBe(403);
+              } finally {
+                api.setPrincipalResolverForTesting(resolver);
+              }
+              expect(mockResolveContractTargets).not.toHaveBeenCalled();
+              // CONTROL: the owner in their browser session.
+              expect((await ownerSessionFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body })).status).toBe(200);
+              expect(mockResolveContractTargets).toHaveBeenCalledTimes(1);
             });
           });
 
@@ -26449,9 +26470,11 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
           const both = await previewOf(WITH({ ...GRANT, targets: named }));
           expect(both['contract']).toHaveLength(2);
           expect(both['targets']).toEqual(named);
-          // Two empty lists, or lists of another shape, name nothing; without a contract, nothing either.
+          // Two empty lists name nothing; targets of another shape are sent as unreadable, which the
+          // view refuses to show; without a contract, nothing.
           expect((await previewOf(WITH({ ...GRANT, targets: { documents: [], calendars: [] } })))['targets']).toBeNull();
-          expect((await previewOf(WITH({ ...GRANT, targets: { documents: 'x', calendars: [] } })))['targets']).toBeNull();
+          expect((await previewOf(WITH({ ...GRANT, targets: { documents: 'x', calendars: [] } })))['targets']).toBe('unreadable');
+          expect((await previewOf(WITH({ ...GRANT, targets: ['x'] })))['targets']).toBe('unreadable');
           expect((await previewOf(MANDATE_WF))['targets']).toBeNull();
         });
 

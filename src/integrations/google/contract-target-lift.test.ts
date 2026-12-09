@@ -101,6 +101,28 @@ describe('a Sheets write to a fixed contract target in the workflow run', () => 
     expect(sent).toEqual([{ method: 'PUT', url: `https://sheets.googleapis.com/v4/spreadsheets/${SHEET}/values/${encodeURIComponent('A1:B1')}?valueInputOption=RAW` }]);
   });
 
+  it('names the grant that let it through in the run\'s record, and records no guard block for it', async () => {
+    const { channels } = await import('../../core/observability.js');
+    const blocks: unknown[] = [];
+    const listener = (m: unknown): void => { blocks.push(m); };
+    channels.guardBlock.subscribe(listener);
+    try {
+      const agent = runAgent(runContract);
+      const events: Array<Record<string, unknown>> = [];
+      (agent as unknown as { onStream: (e: Record<string, unknown>) => Promise<void> }).onStream = async (e) => { events.push(e); };
+      const result = await call(agent, 'google_sheets', write(SHEET));
+      expect(result.is_error).not.toBe(true);
+      expect(events.find((e) => e['type'] === 'tool_result')?.['grant']).toEqual({ grantId: 'grant-1', entry: 'target' });
+      expect(blocks).toEqual([]);
+      // CONTROL: a call the handler refuses after the lift carries no mark.
+      events.length = 0;
+      await call(agent, 'google_sheets', { action: 'format', spreadsheet_id: SHEET, format_requests: [] });
+      expect(events.find((e) => e['type'] === 'tool_result')?.['grant']).toBeUndefined();
+    } finally {
+      channels.guardBlock.unsubscribe(listener);
+    }
+  });
+
   it('an append goes through as RAW and inserts rows', async () => {
     const result = await call(runAgent(runContract), 'google_sheets', { ...write(SHEET), action: 'append' });
     expect(result.is_error).not.toBe(true);

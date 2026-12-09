@@ -2,9 +2,8 @@
 //
 // The grant dialog shows every fixed target by name and owner before a person accepts it, and
 // the acceptance reads them again: what is accepted is what Google says now, not what the
-// preview said a moment ago. Only a file or a calendar the connected account owns is taken. A
-// file someone shared with the account, or a calendar it may only write to, is refused: a
-// target the owner names must be the owner's.
+// preview said a moment ago. Only a file or a calendar the connected account owns, and shares
+// with no one, is taken: a target the owner names must be the owner's alone.
 
 import type { ContractTargets } from '../../types/capability-contract.js';
 import type { GoogleAuth } from './google-auth.js';
@@ -14,7 +13,7 @@ const DRIVE_BASE = 'https://www.googleapis.com/drive/v3';
 const CALENDAR_BASE = 'https://www.googleapis.com/calendar/v3';
 const SPREADSHEET_TYPE = 'application/vnd.google-apps.spreadsheet';
 
-/** One target as the dialog shows it. `name` and `owner` are Google's, cleaned for display; a calendar's `owner` is empty (the account's own). */
+/** One target as the dialog shows it. `name` and `owner` are Google's, cleaned for display. */
 export interface ResolvedTarget {
   kind: 'document' | 'calendar';
   id: string;
@@ -43,34 +42,62 @@ async function authorised(auth: GoogleAuth): Promise<TargetFetch> {
   }, auth.hostPolicy);
 }
 
+/** A calendar ACL rule as Google lists it. */
+interface AclRule { role?: unknown; scope?: { type?: unknown; value?: unknown } }
+
 /**
- * Read each target from Google. Files through Drive (`ownedByMe`), calendars through the
- * account's calendar list (`accessRole` `owner`). Any target that cannot be read, or that the
- * account does not own, refuses the whole grant, named by its place in the list.
+ * Read each target from Google. Files through Drive: owned by the account (`ownedByMe`) and shared
+ * with no one (`shared`). Calendars through the account's calendar list: the account's own
+ * calendar (`primary`), or one whose data owner (`dataOwner`) is the connected account; an
+ * `owner` role alone is a sharing right someone else can give, not ownership. A calendar shared
+ * with anyone but the account is refused too, since a run writes text into it after reading
+ * external content. Any target that cannot be read, or that fails, refuses the whole grant,
+ * named by its place in the list.
  */
 export async function resolveContractTargets(auth: GoogleAuth, targets: ContractTargets, fetchImpl?: TargetFetch): Promise<TargetResolution> {
   const get = fetchImpl ?? await authorised(auth);
+  // The connected account's address, as the grant recorded it: never from the request.
+  const account = typeof auth.grantEmail === 'string' && auth.grantEmail !== '' ? auth.grantEmail.toLowerCase() : undefined;
   const rows: ResolvedTarget[] = [];
   for (const [at, id] of targets.documents.entries()) {
     const place = `File #${String(at + 1)}`;
-    const res = await get(`${DRIVE_BASE}/files/${encodeURIComponent(id)}?fields=id,name,mimeType,ownedByMe,owners(emailAddress)`, { method: 'GET' });
+    const res = await get(`${DRIVE_BASE}/files/${encodeURIComponent(id)}?fields=id,name,mimeType,ownedByMe,shared,owners(emailAddress)`, { method: 'GET' });
     if (!res.ok) return { ok: false, error: `${place} cannot be read in the connected Google account (${String(res.status)}).` };
-    const file = await res.json() as { id?: unknown; name?: unknown; mimeType?: unknown; ownedByMe?: unknown; owners?: Array<{ emailAddress?: unknown }> };
+    const file = await res.json() as { id?: unknown; name?: unknown; mimeType?: unknown; ownedByMe?: unknown; shared?: unknown; owners?: Array<{ emailAddress?: unknown }> };
     if (file.id !== id) return { ok: false, error: `${place} cannot be read in the connected Google account.` };
     // A spreadsheet only: a write to it is the one file write a fixed target lifts (Sheets write/append).
     if (file.mimeType !== SPREADSHEET_TYPE) return { ok: false, error: `${place} is not a Google spreadsheet. Only spreadsheets can be named.` };
     if (file.ownedByMe !== true) return { ok: false, error: `${place} is not owned by the connected Google account. Only your own files can be named.` };
+    // Shared with anyone (a person, a group, the domain, or everyone with the link): whoever it is
+    // shared with reads what a run writes. Absent counts as shared.
+    if (file.shared !== false) return { ok: false, error: `${place} is shared with others. Only a spreadsheet no one else can open can be named.` };
     rows.push({ kind: 'document', id, name: shown(file.name), owner: shown(file.owners?.[0]?.emailAddress) });
   }
   for (const [at, id] of targets.calendars.entries()) {
     const place = `Calendar #${String(at + 1)}`;
-    const res = await get(`${CALENDAR_BASE}/users/me/calendarList/${encodeURIComponent(id)}?fields=id,summary,accessRole`, { method: 'GET' });
+    const res = await get(`${CALENDAR_BASE}/users/me/calendarList/${encodeURIComponent(id)}?fields=id,summary,accessRole,dataOwner,primary`, { method: 'GET' });
     if (!res.ok) return { ok: false, error: `${place} is not in the calendar list of the connected Google account (${String(res.status)}).` };
-    const cal = await res.json() as { id?: unknown; summary?: unknown; accessRole?: unknown };
+    const cal = await res.json() as { id?: unknown; summary?: unknown; accessRole?: unknown; dataOwner?: unknown; primary?: unknown };
     if (typeof cal.id !== 'string' || cal.id.toLowerCase() !== id) return { ok: false, error: `${place} is not in the calendar list of the connected Google account.` };
-    if (cal.accessRole !== 'owner') return { ok: false, error: `${place} is not owned by the connected Google account. Only your own calendars can be named.` };
-    // The calendar list names no owner address; `accessRole: owner` is the account itself.
-    rows.push({ kind: 'calendar', id, name: shown(cal.summary), owner: '' });
+    const notOwn = { ok: false as const, error: `${place} is not owned by the connected Google account. Only your own calendars can be named.` };
+    if (cal.accessRole !== 'owner') return notOwn;
+    // Ownership: the account's own calendar, or one whose data owner is the account. Without a
+    // known account address only the account's own calendar can be shown to be its.
+    const ownerAddress = cal.primary === true ? id
+      : typeof cal.dataOwner === 'string' && account !== undefined && cal.dataOwner.toLowerCase() === account ? account
+      : undefined;
+    if (ownerAddress === undefined) return notOwn;
+    const acl = await get(`${CALENDAR_BASE}/calendars/${encodeURIComponent(id)}/acl?fields=items(role,scope(type,value)),nextPageToken`, { method: 'GET' });
+    if (!acl.ok) return { ok: false, error: `${place}: who it is shared with cannot be read (${String(acl.status)}).` };
+    const rules = await acl.json() as { items?: unknown; nextPageToken?: unknown };
+    if (!Array.isArray(rules.items) || rules.nextPageToken !== undefined) return { ok: false, error: `${place}: who it is shared with cannot be read.` };
+    // A rule that lets anyone but the account read event text (`reader`, `writer`, `owner`);
+    // `freeBusyReader` and `none` show no text.
+    const self = new Set([ownerAddress, id, ...(account !== undefined ? [account] : [])]);
+    const sharedWith = (rules.items as AclRule[]).some((r) => (r.role === 'reader' || r.role === 'writer' || r.role === 'owner')
+      && !(r.scope?.type === 'user' && typeof r.scope.value === 'string' && self.has(r.scope.value.toLowerCase())));
+    if (sharedWith) return { ok: false, error: `${place} is shared with others. Only a calendar no one else can read can be named.` };
+    rows.push({ kind: 'calendar', id, name: shown(cal.summary), owner: shown(ownerAddress) });
   }
   return { ok: true, rows };
 }

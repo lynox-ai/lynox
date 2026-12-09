@@ -52,7 +52,7 @@ async function openDialog(switches: { grantEnabled: boolean; targetsEnabled: boo
 				tuples: [], boundParams: {}, binding: 'keyed', checksum: 'c1',
 				targets: [
 					{ kind: 'document', id: SHEET, name: 'Monthly numbers', owner: 'owner@example.invalid' },
-					{ kind: 'calendar', id: CAL, name: 'Team plan', owner: '' },
+					{ kind: 'calendar', id: CAL, name: 'Team plan', owner: 'owner@example.invalid' },
 				],
 			}), { status: 200 });
 		}
@@ -117,7 +117,7 @@ describe('the fixed targets of a grant', () => {
 		expect(previewBodies[0]).toEqual({ targets: { documents: [SHEET], calendars: [CAL] }, scheduleCron: '0 9 * * *' });
 	});
 
-	it('shows each target by name and owner, with its ID, and the account for a calendar', async () => {
+	it('shows each target by name and owner, with its ID', async () => {
 		await openDialog({ grantEnabled: false, targetsEnabled: true });
 		toggleGrant();
 		await settle();
@@ -127,7 +127,7 @@ describe('the fixed targets of a grant', () => {
 		const rows = [...target.querySelectorAll<HTMLElement>('[data-grant-target-row]')].map((r) => r.textContent?.replace(/\s+/g, ' ').trim());
 		expect(rows).toEqual([
 			`${t('workflow_library.grant_target_document')}: Monthly numbers · owner@example.invalid ${SHEET}`,
-			`${t('workflow_library.grant_target_calendar')}: Team plan · ${t('workflow_library.grant_target_own')} ${CAL}`,
+			`${t('workflow_library.grant_target_calendar')}: Team plan · owner@example.invalid ${CAL}`,
 		]);
 		// No empty request list above the targets.
 		expect(target.textContent).not.toContain(t('workflow_library.grant_preview_title'));

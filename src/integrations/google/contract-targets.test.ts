@@ -4,12 +4,13 @@ import type { GoogleAuth } from './google-auth.js';
 
 /**
  * The grant dialog's read of each fixed target: its name and owner as Google says them now, and
- * only a file or a calendar the connected account owns. The network is a stub keyed by URL.
+ * only a file or a calendar the connected account owns and shares with no one. The network is a
+ * stub keyed by URL.
  */
 
 const SHEET = 'NamedSheet_0123456789abc';
 const CAL = 'team-plan@group.calendar.google.com';
-const auth = {} as GoogleAuth;
+const auth = { grantEmail: 'owner@example.invalid' } as unknown as GoogleAuth;
 
 function answering(map: Record<string, { status?: number; body: unknown }>): { fetch: TargetFetch; urls: string[] } {
   const urls: string[] = [];
@@ -24,45 +25,92 @@ function answering(map: Record<string, { status?: number; body: unknown }>): { f
   };
 }
 
+const SPREADSHEET = 'application/vnd.google-apps.spreadsheet';
+const ME = 'owner@example.invalid';
+const LIST = `/calendarList/${encodeURIComponent(CAL)}`;
+const ACL = `/calendars/${encodeURIComponent(CAL)}/acl`;
+const ownAcl = { items: [{ role: 'owner', scope: { type: 'user', value: ME } }, { role: 'freeBusyReader', scope: { type: 'domain', value: 'example.invalid' } }] };
+const ownFile = { id: SHEET, name: 'Monthly\u0000 numbers', mimeType: SPREADSHEET, ownedByMe: true, shared: false, owners: [{ emailAddress: ME }] };
+const ownCal = { id: CAL, summary: 'Team plan', accessRole: 'owner', dataOwner: ME };
+
 describe('resolving fixed targets for the grant dialog', () => {
-  it('names an owned file and an owned calendar', async () => {
-    const { fetch } = answering({
-      [`/files/${SHEET}`]: { body: { id: SHEET, name: 'Monthly\u0000 numbers', mimeType: 'application/vnd.google-apps.spreadsheet', ownedByMe: true, owners: [{ emailAddress: 'owner@example.invalid' }] } },
-      [`/calendarList/${encodeURIComponent(CAL)}`]: { body: { id: CAL, summary: 'Team plan', accessRole: 'owner' } },
-    });
+  it('names an owned, unshared file and an owned, unshared calendar, each with its owner', async () => {
+    const { fetch } = answering({ [`/files/${SHEET}`]: { body: ownFile }, [LIST]: { body: ownCal }, [ACL]: { body: ownAcl } });
     expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [CAL] }, fetch)).toEqual({
       ok: true,
       rows: [
-        { kind: 'document', id: SHEET, name: 'Monthly numbers', owner: 'owner@example.invalid' },
-        { kind: 'calendar', id: CAL, name: 'Team plan', owner: '' },
+        { kind: 'document', id: SHEET, name: 'Monthly numbers', owner: ME },
+        { kind: 'calendar', id: CAL, name: 'Team plan', owner: ME },
       ],
     });
   });
 
   it('refuses a file shared with the account but not owned by it', async () => {
-    const { fetch } = answering({ [`/files/${SHEET}`]: { body: { id: SHEET, name: 'x', mimeType: 'application/vnd.google-apps.spreadsheet', ownedByMe: false, owners: [{ emailAddress: 'other@example.invalid' }] } } });
+    const { fetch } = answering({ [`/files/${SHEET}`]: { body: { ...ownFile, ownedByMe: false, owners: [{ emailAddress: 'other@example.invalid' }] } } });
     expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch)).toEqual({ ok: false, error: 'File #1 is not owned by the connected Google account. Only your own files can be named.' });
   });
 
+  it('refuses an owned file shared with anyone, and one whose sharing Google does not say', async () => {
+    for (const shared of [true, undefined]) {
+      const { fetch } = answering({ [`/files/${SHEET}`]: { body: { ...ownFile, shared } } });
+      expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch), String(shared)).toEqual({ ok: false, error: 'File #1 is shared with others. Only a spreadsheet no one else can open can be named.' });
+    }
+  });
+
   it('refuses a file that is not a spreadsheet', async () => {
-    const { fetch } = answering({ [`/files/${SHEET}`]: { body: { id: SHEET, name: 'x', mimeType: 'application/vnd.google-apps.document', ownedByMe: true } } });
+    const { fetch } = answering({ [`/files/${SHEET}`]: { body: { ...ownFile, mimeType: 'application/vnd.google-apps.document' } } });
     expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, fetch)).toEqual({ ok: false, error: 'File #1 is not a Google spreadsheet. Only spreadsheets can be named.' });
   });
 
   it('refuses a calendar the account may only write to', async () => {
-    const { fetch } = answering({ [`/calendarList/${encodeURIComponent(CAL)}`]: { body: { id: CAL, summary: 'x', accessRole: 'writer' } } });
+    const { fetch } = answering({ [LIST]: { body: { ...ownCal, accessRole: 'writer' } } });
     expect(await resolveContractTargets(auth, { documents: [], calendars: [CAL] }, fetch)).toEqual({ ok: false, error: 'Calendar #1 is not owned by the connected Google account. Only your own calendars can be named.' });
+  });
+
+  it('refuses a foreign calendar whose owner gave the account the owner role', async () => {
+    const { fetch } = answering({ [LIST]: { body: { ...ownCal, dataOwner: 'other@example.invalid' } }, [ACL]: { body: ownAcl } });
+    expect(await resolveContractTargets(auth, { documents: [], calendars: [CAL] }, fetch)).toEqual({ ok: false, error: 'Calendar #1 is not owned by the connected Google account. Only your own calendars can be named.' });
+  });
+
+  it('refuses an owner-role calendar without a data owner, and one whose account address is unknown', async () => {
+    const noOwner = answering({ [LIST]: { body: { ...ownCal, dataOwner: undefined } }, [ACL]: { body: ownAcl } });
+    expect((await resolveContractTargets(auth, { documents: [], calendars: [CAL] }, noOwner.fetch)).ok).toBe(false);
+    const unknown = answering({ [LIST]: { body: ownCal }, [ACL]: { body: ownAcl } });
+    expect((await resolveContractTargets({} as GoogleAuth, { documents: [], calendars: [CAL] }, unknown.fetch)).ok).toBe(false);
+  });
+
+  it("takes the account's own main calendar by its address, without a data owner", async () => {
+    const MAIN = ME;
+    const { fetch } = answering({
+      [`/calendarList/${encodeURIComponent(MAIN)}`]: { body: { id: MAIN, summary: 'Me', accessRole: 'owner', primary: true } },
+      [`/calendars/${encodeURIComponent(MAIN)}/acl`]: { body: ownAcl },
+    });
+    expect(await resolveContractTargets({} as GoogleAuth, { documents: [], calendars: [MAIN] }, fetch)).toEqual({ ok: true, rows: [{ kind: 'calendar', id: MAIN, name: 'Me', owner: ME }] });
+  });
+
+  it('refuses an owned calendar shared so that someone else reads its events, and one whose sharing cannot be read', async () => {
+    for (const rule of [{ role: 'reader', scope: { type: 'user', value: 'other@example.invalid' } }, { role: 'writer', scope: { type: 'group', value: 'team@example.invalid' } }, { role: 'reader', scope: { type: 'default' } }, { role: 'owner', scope: { type: 'domain', value: 'example.invalid' } }]) {
+      const { fetch } = answering({ [LIST]: { body: ownCal }, [ACL]: { body: { items: [...ownAcl.items, rule] } } });
+      expect(await resolveContractTargets(auth, { documents: [], calendars: [CAL] }, fetch), JSON.stringify(rule)).toEqual({ ok: false, error: 'Calendar #1 is shared with others. Only a calendar no one else can read can be named.' });
+    }
+    const unread = answering({ [LIST]: { body: ownCal }, [ACL]: { status: 403, body: {} } });
+    expect((await resolveContractTargets(auth, { documents: [], calendars: [CAL] }, unread.fetch)).ok).toBe(false);
+    const paged = answering({ [LIST]: { body: ownCal }, [ACL]: { body: { ...ownAcl, nextPageToken: 'p2' } } });
+    expect((await resolveContractTargets(auth, { documents: [], calendars: [CAL] }, paged.fetch)).ok).toBe(false);
   });
 
   it('refuses a file Google cannot find, and an answer for another ID', async () => {
     expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, answering({}).fetch)).toEqual({ ok: false, error: 'File #1 cannot be read in the connected Google account (404).' });
-    const other = answering({ [`/files/${SHEET}`]: { body: { id: 'Other_0123456789abc', ownedByMe: true } } });
+    const other = answering({ [`/files/${SHEET}`]: { body: { ...ownFile, id: 'Other_0123456789abc' } } });
     expect(await resolveContractTargets(auth, { documents: [SHEET], calendars: [] }, other.fetch)).toEqual({ ok: false, error: 'File #1 cannot be read in the connected Google account.' });
   });
 
   it('reads each ID escaped into its own path', async () => {
-    const { fetch, urls } = answering({});
+    const { fetch, urls } = answering({ [LIST]: { body: ownCal }, [ACL]: { body: ownAcl } });
     await resolveContractTargets(auth, { documents: [], calendars: [CAL] }, fetch);
-    expect(urls).toEqual([`https://www.googleapis.com/calendar/v3/users/me/calendarList/${encodeURIComponent(CAL)}?fields=id,summary,accessRole`]);
+    expect(urls).toEqual([
+      `https://www.googleapis.com/calendar/v3/users/me/calendarList/${encodeURIComponent(CAL)}?fields=id,summary,accessRole,dataOwner,primary`,
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(CAL)}/acl?fields=items(role,scope(type,value)),nextPageToken`,
+    ]);
   });
 });

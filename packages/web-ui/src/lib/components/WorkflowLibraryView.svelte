@@ -1242,7 +1242,7 @@
 										{#each grantPreview.targets ?? [] as row, i (i)}
 											<li data-grant-target-row={row.kind}>
 												<span class="font-medium text-text">{row.kind === 'document' ? t('workflow_library.grant_target_document') : t('workflow_library.grant_target_calendar')}: <bdi>{row.name}</bdi></span>
-												· <bdi>{row.owner !== '' ? row.owner : t('workflow_library.grant_target_own')}</bdi>
+												· <bdi>{row.owner}</bdi>
 												<span class="block font-mono break-all">{row.id}</span>
 											</li>
 										{/each}
