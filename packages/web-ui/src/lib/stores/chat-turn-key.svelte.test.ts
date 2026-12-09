@@ -1176,22 +1176,24 @@ describe('a stop while the message waits, outside an open wait', () => {
 		await settle();
 		expect(go!.failed, 'its own message is failed').toBe(true);
 		expect(go!.stoppedByUser, 'its own message is marked stopped').toBe(true);
+		expect(store.getMessages().filter((m) => m.failed), 'nothing else is marked').toEqual([go]);
 	});
 
-	it('a stop after a newer turn started in the thread opened again leaves the older waiting message unmarked', async () => {
+	it('a stop after a newer turn started in the thread opened again leaves the older message, which the server\'s list holds by its key, unmarked', async () => {
 		let first: string | undefined;
-		const body = new ReadableStream<Uint8Array>({ start() { /* the newer turn streams until stopped */ } });
+		const newer = openStream();
 		serve((url, _n, init) => {
 			if (!url.endsWith('/run')) return undefined;
 			const key = typeof init?.body === 'string' ? (JSON.parse(init.body) as { client_key?: string }).client_key : undefined;
 			first ??= key;
 			if (key === first) return json({ error: 'A run is already in progress for this session' }, 409);
-			return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+			return newer.response;
 		});
 		void store.sendMessage('go');
 		await wait(300);
 		await settle();
 		const key = users()[0]!.turnKey;
+		// The list opened again holds the older message by its key: the server has it.
 		transcript = { messages: [{ role: 'user', content: 'go', client_key: key }], activeRun: null };
 		await store.resumeThread('t2');
 		await settle();
@@ -1200,6 +1202,7 @@ describe('a stop while the message waits, outside an open wait', () => {
 		void store.sendMessage('next');
 		await settle();
 		expect(store.getIsStreaming(), 'positive control: the newer turn streams').toBe(true);
+		expect(runPosts(), 'positive control: the older poll still waits, it has sent once').toBe(2);
 		await store.abortRun();
 		await settle();
 		const posts = runPosts();
@@ -1210,6 +1213,8 @@ describe('a stop while the message waits, outside an open wait', () => {
 		expect(go, 'positive control: the older message is in the list').toBeDefined();
 		expect(go!.failed, 'the older turn does not mark it failed').toBeFalsy();
 		expect(go!.stoppedByUser, 'the older turn does not mark it stopped').toBeFalsy();
+		newer.close();
+		await settle();
 	});
 });
 
