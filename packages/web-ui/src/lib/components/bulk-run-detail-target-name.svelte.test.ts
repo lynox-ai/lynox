@@ -185,6 +185,18 @@ describe('a Shopify run\'s page', () => {
 		expect(target.textContent).not.toContain('gid://shopify/Product/9');
 	});
 
+	it('names a store\'s metafield by the word for it and its name in the box, with the value written', async () => {
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP });
+		const t1 = written(1, false);
+		targets = [{ ...t1, diff: { kind: 'fields', fields: [{ field: 'metafield:custom.material', before: 'Cotton', after: 'Wool' }] } } as BulkTarget];
+		await render();
+		const name = target.querySelector('[data-testid="bulk-field-name"]');
+		expect(name?.textContent?.trim()).toBe('Metafeld custom.material:');
+		expect(name?.querySelector('[data-testid="bulk-field-own-name"]')?.textContent).toBe('custom.material');
+		expect(target.textContent).not.toContain('metafield:');
+		expect(target.textContent).toContain('Wool');
+	});
+
 	it('a local run keeps showing its keys and its field names as written', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: 'workspace' });
 		targets = [written(1, false)];

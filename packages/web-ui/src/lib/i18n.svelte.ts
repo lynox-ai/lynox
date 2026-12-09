@@ -622,6 +622,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.field.shopify.productType': { de: 'Produkttyp', en: 'Product type' },
 	'bulk.field.shopify.vendor': { de: 'Anbieter', en: 'Vendor' },
 	'bulk.field.shopify.tags': { de: 'Tags', en: 'Tags' },
+	'bulk.field.shopify.metafield': { de: 'Metafeld', en: 'Metafield' },
 	'bulk.not_now': { de: 'Nicht jetzt', en: 'Not now' },
 	'bulk.discard.button': { de: 'Verwerfen', en: 'Discard' },
 	'bulk.discard.cancel': { de: 'Abbrechen', en: 'Cancel' },

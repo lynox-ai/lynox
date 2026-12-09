@@ -1251,10 +1251,24 @@ export function bulkFieldLabelKey(host: string | null, field: string): string | 
 	return bulkIsShopifyHost(host) && Object.hasOwn(SHOPIFY_FIELD_KEYS, field) ? SHOPIFY_FIELD_KEYS[field]! : null;
 }
 
-/** Field names as the owner reads them, joined: a readable name where the host has one, else the
- *  field's own name, shown through {@link bulkVisibleText} — a field name is the planner's text. */
+/** A metafield of the store's own a Shopify run writes, by the name the Shopify admin shows for
+ *  it (`custom.material` for `metafield:custom.material`); null for any other field or host. The key
+ *  is the engine's: two to 64 of a-z, 0-9 and `_`. */
+export function bulkMetafieldName(host: string | null, field: string): string | null {
+	const m = /^metafield:(custom\.[a-z0-9_]{2,64})$/.exec(field);
+	return bulkIsShopifyHost(host) && m !== null ? m[1]! : null;
+}
+
+/** Field names as the owner reads them, joined: a readable name where the host has one, a metafield
+ *  as the word for it and its name, else the field's own name, shown through {@link bulkVisibleText}
+ *  — a field name is the planner's text. */
 export function bulkFieldNamesText(host: string | null, fields: readonly string[], label: (key: string) => string): string {
-	return fields.map((f) => { const key = bulkFieldLabelKey(host, f); return key === null ? bulkVisibleText(f) : label(key); }).join(', ');
+	return fields.map((f) => {
+		const key = bulkFieldLabelKey(host, f);
+		if (key !== null) return label(key);
+		const meta = bulkMetafieldName(host, f);
+		return meta === null ? bulkVisibleText(f) : `${label('bulk.field.shopify.metafield')} ${meta}`;
+	}).join(', ');
 }
 
 /** One piece of a sentence split at a field-name slot: plain text, or the place where the field

@@ -964,6 +964,10 @@ describe('SHOPIFY_PRESET_PROMPT_SUFFIX', () => {
     expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('auth.oauth.preset_id "shopify"');
     expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('action "connect"');
     expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('web_research');
+    // A product's own metafields are planned as a bulk run; other metafields stay read-only.
+    expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('SEO fields, or the products\' own metafields)');
+    expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('cannot change collections, pages, or metafields outside products');
+    expect(SHOPIFY_PRESET_PROMPT_SUFFIX).not.toContain('cannot change collections, pages or metafields in Shopify');
     expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('auth.oauth.scope');
   });
 

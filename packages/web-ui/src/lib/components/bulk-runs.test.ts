@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupList, bulkMandateI18n,
-	bulkFieldLabelKey, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
+	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkSkippedHead, bulkOne,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -247,6 +247,19 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'constructor')).toBeNull();
 		expect(bulkFieldLabelKey('shop.example.com', 'title')).toBeNull();
 		expect(bulkFieldLabelKey(null, 'title')).toBeNull();
+	});
+
+	it('names a metafield of the store\'s own by the word for it and the name the Shopify admin shows', () => {
+		expect(bulkMetafieldName('acme.myshopify.com', 'metafield:custom.material')).toBe('custom.material');
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'metafield:custom.material')).toBeNull();
+		expect(bulkFieldNamesText('acme.myshopify.com', ['metafield:custom.material', 'tags'], (k) => ({ 'bulk.field.shopify.metafield': 'Metafeld', 'bulk.field.shopify.tags': 'Tags' })[k] ?? k))
+			.toBe('Metafeld custom.material, Tags');
+		// Only the engine's own form of a key, and only on a store.
+		for (const field of ['metafield:custom.Material', 'metafield:custom.a', 'metafield:global.material', 'metafield:custom.ma terial', 'metafield:custom.material ', 'custom.material']) {
+			expect(bulkMetafieldName('acme.myshopify.com', field)).toBeNull();
+		}
+		expect(bulkMetafieldName('shop.example.com', 'metafield:custom.material')).toBeNull();
+		expect(bulkMetafieldName(null, 'metafield:custom.material')).toBeNull();
 	});
 
 	it('joins readable names, and shows a field of its own name with its hidden characters', () => {
