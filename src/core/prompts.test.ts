@@ -950,7 +950,7 @@ describe('the no-install policy', () => {
 });
 
 describe('bulkRunsPromptSuffix', () => {
-  it('says what a bulk run is, on or off: preview and approval, not a workflow with sub-agents, and nothing about taking it back', () => {
+  it('says what a bulk run is, on or off: preview and approval, not a workflow with sub-agents, and names no undo wording', () => {
     for (const on of [true, false]) {
       const text = bulkRunsPromptSuffix(on);
       expect(text).toContain('Massenlauf');
