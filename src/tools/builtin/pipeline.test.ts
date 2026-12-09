@@ -65,7 +65,6 @@ import { ConversationGrants, UNKNOWN_GRANT } from '../../core/conversation-grant
 import { CreatedDocuments } from '../../core/created-documents.js';
 import { AllowedTargets } from '../../core/allowed-targets.js';
 import type { RunTaint } from '../../orchestrator/runtime-adapter.js';
-import { runForeign, runTaintArmed } from '../../orchestrator/runtime-adapter.js';
 import type { IAgent, ProcessParameter, AutonomyLevel } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
 import type { RunHistory } from '../../core/run-history.js';
@@ -2940,80 +2939,6 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     expect(retryOpts['runTaint']).toMatchObject({ seeded: 'none', earned: 'external-tool' });
   });
 
-  it('a retry by a caller armed by its own shell alone keeps the run shell-only', async () => {
-    // The re-run steps' shells ask after outside content; a run that only a shell armed, retried
-    // by such a caller, has none, so the mark that says so carries.
-    const id = seedStoredPipeline();
-    const shellOnlyCaller = (): ReturnType<typeof makeAutonomyAgent> => {
-      const agent = makeAutonomyAgent(undefined);
-      Object.assign(agent as unknown as Record<string, unknown>, { sawExternalContentTool: true, conversationSawUntrusted: true, conversationSawForeign: false });
-      return agent;
-    };
-    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
-    await runWorkflowTool.handler({ workflow_id: id }, shellOnlyCaller());
-    const firstOpts = mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint };
-    expect(firstOpts.runTaint.shellOnly).toBe(true);
-
-    mockRetryManifest.mockResolvedValueOnce(makeRunState());
-    await runWorkflowTool.handler({ workflow_id: id, retry: true }, shellOnlyCaller());
-    const retryOpts = mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint };
-    expect(runTaintArmed(retryOpts.runTaint)).toBe(true);
-    expect(retryOpts.runTaint.shellOnly).toBe(true);
-    expect(runForeign(retryOpts.runTaint)).toBe(false);
-  });
-
-  it('CONTROL: a retry of a run that read outside content drops the shell-only mark', async () => {
-    const id = seedStoredPipeline();
-    const shellOnlyCaller = (): ReturnType<typeof makeAutonomyAgent> => {
-      const agent = makeAutonomyAgent(undefined);
-      Object.assign(agent as unknown as Record<string, unknown>, { sawExternalContentTool: true, conversationSawUntrusted: true, conversationSawForeign: false });
-      return agent;
-    };
-    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
-    await runWorkflowTool.handler({ workflow_id: id }, shellOnlyCaller());
-    // A step of the original run read outside content.
-    const firstOpts = mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint };
-    delete firstOpts.runTaint.shellOnly;
-
-    mockRetryManifest.mockResolvedValueOnce(makeRunState());
-    await runWorkflowTool.handler({ workflow_id: id, retry: true }, shellOnlyCaller());
-    const retryOpts = mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint };
-    expect(retryOpts.runTaint.shellOnly).toBeUndefined();
-    expect(runForeign(retryOpts.runTaint)).toBe(true);
-  });
-
-  it('a retry by a caller that read outside content turns a shell-only run\'s question on', async () => {
-    const id = seedStoredPipeline();
-    const shellOnlyCaller = makeAutonomyAgent(undefined);
-    Object.assign(shellOnlyCaller as unknown as Record<string, unknown>, { sawExternalContentTool: true, conversationSawUntrusted: true, conversationSawForeign: false });
-    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
-    await runWorkflowTool.handler({ workflow_id: id }, shellOnlyCaller);
-    expect((mockRunManifest.mock.calls[0]![2] as { runTaint: RunTaint }).runTaint.shellOnly).toBe(true);
-
-    const foreignCaller = makeAutonomyAgent(undefined);
-    Object.assign(foreignCaller as unknown as Record<string, unknown>, { conversationSawUntrusted: true, conversationSawForeign: true });
-    mockRetryManifest.mockResolvedValueOnce(makeRunState());
-    await runWorkflowTool.handler({ workflow_id: id, retry: true }, foreignCaller);
-    const retryOpts = mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint };
-    expect(retryOpts.runTaint.shellOnly).toBeUndefined();
-    expect(runForeign(retryOpts.runTaint)).toBe(true);
-  });
-
-  it('a retry by a clean caller of a run that only a shell armed sets the shell-only mark itself', async () => {
-    const id = seedStoredPipeline();
-    const shellOnlyCaller = makeAutonomyAgent(undefined);
-    Object.assign(shellOnlyCaller as unknown as Record<string, unknown>, { sawExternalContentTool: true, conversationSawUntrusted: true, conversationSawForeign: false });
-    mockRunManifest.mockResolvedValueOnce(makeRunState({ status: 'failed' }));
-    await runWorkflowTool.handler({ workflow_id: id }, shellOnlyCaller);
-
-    mockRetryManifest.mockResolvedValueOnce(makeRunState());
-    await runWorkflowTool.handler({ workflow_id: id, retry: true }, makeAutonomyAgent(undefined));
-    const retryOpts = mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint };
-    expect(runTaintArmed(retryOpts.runTaint)).toBe(true);
-    expect(retryOpts.runTaint.shellOnly).toBe(true);
-    expect(runForeign(retryOpts.runTaint)).toBe(false);
-  });
-
   it('a retry also carries a SEED-armed original run — and builds a fresh accumulator', async () => {
     // The sibling gap of the earned-carry: a run whose steps were armed by the
     // caller's taint alone leaves earned='none' by construction (noteStepTaint
@@ -3082,12 +3007,6 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
 
 describe('headlessRunTaint: the parameters of a run with no conversation', () => {
   const params = { customer: 'from outside' };
-
-  it('a seed from a conversation that ran only its shell starts the run as its shell armed it; no seed, no mark', () => {
-    expect(headlessRunTaint('conversation', undefined, 'schedule:t1', true).shellOnly).toBe(true);
-    expect(headlessRunTaint('conversation', undefined, 'schedule:t1').shellOnly).toBeUndefined();
-    expect(headlessRunTaint(undefined, undefined, 'schedule:t1', true).shellOnly).toBeUndefined();
-  });
 
   it('a run with no conversation has its own record of the files its create calls make, shared by its steps and empty at the start', () => {
     const run = headlessRunTaint(undefined, undefined, 'schedule:t1');

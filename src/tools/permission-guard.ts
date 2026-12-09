@@ -1654,7 +1654,8 @@ const CURL_UNREADABLE = 'HTTP request with an option the guard cannot read (shel
 
 /**
  * The rule for a shell command once the conversation has read outside content (a mail, a page, a
- * file, a connector). A command cannot name where it sends, and no list of programs or options can
+ * file, a connector, or an earlier shell command's output, which can be any of these). A command
+ * cannot name where it sends, and no list of programs or options can
  * say that it sends nothing, so after outside content every command the other rules let through is
  * asked about: in a chat the person, in a run with a prompt store its owner, and a run with no one
  * to ask refuses it. It asks; it never blocks, and a capability contract does not lift it

@@ -104,7 +104,6 @@ import { DEFAULT_TOOL_RESULT_BLOB_THRESHOLD_CHARS, DEFAULT_BLOB_STORE_MAX_ENTRIE
 import { openSync, closeSync, constants, fstatSync } from 'node:fs';
 import { toWorkspaceRel, workspaceBase } from './workspace-rel.js';
 import { resolveToolPath } from './workspace.js';
-import { shellOutputBounded } from './shell-output.js';
 import { FILE_TOOL_READ_CAP_BYTES, isReadLimit, openRead, readFdCapped } from './workspace-fd.js';
 import { oversizeWayOut, resolveWritablePath } from '../tools/builtin/fs.js';
 import type {
@@ -1212,20 +1211,8 @@ export class Agent implements IAgent {
    *  re-derived from history on rehydrate (`loadMessages`). Over-taints in the SAFE direction
    *  (queue-inflow is the watched canary metric), never under. */
   private _conversationSawUntrusted = false;
-  /** Sticky like {@link _conversationSawUntrusted}, armed by everything that arms it, and by a
-   *  `bash` call's own dispatch only where the shell does not run in the sidecar
-   *  ({@link shellOutputBounded}): the latch counts the shell as a reader of outside content, so it
-   *  would be set by the first command of every conversation. This one is what the shell's own
-   *  question reads (`AFTER_FOREIGN_BASH`): a mail, a page, a file, a connector, an upload, the
-   *  provider's search, a wrapped marker, or a taint handed over by a parent or a run. In the
-   *  sidecar, what a shell command itself fetches or reads does not arm it. Its later batches get
-   *  a narrowed egress set once the latch is set, so they reach no host outside that set. A
-   *  command that matches no rule and acts only on the workspace still runs unasked. */
-  private _conversationSawForeign = false;
   /** The taint state when the current tool batch started; read by the secret gate. */
   private _taintBeforeBatch: boolean | undefined;
-  /** {@link _conversationSawForeign} when the current tool batch started. */
-  private _foreignBeforeBatch: boolean | undefined;
   /** Whether this conversation holds a server tool the provider ran itself, such as its web
    *  search (`web_search_20250305`; any but the lazy tools' tool search, {@link holdsProviderSearch}):
    *  its results reach the model inside the response, past every tool dispatch. Set when such a
@@ -1346,17 +1333,7 @@ export class Agent implements IAgent {
   }
   /** Wave 1.2: mark this run tainted (spawn propagates a shared-Memory child's taint here).
    *  Also arms the sticky conversation latch (DK.1 F5). */
-  noteUntrustedData(foreign = true): void { this._sawUntrustedData = true; this._armConversationLatch(foreign); }
-  /** Whether this conversation read outside content other than a shell command's own output
-   *  (sticky; {@link _conversationSawForeign}). */
-  get conversationSawForeign(): boolean { return this._conversationSawForeign || this._recordSaysForeign(); }
-  /** Whether the thread's record says the conversation read outside content, though this agent
-   *  never armed for it: a record an earlier session or process set counts as outside content
-   *  (`ConversationLatch.sawForeign`), so every reader of the mark sees it before any reload. */
-  private _recordSaysForeign(): boolean {
-    const latch = this.conversationLatch;
-    return latch !== undefined && latch.isSet() && latch.sawForeign();
-  }
+  noteUntrustedData(): void { this._sawUntrustedData = true; this._armConversationLatch(); }
   /**
    * Re-arm ONLY the sticky conversation latch, without touching the run-scoped
    * marker.
@@ -1375,17 +1352,16 @@ export class Agent implements IAgent {
    * run-scoped marker, claiming this turn saw untrusted content when it only
    * inherited the conversation's history.
    */
-  restoreConversationTaint(foreign = true): void { this._armConversationLatch(foreign); }
+  restoreConversationTaint(): void { this._armConversationLatch(); }
 
   /**
    * Set the sticky conversation latch and arm its record on the thread (`ConversationLatch`).
    * Every place that sets the latch does so before the message that carries what was read is
    * written, and the store writes the record in that message's transaction, or neither.
    */
-  private _armConversationLatch(foreign = true): void {
+  private _armConversationLatch(): void {
     this._conversationSawUntrusted = true;
-    if (foreign) this._conversationSawForeign = true;
-    this.conversationLatch?.set(foreign);
+    this.conversationLatch?.set();
   }
   /**
    * DK.1 (H4): the set of tool NAMES executed on THIS run. The `_sawUntrustedData` content
@@ -1940,7 +1916,6 @@ export class Agent implements IAgent {
     this._lastRealAtMsgCount = 0;
     // DK.1 F5: a fresh conversation has ingested nothing untrusted yet.
     this._conversationSawUntrusted = false;
-    this._conversationSawForeign = false;
     this._providerSearchSeen = false;
     // Replaced, never cleared: a sub-agent still holding the old set keeps adding to it.
     this.conversationGrants = this.conversationGrants?.renewed();
@@ -1972,10 +1947,7 @@ export class Agent implements IAgent {
     return false;
   }
 
-  /** `foreignOnly`: count only what arms {@link _conversationSawForeign}, so a shell command's own
-   *  call counts where its output does not stay out of it ({@link shellOutputBounded}). */
-  private _contextHoldsUntrustedMarker(foreignOnly = false): boolean {
-    const shellCounts = !foreignOnly || !shellOutputBounded();
+  private _contextHoldsUntrustedMarker(): boolean {
     for (const msg of this.messages) {
       const content = msg.content;
       if (typeof content === 'string') {
@@ -1990,7 +1962,7 @@ export class Agent implements IAgent {
           // arms the taint by NAME during a live run — those results carry no wrap
           // marker — so the resume re-derivation must scan tool_use names too, or a
           // rehydrated thread that ran such a tool silently disarms its durable-write gate.
-          if (this.isExternalContentTool(block.name) && (block.name !== 'bash' || shellCounts)) return true;
+          if (this.isExternalContentTool(block.name)) return true;
         } else if (block.type === 'tool_result') {
           const rc = block.content;
           if (typeof rc === 'string') {
@@ -2059,21 +2031,8 @@ export class Agent implements IAgent {
     // summarized the read away, and from a server tool the provider ran (its web search), whose
     // blocks the history still holds: any one is enough. A record that cannot be read counts as set.
     this._providerSearchSeen = this.messages.some((m) => holdsProviderSearch(m.content));
-    if (this._contextHoldsUntrustedMarker() || this.conversationLatch?.isSet() === true || this._providerSearchSeen) {
-      // Outside content, or only a shell command's own output: the history cannot say (a
-      // compaction summarizes the reader away, and a workflow run or a sub-agent arms it without a
-      // reader in this history), so the record says it (`ConversationLatch.sawForeign`): the shell
-      // alone only where this process set the record first and only with a shell command's
-      // output. A record that was stored before, or no record at all, counts as outside content:
-      // a resume after a restart asks once too often, never once too few.
-      const latch = this.conversationLatch;
-      this._armConversationLatch(
-        this._providerSearchSeen || this._contextHoldsUntrustedMarker(true) || latch === undefined || latch.sawForeign(),
-      );
-    } else {
-      this._conversationSawUntrusted = false;
-      this._conversationSawForeign = false;
-    }
+    if (this._contextHoldsUntrustedMarker() || this.conversationLatch?.isSet() === true || this._providerSearchSeen) this._armConversationLatch();
+    else this._conversationSawUntrusted = false;
     // A user turn is written to the thread before `send()` sees its marker, so a crash between
     // the two leaves an upload's text in the thread and nothing in the set. The resume puts it
     // there. Only user turns' own text: a tool result's member entered the set before its
@@ -5086,7 +5045,6 @@ export class Agent implements IAgent {
     // sibling's dispatch as content already taken in (the secret gate asks about the past).
     // Cleared in `finally`, so no reader after the batch can find this batch's answer.
     this._taintBeforeBatch = this._sawUntrustedData || this._conversationSawUntrusted;
-    this._foreignBeforeBatch = this.conversationSawForeign;
     let settled: PromiseSettledResult<BetaToolResultBlockParam>[];
     try {
       settled = await Promise.allSettled(
@@ -5094,7 +5052,6 @@ export class Agent implements IAgent {
       );
     } finally {
       this._taintBeforeBatch = undefined;
-      this._foreignBeforeBatch = undefined;
     }
     this._batch = undefined;
     this._batchTwins = undefined;
@@ -5704,13 +5661,11 @@ export class Agent implements IAgent {
     // `_taintBeforeBatch`). Read before the line below arms the latch for this call's own
     // tool; a call dispatched outside a batch falls back to the state right now.
     const taintedBeforeThisCall = this._taintBeforeBatch ?? (this._sawUntrustedData || this._conversationSawUntrusted);
-    // The same, for the shell's question: outside content, not the shell's own earlier calls.
-    const foreignBeforeThisCall = this._foreignBeforeBatch ?? this.conversationSawForeign;
     // DK.1 F5: a denylist tool's output persists in context across turns (many do not wrap,
     // so a later marker scan cannot see them) — arm the sticky conversation latch so a
     // deferred `remember` on a later clean turn is still routed to pending_review.
     if (this.isExternalContentTool(tc.name)) {
-      this._armConversationLatch(tc.name !== 'bash' || !shellOutputBounded());
+      this._armConversationLatch();
     }
 
     const tool = this.tools.find(t => t.definition.name === tc.name);
@@ -5783,7 +5738,7 @@ export class Agent implements IAgent {
       : isDangerousDetailed(tc.name, tc.input, this.autonomy, tool, this.currentRunId, this.governingContract().contract, {
         provider: inherits.provider, apiKey: undefined, apiBaseURL: undefined,
         openaiModelId: inherits.openaiModelId, openaiAuth: undefined, modelPinnedByProfile: inherits.modelPinnedByProfile,
-      }, this.dialogLanguage, writeTarget, tc.name === 'bash' && foreignBeforeThisCall);
+      }, this.dialogLanguage, writeTarget, tc.name === 'bash' && taintedBeforeThisCall);
     // Self-confirming tools: only honour BLOCKED warnings (autonomous mode), skip generic warnings
     const effectiveSignal = (selfConfirming && signal && !signal.warning.includes('[BLOCKED')) ? null : signal;
     // A run nobody watches may hand a queueable call to its owner instead of asking or being
@@ -5846,7 +5801,7 @@ export class Agent implements IAgent {
         // A shell command that may send data out cannot name its target, so the check before a
         // send has nothing to compare. Once the conversation read outside content, the question
         // says so; the decision stays the guard's.
-        const guardPrompt = tc.name === 'bash' && foreignBeforeThisCall && (bashMaySend(tc.input) || effectiveSignal.afterForeign === true)
+        const guardPrompt = tc.name === 'bash' && taintedBeforeThisCall && (bashMaySend(tc.input) || effectiveSignal.afterForeign === true)
           ? pv`${effectiveSignal.prompt}\n\n${originBashAfterForeign(this._noticeLanguage())}`
           : effectiveSignal.prompt;
         const kind = offersDowngrade ? 'deep' : 'guard';

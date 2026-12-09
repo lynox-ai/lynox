@@ -32,26 +32,3 @@ describe('ConversationLatch', () => {
     expect(latch.isSet()).toBe(true);
   });
 });
-
-describe('ConversationLatch: whether what was read is outside content', () => {
-  it('set with the shell alone, on a thread with no record, says the shell alone', () => {
-    const latch = ConversationLatch.forThread('th', sink());
-    latch.set(false);
-    expect(latch.sawForeign()).toBe(false);
-  });
-
-  it('set with the shell alone, on a thread whose record an earlier session set, counts as outside content', () => {
-    const s = sink();
-    ConversationLatch.forThread('th', s).set(true);
-    const latch = ConversationLatch.forThread('th', s);
-    latch.set(false);
-    expect(latch.isSet()).toBe(true);
-    expect(latch.sawForeign()).toBe(true);
-  });
-
-  it('set with the shell alone, on a record that cannot be read, counts as outside content', () => {
-    const latch = ConversationLatch.forThread('th', sink({ readOutside: () => { throw new Error('locked'); } }));
-    latch.set(false);
-    expect(latch.sawForeign()).toBe(true);
-  });
-});

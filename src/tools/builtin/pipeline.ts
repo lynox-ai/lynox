@@ -17,7 +17,7 @@ import { asksOnlyViaAskUser, isSchedulableWorkflow } from '../../orchestrator/hu
 import { withWorkflowDefaults, workflowAwaitsStampResult, workflowStampState } from '../../core/workflow-stamp.js';
 import { bindWorkflowParameters } from '../../orchestrator/workflow-params.js';
 import { applyModifications, type StepModification } from '../../orchestrator/workflow-edit.js';
-import { DEFAULT_STEP_TIMEOUT_MS, undeclaredInlineStepTier, newRunTaint, runGrantSet, runTaintArmed, chatOriginOf, type RunTaint, type SubAgentPromptHandles } from '../../orchestrator/runtime-adapter.js';
+import { DEFAULT_STEP_TIMEOUT_MS, undeclaredInlineStepTier, newRunTaint, runGrantSet, chatOriginOf, type RunTaint, type SubAgentPromptHandles } from '../../orchestrator/runtime-adapter.js';
 import { CreatedDocuments } from '../../core/created-documents.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import type { UntrustedCause } from '../../core/untrusted-signals.js';
@@ -876,16 +876,12 @@ function resolveInSessionLimits(stored: WorkflowLimits | undefined): WorkflowLim
  * carry data from outside, and the run's set starts with `unknown` (PRD connection-attribution A5).
  * A seed other than `none` starts it with `unknown` too: the schedule was created in a
  * conversation that had read outside content, and that conversation's grants are not stored.
- * `shellOnly`: that conversation took in only its own shell commands' output (`SHELL_ONLY_CAUSE`),
- * so the run starts as one its own shell armed, with its steps' shell question off until a step
- * reads outside content (`RunTaint.shellOnly`). Only with a seed: a clean run is not marked.
  */
-export function headlessRunTaint(seed: UntrustedCause | undefined, params: Record<string, unknown> | undefined, startedVia: string | undefined, shellOnly = false): RunTaint {
+export function headlessRunTaint(seed: UntrustedCause | undefined, params: Record<string, unknown> | undefined, startedVia: string | undefined): RunTaint {
   // The run's own record of the files its create calls make, shared by every step: a step that
   // creates a document and a later one that writes to it pass as in a conversation. It starts
   // empty, and only a create's answer adds to it (`CreatedDocuments`).
   const taint: RunTaint = { ...newRunTaint(), seeded: seed ?? 'none', createdDocuments: new CreatedDocuments() };
-  if (shellOnly && taint.seeded !== 'none') taint.shellOnly = true;
   const typedByPerson = startedVia?.startsWith('library:cookie:') === true;
   if (taint.seeded !== 'none' || (params !== undefined && Object.keys(params).length > 0 && !typedByPerson)) {
     runGrantSet(taint)?.add(UNKNOWN_GRANT);
@@ -904,8 +900,6 @@ export async function runSavedWorkflow(
     memory?: IMemory | null | undefined;
     /** What the session that scheduled this run had taken in (see `TriggerRecord.created_untrusted`). */
     seed?: UntrustedCause | undefined;
-    /** The seed is only a shell command's own output (`SHELL_ONLY_CAUSE`): see `headlessRunTaint`. */
-    seedShellOnly?: boolean | undefined;
     /** Whom the run is for; its steps are built for it (PRD D1). Required, and the owner is
      *  passed as `OWNER_PRINCIPAL`: a headless run has no agent to take it from, so a missing
      *  one must not quietly read as the owner (1055). */
@@ -1078,7 +1072,7 @@ export async function runSavedWorkflow(
     // contract rides along only when `decideGrant` passed it, i.e. it came from the
     // grant dialog of the scheduling route while that feature is on, and its stamp
     // still matches.
-    const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia, runtime?.seedShellOnly === true);
+    const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
     // has its key before the first step reads anything: what a step reads with 2xx or a search
@@ -1422,8 +1416,6 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
       // wrapped marker) land a re-run step's durable write as active. Found
       // independently by two review lenses on this PR.
       const retryTaint = newRunTaint(deps.parentAgent);
-      // Armed by a shell alone only if both the caller and the original run were (or were clean).
-      const callerShellOnly = !runTaintArmed(retryTaint) || retryTaint.shellOnly === true;
       if (prev.runTaint) {
         const prevEarned = prev.runTaint.earned;
         if (prevEarned === 'marker' || prevEarned === 'external-tool') {
@@ -1438,9 +1430,6 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
         if (retryTaint.seeded === 'none') {
           retryTaint.seeded = prev.runTaint.seeded;
         }
-        const prevShellOnly = !runTaintArmed(prev.runTaint) || prev.runTaint.shellOnly === true;
-        if (runTaintArmed(retryTaint) && callerShellOnly && prevShellOnly) retryTaint.shellOnly = true;
-        else delete retryTaint.shellOnly;
       }
       // The grants follow the same reasoning: the re-run steps read the cached steps' outputs, so
       // what those steps fetched enters the set of the conversation retrying the run (PRD
@@ -1900,8 +1889,6 @@ export const runWorkflowTool: ToolEntry<RunPipelineInput> = {
     // field-wise (status/runId/stepErrors) — wrapping it would corrupt that
     // contract. Paired with run_workflow's removal from INTERNAL_TOOLS so the
     // output is ALSO injection-scanned by scanToolResult (defence-in-depth).
-    // As outside content, also when the run's steps ran only their shells: the parent reads
-    // the result, and a result is not a shell command's own output.
     agent.noteUntrustedData?.();
     return workflowResult;
   },

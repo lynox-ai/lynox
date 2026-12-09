@@ -406,10 +406,10 @@ export interface SessionOptions {
    *  (a task created untrusted). Its grants are not carried over, so this conversation's set
    *  starts with `unknown`: a row it writes is found by every erasure, never by none. */
   seedUnknownGrant?: boolean | undefined;
-  /** The same input, as the taint the conversation starts with: `foreign` when the writing
-   *  conversation read outside content, `shell-only` when it took in only its own shell commands'
-   *  output (`SHELL_ONLY_CAUSE`). Its shell asks after outside content as that conversation's did. */
-  seedTaint?: 'foreign' | 'shell-only' | undefined;
+  /** The same input, as the taint the conversation starts with: it was written where outside
+   *  content had been read, so the gates that read the taint (durable writes, secrets, the shell's
+   *  question) hold as they did there. */
+  seedTaint?: boolean | undefined;
 }
 
 /**
@@ -909,9 +909,8 @@ export class Session {
     }
     // After the thread row exists, so the member is recorded for it. The agent holds this set.
     if (opts?.seedUnknownGrant === true) this._grantSet().add(UNKNOWN_GRANT);
-    // Before any history loads. A record the thread already holds counts as outside content,
-    // whatever the seed says (`ConversationLatch.set`).
-    if (opts?.seedTaint !== undefined) this.agent?.restoreConversationTaint(opts.seedTaint === 'foreign');
+    // Before any history loads, which keeps it: a rebuild re-arms what the agent held.
+    if (opts?.seedTaint === true) this.agent?.restoreConversationTaint();
 
     if (opts?.messages) {
       this.loadMessages(opts.messages);
@@ -2417,11 +2416,8 @@ export class Session {
     //
     // Strictly one-way: a compaction may keep the gate armed, never disarm it.
     const taintedBeforeCompaction = this.agent?.conversationSawUntrusted ?? false;
-    // Whether the taint is outside content or only the shell's own output: the shell's question
-    // after outside content reads the first, and a compaction must not turn the second into it.
-    const foreignBeforeCompaction = this.agent?.conversationSawForeign ?? true;
     const rearmTaint = (): void => {
-      if (taintedBeforeCompaction) this.agent?.restoreConversationTaint(foreignBeforeCompaction);
+      if (taintedBeforeCompaction) this.agent?.restoreConversationTaint();
     };
     // Debug-export Tier 2: capture the triggering occupancy AND the active run id
     // BEFORE the summary run below mutates the agent's last-usage anchor and (via
@@ -3157,11 +3153,10 @@ export class Session {
   private _rebuildAgentKeepingConversation(): void {
     const messages = this.saveMessages();
     const tainted = this.agent?.conversationSawUntrusted ?? false;
-    const foreign = this.agent?.conversationSawForeign ?? true;
     const searched = this.agent?.heldProviderSearch() ?? false;
     this._createAgent();
     this.loadMessages(messages);
-    if (tainted) this.agent?.restoreConversationTaint(foreign);
+    if (tainted) this.agent?.restoreConversationTaint();
     // Likewise a server tool the provider ran (its web search), whose blocks the context window
     // may have dropped.
     if (searched) this.agent?.restoreProviderSearch();

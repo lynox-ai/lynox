@@ -265,28 +265,6 @@ describe('TriggerStore — what the creating session had taken in', () => {
     store.insert({ id: 'u', title: 'x again', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'none' });
     expect(store.getDue('2030-01-01T00:00:00.000Z')[0]!.created_untrusted).toBe('external-tool');
   });
-
-  it('a re-write by a conversation that ran only its shell never replaces a cause of outside content', () => {
-    const store = make();
-    store.insert({ id: 'u', title: 'x', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'external-tool' });
-    store.insert({ id: 'u', title: 'x again', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'shell-only' });
-    expect(store.getDue('2030-01-01T00:00:00.000Z')[0]!.created_untrusted).toBe('external-tool');
-    store.updateFields('u', { title: 'x edited', editedUntrusted: 'shell-only' });
-    expect(store.getDue('2030-01-01T00:00:00.000Z')[0]!.created_untrusted).toBe('external-tool');
-  });
-
-  it('the shell alone is recorded over no cause, and outside content over the shell alone', () => {
-    const store = make();
-    store.insert({ id: 'a', title: 'x', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z' });
-    store.insert({ id: 'a', title: 'x', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'shell-only' });
-    store.insert({ id: 'b', title: 'y', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z' });
-    store.updateFields('b', { title: 'y edited', editedUntrusted: 'shell-only' });
-    const due = () => Object.fromEntries(store.getDue('2030-01-01T00:00:00.000Z').map((t) => [t.id, t.created_untrusted]));
-    expect(due()).toEqual({ a: 'shell-only', b: 'shell-only' });
-    store.insert({ id: 'a', title: 'x', source: 'cron', effect: 'run_workflow', nextRunAt: '2020-01-01T00:00:00.000Z', createdUntrusted: 'conversation' });
-    store.updateFields('b', { title: 'y again', editedUntrusted: 'marker' });
-    expect(due()).toEqual({ a: 'conversation', b: 'marker' });
-  });
 });
 
 describe('TriggerStore — the model tier a trigger runs at', () => {

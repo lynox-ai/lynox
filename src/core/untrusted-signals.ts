@@ -25,18 +25,6 @@ export interface UntrustedSignals {
   readonly sawExternalContentTool?: boolean | undefined;
   /** DK.1 F5: this CONVERSATION has ingested untrusted content (sticky across turns). */
   readonly conversationSawUntrusted?: boolean | undefined;
-  /** This conversation read outside content other than a shell command's own output (sticky). */
-  readonly conversationSawForeign?: boolean | undefined;
-}
-
-/**
- * Whether what these signals hand over is outside content other than a shell command's own
- * output, the taint the shell's question reads. Without the field every signal counts, which asks
- * more, never less.
- */
-export function sawForeignContent(signals: UntrustedSignals): boolean {
-  if (signals.conversationSawForeign !== undefined) return signals.conversationSawForeign;
-  return deriveTurnUntrusted(signals);
 }
 
 /**
@@ -80,28 +68,9 @@ export function describeTurnUntrusted(signals: UntrustedSignals): UntrustedCause
 }
 
 /**
- * A trigger's stored cause when the conversation that wrote it took in only its own shell
- * commands' output, nothing from outside (`conversationSawForeign` false, which only the sidecar
- * shell allows). It reads as `conversation` everywhere ({@link storedUntrustedCause}); only the
- * workflow run it schedules reads it as such ({@link storedShellOnly}).
- */
-export const SHELL_ONLY_CAUSE = 'shell-only';
-
-/** What a trigger records about the conversation that wrote it. */
-export type StoredUntrustedCause = UntrustedCause | typeof SHELL_ONLY_CAUSE;
-
-/** Whether a stored cause says the writer took in only its own shell commands' output, and the
- *  shell still runs where that output is bounded (`shellOutputBounded`): a mark written in the
- *  sidecar reads as outside content once the instance runs its shell anywhere else. */
-export function storedShellOnly(value: string | null | undefined, bounded: boolean): boolean {
-  return value === SHELL_ONLY_CAUSE && bounded;
-}
-
-/**
  * Read a cause stored as text back into an {@link UntrustedCause}. Absent means the writer had
  * taken in nothing (`none`). Any other value that is not a known cause reads as `conversation`:
- * a stored record of taint is never weakened by a spelling this reader does not know. That
- * includes {@link SHELL_ONLY_CAUSE}.
+ * a stored record of taint is never weakened by a spelling this reader does not know.
  */
 export function storedUntrustedCause(value: string | null | undefined): UntrustedCause {
   if (value === undefined || value === null || value === '' || value === 'none') return 'none';

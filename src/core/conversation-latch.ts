@@ -28,9 +28,6 @@ export interface ConversationLatchSink {
 
 export class ConversationLatch {
   private _set = false;
-  /** Whether what set it in this process was outside content, not only a shell command's own
-   *  output (`Agent.conversationSawForeign`). Held in memory only: the stored record does not say. */
-  private _foreign = false;
 
   private constructor(
     readonly threadId: string | undefined,
@@ -46,35 +43,17 @@ export class ConversationLatch {
     return new ConversationLatch(threadId, sink);
   }
 
-  /** Record it: the thread's next message is written with the record, or not at all. `foreign`:
-   *  what was read is outside content, not only a shell command's own output. */
-  set(foreign = true): void {
-    if (foreign) this._foreign = true;
+  /** Record it: the thread's next message is written with the record, or not at all. */
+  set(): void {
     if (this._set) return;
-    // A record the thread already held was set by an earlier session or process, with content
-    // this process cannot know: it counts as outside content. So does one that cannot be read.
-    if (!this._foreign && this._stored()) this._foreign = true;
     this._set = true;
     if (this.threadId === undefined || this._sink === undefined) return;
     this._sink.armReadOutside(this.threadId);
   }
 
-  /**
-   * Whether what was read counts as outside content. Only a record this process set first, and
-   * only with a shell command's own output, says the shell alone: a record the store held before,
-   * or none set here, counts as outside content, as does one set with outside content once.
-   */
-  sawForeign(): boolean {
-    return !this._set || this._foreign;
-  }
-
   /** Whether it is recorded. A record that cannot be read counts as set. */
   isSet(): boolean {
-    return this._set || this._stored();
-  }
-
-  /** Whether the store holds the record. A record that cannot be read counts as held. */
-  private _stored(): boolean {
+    if (this._set) return true;
     if (this.threadId === undefined || this._sink === undefined) return false;
     try {
       return this._sink.readOutside(this.threadId);
