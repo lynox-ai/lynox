@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 const local = (): PlannedTarget[] => [{ key: '/ws/a.md', before: { absent: false, value: 'old' }, after: 'new' }];
-// Planned in a chat: the owner's own watches it (`ownerWatching`); a mandate's ignores the flag.
+// Planned in a chat: the owner's own, signed in by cookie, sets `ownerWatching`; a mandate's ignores it.
 const plan = (principal: RequestPrincipal): string =>
   ledger.recordDryRun({ createdBy: 't', principal, ownerWatching: true, targetSystem: 'workspace', scope: 'w', targets: local() }).id;
 const runs = (): Array<{ id: string; principal: string; mandate_id: string | null }> =>
@@ -155,7 +155,7 @@ describe('the cap of unapproved runs', () => {
   });
 });
 
-// Only the owner's own chat, which the owner watches, clears others' previews over the cap
+// Only the owner's own chat, signed in by cookie, clears others' previews over the cap
 // (`ownerWatching`). Anything else the owner plans (a workflow step, a task, a spawned child; any
 // planning that does not say so) can be steered by what it read before: it drops only runs already
 // given up, and is refused when those are too few.

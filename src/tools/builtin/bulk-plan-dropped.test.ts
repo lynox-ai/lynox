@@ -23,7 +23,7 @@ let engineDb: EngineDb;
 let ledger: BulkLedger;
 
 function agent(): IAgent {
-  // The owner's own chat, which the owner watches: its planning may drop others' runs over the cap.
+  // The owner's own chat, signed in by cookie: its planning may drop others' runs over the cap.
   return { toolContext: { bulkLedger: ledger }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL, ownerWatching: true } as unknown as IAgent;
 }
 

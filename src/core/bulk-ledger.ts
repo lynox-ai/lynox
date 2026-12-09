@@ -3334,8 +3334,8 @@ export class BulkLedger {
           grantsCell(t.beforeGrants), grantsCell(t.writeGrants),
         );
       });
-      // An undo is the owner's, planned on the owner's own route. Where the owner's cookie
-      // chat plans it (the web UI), the owner's rule, over all planners; otherwise (a token) only
+      // An undo is the owner's, planned on the owner's own route. Where the owner plans it
+      // signed in by cookie (the web UI), the owner's rule, over all planners; otherwise (a token) only
       // runs already given up go, and runs over the cap stay rather than lose a preview nobody
       // gave up. The undo itself is not an apply run and does not count.
       if (params.ownerWatching === true) this.pruneUnapproved(OWNER_PRINCIPAL, 0, null, false);

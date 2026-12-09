@@ -12197,7 +12197,7 @@ export class LynoxHTTPApi {
       // An undo is itself an unattended external write: an owner's act (§3.13 E6).
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      // Only the owner in the web UI watches it: a token's undo drops no preview nobody gave up.
+      // Only the owner signed in by cookie (the web UI) counts: a token's undo drops no preview nobody gave up.
       const out = ledger.planUndo(params['id']!, { ownerWatching: this._ownerWatches(req) });
       if (!out.ok) { refuse(res, out.reason); return; }
       // A previewed undo run: approving it is the second approval (§3.5).
