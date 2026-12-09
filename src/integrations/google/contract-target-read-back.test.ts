@@ -40,6 +40,8 @@ const SPREADSHEET = 'application/vnd.google-apps.spreadsheet';
 let drive: { status: number; body: Record<string, unknown> | string } = { status: 200, body: {} };
 /** What Drive answers for the file's revisions at the moment of the write. */
 let revisions: { status: number; body: Record<string, unknown> } = { status: 200, body: {} };
+/** Set by a test: Drive does not answer the file's read until the request is aborted. */
+let driveHangs = false;
 const unpublished = (): { status: number; body: Record<string, unknown> } => ({ status: 200, body: { revisions: [{ id: '1', published: false }] } });
 const ownPrivate = (): { status: number; body: Record<string, unknown> } => ({ status: 200, body: { id: SHEET, name: 'Plan', mimeType: SPREADSHEET, ownedByMe: true, shared: false } });
 
@@ -51,6 +53,13 @@ vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Re
   const method = init?.method ?? 'GET';
   sent.push({ method, url });
   if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('/revisions?')) return json(revisions.body, revisions.status);
+  if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('ownedByMe') && driveHangs) {
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted === true) { reject(new Error('aborted')); return; }
+      signal?.addEventListener('abort', () => { reject(new Error('aborted')); }, { once: true });
+    });
+  }
   if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('ownedByMe')) {
     return typeof drive.body === 'string' ? new Response(drive.body, { status: drive.status }) : json(drive.body, drive.status);
   }
@@ -65,7 +74,7 @@ vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Re
 
 const ENV = 'LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS';
 let savedEnv: string | undefined;
-beforeEach(() => { sent.length = 0; drive = ownPrivate(); revisions = unpublished(); savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
+beforeEach(() => { sent.length = 0; drive = ownPrivate(); revisions = unpublished(); driveHangs = false; savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
 afterEach(() => { if (savedEnv === undefined) delete process.env[ENV]; else process.env[ENV] = savedEnv; });
 
 function auth(): GoogleAuth {
@@ -109,6 +118,30 @@ async function afterRead(over: Record<string, unknown> = {}): Promise<Agent> {
   expect(agent.conversationSawUntrusted).toBe(true);
   return agent;
 }
+
+describe('the check before a lifted write, stopped while Google has not answered', () => {
+  it('the stop aborts the request in flight: the check ends without an answer, and nothing more is read', async () => {
+    driveHangs = true;
+    const tool = createSheetsTool(() => auth()) as unknown as ToolEntry;
+    const stop = new AbortController();
+    const from = sent.length;
+    const answer = tool.targetPrivateNow!({ kind: 'document', value: SHEET }, stop.signal);
+    await vi.waitFor(() => { expect(driveReadsSince(from)).toBe(1); });
+    stop.abort();
+    // The agent takes a check that throws as not private (`_liftedTargetPrivateNow`).
+    await expect(answer).rejects.toThrow();
+    expect(sent.slice(from).filter((r) => r.url.includes('/revisions?'))).toEqual([]);
+  });
+
+  it('a run already stopped reads nothing, not even a token', async () => {
+    const a = auth();
+    const tool = createSheetsTool(() => a) as unknown as ToolEntry;
+    const from = sent.length;
+    await expect(tool.targetPrivateNow!({ kind: 'document', value: SHEET }, AbortSignal.abort())).rejects.toThrow('stopped');
+    expect(a.getAccessToken).not.toHaveBeenCalled();
+    expect(sent.slice(from)).toEqual([]);
+  });
+});
 
 describe('a reviewed workflow that reads its fixed spreadsheet and writes it back, nobody watching', () => {
   it.each([

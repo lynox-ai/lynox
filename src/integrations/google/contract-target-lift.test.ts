@@ -57,9 +57,11 @@ const order: string[] = [];
 let calendarSharedNow = false;
 /** Set by a test: the spreadsheet was shared with someone after the grant was accepted. */
 let sheetSharedNow = false;
+/** Set by a test: stopped once Google has answered the last check, before the write. */
+let stopAfterChecks: AbortController | undefined;
 function privateCheck(url: string): Response | undefined {
   const ok = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
-  if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('/revisions?')) { checks.push(url); return ok({ revisions: [{ id: '1', published: false }] }); }
+  if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('/revisions?')) { checks.push(url); stopAfterChecks?.abort(); return ok({ revisions: [{ id: '1', published: false }] }); }
   if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('ownedByMe')) {
     checks.push(url);
     const id = decodeURIComponent(url.slice('https://www.googleapis.com/drive/v3/files/'.length).split('?')[0]!);
@@ -91,7 +93,7 @@ vi.stubGlobal('fetch', mockFetch);
 
 const ENV = 'LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS';
 let savedEnv: string | undefined;
-beforeEach(() => { sent.length = 0; checks.length = 0; order.length = 0; calendarSharedNow = false; sheetSharedNow = false; savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
+beforeEach(() => { sent.length = 0; checks.length = 0; order.length = 0; calendarSharedNow = false; sheetSharedNow = false; stopAfterChecks = undefined; savedEnv = process.env[ENV]; process.env[ENV] = '1'; });
 afterEach(() => { if (savedEnv === undefined) delete process.env[ENV]; else process.env[ENV] = savedEnv; });
 
 function auth(): GoogleAuth {
@@ -214,6 +216,16 @@ describe('a Sheets write to a fixed contract target in the workflow run', () => 
     const result = await call(agent, 'google_sheets', write(SHEET));
     expect(result.is_error).toBe(true);
     expect(checks).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it('a run stopped after Google answered that the file is private is not lifted: blocked, and nothing is sent', async () => {
+    const agent = runAgent(runContract);
+    stopAfterChecks = new AbortController();
+    (agent as unknown as { abortController: AbortController }).abortController = stopAfterChecks;
+    const result = await call(agent, 'google_sheets', write(SHEET));
+    expect(checks).toHaveLength(2);
+    expect(result.is_error).toBe(true);
     expect(sent).toEqual([]);
   });
 

@@ -81,6 +81,8 @@ interface AclRule { role?: unknown; scope?: { type?: unknown; value?: unknown } 
  * named by its place in the list.
  */
 export async function resolveContractTargets(auth: GoogleAuth, targets: ContractTargets, fetchImpl?: TargetFetch, stop?: AbortSignal): Promise<TargetResolution> {
+  // A run already stopped reads nothing, not even a token refresh.
+  if (stop?.aborted === true) throw new Error('stopped');
   const read = fetchImpl ?? await authorised(auth, stop);
   // A stopped run reads nothing more: the next request throws, and so does one in flight.
   const get: TargetFetch = (url, init) => (stop?.aborted === true ? Promise.reject(new Error('stopped')) : read(url, init));
