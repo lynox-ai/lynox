@@ -29,11 +29,11 @@ on:
 permissions:
   contents: read
 
-# One run per pull request (or pushed commit): a newer event cancels the older run, so an older
-# result for another base cannot land after the current one.
+# One run at a time per pull request (or pushed commit): a newer event waits for the running one,
+# so the result of the current base lands last. Nothing is cancelled.
 concurrency:
   group: symlink-guard-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   symlink-guard:
@@ -47,20 +47,33 @@ jobs:
           # The token is not needed after the checkout; it does not stay in .git/config.
           persist-credentials: false
 
-      # The script is read from the pull request's BASE commit (the tip of main it targets), not
-      # from the branch, when the base has one: a pull request cannot swap the script unnoticed. It
-      # CAN edit this step, because a pull_request run takes the workflow from the pull request — a
-      # reviewer has to see that. The script imports nothing, so the one file is enough.
+      # The script is read from main's tip for a pull request, whatever its base, and from the
+      # previous tip for a push to main, not from the branch: a pull request cannot swap the script
+      # unnoticed. It CAN edit this step, because a pull_request run takes the workflow from the
+      # pull request — a reviewer has to see that. Until main holds the script, the checked-out one
+      # runs. The script imports nothing, so the one file is enough.
       - name: Check the commits this pull request or push adds
         # Via env, not interpolated into the command line.
         env:
+          EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          if git cat-file -e "$BASE_SHA:scripts/symlink-guard.mjs" 2>/dev/null; then
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            echo "symlink-guard: the base commit is not in this checkout; nothing was read" >&2
+            exit 2
+          fi
+          if [ "$EVENT" = "pull_request" ]; then
+            git fetch --quiet --no-tags origin main
+            source="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+          else
+            source="$BASE_SHA"
+          fi
+          listed="$(git ls-tree "$source" -- scripts/symlink-guard.mjs)"
+          if [ -n "$listed" ]; then
             guard="$RUNNER_TEMP/symlink-guard.mjs"
-            git show "$BASE_SHA:scripts/symlink-guard.mjs" > "$guard"
+            git show "$source:scripts/symlink-guard.mjs" > "$guard"
             node "$guard" check "$BASE_SHA" "$HEAD_SHA"
           else
             node scripts/symlink-guard.mjs check "$BASE_SHA" "$HEAD_SHA"

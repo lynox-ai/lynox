@@ -55,7 +55,9 @@ export function linkProblem(target) {
 }
 
 function git(args) {
-  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  // git's own error output is captured, not passed to the log: only the first line of the error
+  // is printed (`main`).
+  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 /** The links a `diff-tree -r -z --no-renames` output adds or changes: path → blob. */
@@ -134,7 +136,7 @@ function main() {
     process.exit(2);
   }
   for (const f of result.found) {
-    console.error(`symlink-guard: ${f.commit.slice(0, 12)} adds or changes the link ${shownPath(f.path)} with ${PROBLEM_WORDS[f.problem]}. Remove that path from the commit with git rm --cached; a link to node_modules belongs in no commit.`);
+    console.error(`symlink-guard: ${f.commit.slice(0, 12)} adds or changes the link ${shownPath(f.path)} with ${PROBLEM_WORDS[f.problem]}. Rewrite the commit that adds it (git rm --cached, then amend or squash): a link removed by a later commit is still in the history. A link to node_modules belongs in no commit.`);
   }
   if (result.found.length > 0) process.exit(1);
   console.log(`symlink-guard: clean — ${result.commits} commit(s) read, no link whose target is absolute, climbs or holds unusual characters.`);
