@@ -190,6 +190,9 @@ function invalidFor(read: ExternalRead): BulkInvalidReason | null {
   }
 }
 
+/** The answers to a metafield definition read after which the run may go on once the store answers. */
+const DEFINITION_READ_PASSES: ReadonlySet<ExternalRead['kind']> = new Set(['graphql_error', 'not_found', 'not_json']);
+
 /** The halt a read forces on the whole run, or null. Nothing past it would be sent
  *  any differently, so the first one stops the run instead of collecting N of them. */
 function haltFor(read: ExternalRead): BulkHaltReason | null {
@@ -659,9 +662,10 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         }
         const stop = haltFor(read);
         if (stop !== null) return halt(stop);
-        // Only a clear answer without a fitting definition is final; any other answer says nothing
-        // about the definition, and the run can go on once the store answers.
-        if (read.kind !== 'ok') return halt(BULK_HALT_REASONS.unavailable);
+        // Only a clear answer without a fitting definition is final as such. An error the store may
+        // answer otherwise next time halts until it does; an answer no read of a definition may take
+        // (a redirect, a refusal, a value like a key, one too large) is outside the run's contract.
+        if (read.kind !== 'ok') return halt(DEFINITION_READ_PASSES.has(read.kind) ? BULK_HALT_REASONS.unavailable : BULK_HALT_REASONS.contract);
         const binding = shopifyMetafieldDefinitionOf(read.value, key);
         if (binding === null) return halt(BULK_HALT_REASONS.metafieldDefinitionRefused);
         bindings.push(binding);

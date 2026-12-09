@@ -260,12 +260,13 @@ describe('a metafield run in the ledger', () => {
     });
   });
 
-  it('writes no target whose digest it did not read, and names it as one without a guard', () => {
+  it('writes no target whose digest it did not read, and does not list it as one to count as a conflict', () => {
     const id = listed(AFTER, { 'metafield:custom.material': DIGEST_B });
     expect(ledger.bindMetafieldTypes(id, BINDINGS)).toBe(true);
     const apply = ledger.shopifyApplyOf(id)!;
     expect(apply.writes).toEqual([]);
-    expect(apply.metafields!.unguarded).toEqual([product(1), product(2)]);
+    // Only an undo lists a target without a digest as unguarded; a run of its own halts at it (contract).
+    expect(apply.metafields!.unguarded).toEqual([]);
   });
 
   it('writes no field the binding does not hold', () => {

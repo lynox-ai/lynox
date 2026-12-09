@@ -315,6 +315,18 @@ describe('previewing a metafield run', () => {
     expect(ledger.metafieldTypesOf(id)).toEqual({ delivery_date: 'date', material: 'single_line_text_field' });
   });
 
+  it.each([
+    ['a redirect', (): Response => new Response(null, { status: 302, headers: { Location: 'https://elsewhere.example/' } })],
+    ['a refusal', (): Response => new Response('bad request', { status: 400 })],
+  ])('stops, outside the run\'s contract, when the store answers a definition read with %s', async (_name, answer) => {
+    fill();
+    s.answer = (query) => query.includes('metafieldDefinitions') ? answer() : null;
+    const id = startedList();
+    expect((await runBulkPreview(id, deps())).status).toBe('halted');
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.contract);
+    expect(ledger.metafieldTypesOf(id)).toBeNull();
+  });
+
   it('makes a product that is gone invalid, and reads the others', async () => {
     fill();
     const id = startedList();
@@ -509,10 +521,13 @@ describe('applying a metafield run, and taking it back', () => {
     await apply(id);
     s.answer = undefined;
     expect(ledger.getStatus(id)).toMatchObject({ applied: 2 });
-    await undone(id);
+    const undo = await undone(id);
     expect(mutations().filter((m) => m.variables['o'] === product(20))).toEqual([]);
     expect(stored(20)).toEqual({ material: 'Wool', delivery_date: '2026-12-24' });
     expect(stored(10)).toEqual({ material: 'Cotton' });
+    // One conflict, and the undo is not halted for it.
+    expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1, applied: 1 });
+    expect(ledger.getStatus(undo)!.haltReason).not.toBe(BULK_HALT_REASONS.contract);
   });
 
   it('takes a removal answer that names other fields than it asked to remove as no clear answer', async () => {
@@ -522,6 +537,31 @@ describe('applying a metafield run, and taking it back', () => {
       : null;
     const undo = await undone(id);
     expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, sentUnknown: 1 });
+  });
+
+  it('takes a removal answer that names the right fields in another order than sent as no clear answer', async () => {
+    const id = await written();
+    s.products.get(20)!.metafields.clear();
+    s.products.get(20)!.metafields.set('delivery_date', { value: '2026-12-24', digest: digestOf('2026-12-24') });
+    s.products.get(20)!.metafields.set('material', { value: 'Wool', digest: digestOf('Wool') });
+    // Product 20 had neither field before the run: its undo removes both, sorted delivery_date, material.
+    s.answer = (query, variables) => query.includes('metafieldsDelete') && variables['o'] === product(20)
+      ? new Response(JSON.stringify({ data: { metafieldsDelete: { deletedMetafields: [
+        { ownerId: product(20), namespace: 'custom', key: 'material' }, { ownerId: product(20), namespace: 'custom', key: 'delivery_date' },
+      ], userErrors: [] } } }), { status: 200 })
+      : null;
+    const undo = await undone(id);
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, sentUnknown: 1 });
+  });
+
+  it('halts the pass, and blames no product, when a definition read is rate limited twice in a row', async () => {
+    fill();
+    const id = await previewed();
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.answer = (query) => query.includes('metafieldDefinitions') ? new Response('slow down', { status: 429, headers: { 'Retry-After': '1' } }) : null;
+    await apply(id);
+    expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.unavailable, conflicts: 0, failed: 0, applied: 0 });
+    expect(mutations()).toEqual([]);
   });
 
   it('leaves a target whose set the store refused after its removal went through as one to check by hand, and a resume as a conflict', async () => {

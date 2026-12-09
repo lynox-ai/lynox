@@ -2652,7 +2652,9 @@ export class BulkLedger {
    * of the fields that were empty before. Null for a run without a binding (fail-closed). A
    * target whose row a write cannot be built from — a field not bound, a digest not known, an
    * empty value on a run that is not an undo — is left out, like a write the markup check
-   * refuses: no grant is minted for it, and the apply halts at it (`contract`).
+   * refuses: no grant is minted for it, and the apply halts at it (`contract`). The one exception
+   * is an undo target whose source write was not read back: no digest guards a write there, and
+   * it is listed as `unguarded`, which the apply counts as a conflict.
    */
   private shopifyMetafieldApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields: { fields: string[]; unguarded: string[] } } | null {
     const types = this.metafieldTypesOfRow(run);
@@ -2682,7 +2684,7 @@ export class BulkLedger {
         if (mk === null || !Object.hasOwn(types, mk)) fits = false;
         else if (value === null && run.kind === 'undo') removed[field] = null;
         else if (typeof value === 'string' && value !== '' && Object.hasOwn(digests, field)) set[field] = value;
-        else if (typeof value === 'string' && value !== '') noDigest = true;
+        else if (typeof value === 'string' && value !== '' && run.kind === 'undo') noDigest = true;
         else fits = false;
       }
       if (!fits) continue;
