@@ -53,8 +53,9 @@ import { Agent } from './agent.js';
 import { suggestFollowUpsTool } from '../tools/builtin/suggest-follow-ups.js';
 import {
   FOLLOW_UP_EXCERPT_CHARS, FOLLOW_UP_MAX_TASK_CHARS, FOLLOW_UP_MAX_LABEL_CHARS, FOLLOW_UP_MAX_SUGGESTIONS,
-  FOLLOW_UP_FALLBACK_MAX_TOKENS,
+  FOLLOW_UP_FALLBACK_MAX_TOKENS, FOLLOW_UP_FALLBACK_SYSTEM, FOLLOW_UP_FALLBACK_BULK_OFF,
 } from './follow-up-fallback.js';
+import { bulkPlanTool } from '../tools/builtin/bulk.js';
 import type { StreamEvent } from '../types/index.js';
 import { ForcedToolNotCalledError, forcedToolMissCounts, forcedToolCutOffCounts } from './llm-wire-rules.js';
 import { REASONING_SUPPRESSION_MAX_TOKENS } from './openai-adapter.js';
@@ -199,6 +200,17 @@ describe('follow-up recovery — the call it makes', () => {
     const body = reply.mock.calls[0]![0] as Record<string, unknown>;
     expect(body['tool_choice']).toEqual({ type: 'tool', name: 'suggest_follow_ups' });
     expect((body['tools'] as unknown[]).length).toBe(1);
+  });
+
+  it('tells the helper to offer no bulk run while bulk runs are off, and says nothing of them while they are on', async () => {
+    const off = makeAgent();
+    await off.inner._recoverFollowUps(ANSWER);
+    expect((off.reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM + FOLLOW_UP_FALLBACK_BULK_OFF);
+
+    const on = makeAgent();
+    on.inner.tools = [suggestFollowUpsTool, bulkPlanTool];
+    await on.inner._recoverFollowUps(ANSWER);
+    expect((on.reply.mock.calls[0]![0] as Record<string, unknown>)['system']).toBe(FOLLOW_UP_FALLBACK_SYSTEM);
   });
 
   it('sends an EXCERPT, not the run context — this is what keeps recovery cheap', async () => {

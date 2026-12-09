@@ -162,7 +162,7 @@
 			{#if loading}
 				<p class="text-text-subtle text-sm">{t('common.loading')}</p>
 			{:else if runs.length === 0 && runsRead && runsOff}
-				<p class="text-sm text-text-muted py-6 text-center" data-testid="bulk-off">{#each bulkTemplateParts(t('bulk.off'), ['settings'], {}) as part, i (i)}{#if 'text' in part}{part.text}{:else}<a href="/app/settings/policy-tools" class="text-accent-text underline">{t('bulk.off.settings')}</a>{/if}{/each}</p>
+				<p class="text-sm text-text-muted py-6 text-center" data-testid="bulk-off">{#if mandate}{t('bulk.off_mandate')}{:else}{#each bulkTemplateParts(t('bulk.off'), ['settings'], {}) as part, i (i)}{#if 'text' in part}{part.text}{:else}<a href="/app/settings/policy-tools" class="text-accent-text underline">{t('bulk.off.settings')}</a>{/if}{/each}{/if}</p>
 			{:else if runs.length === 0 && runsRead}
 				<p class="text-sm text-text-subtle py-6 text-center">{t('bulk.empty')}</p>
 			{:else if runs.length === 0}

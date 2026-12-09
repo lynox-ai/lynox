@@ -61,10 +61,13 @@ let targetLimits: number[];
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let locale: ReturnType<typeof getLocale>;
+// Who the server says the session is (`/api/config`): the owner, unless a test sets otherwise.
+let viewer: 'owner' | 'mandate';
 
 beforeEach(() => {
 	locale = getLocale();
 	setLocale('de');
+	viewer = 'owner';
 	target = document.createElement('div');
 	document.body.appendChild(target);
 	resetSettingsViewer();
@@ -86,7 +89,7 @@ beforeEach(() => {
 				? new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
 				: new Response(JSON.stringify({ error: 'Too many requests' }), { status: a, headers: { 'Content-Type': 'application/json', 'Retry-After': '4' } });
 		};
-		if (u.endsWith('/config')) return reply(200, { managed: true, viewer: 'owner' });
+		if (u.endsWith('/config')) return reply(200, { managed: true, viewer });
 		if (u.endsWith('/bulk/runs')) {
 			if (holdRuns) return new Promise<Response>((res, rej) => heldRuns.push((a) => { try { res(reply(a, { runs: listed })); } catch (e) { rej(e); } }));
 			return reply(answers.runs, { runs: listed });
@@ -345,6 +348,22 @@ describe('the run list on an instance where bulk runs are off', () => {
 		await renderList();
 		expect(off()?.textContent).toBe(OFF_EN);
 		expect(off()?.querySelector('a')?.textContent).toBe('Settings → Bulk runs');
+	});
+
+	it('tells a mandate to ask the owner, without the link to a page it does not see', async () => {
+		viewer = 'mandate';
+		answers.runs = 404;
+		await renderList();
+		expect(off()?.textContent).toBe('Massenläufe sind auf dieser Instanz aus. Ein Massenlauf ändert viele Einträge auf einmal und wird darum eigens freigeschaltet. Wende dich dafür an den Inhaber dieser Instanz.');
+		expect(off()?.querySelector('a')).toBeNull();
+	});
+
+	it('tells a mandate in English too', async () => {
+		setLocale('en');
+		viewer = 'mandate';
+		answers.runs = 404;
+		await renderList();
+		expect(off()?.textContent).toBe('Bulk runs are off on this instance. A bulk run changes many entries at once, so it is switched on separately. Ask the owner of this instance about it.');
 	});
 
 	it('says there are no runs yet, not that they are off, when the list is read empty', async () => {

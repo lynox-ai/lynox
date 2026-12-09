@@ -109,13 +109,18 @@ export function buildFollowUpExcerpt(question: string, answer: string): string {
  * (`scripts/model-fitness/replay.ts`), so the replay measures the request the agent sends.
  * The caller adds the model, `max_tokens` and the forced `tool_choice`.
  */
-export function buildFollowUpRequest(question: string, answer: string, tool: BetaTool): {
+/** The fallback's rule while bulk runs are off: its six lines know nothing of the instance, and
+ *  the chip it would write after an answer about bulk runs offers to start one. */
+export const FOLLOW_UP_FALLBACK_BULK_OFF =
+  '\n- Bulk runs ("Massenläufe") are off on this instance: suggest no chip that offers, plans, starts or switches on a bulk run.';
+
+export function buildFollowUpRequest(question: string, answer: string, tool: BetaTool, opts: { bulkRunsOff?: boolean } = {}): {
   system: string;
   messages: Array<{ role: 'user'; content: string }>;
   tools: BetaTool[];
 } {
   return {
-    system: FOLLOW_UP_FALLBACK_SYSTEM,
+    system: FOLLOW_UP_FALLBACK_SYSTEM + (opts.bulkRunsOff === true ? FOLLOW_UP_FALLBACK_BULK_OFF : ''),
     messages: [{ role: 'user', content: buildFollowUpExcerpt(question, answer) }],
     tools: [tool],
   };

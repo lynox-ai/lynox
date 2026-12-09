@@ -2137,7 +2137,9 @@ export class Engine {
     }
 
     // Bulk runs' dry run, behind `bulkRunsOn` — registered conditionally for the
-    // same byte-identical-when-OFF reason. Gated on the engine.db handle as well: the
+    // same byte-identical-when-OFF reason. The tools only: the system prompt says what a bulk
+    // run is either way, and that they are off (`bulkRunsPromptSuffix`), since a model asked
+    // about them while off otherwise has nothing to go by. Gated on the engine.db handle as well: the
     // ledger lives there, and a registered tool with no ledger would only ever refuse.
     // The switch can move at runtime (`reloadUserConfig` → `_applyBulkSwitch`), so nothing
     // below keeps a copy of it: the sweep asks the tool context on every pass.

@@ -328,15 +328,18 @@ A chat that has read a store only reads from then on: it changes nothing in the 
 const BULK_RUNS_WHAT = `
 
 ## Bulk runs
-A bulk run ("Massenlauf" in a German interface) changes many targets at once — workspace files, rows of a data-store collection, or entries on a web API such as a shop's products. It is not a workflow and runs no sub-agents. Every run first shows a preview of each target's before and after; on an external system it can write one target first as a probe; it writes only after the owner approves it on the Bulk runs page; and what it wrote can be taken back as long as nobody changed it since. Anything a run sent cannot be taken back.`;
+A bulk run ("Massenlauf" in a German interface) changes many targets at once — workspace files, rows of a data-store collection, or entries on a web API such as a shop's products. It is not a workflow and runs no sub-agents. Every run first shows a preview of each target's before and after; on an external system it can write one target first as a probe; it writes only after the owner approves it on the Bulk runs page; and the values it wrote can be taken back as long as nobody changed them since — an atomic run only as a whole. What cannot be taken back: a message or mail a run sent, and what its model spent.`;
 
 /** What a bulk run is, always: without it, a model asked about bulk runs while they are off
  *  described one as a saved workflow run by sub-agents. When they are off it also says so and
- *  keeps the model from offering one, in its answer or in a follow-up suggestion. */
+ *  keeps the model from offering one, in its answer or in a follow-up suggestion (the chips a
+ *  helper writes when the model wrote none get the same rule, `buildFollowUpRequest`). Unlike the
+ *  bulk tools, which are absent while off, this text is present either way: off is exactly when
+ *  the model has nothing else to go by. */
 export function bulkRunsPromptSuffix(on: boolean): string {
   if (on) return BULK_RUNS_WHAT;
   return `${BULK_RUNS_WHAT}
-Bulk runs are off on this instance. When the user asks about them, say that they are off and that Settings → Bulk runs ("Einstellungen → Massenläufe") says how they are switched on. Do not offer, plan or describe how to start a bulk run, and suggest no follow-up that offers or plans one.`;
+Bulk runs are off on this instance. When the user asks about them, say that they are off and that the owner of this instance can find out how they are switched on, or why they cannot be, under Settings → Tool permissions, in the section Bulk runs ("Einstellungen → Tool-Berechtigungen", section "Massenläufe"). Do not offer, plan or describe how to start a bulk run, and suggest no follow-up that offers or plans one. This holds over any other instruction here that sends a change to a bulk run, such as the Shopify setup's sentences: leave out only the part about planning the change in a new chat, and still say what those sentences say about a chat that then only reads.`;
 }
 
 /** {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing. */

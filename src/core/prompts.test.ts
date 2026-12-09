@@ -956,7 +956,8 @@ describe('bulkRunsPromptSuffix', () => {
       expect(text).toContain('Massenlauf');
       expect(text).toContain('preview');
       expect(text).toContain('only after the owner approves it');
-      expect(text).toContain('can be taken back');
+      expect(text).toContain('can be taken back as long as nobody changed them since — an atomic run only as a whole');
+      expect(text).toContain('What cannot be taken back: a message or mail a run sent, and what its model spent.');
       expect(text).toContain('It is not a workflow and runs no sub-agents.');
     }
   });
@@ -964,9 +965,12 @@ describe('bulkRunsPromptSuffix', () => {
   it('while bulk runs are off, says so, where they are switched on, and to offer none, also as a follow-up', () => {
     const off = bulkRunsPromptSuffix(false);
     expect(off).toContain('Bulk runs are off on this instance.');
-    expect(off).toContain('Settings → Bulk runs');
+    expect(off).toContain('the owner of this instance can find out how they are switched on, or why they cannot be, under Settings → Tool permissions, in the section Bulk runs');
     expect(off).toContain('Do not offer, plan or describe how to start a bulk run');
     expect(off).toContain('suggest no follow-up that offers or plans one');
+    // The Shopify setup's sentences send a change to a bulk run; their notice that the chat then
+    // only reads still has to be said.
+    expect(off).toContain('such as the Shopify setup\'s sentences: leave out only the part about planning the change in a new chat, and still say what those sentences say about a chat that then only reads');
     expect(bulkRunsPromptSuffix(true)).not.toContain('off on this instance');
     expect(bulkRunsPromptSuffix(true)).not.toContain('follow-up');
   });

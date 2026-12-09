@@ -373,6 +373,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.system.data_store': { de: 'Datenspeicher', en: 'Data store' },
 	'bulk.empty': { de: 'Noch keine Massenläufe.', en: 'No bulk runs yet.' },
 	'bulk.off': { de: 'Massenläufe sind auf dieser Instanz aus. Ein Massenlauf ändert viele Einträge auf einmal und wird darum eigens freigeschaltet. Wie, steht unter {settings}.', en: 'Bulk runs are off on this instance. A bulk run changes many entries at once, so it is switched on separately. {settings} says how.' },
+	'bulk.off_mandate': { de: 'Massenläufe sind auf dieser Instanz aus. Ein Massenlauf ändert viele Einträge auf einmal und wird darum eigens freigeschaltet. Wende dich dafür an den Inhaber dieser Instanz.', en: 'Bulk runs are off on this instance. A bulk run changes many entries at once, so it is switched on separately. Ask the owner of this instance about it.' },
 	'bulk.off.settings': { de: 'Einstellungen → Massenläufe', en: 'Settings → Bulk runs' },
 	'bulk.merges.title': { de: 'Zusammengeführte Kontakte', en: 'Merged contacts' },
 	'bulk.merges.intro': { de: 'Zurücknehmen lässt sich nur die jüngste Zusammenführung zweier Kontakte.', en: 'Only the latest merge of two contacts can be taken back.' },
