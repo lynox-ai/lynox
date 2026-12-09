@@ -91,9 +91,9 @@ export const rememberTool: ToolEntry<RememberInput> = {
       'business or a change to the business that is complete, not the results of a run. ' +
       'Do not record what the operator said should not be remembered. When they said that nothing should be, do not call ' +
       'this tool until the operator themselves says otherwise. When you confirm that, promise only that you will not ' +
-      'record it yourself, that later messages in this chat can still be picked up for memory, and that the chat\'s ' +
-      'private mode ("Privat-Modus" in German) is what keeps this chat out of memory for certain (switching it on also ' +
-      'removes what only this chat had stored). ' +
+      'record it yourself. Say also that later messages in this chat can still be picked up for memory, and that the ' +
+      'chat\'s private mode ("Privat-Modus" in German) is what keeps this chat out of memory for certain (switching it ' +
+      'on also removes what only this chat had stored). ' +
       'Record a durable fact before you finish the turn.',
     eager_input_streaming: true,
     input_schema: {
