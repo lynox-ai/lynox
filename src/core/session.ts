@@ -3668,20 +3668,24 @@ export function generateThreadTitle(taskText: string): string {
   // Strip engine framing that isn't the user's words: the loaded-context preamble
   // (context-opened chats) and onboarding prompts. stripLoadedContext no-ops when
   // there is no preamble.
-  let title = stripLoadedContext(taskText).replace(/^\[ONBOARDING \d+\/\d+\][\s\S]*?\n\n/i, '');
+  const text = stripLoadedContext(taskText).replace(/^\[ONBOARDING \d+\/\d+\][\s\S]*?\n\n/i, '');
 
-  // Strip markdown, trim, and take first meaningful line. Only the start is read: the title is
-  // one line of at most 80 characters.
-  title = title
-    .slice(0, 2000)
-    .replace(/^#+\s*/gm, '')
-    .replace(/\[[^\]\n]*\]\([^)\n]*\)/g, '')
-    .replace(/[*_`~]/g, '')
-    .trim();
-
-  // Take the first line if multi-line
-  const firstLine = title.split('\n')[0] ?? title;
-  title = firstLine.trim();
+  // The first line that still has words once markdown is stripped. Each line is read only up to
+  // its first 2000 characters, since the title shows at most 80; a link the cut leaves open is
+  // left out like a whole one.
+  let title = '';
+  for (let at = 0; title === '' && at <= text.length;) {
+    const end = text.indexOf('\n', at);
+    const whole = text.slice(at, end === -1 ? text.length : end);
+    const line = whole.slice(0, 2000);
+    let words = line
+      .replace(/^#+\s*/, '')
+      .replace(/\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\([^)\n]*\)/g, '');
+    if (whole.length > line.length) words = words.replace(/\[(?:[^[\]\n]|\[[^[\]\n]*\])*(?:\]\([^)\n]*)?$/, '');
+    title = words.replace(/[*_`~]/g, '').trim();
+    if (end === -1) break;
+    at = end + 1;
+  }
 
   // Cap at 80 chars
   if (title.length > 80) {
