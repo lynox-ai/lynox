@@ -1943,7 +1943,7 @@ export class BulkLedger {
    * Only the titles of `keys` are read: a run holds up to thousands of targets and its keys are
    * stored encrypted, so the rows are walked in order, a title is decrypted only for a key asked
    * for, and the walk stops once every key asked for is found. A key a run held twice gives the
-   * title of its first row by seq.
+   * title of its first row by seq that has one.
    */
   targetTitlesOf(runId: string, keys: ReadonlySet<string>): ReadonlyMap<string, string> {
     const found = new Map<string, string>();
