@@ -942,8 +942,9 @@ async function runSequential(
  *
  * Mirrors `Promise.allSettled` semantics exactly: every item runs to
  * completion (no fast-fail), rejections land as `{status:'rejected'}`, and the
- * caller evaluates halts AFTER the full set settles — so a gate-rejected
- * step's siblings still finish + record (the existing runParallel contract).
+ * caller evaluates halts AFTER the full set settles — so the siblings already
+ * started when a step fails or a gate halts still finish + record. Which of the
+ * items still waiting start at all is `fn`'s decision (runParallel's pool).
  */
 async function mapAllSettledWithConcurrency<T, R>(
   items: readonly T[],
@@ -1039,7 +1040,8 @@ async function runParallel(
     // Under `on_failure: 'stop'` a failed step ends the run, and under any `on_failure` so does a gate
     // that was rejected or expired, so the pool starts none of the steps
     // it still HOLDS — the ones past the first `cap`, which wait for a free worker. Each of them
-    // could write or send after the owner said to stop on failure. The first `cap` start
+    // could write or send after the owner said to stop on failure, or after the owner said no
+    // at a gate (or nobody answered it). The first `cap` start
     // together, as every step of an uncapped phase does, and finish: whether one of them starts
     // must not depend on whether a sibling happened to fail before its first await. Read when a
     // worker takes the step and before executeStep, so a held step does nothing at all. A step
