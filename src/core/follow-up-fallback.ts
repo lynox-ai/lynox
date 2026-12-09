@@ -103,17 +103,19 @@ export function buildFollowUpExcerpt(question: string, answer: string): string {
   return wrapUntrustedData(`QUESTION:\n${q}\n\nANSWER:\n${a}`, 'conversation excerpt');
 }
 
-/**
- * The system, message and tool of the follow-up recovery call, built from the turn's last
- * user text and the answer. One builder for the agent and for the model-fitness replay
- * (`scripts/model-fitness/replay.ts`), so the replay measures the request the agent sends.
- * The caller adds the model, `max_tokens` and the forced `tool_choice`.
- */
 /** The fallback's rule while bulk runs are off: its six lines know nothing of the instance, and
  *  the chip it would write after an answer about bulk runs offers to start one. */
 export const FOLLOW_UP_FALLBACK_BULK_OFF =
   '\n- Bulk runs ("Massenläufe") are off on this instance: suggest no chip that offers, plans, starts or switches on a bulk run.';
 
+/**
+ * The system, message and tool of the follow-up recovery call, built from the turn's last
+ * user text and the answer. One builder for the agent and for the model-fitness replay
+ * (`scripts/model-fitness/replay.ts`). The replay builds it without `bulkRunsOff`, so it
+ * measures the request of an agent whose instance has bulk runs on; with them off the agent
+ * sends the same request plus {@link FOLLOW_UP_FALLBACK_BULK_OFF}'s one line.
+ * The caller adds the model, `max_tokens` and the forced `tool_choice`.
+ */
 export function buildFollowUpRequest(question: string, answer: string, tool: BetaTool, opts: { bulkRunsOff?: boolean } = {}): {
   system: string;
   messages: Array<{ role: 'user'; content: string }>;
