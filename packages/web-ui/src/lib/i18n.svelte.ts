@@ -2386,7 +2386,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.read.bulk_run': { de: 'Stand eines Massenlaufs mit Kosten', en: 'Status of a bulk run with its costs' },
 	'access_trail.read.bulk_run_targets': { de: 'Ziele eines Massenlaufs mit Werten vorher und nachher', en: 'Targets of a bulk run with values before and after' },
 	'access_trail.kind_bulk_read': { de: 'Lesezugriff (Massenlauf)', en: 'Read access (bulk run)' },
-	'access_trail.bulk_read.product': { de: 'Angaben eines Produkts: Titel, Beschreibung, Typ, Hersteller, Status, Tags, SEO-Texte', en: 'Product details: title, description, type, vendor, status, tags, SEO texts' },
+	'access_trail.bulk_read.product': { de: 'Angaben eines Produkts: Titel, Beschreibung, Produkttyp, Anbieter, Status, Tags, SEO-Texte', en: 'Product details: title, description, product type, vendor, status, tags, SEO texts' },
 	'access_trail.bulk_read.media': { de: 'Alt-Text eines Produktbilds', en: 'Alt text of a product image' },
 	'access_trail.bulk_read.products_list': { de: 'Liste der Produkte (nur Kennungen)', en: 'List of products (ids only)' },
 	'access_trail.bulk_read.media_list': { de: 'Liste der Produktmedien (Kennungen und Medientyp)', en: 'List of product media (ids and media type)' },

@@ -829,7 +829,7 @@ const decoded = (s: string): string | undefined => {
 function nameOf(action: string, target: string | null, names: TrailNames, runId?: string): string | undefined {
   if (action === BULK_READ) {
     const key = bulkReadKey(target);
-    return key === undefined || runId === undefined || names.bulkTarget === undefined ? undefined : shownName(names.bulkTarget(runId, key));
+    return key === undefined || runId === undefined ? undefined : shownName(names.bulkTarget?.(runId, key));
   }
   const named = NAMED_READS.get(action);
   if (named === undefined || target === null) return undefined;

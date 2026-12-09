@@ -79,7 +79,7 @@ const mainText = (li: Element | undefined): string => {
 
 // The rows as the engine writes them (`graphqlRead`, bulk-external.ts; `shopifyReadRequest`).
 const WORDS: ReadonlyArray<[string, string, string]> = [
-	[`POST ${GQL} shopify_product_read gid://shopify/Product/7`, 'Angaben eines Produkts: Titel, Beschreibung, Typ, Hersteller, Status, Tags, SEO-Texte', 'Product details: title, description, type, vendor, status, tags, SEO texts'],
+	[`POST ${GQL} shopify_product_read gid://shopify/Product/7`, 'Angaben eines Produkts: Titel, Beschreibung, Produkttyp, Anbieter, Status, Tags, SEO-Texte', 'Product details: title, description, product type, vendor, status, tags, SEO texts'],
 	[`POST ${GQL} shopify_media_read gid://shopify/MediaImage/3`, 'Alt-Text eines Produktbilds', 'Alt text of a product image'],
 	[`POST ${GQL} shopify_products_list id:>0 AND status:"active"`, 'Liste der Produkte (nur Kennungen)', 'List of products (ids only)'],
 	[`POST ${GQL} shopify_media_list id:>0`, 'Liste der Produktmedien (Kennungen und Medientyp)', 'List of product media (ids and media type)'],
@@ -215,8 +215,8 @@ const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
 	id: { de: /Kennungen|eines Produkts|eines Produktbilds/, en: /ids|Product details|of a product image/ },
 	title: { de: /Titel/, en: /title/ },
 	descriptionHtml: { de: /Beschreibung/, en: /description/ },
-	productType: { de: /Typ/, en: /type/ },
-	vendor: { de: /Hersteller/, en: /vendor/ },
+	productType: { de: /Produkttyp/, en: /product type/ },
+	vendor: { de: /Anbieter/, en: /vendor/ },
 	status: { de: /Status/, en: /status/ },
 	tags: { de: /Tags/, en: /tags/ },
 	seo: { de: /SEO-Texte/, en: /SEO texts/ },
