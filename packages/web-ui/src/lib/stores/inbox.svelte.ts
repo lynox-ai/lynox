@@ -305,7 +305,8 @@ export async function undoBulk(bulkId: string, currentZone: InboxBucket): Promis
 		addToast(t('inbox.error_bulk_undo'), 'error');
 		return false;
 	}
-	// Which items the undo touched is not in the answer: no earlier hide's toast undoes any of them.
+	// Which items the undo touched is not in the answer, so every pending hide toast loses its undo,
+	// those of items outside this bulk too: a missing undo is better than one over a restored state.
 	hiddenByToast.clear();
 	// Items that changed since the bulk action stay as they are; say so, with the real numbers.
 	const body = (await res.json().catch(() => ({}))) as { reverted?: unknown; skipped?: unknown };

@@ -160,6 +160,20 @@ describe('hiding one mail', () => {
 		expect(patches, 'after a bulk undo no earlier hide is undone').toEqual([]);
 	});
 
+	it('does not undo a hide of a mail that a bulk undo has just restored', async () => {
+		const { loadInboxItems, setItemAction, toggleBulkSelection, applyBulkAction, undoBulk } = await import('./inbox.svelte.js');
+		await loadInboxItems('requires_user');
+		toggleBulkSelection('m1', ['m1', 'm2']);
+		expect(await applyBulkAction('archived')).not.toBeNull();
+		await setItemAction('m1', 'archived');
+		const hide = toasts.at(-1)!.action!;
+		expect(await undoBulk('b1', 'requires_user')).toBe(true);
+		patches.length = 0;
+		hide.handler();
+		await new Promise((r) => setTimeout(r, 20));
+		expect(patches, 'the state the bulk undo restored stays').toEqual([]);
+	});
+
 	it('shows no hide confirmation for other actions', async () => {
 		const { loadInboxItems, setItemAction } = await import('./inbox.svelte.js');
 		await loadInboxItems('requires_user');
