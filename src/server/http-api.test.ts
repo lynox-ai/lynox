@@ -16690,7 +16690,8 @@ describe('LynoxHTTPApi', () => {
         const res = await jsonFetch('/api/bulk/runs/u1/undo', { method: 'POST' });
         expect(res.status).toBe(409);
         expect(JSON.stringify(await res.json())).toContain('This run was undone before lynox kept the phase a run had before its undo, so it cannot be reapplied. Nothing was written. To write its values again, plan a new bulk run with the same targets and values; it needs its own approval.');
-        expect(spy).toHaveBeenCalledWith('u1');
+        // Not the web UI's cookie: the undo is planned as one the owner does not watch.
+        expect(spy).toHaveBeenCalledWith('u1', { ownerWatching: false });
       } finally {
         spy.mockRestore();
       }

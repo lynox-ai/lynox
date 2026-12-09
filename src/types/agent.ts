@@ -404,6 +404,10 @@ export interface IAgent {
   /** What this run files with when nobody watches it (`approval-filing.ts`). Set by its runner,
    *  inherited by its children; never set in an attended session. */
   readonly approvalFiling?: import('../core/approval-filing.js').ApprovalFilingContext | undefined;
+  /** True only while the owner's own chat runs this agent and the owner watches it: set by the
+   *  chat route through its session, never inherited by a child, a workflow step or a task. Absent
+   *  reads as not watched, so a run that forgets it stays on the narrower rule (`bulk_plan`). */
+  readonly ownerWatching?: boolean | undefined;
   /** File a mail for the owner's approval from a handler's consent step. Refuses unless the
    *  danger check marked the current call slot `filing`. */
   fileApproval?(filing: import('../core/approval-store.js').ApprovalFiling): import('../core/approval-filing.js').FilingOutcome;

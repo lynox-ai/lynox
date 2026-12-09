@@ -44,7 +44,7 @@ let ledger: BulkLedger;
 let store: DataStore;
 
 function agent(): IAgent {
-  return { toolContext: { bulkLedger: ledger, dataStore: store }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
+  return { toolContext: { bulkLedger: ledger, dataStore: store }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL, ownerWatching: true } as unknown as IAgent;
 }
 
 function runIdOf(result: string): string {

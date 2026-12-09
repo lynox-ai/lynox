@@ -23,7 +23,8 @@ let engineDb: EngineDb;
 let ledger: BulkLedger;
 
 function agent(): IAgent {
-  return { toolContext: { bulkLedger: ledger }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
+  // The owner's own chat, which the owner watches: its planning may drop others' runs over the cap.
+  return { toolContext: { bulkLedger: ledger }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL, ownerWatching: true } as unknown as IAgent;
 }
 
 function runIdOf(result: string): string {

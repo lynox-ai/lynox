@@ -223,7 +223,7 @@ describe('BulkLedger', () => {
   afterEach(() => { engineDb.close(); });
 
   const record = (targets: PlannedTarget[]): string =>
-    ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'workspace', targets }).id;
+    ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, ownerWatching: true, targetSystem: 'workspace', scope: 'workspace', targets }).id;
   const one = (key: string, after = 'x'): PlannedTarget[] => [{ key, before: { absent: true }, after }];
   const hashOf = (id: string): string =>
     (engineDb.getDb().prepare('SELECT rule_hash FROM bulk_runs WHERE id = ?').get(id) as { rule_hash: string }).rule_hash;
@@ -234,6 +234,51 @@ describe('BulkLedger', () => {
     ).run();
     for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS + 2; i++) record(one(`p${String(i)}`));
     expect(ledger.getStatus('approved-1')?.phase).toBe('approved');
+  });
+
+  /** An applied source run, the cap filled with previews, and one more held in flight: eleven. */
+  function overTheCap(): { src: string; previews: string[]; extra: string; count: () => number } {
+    const src = record(one('u1'));
+    ledger.approve(src, { checksum: ledger.computeChecksum(src)! });
+    ledger.setPhase(src, ['approved'], 'writing');
+    expect(ledger.claimTarget(src, 0)).toBe(true);
+    ledger.recordApplied({ id: src, kind: 'apply', sourceRunId: null }, 0, 'ok');
+    ledger.finish({ id: src, kind: 'apply', sourceRunId: null });
+    const previews = Array.from({ length: BULK_MAX_PREVIEWED_RUNS }, (_, i) => record(one(`p${String(i)}`)));
+    // One over the cap, as a plan in flight leaves it: held out of the set while the next is planned.
+    engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'approved' WHERE id = ?").run(previews[0]);
+    const extra = record(one('extra'));
+    engineDb.getDb().prepare("UPDATE bulk_runs SET phase = 'previewed' WHERE id = ?").run(previews[0]);
+    const count = (): number => (engineDb.getDb().prepare("SELECT COUNT(*) AS n FROM bulk_runs WHERE phase = 'previewed' AND kind = 'apply'").get() as { n: number }).n;
+    expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS + 1);
+    return { src, previews, extra, count };
+  }
+
+  it('an undo the owner plans in the web UI keeps the newest previews up to the cap, as the owner\'s chat does', () => {
+    const { src, previews, extra, count } = overTheCap();
+    const out = ledger.planUndo(src, { ownerWatching: true });
+    if (!out.ok) throw new Error(out.reason);
+    expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS);
+    expect(ledger.getStatus(previews[0]!)).toBeNull();
+    expect(ledger.getStatus(extra)?.phase).toBe('previewed');
+  });
+
+  it('an undo planned with a token drops only runs already given up, and stands over the cap rather than drop a preview', () => {
+    const { src, previews, count } = overTheCap();
+    expect(ledger.discardRun(previews[1]!)).toBe(true);
+    const out = ledger.planUndo(src);
+    if (!out.ok) throw new Error(out.reason);
+    expect(ledger.getStatus(previews[1]!), 'the discarded run went').toBeNull();
+    expect(ledger.getStatus(previews[0]!)?.phase, 'the oldest preview stays').toBe('previewed');
+    expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS);
+  });
+
+  it('an undo planned with a token, with nothing given up, drops no preview and leaves them over the cap', () => {
+    const { src, previews, count } = overTheCap();
+    const out = ledger.planUndo(src);
+    if (!out.ok) throw new Error(out.reason);
+    expect(count()).toBe(BULK_MAX_PREVIEWED_RUNS + 1);
+    expect(ledger.getStatus(previews[0]!)?.phase).toBe('previewed');
   });
 
   it('never prunes an undo preview — the model\'s plans cannot drop the undo the owner is about to approve', () => {
@@ -247,7 +292,7 @@ describe('BulkLedger', () => {
       return id;
     };
     const planUndo = (src: string): string => {
-      const out = ledger.planUndo(src);
+      const out = ledger.planUndo(src, { ownerWatching: true });
       if (!out.ok) throw new Error(out.reason);
       return out.status.id;
     };

@@ -636,6 +636,8 @@ export class Agent implements IAgent {
   set promptMailConnect(fn: PromptMailConnectFn | undefined) { this._promptMailConnect = fn; }
   /** See `IAgent.approvalFiling`. Settable like the prompt callbacks, so a session forwards it. */
   approvalFiling: ApprovalFilingContext | undefined;
+  /** See `IAgent.ownerWatching`. Set only by the chat route, through its session. */
+  ownerWatching = false;
 
   /**
    * See `IAgent.fileApproval`. Fails closed: without the call slot's `filing` mark, which only

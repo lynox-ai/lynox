@@ -857,7 +857,7 @@ describe('the preview effect', () => {
         async get(u, signal) {
           const r = await c.get(u, signal);
           for (let i = 0; i < BULK_MAX_PREVIEWED_RUNS; i++) {
-            ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: `w${String(i)}`, targets: [] as PlannedTarget[] });
+            ledger.recordDryRun({ createdBy: 't', principal: OWNER_PRINCIPAL, ownerWatching: true, targetSystem: 'workspace', scope: `w${String(i)}`, targets: [] as PlannedTarget[] });
           }
           return r;
         },

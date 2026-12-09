@@ -650,6 +650,7 @@ export class Session {
   private _promptSecret: PromptSecretFn | null = null;
   private _promptMailConnect: PromptMailConnectFn | null = null;
   private _approvalFiling: import('./approval-filing.js').ApprovalFilingContext | null = null;
+  private _ownerWatching = false;
   private _tenantId: string | null = null;
   private _skipMemoryExtractionOverride: boolean | null = null;
   /**
@@ -974,6 +975,17 @@ export class Session {
   set approvalFiling(ctx: import('./approval-filing.js').ApprovalFilingContext | null) {
     this._approvalFiling = ctx;
     if (this.agent) this.agent.approvalFiling = ctx ?? undefined;
+  }
+
+  /** Whether the owner watches this session's runs: set by the chat route for each run it starts
+   *  (`IAgent.ownerWatching`); kept across a later rebuild of the agent. */
+  get ownerWatching(): boolean {
+    return this._ownerWatching;
+  }
+
+  set ownerWatching(on: boolean) {
+    this._ownerWatching = on;
+    if (this.agent) this.agent.ownerWatching = on;
   }
 
   /** The conversation clean-latch (`agent.conversationSawUntrusted`): TRUE once this
@@ -3546,6 +3558,8 @@ export class Session {
     });
     this._agentChangeset = this._changesetManager;
     this.agent.deferUntilBalanceFree = (retry) => { this._whenBalanceFree(retry); };
+    // Kept across a rebuild: the chat route sets it for each run it starts (`ownerWatching`).
+    this.agent.ownerWatching = this._ownerWatching;
 
     // Respect memory_extraction config (default: true)
     if (userConfig.memory_extraction === false) {
