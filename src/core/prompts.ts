@@ -168,21 +168,27 @@ function networkSettingsOwner(provisioned: boolean): string {
 }
 
 /**
- * Appended when \`web_research\` is registered but this instance's network settings refuse every
- * search provider, so each call ends with "Blocked: …". The way out is the
- * network settings, so it names neither SearXNG nor docker.
+ * Appended when \`web_research\` is registered but this instance's network settings refuse its
+ * provider, so each call ends with "Blocked: …". The way out is the network settings, so it names
+ * neither SearXNG nor docker. \`restartHelps\`: the settings allow the other provider, which lynox
+ * uses only after a restart; the line then names the restart.
  */
-export function policyBlocksSearchPromptSuffix(provisioned: boolean): string {
+export function policyBlocksSearchPromptSuffix(provisioned: boolean, restartHelps = false): string {
+  const cause = restartHelps
+    ? 'the network settings of this instance do not allow the search provider it started with, so every search ends with "Blocked: …". They allow another one, which lynox uses only after a restart'
+    : 'the network settings of this instance allow no search provider, so every search ends with "Blocked: …"';
+  const restart = !restartHelps ? ''
+    : provisioned ? ' Only lynox can restart this hosted instance.' : ' Search works again after lynox restarts.';
   return `
 
 ## Web search is blocked by the network settings of this instance
 
-\`web_research\` is registered, but the network settings of this instance allow no search provider, so every search ends with "Blocked: …". This is a setting, not a fault, and nothing in this session can change it.
+\`web_research\` is registered, but ${cause}. This is a setting, not a fault, and nothing in this session can change it.
 
 **HARD RULES:**
 - **Never fabricate web search results.** Do not invent paper ids, headlines, prices, citations, URLs or any external fact you did not retrieve.
 - **Name the cause.** Whenever you cannot look something up on the web, say so with this reason, in the user's language:
-  > "Web search is blocked by the network settings of this instance.${networkSettingsOwner(provisioned)}"
+  > "Web search is blocked by the network settings of this instance.${networkSettingsOwner(provisioned)}${restart}"
   Then offer to answer from what you already know, and say that this may be out of date.
 - Fetch a URL the user names with \`http_request\` only when the network settings allow its host. A result that starts with "Blocked:" means they do not; do not retry it.
 - Do not suggest SearXNG, \`docker compose\` or \`SEARXNG_URL\`: they do not change this setting.`;
@@ -222,7 +228,7 @@ export function webSearchFallbackSearxngRefusedPromptSuffix(code: string, provis
  */
 export function webSearchFallbackSearxngAfterRestartPromptSuffix(provisioned: boolean): string {
   const way = provisioned
-    ? 'add: "lynox restarts this hosted instance. The owner of this instance can ask lynox support about it at support@lynox.ai."'
+    ? 'add: "Only lynox can restart this hosted instance. The owner of this instance can ask lynox support about it at support@lynox.ai."'
     : 'that the owner of this instance can restart lynox to use SearXNG.';
   return WEB_SEARCH_FALLBACK_PROMPT_SUFFIX.replace(
     WEB_SEARCH_FALLBACK_IMPROVEMENT,
