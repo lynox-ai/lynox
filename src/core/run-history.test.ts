@@ -3413,6 +3413,12 @@ describe('RunHistory.getPipelineRunWorkflows — the workflows above a run', () 
     expect([...got.keys()]).toEqual([]);
   });
 
+  it('reads an empty parent as none: such a run is the top and names its own workflow', () => {
+    const h = history();
+    run(h, 'empty-parent', { parentRunId: '', workflowId: 'wf-own' });
+    expect(h.getPipelineRunWorkflows(['empty-parent']).get('empty-parent')).toEqual(['wf-own']);
+  });
+
   it('answers null for a run whose parent is not recorded, and for a run below it', () => {
     const h = history();
     run(h, 'orphan', { parentRunId: 'gone', workflowId: 'wf-own' });
