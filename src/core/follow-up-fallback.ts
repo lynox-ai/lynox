@@ -111,7 +111,7 @@ export const FOLLOW_UP_FALLBACK_BULK_OFF =
 /**
  * The system, message and tool of the follow-up recovery call, built from the turn's last
  * user text and the answer. One builder for the agent and for the model-fitness replay
- * (`scripts/model-fitness/replay.ts`). The replay builds it without `bulkRunsOff`, so it
+ * (`scripts/model-fitness/caller-replay.ts`). The replay builds it without `bulkRunsOff`, so it
  * measures the request of an agent whose instance has bulk runs on; with them off the agent
  * sends the same request plus {@link FOLLOW_UP_FALLBACK_BULK_OFF}'s one line.
  * The caller adds the model, `max_tokens` and the forced `tool_choice`.

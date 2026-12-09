@@ -328,7 +328,7 @@ A chat that has read a store only reads from then on: it changes nothing in the 
 const BULK_RUNS_WHAT = `
 
 ## Bulk runs
-A bulk run ("Massenlauf" in a German interface) changes many targets at once — workspace files, rows of a data-store collection, or entries on a web API such as a shop's products. It is not a workflow and runs no sub-agents. Every run first shows a preview of each target's before and after; on an external system it can write one target first as a probe; it writes only after the owner approves it on the Bulk runs page; and the values it wrote can be taken back as long as nobody changed them since — an atomic run only as a whole. What cannot be taken back: anything the target's provider did in response to a write, such as a notice it sent, and what the run's model spent.`;
+A bulk run ("Massenlauf" in a German interface) changes many targets at once — workspace files, rows of a data-store collection, or entries on a web API such as a shop's products. It is not a workflow and runs no sub-agents. Every run first shows a preview of each target's before and after; on an external system it can write one target first as a probe; it writes only after the owner approves it on the Bulk runs page; and the values it wrote can be taken back as long as nobody changed them since — an atomic run only as a whole. What cannot be taken back: anything the target's provider itself did in response to a write, and what the run's model spent.`;
 
 /** What a bulk run is, always: without it, a model asked about bulk runs while they are off
  *  described one as a saved workflow run by sub-agents. When they are off it also says so and
