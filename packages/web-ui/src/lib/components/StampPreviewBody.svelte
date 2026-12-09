@@ -71,7 +71,7 @@
 				<!-- What a reader would not expect: the steps already running when one fails still finish, and cost. -->
 				<dd data-testid="stamp-on-failure-note" class="col-start-2 text-text-subtle">{t('workflow_library.stamp.on_failure_stop_note')}</dd>
 			{:else if key === 'workflow_library.stamp.on_failure_continue'}
-				<!-- Continue holds for a failing step only: a rejected approval still ends the run, and the name alone would promise otherwise. -->
+				<!-- Continue holds for a failing step only: an approval that is rejected or expires still ends the run, and the name alone would promise otherwise. -->
 				<dd data-testid="stamp-on-failure-note" class="col-start-2 text-text-subtle">{t('workflow_library.stamp.on_failure_continue_note')}</dd>
 			{/if}
 		{/if}

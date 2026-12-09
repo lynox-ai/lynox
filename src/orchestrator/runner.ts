@@ -971,10 +971,11 @@ async function mapAllSettledWithConcurrency<T, R>(
 }
 
 /**
- * The runs a step ended under `on_failure: 'stop'` — read by runParallel's pool, which then starts
- * none of the steps it still holds. A latch, not `state.status`: a sibling's gate rejection that
- * settles later overwrites the status with 'rejected', and the held steps would start after all.
- * Only the stop branch of executeStep's catch adds to it. The other ways a run ends need no
+ * The runs a step ended under `on_failure: 'stop'`, or at a gate that was rejected or expired under
+ * any `on_failure` — read by runParallel's pool, which then starts none of the steps it still
+ * holds. A latch, not `state.status`: a sibling's gate rejection that settles later overwrites the
+ * status with 'rejected', and the held steps would start after all. Only the stop branch and the
+ * gate branch of executeStep's catch add to it. The other ways a run ends need no
  * entry, because executeStep's halt block reads them again for every step: the owner's stop and
  * the caller's end from their signals, an unanswered question from its wait, and the makers'
  * access by checking it anew. A sub-run that ended for that access is held by the cause it wrote,
@@ -1460,6 +1461,9 @@ async function executeStep(
     // sub-run's end for its makers' access is in force (whichever came first), and never another
     // rejection.
     if (err instanceof GateRejectedError || err instanceof GateExpiredError) {
+      // The owner's no (or a gate nobody answered) ends the run whatever `on_failure` says, so the
+      // pool of a capped phase starts none of the steps it still holds, as under a stop.
+      stoppedOnFailure.add(state);
       const outranks = err instanceof GateRejectedError && state.status !== 'running' && replaceableCause.has(state);
       if (state.status === 'running' || outranks) {
         if (err instanceof GateExpiredError) replaceableCause.add(state);

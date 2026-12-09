@@ -619,11 +619,22 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		expect(q('stamp-on-failure')!.nextElementSibling).toBe(q('stamp-on-failure-note'));
 	});
 
-	it.each(['continue', 'notify'])('the %s strategy keeps its name and says under it that a rejected approval still starts no further step', async (onFailure) => {
+	it.each(['continue', 'notify'])('the %s strategy keeps its name and says under it that an approval rejected or expired still starts no further step', async (onFailure) => {
 		await openStamp(twoSteps('d1', undefined, { onFailure }));
 		expect(q('stamp-on-failure')?.textContent?.trim()).toBe('Weitermachen');
-		expect(q('stamp-on-failure-note')?.textContent?.trim()).toBe('Wird eine Freigabe abgelehnt, starten keine weiteren Schritte.');
+		expect(q('stamp-on-failure-note')?.textContent?.trim()).toBe('Wird eine Freigabe abgelehnt oder läuft sie ab, starten keine weiteren Schritte.');
 		expect(q('stamp-on-failure')!.nextElementSibling).toBe(q('stamp-on-failure-note'));
+	});
+
+	it('says the same line in English', async () => {
+		const { setLocale, getLocale } = await import('../i18n.svelte.js');
+		const was = getLocale();
+		setLocale('en');
+		try {
+			await openStamp(twoSteps('d1', undefined, { onFailure: 'continue' }));
+			expect(q('stamp-on-failure')?.textContent?.trim()).toBe('Continue');
+			expect(q('stamp-on-failure-note')?.textContent?.trim()).toBe('If an approval is rejected or expires, no further steps start.');
+		} finally { setLocale(was); }
 	});
 
 	it('a strategy the view does not know carries no line under it', async () => {

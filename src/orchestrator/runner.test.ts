@@ -669,6 +669,42 @@ describe('runManifest — v1.1 parallel execution', () => {
     expect(['s3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
   });
 
+  it.each([
+    ['continue', 'rejected', () => new GateRejectedError('s0', 'no')],
+    ['notify', 'rejected', () => new GateRejectedError('s0', 'no')],
+    ['continue', 'expired', () => new GateExpiredError('s0')],
+    ['notify', 'expired', () => new GateExpiredError('s0')],
+  ] as const)('under on_failure: %s, a gate %s in a capped phase starts none of the held steps', async (onFailure, _how, gateError) => {
+    const manifest: Manifest = {
+      manifest_version: '1.1', name: 'wide-gate', triggered_by: 'test', context: {},
+      agents: [
+        { id: 's0', agent: 's0', runtime: 'inline', task: 't' },
+        { id: 's1', agent: 's1', runtime: 'inline', task: 't' },
+        ...Array.from({ length: 5 }, (_, i) => ({ id: `s${i + 2}`, agent: `agent-${i + 2}`, runtime: 'mock' as const })),
+        { id: 'p', agent: 'agent-p', runtime: 'mock', input_from: ['s1'] },
+      ],
+      gate_points: [], on_failure: onFailure,
+    };
+    mockSpawnInline
+      .mockImplementationOnce(async () => { throw gateError(); })
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { result: 's1-r', tokensIn: 1, tokensOut: 1, durationMs: 1 };
+      });
+    const started: string[] = [];
+    const state = await runManifest(manifest, CONFIG, { source: { kind: 'adhoc' as const },
+      parentTools: [], limits: { maxParallelSteps: 2 },
+      hooks: { onStepStart: (id) => { started.push(id); } },
+    });
+    expect(state.status).toBe('rejected');
+    expect(state.error).toBe(gateError().message);
+    // s1 was already running and finishes; nothing the pool still held started, nor the next phase.
+    expect(started).toEqual(['s0', 's1']);
+    expect(state.outputs.get('s1')?.result).toBe('s1-r');
+    expect(['s2', 's3', 's4', 's5', 's6'].some((id) => state.outputs.has(id))).toBe(false);
+    expect(state.outputs.has('p')).toBe(false);
+  });
+
   it('under on_failure: stop, a sibling rejected after the failure does not lift the hold', async () => {
     // s0 fails and s1 is rejected at its gate in the same tick, s0 first. The owner's no becomes
     // the run's cause ('rejected'); the steps the pool hands out after that must still not start,
