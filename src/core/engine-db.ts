@@ -1827,11 +1827,13 @@ const MIGRATIONS: string[] = [
    CREATE INDEX idx_connection_records_connection ON connection_records(connection_id);
    CREATE UNIQUE INDEX idx_connection_records_provider_erasure ON connection_records(connection_id, revoked_grant)
      WHERE kind = 'erasure' AND cause = 'provider_revoked' AND history_state <> 'cancelled';`,
-  // v86: when the owner's page first showed a target's verdict (`bulk_targets.seen_at`, NULL
-  // until the row was on screen), and the cap a run was first approved with
-  // (`bulk_runs.first_approved_max`; a resume that widens `max_targets` leaves it). A judged run
-  // above the first-run size on a host and form needs an earlier one there, approved within it,
-  // whose verdicts all carry the stamp (`BulkLedger.firstJudgedRunMissing`). A run approved wide
+  // v86: when a target's verdict row first came on screen on the owner's page (`bulk_targets.seen_at`,
+  // NULL until then), and the cap a run was first approved with
+  // (`bulk_runs.first_approved_max`; a resume that widens `max_targets` leaves it), and when the owner
+  // confirmed having looked through a run's verdicts (`bulk_runs.seen_confirmed_at`, offered once each
+  // of its rows came on screen). A judged run above the first-run size on a host and form needs an
+  // earlier one there, approved within it, whose rows all carry the stamp and which the owner
+  // confirmed (`BulkLedger.firstJudgedRunMissing`). A run approved wide
   // before this step (no cap, or one above the first-run size of 50) is marked -1, which no approval
   // writes: the rule does not hold it when it writes on, and it is never an earlier run that opens a
   // host and form for others. A run approved within 50 before this step stays empty: held like a new
@@ -1839,6 +1841,7 @@ const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO schema_version (version) VALUES (86);
    ALTER TABLE bulk_targets ADD COLUMN seen_at INTEGER;
    ALTER TABLE bulk_runs ADD COLUMN first_approved_max INTEGER;
+   ALTER TABLE bulk_runs ADD COLUMN seen_confirmed_at INTEGER;
    UPDATE bulk_runs SET first_approved_max = -1 WHERE approved_at IS NOT NULL AND (max_targets IS NULL OR max_targets > 50);`,
 ];
 

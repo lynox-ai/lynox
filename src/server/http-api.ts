@@ -1706,7 +1706,7 @@ function requestIsTls(req: IncomingMessage, trustProxy: boolean): boolean {
 
 /** Why a judged run is not approved or resumed past the first judged run's size on its host and form. */
 export const BULK_FIRST_JUDGED_RUN =
-  `A judged run writes to at most ${String(FIRST_JUDGED_RUN_MAX)} targets of a kind on a host until an earlier judged run there was approved for at most ${String(FIRST_JUDGED_RUN_MAX)}, and every one of its verdicts was shown on the run's page. Approve this one for at most ${String(FIRST_JUDGED_RUN_MAX)}, or look through such a run first.`;
+  `A judged run writes to at most ${String(FIRST_JUDGED_RUN_MAX)} targets of a kind on a host until an earlier judged run there was approved for at most ${String(FIRST_JUDGED_RUN_MAX)}, each of its rows came on screen on the run's page, and the owner confirmed there having looked through its verdicts. Approve this one for at most ${String(FIRST_JUDGED_RUN_MAX)}, or have the owner look through such a run first.`;
 /**
  * Why an external run is not approved or resumed for more than one target, and what to do
  * next. The model reads refusals and takes a rule from them, so the sentence says exactly
@@ -11591,6 +11591,7 @@ export class LynoxHTTPApi {
       atomic_undo: [409, 'This undo restores all targets of the run or none of them, so you cannot take out a single target.'],
       not_writing: [409, 'lynox does not change this target in this run, so there is nothing to take out. Reload the run to see its current state.'],
       not_taken_out: [409, 'This target is not taken out of the run. Reload the run to see its current state.'],
+      not_all_seen: [409, 'Not every row of this run has come on screen on its page yet. The confirmation is offered once they all have.'],
     };
     // Every response a run is approved from, or whose checksum it carries, says whether
     // that checksum binds — the approver decides with it, not only a later status read.
@@ -11757,8 +11758,9 @@ export class LynoxHTTPApi {
         // A judged run's verdicts that differ from the rest of it, listed first in the approval view:
         // a reading order, never a check (`bulk-outliers.ts`). Only where the run can be approved.
         judgeOutliers,
-        // How many of a judged run's verdicts the owner's page showed: a run above the first-run
-        // size on a host and form needs an earlier one there whose verdicts were all seen.
+        // How many of a judged run's verdict rows came on screen on the owner's page, and whether the
+        // owner confirmed having looked through them: a run above the first-run size on a host and
+        // form needs an earlier one there that the owner confirmed.
         judgeSeen: status.judge !== null
           ? { ...ledger.seenOf(params['id']!), firstRunMax: FIRST_JUDGED_RUN_MAX, capped: ledger.seenCapped(params['id']!), counts: ledger.firstRunCounts(params['id']!) }
           : null,
@@ -12043,11 +12045,23 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, withBinding(out.status));
     }, ownerOnly('approve a bulk run')));
 
-    // The owner's page reports the verdicts it showed. Owner only: what counts as seen is what
-    // the owner saw, and it opens the way past the first judged run on a host and form.
+    // The owner's page reports the verdict rows that came on screen, and, once they all have, the
+    // owner's confirmation of having looked through them. Owner only: the confirmation opens the way
+    // past the first judged run on a host and form.
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/seen', async (_req, res, params, body) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
+      const confirmed = (body as Record<string, unknown> | null)?.['confirmed'];
+      if (confirmed !== undefined) {
+        if (confirmed !== true || (body as Record<string, unknown>)['seqs'] !== undefined) {
+          errorResponse(res, 400, '"confirmed" must be true, and is sent without "seqs".');
+          return;
+        }
+        const done = ledger.confirmSeen(params['id']!);
+        if (!done.ok) { refuse(res, done.reason); return; }
+        jsonResponse(res, 200, { marked: 0, ...ledger.seenOf(params['id']!), capped: ledger.seenCapped(params['id']!) });
+        return;
+      }
       const raw = (body as Record<string, unknown> | null)?.['seqs'];
       if (!Array.isArray(raw) || raw.length === 0 || raw.length > 500 || !raw.every((n) => Number.isSafeInteger(n) && (n as number) >= 0)) {
         errorResponse(res, 400, '"seqs" must be a list of 1 to 500 target numbers.');

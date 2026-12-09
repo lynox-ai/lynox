@@ -408,14 +408,16 @@ export interface BulkProbeMissing { kind: string; cause: BulkProbeCause }
 export type BulkProbeStep = 'write_one' | 'confirm' | 'too_many' | 'already_first';
 /**
  * The most targets a judged run may write on a host and form before an earlier judged run there
- * was approved for at most this many and the owner saw every one of its verdicts.
+ * was approved for at most this many, each of its rows came on screen, and the owner confirmed having
+ * looked through its verdicts.
  */
 export const FIRST_JUDGED_RUN_MAX = 50;
 /** `bulk_runs.first_approved_max` of a run approved wide (no cap, or above 50) before the first judged
  *  run rule, set by the migration that added it: the rule does not hold such a run, and it opens no
  *  host and form. */
 const APPROVED_BEFORE_FIRST_RUN_RULE = -1;
-/** The phases in which the owner's page reports the verdicts it showed. */
+/** The phases in which the owner's page reports the verdict rows that came on screen, and the owner
+ *  may confirm having looked through them. */
 export const SEEN_PHASES: readonly BulkPhase[] = ['previewed', 'approved', 'writing'];
 /** Why a judged run may not go past {@link FIRST_JUDGED_RUN_MAX} targets: the kinds (resource
  *  paths, or a Shopify write form) on its host without such an earlier run. */
@@ -934,6 +936,9 @@ interface RunRow {
   start_domains: string | null; planner_grants: string | null; planner_untrusted: number | null;
   /** The cap the run was first approved with (v86); a resume that widens `max_targets` leaves it. */
   first_approved_max: number | null;
+  /** When the owner confirmed having looked through this run's verdicts (v86); offered once each of
+   *  its rows came on screen ({@link BulkLedger.confirmSeen}). */
+  seen_confirmed_at: number | null;
 }
 
 /** Where the read of a run's list stands: `pending` while it is read, `done` once its targets
@@ -2470,7 +2475,9 @@ export class BulkLedger {
   /**
    * The kinds a judged run would write more than {@link FIRST_JUDGED_RUN_MAX} targets of without
    * an earlier judged run on the same host, method and kind ({@link writeKeysOf}) that was first
-   * approved for at most that many and whose verdicts the owner all saw. Empty where nothing is
+   * approved for at most that many, each of whose rows came on screen on the owner's page, and whose
+   * verdicts the owner then confirmed having looked through ({@link confirmSeen}). A row on screen is
+   * friction, not proof of reading: the owner's confirmation is what counts. Empty where nothing is
    * missing, and for a run without a verdict, an undo, a run off any host or one within the size.
    * The run itself counts once it was approved within the size: its resume may then widen it.
    */
@@ -2496,6 +2503,7 @@ export class BulkLedger {
       const theirs = this.writeKeysOf(other);
       // The same host by the query (`externalHostOf` reads it from `target_system` alone).
       if (theirs.method !== keys.method) continue;
+      if (other.seen_confirmed_at === null) continue;
       const seen = allSeen.get(other.id) as { judged: number; unseen: number | null };
       if (seen.judged === 0 || (seen.unseen ?? 0) !== 0) continue;
       for (const kind of theirs.kinds) covered.add(kind);
@@ -2504,7 +2512,7 @@ export class BulkLedger {
   }
 
   /**
-   * Record that the owner's page showed these targets' verdicts. Only judged targets of a run that
+   * Record that these targets' rows came on screen on the owner's page. Only judged targets of a run that
    * is previewed, approved or writing are stamped, each once; returns how many were new. A verdict
    * is written only while its run is planned ({@link recordJudgement}), so what is stamped after
    * the approval is the verdict that was approved.
@@ -2520,6 +2528,21 @@ export class BulkLedger {
     return { ok: true, marked };
   }
 
+  /**
+   * Record that the owner confirmed having looked through this run's verdicts. Only for a run in a
+   * phase that reports seen rows ({@link SEEN_PHASES}), with verdicts, each of whose rows came on
+   * screen ({@link markSeen}); once, the first time counts.
+   */
+  confirmSeen(runId: string, now: number = Date.now()): { ok: true } | { ok: false; reason: 'not_found' | 'wrong_phase' | 'not_all_seen' } {
+    const run = this.runRow(runId);
+    if (!run) return { ok: false, reason: 'not_found' };
+    if (!SEEN_PHASES.includes(run.phase)) return { ok: false, reason: 'wrong_phase' };
+    const { seen, judged } = this.seenOf(runId);
+    if (judged === 0 || seen !== judged) return { ok: false, reason: 'not_all_seen' };
+    this.engineDb.getDb().prepare(`UPDATE bulk_runs SET seen_confirmed_at = ? WHERE id = ? AND seen_confirmed_at IS NULL`).run(now, runId);
+    return { ok: true };
+  }
+
   /** Whether approving this run for all its targets would be held to {@link FIRST_JUDGED_RUN_MAX}
    *  ({@link firstJudgedRunMissing}): what the approval view offers as its most. */
   firstRunCapped(runId: string): boolean {
@@ -2528,7 +2551,8 @@ export class BulkLedger {
   }
 
   /** Whether this run was first approved within {@link FIRST_JUDGED_RUN_MAX}, so that it counts as the
-   *  first judged run on its host and form once every verdict is seen ({@link firstJudgedRunMissing}). */
+   *  first judged run on its host and form once each of its rows came on screen and the owner
+   *  confirmed having looked through its verdicts ({@link firstJudgedRunMissing}). */
   firstRunCounts(runId: string): boolean {
     const run = this.runRow(runId);
     return run !== undefined && run.first_approved_max !== null && run.first_approved_max >= 1 && run.first_approved_max <= FIRST_JUDGED_RUN_MAX;
@@ -2541,13 +2565,16 @@ export class BulkLedger {
     return run !== undefined && SEEN_PHASES.includes(run.phase) && this.firstRunCapped(runId);
   }
 
-  /** How many of a run's verdicts the owner's page showed, of how many there are. */
-  seenOf(runId: string): { seen: number; judged: number } {
+  /** How many of a run's verdict rows came on screen on the owner's page, of how many there are, and
+   *  whether the owner confirmed having looked through them ({@link confirmSeen}). */
+  seenOf(runId: string): { seen: number; judged: number; confirmed: boolean } {
     const row = this.engineDb.getDb().prepare(
       `SELECT COUNT(*) AS judged, SUM(CASE WHEN seen_at IS NOT NULL THEN 1 ELSE 0 END) AS seen
          FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL`,
     ).get(runId) as { judged: number; seen: number | null };
-    return { seen: row.seen ?? 0, judged: row.judged };
+    const at = (this.engineDb.getDb().prepare(`SELECT seen_confirmed_at FROM bulk_runs WHERE id = ?`).get(runId) as { seen_confirmed_at: number | null } | undefined)?.seen_confirmed_at;
+    const confirmed = at !== undefined && at !== null;
+    return { seen: row.seen ?? 0, judged: row.judged, confirmed };
   }
 
   /**

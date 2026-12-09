@@ -66,6 +66,8 @@ let seenFails: number;
 let seenCappedReply: boolean | null;
 // The status the engine answers the next seen reports with, before it counts them.
 let seenRefuse: number[];
+/** Whether the engine refuses the owner's confirmation of having looked through the verdicts. */
+let seenConfirmRefuse: boolean;
 // The server's answer to who reads the page, held back until the test lets it through.
 let configHold: Promise<void> | null;
 
@@ -88,6 +90,7 @@ beforeEach(() => {
 	seenFails = 0;
 	seenCappedReply = null;
 	seenRefuse = [];
+	seenConfirmRefuse = false;
 	configHold = null;
 	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
@@ -103,11 +106,16 @@ beforeEach(() => {
 			if (u.endsWith('/approve') && refuseApprove !== null) return reply({ error: 'engine English', code: refuseApprove, ...(refuseApprove === 'first_judged_run' ? { firstRun: { max: 40, missing: ['/products/'] } } : {}) }, 409);
 			if (u.endsWith('/seen') && seenFails > 0) { seenFails--; return reply({ error: 'engine English' }, 500); }
 			if (u.endsWith('/seen') && seenRefuse.length > 0) return reply({ error: 'engine English', code: 'wrong_phase' }, seenRefuse.shift()!);
+			if (u.endsWith('/seen') && (body as { confirmed?: boolean }).confirmed === true) {
+				if (seenConfirmRefuse) return reply({ error: 'engine English', code: 'not_all_seen' }, 409);
+				const judgedAll = run.judgeSeen?.judged ?? 0;
+				return reply({ marked: 0, seen: judgedAll, judged: judgedAll, confirmed: true, capped: false });
+			}
 			if (u.endsWith('/seen')) {
 				const seqs = (body as { seqs: number[] }).seqs;
 				seenCount += seqs.length;
 				const judgedAll = run.judgeSeen?.judged ?? 0;
-				return reply({ marked: seqs.length, seen: seenCount, judged: judgedAll, capped: seenCappedReply ?? seenCount < judgedAll });
+				return reply({ marked: seqs.length, seen: seenCount, judged: judgedAll, confirmed: false, capped: seenCappedReply ?? run.judgeSeen?.capped ?? true });
 			}
 			if (u.endsWith('/resume') && refuseResume !== null) {
 				const code = refuseResume;
@@ -3073,7 +3081,7 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).length).toBe(1);
 	});
 
-	it('lifts the first run\'s most, and a most at the old cap with it, once the engine says the last verdict is in', async () => {
+	it('lifts the first run\'s most, and a most at the old cap with it, once the engine says the run is no longer held', async () => {
 		run = judged();
 		seenCappedReply = false;
 		await render();
@@ -3103,6 +3111,68 @@ describe('the verdicts a judged run\'s approval view showed', () => {
 		await new Promise((r) => setTimeout(r, 450));
 		await settle();
 		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ seqs: [1] }, { seqs: [3] }]);
+	});
+
+	const confirmBox = (): HTMLInputElement | null => target.querySelector<HTMLInputElement>('[data-testid="bulk-seen-confirm"] input[type="checkbox"]');
+	const pending = (): Element | null => target.querySelector('[data-testid="bulk-seen-confirm-pending"]');
+
+	it('tells the owner where the confirmation comes while rows are still to come on screen, and offers no box', async () => {
+		run = judged({ judgeSeen: { seen: 1, judged: 3, firstRunMax: 50, capped: true, confirmed: false } });
+		await render();
+		expect(pending()?.textContent).toBe(t('bulk.approve.seen_confirm_pending'));
+		expect(confirmBox()).toBeNull();
+		// After the counting sentence, in the same block.
+		expect(target.querySelector('[data-testid="bulk-judge-seen"]')!.compareDocumentPosition(pending()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it('offers the owner the box once every row came on screen, sends the confirmation, then keeps it set and locked and lifts the cap', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false } });
+		await render();
+		expect(pending()).toBeNull();
+		const box = confirmBox()!;
+		expect(box.closest('label')!.textContent).toBe(t('bulk.approve.seen_confirm'));
+		expect(box.checked).toBe(false);
+		expect(box.disabled).toBe(false);
+		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('50');
+		box.click();
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ confirmed: true }]);
+		expect(confirmBox()!.checked).toBe(true);
+		expect(confirmBox()!.disabled).toBe(true);
+		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('60');
+		expect(seenLine()).toBe(tf('bulk.approve.seen', { n: '3', m: '3' }));
+	});
+
+	it('shows a confirmed run\'s box set and locked, and sends nothing', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: false, confirmed: true } });
+		await render();
+		expect(confirmBox()!.checked).toBe(true);
+		expect(confirmBox()!.disabled).toBe(true);
+		expect(posts.filter((p) => p.url.endsWith('/seen'))).toEqual([]);
+	});
+
+	it('clears the box again where the engine refuses the confirmation', async () => {
+		run = judged({ judgeSeen: { seen: 3, judged: 3, firstRunMax: 50, capped: true, confirmed: false } });
+		seenConfirmRefuse = true;
+		await render();
+		confirmBox()!.click();
+		await settle();
+		expect(posts.filter((p) => p.url.endsWith('/bulk/runs/r1/seen')).map((p) => p.body)).toEqual([{ confirmed: true }]);
+		expect(confirmBox()!.checked).toBe(false);
+		expect(confirmBox()!.disabled).toBe(false);
+		expect(target.querySelector<HTMLInputElement>('input[type="number"]')!.max).toBe('50');
+	});
+
+	it('offers a reader who is not the owner neither the box nor the sentence about it', async () => {
+		for (const seen of [1, 3]) {
+			run = judged({ judgeSeen: { seen, judged: 3, firstRunMax: 50, capped: true, confirmed: false } });
+			viewerOf = 'mandate';
+			await render();
+			expect(confirmBox()).toBeNull();
+			expect(pending()).toBeNull();
+			if (component) unmount(component);
+			component = undefined;
+		}
 	});
 
 	it('reports nothing for a reader who is not the owner', async () => {

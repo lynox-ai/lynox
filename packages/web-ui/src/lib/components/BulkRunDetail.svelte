@@ -89,9 +89,10 @@
 		});
 	}
 
-	// The verdicts the owner's page showed: each row of a judged run's approval, probe or resume view that came on
-	// screen is reported once, a few at a time. The engine counts only what it was told, and a run
-	// past the first judged run's size on a host and form needs an earlier one whose verdicts all were.
+	// The verdict rows that came on screen: each row of a judged run's approval, probe or resume view that
+	// came on screen is reported once, a few at a time. The engine counts only what it was told; once all
+	// were, the owner may confirm having looked through them, and a run past the first judged run's size
+	// on a host and form needs an earlier one so confirmed.
 	const seenQueued = new Set<number>();
 	const seenSent = new Set<number>();
 	let seenRun: string | null = null;
@@ -110,7 +111,7 @@
 		if (id === null || seqs.length === 0) return;
 		for (const seq of seqs) { seenQueued.delete(seq); seenSent.add(seq); }
 		const asked = ++seenAsked;
-		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean } } | null = null;
+		let r: { ok: boolean; status: number; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean } } | null = null;
 		try {
 			r = await json(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
 				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs }),
@@ -129,20 +130,42 @@
 		if (asked === seenAsked && run?.id === id && run.judgeSeen && typeof r.body.seen === 'number' && typeof r.body.judged === 'number') {
 			const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
 			const lifted = run.judgeSeen.capped && !capped;
-			const judgeSeen = { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped };
+			const judgeSeen = { ...run.judgeSeen, seen: r.body.seen, judged: r.body.judged, capped, ...(typeof r.body.confirmed === 'boolean' ? { confirmed: r.body.confirmed } : {}) };
 			run = { ...run, judgeSeen };
 			if (lifted && maxTargets === judgeSeen.firstRunMax) maxTargets = bulkApproveMost(run);
 		}
 		// Rows that came on screen while this report was out.
 		seenLater();
 	}
+	// The owner's confirmation of having looked through the verdicts, offered once every row came on
+	// screen: what lets the run count as a first judged run. Rows on screen alone do not.
+	let seenConfirming = $state(false);
+	async function confirmSeen(box: HTMLInputElement): Promise<void> {
+		if (run === null || !run.judgeSeen || seenConfirming) return;
+		const id = run.id;
+		seenConfirming = true;
+		let r: { ok: boolean; body: { seen?: number; judged?: number; capped?: boolean; confirmed?: boolean } } | null = null;
+		try {
+			r = await json(`/bulk/runs/${encodeURIComponent(id)}/seen`, {
+				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }),
+			});
+		} catch { r = null; }
+		seenConfirming = false;
+		if (run?.id !== id || !run.judgeSeen) return;
+		if (r === null || !r.ok || r.body.confirmed !== true) { box.checked = false; return; }
+		const capped = typeof r.body.capped === 'boolean' ? r.body.capped : run.judgeSeen.capped;
+		const lifted = run.judgeSeen.capped && !capped;
+		run = { ...run, judgeSeen: { ...run.judgeSeen, confirmed: true, capped } };
+		if (lifted && maxTargets === run.judgeSeen!.firstRunMax) maxTargets = bulkApproveMost(run);
+	}
 	// Rows on screen before the server said whose page this is: the observer does not report them
 	// again, so they wait here and go to the queue once the reader is known to be the owner.
 	const seenEarly = new Set<number>();
-	// A row counts as shown once each of its marks came on screen: one before its first cell's content
-	// and one after the last content of each cell, so the whole row, verdict and values to the end, has
-	// passed through the screen. Most of a row on screen is not enough: shop values can make a row tall
-	// and push what matters into a part that never showed. The marks of a row that came on screen so far.
+	// A row counts as on screen once each of its marks came on screen: one before its first cell's
+	// content and one after the last content of each cell. This is friction, not proof that the owner
+	// read the row: a jump or a clipped column can skip part of it. What counts for the first judged
+	// run is the owner's confirmation, offered once every row came on screen (`confirmSeen`).
+	// The marks of a row that came on screen so far.
 	const SEEN_MARKS = ['start', 'name-end', 'values-end'] as const;
 	const seenMarks = new Map<number, Set<string>>();
 	function onRowsSeen(entries: IntersectionObserverEntry[]): void {
@@ -941,9 +964,11 @@
 {#snippet ruleOrigin(step: 'start' | 'restart' | 'approve')}{#if run?.ruleFromArtifact}{@const title = bulkArtifactTitle(run.ruleFromArtifact.title)}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-from-artifact"><MarkedLine text={title !== null ? tf(bulkRuleFromArtifactKey(step, true), { title: shownValue(title) }) : t(bulkRuleFromArtifactKey(step, false))} mono={false} /></p>{:else}<p class="text-sm text-text-muted mt-1" data-testid="bulk-rule-drafted">{t(`bulk.${step}.rule_drafted`)}</p>{/if}{/snippet}
 {#snippet sentence(parts: BulkSentencePart[], fields: readonly string[])}{#each parts as part, i (i)}{#if 'slot' in part}{@render fieldNames(fields)}{:else}{part.text}{/if}{/each}{/snippet}
 <!-- The way on after an undo refused as stale: the page of the run it takes back. -->
-<!-- Of a judged run's verdicts, how many the page has shown; until an earlier judged run on this host
-     and form had every one seen, the run goes to at most the first run's size. -->
-{#snippet judgeSeenLine()}{#if run?.judgeSeen}<p class="text-sm" data-testid="bulk-judge-seen">{tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{SENTENCE_GAP}{tf(run.judgeSeen.counts === true ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>{/if}{/snippet}
+<!-- Of a judged run's verdict rows, how many came on screen, and the owner's confirmation of having looked
+     through them; until an earlier judged run on this host and form was confirmed, the run goes to at
+     most the first run's size. -->
+{#snippet judgeSeenLine()}{#if run?.judgeSeen}<p class="text-sm" data-testid="bulk-judge-seen">{tf('bulk.approve.seen', { n: String(run.judgeSeen.seen), m: String(run.judgeSeen.judged) })}{#if run.judgeSeen.capped}{SENTENCE_GAP}{tf('bulk.approve.first_run', { max: String(run.judgeSeen.firstRunMax) })}{SENTENCE_GAP}{tf(run.judgeSeen.counts === true ? 'bulk.approve.first_run_written' : 'bulk.approve.first_run_approve', { max: String(run.judgeSeen.firstRunMax) })}{/if}</p>
+{#if seenReports && run.judgeSeen.judged > 0}{#if run.judgeSeen.confirmed === true || run.judgeSeen.seen >= run.judgeSeen.judged}<label class="flex gap-2 items-start text-sm" data-testid="bulk-seen-confirm"><input type="checkbox" class="mt-1" checked={run.judgeSeen.confirmed === true} disabled={run.judgeSeen.confirmed === true || seenConfirming} onchange={(e) => void confirmSeen(e.currentTarget)} /><span>{t('bulk.approve.seen_confirm')}</span></label>{:else}<p class="text-sm text-text-subtle" data-testid="bulk-seen-confirm-pending">{t('bulk.approve.seen_confirm_pending')}</p>{/if}{/if}{/if}{/snippet}
 {#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
      spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“
@@ -1526,8 +1551,8 @@
 						<p class="text-sm">{t('bulk.approve.shopify_visible')}</p>
 					{/if}
 					{#if run.judgeSeen}
-						<!-- Of the verdicts, how many the page has shown; until an earlier judged run on this host
-						     and form had every one seen, the approval goes to at most the first run's size. -->
+						<!-- Of the verdict rows, how many came on screen; until an earlier judged run on this host
+						     and form was confirmed, the approval goes to at most the first run's size. -->
 						{@render judgeSeenLine()}
 					{/if}
 					{#if host !== null && !run.probeConfirmed}

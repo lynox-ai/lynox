@@ -1824,14 +1824,16 @@ describe('LynoxHTTPApi', () => {
 
     it('takes the verdicts a page showed from the owner only', async () => {
       repayRateWindow();
-      const send = (token: string): Promise<Response> => fetch(`${baseUrl}/api/bulk/runs/TEST-RUN/seen`, {
-        method: 'POST', headers: { cookie: `lynox_session=${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ seqs: [0] }),
-      });
-      const asMandate = await send(webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token);
-      expect(asMandate.status).toBe(403);
-      expect(((await asMandate.json()) as { error: string }).error).toContain('Only the owner');
-      // The owner gets through to the ledger, which knows no such run.
-      expect((await send(webUiLoginSession(TEST_SECRET, null)!.token)).status).toBe(404);
+      for (const body of [{ seqs: [0] }, { confirmed: true }]) {
+        const send = (token: string): Promise<Response> => fetch(`${baseUrl}/api/bulk/runs/TEST-RUN/seen`, {
+          method: 'POST', headers: { cookie: `lynox_session=${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        const asMandate = await send(webUiLoginSession(TEST_SECRET, MANDATE_LOGIN)!.token);
+        expect(asMandate.status).toBe(403);
+        expect(((await asMandate.json()) as { error: string }).error).toContain('Only the owner');
+        // The owner gets through to the ledger, which knows no such run.
+        expect((await send(webUiLoginSession(TEST_SECRET, null)!.token)).status).toBe(404);
+      }
     });
 
     it('takes a target out of a bulk run, or puts it back, for the owner only', async () => {
@@ -16481,7 +16483,7 @@ describe('LynoxHTTPApi', () => {
       expect(await ownOf(planRun())).toBe(false);
     });
 
-    it('stamps the verdicts the owner\'s page showed, counts them on the run, lifts the cap with the last one, and words the first-run refusal', async () => {
+    it('stamps the rows the owner\'s page had on screen, counts them on the run, takes the owner\'s confirmation once all were, lifts the cap with it, and words the first-run refusal', async () => {
       const host = 'shop.example.com';
       // One past the first judged run's size, with no earlier run: the approval view is held to it.
       const keys = Array.from({ length: 51 }, (_, i) => `https://${host}/products/${String(i)}`);
@@ -16497,21 +16499,31 @@ describe('LynoxHTTPApi', () => {
       }
       expect(bulkLedger.finishJudge(id)).toBe(true);
       const seenOf = async (): Promise<unknown> => ((await (await jsonFetch(`/api/bulk/runs/${id}`)).json()) as { judgeSeen: unknown }).judgeSeen;
-      expect(await seenOf()).toEqual({ seen: 0, judged: 51, firstRunMax: 50, capped: true, counts: false });
+      expect(await seenOf()).toEqual({ seen: 0, judged: 51, confirmed: false, firstRunMax: 50, capped: true, counts: false });
       const mark = (seqs: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify({ seqs }) });
       const marked = await mark([0, 2]);
       expect(marked.status).toBe(200);
-      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, capped: true });
-      expect(await seenOf()).toEqual({ seen: 2, judged: 51, firstRunMax: 50, capped: true, counts: false });
+      expect(await marked.json()).toEqual({ marked: 2, seen: 2, judged: 51, confirmed: false, capped: true });
+      expect(await seenOf()).toEqual({ seen: 2, judged: 51, confirmed: false, firstRunMax: 50, capped: true, counts: false });
       for (const bad of [[], [-1], ['0'], [0.5], 'x', Array.from({ length: 501 }, (_, i) => i)]) expect((await mark(bad)).status).toBe(400);
       // Approved for its probe, the run still takes the verdicts its page shows, and stays held.
       expect(bulkLedger.approve(id, { checksum: bulkLedger.computeChecksum(id)!, maxTargets: 1, unmeasuredConfirmed: true }).ok).toBe(true);
       expect((await mark([1])).status).toBe(200);
-      expect(await seenOf()).toEqual({ seen: 3, judged: 51, firstRunMax: 50, capped: true, counts: true });
-      // The last verdict on screen: the answer says the run is no longer held, and so does the run.
+      expect(await seenOf()).toEqual({ seen: 3, judged: 51, confirmed: false, firstRunMax: 50, capped: true, counts: true });
+      const confirm = (body: unknown): Promise<Response> => jsonFetch(`/api/bulk/runs/${id}/seen`, { method: 'POST', body: JSON.stringify(body) });
+      // Not every row on screen yet: the confirmation is refused, and the run stays held.
+      const early = await confirm({ confirmed: true });
+      expect(early.status).toBe(409);
+      expect(await early.json()).toMatchObject({ code: 'not_all_seen' });
+      // The last row on screen: still held, until the owner confirms having looked through them.
       const last = await mark(Array.from({ length: 51 }, (_, i) => i));
-      expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, capped: false });
-      expect(await seenOf()).toEqual({ seen: 51, judged: 51, firstRunMax: 50, capped: false, counts: true });
+      expect(await last.json()).toEqual({ marked: 48, seen: 51, judged: 51, confirmed: false, capped: true });
+      for (const bad of [{ confirmed: false }, { confirmed: 'true' }, { confirmed: true, seqs: [0] }]) expect((await confirm(bad)).status).toBe(400);
+      expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: false, firstRunMax: 50, capped: true, counts: true });
+      const confirmed = await confirm({ confirmed: true });
+      expect(confirmed.status).toBe(200);
+      expect(await confirmed.json()).toEqual({ marked: 0, seen: 51, judged: 51, confirmed: true, capped: false });
+      expect(await seenOf()).toEqual({ seen: 51, judged: 51, confirmed: true, firstRunMax: 50, capped: false, counts: true });
       // Once the run is over, nothing is stamped.
       bulkLedger.setPhase(id, ['approved'], 'writing');
       bulkLedger.setPhase(id, ['writing'], 'done');
@@ -16519,6 +16531,7 @@ describe('LynoxHTTPApi', () => {
       expect(over.status).toBe(409);
       expect(await over.json()).toMatchObject({ code: 'wrong_phase' });
       expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ seqs: [0] }) })).status).toBe(404);
+      expect((await jsonFetch('/api/bulk/runs/no-such-run/seen', { method: 'POST', body: JSON.stringify({ confirmed: true }) })).status).toBe(404);
       // The refusal carries the engine's block, so the page can say how far the run may go.
       const firstRun = { max: 50, missing: ['/products/'] };
       const spy = vi.spyOn(bulkLedger, 'approve').mockReturnValue({ ok: false, reason: 'first_judged_run', firstRun });
