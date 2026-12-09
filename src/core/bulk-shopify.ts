@@ -408,11 +408,11 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
   const digests = new Map<string, Readonly<Record<string, string | null>>>();
   const removedAlready = new Set<string>();
   const removedBy = new Set<string>();
-  const byKey = new Map<string, { set?: ShopifyWrite; remove?: Extract<ShopifyWrite, { op: 'delete' }> }>();
+  const byKey = new Map<string, { set?: ShopifyWrite; removal?: Extract<ShopifyWrite, { op: 'delete' }> }>();
   for (const w of apply.writes) {
     if (w.form !== 'shopify_product_metafields') continue;
     const at = byKey.get(w.gid) ?? {};
-    if (w.op === 'delete') at.remove = w; else at.set = w;
+    if (w.op === 'delete') at.removal = w; else at.set = w;
     byKey.set(w.gid, at);
   }
   let checked = 0;
@@ -442,15 +442,15 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
       removedAlready.delete(key);
       const at = byKey.get(key);
       if (at === undefined) return { kind: 'not_granted' };
-      const planned = { ...(at.remove?.after ?? {}), ...(at.set?.after ?? {}) };
+      const planned = { ...(at.removal?.after ?? {}), ...(at.set?.after ?? {}) };
       const sent = Object.keys(value);
       if (sent.length !== Object.keys(planned).length || sent.some((f) => !Object.hasOwn(planned, f) || planned[f] !== value[f])) return { kind: 'not_granted' };
       // A retry of this write (after a 429) does not send the removal again.
-      if (at.remove !== undefined && !removedBy.has(key)) {
+      if (at.removal !== undefined && !removedBy.has(key)) {
         const now = digests.get(key);
-        const own = at.remove.digests;
-        if (now === undefined || Object.keys(at.remove.after).some((f) => now[f] !== own[f])) return { kind: 'stale' };
-        const got = await client.graphqlWrite(endpoint, at.remove, undefined, onSend, onRefused);
+        const own = at.removal.digests;
+        if (now === undefined || Object.keys(at.removal.after).some((f) => now[f] !== own[f])) return { kind: 'stale' };
+        const got = await client.graphqlWrite(endpoint, at.removal, undefined, onSend, onRefused);
         if (got.kind !== 'ok') return got;
         removedBy.add(key);
         const deleted = isPlainObject(got.value) && isPlainObject(got.value['metafieldsDelete']) ? got.value['metafieldsDelete']['deletedMetafields'] : undefined;
@@ -459,7 +459,7 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
       if (at.set === undefined) return { kind: 'ok', value: null };
       const got = await client.graphqlWrite(endpoint, at.set, undefined, onSend, onRefused);
       // Half written: the removal went through, the set did not.
-      if (at.remove !== undefined && got.kind !== 'ok' && got.kind !== 'retry_after' && got.kind !== 'rate_limited') return { kind: 'failed' };
+      if (at.removal !== undefined && got.kind !== 'ok' && got.kind !== 'retry_after' && got.kind !== 'rate_limited') return { kind: 'failed' };
       return got;
     },
     digestsOf: (key) => digests.get(key),
