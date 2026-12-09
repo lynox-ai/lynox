@@ -287,7 +287,7 @@ describe('without a workspace, read_file reads only a regular file by its resolv
     await expect(readFileTool.handler({ path: join(away, 'missing.txt') }, agent)).rejects.toThrow(/^read_file: ENOENT: no such file or directory: .*missing\.txt$/);
   });
 
-  it('a link to nothing is said to lead to nothing, not to have been set while the file was read', async () => {
+  it('a link at the file that cannot be followed is said to be one, not to have been set while the file was read', async () => {
     setup(false);
     symlinkSync(join(away, 'gone.txt'), join(away, 'notes.txt'));
     const refused = readFileTool.handler({ path: join(away, 'notes.txt') }, agent);
