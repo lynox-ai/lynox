@@ -3230,7 +3230,8 @@ export class WorkerLoop {
       // The halt is one UPDATE and can throw (SQLITE_BUSY), as in the catch above: the owner still
       // hears the fixed sentence, never the raw error the dispatch would record, and the error goes
       // to the tracker. The run, left planned and unhalted with its trigger ended, is halted by its
-      // next status read.
+      // next status read, with the reason of a read that failed rather than the stop's: the stop
+      // stays in the run's recorded result.
       const runId = task.bulk_run_id;
       const halt = (reason: BulkHaltReason): void => {
         try {

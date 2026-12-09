@@ -8,6 +8,7 @@ import { RunHistory } from './run-history.js';
 import { TaskManager } from './task-manager.js';
 import { BulkLedger, BULK_HALT_REASONS, type PlannedTarget } from './bulk-ledger.js';
 import { TriggerStore } from './trigger-store.js';
+import { normalizeJudgeRule, judgeTemplate } from './bulk-judge-rule.js';
 import { WorkerLoop } from './worker-loop.js';
 import type { Engine } from './engine.js';
 import type { NotificationRouter } from './notification-router.js';
@@ -54,6 +55,12 @@ function stubbedRead(runId: string, deps: StubDeps): Promise<unknown> {
 
 vi.mock('./bulk-preview.js', async (orig) => ({ ...(await orig<typeof import('./bulk-preview.js')>()), runBulkPreview: vi.fn(stubbedRead) }));
 vi.mock('./bulk-judge.js', async (orig) => ({ ...(await orig<typeof import('./bulk-judge.js')>()), runBulkJudge: vi.fn(stubbedRead) }));
+// What reaches the error tracker, by message.
+const tracked = vi.hoisted(() => ({ messages: [] as string[] }));
+vi.mock('./error-reporting.js', async (orig) => ({
+  ...(await orig<typeof import('./error-reporting.js')>()),
+  captureError: vi.fn((err: unknown) => { tracked.messages.push(err instanceof Error ? err.message : String(err)); }),
+}));
 
 let dir: string;
 let engineDb: EngineDb;
@@ -77,6 +84,7 @@ beforeEach(() => {
   triggers = new TriggerStore(engineDb);
   otherTriggers = new TriggerStore(other);
   read.during = () => {};
+  tracked.messages.length = 0;
   read.ends = 'pending';
   read.retryAt = Date.parse('2030-01-01T00:00:00.000Z');
 });
@@ -391,8 +399,9 @@ describe('a preview whose tick fires while the lynox team has turned bulk runs o
 
 /**
  * A halt is one UPDATE and can throw itself (SQLITE_BUSY). The owner still hears the handler's
- * fixed sentence, never the raw error; the run, left planned and unhalted once its trigger ended,
- * is halted by its next status read, internal as external, and can then be started again.
+ * fixed sentence, never the raw error, and a stop's failed halt reaches the tracker (the judge's
+ * by class only); the run, left planned and unhalted once its trigger ended, is halted by its next status
+ * read, internal as external, and can then be started again.
  */
 describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop whose halt throws', (effect) => {
   const RAW = 'SQLITE_BUSY: database is locked near raw-halt-text';
@@ -400,9 +409,28 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop whose halt thr
     const spy = vi.spyOn(ledger, 'haltPreview').mockImplementation(() => { throw new Error(RAW); });
     restores.push(() => { spy.mockRestore(); });
   };
+  /** The halt's error as the tracker gets it: as it is from the preview, by class from the judge. */
+  const trackedHalt = effect === 'bulk_preview' ? RAW : 'bulk_judge call failed: Error';
+  const untilTracked = async (): Promise<void> => {
+    await vi.waitFor(() => expect(tracked.messages).toContain(trackedHalt), { timeout: 5_000 });
+    if (effect === 'bulk_judge') expect(tracked.messages.join('\n')).not.toContain('SQLITE_BUSY');
+  };
 
-  it('a read that throws, then its halt: an internal run is halted by its next status read and can be started again', async () => {
-    const { runId, tid } = readRun(effect);
+  /** An internal run as this effect reads it: a judge's run carries a rule and is started with its hash and a cost cap. */
+  function internalRun(): { runId: string; tid: string } {
+    if (effect === 'bulk_preview') return readRun(effect);
+    const rule = normalizeJudgeRule({ rule: 'Write a short title.', schema: { title: { type: 'string', maxLength: 40 } } });
+    const s = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'products', targetCollection: 'products',
+      targets: [{ key: 'A', before: { absent: false, value: { sku: 'A', title: 'a' } }, after: judgeTemplate(rule) }], judge: rule,
+    });
+    const started = ledger.resumePreview(s.id, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(s.id)!.hash, costCapUsd: 1 });
+    if (!started.ok) throw new Error(started.reason);
+    return { runId: s.id, tid: started.triggerId };
+  }
+
+  it('a read that throws, then its halt: an internal run is halted by its next status read and starts again as this effect', async () => {
+    const { runId, tid } = internalRun();
     read.ends = 'throws';
     haltThrows();
     silenceLog();
@@ -413,11 +441,16 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop whose halt thr
     // The trigger ended with the read: nothing is left to move the run.
     expect(triggers.isLive(tid)).toBe(false);
     expect(ledger.getStatus(runId)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.unavailable });
-    expect(ledger.resumePreview(runId).ok).toBe(true);
+    const again = effect === 'bulk_preview'
+      ? ledger.resumePreview(runId)
+      : ledger.resumePreview(runId, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(runId)!.hash, costCapUsd: 1 });
+    expect(again.ok).toBe(true);
     expect(triggers.isLive(tid)).toBe(true);
+    const armed = engineDb.getDb().prepare('SELECT effect FROM triggers WHERE id = ?').get(tid) as { effect: string };
+    expect(armed.effect).toBe(effect);
   });
 
-  it('the owner\'s stop, then its halt: the fixed sentence is recorded as stopped, and the run is halted by its next status read', async () => {
+  it('the owner\'s stop, then its halt: the fixed sentence is recorded as stopped, the error is tracked, and the run is halted by its next status read', async () => {
     const { runId, tid } = readRun(effect);
     const { loop } = makeLoop();
     read.during = () => { expect(loop.stopTask(tid).kind).toBe('requested'); };
@@ -425,11 +458,12 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop whose halt thr
     silenceLog();
     await tickUntilRecorded(loop);
     expect([trig(tid).last_run_status, trig(tid).last_run_result]).toEqual(['stopped', effect === 'bulk_preview' ? 'Bulk preview stopped on your instruction.' : 'Bulk judge stopped on your instruction.']);
+    await untilTracked();
     for (const r of restores.splice(0)) r();
     expect(ledger.getStatus(runId)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.unavailable });
   });
 
-  it('the lynox team\'s off, then its halt: the team\'s sentence is recorded and the owner is still told', async () => {
+  it('the lynox team\'s off, then its halt: the team\'s sentence is recorded, the error is tracked, and the owner is still told', async () => {
     const { runId, tid } = readRun(effect);
     haltThrows();
     silenceLog();
@@ -438,6 +472,7 @@ describe.each(['bulk_preview', 'bulk_judge'] as const)('a %s loop whose halt thr
     expect([trig(tid).last_run_status, trig(tid).last_run_result]).toEqual(['stopped', effect === 'bulk_preview' ? 'Bulk preview stopped: bulk runs turned off by the lynox team.' : 'Bulk judge stopped: bulk runs turned off by the lynox team.']);
     await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
     expect(JSON.stringify(notify.mock.calls[0]![0])).not.toContain('SQLITE_BUSY');
+    await untilTracked();
     for (const r of restores.splice(0)) r();
     expect(ledger.getStatus(runId)).toMatchObject({ phase: 'planned', haltReason: BULK_HALT_REASONS.unavailable });
   });

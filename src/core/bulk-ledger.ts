@@ -1909,7 +1909,9 @@ export class BulkLedger {
    * run could not be resumed, since only a halted run is, and an external one blocked every
    * other external plan. Internal runs too: a plan lands halted, and only a start lifts the halt,
    * in the same transaction that arms the trigger, so an unhalted planned run with no live
-   * trigger has no one left to move it. Halted, the owner resumes it like any other halt.
+   * trigger has no one left to move it. Halted, the owner resumes it like any other halt. The
+   * reason is the one the read's own catch halts with, internal runs included: what failed is
+   * lynox's side of the read, and the owner's way on is the same.
    *
    * "No read trigger left" is {@link TriggerStore.isLive} on the run's
    * {@link bulkPreviewTriggerId}, the tick's own predicate: a trigger re-armed for later, or
