@@ -16799,7 +16799,8 @@ export class LynoxHTTPApi {
         // the same key is never written.
         //
         // `logKey` is what the log line names in place of `key`: on an instance with an
-        // exact connection a per-item key names the item by its place, not by its name,
+        // exact connection a per-item key names the item by its place (`#n`: the n-th item
+        // of a store's list in `attemptEach`, the n-th failed entry for `data_dir:`), not by its name,
         // because someone other than lynox may have chosen that name: the model chooses
         // collection names (`attemptEach`), and a top-level entry of the data dir that
         // failed to go (`data_dir:`) can be an unknown one the owner acknowledged, named
@@ -17113,8 +17114,9 @@ export class LynoxHTTPApi {
           });
         }
         const files = removeOwedEntries(scan, ackStillValid ? acknowledged.map(a => a.name) : [], undefined, wsErasure);
+        // `.` is lynox's own name for the data dir itself, which could not be listed: kept.
         files.failures.forEach((f, i) => {
-          note(`data_dir:${f.name}`, new Error(f.reason), failed, isErrorTextReducedForProcess() ? `data_dir:#${i + 1}` : undefined);
+          note(`data_dir:${f.name}`, new Error(f.reason), failed, isErrorTextReducedForProcess() && f.name !== '.' ? `data_dir:#${i + 1}` : undefined);
         });
         // What the engine still holds in memory of the files just removed: the artifact
         // index, the API profiles (listed by the API and sent to the model), the batch index.

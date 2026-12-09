@@ -384,6 +384,10 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
         lines.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString());
         return true;
       }) as unknown as typeof process.stderr.write);
+      // console.* bypasses the stderr spy under vitest; a log line written through it counts too.
+      const toLines = (...args: unknown[]): void => { lines.push(args.map(String).join(' ')); };
+      const warn = vi.spyOn(console, 'warn').mockImplementation(toLines);
+      const error = vi.spyOn(console, 'error').mockImplementation(toLines);
       try {
         const first = await erase();
         expect(first.body['code']).toBe('unknown_entries');
@@ -392,16 +396,17 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
         return { all: lines.join(''), failed: second.body['failed'] as string[] };
       } finally {
         write.mockRestore();
-        chmodSync(join(dir, ENTRY, 'locked'), 0o700);
+        warn.mockRestore();
+        error.mockRestore();
+        if (existsSync(join(dir, ENTRY, 'locked'))) chmodSync(join(dir, ENTRY, 'locked'), 0o700);
         rmSync(join(dir, ENTRY), { recursive: true, force: true });
       }
     };
 
     afterEach(() => { _resetErrorEgress(); });
 
-    it('on an instance with an exact connection, the log names it by its place, and the answer by its name', async () => {
-      // Root removes anything; the failure is only reachable for an ordinary user.
-      if (process.getuid?.() === 0) return;
+    // Root removes anything; the failure is only reachable for an ordinary user.
+    it.skipIf(process.getuid?.() === 0)('on an instance with an exact connection, the log names it by its place, and the answer by its name', async () => {
       reduceErrorTextForProcess();
       const { all, failed } = await failToRemove();
       expect(all).toContain('⚠ /api/data: data_dir:#1 failed: Error\n');
@@ -409,8 +414,7 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
       expect(failed).toContain(`data_dir:${ENTRY}`);
     }, 60_000);
 
-    it('elsewhere, the log names it by its name, as before', async () => {
-      if (process.getuid?.() === 0) return;
+    it.skipIf(process.getuid?.() === 0)('elsewhere, the log names it by its name, as before', async () => {
       const { all, failed } = await failToRemove();
       expect(all).toContain(`⚠ /api/data: data_dir:${ENTRY} failed: `);
       expect(failed).toContain(`data_dir:${ENTRY}`);
