@@ -178,10 +178,10 @@ export function policyBlocksSearchPromptSuffix(provisioned: boolean, restartHelp
   const cause = restartHelps
     ? 'the network settings of this instance do not allow the search provider this instance started with, so every search ends with "Blocked: …". They allow another one, which this instance can use only after a restart'
     : 'the network settings of this instance allow no search provider, so every search ends with "Blocked: …"';
-  // The restart comes first, then who can act on it.
+  // The restart comes first, then who can act on it. Short sentences, no semicolon, as above.
   const who = !restartHelps ? networkSettingsOwner(provisioned)
     : provisioned
-      ? ' They allow another search provider, which this instance can use after a restart. lynox sets these settings and restarts this hosted instance. The owner of this instance can ask lynox support at support@lynox.ai.'
+      ? ' They allow another search provider, which this instance can use after a restart. Only lynox can change these settings or restart this hosted instance. The owner of this instance can ask lynox support at support@lynox.ai.'
       : ' They allow another search provider, which this instance can use after a restart. Only the owner of this instance can change the settings or restart it.';
   return `
 
@@ -232,7 +232,7 @@ export function webSearchFallbackSearxngRefusedPromptSuffix(code: string, provis
  */
 export function webSearchFallbackSearxngAfterRestartPromptSuffix(provisioned: boolean): string {
   const way = provisioned
-    ? 'add: "Only lynox can restart this hosted instance. The owner of this instance can ask lynox support about it at support@lynox.ai."'
+    ? 'add: "Only lynox can restart this hosted instance. The owner of this instance can ask lynox support at support@lynox.ai."'
     : 'that the owner of this instance can restart lynox to use SearXNG.';
   return WEB_SEARCH_FALLBACK_PROMPT_SUFFIX.replace(
     WEB_SEARCH_FALLBACK_IMPROVEMENT,
