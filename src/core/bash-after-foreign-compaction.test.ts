@@ -122,7 +122,7 @@ describe('a conversation whose shell alone ran, over turns that rebuild its agen
     if (workspace) await rm(workspace, { recursive: true, force: true });
   });
 
-  it.each([['shell-only', false], ['foreign', true]] as const)('a session started with the taint %s of the conversation that wrote its task holds it', async (seedTaint, foreign) => {
+  it.each([['shell-only', false], ['foreign', true]] as const)('a session started with the taint %s of the conversation that wrote its task starts holding it', async (seedTaint, foreign) => {
     const { Engine } = await import('./engine.js');
     const engine = new Engine({ model: 'balanced', context: { id: `seed-${seedTaint}`, name: 'seed', source: 'cli', workspaceDir: '' } });
     await engine.init();

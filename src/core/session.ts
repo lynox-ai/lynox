@@ -909,7 +909,8 @@ export class Session {
     }
     // After the thread row exists, so the member is recorded for it. The agent holds this set.
     if (opts?.seedUnknownGrant === true) this._grantSet().add(UNKNOWN_GRANT);
-    // Before any history loads: a reload re-derives the taint from the record this arms.
+    // Before any history loads. A record the thread already holds counts as outside content,
+    // whatever the seed says (`ConversationLatch.set`).
     if (opts?.seedTaint !== undefined) this.agent?.restoreConversationTaint(opts.seedTaint === 'foreign');
 
     if (opts?.messages) {

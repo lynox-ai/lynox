@@ -4,6 +4,7 @@ import { parseScopeString } from '../../core/scope-resolver.js';
 import { detectInjectionAttempt } from '../../core/data-boundary.js';
 import { findHiddenChar, hiddenCharRefusal, stripHidden } from '../../core/hidden-text.js';
 import { describeTurnUntrusted, SHELL_ONLY_CAUSE, type StoredUntrustedCause } from '../../core/untrusted-signals.js';
+import { shellOutputBounded } from '../../core/shell-output.js';
 import { logErrorChain } from '../../core/utils.js';
 import { OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isPaused, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedModelText, type PausedDoneWorkflowReader } from '../../core/plan-pause.js';
@@ -518,8 +519,11 @@ function instructionTakenIn(agent: IAgent): StoredUntrustedCause {
     && (agent.sendOrigin?.kind === 'helperThread' || agent.conversationLatch?.isSet() === true)
     ? 'conversation'
     : turnCause;
+  // Only where this agent armed for it by its own shell: a cause that comes from the thread's
+  // record alone stays `conversation`.
   return cause !== 'none' && cause !== 'marker' && agent.sendOrigin?.kind !== 'helperThread'
-    && agent.conversationSawForeign === false
+    && agent.conversationSawUntrusted === true && agent.conversationSawForeign === false
+    && agent.conversationLatch?.sawForeign() !== true && shellOutputBounded()
     ? SHELL_ONLY_CAUSE
     : cause;
 }

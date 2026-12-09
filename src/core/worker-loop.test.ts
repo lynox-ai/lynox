@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
+
+// Whether the shell runs in the sidecar: only there does a stored mark of the shell alone count.
+const shellMode = vi.hoisted(() => ({ bounded: true }));
+vi.mock('./shell-output.js', () => ({ shellOutputBounded: () => shellMode.bounded }));
 import { scheduledTaskTurn } from '../../packages/web-ui/src/lib/utils/scheduled-task-turn.js';
 import { OWNER_PRINCIPAL, principalFromTag, principalTag } from './request-principal.js';
 import { WORKER_NOTICES } from './worker-notices.js';
@@ -2731,6 +2735,19 @@ describe('WorkerLoop', () => {
     expect(session.run, 'positive control: the run happened').toHaveBeenCalledTimes(1);
     const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as Record<string, unknown>;
     expect(opts['seedTaint']).toBe(expected);
+  });
+
+  it('a task whose record reads shell-only starts as outside content where the shell does not run in the sidecar', async () => {
+    shellMode.bounded = false;
+    onTestFinished(() => { shellMode.bounded = true; });
+    const task = makeTask({ created_untrusted: 'shell-only' });
+    const session = makeSession('ok');
+    const engine = makeEngine({ taskManager: makeTaskManager([task]), session });
+    await new WorkerLoop(engine, makeNotificationRouter(), 60_000).tick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.run, 'positive control: the run happened').toHaveBeenCalledTimes(1);
+    const opts = vi.mocked(engine.createSession).mock.calls[0]![0] as Record<string, unknown>;
+    expect(opts['seedTaint']).toBe('foreign');
   });
 
   it.each([['marker', true], ['conversation', true], ['a spelling it does not know', true], ['shell-only', true], ['none', undefined]] as const)('a task created after outside content (%s) asks its session to seed unknown into the grant set', async (stored, expected) => {
@@ -7576,6 +7593,14 @@ describe('hand runs carry the starter\'s principal', () => {
     await workflowParentTools('none', true, stored);
     expect(lastRunTaint?.seeded, 'positive control: the run is seeded').toBe(seeded);
     expect(lastRunTaint?.shellOnly).toBe(shellOnly);
+  });
+
+  it('a workflow scheduled by a conversation whose record reads shell-only starts as outside content where the shell does not run in the sidecar', async () => {
+    shellMode.bounded = false;
+    onTestFinished(() => { shellMode.bounded = true; });
+    await workflowParentTools('none', true, 'shell-only');
+    expect(lastRunTaint?.seeded, 'positive control: the run is seeded').toBe('conversation');
+    expect(lastRunTaint?.shellOnly).toBeUndefined();
   });
 
   it('RF-1: the mandate\'s test run of a run_workflow proposal hands the steps only the lock\'s tools', async () => {

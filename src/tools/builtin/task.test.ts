@@ -1,4 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+// Whether the shell runs in the sidecar: only there does a trigger record the shell alone.
+const shellMode = vi.hoisted(() => ({ bounded: true }));
+vi.mock('../../core/shell-output.js', () => ({ shellOutputBounded: () => shellMode.bounded }));
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -243,12 +247,24 @@ describe('Task Tools', () => {
     });
 
     it('a trigger created in a conversation that ran only its own shell records that, and is not the owner\'s instruction', async () => {
-      const shellOnly = { conversationLatch: { isSet: () => true, set: () => {} }, conversationSawForeign: false };
+      shellMode.bounded = true;
+      const shellOnly = { conversationLatch: { isSet: () => true, set: () => {}, sawForeign: () => false }, conversationSawUntrusted: true, conversationSawForeign: false };
       await taskCreateTool.handler({ title: 'Folge', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner', ...shellOnly } as unknown as IAgent);
       expect(row('Folge').created_untrusted).toBe('shell-only');
       expect(ownerInstructionCounts(row('Folge'))).toBe(false);
       await taskCreateTool.handler({ title: 'Helfer', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner', ...shellOnly, sendOrigin: { kind: 'helperThread', helper: 'h@x.ch' } } as unknown as IAgent);
       expect(row('Helfer').created_untrusted, 'a helper\'s thread is never the shell alone').toBe('conversation');
+    });
+
+    it.each([
+      ['its cause comes from the thread\'s record alone', true, { conversationLatch: { isSet: () => true, set: () => {}, sawForeign: () => false }, conversationSawForeign: false }],
+      ['the record says outside content', true, { conversationLatch: { isSet: () => true, set: () => {}, sawForeign: () => true }, conversationSawUntrusted: true, conversationSawForeign: false }],
+      ['the shell does not run in the sidecar', false, { conversationLatch: { isSet: () => true, set: () => {}, sawForeign: () => false }, conversationSawUntrusted: true, conversationSawForeign: false }],
+    ] as const)('a trigger created where %s records the conversation, not the shell alone', async (_l, bounded, extra) => {
+      shellMode.bounded = bounded;
+      await taskCreateTool.handler({ title: 'Folge', schedule: '0 9 * * 1', assignee: 'lynox' }, { ...makeAgent(), writeAuthor: 'owner', ...extra } as unknown as IAgent);
+      shellMode.bounded = true;
+      expect(row('Folge').created_untrusted).toBe('conversation');
     });
   });
 

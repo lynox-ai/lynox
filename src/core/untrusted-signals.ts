@@ -90,9 +90,11 @@ export const SHELL_ONLY_CAUSE = 'shell-only';
 /** What a trigger records about the conversation that wrote it. */
 export type StoredUntrustedCause = UntrustedCause | typeof SHELL_ONLY_CAUSE;
 
-/** Whether a stored cause says the writer took in only its own shell commands' output. */
-export function storedShellOnly(value: string | null | undefined): boolean {
-  return value === SHELL_ONLY_CAUSE;
+/** Whether a stored cause says the writer took in only its own shell commands' output, and the
+ *  shell still runs where that output is bounded (`shellOutputBounded`): a mark written in the
+ *  sidecar reads as outside content once the instance runs its shell anywhere else. */
+export function storedShellOnly(value: string | null | undefined, bounded: boolean): boolean {
+  return value === SHELL_ONLY_CAUSE && bounded;
 }
 
 /**

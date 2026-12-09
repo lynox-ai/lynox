@@ -1349,7 +1349,14 @@ export class Agent implements IAgent {
   noteUntrustedData(foreign = true): void { this._sawUntrustedData = true; this._armConversationLatch(foreign); }
   /** Whether this conversation read outside content other than a shell command's own output
    *  (sticky; {@link _conversationSawForeign}). */
-  get conversationSawForeign(): boolean { return this._conversationSawForeign; }
+  get conversationSawForeign(): boolean { return this._conversationSawForeign || this._recordSaysForeign(); }
+  /** Whether the thread's record says the conversation read outside content, though this agent
+   *  never armed for it: a record an earlier session or process set counts as outside content
+   *  (`ConversationLatch.sawForeign`), so every reader of the mark sees it before any reload. */
+  private _recordSaysForeign(): boolean {
+    const latch = this.conversationLatch;
+    return latch !== undefined && latch.isSet() && latch.sawForeign();
+  }
   /**
    * Re-arm ONLY the sticky conversation latch, without touching the run-scoped
    * marker.
@@ -2055,10 +2062,10 @@ export class Agent implements IAgent {
     if (this._contextHoldsUntrustedMarker() || this.conversationLatch?.isSet() === true || this._providerSearchSeen) {
       // Outside content, or only a shell command's own output: the history cannot say (a
       // compaction summarizes the reader away, and a workflow run or a sub-agent arms it without a
-      // reader in this history), so the record says it, as this process set it
-      // (`ConversationLatch.sawForeign`). A record this process did not set, or no record at all,
-      // counts as outside content: a resume after a restart asks once too often, never once too
-      // few.
+      // reader in this history), so the record says it (`ConversationLatch.sawForeign`): the shell
+      // alone only where this process set the record first and only with a shell command's
+      // output. A record that was stored before, or no record at all, counts as outside content:
+      // a resume after a restart asks once too often, never once too few.
       const latch = this.conversationLatch;
       this._armConversationLatch(
         this._providerSearchSeen || this._contextHoldsUntrustedMarker(true) || latch === undefined || latch.sawForeign(),
@@ -5079,7 +5086,7 @@ export class Agent implements IAgent {
     // sibling's dispatch as content already taken in (the secret gate asks about the past).
     // Cleared in `finally`, so no reader after the batch can find this batch's answer.
     this._taintBeforeBatch = this._sawUntrustedData || this._conversationSawUntrusted;
-    this._foreignBeforeBatch = this._conversationSawForeign;
+    this._foreignBeforeBatch = this.conversationSawForeign;
     let settled: PromiseSettledResult<BetaToolResultBlockParam>[];
     try {
       settled = await Promise.allSettled(
@@ -5698,7 +5705,7 @@ export class Agent implements IAgent {
     // tool; a call dispatched outside a batch falls back to the state right now.
     const taintedBeforeThisCall = this._taintBeforeBatch ?? (this._sawUntrustedData || this._conversationSawUntrusted);
     // The same, for the shell's question: outside content, not the shell's own earlier calls.
-    const foreignBeforeThisCall = this._foreignBeforeBatch ?? this._conversationSawForeign;
+    const foreignBeforeThisCall = this._foreignBeforeBatch ?? this.conversationSawForeign;
     // DK.1 F5: a denylist tool's output persists in context across turns (many do not wrap,
     // so a later marker scan cannot see them) — arm the sticky conversation latch so a
     // deferred `remember` on a later clean turn is still routed to pending_review.

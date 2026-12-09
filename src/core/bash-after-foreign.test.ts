@@ -350,3 +350,43 @@ describe('the conversation\'s record keeps whether what it read was outside cont
     expect(latch.sawForeign()).toBe(false);
   });
 });
+
+describe('a thread whose record an earlier session set', () => {
+  const stored = (): import('./conversation-latch.js').ConversationLatchSink => ({ armReadOutside: () => {}, readOutside: () => true });
+
+  it('counts as outside content before this agent armed anything, and its shell asks', async () => {
+    const ask = asker('deny');
+    const bash = stub('bash');
+    const agent = agentOf({ tools: [bash], promptUser: ask.fn });
+    agent.conversationLatch = ConversationLatch.forThread('th', stored());
+    expect(agent.conversationSawForeign).toBe(true);
+    await call(agent, 'bash', { command: 'ls' });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]!.question).toContain(LABEL);
+    expect(bash.calls).toEqual([]);
+  });
+
+  it('through the batch path a run uses, its shell asks too', async () => {
+    type Dispatch = { _dispatchTools(content: unknown[]): Promise<unknown[]> };
+    const ask = asker('deny');
+    const bash = stub('bash');
+    const agent = agentOf({ tools: [bash], promptUser: ask.fn });
+    agent.conversationLatch = ConversationLatch.forThread('th', stored());
+    await (agent as unknown as Dispatch)._dispatchTools([{ type: 'tool_use', id: 't1', name: 'bash', input: { command: 'ls' } }]);
+    expect(ask.asked).toHaveLength(1);
+    expect(bash.calls).toEqual([]);
+  });
+
+  it('stays outside content when a seed of the shell alone arms first and a rebuild reloads nothing', () => {
+    const latch = ConversationLatch.forThread('th', stored());
+    const agent = agentOf({ tools: [stub('bash')] });
+    agent.conversationLatch = latch;
+    agent.restoreConversationTaint(false);
+    const rebuilt = agentOf({ tools: [stub('bash')] });
+    rebuilt.conversationLatch = latch;
+    rebuilt.loadMessages([]);
+    rebuilt.restoreConversationTaint(agent.conversationSawForeign);
+    expect(agent.conversationSawForeign).toBe(true);
+    expect(rebuilt.conversationSawForeign).toBe(true);
+  });
+});

@@ -51,15 +51,18 @@ export class ConversationLatch {
   set(foreign = true): void {
     if (foreign) this._foreign = true;
     if (this._set) return;
+    // A record the thread already held was set by an earlier session or process, with content
+    // this process cannot know: it counts as outside content. So does one that cannot be read.
+    if (!this._foreign && this._stored()) this._foreign = true;
     this._set = true;
     if (this.threadId === undefined || this._sink === undefined) return;
     this._sink.armReadOutside(this.threadId);
   }
 
   /**
-   * Whether what was read counts as outside content. Only a record this process set says it was a
-   * shell command's own output alone: a record read from the store, or none, counts as outside
-   * content, as does one set with outside content once.
+   * Whether what was read counts as outside content. Only a record this process set first, and
+   * only with a shell command's own output, says the shell alone: a record the store held before,
+   * or none set here, counts as outside content, as does one set with outside content once.
    */
   sawForeign(): boolean {
     return !this._set || this._foreign;
@@ -67,7 +70,11 @@ export class ConversationLatch {
 
   /** Whether it is recorded. A record that cannot be read counts as set. */
   isSet(): boolean {
-    if (this._set) return true;
+    return this._set || this._stored();
+  }
+
+  /** Whether the store holds the record. A record that cannot be read counts as held. */
+  private _stored(): boolean {
     if (this.threadId === undefined || this._sink === undefined) return false;
     try {
       return this._sink.readOutside(this.threadId);
