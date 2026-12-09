@@ -25,7 +25,7 @@ export const OAUTH_PAGE_CSS = [
   'main{width:100%;max-width:36rem;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 28px 24px}',
   '.mark{margin:0 0 20px;font-weight:700;font-size:20px;letter-spacing:.01em;color:var(--accent)}',
   'h1{margin:0 0 16px;font-size:22px;line-height:1.3}',
-  'p{margin:0 0 12px}',
+  'p{margin:0 0 12px;overflow-wrap:anywhere}',
   'ul{margin:0 0 12px;padding-left:20px}',
   'li{margin:0 0 4px}',
   'form{margin:20px 0 8px}',
@@ -281,23 +281,39 @@ export function oauthResultText(key: keyof typeof OAUTH_RESULT_TEXTS, owner: boo
   return OAUTH_RESULT_TEXTS[key];
 }
 
-/** The longest profile name a page shows; a longer one is cut and ends in an ellipsis. */
+/** The longest profile name a page shows, in characters as a reader counts them; a longer one is
+ *  cut and ends in an ellipsis. */
 export const SHOWN_PROFILE_NAME_MAX = 60;
 
+/** Combining marks kept on one character: enough for any written language, not a tower. */
+const MARKS_PER_CHARACTER = 3;
+
 /**
- * A profile name as a page shows it, in one line: line breaks and other control characters
- * become a space, characters a reader cannot see or that reorder what they see (format
- * characters such as bidi controls and zero-width marks, and default-ignorable ones) are
- * removed, runs of space collapse, and a name longer than {@link SHOWN_PROFILE_NAME_MAX} is cut.
- * Empty when nothing visible is left.
+ * Text from outside lynox (a name someone chose, an id a provider sent) as a page shows it, in
+ * one line: line breaks and other control characters become a space; characters a reader cannot
+ * see or that reorder what they see (format characters such as bidi controls and zero-width
+ * marks, default-ignorable ones, and the blank braille pattern) are removed; combining marks on
+ * one character are capped at {@link MARKS_PER_CHARACTER}; runs of space collapse. Not cut.
  */
-export function shownProfileName(name: string): string {
-  const line = name
+export function shownOneLine(text: string): string {
+  return text
     .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
-    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '')
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+    .replace(new RegExp(`(\\p{M}{${String(MARKS_PER_CHARACTER)}})\\p{M}+`, 'gu'), '$1')
     .replace(/\s+/g, ' ')
     .trim();
-  const chars = Array.from(line);
+}
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/**
+ * A profile name as a page shows it: {@link shownOneLine}, and a name longer than
+ * {@link SHOWN_PROFILE_NAME_MAX} characters is cut between characters (a flag or an accented
+ * letter stays whole) and ends in an ellipsis. Empty when nothing visible is left.
+ */
+export function shownProfileName(name: string): string {
+  const line = shownOneLine(name);
+  const chars = Array.from(GRAPHEMES.segment(line), (g) => g.segment);
   return chars.length > SHOWN_PROFILE_NAME_MAX ? `${chars.slice(0, SHOWN_PROFILE_NAME_MAX - 1).join('').trimEnd()}…` : line;
 }
 
@@ -335,9 +351,11 @@ export function exchangeRefusedText(refused: StoreExchangeRefusal | undefined): 
   }
 }
 
-/** The 200 page's text: which provider is now connected. */
+/** The 200 page's text: which provider is now connected. `provider` can be a profile's own name,
+ *  so it is shown as {@link shownProfileName} gives it. */
 export function connectedText(provider: string): OAuthText {
-  return { en: `${provider} is connected to lynox.`, de: `${provider} ist mit lynox verbunden.` };
+  const shown = shownProfileName(provider);
+  return { en: `${shown} is connected to lynox.`, de: `${shown} ist mit lynox verbunden.` };
 }
 
 /**
@@ -345,7 +363,8 @@ export function connectedText(provider: string): OAuthText {
  * then how many more.
  */
 export function connectedWithMoreText(grantedBeyond: readonly string[]): OAuthText {
-  const shown = grantedBeyond.slice(0, 10).join(', ');
+  // Ids the provider sent: in one line, not cut (a scope can be a long address).
+  const shown = grantedBeyond.slice(0, 10).map(shownOneLine).join(', ');
   const rest = grantedBeyond.length - 10;
   const en = shown + (rest > 0 ? `, and ${String(rest)} more` : '');
   const de = shown + (rest > 0 ? ` und ${String(rest)} weitere` : '');

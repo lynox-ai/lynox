@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
   OAUTH_BACK_PATHS, OAUTH_CONSENT_CSP, OAUTH_PAGE_CSP, OAUTH_PAGE_CSS, OAUTH_PAGE_STYLE_HASH, OAUTH_RESULT_TEXTS,
-  ENGINE_LESS_PAGE_CLOSE, engineLessPageText, exchangeRefusedText, connectedText, connectedWithMoreText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, clientIdOnFixedNameText, SHOWN_PROFILE_NAME_MAX, type OAuthBack,
+  ENGINE_LESS_PAGE_CLOSE, engineLessPageText, exchangeRefusedText, connectedText, connectedWithMoreText, oauthLangOf, oauthPageHtml, oauthResultHtml, oauthResultText, clientIdOnFixedNameText, SHOWN_PROFILE_NAME_MAX, type OAuthBack, type OAuthText,
 } from './oauth-pages.js';
 
 describe('the OAuth page frame', () => {
@@ -301,6 +301,61 @@ describe('the owner\'s page when another profile reads the client id\'s fixed na
     const atLimit = 'y'.repeat(SHOWN_PROFILE_NAME_MAX);
     expect(clientIdOnFixedNameText(atLimit).en).toContain(`another profile "${atLimit}" reads`);
     expect(clientIdOnFixedNameText(`${RLO}${ZWSP} \n`)).toEqual(clientIdOnFixedNameText(undefined));
+  });
+});
+
+// Every text built around a name or id from outside lynox shows it through the one filter.
+describe('a name or id from outside lynox on a page', () => {
+  const cp = (...points: number[]): string => String.fromCodePoint(...points);
+  const RLO = cp(0x202e);
+  const ISOLATE = cp(0x2067);
+  const HIDDEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
+  const BUILDERS: Record<string, (name: string) => OAuthText> = {
+    clientIdOnFixedNameText: (n) => clientIdOnFixedNameText(n),
+    connectedText: (n) => connectedText(n),
+    connectedWithMoreText: (n) => connectedWithMoreText([n]),
+  };
+
+  it('every text builder that takes a name or an id leaves no bidi control or hidden character in its text', () => {
+    for (const [builder, build] of Object.entries(BUILDERS)) {
+      const text = build(`Books ${RLO}tsil${ISOLATE} PAT`);
+      for (const t of [text.en, text.de]) expect(HIDDEN.test(t), `${builder}: ${t}`).toBe(false);
+    }
+    expect(connectedText(`Books ${RLO}PAT`).en).toBe('Books PAT is connected to lynox.');
+  });
+
+  it('lists every exported text builder that takes a string, and each one filters it', () => {
+    const src = readFileSync(new URL('./oauth-pages.ts', import.meta.url), 'utf8');
+    const takesText = [...src.matchAll(/export function (\w+Text)\(([^)]*)\)[^{]*\{([\s\S]*?)\n\}/g)]
+      .filter((m) => /:\s*(readonly string\[\]|string)/.test(m[2] ?? ''));
+    expect(takesText.map((m) => m[1]).sort()).toEqual(Object.keys(BUILDERS).sort());
+    for (const m of takesText) expect(m[3], m[1]).toMatch(/shownProfileName\(|shownOneLine\b/);
+  });
+
+  it('removes default-ignorable characters and the blank braille pattern that are not format characters', () => {
+    expect(connectedText(`Bo${cp(0x3164)}oks${cp(0xfe0f)} ${cp(0x2800)}PAT`).en).toBe('Books PAT is connected to lynox.');
+  });
+
+  it('keeps at most three combining marks on one character', () => {
+    const flood = `e${cp(0x301).repeat(40)}x`;
+    expect(connectedText(flood).en).toBe(`e${cp(0x301).repeat(3)}x is connected to lynox.`);
+  });
+
+  it('cuts a long name between characters: a flag at the cut stays whole, and no space stands before the ellipsis', () => {
+    const flag = cp(0x1f1e9, 0x1f1ea);
+    const before = 'a'.repeat(SHOWN_PROFILE_NAME_MAX - 2);
+    expect(connectedText(`${before}${flag}${'b'.repeat(10)}`).en).toBe(`${before}${flag}… is connected to lynox.`);
+    const spaced = `${'c'.repeat(SHOWN_PROFILE_NAME_MAX - 2)} ${'d'.repeat(10)}`;
+    expect(connectedText(spaced).en).toBe(`${'c'.repeat(SHOWN_PROFILE_NAME_MAX - 2)}… is connected to lynox.`);
+  });
+
+  it('keeps a long id the provider sent whole, in one line', () => {
+    const scope = `https://www.googleapis.com/auth/${'drive.'.repeat(12)}readonly`;
+    expect(connectedWithMoreText([`${scope}\n`]).en).toContain(`asks for: ${scope}. The token`);
+  });
+
+  it('breaks a long unbroken name inside the card', () => {
+    expect(OAUTH_PAGE_CSS).toContain('p{margin:0 0 12px;overflow-wrap:anywhere}');
   });
 });
 
