@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager, storedRunCause } from './task-manager.js';
-import { capResetAt, type NotRunCause } from './worker-notices.js';
+import { capResetAt, notRunReason, type NotRunCause } from './worker-notices.js';
 import { parseStoredNotRunCause, storedNotRunCause } from './not-run-cause.js';
 import type { TriggerRecord } from '../types/index.js';
 
@@ -40,6 +40,18 @@ describe('a run that never started, as stored', () => {
       .toEqual({ kind: 'cap', cap: 'daily', limitUSD: 5, spentUSD: 5.12, own: false, resetAtMs: Date.parse('2026-06-16T00:00:00Z') });
     expect(storedNotRunCause({ kind: 'too_small', cap: 'monthly', limitUSD: 50, spentUSD: 49, needUSD: 2, atLeast: false, own: true }, CTX).cause)
       .toEqual({ kind: 'too_small', cap: 'monthly', limitUSD: 50, spentUSD: 49, needUSD: 2, atLeast: false, own: true, resetAtMs: Date.parse('2026-07-01T00:00:00Z') });
+  });
+
+  it('keeps that a reached cap was the instance\'s own', () => {
+    expect(storedNotRunCause({ kind: 'cap', ref: { cap: 'monthly', limitUSD: 100, spentUSD: 100, own: true } }, CTX).cause)
+      .toEqual({ kind: 'cap', cap: 'monthly', limitUSD: 100, spentUSD: 100, own: true, resetAtMs: Date.parse('2026-07-01T00:00:00Z') });
+  });
+
+  it('says a wait since an earlier day with its date, and in English with no "on" after "since"', () => {
+    const cause: NotRunCause = { kind: 'waiting', since: new Date('2026-06-12T08:05:00Z') };
+    const ctx = { managed: false, selfHosted: false, now: NOW, timeZone: 'Europe/Zurich' };
+    expect(notRunReason('en', cause, ctx)).toMatch(/^Waiting since June 12 at 10:05 AM GMT\+2 for other runs/);
+    expect(notRunReason('de', cause, ctx)).toMatch(/^Wartet seit dem 12\. Juni um 10:05 MESZ auf andere Läufe/);
   });
 
   it('stores a cap without its amounts as one that cannot be checked, as the notice says it', () => {
